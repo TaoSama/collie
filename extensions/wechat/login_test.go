@@ -105,3 +105,16 @@ func TestDeliveryReasonsAreSentences(t *testing.T) {
 		}
 	}
 }
+
+// iLink ids are long and opaque: the status shows their ends.
+func TestShortUserID(t *testing.T) {
+	for in, want := range map[string]string{
+		"demo00123456789abcdefghijklm@im.wechat": "demo00…jklm@im.wechat",
+		"owner@im.wechat":                        "owner@im.wechat",
+		"abcdefghijklmnop":                       "abcdef…mnop",
+	} {
+		if got := shortUserID(in); got != want {
+			t.Errorf("shortUserID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
