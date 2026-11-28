@@ -3,6 +3,7 @@ package collie
 import (
 	"log"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -10,6 +11,9 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.wbOnly(h))) }
 	api("GET /api/wb", s.wbGet)
 	api("POST /api/wb", s.wbSave)
+	api("GET /api/wb/{id}/render", s.wbRender)
+	api("POST /api/wb/{id}/prepare", s.wbPrepare)
+	api("POST /api/wb/{id}/execute", s.wbExecute)
 	api("POST /api/wb/token", s.wbToken)
 	api("POST /api/wb/probe", s.wbProbeURL)
 	api("POST /api/wb/enter", s.wbEnter)
@@ -40,6 +44,11 @@ const wbOffText = "工作台没打开：在「接入」里打开它"
 // or drops its lines on `collie wb`.
 func (s *Server) workbenchToggled() {
 	sp := s.sup
+	if sp.wb != nil && !s.workbenchOn() {
+		sp.wb.mu.Lock()
+		clear(sp.wb.tickets)
+		sp.wb.mu.Unlock()
+	}
 	sp.mu.Lock()
 	sp.changed()
 	sp.mu.Unlock()
@@ -53,10 +62,12 @@ func (s *Server) workbenchToggled() {
 // wbModuleView is a module as the page sees it: no token, only whether one is set.
 type wbModuleView struct {
 	WBModule
-	HasToken bool      `json:"has_token,omitempty"`
-	Cookies  int       `json:"cookies,omitempty"` // hub_login: cookies of the site's login kept on the hub
-	SnapAt   time.Time `json:"snap_at,omitzero"`
-	SnapErr  string    `json:"snap_err,omitempty"`
+	ExtView       *wbExtensionView `json:"ext_view,omitempty"`
+	TitleOverride string           `json:"title_override,omitempty"`
+	HasToken      bool             `json:"has_token,omitempty"`
+	Cookies       int              `json:"cookies,omitempty"` // hub_login: cookies of the site's login kept on the hub
+	SnapAt        time.Time        `json:"snap_at,omitzero"`
+	SnapErr       string           `json:"snap_err,omitempty"`
 }
 
 // views is the layout as the page and `collie wb ls` see it.
@@ -73,6 +84,12 @@ func (wb *workbench) views() ([]WBGroup, []wbModuleView, error) {
 		return nil, nil, err
 	}
 	for i := range mods {
+		if mods[i].Kind == wbKindExtension {
+			t := wb.ext.wbTarget(mods[i].Extension)
+			mods[i].TitleOverride = mods[i].Title
+			mods[i].WBModule = t.display(mods[i].WBModule)
+			mods[i].ExtView = &t.wbExtensionView
+		}
 		if mods[i].HubLogin {
 			mods[i].Cookies = wb.jarCount(mods[i].ID)
 		}
@@ -90,7 +107,7 @@ func (s *Server) wbGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// proxy: the hub can keep logins (it has a wb domain).
-	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != ""})
+	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != "", "extensions": s.ext.wbAvailable()})
 }
 
 // wbLogout forgets the login the hub keeps for a module.
@@ -169,7 +186,8 @@ func (s *Server) wbProbeURL(w http.ResponseWriter, r *http.Request) {
 
 // wbList is `collie wb ls`: the modules shared with agents.
 func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
-	if _, _, err := s.wbCaller(r, r.URL.Query().Get("pane")); err != nil {
+	_, external, err := s.wbCaller(r, r.URL.Query().Get("pane"))
+	if err != nil {
 		writeJSON(w, 403, map[string]any{"error": err.Error()})
 		return
 	}
@@ -187,7 +205,8 @@ func (s *Server) wbList(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []row{}
 	for _, m := range mods {
-		if m.Share != wbShareOff {
+		if wbAllowed(m.WBModule, false, external) == nil &&
+			(m.ExtView == nil || (m.ExtView.State == "ready" && slices.Contains(m.ExtView.Capabilities, wbCapRead))) {
 			out = append(out, row{ID: m.ID, Title: m.Title, Share: m.Share, Sensitive: m.Sensitive, SnapAt: m.SnapAt})
 		}
 	}
@@ -208,11 +227,26 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "没有这个模块：" + r.PathValue("id") + "（collie wb ls 看有哪些）"})
 		return
 	}
-	if err := wbAllowed(m, who == wbHuman && q.Get("human") == "1", external); err != nil {
+	human := who == wbHuman && q.Get("human") == "1"
+	var target wbExtensionTarget
+	if m.Kind == wbKindExtension {
+		target = s.ext.wbTarget(m.Extension)
+		m = target.display(m)
+	}
+	if err := wbAllowed(m, human, external); err != nil {
 		writeJSON(w, 403, map[string]any{"error": err.Error()})
 		return
 	}
-	head, body, err := s.sup.wb.read(r.Context(), m)
+	var head, body string
+	if m.Kind == wbKindExtension {
+		purpose := "agent"
+		if human {
+			purpose = "human"
+		}
+		head, body, err = target.read(r.Context(), m, purpose)
+	} else {
+		head, body, err = s.sup.wb.read(r.Context(), m)
+	}
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return

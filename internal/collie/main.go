@@ -88,6 +88,7 @@ func serve() {
 	}
 	srv.setSuper(sup)
 	srv.ext = newExtHost(srv, sup, dir)
+	sup.wb.ext = srv.ext
 	srv.auths = newAuth(sup.db, *token)
 	srv.wbDomain, srv.wbGate = strings.ToLower(strings.Trim(*wbDomain, ". ")), newWBGate()
 	loadAgentNames(sup.db, srv.herdr)

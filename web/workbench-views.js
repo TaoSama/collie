@@ -1,0 +1,228 @@
+(() => {
+  const states = {
+    offline: "扩展离线，暂时无法加载",
+    disabled: "扩展已停用，可在「接入」重新开启",
+    unavailable: "扩展视图当前不可用",
+    incompatible: "此视图需要更新 Collie 后查看",
+  };
+  const number = (n) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n);
+  const canvasWidth = 960;
+
+  function mount({ api, esc, ico }) {
+    const cache = new Map();
+    let current = null, report = "", actionPending = false;
+    const dialog = document.querySelector("#wb-confirm");
+
+    function confirm(title, text, label) {
+      if (dialog.open) return Promise.resolve(false);
+      dialog.querySelector("h3").textContent = title;
+      dialog.querySelector(".wb-confirm-detail").textContent = text;
+      dialog.querySelector('[value="ok"]').textContent = label;
+      dialog.returnValue = "";
+      dialog.showModal();
+      return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
+    }
+
+    function viewHTML(view, ready, announce) {
+      const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-card">
+        <h3>${esc(sec.title)}</h3>${(sec.rows || []).map((r) => `<div class="wb-ext-row">
+          <div><div class="wb-ext-label">${esc(r.label)}</div>${r.detail ? `<div class="muted">${esc(r.detail)}</div>` : ""}</div>
+          <div class="wb-ext-value">${r.value ? `<span class="${r.kind === "metric" ? "wb-metric" : ""}">${esc(r.value)}</span>` : ""}
+          ${r.action ? `<button class="btn small" type="button" data-wb-action="${esc(r.action.id)}" ${ready && !r.action.disabled ? "" : "disabled"}>${esc(r.action.label)}</button>` : ""}
+          </div>${trendHTML(r.trend)}</div>`).join("")}</section>`).join("");
+      return `<div class="wb-ext"><div class="wb-ext-status" role="status">${esc(announce)}
+        ${view?.updated_at ? `<span class="muted">数据时间 · ${esc(new Date(view.updated_at).toLocaleString())}</span>` : ""}</div>
+        <div class="wb-ext-grid">${sections}</div></div>`;
+    }
+
+    function trendHTML(points) {
+      if (!points?.length) return "";
+      const scale = Math.max(...points.map(Math.abs), 1);
+      const normalized = points.map((n) => n / scale);
+      const min = Math.min(...normalized), span = Math.max(...normalized) - min;
+      const coords = normalized.map((n, i) => `${(i * 118 / Math.max(1, normalized.length - 1) + 1).toFixed(1)},${(31 - ((span ? (n - min) / span : 0.5) * 30)).toFixed(1)}`);
+      return `<div class="wb-trend"><svg viewBox="0 0 120 32" aria-hidden="true"><polyline points="${coords.join(" ")}" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        <details><summary>趋势数值</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
+    }
+
+    async function refresh(entry) {
+      if (entry.loading) return;
+      entry.loading = true;
+      try {
+        const got = await api(`/api/wb/${entry.m.id}/render`, { signal: entry.abort.signal });
+        if (entry !== current) return;
+        const ready = got.state === "ready";
+        if (ready) cache.set(entry.m.id, got.view);
+        if (got.state !== "offline" && !ready) cache.delete(entry.m.id);
+        const view = ready ? got.view : cache.get(entry.m.id);
+        draw(entry, view, ready, states[got.state] || (view?.status || "扩展在线"));
+      } catch (err) {
+        if (entry === current) draw(entry, cache.get(entry.m.id), false, err.message);
+      } finally { entry.loading = false; }
+    }
+
+    function draw(entry, view, ready, status) {
+      const html = viewHTML(view, ready, [report, status].filter(Boolean).join(" · "));
+      if (entry.html === html) return;
+      const focus = entry.main.contains(document.activeElement) && document.activeElement.dataset.wbAction;
+      entry.html = html;
+      entry.main.innerHTML = html;
+      if (focus) findAction(entry, focus)?.focus();
+    }
+
+    const findAction = (entry, id) => [...entry.main.querySelectorAll("[data-wb-action]")].find((button) => button.dataset.wbAction === id);
+
+    async function action(button) {
+      const entry = current;
+      if (!entry || actionPending || dialog.open) return;
+      const action = button.dataset.wbAction;
+      const path = `/api/wb/${entry.m.id}`;
+      actionPending = true;
+      button.setAttribute("aria-busy", "true");
+      try {
+        const preview = await api(path + "/prepare", { body: { action } });
+        if (entry !== current || !(await confirm(preview.title, preview.detail, "确认执行")) || entry !== current) return;
+        const result = await api(path + "/execute", { body: { ticket: preview.ticket } });
+        if (entry === current) {
+          report = result.message;
+          await refresh(entry);
+        }
+      } catch (err) {
+        if (entry === current) {
+          report = err.message;
+          await refresh(entry);
+        }
+      } finally {
+        actionPending = false;
+        button.removeAttribute("aria-busy");
+        if (entry === current) findAction(entry, action)?.focus();
+      }
+    }
+
+    function showExtension(m, main) {
+      const entry = { m, main, abort: new AbortController() };
+      current = entry;
+      if (["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
+      draw(entry, cache.get(m.id), false, states[m.ext_view?.state] || "正在加载扩展视图…");
+      refresh(entry);
+      entry.poll = setInterval(() => { if (!document.hidden && !actionPending && !dialog.open) refresh(entry); }, 15000);
+    }
+
+    function hideExtension() {
+      if (dialog.open) dialog.close();
+      if (!current) return;
+      const old = current;
+      current = null;
+      report = "";
+      clearInterval(old.poll);
+      old.abort.abort();
+    }
+
+    function frameHTML(m, sandbox, allow) {
+      return `<div class="wb-frame-page">
+        <div class="wb-frame-area">
+          <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
+          <div class="wb-link-card wb-frame-fallback" hidden>
+            <div class="wb-card-ico big">${ico("external-link")}</div><h3>页面未能确认加载</h3>
+            <p class="muted" role="status"></p>
+            <div class="wb-frame-links"><button type="button" class="btn" data-wb-reload>重新加载</button>
+              <button type="button" class="btn primary" data-wb-open>新标签打开</button>
+              ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">打开原站</a>` : ""}</div>
+          </div>
+        </div>
+        <div class="wb-frame-tools" aria-label="网页显示选项">
+          <button type="button" class="btn small ghost" data-wb-fit aria-pressed="false">适应宽度</button>
+          <button type="button" class="btn small ghost" data-wb-full aria-pressed="false">全屏</button>
+          <button type="button" class="btn small ghost" data-wb-open>新标签打开</button>
+          <button type="button" class="btn small ghost" data-wb-frame-help>加载有问题</button>
+        </div>
+      </div>`;
+    }
+
+    function mountFrame(main, m, enterURL) {
+      const page = main.querySelector(".wb-frame-page");
+      const frame = page.querySelector("iframe"), area = frame.parentElement;
+      const fallback = page.querySelector(".wb-frame-fallback");
+      const fit = page.querySelector("[data-wb-fit]"), full = page.querySelector("[data-wb-full]");
+      let timer, attempt = 0, loaded = false;
+      function resize() {
+        const width = area.clientWidth;
+        if (!width) return;
+        const fitted = fit.getAttribute("aria-pressed") === "true";
+        const layoutWidth = Math.max(canvasWidth, width);
+        const scale = width / layoutWidth;
+        frame.style.width = fitted ? layoutWidth + "px" : "";
+        frame.style.height = fitted ? area.clientHeight / scale + "px" : "";
+        frame.style.transform = fitted ? `scale(${scale})` : "";
+      }
+      const observer = new ResizeObserver(resize);
+      observer.observe(area);
+
+      function showFallback(message) {
+        clearTimeout(timer);
+        fallback.querySelector("p").textContent = message;
+        fallback.hidden = false;
+        frame.hidden = true;
+      }
+
+      async function reload() {
+        const mine = ++attempt;
+        clearTimeout(timer);
+        fallback.hidden = true;
+        frame.hidden = false;
+        loaded = false;
+        if (!m.hub_login && location.protocol === "https:" && new URL(m.url).protocol === "http:") {
+          showFallback("此网页使用 HTTP，请在新标签打开。");
+          return;
+        }
+        try {
+          const url = m.hub_login ? await enterURL(m) : m.url;
+          if (!page.isConnected || mine !== attempt) return;
+          timer = setTimeout(() => showFallback("等待超时。可以重试或打开原网页检查连接。"), 12000);
+          frame.src = url;
+          if (!m.hub_login) {
+            const p = await api("/api/wb/probe", { body: { url: m.url } });
+            if (page.isConnected && mine === attempt && p.embed === "tab" && /^(CSP|X-Frame-Options)/.test(p.reason)) showFallback(p.reason);
+          }
+        } catch (err) {
+          if (page.isConnected && mine === attempt && m.hub_login) showFallback(err.message);
+        }
+      }
+      frame.addEventListener("load", () => {
+        // Some blocked cross-origin pages also fire load.
+        if (frame.hasAttribute("src")) {
+          loaded = true;
+          clearTimeout(timer);
+        }
+      });
+      frame.addEventListener("error", () => showFallback("可在新标签检查网站是否能打开。"));
+      function fullscreen(on) {
+        page.classList.toggle("wb-fullscreen", on);
+        full.setAttribute("aria-pressed", String(on));
+        full.textContent = on ? "退出全屏" : "全屏";
+        resize();
+      }
+      page.addEventListener("click", (e) => {
+        const t = e.target.closest("button");
+        if (t === fit) {
+          fit.setAttribute("aria-pressed", String(fit.getAttribute("aria-pressed") !== "true"));
+          resize();
+        }
+        if (t === full) fullscreen(!page.classList.contains("wb-fullscreen"));
+        if (t?.hasAttribute("data-wb-frame-help")) showFallback(loaded ? "检查网络或登录状态，也可以在新标签打开。" : "正在等待网页响应，可以重试或在新标签打开。");
+      });
+      function escape(event) {
+        if (event.key !== "Escape" || !page.classList.contains("wb-fullscreen") || document.querySelector("dialog[open]")) return;
+        fullscreen(false);
+        full.focus();
+      }
+      document.addEventListener("keydown", escape);
+      reload();
+      return { reload, close() { attempt++; clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
+    }
+
+    return { states, confirm, showExtension, hideExtension, reload: () => current && refresh(current), action, frameHTML, mountFrame };
+  }
+
+  window.collieWorkbenchViews = { mount };
+})();

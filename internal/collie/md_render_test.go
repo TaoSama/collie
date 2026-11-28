@@ -341,6 +341,7 @@ function loadApp(expose, extra = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-list.js"), "utf8"), ctx, { filename: "web/inbox-list.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/wheel.js"), "utf8"), ctx, { filename: "web/wheel.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/screencache.js"), "utf8"), ctx, { filename: "web/screencache.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-views.js"), "utf8"), ctx, { filename: "web/workbench-views.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench.js"), "utf8"), ctx, { filename: "web/workbench.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/markdown.js"), "utf8"), ctx, { filename: "web/markdown.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/highlight.js"), "utf8"), ctx, { filename: "web/highlight.js" });

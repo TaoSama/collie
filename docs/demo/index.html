@@ -262,7 +262,7 @@
     <section class="view" id="v-wb" hidden>
       <header class="d-head">
         <button type="button" class="icon-btn back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <a class="wb-home" href="#/wb" data-wb-home aria-label="返回工作台首页"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg><span>工作台</span></a>
+        <button type="button" class="icon-btn wb-switch" data-wb-switch aria-label="切换工作台模块" title="切换模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9l4-4 4 4m-8 6 4 4 4-4"/></svg></button>
         <div class="d-title"><div class="d-name"><span id="wb-name">工作台</span></div><div class="d-meta"><span class="muted" id="wb-meta"></span></div></div>
         <div class="wb-acts" id="wb-acts"></div>
       </header>
@@ -515,6 +515,25 @@
   </form>
 </dialog>
 
+<dialog class="sheet wb-picker" id="wb-switcher" aria-labelledby="wb-switch-title">
+  <form method="dialog"><div class="sheet-head"><h3 id="wb-switch-title">工作台模块</h3>
+    <button class="btn small ghost" value="close">关闭</button></div>
+    <nav class="sheet-body" id="wb-mobile-nav" aria-label="工作台模块"></nav>
+  </form>
+</dialog>
+<dialog class="sheet wb-picker" id="wb-extensions" aria-labelledby="wb-extension-title">
+  <form method="dialog"><div class="sheet-head"><h3 id="wb-extension-title">从扩展添加</h3>
+    <button class="btn small ghost" value="close">关闭</button></div>
+    <div class="sheet-body" id="wb-extension-list"></div>
+  </form>
+</dialog>
+<dialog class="sheet" id="wb-confirm" aria-labelledby="wb-confirm-title" aria-describedby="wb-confirm-detail">
+  <form method="dialog"><div class="sheet-head"><h3 id="wb-confirm-title"></h3></div>
+    <div class="sheet-body wb-confirm-detail" id="wb-confirm-detail"></div>
+    <div class="sheet-foot"><button class="btn" value="cancel" autofocus>取消</button><button class="btn primary" value="ok">确认执行</button></div>
+  </form>
+</dialog>
+
 <!-- ───────────── a workbench module ───────────── -->
 <dialog class="sheet" id="wb-edit" aria-labelledby="wb-edit-title">
   <form method="dialog">
@@ -546,7 +565,7 @@
         <label for="wb-group">分组</label>
         <select id="wb-group" name="group"></select>
       </div>
-      <div class="field wb-web">
+      <div class="field wb-sharing">
         <label>给 Agent</label>
         <div class="seg" data-seg="share"><button type="button" data-v="off">不给</button><button type="button" data-v="read">按需读</button><button type="button" data-v="keep">沉淀</button></div>
         <small class="muted" id="wb-share-hint"></small>
@@ -560,8 +579,8 @@
         <input id="wb-token" name="token" type="password" autocomplete="new-password">
         <label class="wb-check" id="wb-clear-row"><input type="checkbox" name="clear-token"> 清除已保存的 token</label>
       </div>
-      <div class="field wb-web">
-        <label class="wb-check"><input type="checkbox" name="sensitive"> 敏感数据（账本、健康之类）：不在和外部的会话里读取</label>
+      <div class="field wb-sharing">
+        <label class="wb-check"><input type="checkbox" name="sensitive"> 敏感数据：不在和外部的会话里读取</label>
         <div id="wb-keep-every"><label for="wb-every">快照间隔（小时，默认 24）</label><input id="wb-every" name="every" type="number" min="1" max="168" placeholder="24"></div>
       </div>
     </div>
@@ -755,6 +774,7 @@
 <script src="header_status.js"></script>
 <script src="wheel.js"></script>
 <script src="screencache.js"></script>
+<script src="workbench-views.js"></script>
 <script src="workbench.js"></script>
 <script src="markdown.js"></script>
 <script src="rich-content.js"></script>

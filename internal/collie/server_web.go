@@ -30,7 +30,7 @@ var shellFiles = []string{
 	"/app.css", "/media.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
 	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/ext.js",
-	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
+	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-views.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
 	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/chat-unread.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
