@@ -26,20 +26,37 @@ const (
 	inboxMediaMost  = 20 << 20
 )
 
-func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) ([]InboxMsg, bool, *extproto.LarkInbox) {
+type inboxRecentResult struct {
+	msgs        []InboxMsg
+	unavailable bool
+	lark        *extproto.LarkInbox
+	connector   time.Duration
+	extension   time.Duration
+}
+
+func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
+	result := inboxRecentResult{msgs: stored}
 	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
-		return stored, false, nil
+		return result
 	}
 	run := s.ext.run(c.Ext)
 	if run == nil || !run.running() {
-		return stored, true, nil
+		result.unavailable = true
+		return result
 	}
 	ctx, cancel := context.WithTimeout(ctx, inboxRecentWait)
 	defer cancel()
 	var recent extproto.InboxRecentResult
-	if err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat}, &recent); err != nil {
+	started := time.Now()
+	err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat}, &recent)
+	result.connector = time.Since(started)
+	if err != nil {
 		log.Printf("ext %s: inbox history: %v", c.Ext, err)
-		return stored, true, nil
+		result.unavailable = true
+		return result
+	}
+	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
+		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
 	}
 	s.repairInboxPreview(c, recent.Messages)
 	merged := mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
@@ -60,9 +77,10 @@ func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMs
 				e.URL = ""
 			}
 		}
-		return merged, false, recent.Lark
+		result.lark = recent.Lark
 	}
-	return merged, false, nil
+	result.msgs = merged
+	return result
 }
 
 // latestLine is the newest message as the list shows it: who sent it (AI

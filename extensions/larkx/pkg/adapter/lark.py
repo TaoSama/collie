@@ -42,6 +42,7 @@ DOC_CHAT = "doc:"  # a document's comments are a chat of their own
 MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
 READ_BATCH = 100
+CHATTER_BATCH = 50
 HISTORY_FIELDS = ("id", "chat_id", "sender", "text", "preview", "sender_name", "owner", "at", "view",
                   "thread_id", "root_id")  # a history.recent entry
 AT_ALL = "all"  # the user id of an @所有人
@@ -190,12 +191,15 @@ class _Names:
         except Exception as e:
             log.warning("name of %s: %s", key, e)
             name = ""
+        self.put(key, name)
+        return name
+
+    def put(self, key, value):
         with self._mu:
-            self._m[key] = (name, time.time())
+            self._m[key] = (value, time.time())
             if len(self._m) > RECENT_MOST:
                 old = time.time() - NAME_TTL
                 self._m = {k: v for k, v in self._m.items() if v[1] > old}
-        return name
 
     def peek(self, key):
         """What is kept for key, still fresh; None when nothing is."""
@@ -218,6 +222,7 @@ class Feishu:
         self.pending_docs = set()  # comments being handed to the hub
         self.own_cids = collections.OrderedDict()  # what this adapter sent: its echo is not news
         self._mu = threading.Lock()
+        self._emoji_lock = threading.Lock()
         self._set_client(None)
         self._pushes = PushStream(U, self._mu, lambda: self.client, self._deliver, self._deliver_doc_comments,
                                   self.signed_out, on_calendar_change=lambda: self.history.invalidate_calendars())
@@ -228,7 +233,6 @@ class Feishu:
         self.group_topics = True  # 群话题各开对话: each group topic is a conversation of its own
         self.marked = collections.OrderedDict()  # message ids already marked as being worked on
         self.msg_chat = collections.OrderedDict()  # message id -> its chat, for the unread @ list
-        self._emojis = None  # (expires, {emoji_key: (label, url)})
         self._primary_cal = None  # cached primary calendar id
 
     # Signing in.
@@ -239,6 +243,7 @@ class Feishu:
                 self._link_previews.close()
             self.client = client
             self.names = _Names()
+            self._emojis = None  # (expires, {emoji_key: (label, url)})
             self._link_previews = LinkPreviews(self, client)
             self.history = history.History(self, self._link_previews)
             self.native_inbox = lark_inbox.Inbox(self)
@@ -617,19 +622,34 @@ class Feishu:
         return name or "私聊 " + (uid or chat)[-6:]
 
     def user_pictures(self, chat, uids):
-        """People's avatars in a chat, {user id: https address}, looked up an hour, the ones not kept in one call."""
-        want = sorted({u for u in uids if u.isdigit() and self.names.peek("pic:" + u) is None})
-        if want and self.client is not None:
+        """Read avatars, filling both profile caches for anyone not yet known."""
+        names = self.names
+        self.cache_chat_profiles(chat, (u for u in uids if names.peek("pic:" + u) is None))
+        return {u: names.peek("pic:" + u) or "" for u in uids}
+
+    def cache_chat_profiles(self, chat, uids):
+        with self._mu:
+            names, client = self.names, self.client
+        if client is None:
+            return
+        want = sorted({uid for uid in uids if lark_inbox.raw_id(uid)})
+        for i in range(0, len(want), CHATTER_BATCH):
+            batch = want[i:i + CHATTER_BATCH]
             try:
-                r = self.client.api("chats.PullChatChattersByIDsRequest",
-                                    {"chatId": chat, "chatterIds": [int(u) for u in want], "needChatters": True}) or {}
+                r = client.api("chats.PullChatChattersByIDsRequest",
+                               {"chatId": chat, "chatterIds": [int(u) for u in batch], "needChatters": True}) or {}
             except Exception as e:
-                log.warning("pictures in %s: %s", chat, e)
-                return {}
-            got = {str(k): picture_url(v.get("avatar") or {}) for k, v in (r.get("chatters") or {}).items()}
-            for u in want:
-                self.names.get("pic:" + u, lambda: got.get(u, ""))
-        return {u: self.names.peek("pic:" + u) or "" for u in uids}
+                log.warning("chat profiles in %s: %s", chat, e)
+                continue
+            people = {str(k): v for k, v in (r.get("chatters") or {}).items()}
+            for uid in batch:
+                person = people.get(uid) or {}
+                picture = picture_url(person.get("avatar") or {})
+                if picture or names.peek("pic:" + uid) is None:
+                    names.put("pic:" + uid, picture)
+                name = person.get("localizedName") or person.get("name")
+                if name and not names.peek("user:" + uid):
+                    names.put("user:" + uid, name)
 
     def user_name(self, uid, chat):
         if not uid or self.client is None:
@@ -731,14 +751,18 @@ class Feishu:
 
     def emojis(self):
         """Emoji key -> (zh-CN label, CDN https URL), kept a day; {} when unavailable."""
-        if self.client is None:
-            return {}
+        with self._emoji_lock:
+            return self._load_emojis()
+
+    def _load_emojis(self):
         with self._mu:
-            cached = self._emojis
+            client, cached = self.client, self._emojis
+        if client is None:
+            return {}
         if cached and time.monotonic() < cached[0]:
             return cached[1]
         try:
-            resp = self.client.api("reactions.PullEmojiResourcesV2Request", {"needUserTenantResources": True}) or {}
+            resp = client.api("reactions.PullEmojiResourcesV2Request", {"needUserTenantResources": True}) or {}
         except Exception as e:
             log.warning("emoji resources: %s", e)
             return cached[1] if cached else {}
@@ -759,7 +783,8 @@ class Feishu:
                     url = (FEISHU_EMOJI if "." in img_key else FEISHU_CUSTOM_EMOJI) % img_key
                 out[key] = (label, url)
         with self._mu:
-            self._emojis = (time.monotonic() + EMOJI_TTL, out)
+            if client is self.client:
+                self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
 
     def _written(self, sender, data):

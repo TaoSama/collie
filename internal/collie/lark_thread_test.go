@@ -2,6 +2,8 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -169,5 +171,56 @@ func TestLarkThreadWithoutTopicExcludesUnlinkedSends(t *testing.T) {
 	}
 	if view := sp.s.larkThreadSummaries([]Thread{{ID: thread}})[thread]; view.IsTopic {
 		t.Fatalf("non-topic summary is marked as a topic: %+v", view)
+	}
+}
+
+func TestLarkThreadMetadataFallbacks(t *testing.T) {
+	sp, host, _ := newExtTestHub(t)
+	at := time.Now().Truncate(time.Second)
+	tx, err := sp.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var threads []Thread
+	want := map[string]larkThreadSummary{}
+	for i, tc := range []struct {
+		conv, title, ref, rootText, rootSender, topic, from string
+		mine                                                bool
+	}{
+		{"one", "手写标题", "request", "根消息标题", "群成员", "手写标题", "群成员", false},
+		{"two", "", "root", "相同根消息不覆盖请求", "群成员", "首个请求", "请求者", false},
+		{"three", "", "request", "", "", "首个请求", "请求者", false},
+		{"four", "", "", "只有根消息", "群成员", "只有根消息", "你", true},
+	} {
+		conv := InboxConv{ID: "larkx:" + tc.conv, Name: tc.conv, Kind: chatGroup}
+		host.store.mu.Lock()
+		host.store.convs[conv.ID] = &conv
+		host.store.mu.Unlock()
+		id := conv.threadOf("root")
+		threads = append(threads, Thread{ID: id, Title: tc.title})
+		expect := larkThreadSummary{Name: tc.conv, IsTopic: true, Topic: tc.topic, From: tc.from}
+		if tc.ref != "" {
+			req := Trigger{ID: fmt.Sprintf("t%d", i+1), Source: larkSource, Thread: id, Ref: tc.ref,
+				At: at, LarkText: "首个请求", From: "请求者"}
+			if err := writeTrigger(tx, &req); err != nil {
+				t.Fatal(err)
+			}
+			expect.At = at
+		}
+		if tc.rootText != "" {
+			msg := InboxMsg{ID: "root", Conv: conv.ID, At: at, Text: tc.rootText, SenderName: tc.rootSender, Mine: tc.mine}
+			if _, err := putInboxMsg(tx, msg); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want[id] = expect
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := sp.s.larkThreadSummaries(threads)
+	if !maps.Equal(got, want) {
+		t.Fatalf("summaries = %+v, want %+v", got, want)
 	}
 }

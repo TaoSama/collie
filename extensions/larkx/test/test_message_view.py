@@ -252,26 +252,32 @@ class MessageViewTest(unittest.TestCase):
         self.assertNotIn("thread.PullThreadsByPositionsRequest", [c[0] for c in f.client.calls])
 
     def test_senders_have_their_pictures(self):
-        """Each sender's avatar comes with the window, the people looked up once in one call."""
+        """The window batches profiles, with individual fallback for a missing person."""
         class Client:
             calls = []
+
+            def get_user_name(self, uid, chat):
+                self.calls.append(("individual", uid))
+                return "甲"
 
             def api(self, method, params):
                 self.calls.append((method, params))
                 if method == "chats.PullChatsByIdsRequest":
                     return {"chats": {"123": {"lastVisibleMessagePosition": 1}}}
                 if method == "chats.PullChatChattersByIDsRequest":
-                    return {"chatters": {7: {"avatar": {"thumbnail": {"urls": ["https://cdn.example/7"]}}}}}
+                    return {"chatters": {7: {"localizedName": "乙", "avatar": {
+                        "thumbnail": {"urls": ["https://cdn.example/7"]}}}}}
                 return {"messages": {str(p): {"id": "m%d" % p, "chatId": "123", "type": 4, "fromId": str(5 + 2 * p),
                                               "content": U.L.entities.TextContent(richText=richtext.build(U.L, "你好")).SerializeToString(),
                                               "createTime": 1795700000 + p} for p in params["positions"]}}
 
         f = lark.Feishu(U, "feishu", lambda _: None)
         f.client = Client()
-        f.user_name = lambda uid, chat: "甲"
         rows = f.history.recent("123")
+        self.assertEqual([r["sender_name"] for r in rows], ["甲", "乙"])
         self.assertEqual([r.get("sender_avatar") for r in rows], [None, "https://cdn.example/7"])
-        self.assertEqual(f.client.calls[-1][1]["chatterIds"], [5, 7])
+        self.assertEqual(f.client.calls[-2][1]["chatterIds"], [5, 7])
+        self.assertEqual(f.client.calls[-1], ("individual", "5"))
         f.history.invalidate("123")
         f.history.recent("123")
         self.assertNotEqual(f.client.calls[-1][0], "chats.PullChatChattersByIDsRequest", "kept an hour")

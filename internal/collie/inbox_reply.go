@@ -418,7 +418,7 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	if !c.On {
 		msgs = nil
 	}
-	msgs, _, _ = s.inboxRecent(r.Context(), &c, msgs, outs)
+	msgs = s.inboxRecent(r.Context(), &c, msgs, outs).msgs
 
 	// Prefer a live, non-blocked dedicated conversation worker; otherwise Collie Router.
 	target, via := routerName, "Collie"

@@ -59,7 +59,9 @@ class NativeInbox(unittest.TestCase):
         if method == "reactions.PullUserMRUReactionsRequest":
             return {"userMruReactions": ["THUMBSUP"]}
         if method == "chats.PullChatChattersByIDsRequest":
-            return {"chatters": {str(uid): {"localizedName": "成员 " + str(uid)} for uid in params["chatterIds"]}}
+            return {"chatters": {str(uid): {"localizedName": "成员 " + str(uid), "avatar": {
+                "thumbnail": {"urls": ["https://example.com/avatar/" + str(uid)]},
+            }} for uid in params["chatterIds"]}}
         if method == "reactions.PullReactionsRequest":
             return {"messageReactions": [
                 {"messageId": "90", "reactions": [
@@ -73,6 +75,16 @@ class NativeInbox(unittest.TestCase):
                 {"userId": "12", "messageId": "90", "reactionType": "HEART"},
             ]}
         raise AssertionError(method)
+
+    def test_reaction_lookup_also_caches_avatars(self):
+        del self.adapter.user_pictures
+        names = self.inbox._reaction_names("31", {"12", "19"})
+        self.assertEqual(names, {"12": "你", "19": "成员 19"})
+        pictures = self.adapter.user_pictures("31", {"19"})
+        self.assertEqual(pictures, {"19": "https://example.com/avatar/19"})
+        self.assertEqual(self.calls, [("chats.PullChatChattersByIDsRequest", {
+            "chatId": "31", "chatterIds": [19], "needChatters": True,
+        })])
 
     def _gateway_post(self, pkt):
         calls = {

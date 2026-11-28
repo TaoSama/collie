@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,6 +65,12 @@ func TestInboxListFillsLinkTitleFromConversationHistory(t *testing.T) {
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: %s", path, resp.Status)
+		}
+		if strings.HasPrefix(path, "/api/inbox/conv?") {
+			timing := resp.Header.Values("Server-Timing")
+			if len(timing) != 2 || !strings.HasPrefix(timing[0], "hub;dur=") || !strings.HasPrefix(timing[1], "connector;dur=") {
+				t.Fatalf("conversation timing = %v", timing)
+			}
 		}
 		if err := json.NewDecoder(resp.Body).Decode(dst); err != nil {
 			t.Fatal(err)

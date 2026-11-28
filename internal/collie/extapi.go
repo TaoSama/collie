@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"path/filepath"
@@ -296,6 +297,7 @@ const (
 )
 
 func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	id := r.URL.Query().Get("id")
 	c, ok := s.ext.store.conv(id)
 	if !ok {
@@ -318,13 +320,28 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		msgs = sent
 	}
-	msgs, unavailable, lark := s.inboxRecent(r.Context(), &c, msgs, outs)
+	recent := s.inboxRecent(r.Context(), &c, msgs, outs)
+	msgs = recent.msgs
 	for i := range msgs {
 		s.inboxMessageURLs(c.ID, &msgs[i])
 	}
-	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": unavailable}
-	if lark != nil {
-		out["lark"] = lark
+	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
+	if recent.lark != nil {
+		out["lark"] = recent.lark
+	}
+	// Hub time ends before JSON encoding. Connector time includes the
+	// extension and the round trip. The remainder also covers queueing and
+	// serialization in both processes and on the node relay.
+	timing := func(name string, elapsed time.Duration) {
+		w.Header().Add("Server-Timing", fmt.Sprintf("%s;dur=%.2f", name, elapsed.Seconds()*1000))
+	}
+	timing("hub", time.Since(started)-recent.connector)
+	if recent.connector > 0 {
+		timing("connector", recent.connector)
+	}
+	if recent.extension > 0 {
+		timing("extension", recent.extension)
+		timing("relay", recent.connector-recent.extension)
 	}
 	writeJSON(w, 200, out)
 }
