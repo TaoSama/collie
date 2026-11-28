@@ -118,6 +118,15 @@ func taskDecisionTime(entry *Entry) time.Time {
 	return eligible
 }
 
+func (sp *Super) taskForDecisionLocked(id string) *TaskFollowup {
+	for _, task := range sp.st.TaskFollowups {
+		if task.Decision == id || slices.Contains(task.PastDecisions, id) {
+			return task
+		}
+	}
+	return nil
+}
+
 func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
 	if id == "" {
 		return nil
@@ -161,20 +170,20 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 	view.Status = "active"
 	view.PastDecisions = nil
 	view.Decision = ""
+	view.LastDecision = task.Decision
 	switch {
 	case !task.ClosedAt.IsZero():
 		view.Status = "closed"
 	case task.Waiting:
 		view.Owner, view.Status = "", "waiting"
 		if sp.taskDecisionLocked(task.Decision, now) == nil {
-			view.LastDecision = task.Decision
 			if !task.OfflineAt.IsZero() {
 				view.Status, view.NextAt = "offline", task.OfflineAt
 			} else if task.Review != "" {
 				view.Status = "review"
 			}
 		} else {
-			view.Decision = task.Decision
+			view.Decision, view.LastDecision = task.Decision, ""
 			today := dailyTaskTime(now)
 			if view.NextAt.Before(today) {
 				view.NextAt = today
@@ -302,10 +311,8 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 		if decision == nil {
 			return nil, taskInvalid("decision must be a live option, review or dialog")
 		}
-		for path, task := range sp.st.TaskFollowups {
-			if path != update.Path && (task.Decision == decision.ID || slices.Contains(task.PastDecisions, decision.ID)) {
-				return nil, taskInvalid("decision already belongs to another task")
-			}
+		if task := sp.taskForDecisionLocked(decision.ID); task != nil && task.Path != update.Path {
+			return nil, taskInvalid("decision already belongs to another task")
 		}
 		if slices.Contains(next.PastDecisions, decision.ID) || !next.Waiting && next.Decision == decision.ID && decision.Ask == nil {
 			return nil, taskInvalid("decision already settled for this task")
