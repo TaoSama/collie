@@ -145,7 +145,7 @@ test("the topic feed jumps to the unread card without a chronological divider or
   const f = fixture({ topicMode: true });
   const older = { id: "old-root", thread_id: "old-thread", text: "早期话题" };
   const unreadComment = { id: "comment", thread_id: topic.thread_id, root_id: topic.id };
-  const html = f.lark.topicFeed([older, topic, unreadComment], f.detail.conv, f.detail.lark,
+  const html = f.lark.topicFeed([older, topic, unreadComment], f.detail.conv, f.detail.lark, f.lark.reactionRenderer(f.detail.lark),
     () => "", () => "", "all", unreadComment.id, 1);
   assert.match(html, /data-msg-id="root" data-unread-anchor/);
   assert.equal(html.indexOf('data-msg-id="root"') < html.indexOf('data-msg-id="old-root"'), true);

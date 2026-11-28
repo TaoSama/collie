@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -130,5 +131,54 @@ func TestInboxHistoryShowsRecalledMessage(t *testing.T) {
 	sp.s.repairInboxPreview(&c, source)
 	if got, _ := h.store.conv(c.ID); got.Preview != "小林: "+recalled || got.Unread != c.Unread || !got.LastAt.Equal(at) {
 		t.Fatalf("list preview=%q, at=%v, unread=%d", got.Preview, got.LastAt, got.Unread)
+	}
+}
+
+func TestInboxConversationProjectsMessageURLs(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	const conv, avatar, imageKey = "fake:c1", "https://example.test/avatar.png", "image-key"
+	if _, _, err := h.fileIncoming(h.manifest("fake"), incomingMsg{Chat: "c1", ID: "seed", At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := h.store.update(conv, func(c *InboxConv) { c.On = true }); !ok {
+		t.Fatal("missing conversation")
+	}
+	h.store.addMsg(InboxMsg{
+		ID: "m1", Conv: conv, At: time.Now(), Avatar: avatar,
+		View: &extproto.MessageView{Kind: "post", Nodes: []extproto.MessageNode{{Kind: "image", Key: imageKey}}},
+	})
+
+	response := httptest.NewRecorder()
+	sp.s.inboxConv(response, httptest.NewRequest("GET", "/api/inbox/conv?id="+url.QueryEscape(conv), nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("inbox detail: %d %s", response.Code, response.Body.String())
+	}
+	var detail struct{ Msgs []InboxMsg }
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Msgs) != 1 {
+		t.Fatalf("returned %d messages, want 1", len(detail.Msgs))
+	}
+	got := detail.Msgs[0]
+	if want := sp.s.senderAvatarPath(conv, avatar); got.Avatar != want {
+		t.Errorf("avatar = %q, want %q", got.Avatar, want)
+	}
+	if got.View == nil || len(got.View.Nodes) != 1 {
+		t.Fatalf("unexpected message view: %+v", got.View)
+	}
+	image := got.View.Nodes[0]
+	media, err := url.Parse(image.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := media.Query()
+	if image.Key != "" || media.Path != "/api/inbox/media" || query.Get("key") != imageKey ||
+		query.Get("message") != got.ID || query.Get("sig") != sp.s.inboxMediaSig(conv, got.ID, imageKey, "image") {
+		t.Errorf("unexpected projected image: %+v", image)
+	}
+	stored := h.store.msgs(conv, time.Time{})[0]
+	if stored.Avatar != avatar || stored.View.Nodes[0].Key != imageKey || stored.View.Nodes[0].URL != "" {
+		t.Errorf("projection changed stored message: avatar %q, image %+v", stored.Avatar, stored.View.Nodes[0])
 	}
 }

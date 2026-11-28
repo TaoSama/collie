@@ -13,26 +13,29 @@
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
   const summary = (m) => collieInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
   const title = (m) => m?.view?.title || [...summary(m)].slice(0, 48).join("") || "话题";
-  const catalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
+  const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
   const emojiLabel = (e, key) => e?.label || EMOJI_FALLBACK[key] || key;
   const emojiIcon = (e, key) => {
     const text = esc(EMOJI_FALLBACK[key] || e?.label || key);
     const url = e?.url || "";
     return `<span class="lark-inbox-emoji" aria-hidden="true">${url.startsWith("/api/inbox/avatar?") ? `<img src="${esc(url)}" alt=""><span>${text}</span>` : text}</span>`;
   };
-  function reactions(m, lark, entries = m.reactions) {
-    if (!entries?.length) return "";
-    const emojis = catalog(lark);
-    return `<div class="lark-inbox-reactions">${entries.map((r) => {
-      const names = (r.names || []).filter(Boolean);
-      const count = Math.max(r.count || 0, names.length);
-      const label = names.length === count && count > 0 && count <= 2 ? names.join("、") : `${count} 人`;
-      const emoji = emojis.get(r.key);
-      const name = emojiLabel(emoji, r.key);
-      return `<button type="button" class="lark-inbox-reaction" data-lark-reaction="${esc(r.key)}"
-        aria-pressed="${!!r.mine}" aria-label="${r.mine ? "撤销" : "回应"}${esc(name)}，${esc(label)}" title="${esc(names.join("、") || name)}">
-        ${emojiIcon(emoji, r.key)}<span>${esc(label)}</span></button>`;
-    }).join("")}</div>`;
+  function reactionRenderer(lark) {
+    let emojis;
+    return (m, entries = m.reactions) => {
+      if (!entries?.length) return "";
+      emojis ??= emojiCatalog(lark);
+      return `<div class="lark-inbox-reactions">${entries.map((r) => {
+        const names = (r.names || []).filter(Boolean);
+        const count = Math.max(r.count || 0, names.length);
+        const label = names.length === count && count > 0 && count <= 2 ? names.join("、") : `${count} 人`;
+        const emoji = emojis.get(r.key);
+        const name = emojiLabel(emoji, r.key);
+        return `<button type="button" class="lark-inbox-reaction" data-lark-reaction="${esc(r.key)}"
+          aria-pressed="${!!r.mine}" aria-label="${r.mine ? "撤销" : "回应"}${esc(name)}，${esc(label)}" title="${esc(names.join("、") || name)}">
+          ${emojiIcon(emoji, r.key)}<span>${esc(label)}</span></button>`;
+      }).join("")}</div>`;
+    };
   }
   const messageAttrs = (m, lark) => lark && availableMessage(m) ? ' data-lark-message tabindex="0" aria-keyshortcuts="Shift+F10 ContextMenu"' : "";
   const button = (attr, icon, text, attrs = "") => `<button type="button" ${attr} ${attrs}>${ico(icon)}<span>${esc(text)}</span></button>`;
@@ -44,7 +47,7 @@
   const isRoot = (m) => availableMessage(m) && m.thread_id && (!m.root_id || m.root_id === rawID(m));
   const commentsIn = (msgs, root) => msgs.filter((m) => rawID(m) !== rawID(root) && (m.thread_id === root.thread_id || m.root_id === rawID(root)));
 
-  function topicCard(m, c, lark, clock, detail = false, unreadAnchor = false) {
+  function topicCard(m, c, lark, reactions, clock, detail = false, unreadAnchor = false) {
     const like = m.reactions?.find((r) => r.key === LIKE);
     const heading = title(m);
     let body = "";
@@ -62,7 +65,7 @@
           <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time></div>
         ${detail ? `<h3>${esc(heading)}</h3>` : `<h3><button type="button" data-lark-open-topic>${esc(heading)}</button></h3>`}
         ${body ? `<div class="lark-topic-content">${body}</div>` : ""}
-        ${reactions(m, lark, m.reactions?.filter((r) => r.key !== LIKE))}
+        ${reactions(m, m.reactions?.filter((r) => r.key !== LIKE))}
       </div>
       <div class="lark-topic-acts">
         ${button("data-lark-like", "thumbs-up", `${like?.mine ? "已赞" : "点赞"}${like?.count ? ` ${like.count}` : ""}`, `aria-pressed="${!!like?.mine}"`)}
@@ -73,7 +76,7 @@
     </li>`;
   }
 
-  function topicFeed(msgs, c, lark, clock, renderMessage, filter, unreadID, unreadCount) {
+  function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount) {
     const roots = msgs.filter(isRoot);
     const rootIDs = new Set(roots.map(rawID));
     const threadIDs = new Set(roots.map((m) => m.thread_id));
@@ -85,16 +88,16 @@
     const cards = [...records].reverse().map((m, i, list) => {
       const anchor = unread && unreadCount > 0 && (m === unread ||
         (isRoot(m) && (m.thread_id === unread.thread_id || rawID(m) === unread.root_id)));
-      return isRoot(m) ? topicCard(m, c, lark, clock, false, anchor) : renderMessage(m, i, list, anchor);
+      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor) : renderMessage(m, i, list, anchor);
     }).join("");
     return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
       <ul class="conv-msgs lark-topic-list" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
   }
 
-  function topicDetail(root, msgs, c, lark, clock, renderMessage) {
+  function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {
     const comments = commentsIn(msgs, root);
     return `<ul class="conv-msgs lark-topic-list" aria-label="话题详情">
-      ${topicCard(root, c, lark, clock, true)}
+      ${topicCard(root, c, lark, reactions, clock, true)}
       <li class="lark-topic-comments">评论 <span>${root.reply_count ?? comments.length}</span></li>
       ${comments.map(renderMessage).join("")}
       ${comments.length ? "" : '<li class="empty-row">暂无评论</li>'}
@@ -148,7 +151,7 @@
 
     function show(kind, el = trigger) {
       if (!target || !el || !isCurrent()) return;
-      const d = getDetail(), emojis = catalog(d.lark);
+      const d = getDetail(), emojis = emojiCatalog(d.lark);
       const quick = [...new Set([...(d.lark.recent_emoji || []), ...emojis.keys()])].filter((key) => emojis.has(key)).slice(0, 6);
       const pick = (key) => `<button type="button" data-lark-emoji="${esc(key)}" aria-label="${esc(emojiLabel(emojis.get(key), key))}"
         title="${esc(emojiLabel(emojis.get(key), key))}" aria-pressed="${!!target.reactions?.some((r) => r.key === key && r.mine)}">${emojiIcon(emojis.get(key), key)}</button>`;
@@ -434,5 +437,5 @@
     return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, interacting: () => dialog.open };
   }
 
-  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactions, messageAttrs, openButton, isRoot, topicFeed, topicDetail, quoteHTML, title, subscribeButton };
+  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, quoteHTML, title, subscribeButton };
 })();
