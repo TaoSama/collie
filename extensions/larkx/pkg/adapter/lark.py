@@ -791,9 +791,14 @@ class Feishu:
         return out
 
     def describe_message(self, msg):
-        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me)
+        locale = "zh_CN"
+        if msg.get("msg_type") == forward_view.MERGE_FORWARD:
+            auth = getattr(self.client, "auth", None)
+            region = getattr(auth, "region", None) or self.U.region.get_region(self.region)
+            locale = region.locale
+        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me, locale=locale)
         if view and view["kind"] == "forward":
-            forward_view.authors(self, msg, view, picture_url)
+            forward_view.authors(self, msg, view, picture_url, locale)
         return view, preview
 
     def _written(self, sender, data):

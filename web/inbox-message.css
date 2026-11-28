@@ -98,15 +98,16 @@
 .im-forward-summary > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .im-forward-foot { padding: 9px 13px; border-top: var(--bw) solid var(--line); background: var(--bg); }
 .lark-inbox-menu.im-forward-dialog {
-  inset: 0; margin: auto; padding: 0; width: min(510px, calc(100vw - 32px)); max-height: calc(100dvh - 28px);
+  inset: 0; margin: auto; padding: 0; width: min(510px, calc(100vw - 32px)); max-height: calc(var(--vh, 100dvh) - 28px);
 }
+.im-forward-dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 .lark-inbox-menu.im-forward-dialog::backdrop { background: var(--scrim); }
 .im-forward-head {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: 10px;
   padding: 12px 16px; border-bottom: var(--bw) solid var(--line);
 }
 .im-forward-head h2 { margin: 0; font-size: var(--fs-lead); }
-.im-forward-detail-body { display: grid; gap: 12px; padding: 14px 16px 18px; overflow-wrap: anywhere; }
+.im-forward-detail-body { display: grid; align-content: start; gap: 12px; min-height: 0; padding: 14px 16px 18px; overflow: auto; overflow-wrap: anywhere; }
 .im-forward-dialog .im-forward-detail-body p { margin: 0; }
 .im-forward-entry {
   display: grid; gap: 6px; min-width: 0; padding: 11px 12px; border: var(--bw) solid var(--line);
@@ -115,6 +116,14 @@
 .im-forward-entry p { white-space: pre-wrap; line-height: var(--lh-msg); }
 .conv-msg .conv-bubble.bare:has(> .lark-inbox-reactions) { padding: 8px 12px; background: var(--bg-2) !important; }
 .conv-msg.me .conv-bubble.bare:has(> .lark-inbox-reactions) { background: color-mix(in srgb, var(--info) 11%, var(--bg)) !important; }
+.conv-msg .conv-bubble.bare:has(> .lark-inbox-reactions):has(> .im-attachments, > .im-forward) { width: fit-content; }
+.conv-msg .conv-bubble.bare:has(> .im-forward):has(> .lark-inbox-reactions) {
+  max-width: min(100%, 365px); padding: 0; border: var(--bw) solid var(--line-2);
+  border-radius: calc(12px * var(--round)); overflow: hidden;
+}
+.conv-bubble:has(> .lark-inbox-reactions) > .im-forward { width: 100%; border: 0; border-radius: 0; background: transparent; }
+.conv-bubble:has(> .lark-inbox-reactions) > .im-forward:focus-visible { outline-offset: -2px; }
+.conv-bubble:has(> .im-forward) > .lark-inbox-reactions { padding: 0 12px 8px; }
 .im-content hr { border: 0; border-top: var(--bw) solid var(--line); }
 .im-content pre, .im-table { max-width: 100%; overflow: auto; }
 .im-content .im-columns { display: flex; flex-wrap: wrap; gap: 8px 12px; }
@@ -289,7 +298,7 @@
 
 /* Feishu reactions, message menu and topic cards. */
 [data-lark-message]:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
-.lark-inbox-reactions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin-top: 6px; }
+.lark-inbox-reactions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin-top: 6px; white-space: normal; }
 .lark-inbox-reaction {
   --reaction-bg: var(--bg-3); --reaction-line: transparent;
   position: relative; isolation: isolate;
@@ -406,6 +415,7 @@
   [data-lark-message] { -webkit-touch-callout: none; }
   .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
   .lark-inbox-reaction::before { inset-block: 6px; }
+  .im-forward-head .icon-btn { min-width: 44px; min-height: 44px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .lark-inbox-menu {
@@ -415,9 +425,14 @@
   }
   .lark-inbox-menu::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 7px; border-radius: 999px; background: var(--line-2); }
   .lark-inbox-menu.im-forward-dialog {
-    inset: auto 0 0; margin: 0; width: 100%; max-width: none; max-height: 82dvh;
+    inset: auto 0 0; margin: 0; width: 100%; max-width: none; max-height: calc(var(--vh, 100dvh) * .82);
+    margin-bottom: max(0px, calc(100dvh - var(--vh, 100dvh) - var(--vtop, 0px)));
     border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  .im-forward-head, .im-forward-detail-body {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
   }
   .im-forward-dialog::before { display: none; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }

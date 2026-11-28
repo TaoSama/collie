@@ -4868,11 +4868,12 @@
       if (view !== "auto" || autoTab !== "inbox" || convId !== inboxCur) return;
       const updated = inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
       const bubble = $(`#inbox-detail [data-msg-id="${CSS.escape(msgId)}"] .conv-bubble`);
-      if (!bubble || !updated || JSON.stringify(updated) === JSON.stringify(priorView)) return;
-      // Update just the card while the normal inbox redraw is held by focus.
+      const currentCard = bubble?.querySelector(":scope > .im-card");
+      if (!currentCard || !updated || JSON.stringify(updated) === JSON.stringify(priorView)) return;
+      // Keep the reaction strip and its pending controls when replacing the card.
       const focused = document.activeElement;
-      const restoreFocus = bubble.contains(focused);
-      bubble.innerHTML = collieInboxMessage.render(updated, { convId, msgId });
+      const restoreFocus = currentCard.contains(focused);
+      currentCard.outerHTML = collieInboxMessage.render(updated, { convId, msgId });
       if (restoreFocus) {
         const match = [...bubble.querySelectorAll("[data-im-id]")].find((node) =>
           !node.disabled && node.dataset.imId === focused.dataset.imId && node.dataset.imVal === focused.dataset.imVal);

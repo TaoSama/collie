@@ -483,7 +483,7 @@
 
     const msg = (m, i, list, topicUnreadAnchor = false) => {
       const o = m.ref ? outs[m.ref] : null;
-      const rich = m.view && !m.ref;
+      const rich = m.view && !m.ref && (m.view.kind !== "forward" || m.view.forward);
       let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
       if (c.ext === "larkx" && /^\[合并转发\] [^\r\n]+ 共\d+条:\r?\n/.test(text)) {
         text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");

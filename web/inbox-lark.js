@@ -53,7 +53,8 @@
     let body = "";
     if (detail) {
       const view = m.view?.kind === "post" ? { ...m.view, title: "" } : m.view;
-      body = view ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id }) : esc(m.text);
+      body = view && (view.kind !== "forward" || view.forward)
+        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id }) : esc(m.text);
     } else {
       const text = summary(m);
       const preview = text === heading ? "" : text.startsWith(heading) ? text.slice(heading.length).trim() : text;
@@ -159,6 +160,7 @@
         dialog.innerHTML = collieInboxMessage.forwardView(target.view, true);
         trigger = el;
         if (!dialog.open) dialog.showModal();
+        dialog.scrollTop = 0;
         return;
       }
       const d = getDetail(), emojis = emojiCatalog(d.lark);
