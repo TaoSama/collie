@@ -54,13 +54,14 @@ type InboxConv struct {
 	// Owner: the signed-in person's own chat with the bot (WeChat).
 	Owner bool `json:"owner,omitempty"`
 	// What you set: handled at all, by anyone in it or only you, by whom.
-	On              bool   `json:"on"`
-	Anyone          bool   `json:"anyone,omitempty"`
-	AllowDangerous  bool   `json:"allow_dangerous,omitempty"`
-	LarkGrant       uint64 `json:"lark_grant,omitempty"`
-	LarkPublicEpoch uint64 `json:"lark_public_epoch,omitempty"`
-	Handler         string `json:"handler"` // collie | agent
-	Worker          string `json:"worker,omitempty"`
+	On              bool      `json:"on"`
+	Anyone          bool      `json:"anyone,omitempty"`
+	AllowDangerous  bool      `json:"allow_dangerous,omitempty"`
+	LarkGrant       uint64    `json:"lark_grant,omitempty"`
+	LarkPublicEpoch uint64    `json:"lark_public_epoch,omitempty"`
+	BotOpenedAt     time.Time `json:"bot_opened_at,omitzero"`
+	Handler         string    `json:"handler"` // collie | agent
+	Worker          string    `json:"worker,omitempty"`
 	// The request being answered: its message and when it came.
 	AskMsg string    `json:"ask_msg,omitempty"`
 	AskAt  time.Time `json:"ask_at,omitempty"`
@@ -184,21 +185,22 @@ type InboxMsg struct {
 
 // OutboxItem is one send to a conversation.
 type OutboxItem struct {
-	Ref       string    `json:"ref"`
-	Conv      string    `json:"conv"`
-	Kind      string    `json:"kind"`
-	Text      string    `json:"text"`
-	Footer    string    `json:"footer,omitempty"` // the end of Text
-	ReplyTo   string    `json:"reply_to,omitempty"`
-	ReplyMode string    `json:"reply_mode,omitempty"`
-	Trigger   string    `json:"trigger,omitempty"`
-	State     string    `json:"state"` // pending | sent | deferred | uncertain | failed | expired
-	MessageID string    `json:"message_id,omitempty"`
-	Reason    string    `json:"reason,omitempty"`
-	Tries     int       `json:"tries,omitempty"`
-	At        time.Time `json:"at"`
-	DoneAt    time.Time `json:"done_at,omitempty"`
-	Files     []OutFile `json:"files,omitempty"`
+	Ref       string           `json:"ref"`
+	Conv      string           `json:"conv"`
+	Kind      string           `json:"kind"`
+	Text      string           `json:"text"`
+	Footer    string           `json:"footer,omitempty"` // the end of Text
+	ReplyTo   string           `json:"reply_to,omitempty"`
+	ReplyMode string           `json:"reply_mode,omitempty"`
+	Trigger   string           `json:"trigger,omitempty"`
+	State     string           `json:"state"` // pending | sent | deferred | uncertain | failed | expired
+	MessageID string           `json:"message_id,omitempty"`
+	Reason    string           `json:"reason,omitempty"`
+	Tries     int              `json:"tries,omitempty"`
+	At        time.Time        `json:"at"`
+	DoneAt    time.Time        `json:"done_at,omitempty"`
+	Files     []OutFile        `json:"files,omitempty"`
+	Decision  *larkBotDecision `json:"decision,omitempty"`
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.
@@ -444,12 +446,11 @@ func toAny(ss []string) []any {
 	return out
 }
 
-func (st *extStore) putOut(o *OutboxItem) {
+func (st *extStore) putOut(o *OutboxItem) error {
 	b, _ := json.Marshal(o)
-	if _, err := st.db.Exec(`INSERT INTO ext_outbox(ref,conv,at,state,data) VALUES(?,?,?,?,?)
-		ON CONFLICT(ref) DO UPDATE SET state=excluded.state, data=excluded.data`, o.Ref, o.Conv, o.At.Unix(), o.State, string(b)); err != nil {
-		log.Printf("ext: save send: %v", err)
-	}
+	_, err := st.db.Exec(`INSERT INTO ext_outbox(ref,conv,at,state,data) VALUES(?,?,?,?,?)
+		ON CONFLICT(ref) DO UPDATE SET state=excluded.state, data=excluded.data`, o.Ref, o.Conv, o.At.Unix(), o.State, string(b))
+	return err
 }
 
 func (st *extStore) out(ref string) *OutboxItem {

@@ -59,7 +59,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	// "trust this folder?" (the folder Collie started it in) isn't theirs to
 	// click. Anything else still goes to them.
 	sp.mu.Lock()
-	ask := sp.st.Settings.AskPermissions
+	ask := sp.st.Settings.AskPermissions || w.Restricted
 	sp.mu.Unlock()
 	if blocked && !ask && sp.answerTrust(ctx, w.PaneID, w.Cwd) {
 		sp.mu.Lock()
@@ -77,6 +77,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 	}
 	if w.Conv != "" && !blocked && sp.s.ext != nil {
+		if strings.HasPrefix(w.Thread, larkBotSource+":") && w.ConvTrigger == "" {
+			return
+		}
 		// An extension conversation's agent: its turn's last message is the
 		// answer, sent back to that chat, not a report for the Router.
 		// Only its own words go out: never the screen, and never Collie's
@@ -91,7 +94,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), ""); err != nil {
+		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), w.ConvTrigger); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
 		}
 		return
@@ -100,7 +103,18 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if blocked {
+		last := sp.lastAskLocked(w.PaneID)
 		decision := sp.addAskLocked(w, dialog)
+		if strings.HasPrefix(w.Thread, larkBotSource+":") {
+			if sp.s.ext != nil && w.ConvTrigger != "" && (last == nil || last.ID != decision) {
+				go func(thread, trigger string) {
+					if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
+						log.Printf("lark-bot: queue decision %s: %v", decision, err)
+					}
+				}(w.Thread, w.ConvTrigger)
+			}
+			return
+		}
 		sp.ingestLocked("worker", w.Thread, w.Name,
 			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `collie answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), w.Name), "", "", w.Name)
 		return

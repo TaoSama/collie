@@ -55,10 +55,11 @@ const (
 
 // extStartHeader is the first line on an ext stream.
 type extStartHeader struct {
-	ID          string         `json:"id"`
-	Manifest    *ExtManifest   `json:"manifest"`
-	Config      map[string]any `json:"config"`
-	HostVersion string         `json:"host_version"`
+	ID               string         `json:"id"`
+	Manifest         *ExtManifest   `json:"manifest"`
+	Config           map[string]any `json:"config"`
+	HostVersion      string         `json:"host_version"`
+	HostCapabilities []string       `json:"host_capabilities,omitempty"`
 	// Purge: stop it and delete its folder on this computer, then answer
 	// "purged" and close (uninstalling).
 	Purge bool `json:"purge,omitempty"`
@@ -525,7 +526,7 @@ func (p *extProc) once() error {
 	var init extproto.InitializeResult
 	err = p.call(ictx, prog, extproto.MInitialize, extproto.InitializeParams{
 		Protocol:  extproto.Protocol,
-		Host:      extproto.HostInfo{Name: "collie", Version: p.hdr.HostVersion},
+		Host:      extproto.HostInfo{Name: "collie", Version: p.hdr.HostVersion, Capabilities: p.hdr.HostCapabilities},
 		Extension: extproto.ExtensionInfo{ID: m.ID, Version: m.Version, Dir: dir, DataDir: data},
 		Config:    p.hdr.Config,
 	}, &init)

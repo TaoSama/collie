@@ -56,6 +56,7 @@ class Extension:
         self.pending = {}
         self.pending_wake = threading.Event()
         self.trigger = ""
+        self.defer_group = False
         self.ignored = False
         self.starting = False
         self.restoring = False  # kept credentials, Feishu not reached yet: 正在连接, not 未登录
@@ -107,8 +108,10 @@ class Extension:
             return {"marked": marked, "failed": failed}
         if method == "channel.settings":
             self.trigger, self.ignored = params.get("trigger") or "", bool(params.get("ignored"))
+            self.defer_group = bool(params.get("defer_group"))
             if self.backend is not None:
                 self.backend.trigger, self.backend.ignored = self.trigger, self.ignored
+                self.backend.defer_group = self.defer_group
             return {}
         raise peer.Error("unknown_method", method)
 
@@ -405,6 +408,7 @@ class Extension:
                 self.loaded.set()
                 return
             backend.trigger, backend.ignored = self.trigger, self.ignored
+            backend.defer_group = self.defer_group
             backend.self_mention, backend.group_topics = self.self_mention, self.group_topics
             with self.mu:
                 self.backend = backend

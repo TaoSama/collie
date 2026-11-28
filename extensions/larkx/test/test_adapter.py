@@ -436,6 +436,37 @@ class Mentions(unittest.TestCase):
         self.assertNotIn("at_me", f.normalize(self.msg("3", "u_a", at_rich("u_b", "乙", " 你看"))))
         self.assertNotIn("at_me", f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x"))), "your own @ is a request, not news")
 
+    def test_group_addressing_metadata(self):
+        f = self.feishu()
+        literal = protobuf_to_dict(richtext.build(U.L, "/ai @机器人"))
+        people = {"10": {"type": 1, "name": "甲"}, "20": {"type": 2, "name": "机器人"}}
+        f.client = types.SimpleNamespace(api=lambda method, params: {"chatters": people})
+        for index, (sender, rich, other, human) in enumerate([
+            ("u_me", literal, False, None),
+            ("u_me", at_rich("u_me", "我", " x"), False, None),
+            ("u_me", at_rich("u_bot", "机器人", " x"), True, None),
+            ("u_me", at_rich("all", "所有人", " x"), True, None),
+            ("10", literal, False, True),
+            ("20", literal, False, False),
+            ("30", literal, False, None),
+            ("u_me", None, None, None),
+        ], 10):
+            msg = f.normalize(self.msg(str(index), sender, rich))
+            self.assertIs(msg.get("other_mention"), other)
+            self.assertIs(msg.get("human_sender"), human)
+
+    def test_group_quick_reaction_waits_in_coexistence(self):
+        import time
+
+        f = self.feishu()
+        f.trigger, f.defer_group = "/ai", True
+        reacted = []
+        f.mark_working = lambda message, got: reacted.append(message)
+        rich = protobuf_to_dict(richtext.build(U.L, "/ai x"))
+        f._quick(dict(self.msg("1", "u_me", rich), create_time=int(time.time())), None)
+        f._quick(dict(self.msg("2", "u_me", rich, chat_type=1), create_time=int(time.time())), None)
+        self.assertEqual(reacted, ["2"])
+
     def test_self_mention_marked_at_once(self):
         import threading
         import time

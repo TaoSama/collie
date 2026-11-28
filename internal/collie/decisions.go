@@ -315,13 +315,23 @@ func (noChoiceError) Error() string { return "no such choice" }
 
 // answerPane picks a choice at the pane and records which dialog was answered.
 func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dialogSelection) (string, error) {
+	if selection.decisionID != "" {
+		sp.mu.Lock()
+		current := sp.lastAskLocked(pane)
+		valid := current != nil && current.ID == selection.decisionID && current.Ask.Done == nil
+		sp.mu.Unlock()
+		if !valid {
+			return "", errNotAsking
+		}
+	}
 	picked, err := sp.s.submitPaneDialog(ctx, pane, selection)
 	if err != nil {
 		return "", err
 	}
 	sp.mu.Lock()
 	last := sp.lastAskLocked(pane)
-	same := last != nil && (last.Ask.Sig == "" || last.Ask.Sig == picked.Sig)
+	same := last != nil && (last.Ask.Sig == "" || last.Ask.Sig == picked.Sig) &&
+		(selection.decisionID == "" || last.ID == selection.decisionID)
 	if same || last == nil || last.Ask.Done != nil {
 		if name := sp.workerByPaneLocked(pane); name != "" {
 			sp.noteAnsweredLocked(sp.st.Workers[name])
@@ -419,7 +429,7 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "请刷新对话框后再选"})
 		return
 	}
-	picked, err := sp.answerPane(r.Context(), pane, byYou, dialogSelection{Sig: sig, Choice: choice})
+	picked, err := sp.answerPane(r.Context(), pane, byYou, dialogSelection{Sig: sig, Choice: choice, decisionID: body.ID})
 	if err != nil {
 		var none noChoiceError
 		if errors.Is(err, errNotAsking) || errors.As(err, &none) {
