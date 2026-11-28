@@ -108,8 +108,13 @@ func (s *Server) state(ctx context.Context) PaneState {
 			}
 			if ps.Ran != nil {
 				ran := *ps.Ran // what it last replied with, or its session-only effort
-				if ran[0] == "" && v.Run != nil {
-					ran[0] = v.Run[0]
+				if v.Run != nil {
+					if ran[0] == "" {
+						ran[0] = v.Run[0]
+					}
+					if ran[1] == "" {
+						ran[1] = v.Run[1]
+					}
 				}
 				v.Run = &ran
 			}

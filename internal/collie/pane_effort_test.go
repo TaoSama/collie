@@ -1,13 +1,15 @@
 package collie
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 )
 
-func TestClaudeEffortPickerRequiresSessionKey(t *testing.T) {
-	slider := `❯ /effort
+const claudeEffortTestPicker = `❯ /effort
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────
   Effort
@@ -17,11 +19,18 @@ func TestClaudeEffortPickerRequiresSessionKey(t *testing.T) {
                    low     medium     high     xhigh      max      Tab to toggle
 
 `
+
+const (
+	claudeEffortTestPrompt = "\n──────────────────\n❯\u00a0\n──────────────────\n  ◐ medium · /effort\n"
+	claudeEffortTestSaved  = "❯ /effort\n  ⎿  Set effort level to high (this session only): Comprehensive implementation"
+)
+
+func TestClaudeEffortPickerRequiresSessionKey(t *testing.T) {
 	for _, hint := range []string{
 		"←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel",
 		"←/→ to adjust · s to use this session only · Enter to save · Esc to cancel",
 	} {
-		levels, selection := claudeEffortPicker(slider + "  " + hint + "\n\n")
+		levels, selection := claudeEffortPicker(claudeEffortTestPicker + "  " + hint + "\n\n")
 		if !slices.Equal(levels, allEfforts) || selection != 1 {
 			t.Fatalf("picker for %q: %v, %d", hint, levels, selection)
 		}
@@ -30,35 +39,166 @@ func TestClaudeEffortPickerRequiresSessionKey(t *testing.T) {
 		"←/→ to adjust · Enter to save · Esc to cancel",
 		"←/→ to adjust · s to use this session only · Enter to save ·\nEsc to cancel",
 	} {
-		if levels, _ := claudeEffortPicker(slider + hint); levels != nil {
+		if levels, _ := claudeEffortPicker(claudeEffortTestPicker + hint); levels != nil {
 			t.Errorf("accepted unrecognized picker %q", hint)
 		}
 	}
 }
 
+func TestClaudeEffortPromptSuggestion(t *testing.T) {
+	for _, tc := range []struct {
+		name, screen string
+		empty        bool
+	}{
+		{"startup placeholder", styledIdleClaude(), true},
+		{"next prompt suggestion", strings.Replace(claudeEffortTestPrompt, "❯", "❯ \x1b[2m\x1b[7mT\x1b[27mest the change\x1b[0m", 1), true},
+		{"empty", claudeEffortTestPrompt, true},
+		{"uncolored draft", idleClaude, false},
+		{"draft before cursor", strings.Replace(claudeEffortTestPrompt, "❯", "❯ draft\x1b[7m \x1b[0m", 1), false},
+		{"draft after cursor", strings.Replace(claudeEffortTestPrompt, "❯", "❯ \x1b[7md\x1b[0mraft", 1), false},
+		{"multiline draft", strings.Replace(claudeEffortTestPrompt, "❯", "❯\n   draft", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, empty, ok := claudeEffortPrompt(tc.screen)
+			if !ok || empty != tc.empty {
+				t.Fatalf("empty = %v, recognized = %v", empty, ok)
+			}
+		})
+	}
+}
+
+func styledIdleClaude() string {
+	// idleClaude is the text capture. Add the cursor and dim styling carried
+	// by Herdr's ANSI capture of the input box.
+	return strings.Replace(idleClaude, "❯ Try", "❯\u00a0\x1b[7m \x1b[0m\x1b[2mTry", 1)
+}
+
 func TestClaudeEffortReceiptUsesLatestCommand(t *testing.T) {
-	const (
-		prompt = "\n──────────────────\n❯\u00a0\n──────────────────\n  ◐ medium · /effort\n"
-		saved  = "❯ /effort\n  ⎿  Set effort level to high (this session only): Comprehensive implementation"
-	)
-	if !claudeEffortDialog("\n  Effort\n\n←/→ to adjust · s to use this session only ·\n  Enter to save · Esc to cancel") {
-		t.Fatal("wrapped effort picker was not recognized")
-	}
-	if claudeEffortDialog("\n  Effort\n\nEnter to confirm · Esc to cancel") {
-		t.Fatal("a regular confirmation was classified as an effort picker")
-	}
-	if effort, err := claudeEffortReceipt(saved + prompt); effort != "high" || err != nil {
+	prompt, saved := claudeEffortTestPrompt, claudeEffortTestSaved
+	styledPrompt := styledIdleClaude()[strings.Index(styledIdleClaude(), "────────────────"):]
+	if _, effort, err := claudeEffortReceipt(saved + "\n" + styledPrompt); effort != "high" || err != nil {
 		t.Fatalf("effort = %q, err = %v", effort, err)
 	}
 	locked := saved + "\n❯ /effort\n  ⎿  CLAUDE_CODE_EFFORT_LEVEL=low overrides this session — clear it and medium takes over"
-	if effort, err := claudeEffortReceipt(locked + prompt); effort != "" || err == nil || !strings.Contains(err.Error(), "锁定") {
+	if _, effort, err := claudeEffortReceipt(locked + prompt); effort != "" || err == nil || !strings.Contains(err.Error(), "锁定") {
 		t.Fatalf("locked effort = %q, err = %v", effort, err)
 	}
-	if effort, err := claudeEffortReceipt(saved + "\n❯ /effort\n  ⎿  Cancelled" + prompt); effort != "" || err != nil {
-		t.Fatalf("stale effort = %q, err = %v", effort, err)
+	cancelled := saved + "\n❯ /effort\n  ⎿  Cancelled" + prompt
+	if _, effort, err := claudeEffortReceipt(cancelled); effort != "" || err == nil || !strings.Contains(err.Error(), "取消") {
+		t.Fatalf("cancelled effort = %q, err = %v", effort, err)
 	}
-	_, input, ok := claudeEffortPrompt(strings.Replace(prompt, "❯\u00a0", "❯\u00a0\n   draft", 1))
-	if !ok || input == "❯" {
-		t.Fatal("multiline draft was read as an empty prompt")
+	if _, effort, err := claudeEffortReceipt(saved + "\n❯ hi\n● hello" + prompt); effort != "" || err != nil {
+		t.Fatalf("historical effort = %q, err = %v", effort, err)
 	}
+}
+
+func TestClaudeEffortSwitchWithHerdr(t *testing.T) {
+	picker := claudeEffortTestPicker + "  " + claudeEffortHint
+	for _, tc := range []struct {
+		name, status, before, opened, after, wantError string
+		keys                                           []string
+		cancelOnMove                                   bool
+	}{
+		{name: "only session key", before: styledIdleClaude(), after: claudeEffortTestSaved, keys: []string{"right", "s"}},
+		{name: "working", status: "working", wantError: "还没有空闲"},
+		{name: "approval", before: trustDialog, wantError: "正在等你确认"},
+		{name: "draft", before: idleClaude, wantError: "输入草稿"},
+		{name: "old picker closes", opened: claudeEffortTestPicker + "  ←/→ to adjust · Enter to save · Esc to cancel", wantError: "没认出", keys: []string{"esc"}},
+		{name: "cancelled during movement closes", cancelOnMove: true, wantError: "context canceled", keys: []string{"right", "esc"}},
+		{name: "cancelled receipt", after: "❯ /effort\n  ⎿  Cancelled", wantError: "取消", keys: []string{"right", "s"}},
+		{name: "different level rejected", after: strings.Replace(claudeEffortTestSaved, "high", "low", 1), wantError: "回执显示", keys: []string{"right", "s"}},
+		{name: "identical historical receipt rejected", before: claudeEffortTestSaved + claudeEffortTestPrompt, after: claudeEffortTestSaved, wantError: "未读到", keys: []string{"right", "s"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			pane := f.add("w1", "effort", "claude-1", "claude", "/")
+			p := f.panes[pane]
+			p.status, p.screen = tc.status, tc.before
+			if p.screen == "" {
+				p.screen = claudeEffortTestPrompt
+			}
+			h := newHerdr("", "test", t.TempDir())
+			h.local.conn.dial = f.dial
+			s := &Server{herdr: h}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			p.onPrompt = func(text string) {
+				p.said = append(p.said, text)
+				p.screen = picker
+				if tc.opened != "" {
+					p.screen = tc.opened
+				}
+			}
+			p.onKeys = func(keys []string) {
+				switch strings.Join(keys, " ") {
+				case "right":
+					if tc.cancelOnMove {
+						cancel()
+						return
+					}
+					p.screen = strings.Replace(picker, "──────────▲──────────", "────────────────────▲", 1)
+				case "s":
+					p.screen = tc.after + claudeEffortTestPrompt
+				case "esc":
+					p.screen = "❯ /effort\n  ⎿  Cancelled" + claudeEffortTestPrompt
+				}
+			}
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"kind":"claude","model":"sonnet","from":["sonnet","medium"],"effort":"high"}`)).WithContext(ctx)
+			req.SetPathValue("id", pane)
+			w := httptest.NewRecorder()
+			s.switchModel(w, req)
+			status := http.StatusOK
+			if tc.wantError != "" {
+				status = http.StatusConflict
+			}
+			if tc.cancelOnMove {
+				status = http.StatusBadGateway
+			}
+			if w.Code != status || !strings.Contains(w.Body.String(), tc.wantError) {
+				t.Fatalf("status %d, body %s", w.Code, w.Body)
+			}
+			if !slices.Equal(p.sentKeys, tc.keys) {
+				t.Fatalf("keys = %v, want %v", p.sentKeys, tc.keys)
+			}
+			if len(tc.keys) > 0 && !slices.Equal(p.said, []string{"/effort"}) || len(tc.keys) == 0 && len(p.said) != 0 {
+				t.Fatalf("sent commands = %v", p.said)
+			}
+			if run, ok := h.Run(pane); ok != (status == http.StatusOK) || ok && run[1] != "high" {
+				t.Fatalf("recorded run = %v", run)
+			}
+		})
+	}
+}
+
+func TestClaudeEffortStatusWithHerdr(t *testing.T) {
+	f := newFakeHerdr(t)
+	pane := f.add("w1", "effort", "claude-1", "claude", "/")
+	p := f.panes[pane]
+	p.status = "blocked"
+	p.screen = claudeEffortTestPicker + "  ←/→ to adjust · Enter to save · Esc to cancel"
+	h := newHerdr("", "test", t.TempDir())
+	h.local.conn.dial = f.dial
+	ctx := context.Background()
+	status := func(want string) {
+		t.Helper()
+		var got struct{ Agent Agent }
+		if err := h.Call(ctx, "agent.get", map[string]any{"target": pane}, &got); err != nil || got.Agent.AgentStatus != want {
+			t.Fatalf("status = %q, want %q, err = %v", got.Agent.AgentStatus, want, err)
+		}
+	}
+	status("unknown")
+	status("unknown")
+	if reads := f.count("pane.read"); reads != 1 {
+		t.Fatalf("read screen %d times before cache expiry", reads)
+	}
+	p.screen = "❯ /effort\n  ⎿  Cancelled\n" + styledIdleClaude()[strings.Index(styledIdleClaude(), "────────────────"):]
+	if err := h.SendKeys(ctx, pane, "esc"); err != nil {
+		t.Fatal(err)
+	}
+	status("idle")
+	p.screen = trustDialog
+	if err := h.SendText(ctx, pane, ""); err != nil {
+		t.Fatal(err)
+	}
+	status("blocked")
 }

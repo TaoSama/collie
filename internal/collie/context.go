@@ -144,7 +144,10 @@ func readUsage(path, format string, size int64) ctxUsage {
 				last.Used = n
 			}
 			if m := cmp.Or(e.Asked, e.Message.Model); m != "" && m != "<synthetic>" {
-				last.Model, last.Effort = m, e.Effort
+				last.Model = m
+				if e.Effort != "" {
+					last.Effort = e.Effort
+				}
 			}
 		case "codex":
 			readCodexUsage(line, &last)
@@ -166,6 +169,10 @@ func claudeLoggedEffort(line []byte) string {
 		return ""
 	}
 	output, ok := strings.CutPrefix(e.Message.Content, "<local-command-stdout>")
+	if !ok {
+		return ""
+	}
+	output, ok = strings.CutSuffix(output, "</local-command-stdout>")
 	if !ok {
 		return ""
 	}

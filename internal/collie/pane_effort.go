@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -10,13 +12,15 @@ import (
 )
 
 const (
-	claudeEffortCommand  = "/effort"
-	claudeEffortHint     = "←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel"
-	claudeEffortSaveHint = "←/→ to adjust · s to use this session only · Enter to save · Esc to cancel"
-	claudeEffortWait     = 3 * time.Second
+	claudeEffortCommand   = "/effort"
+	claudeEffortHint      = "←/→ to adjust · Enter to confirm · s for this session only · Esc to cancel"
+	claudeEffortSaveHint  = "←/→ to adjust · s to use this session only · Enter to save · Esc to cancel"
+	claudeEffortWait      = 3 * time.Second
+	claudeEffortCloseWait = time.Second
 )
 
 var (
+	claudeEffortSGR    = regexp.MustCompile(`\x1b\[([0-9;]*)m`)
 	claudeEffortTrack  = regexp.MustCompile(`^( *─*▲─*)(?: +Ultracode +(?:off|on))?$`)
 	claudeEffortLevels = regexp.MustCompile(`\S+`)
 	claudeEffortSaved  = regexp.MustCompile(`^Set effort level to ([a-z]+) \(this session only\)(?::|$)`)
@@ -30,16 +34,25 @@ func claudeEffortError(message string) error {
 // The terminal can wrap the footer, so a picker we cannot automate can
 // still be recognized as a picker rather than an approval.
 func claudeEffortDialog(screen string) bool {
-	if !strings.Contains(screen, "\n  Effort\n") {
-		return false
+	lines := strings.Split(screen, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "Effort" {
+			footer := strings.Join(strings.Fields(strings.Join(lines[i+1:], " ")), " ")
+			return strings.HasSuffix(footer, "Esc to cancel") &&
+				(strings.Contains(footer, "←/→ to adjust") || strings.Contains(footer, "Enter to save"))
+		}
+		if strings.HasPrefix(line, "❯") {
+			break
+		}
 	}
-	footer := strings.Join(strings.Fields(screen), " ")
-	return strings.HasSuffix(footer, claudeEffortHint) || strings.HasSuffix(footer, claudeEffortSaveHint)
+	return false
 }
 
 // claudeEffortPicker reads the slider at the bottom of the visible screen.
 // The selected level is the label whose center is nearest the marker.
 func claudeEffortPicker(screen string) (levels []string, selected int) {
+	selected = -1
 	lines := strings.Split(screen, "\n")
 	lines = slices.DeleteFunc(lines, func(line string) bool { return strings.TrimSpace(line) == "" })
 	n := len(lines)
@@ -65,7 +78,7 @@ func claudeEffortPicker(screen string) (levels []string, selected int) {
 		if !slices.Contains(allEfforts, level) || slices.Contains(levels, level) {
 			return nil, -1
 		}
-		center := (pos[0] + pos[1] - 1) / 2
+		center := utf8.RuneCountInString(lines[n-2][:pos[0]]) + (utf8.RuneCountInString(level)-1)/2
 		distance := max(center-marker, marker-center)
 		if distance < closest {
 			selected, closest = len(levels), distance
@@ -78,8 +91,48 @@ func claudeEffortPicker(screen string) (levels []string, selected int) {
 	return levels, selected
 }
 
-func claudeEffortPrompt(screen string) (above, input string, ok bool) {
-	lines := strings.Split(screen, "\n")
+func plainClaudeEffort(screen string) string {
+	return claudeEffortSGR.ReplaceAllString(screen, "")
+}
+
+// Herdr's ANSI snapshot paints an empty cursor cell in reverse video.
+// A suggestion after that cell is dimmed. An ordinary draft can also have
+// the cursor at its start, so keep any text with normal styling.
+func claudeEffortSuggestion(raw string) bool {
+	_, input, ok := strings.Cut(raw, "❯")
+	if !ok {
+		return false
+	}
+	var dim, reverse, cursor bool
+	start := 0
+	for _, match := range claudeEffortSGR.FindAllStringSubmatchIndex(input, -1) {
+		text := input[start:match[0]]
+		if !cursor && reverse && utf8.RuneCountInString(text) == 1 &&
+			(strings.TrimSpace(text) == "" || dim) {
+			cursor = true
+		} else if strings.TrimSpace(text) != "" && (!cursor || !dim || reverse) {
+			return false
+		}
+		switch input[match[2]:match[3]] {
+		case "", "0":
+			dim, reverse = false, false
+		case "2", "90", "38;5;8":
+			dim = true
+		case "22", "39":
+			dim = false
+		case "7":
+			reverse = true
+		case "27":
+			reverse = false
+		}
+		start = match[1]
+	}
+	return cursor && (strings.TrimSpace(input[start:]) == "" || dim && !reverse)
+}
+
+func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
+	raw := strings.Split(screen, "\n")
+	lines := strings.Split(plainClaudeEffort(screen), "\n")
 	last := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
@@ -90,39 +143,50 @@ func claudeEffortPrompt(screen string) (above, input string, ok bool) {
 			last = i
 			continue
 		}
-		input = strings.TrimSpace(strings.Join(lines[i+1:last], "\n"))
-		return strings.Join(lines[:i], "\n"), input, strings.HasPrefix(input, "❯")
+		input := strings.TrimSpace(strings.Join(lines[i+1:last], "\n"))
+		empty := input == "❯" || claudeEffortSuggestion(strings.Join(raw[i+1:last], "\n"))
+		return strings.TrimSpace(strings.Join(lines[:i], "\n")), empty, strings.HasPrefix(input, "❯")
 	}
-	return "", "", false
+	return "", false, false
 }
 
-// claudeEffortReceipt only accepts a reply to the latest /effort shown just
-// above an empty input box. Receipts in earlier scrollback cannot confirm it.
-func claudeEffortReceipt(screen string) (string, error) {
-	above, input, ok := claudeEffortPrompt(screen)
-	if !ok || input != "❯" {
-		return "", nil
+// claudeEffortReceipt accepts a reply to the latest submitted command.
+func claudeEffortReceipt(screen string) (above, effort string, err error) {
+	above, empty, ok := claudeEffortPrompt(screen)
+	if !ok || !empty {
+		return "", "", nil
 	}
-	command := "\n❯ " + claudeEffortCommand + "\n"
-	above = "\n" + above
-	i := strings.LastIndex(above, command)
-	if i < 0 {
-		return "", nil
+	lines := strings.Split(above, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		command, prompt := strings.CutPrefix(strings.TrimSpace(lines[i]), "❯")
+		if !prompt {
+			continue
+		}
+		if strings.TrimSpace(command) != claudeEffortCommand {
+			break
+		}
+		reply, ok := strings.CutPrefix(strings.TrimSpace(strings.Join(lines[i+1:], "\n")), "⎿")
+		if !ok {
+			break
+		}
+		reply = strings.TrimSpace(reply)
+		if reply == "Cancelled" {
+			return above, "", claudeEffortError("Claude 取消了这次思考强度切换")
+		}
+		if m := claudeEffortLocked.FindStringSubmatch(reply); m != nil {
+			return above, "", claudeEffortError("CLAUDE_CODE_EFFORT_LEVEL 锁定了这个会话的思考强度（" + m[1] + "）")
+		}
+		if m := claudeEffortSaved.FindStringSubmatch(reply); m != nil && slices.Contains(allEfforts, m[1]) {
+			return above, m[1], nil
+		}
+		break
 	}
-	reply := above[i+len(command):]
-	reply = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(reply), "⎿"))
-	if m := claudeEffortLocked.FindStringSubmatch(reply); m != nil {
-		return "", claudeEffortError("CLAUDE_CODE_EFFORT_LEVEL 锁定了这个会话的思考强度（" + m[1] + "）")
-	}
-	if m := claudeEffortSaved.FindStringSubmatch(reply); m != nil && slices.Contains(allEfforts, m[1]) {
-		return m[1], nil
-	}
-	return "", nil
+	return above, "", nil
 }
 
 func (h *Herdr) waitEffortScreen(ctx context.Context, pane, timeoutMessage string, match func(string) bool) error {
 	for until := time.Now().Add(claudeEffortWait); ; {
-		screen, err := h.Read(ctx, pane, "visible", "text", 0)
+		screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
 		if err != nil {
 			return err
 		}
@@ -138,7 +202,30 @@ func (h *Herdr) waitEffortScreen(ctx context.Context, pane, timeoutMessage strin
 	}
 }
 
-func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (string, error) {
+func (h *Herdr) closeClaudeEffort(ctx context.Context, pane string, opened bool) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeEffortCloseWait)
+	defer cancel()
+	screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
+	if err != nil && !opened {
+		return nil
+	}
+	if err == nil {
+		plain := plainClaudeEffort(screen.Text)
+		_, _, atPrompt := claudeEffortPrompt(screen.Text)
+		if !claudeEffortDialog(plain) && (!opened || atPrompt || screenAsks(plain)) {
+			return nil
+		}
+	}
+	if err := h.SendKeys(ctx, pane, "esc"); err != nil {
+		return fmt.Errorf("收起 Claude 思考强度选择器: %w", err)
+	}
+	return h.waitEffortScreen(ctx, pane, "Claude 思考强度选择器尚未收起，请查看会话终端", func(screen string) bool {
+		_, _, ok := claudeEffortPrompt(screen)
+		return ok
+	})
+}
+
+func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (_ string, err error) {
 	var found struct {
 		Agent Agent `json:"agent"`
 	}
@@ -155,20 +242,28 @@ func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (st
 	default:
 		return "", claudeEffortError("Claude 还没有空闲，请等这轮结束再换思考强度")
 	}
-	before, err := h.Read(ctx, pane, "visible", "text", 0)
+	before, err := h.Read(ctx, pane, "visible", "ansi", 0)
 	if err != nil {
 		return "", err
 	}
-	if screenAsks(before.Text) {
+	if screenAsks(plainClaudeEffort(before.Text)) {
 		return "", claudeEffortError("Claude 正在等你确认，请先处理终端里的问题")
 	}
-	_, input, ok := claudeEffortPrompt(before.Text)
+	beforeAbove, empty, ok := claudeEffortPrompt(before.Text)
 	if !ok {
 		return "", claudeEffortError("没认出 Claude 的空闲输入框，请查看会话终端")
 	}
-	if input != "❯" {
+	if !empty {
 		return "", claudeEffortError("Claude 终端有输入草稿，请先发送或清空")
 	}
+	opened := false
+	defer func() {
+		if err != nil {
+			if closeErr := h.closeClaudeEffort(ctx, pane, opened); closeErr != nil {
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
 	// Read the picker ourselves. Prompt's normal retry can press Enter,
 	// which would save the default if a picker did open.
 	if err := h.submit(ctx, pane, pane, claudeEffortCommand); err != nil {
@@ -177,16 +272,15 @@ func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (st
 	var levels []string
 	var selected int
 	if err := h.waitEffortScreen(ctx, pane, "没认出 Claude 的会话专用思考强度选择器，请查看会话终端", func(screen string) bool {
-		levels, selected = claudeEffortPicker(screen)
+		plain := plainClaudeEffort(screen)
+		opened = opened || claudeEffortDialog(plain)
+		levels, selected = claudeEffortPicker(plain)
 		return selected >= 0
 	}); err != nil {
 		return "", err
 	}
 	target := slices.Index(levels, effort)
 	if target < 0 {
-		if err := h.SendKeys(ctx, pane, "escape"); err != nil {
-			return "", err
-		}
 		return "", claudeEffortError("Claude 当前模型不提供这个思考强度（" + effort + "）")
 	}
 	if target != selected {
@@ -202,7 +296,7 @@ func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (st
 			return "", err
 		}
 		if err := h.waitEffortScreen(ctx, pane, "未能确认 Claude 选择了这个档位，请查看会话终端", func(screen string) bool {
-			now, selected := claudeEffortPicker(screen)
+			now, selected := claudeEffortPicker(plainClaudeEffort(screen))
 			return selected == target && slices.Equal(now, levels)
 		}); err != nil {
 			return "", err
@@ -215,10 +309,20 @@ func (h *Herdr) switchClaudeEffort(ctx context.Context, pane, effort string) (st
 	var actual string
 	var refused error
 	if err := h.waitEffortScreen(ctx, pane, "未读到 Claude 的思考强度生效回执，请查看会话终端", func(screen string) bool {
-		actual, refused = claudeEffortReceipt(screen)
+		above, level, err := claudeEffortReceipt(screen)
+		if above == beforeAbove {
+			return false
+		}
+		actual, refused = level, err
 		return actual != "" || refused != nil
 	}); err != nil {
 		return "", err
 	}
-	return actual, refused
+	if refused != nil {
+		return "", refused
+	}
+	if actual != effort {
+		return "", claudeEffortError("Claude 回执显示思考强度为 " + actual + "，请求的是 " + effort)
+	}
+	return actual, nil
 }

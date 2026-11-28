@@ -70,7 +70,7 @@ type Herdr struct {
 	runs     map[string][2]string
 	saveRuns func(map[string][2]string)
 
-	asks     map[string]askCheck  // pane → recent look at an "idle" screen
+	asks     map[string]askCheck  // pane → recent status from a dialog screen
 	unfolded map[string]time.Time // pane → when Codex's queued question was last opened
 
 	listWake paneWake // the state streams, woken when a node's lists change

@@ -28,6 +28,19 @@ func TestContextUsage(t *testing.T) {
 	}
 }
 
+func TestClaudeContextKeepsConfirmedEffort(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	body := `{"type":"user","message":{"content":"<local-command-stdout>Set effort level to high (this session only)</local-command-stdout>"}}
+{"type":"assistant","message":{"model":"sonnet","usage":{"input_tokens":123}}}
+`
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if u := contextUsage(path, "claude", 0); u.Effort != "high" || u.Model != "sonnet" || u.Used != 123 {
+		t.Fatalf("usage after reply without effort: %+v", u)
+	}
+}
+
 func TestCollieBody(t *testing.T) {
 	logged := "Another Claude session sent a message:\n" + peerEnvelope("只回复两个字：收到啦") + "\n\nThis came from another Claude session — not the user."
 	if b, ok := collieBody(logged); !ok || b != "只回复两个字：收到啦" {
