@@ -22,6 +22,19 @@ type LarkReaction struct {
 	Mine  bool     `json:"mine"`
 }
 
+// LarkForward contains the original entries in a merged forward.
+type LarkForward struct {
+	Type    string             `json:"type,omitempty"` // topic or messages, empty if undetermined
+	Count   int                `json:"count"`
+	Entries []LarkForwardEntry `json:"entries"`
+}
+
+type LarkForwardEntry struct {
+	SenderName   string `json:"sender_name,omitempty"`
+	SenderAvatar string `json:"sender_avatar,omitempty"` // source HTTPS URL, signed by the hub on output
+	Text         string `json:"text"`
+}
+
 type LarkMessage struct {
 	Reactions  []LarkReaction `json:"reactions,omitempty"`
 	ThreadID   string         `json:"thread_id,omitempty"`

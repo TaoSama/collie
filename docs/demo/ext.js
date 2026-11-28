@@ -499,13 +499,13 @@
       const bot = ai && c.owner, pic = bot ? c.avatar : m.avatar;
       const name = bot ? c.name : ai ? "" : m.mine ? "你" : m.sender_name || "";
       const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
-      const card = rich && (m.view.kind === "card" || m.view.kind === "calendar" || m.view.kind === "media" || onlyLinkCards);
+      const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
       const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id }) : (m.ref && !m.human) ? md(m.text) : esc(text);
       return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
         ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
         <div class="conv-body">${head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : ""}
-          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${body}</div>
-          ${lark ? reactions(m) + (!topicRoot && !topicFeed ? collieInboxLark.openButton(m) : "") : ""}${o ? outLine(o) : ""}</div></li>`;
+          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${body}${lark ? reactions(m) : ""}</div>
+          ${lark && !topicRoot && !topicFeed ? collieInboxLark.openButton(m) : ""}${o ? outLine(o) : ""}</div></li>`;
     };
 
     let mode = canSend ? (opts.composerMode || "reply") : "collie";

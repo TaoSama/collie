@@ -5,6 +5,7 @@ import logging
 import re
 from itertools import groupby
 
+import forward_view
 import richtext
 
 log = logging.getLogger("larkx")
@@ -594,7 +595,8 @@ def describe(U, msg, emojis=None, me="", force_post=False):
     structure = re.search(r'(?:^|\s)([{\[])\s*[{"\[]', cleaned)
     if structure:
         cleaned = cleaned[:structure.start()].strip()
-    return None, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
+    view = forward_view.render(U, data) if kind == forward_view.MERGE_FORWARD else None
+    return view, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
 
 
 def decode(U, raw, chat=""):
@@ -607,6 +609,7 @@ def decode(U, raw, chat=""):
     summary, data = D.decode_message_content(kind, body)
     # The published decoder omits this type and exposes only the bytes for a shared event.
     full = {GENERAL_EVENT: U.L.entities.GeneralCalendarContent, SHARED_EVENT: U.L.entities.ShareCalendarEventContent,
+            forward_view.MERGE_FORWARD: U.L.entities.MergeForwardContent,
             CARD: U.L.entities.CardContent, TEXT: U.L.entities.TextContent, POST: U.L.entities.PostContent}.get(kind)
     if full is not None:
         parsed = full()

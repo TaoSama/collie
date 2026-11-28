@@ -14,6 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import actions
+import forward_view
 import history
 import lark_inbox
 import message_view
@@ -383,7 +384,7 @@ class Feishu:
         if seen_before or (mtype == message_view.CARD and created and updated > created):
             out["updated"] = True
         data = msg.get("content_data") or {}
-        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me)
+        view, preview = self.describe_message(msg)
         if view:
             out["view"] = view
             if view.get("kind") == "calendar":
@@ -788,6 +789,12 @@ class Feishu:
             if client is self.client:
                 self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
+
+    def describe_message(self, msg):
+        view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me)
+        if view and view["kind"] == "forward":
+            forward_view.authors(self, msg, view, picture_url)
+        return view, preview
 
     def _written(self, sender, data):
         """A text or post message's text as Collie gets it, and whether it @-mentions you as a request (the @ then taken out)."""

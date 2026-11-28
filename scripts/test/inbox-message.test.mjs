@@ -7,7 +7,34 @@ const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></s
 for (const file of ["markdown.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
-const { render, legacyPreview } = context.window.collieInboxMessage;
+const { render, legacyPreview, forwardView } = context.window.collieInboxMessage;
+
+test("renders a forwarded topic and its full entries with only hub-proxied source avatars", () => {
+  const view = {
+    kind: "forward", title: "返程拼车", subtitle: "滑雪群",
+    forward: { type: "topic", count: 4, entries: [
+      { sender_name: "李<明", sender_avatar: "/api/inbox/avatar?id=larkx%3Ac&sig=x", text: "周日返程\n还剩一个位置。" },
+      { sender_name: "周文", sender_avatar: "https://external.invalid/avatar.png", text: "第二条" },
+      { text: "第三条" }, { text: "第四条" },
+    ] },
+  };
+  const card = render(view);
+  assert.match(card, /data-lark-forward-view aria-haspopup="dialog"/);
+  assert.match(card, /话题<\/strong><span>4 条内容/);
+  assert.match(card, /src="\/api\/inbox\/avatar\?id=larkx%3Ac&amp;sig=x"/);
+  assert.match(card, /转发自 <b>李&lt;明<\/b>/);
+  assert.match(card, /返程拼车.*周日返程 还剩一个位置。.*第二条.*第三条/s);
+  assert.doesNotMatch(card, /第四条/);
+  const detail = forwardView(view, true);
+  assert.match(detail, /滑雪群 · 4 条内容/);
+  assert.match(detail, /话题首条<\/small><p>周日返程\n还剩一个位置。/);
+  assert.match(detail, /周文.*第二条.*第四条/s);
+  assert.doesNotMatch(detail, /external\.invalid/);
+
+  assert.match(render({ ...view, title: "", forward: { ...view.forward, type: "messages" } }),
+    /消息记录<\/strong>.*滑雪群.*查看消息记录/s);
+  assert.doesNotMatch(render({ ...view, forward: { count: 0, entries: [] } }), /查看话题详情|转发自/);
+});
 
 test("renders nested card content and contextual controls", () => {
   const html = render({

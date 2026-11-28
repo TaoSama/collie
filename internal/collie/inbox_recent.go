@@ -203,6 +203,21 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 	if m.View == nil {
 		return
 	}
+	if m.View.Forward != nil {
+		// Sign the response copy so later reads still have the source URLs.
+		view, forward := *m.View, *m.View.Forward
+		forward.Entries = slices.Clone(forward.Entries)
+		for i := range forward.Entries {
+			entry := &forward.Entries[i]
+			if strings.HasPrefix(entry.SenderAvatar, "https://") {
+				entry.SenderAvatar = s.senderAvatarPath(conv, entry.SenderAvatar)
+			} else {
+				entry.SenderAvatar = ""
+			}
+		}
+		view.Forward = &forward
+		m.View = &view
+	}
 	if m.View.Kind == "calendar" && m.View.Action != "" {
 		m.View.Sig = s.inboxActionSig(conv, m.ID, "calendar", m.View.Action)
 	} else {

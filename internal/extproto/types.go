@@ -241,6 +241,7 @@ type MessageView struct {
 	Action   string        `json:"action,omitempty"`   // calendar: interactive action id, signed by hub into Sig
 	Sig      string        `json:"sig,omitempty"`      // hub HMAC signature authorizing POST /api/inbox/action
 	Nodes    []MessageNode `json:"nodes,omitempty"`
+	Forward  *LarkForward  `json:"forward,omitempty"`
 }
 
 type MessageNode struct {
