@@ -1403,10 +1403,11 @@
     if (hadFocus) sc.focus({ preventScroll: true });
   }
 
-  function optimisticallyResolved(id, list = chatEntries()) {
+  function optimisticallyResolved({ id, explicit, check }, list) {
     if (dismissedLocal.has(id)) return true;
     if (!pendingSays.length) return false;
     if (pendingSays.some((m) => m.re?.entry === id)) return true;
+    if (explicit || check) return false;
     if (!pendingSays.some((m) => !m.re?.entry)) return false;
     const idx = list.findIndex((e) => e.id === id);
     if (idx < 0) return false;
@@ -1419,7 +1420,7 @@
     const list = sup.pending || [];
     if (!list.length) return [];
     const entries = pendingSays.length ? chatEntries() : sup.entries;
-    return list.filter((p) => p?.id && !optimisticallyResolved(p.id, entries));
+    return list.filter((p) => p?.id && !optimisticallyResolved(p, entries));
   }
   function clientPinSummary(e) {
     if (!e) return "";
@@ -1917,9 +1918,8 @@
     const tasks = (taskFiles || []).filter(isOpenTask).map((f) => {
       const t = window.collieTasks.parse(f.name, f.text), ws = taskWorkers(f.text).filter((w) => !w.ended);
       const followup = taskFollowup[f.name];
-      const waiting = followup?.waiting && followup.decision;
-      const state = waiting || ws.some((w) => workerStatus(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(workerBusy) ? "work"
-        : t.phase === "ask" && !followup?.last_decision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
+      const state = followup?.decision || ws.some((w) => workerStatus(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(workerBusy) ? "work"
+        : t.phase === "ask" && !(followup?.waiting && followup.last_decision) ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
       return { f, t, ws, state, followup };
     }).sort((a, b) => TASK_ORDER.indexOf(a.state) - TASK_ORDER.indexOf(b.state));
     const row = ({ f, t, ws, state, followup }) => {
@@ -1942,12 +1942,13 @@
     if (!f) return `<div class="tp-followup">待补跟进</div>`;
     const owner = f.owner || "Collie";
     const state = { review: `${owner} 核查中`, stalled: `${owner} 核查中 · 疑似卡住`, offline: `${owner} 跟进 · 离线待核`, waiting: f.decision ? "等你处理" : `${owner} 跟进` };
+    const question = f.decision || (f.waiting && f.last_decision);
     // The server encodes the time with the Hub's offset. Keep its wall time.
     const when = f.next_at?.slice(0, 16).replace("T", " ");
     const line = [state[f.status] || `${owner} 跟进`, when && `${when} ${f.status === "waiting" && f.decision ? "再提醒" : "再查"}`, f.detail].filter(Boolean);
     return `<div class="tp-followup">${esc(line.join(" · "))}</div>
       <div class="tp-actions">
-        ${f.decision ? `<button type="button" class="chip tp-chip" data-task-decision="${esc(f.decision)}">打开原问题</button>` : ""}
+        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${esc(question)}">${f.decision ? "打开原问题" : "查看原问题"}</button>` : ""}
         <button type="button" class="chip tp-chip" data-task-remind>改提醒时间</button>
       </div>`;
   }

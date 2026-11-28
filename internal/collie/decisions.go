@@ -241,8 +241,9 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
 		return decisionDone, &Answer{By: byYou, Dismissed: true}
 	}
 	var r *Entry
+	task := sp.taskForDecisionLocked(e.ID)
 	if idx >= 0 {
-		r = sp.replyLocked(idx)
+		r = sp.replyLocked(idx, task != nil)
 	} else { // out of memory: a quote of it may still be in
 		r = sp.quotesLocked()[e.ID]
 	}
@@ -250,6 +251,8 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
 		return decisionDone, &Answer{Choice: clip(oneLine(humanText(r.Text)), 80), By: byYou, At: r.At}
 	}
 	switch {
+	case task.settledDecision(e.ID):
+		return decisionDone, nil
 	case askExpired(e, time.Now()):
 		return decisionExpired, nil
 	case idx < 0 && !sp.heldLocked(e.ID): // gone from the working set, not held: it was settled

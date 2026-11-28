@@ -160,7 +160,7 @@ func TestTaskFollowupBusinessDecisionOutlivesNativePending(t *testing.T) {
 				t.Fatalf("%s business decision = %+v", reason, task)
 			}
 			updated := changeTask(t, sp, now, TaskUpdate{Action: "resolve", Version: task.Version, Detail: "用户明确同意放行"})
-			if updated.Waiting || updated.Decision != "" || updated.Review != "" {
+			if updated.Waiting || updated.Decision != "" || updated.LastDecision != "" || updated.Review != "" {
 				t.Fatalf("resolved task = %+v", updated)
 			}
 		})
@@ -189,7 +189,7 @@ func TestTaskFollowupOptionsRequireExplicitReply(t *testing.T) {
 	if decision := decisionOf(t, sp, "id="+question.ID); decision.Status != decisionOpen {
 		t.Fatalf("unrelated message closed the deep link: %+v", decision)
 	}
-	if pending := sp.pendingLocked(now); len(pending) != 1 || pending[0].ID != question.ID {
+	if pending := sp.pendingLocked(now); len(pending) != 1 || pending[0].ID != question.ID || !pending[0].Explicit {
 		t.Fatalf("unrelated message removed the chat options: %+v", pending)
 	}
 
@@ -206,6 +206,84 @@ func TestTaskFollowupOptionsRequireExplicitReply(t *testing.T) {
 	changeTask(t, sp, now, TaskUpdate{Action: "resolve", Detail: "用户明确同意放行"})
 	if decision := decisionOf(t, sp, "id="+question.ID); decision.Answer == nil || decision.Answer.Choice != "放行" {
 		t.Fatalf("resolving the task replaced the explicit reply: %+v", decision)
+	}
+}
+
+func TestTaskFollowupSettlesOnlyItsOwnChatDecision(t *testing.T) {
+	const otherPath = "tasks/other.md"
+	for _, tc := range []struct {
+		name, path, action string
+		held, check        bool
+	}{
+		{name: "resolve older option", path: followupTestPath, action: "resolve"},
+		{name: "close newer option", path: otherPath, action: "close"},
+		{name: "resolve held check", path: followupTestPath, action: "resolve", held: true, check: true},
+		{name: "replace held option", path: followupTestPath, action: "wait", held: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, db, call := newPendingTestEnv(t)
+			now := time.Now()
+			questions := map[string]string{}
+			for _, path := range []string{followupTestPath, otherPath} {
+				changeTask(t, sp, now, TaskUpdate{Path: path, Action: "start"})
+				options := []string{"放行", "等等"}
+				check := tc.check && path == tc.path
+				if check {
+					options = nil
+				}
+				e, _ := sp.Reply(mainThread, path+" 准备好了", "", options, check)
+				changeTask(t, sp, now, TaskUpdate{Path: path, Action: "wait", Decision: e.ID})
+				questions[path] = e.ID
+			}
+			if got := call("POST", "/api/super/say", map[string]string{"text": "放行"}); got.Code != http.StatusOK {
+				t.Fatalf("unquoted say = %d %s", got.Code, got.Body)
+			}
+			if tc.held {
+				for i := 0; i < keepEntries; i++ {
+					sp.addEntryLocked("event", mainThread, "other activity", "", "")
+				}
+				sp.flush()
+			}
+			sp.st = restoreTasks(t, db)
+			first, second := questions[followupTestPath], questions[otherPath]
+			if ids := pendingIDs(t, call); !slices.Equal(ids, []string{first, second}) {
+				t.Fatalf("unquoted message settled a task: %v", ids)
+			}
+
+			settled, remaining := questions[tc.path], first
+			if settled == first {
+				remaining = second
+			}
+			update := TaskUpdate{Path: tc.path, Action: tc.action, Detail: "Router 核对了实际情况"}
+			want := []string{remaining}
+			if tc.action == "wait" {
+				// A legacy hub may have trimmed an option without holding it.
+				sp.st.Held = slices.DeleteFunc(sp.st.Held, func(id string) bool { return id == settled })
+				if old := sp.taskFollowups()[tc.path]; old.Decision != "" || old.LastDecision != settled {
+					t.Fatalf("trimmed legacy question should only be available as history: %+v", old)
+				}
+				e, _ := sp.Reply(mainThread, "重新确认", "", []string{"放行"})
+				update.Decision = e.ID
+				want = append(want, e.ID)
+			}
+			view := changeTask(t, sp, now, update)
+			if view.LastDecision != "" {
+				t.Fatalf("old decision leaked into current task: %+v", view)
+			}
+			sp.st = restoreTasks(t, db)
+			if got := pendingIDs(t, call); !slices.Equal(got, want) {
+				t.Fatalf("pending = %v, want %v", got, want)
+			}
+			if d := decisionOf(t, sp, "id="+settled); d.Status != decisionDone || d.Answer != nil {
+				t.Fatalf("settled question attributed an unquoted answer or remained open: %+v", d)
+			}
+			if d := decisionOf(t, sp, "id="+remaining); d.Status != decisionOpen {
+				t.Fatalf("other task was settled too: %+v", d)
+			}
+			if got := call("POST", "/api/super/decide", map[string]string{"id": settled, "choice": "放行"}); got.Code != http.StatusConflict {
+				t.Fatalf("settled question accepted a notification answer: %d %s", got.Code, got.Body)
+			}
+		})
 	}
 }
 
