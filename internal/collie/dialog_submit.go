@@ -47,7 +47,7 @@ func (s *Server) submitDialog(ctx context.Context, pane string, selection dialog
 	last := g.panes[pane]
 	if last.busy {
 		g.mu.Unlock()
-		return dialogPick{}, errNotAsking
+		return dialogPick{}, errDialogApplying
 	}
 	if g.panes == nil {
 		g.panes = map[string]dialogSubmission{}
@@ -132,9 +132,15 @@ func (s *Server) submitPaneDialog(ctx context.Context, pane string, selection di
 		path := "/api/panes/" + url.PathEscape(local) + "/decide"
 		err = nodeJSONWithStatusError(ctx, client, http.MethodPost, path, selection, &out, func(resp *http.Response) error {
 			if resp.StatusCode == http.StatusConflict {
-				var body struct{ Choices []string }
+				var body struct {
+					Choices  []string
+					Applying bool
+				}
 				if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
 					return err
+				}
+				if body.Applying {
+					return errDialogApplying
 				}
 				if len(body.Choices) != 0 {
 					return noChoiceError{body.Choices}
@@ -167,6 +173,8 @@ func writeDialogPick(w http.ResponseWriter, picked dialogPick, err error) {
 	switch {
 	case errors.As(err, &none):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "choices": none.choices})
+	case errors.Is(err, errDialogApplying):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error(), "applying": true})
 	case errors.Is(err, errNotAsking):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})
 	case err != nil:

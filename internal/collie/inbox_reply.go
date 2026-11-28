@@ -57,11 +57,13 @@ func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter 
 	if m.has(capSend) && c.Ext != larkxID && (c.Ext != larkBotID || c.Kind != chatGroup) {
 		sendMedia = "all"
 	}
-	if c.Owner {
+	if c.sendsAsBot() {
 		return "bot", sendMedia, noFooter
 	}
 	return "self", sendMedia, noFooter
 }
+
+func (c InboxConv) sendsAsBot() bool { return c.Owner || c.Ext == larkBotID }
 
 type inboxReplyFile struct {
 	Path string `json:"path"`
@@ -267,7 +269,7 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 		full += "\n\n" + footer
 	}
 	o.Text, o.Footer = full, footer
-	human := !aiFooter && !c.Owner
+	human := !aiFooter && !c.sendsAsBot()
 	display := full
 	if len(files) > 0 {
 		sum := inboxFilesSummary(files)
@@ -408,8 +410,8 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "找不到这个会话"})
 		return
 	}
-	if c.Owner || c.Ext == "wechat" {
-		writeJSON(w, 400, map[string]any{"error": "微信会话不支持 AI 帮回，请直接发送或发给 Collie"})
+	if c.sendsAsBot() || c.Ext == "wechat" {
+		writeJSON(w, 400, map[string]any{"error": "机器人会话不支持 AI 帮回，请直接发送或发给 Collie"})
 		return
 	}
 	outs := map[string]*OutboxItem{}

@@ -132,9 +132,8 @@ func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any,
 		return expired, nil
 	}
 	d := sp.decisionLocked(card.Card.ID)
-	if d != nil && d.Status == decisionDone && d.Answer != nil {
-		option := slices.Index(card.Card.Options, d.Answer.Choice) + 1
-		return extproto.DecisionReceipt{State: "resolved", Option: option}, nil
+	if receipt, ok := card.resolved(d); ok {
+		return receipt, nil
 	}
 	if !time.Now().Before(card.Card.ExpiresAt) {
 		return expired, nil
@@ -172,6 +171,14 @@ func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any,
 		if err := h.store.putOutIf(o, extproto.DeliverySent); err != nil {
 			return nil, extproto.Errorf(extproto.ErrInternal, "could not clear decision reservation")
 		}
+		if errors.Is(submitErr, errNotAsking) {
+			if receipt, ok := card.resolved(sp.decisionLocked(card.Card.ID)); ok {
+				return receipt, nil
+			}
+			if errors.Is(submitErr, errDialogApplying) || sp.answering[d.Pane] {
+				return extproto.DecisionReceipt{State: "applying"}, nil
+			}
+		}
 		return expired, nil
 	default:
 		card.State = "uncertain"
@@ -180,6 +187,13 @@ func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any,
 		}
 		return extproto.DecisionReceipt{State: card.State}, nil
 	}
+}
+
+func (card *larkBotDecision) resolved(d *Decision) (extproto.DecisionReceipt, bool) {
+	if d == nil || d.Status != decisionDone || d.Answer == nil {
+		return extproto.DecisionReceipt{}, false
+	}
+	return extproto.DecisionReceipt{State: "resolved", Option: slices.Index(card.Card.Options, d.Answer.Choice) + 1}, true
 }
 
 func (h *extHost) prepareLarkCard(r *extRun, o *OutboxItem) error {

@@ -77,8 +77,14 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 	}
 	if w.Conv != "" && !blocked && sp.s.ext != nil {
-		if strings.HasPrefix(w.Thread, larkBotSource+":") && w.ConvTrigger == "" {
+		sp.mu.Lock()
+		trigger := w.ConvTrigger
+		sp.mu.Unlock()
+		if strings.HasPrefix(w.Thread, larkBotSource+":") && trigger == "" {
 			return
+		}
+		if trigger != "" {
+			defer sp.clearConvTrigger(w, trigger)
 		}
 		// An extension conversation's agent: its turn's last message is the
 		// answer, sent back to that chat, not a report for the Router.
@@ -94,7 +100,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), w.ConvTrigger); err != nil {
+		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), trigger); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
 		}
 		return
@@ -140,6 +146,19 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		fmt.Sprintf("worker %s finished a turn.%s Last message:\n%s", w.Name, resumedNote(w.Resumed), summary), "", "", w.Name)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+}
+
+func (sp *Super) clearConvTrigger(w *Worker, trigger string) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Workers[w.Name] != w || w.ConvTrigger != trigger {
+		return
+	}
+	w.ConvTrigger = ""
+	sp.changed()
+	if err := sp.flushLocked(); err != nil {
+		log.Printf("worker %s: save completed conversation turn: %v", w.Name, err)
+	}
 }
 
 const (

@@ -23,7 +23,7 @@ func (in incomingMsg) addressedRequest(ext, word string) (string, bool) {
 		if !triggered {
 			request = strings.TrimSpace(in.Text)
 		}
-		return request, request != "" && (in.ChatKind == "dm" || in.Addressed)
+		return request, (triggered || request != "") && (in.ChatKind == "dm" || in.Addressed)
 	}
 	if !triggered && in.Mention && in.fromYou() {
 		return strings.TrimSpace(in.Text), true
@@ -95,7 +95,7 @@ func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
 	c, ok := sp.s.ext.store.conv(id)
 	w := sp.st.Workers[target]
 	return ok && w != nil && w.Conv == c.convKey(topicOf(t.Thread)) &&
-		w.Thread == t.Thread && w.Machine == sp.s.ext.convMachine(larkBotID) && (c.Kind != chatGroup || w.Restricted)
+		w.Thread == t.Thread && w.Machine == sp.s.ext.convMachine(larkBotID) && (c.Kind != chatGroup || w.hasRestrictedDir())
 }
 
 func (m *ExtManifest) hostCapabilities() []string {
@@ -118,7 +118,17 @@ func (h *extHost) currentLarkReply(o *OutboxItem, binding extproto.ChannelBindin
 		log.Printf("lark-bot: read reply request: %v", err)
 		return false
 	}
-	if t == nil || t.Source != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender != binding.Owner {
+	if t == nil {
+		return false
+	}
+	_, id, _ := channelOf(t.Thread)
+	if id != o.Conv {
+		return false
+	}
+	if t.Source == "timer" {
+		return o.Kind == extproto.KindResult || o.Kind == extproto.KindProgress
+	}
+	if t.Source != larkBotSource || t.LarkRequest == nil || t.LarkRequest.Sender != binding.Owner {
 		return false
 	}
 	_, allowed := sp.larkDeliveryLocked(t)

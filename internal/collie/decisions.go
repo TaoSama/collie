@@ -307,6 +307,7 @@ func firstDecision(ns []notice) *notice {
 // ---------------------------------------------------------------- answering
 
 var errNotAsking = errors.New("not showing a dialog now")
+var errDialogApplying = fmt.Errorf("dialog submission in progress: %w", errNotAsking)
 
 // noChoiceError: none of the dialog's choices is the one asked for.
 type noChoiceError struct{ choices []string }
@@ -315,15 +316,28 @@ func (noChoiceError) Error() string { return "no such choice" }
 
 // answerPane picks a choice at the pane and records which dialog was answered.
 func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dialogSelection) (string, error) {
+	sp.mu.Lock()
 	if selection.decisionID != "" {
-		sp.mu.Lock()
 		current := sp.lastAskLocked(pane)
-		valid := current != nil && current.ID == selection.decisionID && current.Ask.Done == nil
-		sp.mu.Unlock()
-		if !valid {
+		if current == nil || current.ID != selection.decisionID || current.Ask.Done != nil {
+			sp.mu.Unlock()
 			return "", errNotAsking
 		}
 	}
+	if sp.answering[pane] {
+		sp.mu.Unlock()
+		return "", errDialogApplying
+	}
+	if sp.answering == nil {
+		sp.answering = make(map[string]bool)
+	}
+	sp.answering[pane] = true
+	sp.mu.Unlock()
+	defer func() {
+		sp.mu.Lock()
+		delete(sp.answering, pane)
+		sp.mu.Unlock()
+	}()
 	picked, err := sp.s.submitPaneDialog(ctx, pane, selection)
 	if err != nil {
 		return "", err

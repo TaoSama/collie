@@ -221,7 +221,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 	if c.Name == "" {
 		c.Name = in.SenderName
 	}
-	if in.ChatKind != "" {
+	if in.ChatKind != "" && (m.ID != larkBotID || c.Kind == "") {
 		c.Kind = in.ChatKind
 	}
 	if in.Muted != nil {

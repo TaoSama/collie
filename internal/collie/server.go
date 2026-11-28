@@ -142,6 +142,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux := http.NewServeMux()
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
+	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	return mux
