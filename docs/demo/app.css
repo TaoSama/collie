@@ -539,9 +539,8 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   .tp-item { padding: 12px 8px; font-size: var(--fs-body); }
   .tp-item:hover { background: none; }
   .tp-sum { font-size: var(--fs-meta); }
-  /* Leave room for the touch target when the reminder is the only action. */
+  /* Leave room for the action chips’ touch targets. */
   .tp-actions { min-height: 44px; }
-  .tp-actions .btn.small { min-height: 44px; }
   .tp-chip { min-height: 32px; padding: 0 12px 0 10px; font-size: var(--fs-meta); }
   .tp-actions .tp-chip { position: relative; }
   .tp-actions .tp-chip::after { content: ""; position: absolute; inset: 50% 0 auto; height: 44px; transform: translateY(-50%); }
