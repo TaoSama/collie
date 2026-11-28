@@ -41,6 +41,12 @@ func TestClaudeEffortReceiptUsesLatestCommand(t *testing.T) {
 		prompt = "\n──────────────────\n❯\u00a0\n──────────────────\n  ◐ medium · /effort\n"
 		saved  = "❯ /effort\n  ⎿  Set effort level to high (this session only): Comprehensive implementation"
 	)
+	if !claudeEffortDialog("\n  Effort\n\n←/→ to adjust · s to use this session only ·\n  Enter to save · Esc to cancel") {
+		t.Fatal("wrapped effort picker was not recognized")
+	}
+	if claudeEffortDialog("\n  Effort\n\nEnter to confirm · Esc to cancel") {
+		t.Fatal("a regular confirmation was classified as an effort picker")
+	}
 	if effort, err := claudeEffortReceipt(saved + prompt); effort != "high" || err != nil {
 		t.Fatalf("effort = %q, err = %v", effort, err)
 	}
