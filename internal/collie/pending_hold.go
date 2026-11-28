@@ -17,9 +17,6 @@ const (
 	maxHeld = 200
 	// remindAge: how long something waits before the daily reminder lists it.
 	remindAge = 24 * time.Hour
-	// remindHour: the reminder goes out once a day, from this hour on (the
-	// hub's local time, like timers).
-	remindHour = 10
 	// remindList: summaries the reminder spells out; the rest are counted.
 	remindList = 5
 	// remindLookEvery: how often to look again for what has waited a day.
@@ -123,8 +120,7 @@ func (sp *Super) holdPendingLocked(now time.Time) {
 // remindPendingLocked tells the human, once a day, what has waited on them
 // for more than a day: one event that lists them and links to the oldest.
 func (sp *Super) remindPendingLocked(now time.Time) {
-	y, m, d := now.Date()
-	if now.Hour() < remindHour || now.Before(sp.remindLookAt) || !sp.st.RemindedAt.Before(time.Date(y, m, d, remindHour, 0, 0, 0, now.Location())) {
+	if now.Hour() < remindHour || now.Before(sp.remindLookAt) || sp.remindedSinceLocked(dailyReminderTime(now)) {
 		return
 	}
 	sp.remindLookAt = now.Add(remindLookEvery) // nothing old enough yet: not every tick
