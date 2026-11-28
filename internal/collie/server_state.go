@@ -98,12 +98,20 @@ func (s *Server) state(ctx context.Context) PaneState {
 		if v.IsAgent {
 			ps := topics[v.Machine][local]
 			v.Topic, v.Session, v.Context, v.HumanAt, v.Archived, v.Scheduled, v.Pinned = ps.Title, ps.Session, ps.Context, ps.HumanAt, ps.Archived, ps.Scheduled, ps.Pinned
+			v.Run = ps.Run // started by that machine's own node
+			if run, ok := s.herdr.Run(p.ID); ok {
+				// A node can confirm a Claude effort switch for a worker started by the hub.
+				if v.Kind == "claude" && ps.Run != nil && ps.Run[1] != "" {
+					run[1] = ps.Run[1]
+				}
+				v.Run = run // started from here
+			}
 			if ps.Ran != nil {
-				v.Run = ps.Ran // what it last replied with
-			} else if r, ok := s.herdr.Run(p.ID); ok {
-				v.Run = r // started from here
-			} else {
-				v.Run = ps.Run // started by that machine's own node
+				ran := *ps.Ran // what it last replied with, or its session-only effort
+				if ran[0] == "" && v.Run != nil {
+					ran[0] = v.Run[0]
+				}
+				v.Run = &ran
 			}
 		}
 		if v.Name == "" {
