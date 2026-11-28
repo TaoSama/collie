@@ -220,7 +220,7 @@
     const clone = () => ({
       groups: cfg.groups.map((g) => ({ ...g })),
       modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, ...m }) =>
-        ext_view ? { ...m, title: title_override || "", icon: "" } : m),
+        m.kind === "extension" ? { ...m, title: title_override || "", icon: "" } : m),
     });
 
     function extensionPicker() {
