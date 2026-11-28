@@ -1,6 +1,7 @@
 """Native inbox operations on the logged-in Feishu Web Gateway."""
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import threading
 import time
@@ -19,6 +20,7 @@ TOPIC_WINDOW = 50
 TOPIC_PREVIEW_REPLIES = 3
 UNCERTAIN_FORWARD = "没有收到转发回执，消息可能已经转发，请到飞书确认"
 EMOJI_KEY_MAX = 256
+READ_POOL = ThreadPoolExecutor(max_workers=8)
 
 
 def raw_id(value):
@@ -84,6 +86,7 @@ class Inbox:
     def __init__(self, adapter):
         self.adapter = adapter
         self.lock = threading.Lock()
+        self.mru_lock = threading.Lock()
         self.mru = (0, [])
         self.reads = OrderedDict()
         self.read_generation = 0
@@ -115,35 +118,34 @@ class Inbox:
     def recent(self, chat):
         adapter = self.adapter
         require_client(adapter)
-        messages = adapter.history.recent(chat)
-        result = {"messages": messages}
         if not raw_id(chat):
-            return result
-        resources = adapter.emojis()
-        result["lark"] = {
-            "topic_mode": adapter.history.topic_mode(chat),
-            "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in resources.items()],
-            "recent_emoji": self._recent_emoji(),
-        }
+            return {"messages": adapter.history.recent(chat)}
+        emojis = READ_POOL.submit(adapter.emojis)
+        mru = READ_POOL.submit(self._recent_emoji)
+        history = adapter.history
+        messages = history.recent(chat)
         self.enrich_reactions(chat, messages)
-        return result
+        return {"messages": messages, "lark": {
+            "topic_mode": history.topic_mode(chat),
+            "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.result().items()],
+            "recent_emoji": mru.result(),
+        }}
 
     def _recent_emoji(self):
-        with self.lock:
+        with self.mru_lock:
             expires, previous = self.mru
             if expires > time.monotonic():
                 return list(previous)
-        try:
-            out = require_client(self.adapter).api("reactions.PullUserMRUReactionsRequest", {}) or {}
-            keys = list(dict.fromkeys(key for key in out.get("userMruReactions", []) if key))
-        except peer.Error:
-            raise
-        except Exception as e:
-            log.warning("recent emoji: %s", e)
-            keys = previous
-        with self.lock:
+            try:
+                out = require_client(self.adapter).api("reactions.PullUserMRUReactionsRequest", {}) or {}
+                keys = list(dict.fromkeys(key for key in out.get("userMruReactions", []) if key))
+            except peer.Error:
+                raise
+            except Exception as e:
+                log.warning("recent emoji: %s", e)
+                keys = previous
             self.mru = (time.monotonic() + RECENT_EMOJI_TTL, keys)
-        return list(keys)
+            return list(keys)
 
     def enrich_reactions(self, chat, messages):
         by_id = {row["id"]: row for row in messages if raw_id(row["id"])
@@ -203,25 +205,9 @@ class Inbox:
 
     def _reaction_names(self, chat, users):
         adapter = self.adapter
-        names = {uid: ("你" if uid == adapter.me else adapter.names.peek("user:" + uid)) for uid in users}
-        want = sorted(uid for uid, name in names.items() if not name and raw_id(uid))
-        for i in range(0, len(want), REACTION_BATCH):
-            batch = want[i:i + REACTION_BATCH]
-            try:
-                response = require_client(adapter).api("chats.PullChatChattersByIDsRequest", {
-                    "chatId": chat, "chatterIds": [int(uid) for uid in batch], "needChatters": True,
-                }) or {}
-            except peer.Error:
-                raise
-            except Exception as e:
-                log.warning("reaction names in %s: %s", chat, e)
-                continue
-            for uid, person in (response.get("chatters") or {}).items():
-                uid = str(uid)
-                name = person.get("localizedName") or person.get("name")
-                if uid in batch and name:
-                    names[uid] = adapter.names.get("user:" + uid, lambda: name)
-        return names
+        names = adapter.names
+        adapter.cache_chat_profiles(chat, (uid for uid in users if uid != adapter.me and not names.peek("user:" + uid)))
+        return {uid: ("你" if uid == adapter.me else names.peek("user:" + uid)) for uid in users}
 
     def message(self, chat, mid):
         if not raw_id(chat) or not raw_id(mid):

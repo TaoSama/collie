@@ -6,7 +6,7 @@ import threading
 import time
 
 import actions
-from lark_inbox import TOPIC_PREVIEW_REPLIES, require_client
+from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, require_client
 import message_view
 
 RECENT_COUNT = 12
@@ -191,10 +191,9 @@ class History:
         adapter = self.adapter
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
-        window = self._render(chat, self._pull_raw(chat, info, topic_mode))
+        window = self._render(chat, self._pull_raw(chat, info, topic_mode), topic_counts=not topic_mode)
         if topic_mode:
             return window, True
-        self._normal_topic_counts(chat, window)
         with self.lock:
             replies = list(self.topic_replies.get(chat, ()))
         ids = {m["id"] for _, m in window}
@@ -222,9 +221,10 @@ class History:
     def render_rows(self, chat, raws):
         return self._shown(self._render(chat, sorted(raws, key=_raw_time_key)))
 
-    def _render(self, chat, raws):
+    def _render(self, chat, raws, topic_counts=False):
         adapter = self.adapter
         messages = []
+        authors = []
         cal_pairs = []
         for raw in raws:
             msg = message_view.decode(adapter.U, raw, chat)
@@ -242,9 +242,11 @@ class History:
                     text = adapter._written(sender, msg["content_data"] or {})[0]
             is_system = msg["msg_type"] == message_view.SYSTEM
             entry = dict(id=str(msg["msg_id"]), chat_id=chat, sender=sender, text=text, preview=preview,
-                         sender_name="" if is_system else adapter.user_name(sender, chat),
+                         sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            if sender and not is_system:
+                authors.append(entry)
             root = str(raw.get("_root") or raw.get("rootId") or "")
             thread = raw.get("_thread") or (str(raw.get("threadId") or "") if root and root != "0" else "")
             is_thread_root = raw.get("threadMessageType") == adapter.U.L.entities.Message.THREAD_ROOT_MESSAGE
@@ -264,12 +266,18 @@ class History:
             messages.append((link_msg, entry))
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))
-        if cal_pairs:
-            actions.enrich_calendars(adapter, cal_pairs)
-        pictures = adapter.user_pictures(chat, {m["sender"] for _, m in messages if m["sender_name"]})
-        for _, m in messages:
-            if pictures.get(m["sender"]):
-                m["sender_avatar"] = pictures[m["sender"]]
+        calendars = READ_POOL.submit(actions.enrich_calendars, adapter, cal_pairs) if cal_pairs else None
+        topics = READ_POOL.submit(self._normal_topic_counts, chat, messages) if topic_counts else None
+        pictures = adapter.user_pictures(chat, {m["sender"] for m in authors})
+        for entry in authors:
+            sender = entry["sender"]
+            entry["sender_name"] = adapter.user_name(sender, chat)
+            if entry["sender_name"] and pictures.get(sender):
+                entry["sender_avatar"] = pictures[sender]
+        if calendars is not None:
+            calendars.result()
+        if topics is not None:
+            topics.result()
         return messages
 
     def media(self, chat, mid, key):

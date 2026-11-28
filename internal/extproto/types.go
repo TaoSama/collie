@@ -274,8 +274,9 @@ type InboxRecentRequest struct {
 }
 
 type InboxRecentResult struct {
-	Messages []Message  `json:"messages"`
-	Lark     *LarkInbox `json:"lark,omitempty"`
+	Messages     []Message  `json:"messages"`
+	Lark         *LarkInbox `json:"lark,omitempty"`
+	ProcessingMS float64    `json:"processing_ms,omitempty"`
 }
 
 type InboxMediaRequest struct {

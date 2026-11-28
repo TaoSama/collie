@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -455,8 +456,26 @@ func TestLarkxFake(t *testing.T) {
 	}
 	extEnvKeep = append(extEnvKeep, "COLLIE_LARKX_FAKE", "COLLIE_LARKX_DEPS")
 	t.Setenv("COLLIE_LARKX_FAKE", "1")
-	sp, h, dir := newExtTestHub(t)
+	sp, h, _ := newExtTestHub(t)
+	dir := t.TempDir()
 	h.cat["larkx"] = real
+	nodeProcs := &extProcs{byID: map[string]*extProc{}}
+	sp.s.herdr.attach(&Machine{
+		ID: "lark-node", Name: "lark-node", Online: true,
+		ext: func(context.Context) (net.Conn, error) {
+			node, hub := net.Pipe()
+			go nodeProcs.serve(node, dir)
+			return hub, nil
+		},
+	})
+	if _, err := h.configure("larkx", func(x *ExtSetting) { x.Machine = "lark-node" }); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := h.configure("larkx", func(x *ExtSetting) { x.Enabled = false }); err != nil {
+			t.Error(err)
+		}
+	})
 	r := startExt(t, h, "larkx")
 	ctx := context.Background()
 	var st extproto.LoginStep
@@ -494,6 +513,13 @@ func TestLarkxFake(t *testing.T) {
 	h.store.update(conv.ID, func(c *InboxConv) { c.Preview = "值班助手: [卡片]" })
 	reply := httptest.NewRecorder()
 	sp.s.inboxConv(reply, httptest.NewRequest("GET", "/api/inbox/conv?id=larkx:c_inbox", nil))
+	timing := strings.Join(reply.Header().Values("Server-Timing"), ", ")
+	for _, stage := range []string{"hub", "connector", "extension", "relay"} {
+		if !strings.Contains(timing, stage+";dur=") {
+			t.Fatalf("missing %s in Server-Timing: %s", stage, timing)
+		}
+	}
+	t.Logf("inbox timing through local node relay: %s", timing)
 	var detail struct{ Msgs []InboxMsg }
 	if err := json.Unmarshal(reply.Body.Bytes(), &detail); err != nil {
 		t.Fatal(err)
