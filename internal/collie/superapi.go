@@ -123,7 +123,10 @@ func (s *Server) superState(ctx context.Context) superView {
 	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}
 	if a, ok := live[routerName]; ok {
 		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
-		if asked := sp.routerAskedAt; a.Status == "working" && !asked.IsZero() {
+		if s.paneActivity(a.Pane, a.Kind, a.Status) == compacting {
+			v.Router.Status = compacting
+		}
+		if asked := sp.routerAskedAt; v.Router.Status == "working" && !asked.IsZero() {
 			for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
 				if r := sp.st.Entries[i].Role; r == "collie" || r == "user" {
 					v.Router.Replied = r == "collie" // unless the human has said more since
@@ -464,13 +467,14 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Resume != "" {
 		old, err := s.sup.resumeFrom(body.Resume)
 		if err != nil {
-			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 			return
 		}
 		session = body.carryOver(old)
 	}
 	if strings.TrimSpace(body.Task) == "" {
-		writeJSON(w, 400, map[string]any{"error": "task is required"})
+		spawnErr := launchError("configuration", errors.New("task is required"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
 		return
 	}
 	if !modelNameRe.MatchString(body.Model) || !modelNameRe.MatchString(body.Effort) {

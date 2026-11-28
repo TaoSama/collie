@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -23,10 +24,14 @@ func (sp *Super) paneTail(ctx context.Context, pane string) string {
 }
 
 // closeWorkspace closes a herdr workspace, logging a failure.
-func (sp *Super) closeWorkspace(ctx context.Context, ws string) {
-	if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws}, nil); err != nil {
-		log.Printf("close workspace %s: %v", ws, err)
+func (sp *Super) closeWorkspace(ctx context.Context, ws string) bool {
+	err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
+	var he *HerdrError
+	if err == nil || (errors.As(err, &he) && he.Code == "workspace_not_found") {
+		return true
 	}
+	log.Printf("close workspace %s: %v", ws, err)
+	return false
 }
 
 // workerDead records a vanished agent while its original terminal is still available.
@@ -42,7 +47,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 			Text: w.Name + " 的 CLI 已退出，请查看原终端。", Ref: w.Name, Tone: "error", PaneID: w.PaneID})
 		return
 	}
-	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), tail))
+	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), tail), true)
 	sp.ingestLocked("worker", w.Thread, w.Name, msg, "", "", w.Name)
 }
 

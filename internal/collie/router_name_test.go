@@ -16,12 +16,13 @@ import (
 // fakeHerdr is a herdr server with workspaces and agents in memory. The
 // first `hidden` list calls answer empty, like a computer still reconnecting.
 type fakeHerdr struct {
-	mu     sync.Mutex
-	ws     map[string]string // id → label
-	panes  map[string]*fakePane
-	next   int
-	hidden int
-	calls  []string
+	mu           sync.Mutex
+	ws           map[string]string // id → label
+	panes        map[string]*fakePane
+	next         int
+	hidden       int
+	paneGetError *HerdrError
+	calls        []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 }
@@ -33,8 +34,9 @@ type fakePane struct {
 	screen, unfolded string
 	sentKeys         []string
 	// detection, when set, is what a "detection" read shows instead.
-	detection string
-	status    string // "" is idle
+	detection     string
+	status        string // "" is idle
+	launchPending bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
 	// prompts or Enters; quiet ones take a message without changing state.
@@ -141,7 +143,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if status == "" {
 			status = "idle"
 		}
-		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent_status": status, "interactive_ready": true, "state_change_seq": p.seq, "completion_seq": p.completionSeq}
+		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent_status": status, "interactive_ready": true, "launch_pending": p.launchPending, "state_change_seq": p.seq, "completion_seq": p.completionSeq}
 		if p.kind != "" {
 			v["agent"] = p.kind
 		}
@@ -195,6 +197,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{}, nil
 	case "pane.get":
+		if f.paneGetError != nil {
+			return nil, f.paneGetError
+		}
 		p := f.panes[str("pane_id")]
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
@@ -244,6 +249,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		p := f.panes[str("target")]
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}
+		}
+		if p.launchPending {
+			return nil, &HerdrError{Code: "agent_not_ready"}
 		}
 		if p.dropPrompts > 0 {
 			p.dropPrompts--

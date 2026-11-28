@@ -38,8 +38,8 @@ func (e *workerLaunchError) Error() string {
 func (e *workerLaunchError) Unwrap() error { return e.cause }
 
 var (
-	loginLaunchLine   = regexp.MustCompile(`(?i)^(?:not logged in · please run /login|you are not logged into antigravity\.?|(?:error: )?(?:your refresh token (?:was already used|has expired)|your access token could not be refreshed(?: because (?:your refresh token (?:was already used|has expired|was revoked)|you have since logged out)|\. please log out and sign in again))\b)`)
-	configLaunchLine  = regexp.MustCompile(`(?i)^(?:error: (?:unknown option |unexpected argument |(?:failed to load|error loading) (?:the )?config(?:uration)?\b|model provider .+ not found|account/gatewayOAuth/read failed: this chat uses model provider .+ no longer configured)|flags provided but not defined: |no conversation found with session ID: )`)
+	loginLaunchLine   = regexp.MustCompile(`(?i)^(?:(?:not logged in|invalid api key) · please run /login|you are not logged into antigravity\.?|(?:error: )?(?:your refresh token (?:was already used|has expired)|your access token could not be refreshed(?: because (?:your refresh token (?:was already used|has expired|was revoked)|you have since logged out)|\. please log out and sign in again))\b)`)
+	configLaunchLine  = regexp.MustCompile(`(?i)^(?:error: (?:unknown option |unexpected argument |(?:failed to load|error loading) (?:the )?config(?:uration)?\b|model provider .+ not found|account/\S+/read failed: this chat uses model provider .+ no longer configured)|flags provided but not defined: |no conversation found with session ID: )`)
 	missingLaunchLine = regexp.MustCompile(`(?i)^(?:\S+: (?:line \d+: )?command not found: \S+|\S+: (?:line \d+: )?(?:\S+: )?\S+: command not found|error: missing optional dependency @openai/codex-)`)
 )
 
@@ -99,13 +99,17 @@ func launchError(category string, err error) *workerLaunchError {
 
 // recordLaunchFailureLocked pins the event to the original pane, even if a
 // later worker reuses the same name.
-func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError) string {
+func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError, announce bool) string {
 	w.Status, w.Ended, w.Note = "failed", true, failure.Error()
-	text := fmt.Sprintf("%s · %s。 %s", w.Name, failure.Title, failure.Next)
-	sp.appendEntryLocked(&Entry{
-		ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: text,
-		At: time.Now(), Ref: w.Name, Tone: "error", PaneID: w.PaneID, Failure: &failure.launchFailure,
-	})
+	if announce {
+		text := fmt.Sprintf("%s · %s。 %s", w.Name, failure.Title, failure.Next)
+		sp.appendEntryLocked(&Entry{
+			ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: text,
+			At: time.Now(), Ref: w.Name, Tone: "error", PaneID: w.PaneID, Failure: &failure.launchFailure,
+		})
+	} else {
+		sp.changed()
+	}
 	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: collie show %s)\n%s",
 		w.Name, failure.Category, w.PaneID, w.Name, failure.Error())
 }
@@ -124,7 +128,7 @@ func launchErrorResponse(message string, err error, pane string) map[string]any 
 
 // Herdr can drop the agent name when the process exits, even though the pane
 // is still there. Only probe panes whose workers never completed a turn.
-func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[string]*Worker, live map[string]liveAgent, answered map[string]bool) {
+func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[string]*Worker, live map[string]liveAgent, answered map[string]bool) map[string]bool {
 	type candidate struct{ name, pane string }
 	var candidates []candidate
 	sp.mu.Lock()
@@ -136,20 +140,62 @@ func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[strin
 	}
 	sp.mu.Unlock()
 
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	ctx, cancel := context.WithTimeout(ctx, tickListWait)
 	defer cancel()
+	type probe struct {
+		candidate
+		shell bool
+	}
 	var checks sync.WaitGroup
-	shells := make(chan candidate, len(candidates))
+	results := make(chan probe, len(candidates))
 	for _, c := range candidates {
 		checks.Go(func() {
-			if p, err := sp.s.herdr.Pane(ctx, c.pane); err == nil && p.ID == c.pane && p.Agent == nil {
-				shells <- c
+			p, err := sp.s.herdr.Pane(ctx, c.pane)
+			var he *HerdrError
+			switch {
+			case err == nil && p.Agent == nil:
+				results <- probe{candidate: c, shell: true}
+			case err != nil && !(errors.As(err, &he) && he.Code == "pane_not_found"):
+				results <- probe{candidate: c}
 			}
 		})
 	}
 	checks.Wait()
-	close(shells)
-	for c := range shells {
-		live[c.name] = liveAgent{Pane: c.pane}
+	close(results)
+	unconfirmed := make(map[string]bool)
+	for result := range results {
+		if result.shell {
+			live[result.name] = liveAgent{Pane: result.pane}
+		} else {
+			unconfirmed[result.name] = true
+		}
+	}
+	return unconfirmed
+}
+
+// A quiet failure keeps the workspace ID until its computer can close it.
+func (w *Worker) launchCleanupPending() bool {
+	return w.Ended && w.Status == "failed" && w.PaneID == "" && w.WorkspaceID != ""
+}
+
+func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
+	sp.mu.Lock()
+	var pending []*Worker
+	for _, w := range sp.st.Workers {
+		if w.launchCleanupPending() && answered[w.Machine] {
+			pending = append(pending, w)
+		}
+	}
+	sp.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, tickListWait)
+	defer cancel()
+	for _, w := range pending {
+		if sp.closeWorkspace(ctx, w.WorkspaceID) {
+			sp.mu.Lock()
+			w.WorkspaceID = ""
+			sp.changed()
+			sp.mu.Unlock()
+		}
 	}
 }

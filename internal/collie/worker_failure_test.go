@@ -2,7 +2,9 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +21,8 @@ func TestClassifyLaunch(t *testing.T) {
 		{"Antigravity 1.5.19 invalid flag", "flags provided but not defined: -collie-invalid-flag\nUsage of agy:", "configuration", timeout},
 		{"Claude missing resume", "❯ claude --resume 0d1\nNo conversation found with session ID: 0d1\n❯", "configuration", timeout},
 		{"Codex invalid provider", "Error: Model provider `missing` not found", "configuration", timeout},
+		{"Codex removed provider", "Error: account/oauth/read failed: This chat uses model provider missing, which is no longer configured.", "configuration", timeout},
+		{"Claude invalid API key", "Invalid API key · Please run /login", "login", timeout},
 		{"Claude login", "  ⎿  Not logged in · Please run /login", "login", timeout},
 		{"Antigravity login", "You are not logged into Antigravity.", "login", timeout},
 		{"Codex token refresh", "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", "login", timeout},
@@ -41,13 +45,20 @@ func TestClassifyLaunch(t *testing.T) {
 
 func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 	f, sp, p := simAgent(t)
-	sp.st.Settings.Paused = true
 	w := &Worker{Name: "worker-1", Thread: mainThread, Status: "blocked", PaneID: "wA:p1",
 		WorkspaceID: "wA", Kind: "agy", CreatedAt: time.Now().Add(-time.Minute)}
 	sp.st.Workers[w.Name] = w
 	p.name, p.kind, p.sim = "", "", false
 	p.screen = "flags provided but not defined: -wrong\n" + strings.Repeat("usage line\n", 45)
 	brief := sp.Ingest("system", mainThread, routerName, "initial worker brief", "", w.Name, w.Name)
+
+	f.paneGetError = &HerdrError{Code: "timeout"}
+	sp.tick(context.Background())
+	if w.Ended || brief.Status != "queued" || len(brief.Targets) != 1 || brief.Targets[0] != w.Name {
+		t.Fatalf("uncertain pane lookup changed the worker or rerouted its brief: %+v, %+v", w, brief)
+	}
+	f.paneGetError = nil
+	sp.st.Settings.Paused = true
 
 	sp.tick(context.Background())
 	if w.Ended || sp.noAgent[w.Name].IsZero() {
@@ -61,5 +72,51 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 		event.Failure.Category != "configuration" || brief.Status != "ignored" ||
 		f.count("workspace.close") != 0 || f.count("agent.prompt") != 0 {
 		t.Fatalf("worker=%+v event=%+v brief=%+v", w, event, brief)
+	}
+}
+
+func TestSuperSpawnClassifiesInvalidRequests(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Workers["job"] = &Worker{Name: "job", Status: "idle"}
+	for _, tt := range []struct{ name, body string }{
+		{"missing task", `{"kind":"claude"}`},
+		{"invalid name", `{"kind":"claude","task":"work","name":"?!?"}`},
+		{"active name", `{"kind":"claude","task":"work","name":"job"}`},
+		{"resume absent", `{"kind":"claude","task":"work","resume":"missing"}`},
+		{"resume active", `{"kind":"claude","task":"work","resume":"job"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest("POST", "/api/super/spawn", strings.NewReader(tt.body))
+			w := httptest.NewRecorder()
+			sp.s.superSpawn(w, r)
+			var response struct {
+				Failure launchFailure `json:"launch_failure"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != 400 || response.Failure.Category != "configuration" || response.Failure.Next == "" {
+				t.Fatalf("want a classified validation error, got %d: %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestQuietLaunchCleanupWaitsForComputer(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	f.add("w1", "other", "", "", "/")
+	f.add("w2", "failed launch", "", "", "/")
+	w := &Worker{Name: "job", Status: "failed", Ended: true, WorkspaceID: "w2", Conv: "dedicated"}
+	sp.st.Workers[w.Name] = w
+
+	sp.finishLaunchCleanup(context.Background(), nil)
+	if !w.launchCleanupPending() || f.count("workspace.close") != 0 {
+		t.Fatal("attempted cleanup before the computer answered")
+	}
+	sp.finishLaunchCleanup(context.Background(), map[string]bool{"": true})
+	if w.launchCleanupPending() || f.ws["w2"] != "" || f.ws["w1"] != "other" || len(errorEntries(sp)) != 0 {
+		t.Fatalf("quiet cleanup left the wrong workspaces: %v, worker=%+v", f.ws, w)
 	}
 }
