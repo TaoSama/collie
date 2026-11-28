@@ -1,0 +1,155 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"regexp"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type launchFailure struct {
+	Category string `json:"category"`
+	Title    string `json:"title"`
+	Next     string `json:"next"`
+}
+
+type workerLaunchError struct {
+	launchFailure
+	cause error
+	tail  string
+}
+
+func (e *workerLaunchError) Error() string {
+	text := e.Title + "。 " + e.Next
+	if e.cause != nil {
+		text += "\n" + e.cause.Error()
+	}
+	if e.tail != "" {
+		text += "\nTerminal:\n" + e.tail
+	}
+	return text
+}
+
+func (e *workerLaunchError) Unwrap() error { return e.cause }
+
+var (
+	loginLaunchLine   = regexp.MustCompile(`(?i)^(?:not logged in · please run /login|you are not logged into antigravity\.?|(?:error: )?(?:your refresh token (?:was already used|has expired)|your access token could not be refreshed(?: because (?:your refresh token (?:was already used|has expired|was revoked)|you have since logged out)|\. please log out and sign in again))\b)`)
+	configLaunchLine  = regexp.MustCompile(`(?i)^(?:error: (?:unknown option |unexpected argument |(?:failed to load|error loading) (?:the )?config(?:uration)?\b|model provider .+ not found|account/gatewayOAuth/read failed: this chat uses model provider .+ no longer configured)|flags provided but not defined: |no conversation found with session ID: )`)
+	missingLaunchLine = regexp.MustCompile(`(?i)^(?:\S+: (?:line \d+: )?command not found: \S+|\S+: (?:line \d+: )?(?:\S+: )?\S+: command not found|error: missing optional dependency @openai/codex-)`)
+)
+
+func classifyLaunch(err error, tail string) *workerLaunchError {
+	e := &workerLaunchError{cause: err, tail: tail}
+	var herdr *HerdrError
+	var network *net.OpError
+	var known *workerLaunchError
+	switch {
+	case errors.As(err, &known):
+		return known
+	case errors.As(err, &herdr) && herdr.Code == "machine_offline":
+		e.Category = "retry"
+	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET),
+		errors.As(err, &network) && network.Timeout():
+		e.Category = "retry"
+	case nameTaken(err):
+		e.Category = "configuration"
+	}
+	lines := strings.Split(tail, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.Trim(strings.TrimSpace(lines[i]), "│┃⎿ ")
+		switch {
+		case loginLaunchLine.MatchString(line):
+			e.Category = "login"
+		case configLaunchLine.MatchString(line):
+			e.Category = "configuration"
+		case missingLaunchLine.MatchString(line):
+			e.Category = "unavailable"
+		default:
+			continue
+		}
+		break
+	}
+	e.launchFailure = launchAdvice(e.Category)
+	return e
+}
+
+func launchAdvice(category string) launchFailure {
+	switch category {
+	case "login":
+		return launchFailure{category, "需要重新登录", "在启动会话的电脑上登录该 CLI，完成后重新派发任务。"}
+	case "configuration":
+		return launchFailure{category, "启动配置或参数有误", "按终端提示修正配置、启动参数或会话 ID，再重新派发任务。"}
+	case "unavailable":
+		return launchFailure{category, "CLI 程序不可用", "在启动会话的电脑上检查 CLI 安装和 PATH，或换一台已安装该 CLI 的电脑。"}
+	case "retry":
+		return launchFailure{category, "启动暂时失败，可以重试", "确认目标电脑和 herdr 已恢复连接，再重试派发。"}
+	default:
+		return launchFailure{"unknown", "启动失败，原因待核对", "请让 Router 检查原会话和终端输出，确认原因后再处理。"}
+	}
+}
+
+func launchError(category string, err error) *workerLaunchError {
+	return &workerLaunchError{launchFailure: launchAdvice(category), cause: err}
+}
+
+// recordLaunchFailureLocked pins the event to the original pane, even if a
+// later worker reuses the same name.
+func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError) string {
+	w.Status, w.Ended, w.Note = "failed", true, failure.Error()
+	text := fmt.Sprintf("%s · %s。 %s", w.Name, failure.Title, failure.Next)
+	sp.appendEntryLocked(&Entry{
+		ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: text,
+		At: time.Now(), Ref: w.Name, Tone: "error", PaneID: w.PaneID, Failure: &failure.launchFailure,
+	})
+	return fmt.Sprintf("worker %s failed to start (category: %s; pane: %s; details: collie show %s)\n%s",
+		w.Name, failure.Category, w.PaneID, w.Name, failure.Error())
+}
+
+func launchErrorResponse(message string, err error, pane string) map[string]any {
+	response := map[string]any{"error": message}
+	var failure *workerLaunchError
+	if errors.As(err, &failure) {
+		response["launch_failure"] = failure.launchFailure
+	}
+	if pane != "" {
+		response["pane_id"] = pane
+	}
+	return response
+}
+
+// Herdr can drop the agent name when the process exits, even though the pane
+// is still there. Only probe panes whose workers never completed a turn.
+func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[string]*Worker, live map[string]liveAgent, answered map[string]bool) {
+	type candidate struct{ name, pane string }
+	var candidates []candidate
+	sp.mu.Lock()
+	for name, w := range settled {
+		if _, ok := live[name]; !ok && !w.Ended && w.PaneID != "" && answered[w.Machine] &&
+			w.CompletionSeq == 0 && w.ReportAt.IsZero() {
+			candidates = append(candidates, candidate{name, w.PaneID})
+		}
+	}
+	sp.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	var checks sync.WaitGroup
+	shells := make(chan candidate, len(candidates))
+	for _, c := range candidates {
+		checks.Go(func() {
+			if p, err := sp.s.herdr.Pane(ctx, c.pane); err == nil && p.ID == c.pane && p.Agent == nil {
+				shells <- c
+			}
+		})
+	}
+	checks.Wait()
+	close(shells)
+	for c := range shells {
+		live[c.name] = liveAgent{Pane: c.pane}
+	}
+}

@@ -111,11 +111,9 @@ func (s *Server) state(ctx context.Context) PaneState {
 		}
 		if v.IsAgent {
 			v.Status = s.seen.status(p.ID, v.Status)
-		}
-		if v.IsAgent && s.waiting(p.ID, v.Status) {
-			v.Status = "waiting"
-		}
-		if v.IsAgent {
+			if activity := s.paneActivity(p.ID, v.Kind, v.Status); activity != "" {
+				v.Status = activity
+			}
 			st.Agents = append(st.Agents, v)
 		} else {
 			v.Status = "shell"

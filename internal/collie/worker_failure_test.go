@@ -1,0 +1,65 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClassifyLaunch(t *testing.T) {
+	timeout := &HerdrError{Code: "timeout", Message: "timed out waiting for agent startup"}
+	tests := []struct {
+		name, tail, category string
+		err                  error
+	}{
+		{"Claude 2.1.302 invalid flag", "error: unknown option '--collie-invalid-flag'", "configuration", timeout},
+		{"Codex 0.172.0 invalid flag", "error: unexpected argument '--collie-invalid-flag' found\n\nUsage: codex [OPTIONS] [PROMPT]", "configuration", timeout},
+		{"Antigravity 1.5.19 invalid flag", "flags provided but not defined: -collie-invalid-flag\nUsage of agy:", "configuration", timeout},
+		{"Claude missing resume", "❯ claude --resume 0d1\nNo conversation found with session ID: 0d1\n❯", "configuration", timeout},
+		{"Codex invalid provider", "Error: Model provider `missing` not found", "configuration", timeout},
+		{"Claude login", "  ⎿  Not logged in · Please run /login", "login", timeout},
+		{"Antigravity login", "You are not logged into Antigravity.", "login", timeout},
+		{"Codex token refresh", "Your access token could not be refreshed because your refresh token was already used. Please log out and sign in again.", "login", timeout},
+		{"missing command", "zsh: command not found: claude", "unavailable", timeout},
+		{"missing package", "throw new Error(\nError: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex\n    at findCodexExecutable", "unavailable", timeout},
+		{"explicit disconnect", "", "retry", &HerdrError{Code: "machine_offline", Message: "offline"}},
+		{"timeout with explicit config error", "error: unknown option '--oops'", "configuration", context.DeadlineExceeded},
+		{"unrecognized timeout", "Error: could not start", "unknown", timeout},
+		{"unrecognized message", "❯ check if the command is not logged in", "unknown", timeout},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyLaunch(tt.err, tt.tail)
+			if got.Category != tt.category || got.Next == "" || !strings.Contains(got.Error(), tt.tail) || !errors.Is(got, tt.err) {
+				t.Fatalf("failure = %+v, want category %q and the original error and terminal output", got, tt.category)
+			}
+		})
+	}
+}
+
+func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
+	f, sp, p := simAgent(t)
+	sp.st.Settings.Paused = true
+	w := &Worker{Name: "worker-1", Thread: mainThread, Status: "blocked", PaneID: "wA:p1",
+		WorkspaceID: "wA", Kind: "agy", CreatedAt: time.Now().Add(-time.Minute)}
+	sp.st.Workers[w.Name] = w
+	p.name, p.kind, p.sim = "", "", false
+	p.screen = "flags provided but not defined: -wrong\n" + strings.Repeat("usage line\n", 45)
+	brief := sp.Ingest("system", mainThread, routerName, "initial worker brief", "", w.Name, w.Name)
+
+	sp.tick(context.Background())
+	if w.Ended || sp.noAgent[w.Name].IsZero() {
+		t.Fatalf("the shell should first be observed: %+v", w)
+	}
+	sp.noAgent[w.Name] = time.Now().Add(-time.Minute)
+	sp.tick(context.Background())
+
+	event := sp.st.Entries[len(sp.st.Entries)-1]
+	if !w.Ended || w.Status != "failed" || event.PaneID != w.PaneID || event.Failure == nil ||
+		event.Failure.Category != "configuration" || brief.Status != "ignored" ||
+		f.count("workspace.close") != 0 || f.count("agent.prompt") != 0 {
+		t.Fatalf("worker=%+v event=%+v brief=%+v", w, event, brief)
+	}
+}

@@ -13,22 +13,13 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-// paneTail is the last non-blank lines on a pane's screen ("" if unreadable).
+// paneTail includes the diagnostic above a CLI's usage text.
 func (sp *Super) paneTail(ctx context.Context, pane string) string {
-	res, err := sp.s.herdr.Read(ctx, pane, "recent_unwrapped", "text", 40)
+	res, err := sp.s.herdr.Read(ctx, pane, "recent_unwrapped", "text", 80)
 	if err != nil {
 		return ""
 	}
-	var keep []string
-	for _, l := range strings.Split(res.Text, "\n") {
-		if l = strings.TrimRight(l, " "); strings.TrimSpace(l) != "" {
-			keep = append(keep, l)
-		}
-	}
-	if len(keep) > 12 {
-		keep = keep[len(keep)-12:]
-	}
-	return strings.Join(keep, "\n")
+	return strings.TrimRight(res.Text, "\n")
 }
 
 // closeWorkspace closes a herdr workspace, logging a failure.
@@ -38,43 +29,21 @@ func (sp *Super) closeWorkspace(ctx context.Context, ws string) {
 	}
 }
 
-// workerSettled turns a worker reaching done/blocked into a router trigger,
-// carrying a short summary from the worker's transcript or screen.
-// workerDead tells the router that a worker's agent isn't running, with what
-// its screen says (usually the error it died with).
+// workerDead records a vanished agent while its original terminal is still available.
 func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	tail := sp.paneTail(ctx, w.PaneID)
-	// Its screen is in the messages below; the shell it left goes.
-	if w.WorkspaceID != "" {
-		sp.closeWorkspace(ctx, w.WorkspaceID)
-	}
-	why := deathReason(tail)
-	log.Printf("worker %s: no agent in its pane %s; marked failed: %s", w.Name, w.PaneID, why)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
-		"worker %s failed: %s isn't running in its pane (it never started, or it quit), so its task was not delivered. Last lines on its screen:\n%s\nFix the cause or tell the human; spawn a new worker to retry.",
-		w.Name, w.Kind, tail), "", "", w.Name)
-	// The Router retries it or tells the human; the spawn line shows it ended.
-}
-
-// deathReason picks the line that says why: "Error: …" over a stack frame
-// like "throw new Error(".
-func deathReason(screen string) string {
-	var loose string
-	for _, l := range strings.Split(screen, "\n") {
-		t := strings.TrimSpace(l)
-		low := strings.ToLower(t)
-		if strings.Contains(low, "error:") || strings.HasPrefix(low, "fatal") || strings.Contains(low, "panic:") ||
-			strings.Contains(low, "command not found") || strings.Contains(low, "no such file") ||
-			strings.HasPrefix(low, "no conversation found") {
-			return t
-		}
-		if loose == "" && strings.Contains(low, "error") {
-			loose = t
-		}
+	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
+		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
+			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
+			w.Name, w.Kind, tail), "", "", w.Name)
+		sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, At: time.Now(),
+			Text: w.Name + " 的 CLI 已退出，请查看原终端。", Ref: w.Name, Tone: "error", PaneID: w.PaneID})
+		return
 	}
-	return loose
+	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), tail))
+	sp.ingestLocked("worker", w.Thread, w.Name, msg, "", "", w.Name)
 }
 
 func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {

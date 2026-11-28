@@ -96,11 +96,11 @@ func (s *Server) agentMissing(machine, kind string) error {
 		if findBin(kind, s.home) != "" {
 			return nil
 		}
-		return fmt.Errorf("这台电脑上没装 %s（找不到 %s 命令）", name, kind)
+		return launchError("unavailable", fmt.Errorf("这台电脑上没装 %s（找不到 %s 命令）", name, kind))
 	}
 	m, err := s.herdr.machine(machine)
 	if err != nil || m.Agents == nil || slices.Contains(m.Agents, kind) {
 		return nil
 	}
-	return fmt.Errorf("%s 上没装 %s（找不到 %s 命令）", m.Name, name, kind)
+	return launchError("unavailable", fmt.Errorf("%s 上没装 %s（找不到 %s 命令）", m.Name, name, kind))
 }
