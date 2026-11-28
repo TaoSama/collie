@@ -95,39 +95,34 @@ func plainClaudeEffort(screen string) string {
 	return claudeEffortSGR.ReplaceAllString(screen, "")
 }
 
-// Herdr's ANSI snapshot paints an empty cursor cell in reverse video.
-// A suggestion after that cell is dimmed. An ordinary draft can also have
-// the cursor at its start, so keep any text with normal styling.
+// Herdr draws the cursor as one reversed cell. A plain character at the
+// cursor can start a suggestion only when followed by dim or gray text.
 func claudeEffortSuggestion(raw string) bool {
 	_, input, ok := strings.Cut(raw, "❯")
 	if !ok {
 		return false
 	}
-	var dim, reverse, cursor bool
-	start := 0
-	for _, match := range claudeEffortSGR.FindAllStringSubmatchIndex(input, -1) {
-		text := input[start:match[0]]
-		if !cursor && reverse && utf8.RuneCountInString(text) == 1 &&
-			(strings.TrimSpace(text) == "" || dim) {
+	cells := parseScreenLine(input)
+	var cursor, needsSuggestion bool
+	for i, cell := range cells {
+		blank := strings.TrimSpace(input[cell.start:cell.end]) == ""
+		faded := cell.dim || cell.gray
+		if !cursor && cell.inverse {
+			if i+1 < len(cells) && cells[i+1].inverse {
+				return false
+			}
 			cursor = true
-		} else if strings.TrimSpace(text) != "" && (!cursor || !dim || reverse) {
-			return false
+			needsSuggestion = !blank && !faded
+			continue
 		}
-		switch input[match[2]:match[3]] {
-		case "", "0":
-			dim, reverse = false, false
-		case "2", "90", "38;5;8":
-			dim = true
-		case "22", "39":
-			dim = false
-		case "7":
-			reverse = true
-		case "27":
-			reverse = false
+		if !blank {
+			if !cursor || cell.inverse || !faded {
+				return false
+			}
+			needsSuggestion = false
 		}
-		start = match[1]
 	}
-	return cursor && (strings.TrimSpace(input[start:]) == "" || dim && !reverse)
+	return cursor && !needsSuggestion
 }
 
 func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
