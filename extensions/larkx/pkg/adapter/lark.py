@@ -643,7 +643,9 @@ class Feishu:
                 continue
             people = {str(k): v for k, v in (r.get("chatters") or {}).items()}
             for uid in batch:
-                person = people.get(uid) or {}
+                person = people.get(uid)
+                if not person:
+                    continue
                 picture = picture_url(person.get("avatar") or {})
                 if picture or names.peek("pic:" + uid) is None:
                     names.put("pic:" + uid, picture)

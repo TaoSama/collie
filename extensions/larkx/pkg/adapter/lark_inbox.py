@@ -122,14 +122,19 @@ class Inbox:
             return {"messages": adapter.history.recent(chat)}
         emojis = READ_POOL.submit(adapter.emojis)
         mru = READ_POOL.submit(self._recent_emoji)
-        history = adapter.history
-        messages = history.recent(chat)
-        self.enrich_reactions(chat, messages)
-        return {"messages": messages, "lark": {
-            "topic_mode": history.topic_mode(chat),
-            "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.result().items()],
-            "recent_emoji": mru.result(),
-        }}
+        try:
+            history = adapter.history
+            messages = history.recent(chat)
+            self.enrich_reactions(chat, messages)
+            return {"messages": messages, "lark": {
+                "topic_mode": history.topic_mode(chat),
+                "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.result().items()],
+                "recent_emoji": mru.result(),
+            }}
+        except Exception:
+            emojis.cancel()
+            mru.cancel()
+            raise
 
     def _recent_emoji(self):
         with self.mru_lock:

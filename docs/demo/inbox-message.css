@@ -311,7 +311,7 @@
   margin-bottom: 10px; border: var(--bw) solid var(--line); border-radius: calc(13px * var(--round));
   background: var(--bg); min-width: 0; transition: background .35s;
 }
-.conv-card:not(.lark-topic-conv) .lark-topic-card {
+.conv-card:not(.lark-topic-conv) .lark-topic-list:not(:has([data-unread-anchor])) .lark-topic-card {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 120px;
 }
