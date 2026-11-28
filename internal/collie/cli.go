@@ -412,13 +412,14 @@ func cliTimer(args []string) error {
 		fs := flag.NewFlagSet("timer add", flag.ExitOnError)
 		thread := fs.String("thread", mainThread, "thread the timer fires into")
 		to := fs.String("to", "", "worker to wake (default: router)")
+		force := cliTextFlags(fs, "timer add SCHEDULE")
 		if err := parseArgs(fs, args[1:]); err != nil {
 			return err
 		}
 		if fs.NArg() == 0 {
 			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" [<text> | -]`)
 		}
-		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), false)
+		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 		if err != nil {
 			return err
 		}
@@ -431,13 +432,14 @@ func cliHook(args []string) error {
 	fs := flag.NewFlagSet("hook", flag.ExitOnError)
 	thread := fs.String("thread", "", "thread id")
 	from := fs.String("from", "", "sender")
+	force := cliTextFlags(fs, "hook SOURCE")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() == 0 {
 		return fmt.Errorf("usage: collie hook <source> [<text> | -]")
 	}
-	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), false)
+	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
 		return err
 	}

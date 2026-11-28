@@ -18,20 +18,25 @@ func cliTextFlags(fs *flag.FlagSet, command string) *bool {
 	return fs.Bool("force", false, "send positional text even if it contains a shell diagnostic")
 }
 
-// Match shell diagnostics, including the local command-not-found handler's
-// output, embedded in text. Bare phrases like "command not found" are prose.
-const shellCommand = `[-./\w\pL\pN]+`
+// Require a word character so punctuation alone is not a command name.
+const shellCommand = `[-./~@+:]*[\pL\pN_][-./~@+:\pL\pN_]*`
+const shellMissing = `(?:command not found|[Nn]o such file or directory)`
 
+// Match shell diagnostics embedded in text, including the local handler's output.
 var shellDiagnostic = regexp.MustCompile(`未找到命令：[ \t]*` + shellCommand +
-	`|\bbash: (?:line [0-9]+: )?` + shellCommand + `: command not found\b` +
-	`|\bzsh:(?:[0-9]+:)? (?:(?:command not found|no such file or directory): ` + shellCommand +
-	`|` + shellCommand + `: (?:command not found|no such file or directory)\b)`)
+	`|\bbash: (?:line [0-9]+: )?` + shellCommand + `: ` + shellMissing + `\b` +
+	`|\bzsh:(?:[0-9]+:)? (?:` + shellMissing + `: ` + shellCommand +
+	`|` + shellCommand + `: ` + shellMissing + `\b)` +
+	`|\b(?:sh|dash): (?:[0-9]+: )?` + shellCommand + `: not found\b`)
 
 // textArg joins body words or reads stdin when given "-" or no body on a pipe.
 func textArg(args []string, in io.Reader, tty, checkArg bool) (string, error) {
 	t := strings.Join(args, " ")
-	fromStdin := in != nil && (t == "-" || (t == "" && !tty))
+	fromStdin := t == "-" || (t == "" && !tty && in != nil)
 	if fromStdin {
+		if in == nil {
+			return "", fmt.Errorf("stdin is unavailable")
+		}
 		b, err := io.ReadAll(in)
 		if err != nil {
 			return "", err
