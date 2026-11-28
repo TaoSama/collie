@@ -98,6 +98,11 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 		h.cat[m.ID] = m
 	}
 	h.loadMarketInstalled()
+	for _, m := range scanLocalExts(home) {
+		if h.cat[m.ID] == nil {
+			h.cat[m.ID] = m
+		}
+	}
 	var sets []ExtSetting
 	if raw := h.store.kv("ext_settings"); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &sets); err != nil {

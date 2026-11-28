@@ -73,11 +73,7 @@ func (wb *workbench) snapshotDue() {
 	wb.lastCheck.Store(now.Unix())
 	go func() {
 		defer wb.snapping.Store(false)
-		wb.saveMu.Lock()
-		if err := wb.writeIndex(); err != nil {
-			log.Printf("workbench: index: %v", err)
-		}
-		wb.saveMu.Unlock()
+		wb.refreshIndex()
 		due := wb.due(now)
 		if len(due) == 0 {
 			return
@@ -232,6 +228,17 @@ func (wb *workbench) purge(id string) error {
 		}
 	}
 	return nil
+}
+
+func (wb *workbench) refreshIndex() {
+	if wb == nil {
+		return
+	}
+	wb.saveMu.Lock()
+	defer wb.saveMu.Unlock()
+	if err := wb.writeIndex(); err != nil {
+		log.Printf("workbench: index: %v", err)
+	}
 }
 
 // writeIndex lists the modules shared with agents for the dream (and for

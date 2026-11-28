@@ -101,6 +101,8 @@ type workbench struct {
 	tickets map[string]wbActionTicket // pending browser confirmations
 	checked map[string]wbCheck        // module → its last snapshot attempt
 
+	executing sync.Map // module IDs with an action in flight
+
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
 
 	snapping  atomic.Bool

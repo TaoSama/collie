@@ -193,6 +193,11 @@ func (s *Server) wbExecute(w http.ResponseWriter, r *http.Request) {
 		wbActionUnavailable(w)
 		return
 	}
+	if _, busy := s.sup.wb.executing.LoadOrStore(id, struct{}{}); busy {
+		writeJSON(w, 409, map[string]string{"error": "此模块已有操作正在执行，请刷新状态后再试"})
+		return
+	}
+	defer s.sup.wb.executing.Delete(id)
 	ctx, cancel := context.WithTimeout(r.Context(), wbFetchTimeout)
 	defer cancel()
 	var result extproto.WorkbenchActionResult

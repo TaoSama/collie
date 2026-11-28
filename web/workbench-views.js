@@ -77,12 +77,22 @@
 
     const findAction = (entry, id) => [...entry.main.querySelectorAll("[data-wb-action]")].find((button) => button.dataset.wbAction === id);
 
-    function actionResult(entry, message) {
-      if (entry !== current) return;
+    function setReport(entry, message) {
       entry.report = message;
       const result = entry.main.querySelector(".wb-action-result");
       result.textContent = message;
-      result.hidden = false;
+      result.hidden = !message;
+    }
+
+    function reloadView() {
+      if (!current) return;
+      setReport(current, "");
+      return refresh(current, true);
+    }
+
+    function actionResult(entry, message) {
+      if (entry !== current) return;
+      setReport(entry, message);
       return refresh(entry, true);
     }
 
@@ -133,6 +143,7 @@
             <p class="muted" role="status"></p>
             <div class="wb-frame-links"><button type="button" class="btn" data-wb-reload>重新加载</button>
               <button type="button" class="btn primary" data-wb-open>新标签打开</button>
+              <button type="button" class="btn" data-wb-show-frame hidden>仍然显示页面</button>
               ${m.hub_login ? `<a class="btn" href="${esc(m.url)}" target="_blank" rel="noopener noreferrer">打开原站</a>` : ""}</div>
           </div>
         </div>
@@ -150,7 +161,8 @@
       const frame = page.querySelector("iframe"), area = frame.parentElement;
       const fallback = page.querySelector(".wb-frame-fallback");
       const fit = page.querySelector("[data-wb-fit]"), full = page.querySelector("[data-wb-full]");
-      let timer, attempt = 0, loaded = false;
+      const showFrame = fallback.querySelector("[data-wb-show-frame]");
+      let timer, diagnosis, attempt = 0, loaded = false;
       function resize() {
         const width = area.clientWidth;
         if (!width) return;
@@ -167,12 +179,37 @@
       function showFallback(message) {
         clearTimeout(timer);
         fallback.querySelector("p").textContent = message;
+        showFrame.hidden = !frame.hasAttribute("src");
         fallback.hidden = false;
         frame.hidden = true;
       }
 
+      async function diagnose(message) {
+        showFallback(message);
+        if (m.hub_login || !frame.hasAttribute("src")) return;
+        diagnosis?.abort();
+        const request = new AbortController();
+        diagnosis = request;
+        try {
+          const p = await api("/api/wb/probe", { body: { url: m.url }, signal: request.signal });
+          if (diagnosis === request && p.embed === "tab" && /^(CSP|X-Frame-Options)/.test(p.reason)) {
+            fallback.querySelector("p").textContent = "Hub 匿名检测：" + p.reason;
+          }
+        } catch (err) {
+          if (diagnosis === request) fallback.querySelector("p").textContent = message + " Hub 暂时无法检测。";
+        } finally {
+          if (diagnosis === request) diagnosis = null;
+        }
+      }
+
+      function stopDiagnosis() {
+        diagnosis?.abort();
+        diagnosis = null;
+      }
+
       async function reload() {
         const mine = ++attempt;
+        stopDiagnosis();
         clearTimeout(timer);
         fallback.hidden = true;
         frame.hidden = false;
@@ -184,14 +221,10 @@
         try {
           const url = m.hub_login ? await enterURL(m) : m.url;
           if (!page.isConnected || mine !== attempt) return;
-          timer = setTimeout(() => showFallback("等待超时。可以重试或打开原网页检查连接。"), 12000);
+          timer = setTimeout(() => diagnose("等待超时。可以重试或打开原网页检查连接。"), 12000);
           frame.src = url;
-          if (!m.hub_login) {
-            const p = await api("/api/wb/probe", { body: { url: m.url } });
-            if (page.isConnected && mine === attempt && p.embed === "tab" && /^(CSP|X-Frame-Options)/.test(p.reason)) showFallback(p.reason);
-          }
         } catch (err) {
-          if (page.isConnected && mine === attempt && m.hub_login) showFallback(err.message);
+          if (page.isConnected && mine === attempt) showFallback(err.message);
         }
       }
       frame.addEventListener("load", () => {
@@ -215,7 +248,13 @@
           resize();
         }
         if (t === full) fullscreen(!page.classList.contains("wb-fullscreen"));
-        if (t?.hasAttribute("data-wb-frame-help")) showFallback(loaded ? "检查网络或登录状态，也可以在新标签打开。" : "正在等待网页响应，可以重试或在新标签打开。");
+        if (t?.hasAttribute("data-wb-frame-help")) diagnose(loaded ? "检查网络或登录状态，也可以在新标签打开。" : "正在等待网页响应，可以重试或在新标签打开。");
+        if (t === showFrame) {
+          stopDiagnosis();
+          fallback.hidden = true;
+          frame.hidden = false;
+          frame.focus();
+        }
       });
       function escape(event) {
         if (event.key !== "Escape" || !page.classList.contains("wb-fullscreen") || document.querySelector("dialog[open]")) return;
@@ -224,10 +263,10 @@
       }
       document.addEventListener("keydown", escape);
       reload();
-      return { reload, close() { attempt++; clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
+      return { reload, close() { attempt++; stopDiagnosis(); clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
     }
 
-    return { states, confirm, showExtension, hideExtension, reload: () => current && refresh(current), action, frameHTML, mountFrame };
+    return { states, confirm, showExtension, hideExtension, reload: reloadView, action, frameHTML, mountFrame };
   }
 
   window.collieWorkbenchViews = { mount };
