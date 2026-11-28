@@ -8,14 +8,14 @@
 .inbox-split {
   flex: 1;
   min-height: 0;
-  grid-template-columns: 152px minmax(264px, 320px) minmax(0, 1fr);
+  grid-template-columns: 152px minmax(264px, 368px) minmax(0, 1fr);
   align-items: stretch;
 }
 .inbox-chs { align-self: start; }
 @media (max-width: 1180px) {
   .auto-body:has(> .inbox-split) { padding: 12px 12px 14px; }
   .inbox-split {
-    grid-template-columns: minmax(220px, 256px) minmax(0, 1fr);
+    grid-template-columns: minmax(220px, 300px) minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
     gap: 10px;
   }

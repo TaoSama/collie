@@ -1369,7 +1369,7 @@
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
-  const ICON_PIN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path class="pin-body" d="M9.5 3.5h5v5l3 3v2h-11v-2l3-3z"/><path d="M8.5 3.5h7M12 13.5v7"/></svg>`;
+  const ICON_PIN = collieIcons.svg("pin");
   let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0, superJumpHiding = false;
   const SUPER_JUMP_DIST = 160;
 
@@ -3535,6 +3535,17 @@
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
+  const inboxList = collieInboxList.bind($("#auto-body"), {
+    data: () => autoData.inbox, api, toast,
+    draw: () => { if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox); },
+    commit: async (id, change) => {
+      if (autoInflight.inbox) {
+        try { await autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
+      }
+      const r = autoData.inbox;
+      if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
+    },
+  });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
   collieInboxLark.init(esc);
@@ -3959,6 +3970,7 @@
         (focusedLink ? row?.querySelector(`a[href="${CSS.escape(focusedLink)}"]`) : row?.querySelector("button"))?.focus({ preventScroll: true });
       }
     } else if (tab === "inbox") {
+      r = inboxList.present(r);
       syncInboxChrome();
       // Do not clobber active typing in the search bar or bottom composer on background poll.
       const active = document.activeElement;
@@ -3974,16 +3986,27 @@
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const atBottom = msgs && (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48);
       const prevTop = msgs ? msgs.scrollTop : 0;
-      if (sig !== body._sig && !typingSearch && !lockDock) {
+      if (sig !== body._sig && !typingSearch && !lockDock && !inboxList.tracking()) {
         // The list keeps its place while it shows the same channel, filter and query.
         const place = JSON.stringify([inboxChannel, inboxSubs[inboxChannel], inboxQuery]);
         const listTop = body._place === place ? body.querySelector(".inbox-list")?.scrollTop || 0 : 0;
+        const focusedRow = active?.closest(".inbox-row");
+        const focusedAction = active?.dataset.inboxRowAct;
+        const neighbor = focusedRow?.parentElement.nextElementSibling || focusedRow?.parentElement.previousElementSibling;
         body._sig = sig; body._dsig = dsig; body._place = place;
         body.innerHTML = collieExt.inboxHTML(r, inboxCur, inboxDetail, inboxChannel, inboxSubs[inboxChannel], {
           query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen, detailOpts: dOpts,
         });
         const list = body.querySelector(".inbox-list");
         if (list) list.scrollTop = listTop;
+        if (focusedRow) {
+          const findRow = (id) => list?.querySelector(`[data-conv="${CSS.escape(id)}"]`);
+          const row = findRow(focusedRow.dataset.conv);
+          const next = neighbor?.querySelector(".inbox-row");
+          const target = row?.querySelector(`[data-inbox-row-act="${focusedAction}"]`) || row?.querySelector(".inbox-open")
+            || (next && findRow(next.dataset.conv)?.querySelector(".inbox-open")) || body.querySelector(".inbox-chip.on, .inbox-ch.on");
+          target?.focus({ preventScroll: true });
+        }
         for (const on of body.querySelectorAll(".inbox-chs .on, .inbox-chips .on")) {
           const row = on.parentElement;
           if (row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, on.offsetLeft - row.offsetLeft - 8);
@@ -4939,7 +4962,9 @@
     }
     const row = e.target.closest("[data-conv]");
     if (row && !e.target.closest("a")) {
-      openInboxConv(row.dataset.conv);
+      const act = e.target.closest("[data-inbox-row-act]");
+      if (act) inboxList.act(row.dataset.conv, act.dataset.inboxRowAct);
+      else openInboxConv(row.dataset.conv);
       return;
     }
     const b = e.target.closest("button");
@@ -4966,7 +4991,7 @@
       inboxChannel = b.dataset.inboxChannel; store.set("inboxChannel", inboxChannel);
       // Clear stale detail if the open conversation does not belong to the new channel view (UX-07).
       if (inboxCur) {
-        const shownNow = collieExt.inboxShown(autoData.inbox, inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches);
+        const shownNow = collieExt.inboxShown(inboxList.present(autoData.inbox), inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches);
         if (!shownNow.some((c) => c.id === inboxCur)) { inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxLark.reset(); }
       }
       syncInboxChrome();
@@ -4977,7 +5002,7 @@
       inboxSubs = { ...inboxSubs, [inboxChannel]: b.dataset.inboxSub }; store.set("inboxSubs", inboxSubs); drawAuto(autoData.inbox); return;
     }
     if (b.hasAttribute("data-inbox-read-all")) {
-      const r = autoData.inbox, ids = collieExt.inboxShown(r, inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches).filter((c) => c.unread > 0);
+      const r = inboxList.present(autoData.inbox), ids = collieExt.inboxShown(r, inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches).filter((c) => c.unread > 0);
       const back = [...new Set(ids.filter((c) => r?.read_back?.[c.ext]).map((c) => c.label))];
       if (back.length && !(await ask({ title: `把 ${ids.length} 个会话标为已读？`, text: `${back.join("、")}里也会标为已读（接入里开着「同步为已读」）。`, ok: "全部已读" }))) return;
       busy(b);
@@ -5176,7 +5201,7 @@
     }
   });
   function drawInboxSearchRows() {
-    const r = autoData.inbox, ul = $("#inbox-rows");
+    const r = inboxList.present(autoData.inbox), ul = $("#inbox-rows");
     if (!ul || !r) return;
     const sub = inboxSubs[inboxChannel];
     ul.innerHTML = collieExt.inboxListRowsHTML(r, inboxCur, inboxChannel, sub, inboxQuery, inboxSearchMatches);

@@ -492,8 +492,9 @@ const MReadMark = "connector.read.mark"
 
 // ReadChats is the params of connector.read.state and connector.read.mark.
 type ReadChats struct {
-	Contribution string   `json:"contribution,omitempty"`
-	Chats        []string `json:"chats"`
+	Contribution string         `json:"contribution,omitempty"`
+	Chats        []string       `json:"chats"`
+	MaxUnread    map[string]int `json:"max_unread,omitempty"` // mark only: skip chats with more unread messages
 }
 
 // ReadStates is connector.read.state's result: the chats it could read,

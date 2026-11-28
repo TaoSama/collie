@@ -733,8 +733,18 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         inboxMsgs[c.id]?.some((m) => (c.on || m.ref) && m.text.toLowerCase().includes(query))).map((c) => c.id) : [];
       return json({ matches });
     }
+    if (p === "/api/inbox/pin" && method === "POST") {
+      const c = inboxConvs.find((x) => x.id === body.id);
+      if (!c) return json({ error: "没有这个会话" }, 404);
+      c.pinned = body.pinned;
+      return json({ pinned: c.pinned });
+    }
     if (p === "/api/inbox/read" && method === "POST") {
       const cs = inboxConvs.filter((x) => body.ids.includes(x.id));
+      const pos = body.if_current;
+      if (pos && !cs.some((c) => c.last_at === pos.last_at && (c.unread || 0) === pos.unread && (c.app_unread || 0) === pos.app_unread)) {
+        return json({ error: "会话有新的未读状态，请重试" }, 409);
+      }
       for (const c of cs) { c.unread = 0; c.at_me = false; }
       return json({ read: cs.length });
     }

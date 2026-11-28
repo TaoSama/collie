@@ -546,10 +546,11 @@ class Feishu:
                     self.msg_chat.popitem(last=False)
         return {self.msg_chat.get(i) for i in ids} - {"", None}
 
-    def mark_read(self, chats):
+    def mark_read(self, chats, max_unread=None):
         """Marks chats read up to their last message, as opening them in Feishu does. Topic groups keep
         a read position a topic at a time, so they are left alone. Answers (marked, {chat: why not})."""
         marked, failed = [], {}
+        max_unread = max_unread or {}
         infos = self.chats_now(chats)
         for chat in chats:
             info = infos.get(chat)
@@ -557,6 +558,8 @@ class Feishu:
                 failed[chat] = "飞书里没有这个会话"
             elif info.get("chatMode") == CHAT_TOPICS:
                 failed[chat] = "话题群不支持"
+            elif chat in max_unread and unread_of(info) > max_unread[chat]:
+                failed[chat] = "会话有新的未读消息"
             elif unread_of(info) == 0:
                 marked.append(chat)
             else:

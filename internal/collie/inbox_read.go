@@ -2,12 +2,61 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"log"
+	"net/http"
 	"slices"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
+
+// A single delayed read only applies to the messages the user acted on.
+type inboxReadPosition struct {
+	LastAt    time.Time `json:"last_at"`
+	Unread    int       `json:"unread"`
+	AppUnread int       `json:"app_unread"`
+}
+
+var errInboxReadChanged = errors.New("会话有新的未读状态，请重试")
+
+func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		IDs       []string           `json:"ids"`
+		IfCurrent *inboxReadPosition `json:"if_current"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if body.IfCurrent == nil {
+		writeJSON(w, 200, map[string]any{"read": s.ext.readConvs(body.IDs)})
+		return
+	}
+	if len(body.IDs) != 1 {
+		writeJSON(w, 400, map[string]any{"error": "请指定一个会话"})
+		return
+	}
+	position := body.IfCurrent
+	c, ok, err := s.ext.store.changeConv(body.IDs[0], func(c *InboxConv) error {
+		if !c.LastAt.Equal(position.LastAt) || c.Unread != position.Unread || c.AppUnread != position.AppUnread {
+			return errInboxReadChanged
+		}
+		c.markRead()
+		return nil
+	})
+	switch {
+	case errors.Is(err, errInboxReadChanged):
+		writeJSON(w, 409, map[string]any{"error": err.Error()})
+	case err != nil:
+		log.Printf("ext: mark conversation read: %v", err)
+		writeJSON(w, 500, map[string]any{"error": "未能标为已读"})
+	case !ok:
+		writeJSON(w, 404, map[string]any{"error": "没有这个会话"})
+	default:
+		s.ext.readBack(c.Ext, []string{c.Chat}, map[string]int{c.Chat: position.AppUnread})
+		writeJSON(w, 200, map[string]any{"read": 1})
+	}
+}
 
 // Read state (extensions/README.md §2, capability read): the chat app's
 // own unread counts come in every extReadEvery and stand over Collie's;
@@ -88,17 +137,20 @@ func (h *extHost) readConvs(ids []string) int {
 		}
 	}
 	for ext, chats := range byExt {
-		m, r := h.manifest(ext), h.run(ext)
-		if m == nil || r == nil || !m.readBack(h.setting(ext).Config) {
-			continue
-		}
-		go r.markRead(chats)
+		h.readBack(ext, chats, nil)
 	}
 	return n
 }
 
+func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int) {
+	m, r := h.manifest(ext), h.run(ext)
+	if m != nil && r != nil && m.readBack(h.setting(ext).Config) {
+		go r.markRead(chats, maxUnread)
+	}
+}
+
 // markRead tells the app; its next report shows what took.
-func (r *extRun) markRead(chats []string) {
+func (r *extRun) markRead(chats []string, maxUnread map[string]int) {
 	if !r.running() {
 		return
 	}
@@ -106,7 +158,7 @@ func (r *extRun) markRead(chats []string) {
 	defer cancel()
 	for part := range slices.Chunk(chats, extReadBatch) {
 		var res extproto.ReadMarked
-		if err := r.call(ctx, extproto.MReadMark, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part}, &res); err != nil {
+		if err := r.call(ctx, extproto.MReadMark, extproto.ReadChats{Contribution: r.man.Contributes.Connector.ID, Chats: part, MaxUnread: maxUnread}, &res); err != nil {
 			log.Printf("ext %s: mark read: %v", r.man.ID, err)
 			return
 		}
