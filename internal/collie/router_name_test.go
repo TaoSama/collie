@@ -33,6 +33,8 @@ type fakePane struct {
 	// screen is what pane.read shows; ⇧← turns it into unfolded.
 	screen, unfolded string
 	sentKeys         []string
+	onPrompt         func(string)
+	onKeys           func([]string)
 	// detection, when set, is what a "detection" read shows instead.
 	detection     string
 	status        string // "" is idle
@@ -226,8 +228,13 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 	case "pane.send_keys":
 		p := f.panes[str("pane_id")]
 		if keys, ok := params["keys"].([]any); p != nil && ok {
+			sent := make([]string, 0, len(keys))
 			for _, key := range keys {
-				p.sentKeys = append(p.sentKeys, fmt.Sprint(key))
+				sent = append(sent, fmt.Sprint(key))
+			}
+			p.sentKeys = append(p.sentKeys, sent...)
+			if p.onKeys != nil {
+				p.onKeys(sent)
 			}
 		}
 		if keys, _ := params["keys"].([]any); p != nil && len(keys) == 1 && keys[0] == "shift+left" && p.unfolded != "" {
@@ -255,6 +262,10 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		if p.dropPrompts > 0 {
 			p.dropPrompts--
+			return map[string]any{}, nil
+		}
+		if p.onPrompt != nil {
+			p.onPrompt(str("text"))
 			return map[string]any{}, nil
 		}
 		p.box += str("text")

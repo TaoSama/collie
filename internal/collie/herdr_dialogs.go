@@ -8,49 +8,60 @@ import (
 )
 
 type askCheck struct {
-	at   time.Time
-	asks bool
+	at           time.Time
+	from, status string
 }
 
-// idleButAsking corrects herdr's "idle" for a pane whose screen shows a
-// question (herdr 0.8 misses some dialogs, like claude's folder trust).
+// idleButAsking corrects herdr's "idle" for a startup or approval dialog.
 func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
+	return h.cachedDialogStatus(ctx, pane, "idle") == "blocked"
+}
+
+func (h *Herdr) cachedDialogStatus(ctx context.Context, pane, raw string) string {
+	ttl := 3 * time.Second
+	if raw == "blocked" {
+		ttl = 500 * time.Millisecond
+	}
 	h.mu.RLock()
 	c, ok := h.asks[pane]
 	h.mu.RUnlock()
-	if ok && time.Since(c.at) < 3*time.Second {
-		return c.asks
+	if ok && c.from == raw && time.Since(c.at) < ttl {
+		return c.status
 	}
-	asks := h.ScreenAsks(ctx, pane)
+	status := raw
+	if raw == "idle" {
+		if h.ScreenAsks(ctx, pane) {
+			status = "blocked"
+		}
+	} else {
+		screen, err := h.Read(ctx, pane, "visible", "ansi", 0)
+		if err != nil {
+			return status
+		}
+		if claudeEffortDialog(plainClaudeEffort(screen.Text)) {
+			status = "unknown"
+		} else if _, effort, refused := claudeEffortReceipt(screen.Text); effort != "" || refused != nil {
+			// Herdr may still report blocked just after the picker closed.
+			status = "idle"
+		}
+	}
 	h.mu.Lock()
-	h.asks[pane] = askCheck{time.Now(), asks}
+	h.asks[pane] = askCheck{time.Now(), raw, status}
 	h.mu.Unlock()
-	return asks
+	return status
 }
 
 // fixStatus distinguishes real approvals from Claude's effort picker and
 // catches prompts that Herdr sees as idle.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
-	if pane == "" || item["agent"] == nil {
+	status, _ := item["agent_status"].(string)
+	if pane == "" || item["agent"] == nil ||
+		(status != "idle" && (status != "blocked" || item["agent"] != "claude")) {
 		return false
 	}
-	status, _ := item["agent_status"].(string)
-	if status == "blocked" && item["agent"] == "claude" {
-		if screen, err := h.Read(ctx, pane, "visible", "text", 0); err == nil {
-			if claudeEffortDialog(screen.Text) {
-				item["agent_status"] = "unknown"
-				return true
-			}
-			if effort, refused := claudeEffortReceipt(screen.Text); effort != "" || refused != nil {
-				// Herdr may still report blocked just after the picker closed.
-				item["agent_status"] = "idle"
-				return true
-			}
-		}
-	}
-	if status == "idle" && h.idleButAsking(ctx, pane) {
-		item["agent_status"] = "blocked"
+	if corrected := h.cachedDialogStatus(ctx, pane, status); corrected != status {
+		item["agent_status"] = corrected
 		return true
 	}
 	return false

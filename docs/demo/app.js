@@ -7101,7 +7101,6 @@
     }
     sessBusy = true; lockSession();
     try {
-      if (s.kind === "claude" && $("#input").value.trim()) throw new Error("有输入草稿，请先发送或清空");
       const result = await api(paneURL(s.pane, "model"), { body: { kind: s.kind, ...to, from: [s.model, s.effort || ""] } });
       const v = find(s.pane);
       if (s.kind === "claude") {
