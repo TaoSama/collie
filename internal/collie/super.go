@@ -30,6 +30,7 @@ type Super struct {
 	dirty         bool
 	deletedTimers []string
 	subs          map[chan struct{}]bool
+	mainRead      mainChatRead
 
 	routerLaunching bool
 	rereadTrig      *Trigger // the pending "re-read ROUTER.md", if any
@@ -102,6 +103,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.st, err = loadState(db); err != nil {
 		return nil, err
 	}
+	if sp.mainRead, err = loadMainChatRead(db); err != nil {
+		return nil, fmt.Errorf("load main chat read cursor: %w", err)
+	}
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if err := sp.wb.writeIndex(); err != nil {
 		log.Printf("workbench: %v", err)
@@ -168,6 +172,13 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.st.Entries = append(sp.st.Entries, e)
+	if isMainChatMessage(e) {
+		sp.mainRead.Latest = e.ID
+		if sp.mainRead.Unread == 0 {
+			sp.mainRead.FirstUnread = e.ID
+		}
+		sp.mainRead.Unread++
+	}
 	if e.Role == "collie" || e.Tone == "blocked" || e.Tone == "error" || e.Tone == toneRemind {
 		sp.queueNotifyLocked(e)
 	}

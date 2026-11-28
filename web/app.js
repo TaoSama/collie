@@ -508,6 +508,8 @@
     state = mergedState();
     renderSide();
   }
+  const superRead = collieChatUnread.create();
+  let readPlacement = 0, readOpenPending = false, readSending = false;
   let sup = { router: { status: "asleep" }, entries: [], workers: [], queued: 0 };
   let prevStatus = new Map();
   let view = null;     // "collie" | "auto" | "pane" | null
@@ -516,11 +518,20 @@
   function connect() {
     const ev = new EventSource("/api/events");
     ev.addEventListener("super", (e) => {
+      const previous = superRead.read;
+      const follow = view === "collie" && superAtBottom();
       sup = normSup(JSON.parse(e.data));
+      superRead.receive(sup.read);
       applyWorkbench();
       notifyPending();
       renderSide();
-      if (view === "collie") renderSuper();
+      if (view === "collie") {
+        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow);
+        const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
+        renderSuper(keepFollowing ? { scrollBottom: true } : { preserve: readChanged && !follow });
+        if (readOpenPending) openSuperRead();
+        else if (keepFollowing) markSuperRead();
+      }
     });
     ev.addEventListener("state", (e) => {
       localState = JSON.parse(e.data);
@@ -970,12 +981,18 @@
     }
     return null;
   }
-  function captureCollieAnchor(sc) {
+  function captureCollieAnchor(sc, keepUnread = false) {
     const box = $("#super-thread");
     if (!box || !sc || sc.clientHeight <= 0) return null;
     const msgs = box.querySelectorAll(".msg[data-id]");
     if (!msgs.length) return null;
     const sr = sc.getBoundingClientRect();
+    if (keepUnread) {
+      const divider = box.querySelector(".super-unread-separator");
+      const y = divider?.getBoundingClientRect().top - sr.top;
+      const next = y >= -4 && y <= 24 && divider.nextElementSibling?.querySelector(".msg[data-id]");
+      if (next) return { anchorId: next.dataset.id, anchorOffset: next.getBoundingClientRect().top - sr.top };
+    }
     const edge = sr.top + 4;
     let lo = 0, hi = msgs.length - 1, pick = msgs[msgs.length - 1];
     while (lo <= hi) {
@@ -1177,6 +1194,8 @@
     if (view === "devices" && next !== "devices") clearInterval(devTimer);
     if (view === "wb" && next !== "wb") workbench.close();
     if (next !== "collie") {
+      readPlacement++;
+      readOpenPending = false;
       pendingOpen = false;
       hideSearchPanel();
       closeRun();
@@ -1200,8 +1219,13 @@
     $("#v-file").hidden = next !== "file";
     renderSide();
     if (next === "collie") {
-      if (saved && !saved.atBottom) renderSuper({ force: true, restore: saved });
-      else renderSuper({ force: true, scrollBottom: true });
+      superRead.reopen();
+      if (superRead.read) openSuperRead();
+      else {
+        readOpenPending = true;
+        if (saved && !saved.atBottom) renderSuper({ force: true, restore: saved });
+        else renderSuper({ force: true, scrollBottom: true });
+      }
       syncRun();
       renderTarget(true);
       if (!narrow() && ($("#super-search")?.hidden ?? true)) $("#super-input").focus({ preventScroll: true });
@@ -1396,12 +1420,83 @@
     const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
     if (!btn || !sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    if (dist <= 24) superJumpHiding = false;
-    const show = view === "collie" && !pendingOpen && !superJumpHiding && dist > SUPER_JUMP_DIST;
+    const stage = superRead.stage();
+    const unread = superRead.read?.unread || 0;
+    const label = stage === "unread" ? "跳到未读起点" : "跳到最新消息";
+    btn.dataset.stage = stage;
+    btn.title = label;
+    btn.setAttribute("aria-label", unread ? `${label}，${unread} 条未读` : label);
+    const badge = $("#super-unread-count");
+    badge.hidden = !unread;
+    badge.textContent = unread > 99 ? "99+" : String(unread);
+    const show = view === "collie" && !pendingOpen && !superJumpHiding && (unread > 0 || dist > SUPER_JUMP_DIST);
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
     if (hadFocus) sc.focus({ preventScroll: true });
+  }
+
+  function superAtBottom(sc = viewScroller("collie")) {
+    return !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
+  }
+  async function markSuperRead() {
+    const read = superRead.read;
+    if (!read?.unread || readSending || view !== "collie" || document.hidden ||
+        !superAtBottom() || !sup.entries.some((e) => e.id === read.latest)) return;
+    readSending = true;
+    try {
+      const next = await api("/api/super/read", { body: { id: read.latest } });
+      if (superRead.receive(next) && view === "collie") renderSuper({ scrollBottom: superAtBottom() });
+    } catch (err) {
+      console.warn("saving chat read position:", err);
+    } finally {
+      readSending = false;
+    }
+    // A new message may arrive while the first receipt is on its way.
+    if (superRead.read?.latest !== read.latest && superRead.read?.id === read.latest) markSuperRead();
+  }
+  function superMessage(id) {
+    return id && $(`#super-thread .msg[data-id="${CSS.escape(id)}"]`);
+  }
+  function superReadAnchor(id) {
+    const exact = superMessage(id);
+    if (exact) return exact;
+    const box = $("#super-thread");
+    const rows = [...box.querySelectorAll(".msg[data-id]")];
+    return rows.find((row) => collieChatUnread.atOrAfter(row.dataset.id, id)) || rows.at(-1);
+  }
+  async function loadSuperReadAnchor(id, current) {
+    while (id && !superMessage(id) && !runs.folded.has(id) && canLoadOlder()) {
+      const first = chatEntries().find((e) => e.id)?.id;
+      if (!first || collieChatUnread.atOrAfter(id, first)) break;
+      while (olderBusy && current()) await sleep(35);
+      if (!current()) return;
+      if (chatEntries().find((e) => e.id)?.id !== first) continue;
+      if (!await loadOlder(true, id)) break;
+    }
+  }
+  async function openSuperRead() {
+    const read = superRead.read;
+    if (!read) return;
+    readOpenPending = false;
+    const seq = ++readPlacement, jump = jumpSeq;
+    const current = () => view === "collie" && seq === readPlacement && jump === jumpSeq;
+    activeCollieRestore = null;
+    if (!read.unread) {
+      renderSuper({ force: true, scrollBottom: true });
+      return;
+    }
+    renderSuper({ force: true });
+    const id = read.id || read.first_unread;
+    await loadSuperReadAnchor(id, current);
+    if (!current()) return;
+    const target = superReadAnchor(id);
+    if (!target) return;
+    const sc = viewScroller("collie");
+    cancelAnimationFrame(superScrollRAF);
+    markProgrammaticScroll();
+    sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    updateSuperJump();
   }
 
   function optimisticallyResolved({ id, explicit, check }, list) {
@@ -2572,9 +2667,10 @@
     const scroller = box.parentElement;
     const holdRestore = !forceBottom && (restore || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-    const atBottom = forceBottom ? true : holdRestore ? !!holdRestore.atBottom : distBefore <= AT_BOTTOM_PX;
+    const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
+      !opts?.preserve && !superRead.read?.unread && distBefore <= AT_BOTTOM_PX);
     const jumping = flashEntry.until > Date.now();
-    const liveAnchor = !atBottom && !holdRestore && !jumping && !olderBusy ? captureCollieAnchor(scroller) : null;
+    const liveAnchor = !atBottom && !holdRestore && !jumping && !olderBusy ? captureCollieAnchor(scroller, opts?.preserve) : null;
     const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
@@ -2619,6 +2715,8 @@
     if (crewHTML !== prevCrew) crew.innerHTML = crewHTML;
     renderTaskPanel();
     let html = "", prevRole = "";
+    const read = superRead.read;
+    let unreadDivider = false;
     if (!sup.entries.length && !pendingSays.length) {
       html = `<div class="hello"><img src="/icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
@@ -2636,6 +2734,12 @@
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = chatEntries();
       runs = collieThreads.group(allEntries, talkKey);
+      if (read?.unread) {
+        // Keep both sides of the waterline reachable when a reply run is folded.
+        runs.folded.delete(read.id);
+        runs.folded.delete(read.first_unread);
+      }
+      if (holdRestore?.anchorId) runs.folded.delete(holdRestore.anchorId);
       const pinIds = new Set(activePinned().map((p) => p.id));
       const replyOpts = replyOptsIn(allEntries);
       drawn = { allEntries, pinIds, replyOpts };
@@ -2668,6 +2772,11 @@
           prev = "";
         }
         if (at) lastAt = at;
+        if (!unreadDivider && talk && e.id && read?.unread &&
+            collieChatUnread.atOrAfter(e.id, read.first_unread)) {
+          unreadDivider = true;
+          html += `<div class="super-unread-separator" id="super-unread-separator">未读消息 <b>${read.unread}</b></div>`;
+        }
         const cont = e.role === "collie" && prev === "collie";
         prev = prevRole = e.role;
         const pinned = !!(e.id && pinIds.has(e.id));
@@ -2781,32 +2890,69 @@
   $("#super-thread")._loadMore = () => !olderFailedBefore && canLoadOlder() && loadOlder();
   {
     const sc = $("#super-thread")?.parentElement;
-    sc?.addEventListener("scroll", updateSuperJump, { passive: true });
-    sc?.addEventListener("wheel", (e) => {
+    let userScrollUntil = 0, jumpingUnread = false;
+    const manualScroll = () => {
       activeCollieRestore = null;
+      readPlacement++;
+      userScrollUntil = performance.now() + 1200;
+    };
+    sc?.addEventListener("scroll", () => {
+      updateSuperJump();
+      if (performance.now() < userScrollUntil && performance.now() >= programmaticScrollUntil) markSuperRead();
+    }, { passive: true });
+    sc?.addEventListener("wheel", (e) => {
+      manualScroll();
       if (e.deltaY < 0 && superJumpHiding) { superJumpHiding = false; updateSuperJump(); }
     }, { passive: true });
     sc?.addEventListener("touchmove", () => {
-      activeCollieRestore = null;
+      manualScroll();
       if (superJumpHiding) superJumpHiding = false;
     }, { passive: true });
-    sc?.addEventListener("pointerdown", () => { activeCollieRestore = null; }, { passive: true });
+    sc?.addEventListener("pointerdown", (e) => {
+      activeCollieRestore = null;
+      if (e.target === sc) manualScroll();
+    }, { passive: true });
+    sc?.addEventListener("keydown", (e) => {
+      if (e.target === sc && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(e.key)) manualScroll();
+    });
     addEventListener("resize", updateSuperJump);
     $("#super-jump")?.addEventListener("click", async () => {
-      if (!sc) return;
-      jumpSeq++;
+      if (!sc || superJumpHiding || jumpingUnread) return;
+      const seq = ++jumpSeq;
+      readPlacement++;
+      userScrollUntil = 0;
       activeCollieRestore = null;
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-      superJumpHiding = true;
-      updateSuperJump();
+      cancelAnimationFrame(superScrollRAF);
+      const current = () => view === "collie" && seq === jumpSeq;
       const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-      if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
-        sc.scrollTop = sc.scrollHeight - sc.clientHeight * 1.8;
+      if (superRead.stage() === "unread") {
+        jumpingUnread = true;
+        const id = superRead.read.first_unread;
+        await loadSuperReadAnchor(id, current);
+        const divider = $("#super-unread-separator");
+        if (divider && current() && !olderFailedBefore) {
+          superRead.jump();
+          const top = sc.scrollTop + divider.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
+          markProgrammaticScroll();
+          await scrollToAsync(sc, top, smooth ? "smooth" : "auto");
+          const latestDivider = $("#super-unread-separator");
+          if (current() && latestDivider) replayClass(latestDivider, "pulse");
+        }
+        jumpingUnread = false;
+      } else {
+        superJumpHiding = true;
+        updateSuperJump();
+        if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
+          sc.scrollTop = sc.scrollHeight - sc.clientHeight * 1.8;
+        }
+        await scrollToAsync(sc, sc.scrollHeight, smooth ? "smooth" : "auto");
+        if (current()) {
+          markProgrammaticScroll();
+          sc.scrollTop = sc.scrollHeight;
+          markSuperRead();
+        }
       }
-      await scrollToAsync(sc, sc.scrollHeight, smooth ? "smooth" : "auto");
-      markProgrammaticScroll();
-      sc.scrollTop = sc.scrollHeight;
-      captureViewScroll("collie", null, navCur);
+      if (current()) captureViewScroll("collie", null, navCur);
       superJumpHiding = false;
       updateSuperJump();
     });
@@ -3399,7 +3545,7 @@
     }
   }, true);
 
-  async function sendSuper(text, re, ready = text, attachmentMachine) {
+  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null) {
     // The hub fills its defaults in, except files must follow the machine that has them.
     const t = targetNow(), p = target || {};
     const { model, effort } = modelNow(t);
@@ -3408,7 +3554,7 @@
     pendingSays.push(mine);
     activeCollieRestore = null;
     renderSide();
-    renderSuper({ force: true, scrollBottom: true });
+    renderSuper(restore ? { force: true, restore } : { force: true, scrollBottom: true });
     let r;
     try {
       text = mine.text = await ready;
@@ -3433,6 +3579,7 @@
       renderSide();
       renderSuper({ force: true });
     }
+    if (!restore) markSuperRead();
     if (!sup.router?.alive) toast("正在唤醒 Collie…");
   }
 
@@ -3446,10 +3593,15 @@
     grp.dataset.busy = "1";
     grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
     const id = grp.dataset.entry, text = b.dataset.opt;
+    const sc = viewScroller("collie");
+    const restore = view === "collie" && !superAtBottom(sc) ? {
+      ...captureCollieAnchor(sc), scrollTop: sc.scrollTop, atBottom: false,
+    } : null;
+    if (restore) readPlacement++;
     if (superDraft().reply?.entry === id) setReply(null);
     const e = chatEntries().find((x) => x.id === id);
     try {
-      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" });
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore);
     } catch (err) {
       // Not sent: the choices must work again even if the thread was not redrawn.
       delete grp.dataset.busy;
@@ -8522,7 +8674,7 @@
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${userText(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top, rich: true })}</div>`;
         cut();
         i++;
       }
@@ -9227,7 +9379,7 @@
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}">${pinBadge}<div class="msg user" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text)}${imagesIn(e.text)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -9475,36 +9627,47 @@
     else zoomLbTo(targetLbZoomScale(), clientX, clientY);
   }
   function collectGallery(triggerEl, fallbackItem) {
-    const scope = triggerEl?.closest(".rv-md") || triggerEl?.closest(".fv-md") || triggerEl?.closest(".mem-body") || triggerEl?.closest(".msg") || triggerEl?.closest(".thumbs");
+    const message = triggerEl?.closest(".msg");
+    const thread = message?.closest("#super-thread, #run-thread, #thread, #x-thread");
+    const scope = thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
     if (!scope) return { items: [fallbackItem], index: 0 };
-    const seen = new Set(), items = [];
-    const add = (it) => {
-      const key = it.path ? "p:" + it.path : (it.url ? "u:" + it.url : "");
-      if (!key || seen.has(key)) return;
-      seen.add(key);
-      items.push(it);
-    };
+    const keyOf = (it) => it.path ? "p:" + it.path : "u:" + it.url;
+    const want = keyOf(fallbackItem), seen = new Map(), items = [];
+    let index = -1;
     for (const el of scope.querySelectorAll(".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path], img")) {
+      const owner = thread ? el.closest(".msg") : scope;
+      if (!owner || el.closest(".avatar, .re")) continue;
+      let item;
       if (el.classList.contains("thumb") && el.dataset.img) {
-        add({ path: el.dataset.img, alt: el.dataset.imgAlt || "" });
+        item = { path: el.dataset.img, alt: el.dataset.imgAlt || "" };
       } else if (el.classList.contains("md-img-btn") && el.dataset.imgUrl) {
-        add({ url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" });
+        item = { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
       } else if (el.matches("a.fpath[data-path]")) {
         const p = el.dataset.path || "";
-        if (IMG_EXT.test(p)) add({ path: p, alt: "" });
-      } else if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, .avatar")) {
+        if (IMG_EXT.test(p)) item = { path: p, alt: "" };
+      } else if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
         const u = el.currentSrc || el.getAttribute("src") || "";
-        if (u) add({ url: u, alt: el.getAttribute("alt") || "" });
+        if (u) item = { url: u, alt: el.getAttribute("alt") || "" };
       }
+      if (!item) continue;
+      if (!seen.has(owner)) seen.set(owner, new Map());
+      const indexes = seen.get(owner), key = keyOf(item);
+      if (!indexes.has(key)) {
+        indexes.set(key, items.length);
+        items.push(item);
+      } else if (item.alt) {
+        items[indexes.get(key)].alt = item.alt;
+      }
+      if (owner === (thread ? message : scope) && key === want) index = indexes.get(key);
     }
-    const wantKey = fallbackItem.path ? "p:" + fallbackItem.path : "u:" + (fallbackItem.url || "");
-    let index = items.findIndex((it) => (it.path ? "p:" + it.path : "u:" + (it.url || "")) === wantKey);
     if (index < 0) { items.push(fallbackItem); index = items.length - 1; }
     return { items, index };
   }
+  const lbHasSlide = (idx) => idx >= 0 && idx < lbItems.length;
+  const LB_EDGE_RESISTANCE = 0.23, LB_EDGE_TRAVEL = 48;
   async function showLbSlide(idx) {
-    if (!lbItems.length) return;
-    lbIdx = ((idx % lbItems.length) + lbItems.length) % lbItems.length;
+    if (!lbHasSlide(idx)) return;
+    lbIdx = idx;
     const item = lbItems[lbIdx], seq = ++lbSeq;
     releaseLbTempUrl();
     lbScale = 1; lbX = 0; lbY = 0;
@@ -9513,6 +9676,8 @@
     lbEditBtn.hidden = !item.edit;
     lbPrevBtn.hidden = !multi;
     lbNextBtn.hidden = !multi;
+    lbPrevBtn.setAttribute("aria-disabled", String(!lbHasSlide(lbIdx - 1)));
+    lbNextBtn.setAttribute("aria-disabled", String(!lbHasSlide(lbIdx + 1)));
     lbCount.hidden = !multi;
     if (multi) lbCount.textContent = `${lbIdx + 1} / ${lbItems.length}`;
 
@@ -9764,9 +9929,7 @@
         panX0: lbX, panY0: lbY, zoomed0: lbScale > 1.005,
         target: ev.target, moved: false, swiping: false,
       };
-      if (lbScale > 1.005 && ev.target === lbImg) {
-        try { lbStage.setPointerCapture(ev.pointerId); } catch {}
-      }
+      if (lbScale > 1.005 && ev.target === lbImg) lbStage.setPointerCapture(ev.pointerId);
     });
     lbStage.addEventListener("pointermove", (ev) => {
       if (!ptrs.has(ev.pointerId)) return;
@@ -9797,6 +9960,7 @@
         } else if (lbItems.length > 1 && Math.abs(dx) > Math.abs(dy)) {
           gesture.swiping = true;
           lightbox.classList.add("no-anim");
+          lbStage.setPointerCapture(ev.pointerId);
         }
       }
       if (!gesture.moved) return;
@@ -9804,8 +9968,10 @@
         lbX = gesture.panX0 + dx;
         lbY = gesture.panY0 + dy;
         applyLbTransform(true);
-      } else if (gesture.swiping) {
-        lbImg.style.transform = `translate3d(${dx.toFixed(1)}px, 0, 0)`;
+      } else if (gesture.swiping && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        const offset = lbHasSlide(lbIdx + (dx < 0 ? 1 : -1))
+          ? dx : Math.sign(dx) * Math.min(Math.abs(dx) * LB_EDGE_RESISTANCE, LB_EDGE_TRAVEL);
+        lbImg.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
       }
     });
     const endPtr = (ev, cancelled = false) => {
@@ -9851,15 +10017,19 @@
             lastTap = null;
             closeLightbox();
           }
-        } else if (!g.zoomed0 && lbItems.length > 1 && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) {
-          showLbSlide(lbIdx + (dx < 0 ? 1 : -1));
         } else if (g.swiping) {
-          applyLbTransform(false);
+          const next = lbIdx + (dx < 0 ? 1 : -1);
+          if (lbHasSlide(next) && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) showLbSlide(next);
+          else applyLbTransform(false);
         }
       }
     };
     lbStage.addEventListener("pointerup", (ev) => endPtr(ev, false));
     lbStage.addEventListener("pointercancel", (ev) => endPtr(ev, true));
+    lbStage.addEventListener("lostpointercapture", (ev) => {
+      // A touch starts captured by the image. Ignore the loss when the stage takes over.
+      if (ev.target === lbStage && ptrs.has(ev.pointerId)) endPtr(ev, true);
+    });
   }
 
   document.addEventListener("click", (e) => {
@@ -10947,13 +11117,14 @@
     if (!booted || $("#app").hidden) return;
     const entries = sup.entries.slice(-SNAP_ENTRIES);
     store.set(SNAP_KEY, { v: SNAP_VERSION,
-      sup: { ...sup, entries, earlier: sup.earlier || entries.length < sup.entries.length },
+      sup: { ...sup, read: superRead.read, entries, earlier: sup.earlier || entries.length < sup.entries.length },
       local: localState, remote: [...remote].map(([k, r]) => [k, r.state]), ext, hist, marks, auto: autoData });
   }
   function loadSnap() {
     const v = store.get(SNAP_KEY, null);
     if (v?.v !== SNAP_VERSION) return false;
     sup = normSup(v.sup);
+    superRead.receive(sup.read);
     $("#nav-wb").hidden = !wbOn();
     for (const [k, st] of v.remote || []) remote.set(k, { state: st });
     setLocalState(v.local);
@@ -11019,14 +11190,20 @@
     const fromSnap = !t && !code && loadSnap();
     hubsLoaded = loadHubs();
     if (fromSnap) showApp();
+    const launchRead = superRead.read, launchPlacement = readPlacement, launchJump = jumpSeq;
     const [ses, su, st] = await Promise.allSettled([api("/api/session"), api("/api/super"), api("/api/state")]);
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;
-    if (su.status === "fulfilled") { sup = normSup(su.value); applyWorkbench(); }
+    if (su.status === "fulfilled") { sup = normSup(su.value); superRead.receive(sup.read); applyWorkbench(); }
     if (st.status === "fulfilled") setLocalState(st.value);
     if (fromSnap) {
       renderSide();
-      if (view === "collie") renderSuper();
+      if (view === "collie") {
+        const freshPosition = (launchRead?.id !== superRead.read?.id || launchRead?.first_unread !== superRead.read?.first_unread)
+          && launchPlacement === readPlacement && launchJump === jumpSeq;
+        if (readOpenPending || freshPosition) openSuperRead();
+        else renderSuper();
+      }
       if (view === "pane") renderHead();
       // A session on another hub opened before that hub's address was known.
       hubsLoaded.then(() => {

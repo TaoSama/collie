@@ -1142,6 +1142,27 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .super-jump:hover { background: var(--bg); border-color: var(--fg-4); color: var(--fg); }
 .super-jump:active { transform: translateX(-50%) scale(.94); }
 .super-jump:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent), var(--shadow-sm); }
+#super-unread-count {
+  position: absolute; top: -6px; left: calc(100% - 7px);
+  min-width: 18px; padding: 0 5px; border-radius: 999px;
+  color: var(--on-info); background: var(--info);
+  font: var(--fw-strong) var(--fs-tiny)/18px var(--sans);
+  font-variant-numeric: tabular-nums;
+}
+.super-unread-separator {
+  display: flex; align-items: center; gap: 9px; margin: 8px 0;
+  color: var(--info); font-size: var(--fs-small); white-space: nowrap;
+}
+.super-unread-separator::before, .super-unread-separator::after {
+  content: ""; height: var(--bw); flex: 1;
+  background: color-mix(in srgb, var(--info) 32%, var(--line));
+}
+.super-unread-separator b { font-variant-numeric: tabular-nums; font-weight: var(--fw-strong); }
+@media (prefers-reduced-motion: no-preference) {
+  .super-unread-separator.pulse { animation: unread-pulse .42s ease-out; }
+  @keyframes unread-pulse { from { background: color-mix(in srgb, var(--info) 12%, transparent); } }
+}
+@media (pointer: coarse) { .super-jump { width: 44px; height: 44px; } }
 #super-composer:has(.pending-wrap.open) .super-jump { display: none; }
 @keyframes super-jump-in { from { opacity: 0; transform: translate(-50%, 5px) scale(.94); } }
 @media (prefers-reduced-motion: reduce) { .super-jump { animation: none; transition: none; } }

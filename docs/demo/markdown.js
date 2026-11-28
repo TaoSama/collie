@@ -9,14 +9,15 @@
 
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
-    const previewCache = new Map(), sessionCache = new Map();
+    const previewCaches = [new Map(), new Map()], sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false } = {}) {
-      const mdCache = session ? sessionCache : previewCache;
+    function md(src, { session = false, rich = false } = {}) {
+      rich = rich && !externalContent ? window.collieRichContent : null;
+      const mdCache = (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const key = String(src || "");
       let out = mdCache.get(key);
       if (out === undefined) {
-        out = mdRender(key, session);
+        out = mdRender(key, session, rich);
         if (mdCache.size > 8000) mdCache.delete(mdCache.keys().next().value);
         mdCache.set(key, out);
       }
@@ -238,10 +239,12 @@
       }
       return result + text.slice(cursor);
     }
-    function mdRender(src, session) {
+    function mdRender(src, session, rich) {
       const blocks = [];
       const storeCode = (info, code) => {
         const raw = code.replace(/\n$/, "");
+        const block = rich?.fence(info, raw);
+        if (block) return `\u0000${blocks.push(block) - 1}\u0000`;
         const lang = detectCodeLang(info, false);
         const pre = `<pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(raw, lang.id) : esc(raw)}</code></pre>`;
         const label = lang?.label || info.trim().split(/\s+/, 1)[0] || "纯文本";
@@ -362,7 +365,7 @@
           scanned += ch;
           i++;
         }
-        let r = scanned
+        let r = (rich?.inline(scanned, keep) ?? scanned)
           .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
           .replace(/!\[([^\]\n]*)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, alt, u) => {
             if (externalContent) return alt || "图片";
@@ -420,7 +423,7 @@
       const out = [];
       let list = null, para = [];
       const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
-      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map((x) => `<li>${inline(x)}</li>`).join("")}</${list.tag}>`); list = null; } };
+      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map((x) => rich ? rich.listItem(x, inline) : `<li>${inline(x)}</li>`).join("")}</${list.tag}>`); list = null; } };
       // A GFM table: a | row, a |---| row, then more | rows.
       const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
       const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
@@ -467,14 +470,14 @@
         }
         if ((m = line.match(session ? QUOTE_LINE : /^&gt;\s?(.*)$/))) {
           flushPara(); flushList();
-          const quote = [inline(m[1])];
-          if (session) {
+          const quote = [m[1]];
+          if (session || rich?.callout(quote, inline)) {
             while ((m = lines[li + 1]?.match(QUOTE_LINE))) {
-              quote.push(inline(m[1]));
+              quote.push(m[1]);
               li++;
             }
           }
-          out.push(`<blockquote>${quote.join("<br>")}</blockquote>`);
+          out.push(rich?.callout(quote, inline) || `<blockquote>${quote.map(inline).join("<br>")}</blockquote>`);
           continue;
         }
         if (!line.trim()) { flushPara(); flushList(); continue; }

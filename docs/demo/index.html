@@ -16,6 +16,7 @@
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
   <link rel="stylesheet" href="app.css">
   <link rel="stylesheet" href="media.css">
+  <link rel="stylesheet" href="rich-text.css">
   <link rel="stylesheet" href="inbox-message.css">
   <link rel="stylesheet" href="workbench.css">
   <link rel="stylesheet" href="icons.css">
@@ -200,7 +201,7 @@
       </div>
 
       <form class="composer" id="super-composer">
-        <button type="button" class="super-jump" id="super-jump" title="回到底部" aria-label="回到底部" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg></button>
+        <button type="button" class="super-jump" id="super-jump" title="跳到最新消息" aria-label="跳到最新消息" hidden><span id="super-unread-count" aria-hidden="true" hidden></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5v11M7.25 12.75L12 17.5l4.75-4.75"/></svg></button>
         <div class="pending-wrap" id="pending-wrap" hidden>
           <div class="pending-list" id="pending-list" hidden></div>
           <div class="pending-bar" id="pending-bar"></div>
@@ -756,6 +757,9 @@
 <script src="screencache.js"></script>
 <script src="workbench.js"></script>
 <script src="markdown.js"></script>
+<script src="rich-content.js"></script>
+<script src="rich-text.js"></script>
+<script src="chat-unread.js"></script>
 <script src="inbox-message.js"></script>
 <script src="inbox-lark.js"></script>
 <script src="inbox-list.js"></script>

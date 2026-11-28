@@ -1,0 +1,63 @@
+(() => {
+  "use strict";
+  const { esc } = window.collieMarkdown;
+  const icon = (name) => window.collieIcons?.svg(name) || "";
+  const CALLOUT = {
+    NOTE: ["备注", "file-text"], TIP: ["提示", "zap"], IMPORTANT: ["重要", "info"],
+    WARNING: ["警告", "alarm-clock"], CAUTION: ["谨慎", "shield-check"],
+  };
+  const STEPS = { done: ["已完成", "check"], failed: ["失败", "x"], running: ["进行中", ""], pending: ["待开始", ""] };
+
+  function fence(info, source) {
+    const [kind, ...label] = info.trim().split(/\s+/);
+    if (!source.trim()) return "";
+    const title = label.join(" ");
+    if (kind === "mermaid" || kind === "svg" || kind === "html-card") {
+      const card = kind === "html-card" ? "html" : kind;
+      const heading = title || { mermaid: "流程图", svg: "矢量图", html: "HTML 卡片" }[card];
+      return `<figure class="rich-card" data-rich-card="${card}">
+        <figcaption>${esc(heading)}${kind === "mermaid" ? `<button type="button" data-rich-expand aria-label="放大流程图" title="放大流程图">${icon("maximize-2")}</button>` : ""}</figcaption>
+        <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
+      </figure>`;
+    }
+    if (kind !== "kpi" && kind !== "timeline") return "";
+    const rows = source.trim().split("\n").filter((line) => line.trim()).map((line) => line.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|")));
+    if (kind === "kpi" && rows.every((row) => row.length >= 2 && row.length <= 3)) {
+      return `<dl class="rich-kpi">${rows.map(([name, value, note]) =>
+        `<div><dt>${esc(name)}</dt><dd>${esc(value)}</dd>${note ? `<dd class="rich-kpi-note">${esc(note)}</dd>` : ""}</div>`).join("")}</dl>`;
+    }
+    if (kind === "timeline" && rows.every(([state, line, extra]) => Object.hasOwn(STEPS, state) && line && extra === undefined)) {
+      return `<ol class="rich-timeline">${rows.map(([state, line]) => {
+        const [label, glyph] = STEPS[state];
+        return `<li data-step="${state}"${state === "running" ? ' aria-current="step"' : ""}><span class="rich-step" aria-hidden="true">${icon(glyph)}</span><strong>${label}</strong><span>${esc(line)}</span></li>`;
+      }).join("")}</ol>`;
+    }
+    return "";
+  }
+
+  function inline(text, keep) {
+    return text
+      .replace(/&lt;kbd&gt;([^\u0001\n]+?)&lt;\/kbd&gt;/gi, (_, value) => keep(`<kbd>${value}</kbd>`))
+      .replace(/==([^=\u0001\n]+)==/g, (_, value) => keep(`<mark class="rich-mark">${value}</mark>`))
+      .replace(/\[\[([^|\]\u0001\n]+)\|([^\]\u0001\n]+)\]\]/g,
+        (_, label, detail) => keep(`<button class="rich-entity" type="button" data-rich-entity="${detail}">${icon("file-text")}<span>${label}</span></button>`));
+  }
+
+  function listItem(text, inlineText) {
+    const task = text.match(/^\[([ xX])\](?:\s+|$)(.*)/);
+    if (!task) return `<li>${inlineText(text)}</li>`;
+    return `<li class="rich-task"><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${task[1] !== " " ? "已完成" : "待完成"}"><span>${inlineText(task[2])}</span></li>`;
+  }
+
+  function callout(lines, inlineText) {
+    const marker = lines[0].match(/^\[!([A-Z]+)\]\s*(.*)$/i);
+    const tone = marker?.[1].toUpperCase();
+    if (!Object.hasOwn(CALLOUT, tone)) return "";
+    const [label, glyph] = CALLOUT[tone];
+    const body = lines.slice(1);
+    if (marker[2]) body.unshift(marker[2]);
+    return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}${label}</strong>${body.length ? `<div>${body.map(inlineText).join("<br>")}</div>` : ""}</aside>`;
+  }
+
+  window.collieRichContent = { fence, inline, listItem, callout };
+})();

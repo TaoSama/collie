@@ -27,11 +27,12 @@ var webBuildOnce struct {
 var shellFiles = []string{
 	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
 	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
-	"/app.css", "/media.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
+	"/app.css", "/media.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
 	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/ext.js",
-	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/markdown.js",
-	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/app.js",
+	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
+	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/chat-unread.js", "/app.js",
+	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
 
 // webBuild fingerprints the web app's files, the service worker's included.
