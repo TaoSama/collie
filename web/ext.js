@@ -484,7 +484,7 @@
       const o = m.ref ? outs[m.ref] : null;
       const rich = m.view && !m.ref;
       let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
-      if (c.ext === "larkx" && text.startsWith("[合并转发] ")) {
+      if (c.ext === "larkx" && /^\[合并转发\] [^\r\n]+ 共\d+条:\r?\n/.test(text)) {
         text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");
       }
       const day = dayLabel(m.at), prev = list[i - 1];

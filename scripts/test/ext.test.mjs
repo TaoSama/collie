@@ -217,6 +217,52 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   assert.doesNotMatch(wxFallback, /AI 帮回/);
 });
 
+function inboxBubbleText(source, messages) {
+  const html = ext.convHTML({
+    conv: { id: source + ":g1", ext: source, chat: "g1", label: source, name: "测试群", kind: "group" },
+    msgs: messages.map((text, index) => ({ id: "m" + index, at: "2026-11-27T15:00:00+08:00", text })),
+  }, "/ai", {});
+  return [...html.matchAll(/<div class="msg conv-bubble "[^>]*>([^<]*)<\/div>/g)].map((match) => match[1]);
+}
+
+test("Feishu merged forwards hide rich-text prefixes and preserve titles and bodies", () => {
+  const noTitle = "[合并转发] 滑雪群 共1条:\n  6617607179333533956: [富文本] \n正文第一行\n  正文第二行";
+  const withTitle = "[合并转发] 滑雪群 共1条:\r\n  6617607179333533956: [富文本] 原帖标题\r\n富文本正文";
+  assert.deepEqual(inboxBubbleText("larkx", [noTitle, withTitle]), [
+    "[合并转发] 滑雪群 共1条:\n正文第一行\n  正文第二行",
+    "[合并转发] 滑雪群 共1条:\r\n原帖标题\r\n富文本正文",
+  ]);
+});
+
+test("ordinary Feishu messages keep leading digits, rich-text labels, and incomplete forward headers", () => {
+  const messages = [
+    "123 正常开头",
+    "  123: [富文本] 普通消息正文",
+    "[富文本] 普通消息正文",
+    "[合并转发] 手写说明\n  123: [富文本] 普通消息正文",
+  ];
+  assert.deepEqual(inboxBubbleText("larkx", messages), messages);
+});
+
+test("WeChat messages keep the same text even when it looks like a Feishu merged forward", () => {
+  const text = "[合并转发] 滑雪群 共1条:\n  123: [富文本] 标题\n原样正文";
+  assert.deepEqual(inboxBubbleText("wechat", [text]), [text]);
+});
+
+test("empty rich-text entries in Feishu merged forwards retain their placeholders and following entries", () => {
+  const single = "[合并转发] 滑雪群 共1条:\n  123: [富文本]";
+  const entries = "[合并转发] 滑雪群 共3条:\n  123: [富文本] \n  456: [图片]\n  789: [富文本] 下一条标题\n下一条正文";
+  assert.deepEqual(inboxBubbleText("larkx", [single, entries]), [
+    single,
+    "[合并转发] 滑雪群 共3条:\n  123: [富文本] \n  456: [图片]\n下一条标题\n下一条正文",
+  ]);
+});
+
+test("Feishu rich-text quotations align with the conversation bubble body", () => {
+  const css = readFileSync(new URL("../../web/inbox-message.css", import.meta.url), "utf8");
+  assert.match(css, /\.conv-msg\s+\.im-post\s+blockquote\s*\{[^}]*\bmargin-inline:\s*0\s*;/);
+});
+
 test("inbox search keeps a tagged link in the query on the current hub", async () => {
   const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   const query = "搜索 #/p/test!other-hub";
