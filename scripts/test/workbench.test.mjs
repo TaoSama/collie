@@ -74,7 +74,9 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb/books", replace() {} },
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench.js", import.meta.url), "utf8"), mctx);
+  for (const file of ["workbench-views.js", "workbench.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
+  }
   const calls = [];
   let wb;
   wb = mctx.window.collieWorkbench.mount({
@@ -243,11 +245,12 @@ test("app.js goWbHome pops when previous entry is #/wb and otherwise replaces", 
   assert.equal(h4.location.hash, "#/collie");
 });
 
-test("mobile workbench home control has data-wb-home and >=44px touch target rules", () => {
+test("mobile workbench switcher has grouped navigation and a 44px touch target", () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
   const css = readFileSync(new URL("../../web/workbench.css", import.meta.url), "utf8");
-  assert.match(html, /class="wb-home"[^>]*data-wb-home/);
-  assert.match(css, /#v-wb\.wb-on-page \.wb-home\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
+  assert.match(html, /class="icon-btn wb-switch"[^>]*data-wb-switch/);
+  assert.match(html, /id="wb-switcher"[\s\S]*?id="wb-mobile-nav"/);
+  assert.match(css, /#v-wb\.wb-on-page \.wb-switch\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
 });
 
 test("workbench overview gives every card (including shortcuts) an edit button, single add-web button, and separate tag row", async () => {
@@ -269,7 +272,9 @@ test("workbench overview gives every card (including shortcuts) an edit button, 
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb", replace() {} },
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/workbench.js", import.meta.url), "utf8"), mctx);
+  for (const file of ["workbench-views.js", "workbench.js"]) {
+    vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
+  }
   const wb = mctx.window.collieWorkbench.mount({
     api: async () => ({
       groups: [{ id: "fav", title: "收藏" }, { id: "collie", title: "Collie" }],

@@ -12,6 +12,8 @@
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `COLLIE_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
 - **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
 - **快捷入口**（`kind: link`）：打开 Collie 自己的页面。目标只能取 `wbLinks`（`internal/collie/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
+- **扩展视图**（`kind: extension`）：在「从扩展添加」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。
+- 网页嵌入底栏提供适应宽度、全屏、重试入口和新标签打开。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。
 - 布局（分组和模块的顺序）存在 `herd.db` 的 kv 表，键是 `workbench`，所有设备共用一份。
 
 ## 由 hub 保管登录
@@ -58,3 +60,32 @@
 - **不要把第三方站点反代到 Collie 自己的域名下**：同源之后，那个站点的 JS 能读走 Collie 的 token。「由 hub 保管登录」因此给每个模块一个独立的子域。
 - Collie 的 cookie 是 `SameSite=Lax`，同站的其他子域（被钉的自己的网站也算）发来的请求也会带上它。所以凭 cookie 的写请求（非 GET/HEAD）必须来自 Collie 自己的页面：`Sec-Fetch-Site: same-origin`，或 `Origin` 的主机等于 `Host`，否则这个 cookie 不算数（`cookieAllowed`，`internal/collie/hub.go`）。CLI、node 和别的 hub 用 `Authorization` 里的 token，不受影响。
 - 和 Collie 同属一个站点的网页（例如 `a.example.com` 与 Collie 所在的 `c.example.com`）嵌入后，`SameSite=Strict` 的 cookie 照常发送，登录态能保持。前提是对方的 `frame-ancestors` 允许 Collie 的源。
+
+## 扩展视图协议
+
+扩展可声明多个视图，每个视图以 `扩展 ID:视图 ID` 标识。工作台分配稳定的路由 ID，布局保存分组、顺序、标题覆盖和共享偏好。图标、默认标题和能力取自清单。完整示例声明如下。
+
+```json
+{
+  "contributes": {
+    "connector": { "id": "fixture", "capabilities": ["status"] },
+    "workbench": [
+      {
+        "id": "panel",
+        "title": "示例面板",
+        "icon": "◇",
+        "group": "fav",
+        "version": 1,
+        "capabilities": ["render", "read", "action"],
+        "sensitive": true
+      }
+    ]
+  }
+}
+```
+
+`group` 可以匹配现有分组的 ID 或名称。`version` 默认为 1。`render` 为必需能力，`read` 和 `action` 按需声明。模块默认不共享，清单标记敏感时，布局设置保持这一标记。停用、离线或不再支持读取的模块会从 Agent 列表和快照调度中移除。
+
+- `workbench.render` 接收 `{view}`，返回 `{version: 1, status?, updated_at?, sections: [{title, rows}]}`。行字段为 `kind`（`text` 或 `metric`）、`label`、`value?`、`detail?`、`trend?`、`action?`。趋势最多 32 个数字，动作字段为 `{id, label, disabled?}`。单次响应最多 64 KiB、80 行。宿主以文本绘制标签和值，未知行显示兼容提示。
+- `workbench.read` 接收 `{view, purpose}`，目的为 `agent`、`human` 或 `snapshot`，返回 `{markdown, data_at?}`。扩展负责按目的选择、脱敏并限制字段。宿主附加来源与时间，输出上限 32 KiB。浏览器可预览并确认发送摘要。
+- `workbench.action` 准备阶段接收 `{view, phase: "prepare", action, operation_id}`，只读取当前状态，返回 `{title, detail, expected}`。详情描述对象、当前状态、预期结果和影响，`expected` 为不透明的状态版本。浏览器同源会话确认后，Hub 消耗绑定到该会话和当前运行实例的一分钟票据，转发 `{view, phase: "execute", action, operation_id, expected}`。扩展须用白名单重新校验动作，执行前校验状态版本，并按操作 ID 去重。状态回读成功后返回 `{message}`。RPC 失败时，页面提示结果未确认，由人刷新后决定是否再次确认。此调用路径仅由浏览器工作台提供。

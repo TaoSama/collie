@@ -73,6 +73,11 @@ func (wb *workbench) snapshotDue() {
 	wb.lastCheck.Store(now.Unix())
 	go func() {
 		defer wb.snapping.Store(false)
+		wb.saveMu.Lock()
+		if err := wb.writeIndex(); err != nil {
+			log.Printf("workbench: index: %v", err)
+		}
+		wb.saveMu.Unlock()
 		due := wb.due(now)
 		if len(due) == 0 {
 			return
@@ -104,6 +109,12 @@ func (wb *workbench) due(now time.Time) []WBModule {
 		if m.Share != wbShareKeep {
 			continue
 		}
+		if m.Kind == wbKindExtension {
+			t := wb.ext.wbTarget(m.Extension)
+			if t.run == nil || !t.supports(wbCapRead) {
+				continue
+			}
+		}
 		wait := wbSnapEvery
 		if m.Every > 0 {
 			wait = time.Duration(m.Every) * time.Hour
@@ -128,9 +139,29 @@ func (wb *workbench) due(now time.Time) []WBModule {
 // snapshot reads module m and writes today's file, unless the content is
 // what the last one holds (its heading only says when it was read).
 func (wb *workbench) snapshot(ctx context.Context, m WBModule, now time.Time) error {
-	head, body, err := wb.read(ctx, m)
+	var head, body string
+	var err error
+	var target wbExtensionTarget
+	if m.Kind == wbKindExtension {
+		target = wb.ext.wbTarget(m.Extension)
+		if target.run == nil || !wb.ext.featureOn(featureWorkbench) {
+			return nil
+		}
+		head, body, err = target.read(ctx, m, "snapshot")
+	} else {
+		head, body, err = wb.read(ctx, m)
+	}
 	if err != nil {
 		return err
+	}
+	wb.saveMu.Lock()
+	defer wb.saveMu.Unlock()
+	if m.Kind == wbKindExtension {
+		current, ok := wb.module(m.ID)
+		latest := wb.ext.wbTarget(m.Extension)
+		if !ok || current != m || !wb.ext.featureOn(featureWorkbench) || latest.run != target.run || !latest.supports(wbCapRead) {
+			return nil
+		}
 	}
 	if last, _ := wb.latestSnap(m.ID); last != "" {
 		if old, err := os.ReadFile(last); err == nil && bytes.HasSuffix(old, []byte(body)) {
@@ -213,6 +244,13 @@ func (wb *workbench) writeIndex() error {
 	for _, m := range wb.config().Modules {
 		if m.Share == wbShareOff {
 			continue
+		}
+		if m.Kind == wbKindExtension {
+			t := wb.ext.wbTarget(m.Extension)
+			if t.State == "disabled" || !t.supports(wbCapRead) {
+				continue
+			}
+			m = t.display(m)
 		}
 		n++
 		fmt.Fprintf(&b, "- %s · %s · %s · notes/%s", m.ID, m.Title, m.Share, noteName(m))

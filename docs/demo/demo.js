@@ -265,7 +265,13 @@
     { id: "github:alex/shop-api#58", triggers: [triggers[2]], subscribers: ["codex-1"], last_at: ago(40) },
   ];
   // The workbench: pinned pages and shortcuts (web/workbench.js).
+  const wbFixture = {
+    key: "fixture:panel", route_id: "ext-2ff096fb3c3cf23b9328dd8253e1", id: "panel",
+    title: "示例面板", name: "示例扩展", group: "fav", state: "ready", capabilities: ["render", "read", "action"],
+  };
+  let wbFixtureValue = "初始", wbFixtureTicket = "", wbFixtureSequence = 0;
   const wb = {
+    extensions: [wbFixture],
     groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "Collie" }],
     modules: [
       { id: "books", title: "读书", icon: "📚", group: "life", kind: "web", url: "https://example.com/books", embed: "tab", feed: "https://example.com/agent.md", share: "keep", has_token: true, snap_at: later(-600) },
@@ -858,14 +864,37 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re) });
     if (p === "/api/wb") {
-      if (method === "POST") { wb.groups = body.groups; wb.modules = body.modules.map((m) => ({ ...wb.modules.find((x) => x.id === m.id), ...m })); }
+      if (method === "POST") {
+        wb.groups = body.groups;
+        wb.modules = body.modules.map((m) => {
+          const next = { ...wb.modules.find((x) => x.id === m.id), ...m };
+          return m.extension === wbFixture.key ? { ...next, title_override: m.title, title: m.title || wbFixture.title, ext_view: wbFixture } : next;
+        });
+      }
       return json(wb);
+    }
+    if (p === `/api/wb/${wbFixture.route_id}/render`) return json({
+      state: "ready", view: { version: 1, status: "示意数据", sections: [
+        { title: "状态", rows: [{ kind: "text", label: "样例项", value: wbFixtureValue,
+          action: { id: "update", label: "更新" } }] },
+        { title: "指标", rows: [{ kind: "metric", label: "样例指标", value: "5", trend: [1, 3, 2, 5] }] },
+      ] },
+    });
+    if (p === `/api/wb/${wbFixture.route_id}/prepare`) {
+      wbFixtureTicket = "fixture-" + ++wbFixtureSequence;
+      return json({ ticket: wbFixtureTicket, title: "确认更新样例项", detail: "确认后将示例值设为已更新。" });
+    }
+    if (p === `/api/wb/${wbFixture.route_id}/execute`) {
+      if (!wbFixtureTicket || body.ticket !== wbFixtureTicket) return json({ error: "操作已失效" }, 409);
+      wbFixtureTicket = "";
+      wbFixtureValue = "已更新";
+      return json({ message: "样例项已更新" });
     }
     if (p === "/api/wb/token") { const m = wb.modules.find((x) => x.id === body.id); if (m) m.has_token = !!body.token; return json({ ok: true }); }
     if (p === "/api/wb/probe") return json({ embed: "tab", reason: "演示里不检测网站" });
     if (p.startsWith("/api/super/wb/read/")) {
-      const m = wb.modules.find((x) => x.id === decodeURIComponent(p.slice(19)));
-      return json({ id: m?.id, title: m?.title, text: `# 工作台 · ${m?.title}\n\n（演示数据）最近一周读完 2 本，在读 1 本。` });
+      const m = wb.modules.find((x) => x.id === decodeURIComponent(p.slice("/api/super/wb/read/".length)));
+      return json({ id: m?.id, title: m?.title, text: m?.extension === wbFixture.key ? "（示意数据）样例项摘要。" : `# 工作台 · ${m?.title}\n\n（演示数据）最近一周读完 2 本，在读 1 本。` });
     }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });

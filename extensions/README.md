@@ -78,7 +78,7 @@ COLLIE_HOME/ext/<id>/
 | `version` | 是 | `MAJOR.MINOR.PATCH`。下载包的版本变了才重装 |
 | `warning` | 否 | 打开前必须看到的风险说明（比如用的是网页版接口、升级后可能失效） |
 | `engines.collie_protocol` | 是 | `1`。和 Collie 的协议版本不同就不能打开 |
-| `contributes.workbench` | 否 | 工作台模块的声明（字段由工作台定义，Collie 原样转交）。只有这一项、没有 `runtime` 和 `connector` 的扩展是**声明式扩展**：打开就算生效，不起进程，也不需要 `engines` |
+| `contributes.workbench` | 否 | 扩展的结构化视图声明，见[工作台协议](../docs/workbench/workbench.md#扩展视图协议)。无运行程序的声明式扩展仍可加载清单，结构化视图需要 RPC 运行程序 |
 | `runtime.command` | 是（二选一） | 包内相对路径，或 `{"<GOOS>-<GOARCH>": 路径}`。不能是绝对路径，不能用 `..` 逃出包目录 |
 | `runtime.builtin` | 是（二选一） | 内置扩展的名字：Collie 用自己的二进制运行 `collie ext-<builtin>` |
 | `runtime.args` | 否 | 追加的参数 |

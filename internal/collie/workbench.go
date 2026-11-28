@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,7 +21,7 @@ import (
 
 // The workbench (工作台) is a page of modules the human pins: web pages
 // (embedded when the site allows it, else a link card) and shortcuts to
-// Collie's own pages; views from extensions come later. Collie holds no data
+// Collie's own pages and structured extension views. Collie holds no data
 // of its own here. A module can be shared with agents: "read" lets Collie and
 // the workers it started read the module's feed (`collie wb read`); "keep"
 // also snapshots it into the router folder, where the dream distills it into
@@ -29,8 +30,9 @@ import (
 const (
 	wbKV = "workbench"
 
-	wbKindWeb  = "web"
-	wbKindLink = "link"
+	wbKindWeb       = "web"
+	wbKindLink      = "link"
+	wbKindExtension = "extension"
 
 	wbShareOff  = "off"
 	wbShareRead = "read"
@@ -59,11 +61,12 @@ type WBGroup struct {
 }
 
 type WBModule struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-	Icon  string `json:"icon,omitempty"` // one emoji or a short mark; "" = the default
-	Group string `json:"group"`
-	Kind  string `json:"kind"` // web | link
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Icon      string `json:"icon,omitempty"` // one emoji or a short mark; "" = the default
+	Group     string `json:"group"`
+	Kind      string `json:"kind"`                // web | link | extension
+	Extension string `json:"extension,omitempty"` // extID:viewID
 	// web: the page, how it opens, and where agents read its data.
 	URL   string `json:"url,omitempty"` // link: a key of wbLinks
 	Embed string `json:"embed,omitempty"`
@@ -87,6 +90,7 @@ type wbConfig struct {
 // (COLLIE_HOME/wb/secrets.json, never sent back out) and the snapshots
 // (router/wb/<id>/<date>.md).
 type workbench struct {
+	ext     *extHost
 	db      *sql.DB
 	dir     string // COLLIE_HOME/wb
 	router  string // the router folder: snapshots under wb/, notes under memory/notes/
@@ -94,7 +98,8 @@ type workbench struct {
 	saveMu  sync.Mutex // one layout save at a time, database and memory together
 	mu      sync.Mutex // the fields below, and secrets.json
 	cfg     wbConfig
-	checked map[string]wbCheck // module → its last snapshot attempt
+	tickets map[string]wbActionTicket // pending browser confirmations
+	checked map[string]wbCheck        // module → its last snapshot attempt
 
 	jars map[string]*wbJar // module → its current proxy host and login, guarded by mu
 
@@ -173,6 +178,21 @@ func (wb *workbench) save(c wbConfig, purge []string) error {
 	if err := c.normalize(); err != nil {
 		return err
 	}
+	for i := range c.Modules {
+		m := &c.Modules[i]
+		if m.Kind != wbKindExtension {
+			continue
+		}
+		t := wb.ext.wbTarget(m.Extension)
+		prev, pinned := wb.module(m.ID)
+		if (!pinned || prev.Extension != m.Extension) && (t.State != "ready" && t.State != "offline" || t.ID == "") {
+			return fmt.Errorf("扩展视图 %q 当前不能添加", m.Extension)
+		}
+		if m.Share != wbShareOff && !t.supports(wbCapRead) && (!pinned || prev.Share != m.Share) {
+			return fmt.Errorf("扩展视图 %q 未提供可共享的摘要", m.Extension)
+		}
+		m.Sensitive = m.Sensitive || t.Sensitive
+	}
 	b, err := json.Marshal(c)
 	if err != nil {
 		return err
@@ -201,6 +221,9 @@ func (wb *workbench) saveLayout(c wbConfig, b []byte) error {
 		return err
 	}
 	wb.cfg = c
+	maps.DeleteFunc(wb.tickets, func(_ string, t wbActionTicket) bool {
+		return !slices.ContainsFunc(c.Modules, func(m WBModule) bool { return m.ID == t.module && m.Kind == wbKindExtension })
+	})
 	for id := range wb.checked {
 		if !slices.ContainsFunc(c.Modules, func(m WBModule) bool { return m.ID == id && m.Share == wbShareKeep }) {
 			delete(wb.checked, id)
@@ -234,7 +257,7 @@ func (c *wbConfig) normalize() error {
 			return fmt.Errorf("模块 id %q 无效或重复", m.ID)
 		}
 		ids[m.ID] = true
-		if m.Title == "" || len([]rune(m.Title)) > wbMaxTitle {
+		if (m.Title == "" && m.Kind != wbKindExtension) || len([]rune(m.Title)) > wbMaxTitle {
 			return fmt.Errorf("模块名不能为空，最多 %d 个字", wbMaxTitle)
 		}
 		if len([]rune(m.Icon)) > 4 {
@@ -243,7 +266,15 @@ func (c *wbConfig) normalize() error {
 		if !groups[m.Group] {
 			return fmt.Errorf("「%s」的分组 %q 不存在", m.Title, m.Group)
 		}
+		if m.Kind != wbKindExtension {
+			m.Extension = ""
+		}
 		switch m.Kind {
+		case wbKindExtension:
+			if _, _, ok := wbExtensionKey(m.Extension); !ok || m.ID != wbExtensionID(m.Extension) {
+				return fmt.Errorf("扩展模块 %q 无效", m.Extension)
+			}
+			m.Icon, m.URL, m.Embed, m.Feed, m.HubLogin = "", "", "", "", false
 		case wbKindWeb:
 			if !httpURL(m.URL) {
 				return fmt.Errorf("「%s」的网址要以 http:// 或 https:// 开头", m.Title)
@@ -269,7 +300,7 @@ func (c *wbConfig) normalize() error {
 		default:
 			return fmt.Errorf("「%s」的共享档 %q 无效", m.Title, m.Share)
 		}
-		if m.Share != wbShareOff && m.Feed == "" {
+		if m.Share != wbShareOff && m.Feed == "" && m.Kind != wbKindExtension {
 			return fmt.Errorf("「%s」没有数据地址，不能给 Agent", m.Title)
 		}
 		if m.Every < 0 || m.Every > 24*7 {
