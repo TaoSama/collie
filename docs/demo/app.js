@@ -81,7 +81,7 @@
   const isRouterHistory = (h) => h.is_router ?? (h.name === ROUTER);
   // Collie is one conversation to the human; the session behind it is an
   // implementation detail. "done" just means a turn ended: it is idle.
-  const COLLIE_STATUS = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
+  const COLLIE_STATUS = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", compacting: STATUS_LABEL.compacting, blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
   const SOURCE_LABEL = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
   const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
   const { svg: ico, title: cardTitle } = collieIcons;
@@ -560,7 +560,7 @@
       const before = prevStatus.get(a.pane_id);
       if (before && before !== a.status) {
         if (a.status === "blocked") ping(`${title(a)} 需要你确认`, a, "attn");
-        else if (before === "working" && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && !isLocalRouter(a)) {
+        else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && !isLocalRouter(a)) {
           ping(`${title(a)} 完成了`, a);
         }
       }
@@ -2592,7 +2592,7 @@
     st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? "在收尾" : collieStatus(r.status))}`;
     // While Collie is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
-    const busy = r.replied ? null : { working: "Collie 在想…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
+    const busy = r.replied ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
     st.hidden = !!busy;
     if (busy) {
       // In Collie's own column, where its next message will appear.

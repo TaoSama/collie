@@ -44,7 +44,8 @@ func screenCompacting(kind, screen string) bool {
 			continue
 		}
 		seen++
-		interrupt := strings.Contains(line, "esc to interrupt") || strings.Contains(line, "esc to cancel")
+		lower := strings.ToLower(line)
+		interrupt := strings.Contains(lower, "esc to interrupt") || strings.Contains(lower, "esc to cancel")
 		if re.MatchString(line) && (interrupt || interruptBelow) {
 			return true
 		}
@@ -53,17 +54,16 @@ func screenCompacting(kind, screen string) bool {
 	return false
 }
 
-// markCompacting checks active turns before their raw state can settle them.
+// markCompacting reads the screen before routing messages or settling turns.
 func (sp *Super) markCompacting(ctx context.Context, live map[string]liveAgent) {
 	var candidates []string
 	sp.mu.Lock()
 	for name, a := range live {
-		if a.LaunchPending || !canCompact(a.Kind, a.Status) {
+		if a.stillStarting() || !canCompact(a.Kind, a.Status) {
 			continue
 		}
 		w := sp.st.Workers[name]
-		if name == routerName || (w != nil && !w.Ended && (a.Status == "working" || w.Status == "working" ||
-			w.Background != nil || w.DraftTrigger != "" || a.CompletionSeq > w.CompletionSeq)) {
+		if name == routerName || (w != nil && (!w.Ended || (w.Status == "gone" && w.PaneID == a.Pane))) {
 			candidates = append(candidates, name)
 		}
 	}

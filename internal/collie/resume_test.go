@@ -217,7 +217,7 @@ func TestResumeCarriesAlias(t *testing.T) {
 	}
 }
 
-func TestFailedWorkerKeepsOriginalTerminal(t *testing.T) {
+func TestSpawnNameRaceClosesOnlyNewWorkspace(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
 	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias = "claude", ""
@@ -231,11 +231,8 @@ func TestFailedWorkerKeepsOriginalTerminal(t *testing.T) {
 	if err := <-started; err == nil {
 		t.Fatal("want a start error")
 	}
-	if _, ok := f.ws["wN1"]; !ok || f.count("workspace.close") != 0 {
-		t.Errorf("the failed workspace was closed: %v", f.ws)
-	}
-	if event := sp.st.Entries[len(sp.st.Entries)-1]; event.PaneID != w.PaneID || event.Failure == nil {
-		t.Errorf("failure event has no original pane or classification: %+v", event)
+	if _, ok := f.ws["wN1"]; ok || f.ws["w0"] != "other" || f.count("workspace.close") != 1 || w.PaneID != "" {
+		t.Errorf("expected only the new workspace to close: %v, pane=%q", f.ws, w.PaneID)
 	}
 	if w.Alias == nil || *w.Alias != "" {
 		t.Errorf("launch alias not recorded: %v", w.Alias)

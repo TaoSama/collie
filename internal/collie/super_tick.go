@@ -21,6 +21,11 @@ type liveAgent struct {
 	CompletionSeq uint64
 }
 
+// Older herdr versions can leave launch_pending set after recognizing the agent.
+func (a liveAgent) stillStarting() bool {
+	return a.LaunchPending && (a.Kind == "" || a.Status == "unknown")
+}
+
 var uuidRe = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 // sessionID is what an agent's conversation is resumed by. herdr gives some
@@ -114,8 +119,9 @@ func (sp *Super) tick(parent context.Context) {
 		return
 	}
 	sp.push.watch(list)
+	sp.finishLaunchCleanup(ctx, answered)
 	live := sp.byName(list)
-	sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
+	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)
 	now := time.Now()
 	away := sp.awayMachines(answered, now)
@@ -148,7 +154,7 @@ func (sp *Super) tick(parent context.Context) {
 	for _, w := range sp.st.Workers {
 		if w.Ended {
 			// herdr restored its pane (a herdr restart or update): it's back.
-			if a, ok := live[w.Name]; ok && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
+			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
 				next.Ended, next.Status = false, a.Status
 				// A completion while the pane was gone belongs to the old turn.
@@ -172,7 +178,7 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		a, alive := live[w.Name]
-		if !alive && (away[w.Machine] || sp.taskWorkerOfflineLocked(w, answered)) {
+		if !alive && (unconfirmed[w.Name] || away[w.Machine] || sp.taskWorkerOfflineLocked(w, answered)) {
 			continue // its computer didn't answer: it may well be running
 		}
 		if !alive {
@@ -186,7 +192,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		// No agent in the pane for a while: it failed to start (a broken
 		// install, a bad flag) or quit. Messages for it would wait forever.
-		if a.LaunchPending {
+		if a.stillStarting() {
 			delete(sp.noAgent, w.Name)
 			continue
 		}
@@ -356,7 +362,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		a, alive := live[target]
 		if !alive {
-			if away[sp.targetMachine(target)] {
+			if unconfirmed[target] || away[sp.targetMachine(target)] {
 				continue // delivered as soon as its computer answers again
 			}
 			if target == routerName {
@@ -375,7 +381,7 @@ func (sp *Super) tick(parent context.Context) {
 		// questions arrive now rather than after the current step. Collie's
 		// other events (reports, timers) batch up while it works; the human's
 		// own messages don't wait.
-		if a.LaunchPending || a.Kind == "" || a.Status == compacting || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
+		if a.stillStarting() || a.Kind == "" || a.Status == compacting || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
 		if a.Status == "working" {
