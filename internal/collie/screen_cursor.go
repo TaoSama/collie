@@ -34,9 +34,9 @@ var (
 // screenRune is one printed character of an ANSI line: its bytes and the
 // attributes it was drawn with.
 type screenRune struct {
-	start, end    int
-	inverse, dim  bool
-	space, border bool
+	start, end         int
+	inverse, dim, gray bool
+	space, border      bool
 }
 
 // markScreenCursor returns text with the cursor marked, and whether one was
@@ -160,7 +160,7 @@ func plainScreenLine(line string, rs []screenRune) string {
 // attributes, other escape sequences print nothing.
 func parseScreenLine(line string) []screenRune {
 	var out []screenRune
-	inverse, dim := false, false
+	inverse, dim, gray := false, false, false
 	for i := 0; i < len(line); {
 		c := line[i]
 		switch {
@@ -170,7 +170,7 @@ func parseScreenLine(line string) []screenRune {
 				j++
 			}
 			if j < len(line) && line[j] == 'm' {
-				inverse, dim = applySGR(line[i+2:j], inverse, dim)
+				inverse, dim, gray = applySGR(line[i+2:j], inverse, dim, gray)
 			}
 			i = j + 1
 		case c == 0x1b && i+1 < len(line) && line[i+1] == ']':
@@ -189,7 +189,7 @@ func parseScreenLine(line string) []screenRune {
 		default:
 			r, size := utf8.DecodeRuneInString(line[i:])
 			out = append(out, screenRune{
-				start: i, end: i + size, inverse: inverse, dim: dim,
+				start: i, end: i + size, inverse: inverse, dim: dim, gray: gray,
 				space: r == ' ' || r == '\u00a0', border: r == '│' || r == '┃' || r == '|',
 			})
 			i += size
@@ -198,10 +198,9 @@ func parseScreenLine(line string) []screenRune {
 	return out
 }
 
-// applySGR follows the two attributes the cursor search reads. Colour
-// arguments (38;5;n, 38;2;r;g;b) are skipped so their numbers aren't taken
-// for attributes.
-func applySGR(params string, inverse, dim bool) (bool, bool) {
+// applySGR tracks reverse video, dim intensity, and gray foreground separately.
+// Color arguments are consumed together so component values cannot change attributes.
+func applySGR(params string, inverse, dim, gray bool) (bool, bool, bool) {
 	ps := strings.Split(params, ";")
 	for k := 0; k < len(ps); k++ {
 		p := ps[k]
@@ -218,7 +217,7 @@ func applySGR(params string, inverse, dim bool) (bool, bool) {
 		}
 		switch n {
 		case 0:
-			inverse, dim = false, false
+			inverse, dim, gray = false, false, false
 		case 2:
 			dim = true
 		case 22:
@@ -227,10 +226,20 @@ func applySGR(params string, inverse, dim bool) (bool, bool) {
 			inverse = true
 		case 27:
 			inverse = false
+		case 90:
+			gray = true
+		case 30, 31, 32, 33, 34, 35, 36, 37, 39, 91, 92, 93, 94, 95, 96, 97:
+			gray = false
 		case 38, 48, 58:
+			if n == 38 {
+				gray = false
+			}
 			if k+1 < len(ps) {
 				switch ps[k+1] {
 				case "5":
+					if n == 38 && k+2 < len(ps) {
+						gray = ps[k+2] == "8"
+					}
 					k += 2
 				case "2":
 					k += 4
@@ -238,5 +247,5 @@ func applySGR(params string, inverse, dim bool) (bool, bool) {
 			}
 		}
 	}
-	return inverse, dim
+	return inverse, dim, gray
 }

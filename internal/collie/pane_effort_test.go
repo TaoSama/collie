@@ -67,6 +67,34 @@ func TestClaudeEffortPromptSuggestion(t *testing.T) {
 	}
 }
 
+func TestClaudeEffortSuggestionSGR(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{"combined reset dim and reverse", "\x1b[0;2;7mT\x1b[0;2mest", true},
+		{"combined dim and reverse", "\x1b[2;7mT\x1b[27mest", true},
+		{"combined reset and reverse", "\x1b[0;7m \x1b[0;2mTry", true},
+		{"plain reverse first character", "\x1b[7mT\x1b[0m\x1b[2mry", true},
+		{"one character draft", "\x1b[7mx\x1b[0m", false},
+		{"draft after cursor", "\x1b[7md\x1b[0mraft", false},
+		{"empty dim tail", "\x1b[7mx\x1b[0;2m ", false},
+		{"indexed gray suggestion", "\x1b[7mT\x1b[0;38;5;8mry", true},
+		{"gray persists after intensity reset", "\x1b[7mT\x1b[0;90;22mry", true},
+		{"foreground reset keeps dim", "\x1b[7mT\x1b[0;2;90;39mry", true},
+		{"foreground reset ends gray", "\x1b[7mx\x1b[0;90;39mrest", false},
+		{"color arguments are not attributes", "\x1b[7mx\x1b[0;38;2;2;7;90;48;5;2;58;5;7mrest", false},
+		{"dim survives color arguments", "\x1b[7mT\x1b[0;2;38;2;22;0;27;48;5;0;58;5;22mry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := claudeEffortSuggestion("❯ " + tc.input); got != tc.want {
+				t.Fatalf("suggestion = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func styledIdleClaude() string {
 	// idleClaude is the text capture. Add the cursor and dim styling carried
 	// by Herdr's ANSI capture of the input box.
