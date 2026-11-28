@@ -56,6 +56,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/inbox/action", s.inboxAction)
 	api("POST /api/inbox/conv", s.inboxSetConv)
 	api("POST /api/inbox/read", s.inboxRead)
+	api("POST /api/inbox/pin", s.inboxPin)
 	api("POST /api/inbox/reply", s.inboxReply)
 	api("POST /api/inbox/draft", s.inboxDraftStart)
 	api("GET /api/inbox/draft", s.inboxDraftGet)
@@ -419,18 +420,6 @@ func (s *Server) convView(c InboxConv) convView {
 		v.Label = extLabel(m)
 	}
 	return v
-}
-
-// inboxRead marks conversations read (收件箱's 全部已读): in Collie, and in
-// the chat app where read-back is on.
-func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		IDs []string `json:"ids"`
-	}
-	if !decode(w, r, &body) {
-		return
-	}
-	writeJSON(w, 200, map[string]any{"read": s.ext.readConvs(body.IDs)})
 }
 
 // marketView is a marketplace with what is installed from it.

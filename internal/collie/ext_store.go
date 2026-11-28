@@ -35,6 +35,7 @@ type InboxConv struct {
 	LastAt  time.Time `json:"last_at"`
 	Preview string    `json:"preview,omitempty"`
 	Unread  int       `json:"unread,omitempty"`
+	Pinned  bool      `json:"pinned,omitempty"`
 	// AtMe: an unread message @-mentions you, or everyone.
 	AtMe bool `json:"at_me,omitempty"`
 	// AppUnread: the chat app's own unread count (capability read), counted

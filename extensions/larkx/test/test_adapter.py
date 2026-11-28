@@ -1061,6 +1061,15 @@ class Read(unittest.TestCase):
         self.assertEqual([c for c in calls if c[0] == "messages.PutReadMessagesRequest"],
                          [("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 30})], "only the unread one, up to its last message")
 
+    def test_mark_read_skips_newer_unreads(self):
+        f, calls = self.feishu({
+            "1": {"chatMode": 1, "lastMessagePosition": 30, "lastMessagePositionBadgeCount": 9, "readPositionBadgeCount": 4},
+        })
+        marked, failed = f.mark_read(["1"], {"1": 4})
+        self.assertEqual(marked, [])
+        self.assertEqual(set(failed), {"1"})
+        self.assertNotIn("messages.PutReadMessagesRequest", [name for name, _ in calls])
+
     def test_pictures(self):
         f, calls = self.feishu({
             "10": {"type": 2, "chatMode": 1, "avatar": {"key": "v3_abc", "urls": ["http://cdn.example/origin/v3_abc"]}},

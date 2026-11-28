@@ -126,6 +126,21 @@ test("inbox search filters and highlights matches without dropping bot-chat DM e
   assert.match(helpHTML, /交给专属 agent 时，\/ai 后可加 alias 指定 agent，如 \/ai agyn …；不写用默认/);
 });
 
+test("inbox pinned shows both read and unread chats in the active channel", () => {
+  const data = { convs: [
+    { id: "larkx:1", ext: "larkx", kind: "group", pinned: true, unread: 2 },
+    { id: "larkx:2", ext: "larkx", kind: "dm", pinned: true, unread: 0, muted: true },
+    { id: "larkx:3", ext: "larkx", kind: "dm", pinned: true, hidden: true, unread: 1 },
+    { id: "larkx:4", ext: "larkx", kind: "dm", unread: 1 },
+    { id: "wechat:1", ext: "wechat", kind: "dm", pinned: true },
+  ] };
+  assert.deepEqual(Array.from(ext.inboxShown(data, "larkx", "pinned"), (c) => c.id), ["larkx:1", "larkx:2"]);
+  const html = ext.inboxHTML(data, "", null, "larkx", "pinned");
+  assert.match(html, /data-inbox-sub="pinned" aria-current="true".*inbox-nav-n">2</);
+  const filters = [...html.matchAll(/data-inbox-sub="([^"]*)"/g)].map((m) => m[1]);
+  assert.deepEqual(filters, ["", "pinned", "unread", "dm", "at", "group"]);
+});
+
 test("a direct chat with a bot is labelled bot, not 私聊, in the list and the open chat", () => {
   const bot = { id: "larkx:b1", ext: "larkx", chat: "b1", label: "飞书", name: "会议纪要助手", kind: "dm", tags: ["bot"], unread: 1, preview: "纪要已生成", last_at: "2026-11-27T16:10:00+08:00" };
   assert.match(ext.inboxListRowsHTML({ convs: [bot] }, "", "larkx", "", ""), /title="飞书 · bot"/);

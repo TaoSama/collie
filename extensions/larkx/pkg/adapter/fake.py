@@ -176,14 +176,21 @@ class Fake:
     def unread(self, chats):
         return {c: {"unread": self.UNREAD[c], "at_me": c == "c_group"} for c in chats if c in self.UNREAD}
 
-    def mark_read(self, chats):
+    def mark_read(self, chats, max_unread=None):
         self.UNREAD = dict(self.UNREAD)  # this Feishu's own, not the class's
+        marked, failed = [], {}
+        max_unread = max_unread or {}
         for c in chats:
-            if c in self.UNREAD:
+            if c not in self.UNREAD:
+                failed[c] = "飞书里没有这个会话"
+            elif c in max_unread and self.UNREAD[c] > max_unread[c]:
+                failed[c] = "会话有新的未读消息"
+            else:
                 self.UNREAD[c] = 0
+                marked.append(c)
         with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-read.jsonl"), "a") as f:
             f.write(json.dumps({"chats": chats}) + "\n")
-        return [c for c in chats if c in self.UNREAD], {c: "飞书里没有这个会话" for c in chats if c not in self.UNREAD}
+        return marked, failed
 
     def mark_working(self, message_id, got=None):
         if message_id not in self.marked:

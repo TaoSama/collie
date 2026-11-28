@@ -317,10 +317,11 @@
   const AI_ON = "on"; // the channel key of 已交给 AI
   // A channel's filters: [key, label, which chats, icon]; 单聊、@我、群聊
   // only where it has both direct chats and groups. 全部 lists every chat,
-  // the others only the unread ones; each counts the chats it lists.
+  // 置顶 also includes read chats. Each filter counts the chats it lists.
   const unread = (c) => c.unread > 0;
   const SUBS = [
     ["", "全部", () => true, "message-square-text"],
+    ["pinned", "置顶", (c) => c.pinned, "pin"],
     ["unread", "未读", unread, "message-square-dot"],
     ["dm", "单聊", (c) => unread(c) && (c.kind === "dm" || c.kind === "self") && !isBot(c), "user", true],
     ["at", "@我", atMe, "at-sign", true],
@@ -391,10 +392,10 @@
     const chip = ([k, l, pick, icon, mixed]) => {
       if (mixed && !p.ch.mixed) return "";
       const n = p.ch.convs.filter(pick).length, on = p.sub === k;
-      const tone = n && k === "at" ? " attn" : n && k ? " info" : "";
+      const tone = n && k === "at" ? " attn" : n && k && k !== "pinned" ? " info" : "";
       return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(k)}"${on ? ' aria-current="true"' : ""}>${ico(icon)}<span>${esc(l)}</span><span class="inbox-nav-n${tone}">${n}</span></button>`;
     };
-    return `<div class="inbox-chips" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
+    return `<div class="inbox-chips${p.ch.mixed ? " mixed" : ""}" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
   }
 
   function inboxListRowsHTML(r, cur, channel, sub, query = "", matches) {
@@ -406,17 +407,26 @@
       const name = c.name || c.chat;
       const line = c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "";
       const preview = c.kind === "dm" && line.startsWith(name + ": ") ? line.slice(name.length + 2) : line;
-      return `<li class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
-        ${avatar(c, `${c.label} · ${kind}`)}
-        <div class="inbox-main">
-          <div class="inbox-l1"><b class="inbox-name"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</b>${c.muted ? `<span class="inbox-mute" title="在原应用里设了免打扰">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(when(c.last_at))}">${esc(shortTime(c.last_at))}</time></div>
-          <div class="inbox-l2"><span class="inbox-prev">${atMe(c) ? `<span class="inbox-at">[有人@我]</span>` : ""}${hi(preview, q)}</span>${n ? `<span class="inbox-unread${c.muted ? " muted" : ""}" title="${n} 条未读${c.muted ? "（免打扰）" : ""}">${unreadText(n)}</span>` : ""}</div>
-          ${c.on ? outLine(c.out) : ""}
-        </div></li>`;
+      const pinLabel = c.pinned ? "取消置顶" : "置顶";
+      return `<li class="inbox-item">
+        <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${pinLabel}</span></div>
+        ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>标为已读</span></div>` : ""}
+        <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
+          ${avatar(c, `${c.label} · ${kind}`)}
+          <div class="inbox-main">
+            <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="已置顶" title="已置顶">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="在原应用里设了免打扰">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(when(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
+              <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${pinLabel}" aria-pressed="${!!c.pinned}" title="${pinLabel}">${ico("pin")}</button>
+              ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="标为已读" title="标为已读">${ico("check")}</button>` : ""}
+            </span></div>
+            <div class="inbox-l2"><span class="inbox-prev">${atMe(c) ? `<span class="inbox-at">[有人@我]</span>` : ""}${hi(preview, q)}</span>${n ? `<span class="inbox-unread${c.muted ? " muted" : ""}" title="${n} 条未读${c.muted ? "（免打扰）" : ""}">${unreadText(n)}</span>` : ""}</div>
+            ${c.on ? outLine(c.out) : ""}
+          </div>
+        </div>
+      </li>`;
     };
     if (shown.length) return shown.map(row).join("");
     if (q) return `<li class="empty-row inbox-empty-q"><div>没有匹配「${esc(q)}」的会话</div><button type="button" class="btn small ghost" data-inbox-search-clear>清空搜索</button></li>`;
-    return `<li class="empty-row">${p.sub ? "都读过了" : "没有会话"}</li>`;
+    return `<li class="empty-row">${p.sub === "pinned" ? "还没有置顶会话" : p.sub ? "都读过了" : "没有会话"}</li>`;
   }
 
   function inboxHTML(r, cur, detail, channel, sub, opts = {}) {
