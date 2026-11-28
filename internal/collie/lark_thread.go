@@ -115,6 +115,7 @@ type larkThreadMeta struct {
 	root  *InboxMsg
 }
 
+// larkThreadSelection builds a VALUES clause for a nonempty set of keys.
 func larkThreadSelection(keys []larkThreadKey) (string, []any) {
 	args := make([]any, 0, 3*len(keys)+4)
 	for _, key := range keys {

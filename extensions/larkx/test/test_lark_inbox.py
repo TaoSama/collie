@@ -4,6 +4,7 @@ import os
 import sys
 import tempfile
 import unittest
+from concurrent.futures import Future
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,6 +86,15 @@ class NativeInbox(unittest.TestCase):
         self.assertEqual(self.calls, [("chats.PullChatChattersByIDsRequest", {
             "chatId": "31", "chatterIds": [19], "needChatters": True,
         })])
+
+    def test_history_error_cancels_queued_inbox_reads(self):
+        emojis, mru = Future(), Future()
+        with patch.object(lark_inbox.READ_POOL, "submit", side_effect=[emojis, mru]), \
+             patch.object(self.adapter.history, "recent", side_effect=RuntimeError("history failed")):
+            with self.assertRaisesRegex(RuntimeError, "history failed"):
+                self.inbox.recent("31")
+        self.assertTrue(emojis.cancelled())
+        self.assertTrue(mru.cancelled())
 
     def _gateway_post(self, pkt):
         calls = {

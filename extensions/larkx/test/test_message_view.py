@@ -265,6 +265,8 @@ class MessageViewTest(unittest.TestCase):
                 if method == "chats.PullChatsByIdsRequest":
                     return {"chats": {"123": {"lastVisibleMessagePosition": 1}}}
                 if method == "chats.PullChatChattersByIDsRequest":
+                    if params["chatId"] == "321":
+                        return {"chatters": {5: {"avatar": {"thumbnail": {"urls": ["https://cdn.example/5"]}}}}}
                     return {"chatters": {7: {"localizedName": "乙", "avatar": {
                         "thumbnail": {"urls": ["https://cdn.example/7"]}}}}}
                 return {"messages": {str(p): {"id": "m%d" % p, "chatId": "123", "type": 4, "fromId": str(5 + 2 * p),
@@ -280,7 +282,8 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(f.client.calls[-1], ("individual", "5"))
         f.history.invalidate("123")
         f.history.recent("123")
-        self.assertNotEqual(f.client.calls[-1][0], "chats.PullChatChattersByIDsRequest", "kept an hour")
+        self.assertEqual(f.client.calls[-1][1]["chatterIds"], [5], "only the known result is kept an hour")
+        self.assertEqual(f.user_pictures("321", {"5"}), {"5": "https://cdn.example/5"})
 
     def test_inline_emojis_and_stickers(self):
         """Inline emojis resolve to CDN URLs and Chinese labels; stickers become media image nodes."""
