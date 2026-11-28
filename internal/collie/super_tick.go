@@ -2,7 +2,6 @@ package collie
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"path/filepath"
 	"regexp"
@@ -127,15 +126,6 @@ func (sp *Super) tick(parent context.Context) {
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
 
-	type finished struct {
-		w           *Worker
-		blocked     bool
-		draft       string
-		interrupted bool
-	}
-	var fin []finished
-	var dead []*Worker // the agent never started, or quit, leaving a shell
-	var resumes []*Worker
 	deliveries := map[string][]*Trigger{}
 
 	sp.mu.Lock()
@@ -151,137 +141,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.remindPendingLocked(now)
 	// 2. Worker lifecycle → triggers for the router.
-	for _, w := range sp.st.Workers {
-		if w.Ended {
-			// herdr restored its pane (a herdr restart or update): it's back.
-			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
-				next := *w
-				next.Ended, next.Status = false, a.Status
-				// A completion while the pane was gone belongs to the old turn.
-				if a.CompletionSeq > 0 {
-					next.CompletionSeq = a.CompletionSeq
-				}
-				switch {
-				case a.Status == "done" || a.Status == "idle":
-					if !sp.clearDraftTurnLocked(w, next) {
-						continue
-					}
-				case w.DraftTrigger == "" || a.Status == "working" || a.Status == "blocked":
-					*w = next
-				default:
-					continue // wait until herdr knows whether the draft turn is still running
-				}
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s is back: herdr restored its pane (status %s).", w.Name, a.Status), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 回来了（herdr 恢复了它的窗格）", w.Name, "info")
-				sp.changed()
-			}
-			continue
-		}
-		a, alive := live[w.Name]
-		if !alive && (unconfirmed[w.Name] || away[w.Machine] || sp.taskWorkerOfflineLocked(w, answered)) {
-			continue // its computer didn't answer: it may well be running
-		}
-		if !alive {
-			if w.Status != "starting" && w.Status != "failed" && settled[w.Name] == w {
-				w.Ended, w.Status = true, "gone"
-				w.Background = nil
-				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
-				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
-			}
-			continue
-		}
-		// No agent in the pane for a while: it failed to start (a broken
-		// install, a bad flag) or quit. Messages for it would wait forever.
-		if a.stillStarting() {
-			delete(sp.noAgent, w.Name)
-			continue
-		}
-		if a.Kind == "" {
-			if settled[w.Name] != w {
-				continue
-			}
-			since, seen := sp.noAgent[w.Name]
-			if !seen {
-				sp.noAgent[w.Name], since = now, now
-			}
-			if now.Sub(since) > 30*time.Second && now.Sub(w.CreatedAt) > 45*time.Second {
-				delete(sp.noAgent, w.Name)
-				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
-				w.Background = nil
-				for _, t := range sp.st.Triggers {
-					if t.Status == "queued" && len(t.Deliveries) == 0 && len(t.Targets) == 1 && t.Targets[0] == w.Name {
-						t.Status = "ignored"
-					}
-				}
-				dead = append(dead, w)
-				sp.changed()
-			}
-			continue
-		}
-		delete(sp.noAgent, w.Name)
-		if a.Status == compacting {
-			continue
-		}
-		if a.Session != "" && a.Session != w.Session {
-			w.Session = a.Session
-			sp.dirty = true
-		}
-		prev, prevComp := w.Status, w.CompletionSeq
-		if a.CompletionSeq > 0 && a.CompletionSeq != w.CompletionSeq {
-			w.CompletionSeq = a.CompletionSeq
-			sp.dirty = true
-		}
-		if a.Status == "blocked" && now.Sub(sp.lastAnswer[a.Pane]) < 2*time.Second {
-			continue // give a just-answered dialog a moment to clear (or show the next one)
-		}
-		if a.Status != prev {
-			w.Status = a.Status
-			w.PaneID = a.Pane
-			sp.changed()
-			if prev == "blocked" {
-				sp.settleAskLocked(a.Pane, "", "") // answered in its terminal, or it moved on
-			}
-			switch a.Status {
-			case "blocked":
-				w.Background = nil
-				fin = append(fin, finished{w: w, blocked: true})
-			case "working":
-				w.Background = nil
-				w.ResumeAt = time.Time{} // it got going again: a message, the human, or Collie's own nudge
-			}
-		}
-		if a.Status == "done" || a.Status == "idle" {
-			draft := w.DraftTrigger
-			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
-				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
-			switch {
-			case draft != "" && (completed || prev == "blocked" || a.CompletionSeq > prevComp):
-				if !sp.clearDraftTurnLocked(w, *w) {
-					w.Status, w.CompletionSeq = prev, prevComp
-					continue
-				}
-				fin = append(fin, finished{w: w, draft: draft, interrupted: prev == "blocked" && a.CompletionSeq <= prevComp})
-			case draft == "" && w.Background != nil:
-				if prevComp > 0 && a.CompletionSeq > prevComp {
-					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
-				}
-				fin = append(fin, finished{w: w})
-			case draft == "" && completed && now.Sub(w.ReportAt) > workerReportGrace:
-				if w.Conv == "" || sp.s.ext == nil {
-					// herdr can report completion before the agent paints its footer.
-					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
-					sp.dirty = true
-				} else {
-					fin = append(fin, finished{w: w})
-				}
-			}
-		}
-		if !paused && sp.resumeDueLocked(w, a.Status, now) {
-			w.ResumeAt = time.Time{}
-			resumes = append(resumes, w)
-			sp.changed()
-		}
-	}
+	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	for _, t := range sp.st.Triggers {

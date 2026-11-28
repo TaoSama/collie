@@ -6,6 +6,18 @@ import (
 	"time"
 )
 
+// The reminder goes out once a day, from this hour on (the hub's local time, like timers).
+const remindHour = 10
+
+func dailyReminderTime(at time.Time) time.Time {
+	y, m, d := at.Date()
+	return time.Date(y, m, d, remindHour, 0, 0, 0, at.Location())
+}
+
+func (sp *Super) remindedSinceLocked(boundary time.Time) bool {
+	return !sp.st.RemindedAt.Before(boundary)
+}
+
 // Use the original daily batch for linked questions as well. A task only
 // changes the eligibility of its own reminder. Its message is still usable.
 func (sp *Super) reminderItemsLocked(now time.Time) (old []PendingItem, includesRecent bool) {

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
@@ -72,93 +71,6 @@ func validTaskPath(path string) bool {
 
 func taskInvalid(reason string) error { return fmt.Errorf("%w: %s", errTaskInvalid, reason) }
 
-func (task *TaskFollowup) interval() time.Duration {
-	if task.Long {
-		return taskLongReview
-	}
-	return taskDefaultReview
-}
-
-func (task *TaskFollowup) schedule(now, at time.Time, previous *TaskFollowup) {
-	if previous.Manual && previous.NextAt.After(now) {
-		return
-	}
-	if at.IsZero() {
-		at = now.Add(task.interval())
-	}
-	task.NextAt, task.Manual = at, false
-}
-
-func (task *TaskFollowup) clearReview() {
-	task.Review, task.ReviewKind, task.ReviewAt, task.ReviewRetried = "", "", time.Time{}, false
-}
-
-// A terminal dialog is finished when Herdr has recorded that it went
-// away. Chat options and check acknowledgements require a business outcome.
-func (task *TaskFollowup) resumeAfterDialog(entry *Entry, now time.Time) bool {
-	if entry == nil || entry.Ask == nil || entry.Ask.Done == nil {
-		return false
-	}
-	task.Waiting, task.Manual, task.Missed = false, false, 0
-	task.clearReview()
-	task.NextAt = now.Add(task.interval())
-	return true
-}
-
-func dailyTaskTime(after time.Time) time.Time {
-	y, m, d := after.In(time.Local).Date()
-	return time.Date(y, m, d, remindHour, 0, 0, 0, time.Local)
-}
-
-func taskDecisionTime(entry *Entry) time.Time {
-	eligible := entry.At.Add(remindAge)
-	if morning := dailyTaskTime(eligible); morning.After(eligible) {
-		return morning
-	}
-	return eligible
-}
-
-func (sp *Super) taskForDecisionLocked(id string) *TaskFollowup {
-	for _, task := range sp.st.TaskFollowups {
-		if task.Decision == id || slices.Contains(task.PastDecisions, id) {
-			return task
-		}
-	}
-	return nil
-}
-
-func (task *TaskFollowup) settledDecision(id string) bool {
-	return task != nil && (!task.Waiting || task.Decision != id || !task.ClosedAt.IsZero())
-}
-
-func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
-	if id == "" {
-		return nil
-	}
-	entry, index := sp.entryLocked(id)
-	if entry == nil {
-		return nil
-	}
-	if entry.Ask != nil {
-		worker := sp.st.Workers[entry.Ref]
-		if entry.Ask.Done == nil && worker != nil && !worker.Ended &&
-			worker.Status == "blocked" && worker.PaneID == entry.Ask.Pane {
-			if since := sp.unanswered[worker.Machine]; since.IsZero() || now.Sub(since) < awayGrace {
-				return entry
-			}
-		}
-		return nil
-	}
-	if !askEntry(entry) {
-		return nil
-	}
-	if index >= 0 && sp.waitsLocked(index, now) ||
-		index < 0 && sp.heldLocked(id) && sp.heldWaitsLocked(entry, now, sp.quotesLocked()) {
-		return entry
-	}
-	return nil
-}
-
 func (sp *Super) taskWorkerLocked(task *TaskFollowup) *Worker {
 	if w := sp.st.Workers[task.Worker]; w != nil && w.CreatedAt.Equal(task.WorkerCreated) {
 		return w
@@ -194,7 +106,7 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 				view.NextAt = today
 			}
 			morning := dailyTaskTime(view.NextAt)
-			if !sp.st.RemindedAt.Before(today) && !morning.After(today) {
+			if sp.remindedSinceLocked(today) && !morning.After(today) {
 				view.NextAt = today.AddDate(0, 0, 1)
 			} else if morning.After(view.NextAt) {
 				view.NextAt = morning
@@ -285,57 +197,20 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			next.NextAt = update.At
 		}
 	case "progress", "review":
-		if update.Action == "progress" {
-			if detail == "" {
-				return nil, taskInvalid("verified progress needs a detail")
-			}
-			if current.Evidence == detail && next.Worker == current.Worker && next.WorkerCreated.Equal(current.WorkerCreated) {
-				view := sp.taskViewLocked(current, now)
-				return &view, nil
-			}
-			next.LastProgressAt, next.Missed, next.Evidence = now, 0, detail
-		} else if update.Activity {
-			next.Missed = 0
-		} else if current.ReviewKind == "due" {
-			next.Missed++
+		changed, err := sp.applyTaskReviewLocked(&next, current, update, detail, now)
+		if err != nil {
+			return nil, err
 		}
-		next.clearReview()
-		if (!next.Waiting || sp.taskDecisionLocked(next.Decision, now) == nil) &&
-			(update.Action == "progress" || current.Review != "" || !update.At.IsZero() || !current.NextAt.After(now)) {
-			next.schedule(now, update.At, current)
-		}
-		if !next.OfflineAt.IsZero() && current.Review != "" &&
-			(!current.Manual || !current.OfflineAt.After(now)) {
-			next.OfflineAt = now.Add(next.interval())
-			if !update.At.IsZero() {
-				next.OfflineAt = update.At
-			}
+		if !changed {
+			view := sp.taskViewLocked(current, now)
+			return &view, nil
 		}
 	case "wait":
-		decision = sp.taskDecisionLocked(update.Decision, now)
-		if decision == nil {
-			return nil, taskInvalid("decision must be a live option, review or dialog")
+		entry, err := sp.bindTaskDecisionLocked(&next, current, update, now)
+		if err != nil {
+			return nil, err
 		}
-		if task := sp.taskForDecisionLocked(decision.ID); task != nil && task.Path != update.Path {
-			return nil, taskInvalid("decision already belongs to another task")
-		}
-		if slices.Contains(next.PastDecisions, decision.ID) || !next.Waiting && next.Decision == decision.ID && decision.Ask == nil {
-			return nil, taskInvalid("decision already settled for this task")
-		}
-		if next.Decision != decision.ID && next.Decision != "" {
-			if next.Waiting && sp.taskDecisionLocked(next.Decision, now) != nil {
-				return nil, taskInvalid("settle the original question before replacing it")
-			}
-			next.PastDecisions = append(slices.Clone(next.PastDecisions), next.Decision)
-		}
-		next.Waiting, next.Decision, next.Missed = true, decision.ID, 0
-		next.clearReview()
-		if !current.Waiting || !current.Manual || !current.NextAt.After(now) {
-			next.NextAt, next.Manual = taskDecisionTime(decision), false
-			if !update.At.IsZero() {
-				next.NextAt, next.Manual = update.At, true
-			}
-		}
+		decision = entry
 	case "resolve":
 		if !next.Waiting || detail == "" {
 			return nil, taskInvalid("resolving needs a waiting task and the confirmed outcome")
