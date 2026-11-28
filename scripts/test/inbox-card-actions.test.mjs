@@ -60,6 +60,7 @@ for (const kind of ["card", "calendar"]) {
       document,
       $: () => bubble,
       inboxCur: convId, inboxLoading: null,
+      inboxDetails: new Map(),
       inboxDetail: { msgs: [{ id: msgId, view: { kind, title: "原内容" } }] },
       view: "auto", autoTab: "inbox",
       CSS: { escape: (s) => s },
@@ -75,6 +76,7 @@ for (const kind of ["card", "calendar"]) {
     const opts = { kind, actionId, sig: "sig", value: "accept" };
 
     for (const index of [1, 2]) {
+      ctx.inboxDetails.set(convId, ctx.inboxDetail);
       const control = bubble.card.control;
       document.activeElement = control;
       const pending = ctx.runInboxAction(control, opts);
@@ -86,6 +88,7 @@ for (const kind of ["card", "calendar"]) {
       await pending;
 
       assert.equal(bubble.card.html, `已更新 ${index}`);
+      assert.equal(ctx.inboxDetails.has(convId), false);
       assert.equal(bubble.strip, strip);
       assert.equal(bubble.strip.children[0].pending, true);
       assert.equal(document.activeElement, index === 1 ? bubble.card.control : reaction);
