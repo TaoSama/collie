@@ -81,12 +81,13 @@ const pendingMaxAge = 7 * 24 * time.Hour
 // PendingItem is one Collie message in chat:main (--opt or --check) that still
 // awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
-	ID      string    `json:"id"`
-	At      time.Time `json:"at"`
-	Summary string    `json:"summary"`
-	Options []string  `json:"options,omitempty"`
-	Check   bool      `json:"check,omitempty"`
-	Task    string    `json:"task,omitempty"` // the worker it is about, or Collie
+	ID       string    `json:"id"`
+	At       time.Time `json:"at"`
+	Summary  string    `json:"summary"`
+	Options  []string  `json:"options,omitempty"`
+	Check    bool      `json:"check,omitempty"`
+	Explicit bool      `json:"explicit,omitempty"` // a chat reply must quote this message
+	Task     string    `json:"task,omitempty"`     // the worker it is about, or Collie
 }
 
 // PinnedItem is one message in chat:main manually pinned by the human. Unlike
@@ -227,8 +228,9 @@ func (sp *Super) dismissLocked(id string) bool {
 //  3. for --opt only: the human sent a plain unquoted message right after it
 //     with no other role=="collie" reply in between (system/worker events do
 //     not interrupt). A --check waits for 1 or 2: a quick message after it is
-//     often about something else. Options linked to a waiting task also
-//     require an explicit reply: the main chat can discuss another task.
+//     often about something else. Options linked to a task also require an
+//     explicit reply: the main chat can discuss another task.
+//  4. the associated task ended its wait (resolve, close, or replacement).
 //
 // Ones older than the entries in memory are held (pending_hold.go).
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
@@ -236,7 +238,7 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 	seen := map[string]bool{}
 	for i, e := range sp.st.Entries {
 		if sp.waitsLocked(i, now) {
-			out = append(out, pendingItem(e))
+			out = append(out, sp.pendingItemLocked(e))
 			seen[e.ID] = true
 		}
 	}
@@ -247,30 +249,30 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 	}
 	for _, id := range sp.st.Held {
 		if e := sp.heldEntryLocked(id); e != nil && !seen[id] && sp.heldWaitsLocked(e, now, quoted) {
-			held = append(held, pendingItem(e))
+			held = append(held, sp.pendingItemLocked(e))
 		}
 	}
 	return append(held, out...)
 }
 
-func pendingItem(e *Entry) PendingItem {
+func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 	opts := cleanOptions(e.Options)
 	return PendingItem{
-		ID:      e.ID,
-		At:      e.At,
-		Summary: pendingSummary(e.Text, opts),
-		Options: opts,
-		Check:   e.Check,
-		Task:    entryTask(e),
+		ID:       e.ID,
+		At:       e.At,
+		Summary:  pendingSummary(e.Text, opts),
+		Options:  opts,
+		Check:    e.Check,
+		Explicit: e.Check || sp.taskForDecisionLocked(e.ID) != nil,
+		Task:     entryTask(e),
 	}
 }
 
 // replyLocked is your message that settles the --opt/--check message at
 // Entries[i], by rules 2 and 3 above; nil while there is none.
-func (sp *Super) replyLocked(i int) *Entry {
+func (sp *Super) replyLocked(i int, linked bool) *Entry {
 	e := sp.st.Entries[i]
-	canInfer := !e.Check
-	var inferred *Entry
+	canInfer := !e.Check && !linked
 	for _, next := range sp.st.Entries[i+1:] {
 		if next.Thread != "" && next.Thread != mainThread {
 			continue
@@ -281,25 +283,14 @@ func (sp *Super) replyLocked(i int) *Entry {
 			if next.Re != nil {
 				reID = next.Re.Entry
 			}
-			if reID == e.ID {
+			if reID == e.ID || reID == "" && canInfer {
 				return next
-			}
-			if reID == "" && canInfer {
-				canInfer = false
-				task := sp.taskForDecisionLocked(e.ID)
-				if task == nil {
-					return next
-				}
-				// Prefer the explicit reply even after the Router resolves the task.
-				if !task.Waiting || task.Decision != e.ID || !task.ClosedAt.IsZero() {
-					inferred = next
-				}
 			}
 		case "collie":
 			canInfer = false
 		}
 	}
-	return inferred
+	return nil
 }
 
 var (

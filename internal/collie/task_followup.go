@@ -127,6 +127,10 @@ func (sp *Super) taskForDecisionLocked(id string) *TaskFollowup {
 	return nil
 }
 
+func (task *TaskFollowup) settledDecision(id string) bool {
+	return task != nil && (!task.Waiting || task.Decision != id || !task.ClosedAt.IsZero())
+}
+
 func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
 	if id == "" {
 		return nil
@@ -170,20 +174,21 @@ func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup 
 	view.Status = "active"
 	view.PastDecisions = nil
 	view.Decision = ""
-	view.LastDecision = task.Decision
+	view.LastDecision = ""
 	switch {
 	case !task.ClosedAt.IsZero():
 		view.Status = "closed"
 	case task.Waiting:
 		view.Owner, view.Status = "", "waiting"
 		if sp.taskDecisionLocked(task.Decision, now) == nil {
+			view.LastDecision = task.Decision
 			if !task.OfflineAt.IsZero() {
 				view.Status, view.NextAt = "offline", task.OfflineAt
 			} else if task.Review != "" {
 				view.Status = "review"
 			}
 		} else {
-			view.Decision, view.LastDecision = task.Decision, ""
+			view.Decision = task.Decision
 			today := dailyTaskTime(now)
 			if view.NextAt.Before(today) {
 				view.NextAt = today

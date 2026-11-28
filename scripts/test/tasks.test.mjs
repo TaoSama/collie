@@ -8,6 +8,14 @@ import vm from "node:vm";
 const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/tasks.js", import.meta.url), "utf8"), ctx);
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
+const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+
+function appSection(start, end) {
+  const first = app.indexOf(start);
+  const last = app.indexOf(end, first + start.length);
+  assert.ok(first >= 0 && last > first, `missing section: ${start}`);
+  return app.slice(first, last);
+}
 
 test("a bare slug heading takes its title from the goal, without the ids", () => {
   const t = parse("tasks/deliver-check.md", "# deliver-check\n目标：「消息停在输入框没提交」误报（#t4109 实际已送达）→ 以 agent 记录确认送达+重试（t4116）。worker deliver-check。\n- 下一步：根因回来告诉人，合 main 排队发版。");
@@ -42,4 +50,62 @@ test("the newest timestamped entry says whether it waits on you or a release", (
   assert.equal(parse("tasks/a.md", "# a\n- 18:31 人：三类都要能翻；resume worker").phase, "");
   // A plan is not a fact: 下一步 alone says nothing about where it stands.
   assert.equal(parse("tasks/a.md", "# a\n- 下一步：合 main 后截图给人，排队发版。").phase, "");
+});
+
+test("task cards distinguish answerable decisions, decision history and new Markdown questions", () => {
+  const file = { name: "tasks/a.md", text: "# a\n- 18:34 已问人" };
+  const panel = vm.createContext({
+    window: ctx.window,
+    taskFiles: [file],
+    taskFollowup: {},
+    activePending: () => [],
+    isOpenTask: () => true,
+    taskWorkers: () => [{ name: "a", status: "idle" }],
+    workerStatus: (w) => w.status,
+    workerBusy: () => false,
+    taskChipHTML: () => "",
+    esc: String,
+  });
+  vm.runInContext(appSection("  const TASK_STATE =", "  // A worker on a task"), panel);
+  const render = (followup) => {
+    panel.taskFollowup[file.name] = followup;
+    return panel.taskPanelHTML();
+  };
+
+  // The demo provides an answerable decision without the redundant waiting flag.
+  const live = render({ status: "waiting", decision: "e1" });
+  assert.match(live, /tp-st wait/);
+  assert.match(live, /data-task-decision="e1">打开原问题/);
+
+  const history = render({ status: "waiting", waiting: true, last_decision: "e1" });
+  assert.match(history, /tp-st idle/);
+  assert.match(history, /Collie 跟进/);
+  assert.match(history, /data-task-decision="e1">查看原问题/);
+  assert.doesNotMatch(history, /等你处理|打开原问题/);
+
+  const active = render({ status: "active", last_decision: "e1" });
+  assert.match(active, /tp-st wait/);
+  assert.doesNotMatch(active, /data-task-decision/);
+});
+
+test("a message being sent only clears explicit pending items it quotes", () => {
+  const entries = [
+    { id: "check", role: "collie" },
+    { id: "bound", role: "collie" },
+    { id: "ordinary", role: "collie" },
+  ];
+  const pending = vm.createContext({
+    sup: { entries, pending: [{ id: "check", check: true }, { id: "bound", explicit: true }, { id: "ordinary" }] },
+    chatEntries: () => entries,
+    pendingSays: [],
+    dismissedLocal: new Set(),
+  });
+  vm.runInContext(appSection("  function optimisticallyResolved(", "  function clientPinSummary("), pending);
+  const ids = () => Array.from(pending.activePending(), (item) => item.id);
+  assert.deepEqual(ids(), ["check", "bound", "ordinary"]);
+
+  pending.pendingSays = [{ text: "普通聊天" }];
+  assert.deepEqual(ids(), ["check", "bound"]);
+  pending.pendingSays.push({ re: { entry: "bound" } });
+  assert.deepEqual(ids(), ["check"]);
 });

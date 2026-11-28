@@ -41,14 +41,20 @@ func askExpired(e *Entry, now time.Time) bool {
 // waitsLocked: the message at Entries[i] asks and is still unsettled.
 func (sp *Super) waitsLocked(i int, now time.Time) bool {
 	e := sp.st.Entries[i]
-	return askEntry(e) && !sp.st.Dismissed[e.ID] && !askExpired(e, now) && sp.replyLocked(i) == nil
+	if !askEntry(e) || sp.st.Dismissed[e.ID] || askExpired(e, now) {
+		return false
+	}
+	task := sp.taskForDecisionLocked(e.ID)
+	return !task.settledDecision(e.ID) && sp.replyLocked(i, task != nil) == nil
 }
 
 // heldWaitsLocked is waitsLocked for a held message: what answers it now is
-// the human quoting it (an option tapped quotes it too) or dismissing it.
+// the human quoting it (an option tapped quotes it too), dismissing it, or
+// the associated task ending its wait.
 // quoted is quotesLocked().
 func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string]*Entry) bool {
-	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && quoted[e.ID] == nil
+	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && quoted[e.ID] == nil &&
+		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
 
 // quotesLocked maps each entry the human quoted in memory to their message.
