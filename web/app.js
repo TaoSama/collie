@@ -4825,7 +4825,7 @@
         f.secret.value = "";
         const st = r.step || {};
         if (st.done) { extLogin = null; toast("已登录"); }
-        else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error || "没通过，再试一次" };
+        else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error };
         // Taken, the sign-in goes on (WeChat: the phone's number, then the scan is confirmed).
         else { extLogin = { id, kind: st.kind, step: st.step, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
         await fetchAuto("ext").catch(() => {});
@@ -4958,15 +4958,15 @@
     if (collieExt.stateOf(v).login) { const id = extLogin.id; extLogin = { id }; extLoginStep(id, ""); }
     else if (collieExt.stateOf(v).ok) extLogin = null;
   }
-  // A sign-in: show the QR code, step again until the extension says done.
+  // A sign-in: wait for secret input or poll the QR code until done.
   async function extLoginStep(id, step) {
     if (extLogin?.id !== id && step) return; // left or restarted meanwhile
     try {
       const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step } });
       const st = r.step || {};
       extLogin = { id, kind: st.kind, label: st.label, step: st.step, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done };
-      if (!st.done && st.kind !== "secret") setTimeout(() => { if (extLogin?.id === id && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
-      else { toast("已登录"); setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500); }
+      if (st.done) { toast("已登录"); setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500); }
+      else if (st.kind !== "secret") setTimeout(() => { if (extLogin?.id === id && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
     } catch (err) {
       // The first step waits for the extension to be ready (a first start
       // downloads what it needs): keep showing "preparing" and ask again.
