@@ -316,3 +316,72 @@ test("wb-edit close and cancel buttons have type=button and error banner is outs
   assert.ok(dlg.indexOf('id="wb-edit-error"') > dlg.lastIndexOf("</div>", dlg.indexOf('id="wb-edit-error"')));
   assert.ok(dlg.indexOf('id="wb-edit-error"') < dlg.indexOf('<footer class="sheet-foot"'));
 });
+
+test("an extension action replaces an in-flight view refresh and announces the result immediately", async () => {
+  const deferred = () => {
+    let resolve;
+    const promise = new Promise((done) => { resolve = done; });
+    return { promise, resolve };
+  };
+  const opened = deferred();
+  const dialog = {
+    open: false,
+    querySelector() { return {}; },
+    showModal() { this.open = true; opened.resolve(); },
+    addEventListener(type, handler) { this[type] = handler; },
+  };
+  const message = { hidden: true };
+  const main = {
+    innerHTML: "",
+    contains: () => false,
+    querySelector: () => message,
+    querySelectorAll: () => [],
+  };
+  const viewCtx = {
+    window: {}, document: { querySelector: () => dialog }, AbortController,
+    setInterval: () => 0, clearInterval() {},
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+
+  const renders = [];
+  const views = viewCtx.window.collieWorkbenchViews.mount({
+    esc: (x) => String(x ?? ""),
+    api(path, opt) {
+      assert.match(path, /^\/api\/wb\/example%3Apanel\//);
+      if (path.endsWith("/prepare")) return Promise.resolve({ title: "Confirm", detail: "Sample", ticket: "operation" });
+      if (path.endsWith("/execute")) return Promise.resolve({ message: "Confirmed" });
+      const response = deferred();
+      renders.push({ ...response, signal: opt.signal });
+      return response.promise;
+    },
+  });
+  const show = (status) => ({ state: "ready", view: { status } });
+  try {
+    views.showExtension({ id: "example:panel" }, main);
+    renders[0].resolve(show("Initial"));
+    await new Promise(setImmediate);
+    const old = views.reload();
+    assert.equal(renders.length, 2);
+
+    const execution = views.action({ dataset: { wbAction: "update" }, setAttribute() {}, removeAttribute() {} });
+    await opened.promise;
+    dialog.returnValue = "ok";
+    dialog.open = false;
+    dialog.close();
+    await new Promise(setImmediate);
+    assert.equal(message.textContent, "Confirmed");
+    assert.equal(message.hidden, false);
+    assert.equal(renders[1].signal.aborted, true);
+    assert.equal(renders.length, 3);
+
+    renders[2].resolve(show("Fresh"));
+    await execution;
+    renders[1].resolve(show("Stale"));
+    await old;
+    assert.match(main.innerHTML, /Confirmed/);
+    assert.match(main.innerHTML, /Fresh/);
+    assert.doesNotMatch(main.innerHTML, /Stale/);
+  } finally {
+    views.hideExtension();
+  }
+});

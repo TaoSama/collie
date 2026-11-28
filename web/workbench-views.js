@@ -10,7 +10,7 @@
 
   function mount({ api, esc, ico }) {
     const cache = new Map();
-    let current = null, report = "", actionPending = false;
+    let current = null, actionPending = false;
     const dialog = document.querySelector("#wb-confirm");
 
     function confirm(title, text, label) {
@@ -23,14 +23,15 @@
       return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
     }
 
-    function viewHTML(view, ready, announce) {
+    function viewHTML(view, ready, announce, report) {
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-card">
         <h3>${esc(sec.title)}</h3>${(sec.rows || []).map((r) => `<div class="wb-ext-row">
           <div><div class="wb-ext-label">${esc(r.label)}</div>${r.detail ? `<div class="muted">${esc(r.detail)}</div>` : ""}</div>
           <div class="wb-ext-value">${r.value ? `<span class="${r.kind === "metric" ? "wb-metric" : ""}">${esc(r.value)}</span>` : ""}
           ${r.action ? `<button class="btn small" type="button" data-wb-action="${esc(r.action.id)}" ${ready && !r.action.disabled ? "" : "disabled"}>${esc(r.action.label)}</button>` : ""}
           </div>${trendHTML(r.trend)}</div>`).join("")}</section>`).join("");
-      return `<div class="wb-ext"><div class="wb-ext-status" role="status">${esc(announce)}
+      return `<div class="wb-ext"><div class="wb-ext-status" role="status">
+        <span class="wb-action-result" ${report ? "" : "hidden"}>${esc(report)}</span><span>${esc(announce)}</span>
         ${view?.updated_at ? `<span class="muted">数据时间 · ${esc(new Date(view.updated_at).toLocaleString())}</span>` : ""}</div>
         <div class="wb-ext-grid">${sections}</div></div>`;
     }
@@ -45,24 +46,28 @@
         <details><summary>趋势数值</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
     }
 
-    async function refresh(entry) {
-      if (entry.loading) return;
-      entry.loading = true;
+    async function refresh(entry, replace = false) {
+      if (entry.request && !replace) return;
+      entry.request?.abort();
+      const request = new AbortController();
+      entry.request = request;
       try {
-        const got = await api(`/api/wb/${entry.m.id}/render`, { signal: entry.abort.signal });
-        if (entry !== current) return;
+        const got = await api(entry.path + "/render", { signal: request.signal });
+        if (entry !== current || entry.request !== request) return;
         const ready = got.state === "ready";
         if (ready) cache.set(entry.m.id, got.view);
         if (got.state !== "offline" && !ready) cache.delete(entry.m.id);
         const view = ready ? got.view : cache.get(entry.m.id);
         draw(entry, view, ready, states[got.state] || (view?.status || "扩展在线"));
       } catch (err) {
-        if (entry === current) draw(entry, cache.get(entry.m.id), false, err.message);
-      } finally { entry.loading = false; }
+        if (entry === current && entry.request === request) draw(entry, cache.get(entry.m.id), false, err.message);
+      } finally {
+        if (entry.request === request) entry.request = null;
+      }
     }
 
     function draw(entry, view, ready, status) {
-      const html = viewHTML(view, ready, [report, status].filter(Boolean).join(" · "));
+      const html = viewHTML(view, ready, status, entry.report);
       if (entry.html === html) return;
       const focus = entry.main.contains(document.activeElement) && document.activeElement.dataset.wbAction;
       entry.html = html;
@@ -72,26 +77,28 @@
 
     const findAction = (entry, id) => [...entry.main.querySelectorAll("[data-wb-action]")].find((button) => button.dataset.wbAction === id);
 
+    function actionResult(entry, message) {
+      if (entry !== current) return;
+      entry.report = message;
+      const result = entry.main.querySelector(".wb-action-result");
+      result.textContent = message;
+      result.hidden = false;
+      return refresh(entry, true);
+    }
+
     async function action(button) {
       const entry = current;
       if (!entry || actionPending || dialog.open) return;
       const action = button.dataset.wbAction;
-      const path = `/api/wb/${entry.m.id}`;
       actionPending = true;
       button.setAttribute("aria-busy", "true");
       try {
-        const preview = await api(path + "/prepare", { body: { action } });
+        const preview = await api(entry.path + "/prepare", { body: { action } });
         if (entry !== current || !(await confirm(preview.title, preview.detail, "确认执行")) || entry !== current) return;
-        const result = await api(path + "/execute", { body: { ticket: preview.ticket } });
-        if (entry === current) {
-          report = result.message;
-          await refresh(entry);
-        }
+        const result = await api(entry.path + "/execute", { body: { ticket: preview.ticket } });
+        await actionResult(entry, result.message);
       } catch (err) {
-        if (entry === current) {
-          report = err.message;
-          await refresh(entry);
-        }
+        await actionResult(entry, err.message);
       } finally {
         actionPending = false;
         button.removeAttribute("aria-busy");
@@ -100,7 +107,7 @@
     }
 
     function showExtension(m, main) {
-      const entry = { m, main, abort: new AbortController() };
+      const entry = { m, main, path: `/api/wb/${encodeURIComponent(m.id)}`, report: "" };
       current = entry;
       if (["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
       draw(entry, cache.get(m.id), false, states[m.ext_view?.state] || "正在加载扩展视图…");
@@ -113,9 +120,8 @@
       if (!current) return;
       const old = current;
       current = null;
-      report = "";
       clearInterval(old.poll);
-      old.abort.abort();
+      old.request?.abort();
     }
 
     function frameHTML(m, sandbox, allow) {
