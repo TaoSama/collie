@@ -113,7 +113,14 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 		switch {
 		case err != nil:
 			anchorErr = err
-		case t == nil || t.Thread != thread || t.Source != extThreadPrefix+conv.Ext:
+		case t == nil || t.Thread != thread:
+			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+		case conv.Ext == larkBotID && t.Source == "timer":
+			ask.AskMsg, ask.AskAt = "", t.At
+			if kind == extproto.KindAnswer {
+				kind = extproto.KindResult
+			}
+		case t.Source != extThreadPrefix+conv.Ext:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			ask.AskMsg, ask.AskAt = t.Ref, t.At
@@ -429,9 +436,21 @@ func (h *extHost) interestChats(ext string) []string {
 
 // homeConv is where `collie reply --to <ext>` goes: the bot's chat with you,
 // or your chat with yourself.
-func (h *extHost) homeConv(ext string) (InboxConv, bool) {
+func (h *extHost) homeConv(ctx context.Context, ext string) (InboxConv, bool) {
+	prefix := ""
+	if ext == larkBotID {
+		r := h.run(ext)
+		if r == nil {
+			return InboxConv{}, false
+		}
+		binding, err := r.larkBotBinding(ctx)
+		if err != nil {
+			return InboxConv{}, false
+		}
+		prefix = binding.ID + "/"
+	}
 	for _, c := range h.store.list(ext) {
-		if c.Owner || c.Kind == chatSelf {
+		if (c.Owner || c.Kind == chatSelf) && strings.HasPrefix(c.Chat, prefix) {
 			return c, true
 		}
 	}

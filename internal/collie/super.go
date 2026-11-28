@@ -66,6 +66,7 @@ type Super struct {
 	seenPages      map[string]pageSeen // page → its last word, until it goes to the background
 	seenURL        string              // where that page was, for the link in a notification
 	push           *webPush            // the browsers notifications are pushed to
+	answering      map[string]bool     // pane submissions until their outcome is recorded
 	picked         map[string]Answer   // pane → the choice a page clicked on its dialog card
 }
 

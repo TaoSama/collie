@@ -234,7 +234,7 @@ func TestLarkBotOwnerAnchorsAndRevocation(t *testing.T) {
 }
 
 func TestLarkBotDecisionRPC(t *testing.T) {
-	for _, scenario := range []string{"concurrent", "expired", "cross chat", "wrong card", "wrong operator", "binding replaced", "dialog replaced", "uncertain"} {
+	for _, scenario := range []string{"concurrent", "browser first", "expired", "cross chat", "wrong card", "wrong operator", "binding replaced", "dialog replaced", "uncertain"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newBotTestFixture(t)
 			f.run.man.Defaults.Handler = handlerAgent
@@ -243,6 +243,23 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 			pane := f.terminal.add("w1", "dm", "bot-dm", "claude", "/")
 			screen := strings.Replace(testDialog, "No, and tell Claude what to do differently (esc)", "No (esc)", 1)
 			f.terminal.panes[pane].screen, f.terminal.panes[pane].status = screen, "blocked"
+			started, release := make(chan struct{}), make(chan struct{})
+			if scenario == "browser first" {
+				node := (&Server{herdr: f.sp.s.herdr, node: true}).NodeRoutes()
+				handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasSuffix(r.URL.Path, "/decide") {
+						close(started)
+						select {
+						case <-release:
+						case <-r.Context().Done():
+							return
+						}
+					}
+					node.ServeHTTP(w, r)
+				})
+				f.sp.s.herdr, _ = remoteNode(t, f.terminal, handler, true)
+				pane += "@mac"
+			}
 			f.sp.mu.Lock()
 			worker := &Worker{Name: "bot-dm", Kind: "claude", Thread: tg.Thread, PaneID: pane, Status: "blocked",
 				Machine: f.run.set.Machine, Conv: convID(larkBotID, botDM), ConvTrigger: tg.ID}
@@ -300,6 +317,35 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 				err := f.bot.Call(t.Context(), extproto.MDecisionRespond, req, &got)
 				return result{got, err}
 			}
+			if scenario == "browser first" {
+				browser := make(chan int, 1)
+				go func() {
+					code, _ := decide(t, f.sp, map[string]any{"id": s.Decision.ID, "choice": s.Decision.Options[1]})
+					browser <- code
+				}()
+				select {
+				case <-started:
+				case <-time.After(3 * time.Second):
+					close(release)
+					t.Fatal("browser did not enter the remote submit route")
+				}
+				inFlight := click()
+				close(release)
+				if code := <-browser; code != http.StatusOK {
+					t.Fatalf("browser status %d", code)
+				}
+				if inFlight.err != nil || inFlight.value.State != "applying" {
+					t.Fatalf("during browser submit: %+v", inFlight)
+				}
+				settled := click()
+				if settled.err != nil || settled.value.State != "resolved" || settled.value.Option != 2 {
+					t.Fatalf("after browser submit: %+v", settled)
+				}
+				if got := f.terminal.count("pane.send_keys"); got != 1 {
+					t.Fatalf("wrote %d times", got)
+				}
+				return
+			}
 			if scenario != "concurrent" {
 				for range 2 {
 					r := click()
@@ -327,7 +373,7 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 			close(start)
 			for range 2 {
 				r := <-replies
-				if r.err != nil || (r.value.State != "resolved" && r.value.State != "applying" && r.value.State != "expired") {
+				if r.err != nil || (r.value.State != "resolved" && r.value.State != "applying") {
 					t.Fatalf("concurrent response = %+v, %v", r.value, r.err)
 				}
 			}
@@ -361,6 +407,7 @@ func TestLarkBotGroupDeliveryStaysOnRestrictedWorker(t *testing.T) {
 	tg := f.sp.st.Triggers[0]
 	worker := &Worker{Name: "bot", Machine: f.run.set.Machine, Thread: tg.Thread, Conv: convID(larkBotID, botGroup),
 		PaneID: "pane@" + f.run.set.Machine, Restricted: true}
+	worker.Cwd = "/node/ext-sandbox/" + restrictedWorkerKey(worker.Conv)
 	f.sp.st.Workers[worker.Name] = worker
 	for _, target := range []struct{ name, pane string }{{routerName, "any"}, {worker.Name, "pane@another-node"}} {
 		if _, _, _, ok := f.sp.prepareDelivery(target.name, target.pane, []*Trigger{tg}); ok {

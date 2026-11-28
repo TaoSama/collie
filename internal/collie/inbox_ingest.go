@@ -20,15 +20,19 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	defer store.mu.Unlock()
 
 	id := convID(m.ID, in.Chat)
+	prev := store.convs[id]
+	if m.ID == larkBotID && prev != nil && prev.Kind != "" && in.ChatKind != "" && in.ChatKind != prev.Kind {
+		return InboxConv{}, nil, nil
+	}
 	if in.Updated {
-		if prev := store.convs[id]; prev != nil && prev.On {
+		if prev != nil && prev.On {
 			if err := store.updateMsgViewLocked(id, in.ID, in.Text, in.View); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("update message: %w", err)
 			}
 		}
 		return InboxConv{}, nil, nil
 	}
-	c := inboxConversation(m, in, store.convs[id])
+	c := inboxConversation(m, in, prev)
 	// The switch is about other people's messages: your own trigger word
 	// works in any conversation.
 	request, triggered := in.addressedRequest(m.ID, triggerWord(sp.st.Settings.ExtTrigger))

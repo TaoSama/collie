@@ -155,7 +155,7 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	w := sp.convWorkerLocked(c, topic)
 	sameAlias := w != nil && workerMatchesAlias(w, t.Alias)
-	if w != nil && !w.Ended && sameAlias && (c.Ext != larkBotID || (w.Machine == h.convMachine(c.Ext) && (c.Kind != chatGroup || w.Restricted))) {
+	if w != nil && !w.Ended && sameAlias && (c.Ext != larkBotID || (w.Machine == h.convMachine(c.Ext) && (c.Kind != chatGroup || w.hasRestrictedDir()))) {
 		if _, present := live[w.Name]; present {
 			t.Targets = []string{w.Name}
 			return true
@@ -195,9 +195,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		sameAlias = sameAlias && spec.Machine == old.Machine
 		spec.Restricted = conv.Kind == chatGroup
 		if spec.Restricted {
-			noAlias := ""
-			spec.Alias = &noAlias
-			sameAlias = sameAlias && old.Restricted
+			sameAlias = sameAlias && old.hasRestrictedDir()
 		}
 	}
 	if sameAlias && old.Session != "" {
@@ -216,7 +214,10 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	if _, err := h.s.herdr.machine(spec.Machine); err != nil {
 		return // a dedicated request waits while its computer is disconnected
 	}
-	if t.Alias != "" && spec.Resume == "" {
+	if spec.Restricted {
+		noAlias := ""
+		spec.Alias = &noAlias
+	} else if t.Alias != "" && spec.Resume == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), aliasAskTimeout)
 		a := h.s.findAliasOn(ctx, spec.Machine, t.Alias)
 		cancel()
@@ -233,7 +234,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
-	if conv.Anyone || spec.Restricted {
+	if conv.Anyone && !spec.Restricted {
 		dir := filepath.Join(h.home, "ext-sandbox", safeDirName(conv.ID))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("ext: sandbox: %v", err)

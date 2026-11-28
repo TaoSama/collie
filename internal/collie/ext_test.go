@@ -278,7 +278,7 @@ func TestExtReceiveFlow(t *testing.T) {
 	if !c.On || !c.Owner {
 		t.Fatalf("the bound person's chat is on: %+v", c)
 	}
-	home, ok := h.homeConv("fakew")
+	home, ok := h.homeConv(t.Context(), "fakew")
 	if !ok || home.ID != c.ID {
 		t.Fatalf("--to fakew goes to that chat: %+v %v", home, ok)
 	}

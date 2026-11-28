@@ -61,15 +61,21 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		return nil, nil, launchError("retry", fmt.Errorf("machine %q is not connected", machine))
 	}
-	if cwd == "" {
-		if st := sp.settings(); m.ID == st.WorkerMachine || (m.Local && st.WorkerMachine == "") {
-			cwd = st.WorkerCwd
+	var dir, fallback string
+	if spec.Restricted {
+		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
+		if err != nil {
+			return nil, nil, launchError("configuration", fmt.Errorf("prepare restricted worker directory: %w", err))
 		}
+	} else {
+		if cwd == "" {
+			if st := sp.settings(); m.ID == st.WorkerMachine || (m.Local && st.WorkerMachine == "") {
+				cwd = st.WorkerCwd
+			}
+		}
+		dir, err = sp.s.resolveDirOn(m, cwd)
+		dir, fallback = orHome(m.Home, dir, err)
 	}
-	// Checked where the worker runs: herdr would start a missing directory's
-	// shell in that computer's home without a word.
-	dir, err := sp.s.resolveDirOn(m, cwd)
-	dir, fallback := orHome(m.Home, dir, err)
 	sp.mu.Lock()
 	// takenLocked: herdr wants each agent's name its own, so one another
 	// agent has (a session of the human's, an old worker's pane) goes to a

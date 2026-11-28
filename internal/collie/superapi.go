@@ -321,7 +321,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
 			return
 		}
-		c, ok := s.ext.homeConv(body.To)
+		c, ok := s.ext.homeConv(r.Context(), body.To)
 		if !ok {
 			writeJSON(w, 400, map[string]any{"error": "no chat of " + body.To + " with the human yet (is the extension on and signed in?)"})
 			return
