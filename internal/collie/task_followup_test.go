@@ -126,7 +126,7 @@ func TestTaskFollowupOfflineAndRecovery(t *testing.T) {
 }
 
 func TestTaskFollowupBusinessDecisionOutlivesNativePending(t *testing.T) {
-	for _, reason := range []string{"expired", "seen", "unrelated"} {
+	for _, reason := range []string{"expired", "seen"} {
 		t.Run(reason, func(t *testing.T) {
 			sp, db, call := newPendingTestEnv(t)
 			now := time.Now()
@@ -149,11 +149,6 @@ func TestTaskFollowupBusinessDecisionOutlivesNativePending(t *testing.T) {
 				if rec.Code != http.StatusOK {
 					t.Fatalf("dismiss = %d %s", rec.Code, rec.Body)
 				}
-			case "unrelated":
-				rec := call("POST", "/api/super/say", map[string]string{"text": "另一个事，首页也看一下"})
-				if rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
-					t.Fatalf("say = %d %s", rec.Code, rec.Body)
-				}
 			case "expired":
 				now = now.Add(8 * 24 * time.Hour)
 			}
@@ -169,6 +164,48 @@ func TestTaskFollowupBusinessDecisionOutlivesNativePending(t *testing.T) {
 				t.Fatalf("resolved task = %+v", updated)
 			}
 		})
+	}
+}
+
+func TestTaskFollowupOptionsRequireExplicitReply(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	now := time.Now()
+	start := changeTask(t, sp, now, TaskUpdate{Action: "start"})
+	question, _ := sp.Reply(mainThread, "要放行吗？", "", []string{"放行", "等等"})
+	changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: question.ID})
+
+	say := func(text, re string) {
+		t.Helper()
+		rec := call("POST", "/api/super/say", map[string]string{"text": text, "re": re})
+		if rec.Code != http.StatusAccepted && rec.Code != http.StatusOK {
+			t.Fatalf("say = %d %s", rec.Code, rec.Body)
+		}
+	}
+	say("另一个事，首页也看一下", "")
+	sp.st = restoreTasks(t, db)
+	if view := sp.taskFollowups()[start.Path]; !view.Waiting || view.Decision != question.ID || view.LastDecision != "" {
+		t.Fatalf("unrelated message removed the task's decision: %+v", view)
+	}
+	if decision := decisionOf(t, sp, "id="+question.ID); decision.Status != decisionOpen {
+		t.Fatalf("unrelated message closed the deep link: %+v", decision)
+	}
+	if pending := sp.pendingLocked(now); len(pending) != 1 || pending[0].ID != question.ID {
+		t.Fatalf("unrelated message removed the chat options: %+v", pending)
+	}
+
+	say("放行", question.ID)
+	if view := sp.taskFollowups()[start.Path]; !view.Waiting || view.Decision != "" || view.LastDecision != question.ID {
+		t.Fatalf("answered question still actionable or task outcome was lost: %+v", view)
+	}
+	if decision := decisionOf(t, sp, "id="+question.ID); decision.Status != decisionDone || decision.Answer == nil || decision.Answer.Choice != "放行" {
+		t.Fatalf("explicit reply did not settle the decision: %+v", decision)
+	}
+	if pending := sp.pendingLocked(now); len(pending) != 0 {
+		t.Fatalf("answered question still pending: %+v", pending)
+	}
+	changeTask(t, sp, now, TaskUpdate{Action: "resolve", Detail: "用户明确同意放行"})
+	if decision := decisionOf(t, sp, "id="+question.ID); decision.Answer == nil || decision.Answer.Choice != "放行" {
+		t.Fatalf("resolving the task replaced the explicit reply: %+v", decision)
 	}
 }
 

@@ -1909,20 +1909,20 @@
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoadSeq = 0;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
-  // Where a task stands, its workers first (they are live), then what the
-  // file's newest entry says; listed in this order. A task with nothing to go
-  // on shows no state.
+  // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
     const pend = new Set(activePending().map((p) => p.task));
     const tasks = (taskFiles || []).filter(isOpenTask).map((f) => {
       const t = window.collieTasks.parse(f.name, f.text), ws = taskWorkers(f.text).filter((w) => !w.ended);
-      const state = ws.some((w) => workerStatus(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(workerBusy) ? "work"
-        : t.phase === "ask" ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      return { f, t, ws, state };
+      const followup = taskFollowup[f.name];
+      const waiting = followup?.waiting && followup.decision;
+      const state = waiting || ws.some((w) => workerStatus(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(workerBusy) ? "work"
+        : t.phase === "ask" && !followup?.last_decision ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
+      return { f, t, ws, state, followup };
     }).sort((a, b) => TASK_ORDER.indexOf(a.state) - TASK_ORDER.indexOf(b.state));
-    const row = ({ f, t, ws, state }) => {
+    const row = ({ f, t, ws, state, followup }) => {
       const st = TASK_STATE[state];
       const sum = t.next ? ["下一步", t.next] : t.goal ? ["目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${esc(t.slug)}</span>` : "";
@@ -1930,7 +1930,7 @@
         <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${esc(f.name)}">${esc(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
         ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${esc(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}
-        ${taskFollowupHTML(taskFollowup[f.name])}</div>`;
+        ${taskFollowupHTML(followup)}</div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     return `<div class="tp-h">进行中的任务${taskFiles ? `<span class="count">${tasks.length}</span>` : ""}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join(" · ")}</span>` : ""}</div>
@@ -1941,7 +1941,7 @@
   function taskFollowupHTML(f) {
     if (!f) return `<div class="tp-followup">待补跟进</div>`;
     const owner = f.owner || "Collie";
-    const state = { review: `${owner} 核查中`, stalled: `${owner} 核查中 · 疑似卡住`, offline: `${owner} 跟进 · 离线待核`, waiting: "等你处理" };
+    const state = { review: `${owner} 核查中`, stalled: `${owner} 核查中 · 疑似卡住`, offline: `${owner} 跟进 · 离线待核`, waiting: f.decision ? "等你处理" : `${owner} 跟进` };
     // The server encodes the time with the Hub's offset. Keep its wall time.
     const when = f.next_at?.slice(0, 16).replace("T", " ");
     const line = [state[f.status] || `${owner} 跟进`, when && `${when} ${f.status === "waiting" && f.decision ? "再提醒" : "再查"}`, f.detail].filter(Boolean);

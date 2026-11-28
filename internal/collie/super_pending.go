@@ -227,7 +227,8 @@ func (sp *Super) dismissLocked(id string) bool {
 //  3. for --opt only: the human sent a plain unquoted message right after it
 //     with no other role=="collie" reply in between (system/worker events do
 //     not interrupt). A --check waits for 1 or 2: a quick message after it is
-//     often about something else.
+//     often about something else. Options linked to a waiting task also
+//     require an explicit reply: the main chat can discuss another task.
 //
 // Ones older than the entries in memory are held (pending_hold.go).
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
@@ -267,7 +268,9 @@ func pendingItem(e *Entry) PendingItem {
 // replyLocked is your message that settles the --opt/--check message at
 // Entries[i], by rules 2 and 3 above; nil while there is none.
 func (sp *Super) replyLocked(i int) *Entry {
-	e, otherCollie := sp.st.Entries[i], false
+	e := sp.st.Entries[i]
+	canInfer := !e.Check
+	var inferred *Entry
 	for _, next := range sp.st.Entries[i+1:] {
 		if next.Thread != "" && next.Thread != mainThread {
 			continue
@@ -278,14 +281,25 @@ func (sp *Super) replyLocked(i int) *Entry {
 			if next.Re != nil {
 				reID = next.Re.Entry
 			}
-			if reID == e.ID || (reID == "" && !otherCollie && !e.Check) {
+			if reID == e.ID {
 				return next
 			}
+			if reID == "" && canInfer {
+				canInfer = false
+				task := sp.taskForDecisionLocked(e.ID)
+				if task == nil {
+					return next
+				}
+				// Prefer the explicit reply even after the Router resolves the task.
+				if !task.Waiting || task.Decision != e.ID || !task.ClosedAt.IsZero() {
+					inferred = next
+				}
+			}
 		case "collie":
-			otherCollie = true
+			canInfer = false
 		}
 	}
-	return nil
+	return inferred
 }
 
 var (
