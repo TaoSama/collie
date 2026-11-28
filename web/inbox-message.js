@@ -272,11 +272,11 @@
     return `<div class="im-cal-foot"><div class="im-actions">${btns}</div></div>`;
   }
 
-  function forwardOrigin(entry) {
+  function forwardOrigin(entry, prefix = "转发自 ") {
     const name = entry?.sender_name || "";
     const url = typeof entry?.sender_avatar === "string" && entry.sender_avatar.startsWith("/api/inbox/avatar?") ? entry.sender_avatar : "";
     const avatar = esc([...name][0] || "") + (url ? `<img class="inbox-pic" src="${esc(url)}" alt="">` : "");
-    return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>转发自 <b>${esc(name || "原作者")}</b></span></span>` : "";
+    return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || "原作者")}</b></span></span>` : "";
   }
 
   function forwardView(view, detail = false) {
@@ -285,26 +285,28 @@
     const items = entries || [];
     const first = items[0];
     const excerpt = (s) => String(s || "").replace(/\s+/g, " ").trim();
-    const intro = [...excerpt(first?.text).replace(/^[，,：:]+\s*/, "")];
+    const introLine = String(first?.text || "").split(/\r?\n/).map(excerpt).find(Boolean) || "";
+    const intro = [...introLine.replace(/^[，,：:]+\s*/, "")];
     const topicTitle = intro.length > 28 ? intro.slice(0, 28).join("") + "…" : intro.join("");
     const title = view.title || (topic ? topicTitle : view.subtitle);
     const label = topic ? "话题" : records ? "消息记录" : "合并转发";
     const action = topic ? "查看话题详情" : records ? "查看消息记录" : "查看转发详情";
     const total = Math.max(count || 0, items.length);
     const amount = `${total} 条内容`;
-    const origin = forwardOrigin(first);
+    const origin = topic ? forwardOrigin(first) : "";
     const heading = title ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? "话题详情" : records ? "合并转发记录" : "合并转发详情"}</h2>
         <button type="button" class="icon-btn" data-lark-forward-close aria-label="关闭详情">${window.collieIcons.svg("x")}</button></header>
         <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? esc(view.subtitle) + " · " : ""}${amount}</p>
-          ${items.map((item, index) => `<article class="im-forward-entry">${index ? forwardOrigin(item) : heading}
+          ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
             <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small><p>${esc(item.text || "")}</p></article>`).join("")}
           ${total > items.length ? `<p class="im-forward-meta">已显示 ${items.length} 条内容</p>` : ""}</div>`;
     }
     return `<button type="button" class="im-forward" data-lark-forward-view aria-haspopup="dialog">
       <span class="im-forward-body"><span class="im-forward-label"><strong>${label}</strong><span>${amount}</span></span>
-        ${origin}${heading}<span class="im-forward-summary">${items.slice(0, 3).map((item) => `<span>${esc(excerpt(item.text))}</span>`).join("")}</span>
+        ${origin}${heading}<span class="im-forward-summary">${items.slice(0, 3).map((item) =>
+          `<span>${!topic && item.sender_name ? esc(item.sender_name) + "：" : ""}${esc(excerpt(item.text))}</span>`).join("")}</span>
       </span><span class="im-forward-foot"><span>${action}</span><span aria-hidden="true">›</span></span>
     </button>`;
   }

@@ -273,6 +273,28 @@ test("Feishu reactions render inside private, group, and topic reply bubbles", (
   }
 });
 
+test("Feishu missing forward payload falls back to the original message text", () => {
+  const conv = { id: "larkx:1", ext: "larkx", chat: "1", label: "飞书", name: "会话", kind: "dm" };
+  const result = ext.convHTML({ conv, msgs: [{
+    id: "legacy-forward", at: "2026-11-27T15:00:00+08:00", view: { kind: "forward" },
+    text: "[合并转发] 滑雪群 共1条:\n  123: [富文本] 原始正文",
+  }] }, "/ai", {});
+  assert.match(result, /class="msg conv-bubble ">\[合并转发\] 滑雪群 共1条:\n原始正文<\/div>/);
+});
+
+test("Feishu forwarded cards and attachments with reactions keep the card and strip in the same bare bubble", () => {
+  const conv = { id: "larkx:1", ext: "larkx", chat: "1", label: "飞书", name: "会话", kind: "dm" };
+  const at = "2026-11-27T15:00:00+08:00";
+  const reactions = [{ key: "HEART", count: 1, names: ["同事"] }];
+  const msgs = [
+    { id: "media", at, reactions, view: { kind: "media", text: "两张图片" } },
+    { id: "forward", at, reactions, view: { kind: "forward", forward: {}, text: "转发卡" } },
+  ];
+  const html = ext.convHTML({ conv, msgs, lark: {} }, "/ai", {});
+  assert.match(html, /conv-bubble bare im-rich"[^>]*>两张图片<div class="lark-inbox-reactions">/);
+  assert.match(html, /conv-bubble bare im-rich"[^>]*>转发卡<div class="lark-inbox-reactions">/);
+});
+
 test("Feishu merged forwards hide rich-text prefixes and preserve titles and bodies", () => {
   const noTitle = "[合并转发] 滑雪群 共1条:\n  1000000000000000002: [富文本] \n正文第一行\n  正文第二行";
   const withTitle = "[合并转发] 滑雪群 共1条:\r\n  1000000000000000002: [富文本] 原帖标题\r\n富文本正文";

@@ -537,7 +537,7 @@ def _has_emotion(E, rich):
     return any(obj(el).get("tag") in (E.EMOTION, "EMOTION") for el in els.values())
 
 
-def describe(U, msg, emojis=None, me="", force_post=False):
+def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
     """Return (view, preview) from the same content. Plain messages can use their existing text."""
     kind, data = msg.get("msg_type"), obj(msg.get("content_data"))
     sender_locked = kind == CARD and data.get("extra") == 1 and bool(me) and str(msg.get("from_id") or "") == str(me)
@@ -595,7 +595,7 @@ def describe(U, msg, emojis=None, me="", force_post=False):
     structure = re.search(r'(?:^|\s)([{\[])\s*[{"\[]', cleaned)
     if structure:
         cleaned = cleaned[:structure.start()].strip()
-    view = forward_view.render(U, data) if kind == forward_view.MERGE_FORWARD else None
+    view = forward_view.render(U, data, emojis=emojis, locale=locale) if kind == forward_view.MERGE_FORWARD else None
     return view, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
 
 

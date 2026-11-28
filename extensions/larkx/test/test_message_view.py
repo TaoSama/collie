@@ -1,5 +1,6 @@
 """Rich inbox behavior with anonymized card/calendar JSON and real message protobufs."""
 import json
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,42 @@ import message_view
 
 
 class MessageViewTest(unittest.TestCase):
+    def test_forwarded_rich_post_follows_nested_child_order(self):
+        post = U.L.entities.PostContent(title="返程发车")
+        rich = post.richText
+        els = rich.elements.dictionary
+        rich.elementIds.append("docs")
+        els["docs"].tag = E.DOCS
+        els["docs"].childIds.extend(["p-z", "ul", "p-a"])
+        els["p-a"].tag = E.P
+        els["p-a"].childIds.append("t-a")
+        els["t-a"].tag = E.TEXT
+        els["t-a"].property = E.TextProperty(content="最后一段").SerializeToString()
+        els["ul"].tag = E.UL
+        els["ul"].childIds.extend(["li-z", "li-a"])
+        for key, content in [("a", "费用单程60"), ("z", "返程万龙")]:
+            line, text = els["li-" + key], els["li-text-" + key]
+            line.tag, text.tag = E.LI, E.TEXT
+            line.childIds.append("li-text-" + key)
+            text.property = E.TextProperty(content=content).SerializeToString()
+        els["p-z"].tag = E.P
+        els["p-z"].childIds.extend(["t-z", "anchor", "emoji"])
+        els["t-z"].tag = E.TEXT
+        els["t-z"].property = E.TextProperty(content="先看 ").SerializeToString()
+        els["anchor"].tag = E.A
+        els["anchor"].property = E.AnchorProperty(href="https://example.com/route", textContent="路线").SerializeToString()
+        els["emoji"].tag = E.EMOTION
+        els["emoji"].property = E.EmotionProperty(key="LOL").SerializeToString()
+
+        forward = U.L.entities.MergeForwardContent()
+        forward.messages.add(id="90", type=message_view.POST, content=post.SerializeToString())
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        with patch.object(f, "emojis", return_value={"LOL": ("笑哭", "")}):
+            view, _ = f.describe_message(msg)
+        self.assertEqual(view["forward"]["entries"][0]["text"],
+                         "返程发车\n先看 [路线](https://example.com/route)[笑哭]\n- 返程万龙\n- 费用单程60\n最后一段")
+
     def test_forwarded_topic_reads_the_embedded_root_and_author(self):
         forward = U.L.entities.MergeForwardContent(groupChatName="滑雪群", originChatId=321)
         forward.thread.id = "91"
@@ -63,6 +100,21 @@ class MessageViewTest(unittest.TestCase):
         view, _ = f.describe_message(msg)
         self.assertEqual((view["title"], view["forward"]["type"]), ("原话题标题", "topic"))
 
+    def test_forwarded_topic_uses_the_account_locale_and_requires_a_root_id_for_owner(self):
+        forward = U.L.entities.MergeForwardContent()
+        forward.thread.ownerId = "3"
+        forward.i18nThreadTitle["zh-CN"] = "周日拼车"
+        forward.i18nThreadTitle["en-US"] = "Sunday ride"
+        forward.chatters["3"].name = "话题创建人"
+        forward.messages.add(id="", type=message_view.TEXT,
+                             content=U.L.entities.TextContent(text="正文").SerializeToString())
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = SimpleNamespace(auth=SimpleNamespace(region=SimpleNamespace(locale="en_US")))
+        view, _ = f.describe_message(msg)
+        self.assertEqual(view["title"], "Sunday ride")
+        self.assertEqual(view["forward"]["entries"], [{"sender_name": "", "sender_avatar": "", "text": "正文"}])
+
     def test_forwarded_author_fallback_batches_and_caches_names_and_avatars(self):
         forward = U.L.entities.MergeForwardContent(groupChatName="滑雪群", originChatId=321)
         for mid, uid in [("90", "3"), ("91", "4"), ("92", "3")]:
@@ -88,6 +140,35 @@ class MessageViewTest(unittest.TestCase):
             self.assertEqual([e["sender_avatar"] for e in view["forward"]["entries"]],
                              ["https://example.com/3", "https://example.com/4", "https://example.com/3"])
         self.assertEqual(f.client.calls, [("chats.PullChatChattersByIDsRequest", {"chatId": "321", "chatterIds": [3, 4], "needChatters": True})])
+
+    def test_forwarded_author_lookup_caches_only_successful_misses_in_their_origin_chat(self):
+        forward = U.L.entities.MergeForwardContent(originChatId=321)
+        forward.messages.add(id="90", fromId="3", type=message_view.TEXT,
+                             content=U.L.entities.TextContent(text="正文").SerializeToString())
+        f = lark.Feishu(U, "feishu", lambda _: None)
+
+        class Client:
+            calls = []
+
+            def api(self, method, params):
+                self.calls.append(params["chatId"])
+                if len(self.calls) == 1:
+                    raise OSError("temporary failure")
+                if params["chatId"] == "321":
+                    return {}
+                return {"chatters": {"3": {"name": "原作者"}}}
+
+        f.client = Client()
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        for _ in range(3):
+            view, _ = f.describe_message(msg)
+            self.assertEqual(view["forward"]["entries"][0]["sender_name"], "")
+        self.assertIsNone(f.names.peek("user:3"))
+        forward.originChatId = 456
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        view, _ = f.describe_message(msg)
+        self.assertEqual(view["forward"]["entries"][0]["sender_name"], "原作者")
+        self.assertEqual(f.client.calls, ["321", "321", "456"])
 
     def test_forwarded_anonymous_author_keeps_the_snapshot_identity(self):
         forward = U.L.entities.MergeForwardContent()

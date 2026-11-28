@@ -2,6 +2,7 @@
 
 import logging
 
+import richtext
 from lark_inbox import raw_id
 
 log = logging.getLogger("larkx")
@@ -15,14 +16,14 @@ def _localized(names, locale):
     return names.get(locale.lower().replace("-", "_")) or next(iter(names.values()), "")
 
 
-def _body(U, message):
+def _body(U, message, emojis):
     kind = U.decoders.enum_to_int(message.get("type", 0))
     M = U.L.entities.Message
     if kind == M.MERGE_FORWARD:
         return "[合并转发]"
     summary, data = U.decoders.decode_message_content(kind, message.get("content") or b"")
     if kind in (M.POST, M.TEXT):
-        body = U.decoders.extract_rich_text(data.get("richText") or {}) or data.get("text") or ""
+        body = richtext.to_text(U.L, data.get("richText") or {}, emojis=emojis) or data.get("text") or ""
         title = data.get("title") or ""
         return "\n".join(t for t in (title, body) if t).strip() or summary
     if kind in (M.IMAGE, M.STICKER, M.MEDIA):
@@ -36,7 +37,7 @@ def _body(U, message):
     return summary
 
 
-def render(U, data):
+def render(U, data, emojis=None, locale="zh_CN"):
     messages = data.get("messages") or []
     if not messages:
         return None
@@ -51,19 +52,17 @@ def render(U, data):
     entries = []
     for m in messages[:ENTRY_LIMIT]:
         anonymous = m.get("anonymousInfo") or {}
-        owner = thread.get("ownerId") if str(m.get("id")) == root else ""
+        owner = thread.get("ownerId") if root and str(m.get("id")) == root else ""
         sender = anonymous.get("anonymousChatterId") if anonymous.get("isAnonymous") else m.get("fromId") or owner
         entries.append(dict(sender=raw_id(sender), anonymous=bool(anonymous.get("isAnonymous")),
-                            text=_body(U, m)[:ENTRY_TEXT_LIMIT]))
-    title = thread.get("topic") or _localized(data.get("i18nThreadTitle"), "zh_CN")
+                            text=_body(U, m, emojis)[:ENTRY_TEXT_LIMIT]))
+    title = thread.get("topic") or _localized(data.get("i18nThreadTitle"), locale)
     return dict(kind="forward", title=title, subtitle=group,
                 forward=dict(type="topic" if is_topic else "messages", count=len(messages), entries=entries))
 
 
-def authors(adapter, msg, view, picture_url):
+def authors(adapter, msg, view, picture_url, locale):
     data = msg["content_data"]
-    auth = getattr(adapter.client, "auth", None)
-    locale = getattr(getattr(auth, "region", None), "locale", "zh_CN")
     entries = view["forward"]["entries"]
     chatters = data.get("chatters") or {}
     thread = data.get("thread") or {}
@@ -98,7 +97,9 @@ def _lookup_authors(adapter, chat, entries, picture_url):
         name, picture = names.peek("user:" + uid), names.peek("pic:" + uid)
         entry["sender_name"] = entry["sender_name"] or name or ""
         entry["sender_avatar"] = entry["sender_avatar"] or picture or ""
-        if (not entry["sender_name"] and name is None) or (not entry["sender_avatar"] and picture is None):
+        missing_name = not entry["sender_name"] and name is None
+        missing_picture = not entry["sender_avatar"] and picture is None
+        if (missing_name or missing_picture) and names.peek("forward-miss:" + chat + ":" + uid) is None:
             want.add(uid)
     if not want or client is None:
         return
@@ -106,6 +107,8 @@ def _lookup_authors(adapter, chat, entries, picture_url):
         response = client.api("chats.PullChatChattersByIDsRequest", {
             "chatId": chat, "chatterIds": sorted(map(int, want)), "needChatters": True,
         }) or {}
+        if response.get("status"):
+            raise ValueError("飞书未能返回转发作者")
     except Exception as e:
         log.warning("forwarded authors in %s: %s", chat, e)
         return
@@ -119,3 +122,6 @@ def _lookup_authors(adapter, chat, entries, picture_url):
             entry["sender_name"] = names.get("user:" + uid, lambda: name) or name
         if picture and not entry["sender_avatar"]:
             entry["sender_avatar"] = names.get("pic:" + uid, lambda: picture) or picture
+        if uid in want and not (entry["sender_name"] and entry["sender_avatar"]):
+            # A miss in one chat says nothing about the same user in other chats.
+            names.get("forward-miss:" + chat + ":" + uid, lambda: True)

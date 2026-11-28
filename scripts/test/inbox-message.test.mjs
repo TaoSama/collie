@@ -29,10 +29,15 @@ test("renders a forwarded topic and its full entries with only hub-proxied sourc
   assert.match(detail, /滑雪群 · 4 条内容/);
   assert.match(detail, /话题首条<\/small><p>周日返程\n还剩一个位置。/);
   assert.match(detail, /示例乙.*第二条.*第四条/s);
+  assert.equal([...detail.matchAll(/转发自/g)].length, 1);
   assert.doesNotMatch(detail, /external\.invalid/);
+  assert.match(render({ ...view, title: "" }), /class="im-forward-title">周日返程<\/strong>/);
 
-  assert.match(render({ ...view, title: "", forward: { ...view.forward, type: "messages" } }),
-    /消息记录<\/strong>.*滑雪群.*查看消息记录/s);
+  const records = { ...view, title: "", forward: { ...view.forward, type: "messages" } };
+  assert.match(render(records), /消息记录<\/strong>.*滑雪群.*李&lt;明：周日返程.*示例乙：第二条.*查看消息记录/s);
+  const recordDetail = forwardView(records, true);
+  assert.match(recordDetail, /<article[^>]*>.*<b>李&lt;明<\/b>.*消息 1.*<b>示例乙<\/b>.*消息 2/s);
+  assert.doesNotMatch(recordDetail, /转发自|话题首条/);
   assert.doesNotMatch(render({ ...view, forward: { count: 0, entries: [] } }), /查看话题详情|转发自/);
 });
 
