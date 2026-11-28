@@ -192,6 +192,7 @@
 
     async function open(id) {
       if (switcher.open) switcher.close();
+      if (extensions.open) extensions.close();
       cur = id || "";
       const mine = ++seq;
       if (cfg && (!cur || mod(cur))) render();
@@ -400,10 +401,15 @@
     async function sendToCollie() {
       const m = mod(cur);
       if (!m) return;
+      const opened = seq;
       try {
         const r = await api(`/api/super/wb/read/${encodeURIComponent(m.id)}?human=1`);
-        if (m.kind === "extension" && !(await views.confirm("发送摘要给 Collie？", r.text, "发送摘要"))) return;
-        if (m.kind === "extension" && cur !== m.id) return;
+        if (m.kind === "extension") {
+          if (opened !== seq) return;
+          const confirmed = await views.confirm("发送摘要给 Collie？", r.text, "发送摘要");
+          if (opened !== seq) return;
+          if (!confirmed) { $("#wb-acts [data-wb-send]")?.focus(); return; }
+        }
         await api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${r.text}` } });
         toast("已发给 Collie");
       } catch (err) { toast(err.message, "attn"); }
@@ -447,8 +453,12 @@
       }
     }
     $("#v-wb").addEventListener("click", handleClick);
-    switcher.addEventListener("click", handleClick);
+    switcher.addEventListener("click", (e) => {
+      if (e.target === switcher) switcher.close();
+      else handleClick(e);
+    });
     extensions.addEventListener("click", (e) => {
+      if (e.target === extensions) { extensions.close(); return; }
       const button = e.target.closest("[data-wb-pin]");
       if (button) guard(pinExtension)(button.dataset.wbPin, button);
     });

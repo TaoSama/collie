@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -55,6 +56,8 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 	var mu sync.Mutex
 	revision := "a"
 	purpose := make(chan string, 3)
+	type executionPause struct{ started, release chan struct{} }
+	pauseNextExecution := make(chan executionPause, 1)
 	peer := extproto.NewPeer(client, client, "h", nil, nil)
 	fixture := extproto.NewPeer(program, program, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
@@ -74,6 +77,14 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 			var req extproto.WorkbenchActionRequest
 			if err := json.Unmarshal(raw, &req); err != nil {
 				return nil, err
+			}
+			if req.Phase == "execute" {
+				select {
+				case pause := <-pauseNextExecution:
+					close(pause.started)
+					<-pause.release
+				default:
+				}
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -171,8 +182,8 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 		t.Fatal("prepare did not issue a browser session cookie")
 	}
 
-	prepare := func() string {
-		w := call("POST", path+"/prepare", `{"action":"update"}`, "fixture")
+	prepareFor := func(nonce string) string {
+		w := request("POST", path+"/prepare", `{"action":"update"}`, "fixture", "same-origin", "http://hub.test", nonce)
 		check(w, 200, "Sample A")
 		var got struct{ Ticket string }
 		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Ticket == "" || strings.Contains(w.Body.String(), "expected") {
@@ -180,11 +191,29 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 		}
 		return fmt.Sprintf(`{"ticket":%q}`, got.Ticket)
 	}
+	prepare := func() string { return prepareFor("browser-a") }
 	ticket := prepare()
 	check(request("POST", path+"/execute", ticket, "fixture", "same-origin", "http://hub.test", "browser-b"), 409, "不可用")
 	check(call("POST", path+"/execute", ticket, viewer), 409, "不可用")
 	check(call("POST", path+"/execute", ticket, "fixture"), 200, "Observed B")
 	check(call("POST", path+"/execute", ticket, "fixture"), 409, "不可用")
+	// Hold the first execute in the program while a different browser submits its ticket.
+	first, second := prepare(), prepareFor("browser-b")
+	pause := executionPause{started: make(chan struct{}), release: make(chan struct{})}
+	pauseNextExecution <- pause
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- call("POST", path+"/execute", first, "fixture") }()
+	select {
+	case <-pause.started:
+	case <-time.After(3 * time.Second):
+		close(pause.release)
+		t.Fatal("first execute did not reach the extension")
+	}
+	rejected := request("POST", path+"/execute", second, "fixture", "same-origin", "http://hub.test", "browser-b")
+	close(pause.release)
+	check(<-done, 200, "Observed B")
+	check(rejected, 409, "已有操作正在执行")
+	check(call("POST", path+"/execute", prepare(), "fixture"), 200, "Observed B")
 	run.mu.Lock()
 	run.peer = nil
 	run.mu.Unlock()
@@ -230,5 +259,68 @@ func TestWorkbenchViewBounds(t *testing.T) {
 	view.Sections[0].Rows = []extproto.WorkbenchRow{{Kind: "metric", Trend: make([]float64, extproto.WorkbenchMaxTrend+1)}}
 	if err := validateWBView(&view, false); err == nil {
 		t.Fatal("accepted too many trend points")
+	}
+}
+
+func TestWorkbenchIndexAtStartupAndExtensionToggle(t *testing.T) {
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "ext", "fixture", "pkg", "1.0.0")
+	if err := os.MkdirAll(pkg, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest := `{"manifest_version":1,"id":"fixture","name":"Fixture","version":"1.0.0","engines":{"collie_protocol":1},
+		"runtime":{"command":"fixture"},"contributes":{"connector":{"id":"fixture","capabilities":["status"]},
+		"workbench":[{"id":"panel","title":"Sample","capabilities":["render","read"]}]}}`
+	if err := os.WriteFile(filepath.Join(pkg, "collie-extension.json"), []byte(manifest), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &Server{herdr: newHerdr("", "test", dir)}
+	sp, err := newSuper(srv, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := sp.db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	srv.sup = sp
+	key := "fixture:panel"
+	layout := wbConfig{Groups: []WBGroup{{ID: "fav", Title: "Fav"}}, Modules: []WBModule{
+		{ID: wbExtensionID(key), Group: "fav", Kind: wbKindExtension, Extension: key, Share: wbShareRead},
+	}}
+	raw, err := json.Marshal(layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?)`, wbKV, string(raw)); err != nil {
+		t.Fatal(err)
+	}
+	newExtStore(sp.db).setKV("ext_settings", `[{"id":"fixture","enabled":true}]`)
+	sp.wb = newWorkbench(sp.db, dir, sp.routerDir())
+	srv.ext = newExtHost(srv, sp, dir)
+	sp.wb.ext = srv.ext
+	sp.wb.refreshIndex()
+
+	assertIndex := func(want bool) {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(sp.wb.snapDir(), "index.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "Sample") != want {
+			t.Fatalf("expected pinned extension indexed = %t, got %s", want, data)
+		}
+	}
+	assertIndex(true)
+	for _, enabled := range []bool{false, true} {
+		req := httptest.NewRequest("POST", "/api/ext/fixture", strings.NewReader(fmt.Sprintf(`{"enabled":%t}`, enabled)))
+		req.SetPathValue("id", "fixture")
+		w := httptest.NewRecorder()
+		srv.extConfigure(w, req)
+		if w.Code != 200 {
+			t.Fatalf("enable=%t: %d %s", enabled, w.Code, w.Body.String())
+		}
+		assertIndex(enabled)
 	}
 }

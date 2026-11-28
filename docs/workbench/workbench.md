@@ -13,7 +13,7 @@
 - **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
 - **快捷入口**（`kind: link`）：打开 Collie 自己的页面。目标只能取 `wbLinks`（`internal/collie/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
 - **扩展视图**（`kind: extension`）：在「从扩展添加」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。
-- 网页嵌入底栏提供适应宽度、全屏、重试入口和新标签打开。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。
+- 网页嵌入底栏提供适应宽度、全屏、重试入口和新标签打开。适应宽度和全屏继续使用当前 iframe。跨源页面的加载事件只说明导航结束，登录与页面可用状态由原站决定。打开或刷新时沿用浏览器登录态。等待超时或点「加载有问题」时，可参考 Hub 的匿名检测，再选「仍然显示页面」回到当前 iframe。
 - 布局（分组和模块的顺序）存在 `herd.db` 的 kv 表，键是 `workbench`，所有设备共用一份。
 
 ## 由 hub 保管登录
@@ -88,4 +88,4 @@
 
 - `workbench.render` 接收 `{view}`，返回 `{version: 1, status?, updated_at?, sections: [{title, rows}]}`。行字段为 `kind`（`text` 或 `metric`）、`label`、`value?`、`detail?`、`trend?`、`action?`。趋势最多 32 个数字，动作字段为 `{id, label, disabled?}`。单次响应最多 64 KiB、80 行。宿主以文本绘制标签和值，未知行显示兼容提示。
 - `workbench.read` 接收 `{view, purpose}`，目的为 `agent`、`human` 或 `snapshot`，返回 `{markdown, data_at?}`。扩展负责按目的选择、脱敏并限制字段。宿主附加来源与时间，输出上限 32 KiB。浏览器可预览并确认发送摘要。
-- `workbench.action` 准备阶段接收 `{view, phase: "prepare", action, operation_id}`，只读取当前状态，返回 `{title, detail, expected}`。详情描述对象、当前状态、预期结果和影响，`expected` 为不透明的状态版本。浏览器同源会话确认后，Hub 消耗绑定到该会话和当前运行实例的一分钟票据，转发 `{view, phase: "execute", action, operation_id, expected}`。扩展须用白名单重新校验动作，执行前校验状态版本，并按操作 ID 去重。状态回读成功后返回 `{message}`。RPC 失败时，页面提示结果未确认，由人刷新后决定是否再次确认。此调用路径仅由浏览器工作台提供。
+- `workbench.action` 准备阶段接收 `{view, phase: "prepare", action, operation_id}`，只读取当前状态，返回 `{title, detail, expected}`。详情描述对象、当前状态、预期结果和影响，`expected` 为不透明的状态版本。浏览器同源会话确认后，Hub 消耗绑定到该会话和当前运行实例的一分钟票据，转发 `{view, phase: "execute", action, operation_id, expected}`。同一模块一次只执行一个操作，并发提交返回 409。扩展须用白名单重新校验动作，执行前校验状态版本，并按操作 ID 去重。状态回读成功后返回 `{message}`。RPC 失败时，页面提示结果未确认，由人刷新后决定是否再次确认。此调用路径仅由浏览器工作台提供。

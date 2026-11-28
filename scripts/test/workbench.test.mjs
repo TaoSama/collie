@@ -381,7 +381,80 @@ test("an extension action replaces an in-flight view refresh and announces the r
     assert.match(main.innerHTML, /Confirmed/);
     assert.match(main.innerHTML, /Fresh/);
     assert.doesNotMatch(main.innerHTML, /Stale/);
+
+    const pending = views.reload();
+    assert.equal(message.textContent, "");
+    assert.equal(message.hidden, true);
+    const manual = views.reload();
+    assert.equal(renders[3].signal.aborted, true);
+    renders[4].resolve(show("Manually refreshed"));
+    await manual;
+    renders[3].resolve(show("Superseded"));
+    await pending;
+    assert.match(main.innerHTML, /Manually refreshed/);
+    assert.doesNotMatch(main.innerHTML, /Confirmed|Superseded/);
   } finally {
     views.hideExtension();
+  }
+});
+
+test("an anonymous embed probe is diagnostic and cannot permanently hide a signed-in iframe", async () => {
+  const listeners = {}, frameListeners = {};
+  const details = {}, show = { hidden: true, hasAttribute: () => false };
+  const fallback = { hidden: true, querySelector: (selector) => selector === "p" ? details : show };
+  const frame = {
+    parentElement: { clientWidth: 800, clientHeight: 600 },
+    hasAttribute: (name) => name === "src" && !!frame.src,
+    addEventListener: (type, listener) => { frameListeners[type] = listener; },
+    focus() {},
+  };
+  const page = {
+    isConnected: true,
+    querySelector: (selector) => ({ iframe: frame, ".wb-frame-fallback": fallback })[selector] || {},
+    addEventListener: (type, listener) => { listeners[type] = listener; },
+  };
+  let timeout, probes = 0;
+  const viewCtx = {
+    window: {}, document: { querySelector: () => ({}), addEventListener() {}, removeEventListener() {} },
+    URL, AbortController, location: { protocol: "https:" },
+    ResizeObserver: class { observe() {} disconnect() {} },
+    setTimeout(fn, ms) { assert.equal(ms, 12000); timeout = fn; },
+    clearTimeout() { timeout = undefined; },
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  const views = viewCtx.window.collieWorkbenchViews.mount({
+    async api(path) {
+      probes++;
+      assert.equal(path, "/api/wb/probe");
+      return { embed: "tab", reason: "X-Frame-Options: DENY" };
+    },
+  });
+  const url = "https://example.test/signed-in";
+  const mounted = views.mountFrame({ querySelector: () => page }, { url });
+  const click = (button) => listeners.click({ target: { closest: () => button } });
+  try {
+    frameListeners.load();
+    await new Promise(setImmediate);
+    assert.equal(probes, 0, "ordinary navigation never probes the unsigned site");
+    assert.equal(timeout, undefined);
+    assert.equal(frame.hidden, false);
+
+    click({ hasAttribute: (attr) => attr === "data-wb-frame-help" });
+    await new Promise(setImmediate);
+    assert.match(details.textContent, /匿名检测.*X-Frame-Options/);
+    assert.equal(probes, 1);
+    assert.equal(show.hidden, false);
+    click(show);
+    assert.equal(frame.src, url);
+    assert.equal(frame.hidden, false);
+    assert.equal(fallback.hidden, true);
+
+    await mounted.reload();
+    assert.equal(probes, 1, "retry does not probe either until there is a reason to diagnose");
+    await timeout();
+    assert.equal(probes, 2);
+    assert.equal(show.hidden, false);
+  } finally {
+    mounted.close();
   }
 });
