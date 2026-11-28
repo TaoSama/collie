@@ -483,7 +483,10 @@
     const msg = (m, i, list, topicUnreadAnchor = false) => {
       const o = m.ref ? outs[m.ref] : null;
       const rich = m.view && !m.ref;
-      const text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
+      let text = c.ext === "larkx" ? collieInboxMessage.legacyPreview(m.text) : m.text;
+      if (c.ext === "larkx" && text.startsWith("[合并转发] ")) {
+        text = text.replace(/^ {2}\d+: \[富文本\](?:[ \t]*\r?\n|[ \t]+)(?=\S)/gm, "");
+      }
       const day = dayLabel(m.at), prev = list[i - 1];
       const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
       const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0

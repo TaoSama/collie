@@ -75,6 +75,7 @@
 .im-content :is(ul, ol) { margin-inline: 0; padding-inline-start: 1.25em; }
 .im-content .im-markdown > * + * { margin-top: 6px; }
 .im-content blockquote { padding-inline-start: 10px; border-inline-start: 2px solid var(--line-2); color: var(--t-secondary); }
+.conv-msg .im-post blockquote { margin-inline: 0; }
 .im-content hr { border: 0; border-top: var(--bw) solid var(--line); }
 .im-content pre, .im-table { max-width: 100%; overflow: auto; }
 .im-content .im-columns { display: flex; flex-wrap: wrap; gap: 8px 12px; }
