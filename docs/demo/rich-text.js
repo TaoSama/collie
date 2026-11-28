@@ -256,6 +256,53 @@
     if (richCard === "mermaid") void mountDiagram(canvas, title, source);
   }
 
+  const threadMarkup = new WeakMap();
+  function replaceThread(thread, html) {
+    if (!html.includes('data-rich-card="')) {
+      thread.innerHTML = html;
+      return;
+    }
+
+    // Keep unchanged rich messages connected, including sandboxed frames.
+    // Moving a row through a detached fragment would reload its iframe.
+    const template = document.createElement("template");
+    template.innerHTML = html;
+    const current = new Map();
+    [...thread.children].forEach((row, index) => {
+      const saved = threadMarkup.get(row);
+      if (saved) current.set(saved.id, { row, index, markup: saved.markup });
+    });
+
+    let lastKept = -1;
+    const kept = new Set();
+    const nodes = [...template.content.childNodes].map((row) => {
+      if (row.nodeType !== Node.ELEMENT_NODE || !row.matches(".say")) return row;
+      const msg = row.querySelector(".msg[data-id]:has([data-rich-card])");
+      const id = msg?.dataset.id;
+      if (!id) return row;
+      const markup = row.outerHTML;
+      const match = current.get(id);
+      if (match && match.markup === markup && match.index > lastKept) {
+        lastKept = match.index;
+        kept.add(match.row);
+        return match.row;
+      }
+      threadMarkup.set(row, { id, markup });
+      return row;
+    });
+
+    for (const row of [...thread.childNodes]) {
+      if (!kept.has(row)) row.remove();
+    }
+    const batch = document.createDocumentFragment();
+    for (const row of nodes) {
+      if (kept.has(row)) thread.insertBefore(batch, row);
+      else batch.append(row);
+    }
+    thread.append(batch);
+  }
+  window.collieRichText = { replaceThread };
+
   const mounted = new WeakSet();
   const pending = new IntersectionObserver((entries, observer) => {
     for (const { target, isIntersecting } of entries) {

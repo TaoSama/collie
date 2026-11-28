@@ -5,7 +5,8 @@
   const atOrAfter = (id, target) => number(id) >= number(target);
 
   function create() {
-    let read = null, jumped = false;
+    let read = null, jumped = false, seen = "";
+    const unread = () => atOrAfter(seen, read?.latest) ? 0 : read?.unread || 0;
     return {
       receive(next) {
         if (!next || (read && (!atOrAfter(next.id, read.id) || !atOrAfter(next.latest, read.latest)))) return false;
@@ -14,13 +15,19 @@
         return true;
       },
       get read() { return read; },
+      get unread() { return unread(); },
+      get pending() { return atOrAfter(read?.id, seen) ? "" : seen; },
+      seeLatest() {
+        if (!unread()) return false;
+        seen = read.latest;
+        return true;
+      },
       reopen() { jumped = false; },
       jump() { jumped = true; },
-      stage() { return read?.unread && !jumped ? "unread" : "bottom"; },
+      stage() { return unread() && !jumped ? "unread" : "bottom"; },
       follow(previous, atBottom) {
-        return atBottom && read?.unread > 0 && previous &&
-          previous.id === previous.latest && previous.id === read.id &&
-          atOrAfter(read.latest, previous.latest);
+        return !!(atBottom && unread() && previous &&
+          (previous.id === previous.latest || atOrAfter(seen, previous.latest)));
       },
     };
   }
