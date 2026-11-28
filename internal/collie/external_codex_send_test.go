@@ -133,6 +133,60 @@ func TestCodexThreadReadFailure(t *testing.T) {
 	}
 }
 
+func TestCodexActiveTurnsKeepOperationOrder(t *testing.T) {
+	const thread = "test-thread"
+	var mu sync.Mutex
+	var actions []string
+	startFakeCodexDaemon(t, func(method string, params json.RawMessage) (any, *struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}) {
+		switch method {
+		case "thread/loaded/list":
+			return map[string]any{"data": []string{thread}}, nil
+		case "thread/resume":
+			return nil, nil
+		case "thread/read":
+			var read struct {
+				ThreadID     string `json:"threadId"`
+				IncludeTurns bool   `json:"includeTurns"`
+			}
+			if err := json.Unmarshal(params, &read); err != nil || read.ThreadID != thread || !read.IncludeTurns {
+				t.Errorf("unexpected thread/read params: %s, error: %v", params, err)
+			}
+			return json.RawMessage(`{"thread":{"turns":[{"id":"first","status":"inProgress"},{"id":"last","status":"inProgress"},{"id":"done","status":"completed"}]}}`), nil
+		case "turn/steer", "turn/interrupt":
+			var turns map[string]json.RawMessage
+			if err := json.Unmarshal(params, &turns); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			actions = append(actions, method+":"+string(turns["expectedTurnId"])+string(turns["turnId"]))
+			mu.Unlock()
+		default:
+			t.Errorf("unexpected RPC: %s", method)
+		}
+		return nil, nil
+	})
+	s := &Server{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	if err := s.codexSend(ctx, thread, "hi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.codexInterrupt(ctx, thread); err != nil {
+		t.Fatal(err)
+	}
+	if status, err := s.codexEffortSend(ctx, thread, "hi", "low"); status != http.StatusConflict || err == nil {
+		t.Errorf("effort send = %d, %v, want 409 and an error", status, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{`turn/steer:"last"`, `turn/interrupt:"first"`}; !slices.Equal(actions, want) {
+		t.Errorf("actions = %v, want %v", actions, want)
+	}
+}
+
 func holdCodexThreadLock(t *testing.T, home, thread string) {
 	t.Helper()
 	dir := filepath.Join(home, "thread-writer-locks")

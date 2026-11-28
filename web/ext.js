@@ -457,6 +457,7 @@
     const chName = c.label || (c.ext === "wechat" ? "微信" : "飞书");
     const lark = c.ext === "larkx" ? d.lark : null;
     const { topicRoot, topicMsgs, topicFilter = "all", larkReply, larkPublish } = opts;
+    const reactions = lark || topicRoot ? collieInboxLark.reactionRenderer(lark) : null;
     const topicFeed = !!lark?.topic_mode && !topicRoot;
     const kindName = topicRoot ? `${c.name || c.chat} · 话题` : topicFeed ? "话题群" : kindLabel(c);
     const seg = (name, val, optsList) => `<div class="seg">${optsList.map(([v, l]) => `<button type="button" data-conv-set="${name}" data-v="${v}" class="${String(val) === String(v) ? "on" : ""}">${l}</button>`).join("")}</div>`;
@@ -504,7 +505,7 @@
         ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
         <div class="conv-body">${head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : ""}
           <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${body}</div>
-          ${lark ? collieInboxLark.reactions(m, lark) + (!topicRoot && !topicFeed ? collieInboxLark.openButton(m) : "") : ""}${o ? outLine(o) : ""}</div></li>`;
+          ${lark ? reactions(m) + (!topicRoot && !topicFeed ? collieInboxLark.openButton(m) : "") : ""}${o ? outLine(o) : ""}</div></li>`;
     };
 
     let mode = canSend ? (opts.composerMode || "reply") : "collie";
@@ -653,8 +654,8 @@
       </div>` : ""}
       ${outAlert}${sentBanner}
       <div class="conv-stage">
-        ${topicRoot ? collieInboxLark.topicDetail(topicRoot, topicMsgs || msgs, c, lark, clock, msg)
-          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, clock, msg, topicFilter, unreadAnchor, unreadCount)
+        ${topicRoot ? collieInboxLark.topicDetail(topicRoot, topicMsgs || msgs, c, lark, reactions, clock, msg)
+          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, reactions, clock, msg, topicFilter, unreadAnchor, unreadCount)
           : msgs.length ? `<ul class="conv-msgs" aria-label="最近消息">${msgs.map(msg).join("")}</ul>`
           : `<div class="conv-msgs conv-msgs-empty"><div class="empty-row">${esc(c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "")
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}

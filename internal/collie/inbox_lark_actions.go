@@ -126,8 +126,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	if req.Action == "topic" {
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
 		for i := range msgs {
-			s.inboxMediaURLs(c.ID, &msgs[i])
-			msgs[i].Avatar = s.senderAvatarPath(c.ID, msgs[i].Avatar)
+			s.inboxMessageURLs(c.ID, &msgs[i])
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": msgs})
 		return

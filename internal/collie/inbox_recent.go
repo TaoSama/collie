@@ -176,6 +176,11 @@ func (s *Server) inboxActionSig(conv, mid, kind, actionID string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+func (s *Server) inboxMessageURLs(conv string, m *InboxMsg) {
+	s.inboxMediaURLs(conv, m)
+	m.Avatar = s.senderAvatarPath(conv, m.Avatar)
+}
+
 func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 	if m.View == nil {
 		return
@@ -272,9 +277,9 @@ func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {
 		mine := m.Owner != nil && *m.Owner
 		im := InboxMsg{
 			ID: m.ID, Conv: c.ID, At: parseAt(m.At), Sender: m.Sender, SenderName: m.SenderName,
-			Avatar: s.senderAvatarPath(c.ID, m.SenderAvatar), Mine: mine, Text: m.Text, View: m.View,
+			Avatar: m.SenderAvatar, Mine: mine, Text: m.Text, View: m.View,
 		}
-		s.inboxMediaURLs(c.ID, &im)
+		s.inboxMessageURLs(c.ID, &im)
 		out["msg"] = im
 	}
 	writeJSON(w, 200, out)

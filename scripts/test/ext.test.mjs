@@ -11,10 +11,14 @@ ctx.collieInboxMessage = ctx.window.collieInboxMessage = {
 };
 vm.runInNewContext(readFileSync(new URL("../../web/icons.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url), "utf8"), ctx);
+vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark.js", import.meta.url), "utf8"), ctx);
+ctx.collieInboxLark = ctx.window.collieInboxLark;
 vm.runInNewContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), ctx);
 const ext = ctx.window.collieExt;
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+ctx.collieInboxLark.init(esc);
 ext.init({
-  esc: (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])),
+  esc,
   when: (t) => String(t ?? ""),
   md: (s) => String(s ?? ""),
   workerHref: () => "",
@@ -215,6 +219,33 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
   const wxFallback = ext.convHTML(wxDetail, "/ai", { composerMode: "ai" });
   assert.match(wxFallback, /data-mode="reply"/);
   assert.doesNotMatch(wxFallback, /AI 帮回/);
+});
+
+test("a conversation render shares one emoji catalog between topic cards and message rows", () => {
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group" };
+  const message = { id: "m1", at: "2026-11-27T15:00:00+08:00", text: "消息", reactions: [{ key: "HEART", count: 1 }] };
+  const topicRoot = { ...message, id: "root", thread_id: "thread" };
+  let reads = 0, label = "旧爱心";
+  const lark = {
+    topic_mode: true,
+    get emoji() {
+      reads++;
+      return [{ key: "HEART", label }];
+    },
+  };
+  const detail = { conv, lark, msgs: [topicRoot, message] };
+  let html = ext.convHTML(detail, "/ai");
+  assert.equal(reads, 1);
+  assert.equal([...html.matchAll(/aria-label="回应旧爱心，1 人"/g)].length, 2);
+
+  label = "新爱心";
+  html = ext.convHTML(detail, "/ai", { topicRoot, topicMsgs: [topicRoot, { ...message, root_id: topicRoot.id }] });
+  assert.equal(reads, 2);
+  assert.equal([...html.matchAll(/aria-label="回应新爱心，1 人"/g)].length, 2);
+  assert.doesNotMatch(html, /旧爱心/);
+
+  ext.convHTML({ ...detail, msgs: [{ ...message, reactions: [] }] }, "/ai");
+  assert.equal(reads, 2, "a render without reactions does not read the catalog");
 });
 
 function inboxBubbleText(source, messages) {

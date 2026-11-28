@@ -472,6 +472,29 @@ func (s *Server) codexLoaded() (map[string]bool, error) {
 	return ids, nil
 }
 
+const codexTurnInProgress = "inProgress"
+
+func (c *codexRPC) runningTurnIDs(thread string) ([]string, error) {
+	var read struct {
+		Thread struct {
+			Turns []struct {
+				ID     string `json:"id"`
+				Status string `json:"status"`
+			} `json:"turns"`
+		} `json:"thread"`
+	}
+	if err := c.call("thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &read); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, turn := range read.Thread.Turns {
+		if turn.Status == codexTurnInProgress {
+			ids = append(ids, turn.ID)
+		}
+	}
+	return ids, nil
+}
+
 func (s *Server) codexSend(ctx context.Context, thread, text string) error {
 	sock := s.codexDaemonSock()
 	if sock == "" {
@@ -492,26 +515,13 @@ func (s *Server) codexSend(ctx context.Context, thread, text string) error {
 	if err := c.call("thread/resume", map[string]any{"threadId": thread, "excludeTurns": true}, nil); err != nil {
 		return err
 	}
-	var read struct {
-		Thread struct {
-			Turns []struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-			} `json:"turns"`
-		} `json:"thread"`
-	}
-	if err := c.call("thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &read); err != nil {
+	turns, err := c.runningTurnIDs(thread)
+	if err != nil {
 		return err
 	}
-	running := ""
-	for _, t := range read.Thread.Turns {
-		if t.Status == "inProgress" {
-			running = t.ID
-		}
-	}
 	input := []map[string]any{{"type": "text", "text": text, "text_elements": []any{}}}
-	if running != "" {
-		return c.call("turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": running}, nil)
+	if len(turns) > 0 && turns[len(turns)-1] != "" {
+		return c.call("turn/steer", map[string]any{"threadId": thread, "input": input, "expectedTurnId": turns[len(turns)-1]}, nil)
 	}
 	return c.call("turn/start", map[string]any{"threadId": thread, "input": input}, nil)
 }
@@ -642,21 +652,12 @@ func (s *Server) codexEffortSend(ctx context.Context, thread, text, effort strin
 		if err := c.call("thread/resume", map[string]any{"threadId": thread, "excludeTurns": true}, nil); err != nil {
 			return 0, err
 		}
-		var read struct {
-			Thread struct {
-				Turns []struct {
-					ID     string `json:"id"`
-					Status string `json:"status"`
-				} `json:"turns"`
-			} `json:"thread"`
-		}
-		if err := c.call("thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &read); err != nil {
+		turns, err := c.runningTurnIDs(thread)
+		if err != nil {
 			return 0, err
 		}
-		for _, t := range read.Thread.Turns {
-			if t.Status == "inProgress" {
-				return 409, errors.New("这个 Codex 会话正在运行，等当前这轮结束后再按指定思考强度发送")
-			}
+		if len(turns) > 0 {
+			return 409, errors.New("这个 Codex 会话正在运行，等当前这轮结束后再按指定思考强度发送")
 		}
 		if err := c.call("turn/start", map[string]any{"threadId": thread, "input": input, "effort": effort}, nil); err != nil {
 			return 0, err
@@ -692,21 +693,12 @@ func (s *Server) codexInterrupt(ctx context.Context, thread string) error {
 	if ids, err := c.loaded(); err != nil || !ids[thread] {
 		return err
 	}
-	var read struct {
-		Thread struct {
-			Turns []struct {
-				ID     string `json:"id"`
-				Status string `json:"status"`
-			} `json:"turns"`
-		} `json:"thread"`
-	}
-	if err := c.call("thread/read", map[string]any{"threadId": thread, "includeTurns": true}, &read); err != nil {
+	turns, err := c.runningTurnIDs(thread)
+	if err != nil {
 		return err
 	}
-	for _, t := range read.Thread.Turns {
-		if t.Status == "inProgress" {
-			return c.call("turn/interrupt", map[string]any{"threadId": thread, "turnId": t.ID}, nil)
-		}
+	if len(turns) > 0 {
+		return c.call("turn/interrupt", map[string]any{"threadId": thread, "turnId": turns[0]}, nil)
 	}
 	return nil
 }
