@@ -47,7 +47,8 @@ func TestParseReplyRefusesStrayFlags(t *testing.T) {
 	for _, args := range [][]string{
 		{"要发吗？ --opt 发 --opt 不发"},    // the whole command quoted as one argument
 		{"--opt", "A", "说明 --re=t3"}, // --name=value inside the text
-		{"收到 -check"},                // single-dash spelling too
+		{"收到 --force"},
+		{"收到 -check"}, // single-dash spelling too
 	} {
 		if _, err := parseReply(args, nil, true); err == nil || !strings.Contains(err.Error(), "after --") {
 			t.Errorf("%q: want a stray-flag error, got %v", args, err)
