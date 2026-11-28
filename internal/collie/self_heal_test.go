@@ -132,7 +132,7 @@ func TestSpawnRunningWorkerSuggests(t *testing.T) {
 }
 
 // The name went between the look and the start: the Router hears it with a
-// name to use, the human's chat gets no error.
+// name to use. The human can open the worker's original pane.
 func TestSpawnStartFailureGoesToRouter(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
@@ -142,7 +142,7 @@ func TestSpawnStartFailureGoesToRouter(t *testing.T) {
 	if !nameTaken(err) || !strings.Contains(err.Error(), "job-2") {
 		t.Errorf("err = %v, want agent_name_taken with job-2 suggested", err)
 	}
-	if e := errorEntries(sp); len(e) != 0 {
-		t.Errorf("chat errors = %q, want none", e)
+	if e := errorEntries(sp); len(e) != 1 || !strings.Contains(e[0], "启动配置或参数有误") {
+		t.Errorf("chat errors = %q, want one classified error", e)
 	}
 }

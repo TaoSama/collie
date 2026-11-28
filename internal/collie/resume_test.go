@@ -217,7 +217,7 @@ func TestResumeCarriesAlias(t *testing.T) {
 	}
 }
 
-func TestFailedWorkerLeavesNoTerminal(t *testing.T) {
+func TestFailedWorkerKeepsOriginalTerminal(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
 	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias = "claude", ""
@@ -231,17 +231,20 @@ func TestFailedWorkerLeavesNoTerminal(t *testing.T) {
 	if err := <-started; err == nil {
 		t.Fatal("want a start error")
 	}
-	if _, ok := f.ws["wN1"]; ok || f.count("workspace.close") != 1 {
-		t.Errorf("its workspace is left: %v", f.ws)
+	if _, ok := f.ws["wN1"]; !ok || f.count("workspace.close") != 0 {
+		t.Errorf("the failed workspace was closed: %v", f.ws)
+	}
+	if event := sp.st.Entries[len(sp.st.Entries)-1]; event.PaneID != w.PaneID || event.Failure == nil {
+		t.Errorf("failure event has no original pane or classification: %+v", event)
 	}
 	if w.Alias == nil || *w.Alias != "" {
 		t.Errorf("launch alias not recorded: %v", w.Alias)
 	}
 
-	// An agent that quit back to its shell: the shell goes too.
+	// The watchdog leaves a shell available for inspecting a failed launch.
 	f.add("w9", "quit", "", "", "/")
 	sp.workerDead(context.Background(), &Worker{Name: "q", Kind: "claude", PaneID: "w9:p1", WorkspaceID: "w9", Thread: mainThread})
-	if _, ok := f.ws["w9"]; ok {
-		t.Error("the quit worker's shell is left")
+	if _, ok := f.ws["w9"]; !ok {
+		t.Error("the failed worker's shell was closed")
 	}
 }

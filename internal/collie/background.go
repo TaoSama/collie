@@ -43,48 +43,57 @@ func backgroundFooter(screen string) string {
 	return footer
 }
 
-var bgSeen = struct {
+var paneActivities = struct {
 	sync.Mutex
-	m map[string]bgEntry
-}{m: map[string]bgEntry{}}
+	m map[string]paneActivityEntry
+}{m: map[string]paneActivityEntry{}}
 
-type bgEntry struct {
-	on   bool
-	at   time.Time
-	busy bool
+type paneActivityEntry struct {
+	activity string
+	kind     string
+	settled  bool
+	at       time.Time
+	busy     bool
 }
 
-// waiting says whether a stopped agent has background work, from a look at
-// its screen at most every few seconds; the look itself happens off the
-// caller's path, so the state stream never waits on a screen read.
-func (s *Server) waiting(pane, status string) bool {
-	if status != "done" && status != "idle" {
-		return false
+// paneActivity reads the live footer off the state stream's critical path.
+func (s *Server) paneActivity(pane, kind, status string) string {
+	settled := status == "done" || status == "idle"
+	if !settled && !canCompact(kind, status) {
+		return ""
 	}
-	bgSeen.Lock()
-	defer bgSeen.Unlock()
-	e := bgSeen.m[pane]
-	if !e.busy && time.Since(e.at) > 4*time.Second {
+	paneActivities.Lock()
+	defer paneActivities.Unlock()
+	e := paneActivities.m[pane]
+	if !e.busy && (e.kind != kind || e.settled != settled || time.Since(e.at) > 3*time.Second) {
 		e.busy = true
-		bgSeen.m[pane] = e
+		paneActivities.m[pane] = e
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			on := false
+			activity := ""
 			if r, err := s.herdr.Read(ctx, pane, "detection", "text", 0); err == nil {
-				on = hasBackground(r.Text)
+				switch {
+				case screenCompacting(kind, r.Text):
+					activity = compacting
+				case hasBackground(r.Text):
+					activity = "waiting"
+				}
 			}
-			bgSeen.Lock()
-			bgSeen.m[pane] = bgEntry{on: on, at: time.Now()}
-			if len(bgSeen.m) > 500 {
-				for k, v := range bgSeen.m {
+			paneActivities.Lock()
+			paneActivities.m[pane] = paneActivityEntry{activity: activity, kind: kind, settled: settled, at: time.Now()}
+			if len(paneActivities.m) > 500 {
+				for k, v := range paneActivities.m {
 					if time.Since(v.at) > 10*time.Minute {
-						delete(bgSeen.m, k)
+						delete(paneActivities.m, k)
 					}
 				}
 			}
-			bgSeen.Unlock()
+			paneActivities.Unlock()
 		}()
 	}
-	return e.on
+	if e.kind == kind && e.settled == settled && (e.activity == compacting || settled) {
+		return e.activity
+	}
+	return ""
 }

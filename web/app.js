@@ -73,7 +73,7 @@
   const shortKind = (k) => (k === "antigravity" ? "agy" : k || "");
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
   const STATUS_LABEL = {
-    idle: "空闲", working: "工作中", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
+    idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
     asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败",
   };
   const ROUTER = "collie";
@@ -771,7 +771,7 @@
   // A worker's status as the sidebar shows it (which knows when it waits on
   // background work), else as Collie last saw it.
   const workerStatus = (w) => (!w.ended && state.agents.find((a) => a.name === w.name)?.status) || w.status;
-  const workerBusy = (w) => !w.ended && ["working", "starting", "waiting"].includes(workerStatus(w));
+  const workerBusy = (w) => !w.ended && ["working", "compacting", "starting", "waiting"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
   // nothing, so until there's a title use the folder it works in.
@@ -2683,20 +2683,22 @@
           // line opens its ended record once gone, else its live pane.
           const hid = e.ref?.startsWith("h:") ? e.ref.slice(2)
             : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? routerHist(e.at)?.id : "");
-          const past = !hid && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
-          const pane = !hid && !past && e.ref ? paneOf(e.ref) : null;
+          const past = !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
+          const pane = e.pane_id ? find(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? paneOf(e.ref) : null;
           const hTitle = e.text?.includes("做梦") ? "翻看做梦前的对话" : "翻看交接前的对话";
           const tag = hid ? `a href="#/h/${encodeURIComponent(hid)}" title="${hTitle}"`
             : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="看它的完整记录"`
-            : pane ? `a href="#/p/${encodeURIComponent(pane)}"` : "div";
+            : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id ? ' title="查看原会话"' : ""}` : "div";
           // A spawn line spins only while that worker is still at it; history stays still.
-          const w = e.tone === "spawn" ? sup.workers.find((x) => x.name === e.ref) : null;
+          const w = e.tone === "spawn" ? sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.at)) : null;
           const busy = w && workerBusy(w);
-          const stuck = w && !w.ended && w.status === "blocked";
-          const tone = e.tone === "blocked" ? "blocked" : e.tone === "done" ? "done" : e.tone === "spawn" ? (busy ? "working" : stuck ? "blocked" : "unknown") : e.tone === "error" ? "failed" : "unknown";
+          const st = w && workerStatus(w);
+          const stuck = w && !w.ended && st === "blocked";
+          const tone = e.tone === "spawn" ? (st === "failed" ? "failed" : busy || stuck ? st : "unknown")
+            : { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
           // A spawn line carries its worker's state, in place of a line per change.
-          const state = w ? (w.ended ? "已结束" : busy ? "还在跑" : stuck ? "等你确认" : "") : "";
-          html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}"><span class="dot ${tone}"></span><span class="when">${hhmm(e.at)}</span><span>${esc(e.text)}</span>${state ? `<span class="wstate">${state}</span>` : ""}</${tag.split(" ")[0]}>`;
+          const state = w ? (st === "failed" ? "失败" : w.ended ? "已结束" : st === "compacting" || st === "waiting" ? STATUS_LABEL[st] : busy ? "还在跑" : stuck ? "等你确认" : "") : "";
+          html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}"><span class="dot ${tone}"></span><span class="when">${hhmm(e.at)}</span><span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>${state ? `<span class="wstate">${state}</span>` : ""}</${tag.split(" ")[0]}>`;
         }
       }
     }
@@ -5484,7 +5486,7 @@
   // Folds of groupings that are gone are dropped.
   const sideFold = Object.fromEntries(Object.entries(store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k)));
   const EXT_STATE = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
-  const RANK = { working: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
+  const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
   const STATUS_GROUPS = [["attn", "需要你"], ["done", "完成未看"], ["going", "进行中"], ["idle", "空闲"], ["recent", "最近"], ["term", "终端"]];
   // Worktrees live inside their repository: list them under it.

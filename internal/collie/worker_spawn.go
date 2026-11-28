@@ -58,7 +58,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if spec.Conv != "" {
 			return nil, nil, err
 		}
-		return nil, nil, fmt.Errorf("machine %q is not connected", machine)
+		return nil, nil, launchError("retry", fmt.Errorf("machine %q is not connected", machine))
 	}
 	if cwd == "" {
 		if st := sp.settings(); m.ID == st.WorkerMachine || (m.Local && st.WorkerMachine == "") {
@@ -82,7 +82,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if _, ok := kinds[kind]; !ok {
 		sp.mu.Unlock()
-		return nil, nil, fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind)
+		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
 	}
 	// Say so now, while the router can still pick another computer or kind.
 	have := m.Agents
@@ -91,7 +91,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	if have != nil && !slices.Contains(have, kinds[kind]) {
 		sp.mu.Unlock()
-		return nil, nil, fmt.Errorf("%s has no %s installed (it has: %s); pick another computer or kind", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", "))
+		return nil, nil, launchError("unavailable", fmt.Errorf("%s has no %s installed (it has: %s)", m.Name, kind, strings.Join(append(have, "none")[:max(len(have), 1)], ", ")))
 	}
 	if thread == "" {
 		thread = mainThread
@@ -205,37 +205,30 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		var he *HerdrError
 		blocked := err != nil && errors.As(err, &he) && he.Code == "agent_not_ready"
-		failed, msg := err != nil && !blocked, ""
-		if failed {
+		var failure *workerLaunchError
+		if err != nil && !blocked {
 			if nameTaken(err) {
 				sp.mu.Lock()
 				err = fmt.Errorf("%w (spawn again under another name such as %s)", err, spareName(name, takenLocked))
 				sp.mu.Unlock()
 			}
-			// The start may have used up ctx; cleaning up gets its own time.
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-			defer cancel()
-			// What its terminal said goes with the error; the terminal itself
-			// is closed, not left behind as an empty shell.
-			msg = err.Error()
-			if ws != "" {
-				if why := deathReason(sp.paneTail(ctx, pane)); why != "" && !strings.Contains(msg, why) {
-					msg += "（终端里：" + why + "）"
-				}
-				sp.closeWorkspace(ctx, ws)
+			// The failed launch's pane remains available for inspection.
+			tail := ""
+			if pane != "" {
+				readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				tail = sp.paneTail(readCtx, pane)
+				cancel()
 			}
+			failure = classifyLaunch(err, tail)
 		}
 		sp.mu.Lock()
 		w.PaneID, w.WorkspaceID = pane, ws
-		if failed {
-			// The Router hears it (as the spawn's result, or as an event) and
-			// retries, or tells the human; the spawn line shows it ended.
-			log.Printf("worker %s failed to start: %s", name, msg)
-			w.Status, w.Ended, w.Note = "failed", true, msg
-			sp.changed()
+		if failure != nil {
+			msg := sp.recordLaunchFailureLocked(w, failure)
 			sp.mu.Unlock()
-			if !tell(err) {
-				sp.Ingest("worker", thread, name, fmt.Sprintf("worker %s failed to start: %s", name, msg), "", "", name)
+			log.Printf("worker %s failed to start: %s", name, failure.Title)
+			if !tell(failure) {
+				sp.Ingest("worker", thread, name, msg, "", "", name)
 			}
 			return
 		}

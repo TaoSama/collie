@@ -474,11 +474,13 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !modelNameRe.MatchString(body.Model) || !modelNameRe.MatchString(body.Effort) {
-		writeJSON(w, 400, map[string]any{"error": "invalid model or effort"})
+		spawnErr := launchError("configuration", errors.New("invalid model or effort"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
 		return
 	}
 	if body.Alias != nil && *body.Alias != "" && !aliasNameRe.MatchString(*body.Alias) {
-		writeJSON(w, 400, map[string]any{"error": "invalid alias"})
+		spawnErr := launchError("configuration", errors.New("invalid alias"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
 		return
 	}
 	if body.By == "" {
@@ -502,7 +504,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
 		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session})
 	if err != nil {
-		writeJSON(w, 400, map[string]any{"error": err.Error()})
+		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 		return
 	}
 	// Most failures (the computer's herdr down, a bad directory) show in the
@@ -511,7 +513,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	select {
 	case err := <-started:
 		if err != nil {
-			writeJSON(w, 502, map[string]any{"error": "worker " + wk.Name + " failed to start: " + err.Error()})
+			writeJSON(w, 502, launchErrorResponse("worker "+wk.Name+" failed to start: "+err.Error(), err, wk.PaneID))
 			return
 		}
 		status = "started"
