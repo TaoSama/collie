@@ -568,7 +568,7 @@ func (s *Server) buildDraftPrompt(c InboxConv, msgs []InboxMsg, hint, tone, curr
 	if forWorker {
 		b.WriteString("\n要求：请直接输出草稿正文作为你本轮的最后一条消息（不要加 AI 尾标、不要加引号或多余说明）。本轮输出仅用于填进草稿框给用户确认，不会直接发回原会话。")
 	} else {
-		fmt.Fprintf(&b, "\n要求：只起草回复正文（不要加 AI 尾标、不要解释），然后立刻运行：\ncollie reply --thread %s%s \"<草稿正文>\"\n绝对不要直接发回原会话，也不要在 chat:main 主对话回复。", draftThreadPrefix, draftID)
+		fmt.Fprintf(&b, "\n要求：只起草回复正文（不要加 AI 尾标、不要解释），然后立刻运行：\ncollie reply --thread %s%s <<'EOF'\n<草稿正文>\nEOF\n绝对不要直接发回原会话，也不要在 chat:main 主对话回复。", draftThreadPrefix, draftID)
 	}
 	return strings.TrimSpace(b.String())
 }

@@ -262,7 +262,12 @@ func workerBrief(bin string, w *Worker) string {
 %s
 
 How this works:
-- Collie relays between you and the human, through %s report "…".
+- Report to Collie using a single-quoted heredoc. Use it for backticks or $ in the body and avoid double quotes around the body.
+
+%s report <<'EOF'
+Your report
+EOF
+
 - On multi-stage work, report verified milestones with evidence, the next step, and its expected checkpoint. If the run itself records progress, keep it running for Collie to inspect.
 - When the task is done, report the outcome: what you found or changed, and where the details are.
 - When you need what only the human can give (a decision, access), or the same failure keeps coming back after a few different approaches, report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>". Collie decides or asks them, and tells you.

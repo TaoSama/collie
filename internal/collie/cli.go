@@ -146,22 +146,6 @@ func cliPair(args []string) error {
 	return nil
 }
 
-// textArg joins positional args; "-" (or nothing, with piped stdin) reads stdin.
-func textArg(fs *flag.FlagSet) (string, error) {
-	t := strings.Join(fs.Args(), " ")
-	if t == "-" || (t == "" && !isTerminal(os.Stdin)) {
-		b, err := io.ReadAll(os.Stdin)
-		if err != nil {
-			return "", err
-		}
-		t = string(b)
-	}
-	if strings.TrimSpace(t) == "" {
-		return "", fmt.Errorf("text is required")
-	}
-	return t, nil
-}
-
 func isTerminal(f *os.File) bool {
 	fi, err := f.Stat()
 	return err == nil && fi.Mode()&os.ModeCharDevice != 0
@@ -197,19 +181,13 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
 	var files flagList
 	fs.Var(&files, "file", "a picture or file on this computer to send with it, to an extension conversation (repeatable; over 40 MB it goes as a 24-hour download link)")
+	force := cliTextFlags(fs, "reply")
 	if err := parseArgs(fs, args); err != nil {
 		return nil, err
 	}
-	t := strings.Join(fs.Args(), " ")
-	if t == "-" || (t == "" && !tty && in != nil) {
-		b, err := io.ReadAll(in)
-		if err != nil {
-			return nil, err
-		}
-		t = string(b)
-	}
-	if strings.TrimSpace(t) == "" {
-		return nil, fmt.Errorf("text is required")
+	t, err := textArg(fs.Args(), in, tty, !*force)
+	if err != nil {
+		return nil, err
 	}
 	body := map[string]any{"text": t, "thread": *thread, "re": *re}
 	if len(opts) > 0 {
@@ -252,10 +230,11 @@ func cliReply(args []string) error {
 
 func cliSay(args []string) error {
 	fs := flag.NewFlagSet("say", flag.ExitOnError)
+	force := cliTextFlags(fs, "say")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	t, err := textArg(fs)
+	t, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
 		return err
 	}
@@ -275,10 +254,11 @@ func cliSpawn(args []string) error {
 	noAlias := fs.Bool("no-alias", false, "start the agent's own command, not the default alias")
 	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory, alias and conversation")
+	force := cliTextFlags(fs, "spawn")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	t, err := textArg(fs)
+	t, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
 		return err
 	}
@@ -321,23 +301,28 @@ func by() string {
 func cliSend(args []string) error {
 	fs := flag.NewFlagSet("send", flag.ExitOnError)
 	thread := fs.String("thread", "", "thread (default: the worker's)")
+	force := cliTextFlags(fs, "send WORKER")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() < 2 {
-		return fmt.Errorf("usage: collie send <worker> <text>")
+	if fs.NArg() == 0 {
+		return fmt.Errorf("usage: collie send <worker> [<text> | -]")
 	}
-	to := fs.Arg(0)
-	return cliPostResult("/api/super/send", map[string]any{"to": to, "text": strings.Join(fs.Args()[1:], " "), "thread": *thread})
+	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
+	if err != nil {
+		return err
+	}
+	return cliPostResult("/api/super/send", map[string]any{"to": fs.Arg(0), "text": t, "thread": *thread})
 }
 
 func cliReport(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	worker := fs.String("worker", "", "worker name (default: detected from the herdr pane)")
+	force := cliTextFlags(fs, "report")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	t, err := textArg(fs)
+	t, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
 	if err != nil {
 		return err
 	}
@@ -430,10 +415,14 @@ func cliTimer(args []string) error {
 		if err := parseArgs(fs, args[1:]); err != nil {
 			return err
 		}
-		if fs.NArg() < 2 {
-			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" <text>`)
+		if fs.NArg() == 0 {
+			return fmt.Errorf(`usage: collie timer add [--thread T] [--to worker] "<every 2h | daily 09:00 | weekdays 09:00 | weekly mon,thu 09:00 | in 30m | at 2026-11-18 09:00>" [<text> | -]`)
 		}
-		return cliPostResult("/api/super/timers", map[string]any{"spec": fs.Arg(0), "text": strings.Join(fs.Args()[1:], " "), "thread": *thread, "target": *to, "owner": by()})
+		t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), false)
+		if err != nil {
+			return err
+		}
+		return cliPostResult("/api/super/timers", map[string]any{"spec": fs.Arg(0), "text": t, "thread": *thread, "target": *to, "owner": by()})
 	}
 	return fmt.Errorf("unknown timer command %q", args[0])
 }
@@ -445,10 +434,14 @@ func cliHook(args []string) error {
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
-	if fs.NArg() < 2 {
-		return fmt.Errorf("usage: collie hook <source> <text>")
+	if fs.NArg() == 0 {
+		return fmt.Errorf("usage: collie hook <source> [<text> | -]")
 	}
-	return cliPostResult("/hooks/"+fs.Arg(0), map[string]any{"thread": *thread, "from": *from, "text": strings.Join(fs.Args()[1:], " ")})
+	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), false)
+	if err != nil {
+		return err
+	}
+	return cliPostResult("/hooks/"+fs.Arg(0), map[string]any{"thread": *thread, "from": *from, "text": t})
 }
 
 func orStr(a, b string) string {
