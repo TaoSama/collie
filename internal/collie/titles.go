@@ -276,7 +276,7 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		if sess != "" && (kind == "claude" || kind == "codex" || kind == "agy") {
 			ps.HumanAt = humanAt(s.sessionLog(kind, sess), kind)
 			if u := s.sessionUsage(kind, sess); u != nil {
-				if u.Model != "" {
+				if u.Model != "" || u.Effort != "" {
 					ps.Ran = &[2]string{u.Model, u.Effort}
 				}
 				if u.Used > 0 {
@@ -323,7 +323,7 @@ func (s *Server) sessionUsage(kind, session string) *ctxUsage {
 	if kind == "claude" {
 		u.Window = s.claudeWindowFor(u.Model)
 	}
-	if u.Used == 0 && u.Model == "" {
+	if u.Used == 0 && u.Model == "" && u.Effort == "" {
 		return nil
 	}
 	return &u

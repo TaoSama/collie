@@ -36,9 +36,11 @@ type Server struct {
 	dialogs  dialogSubmissions
 	headless headlessManager // exited CLI sessions running a native headless turn
 
-	aliases aliasBook    // hub only: launcher aliases each computer has
-	sysmon  *sysMonitor  // this computer's load and tokens; nil in tests
-	wakes   paneWake     // streams to nudge when input reaches a pane
+	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
+
+	aliases aliasBook   // hub only: launcher aliases each computer has
+	sysmon  *sysMonitor // this computer's load and tokens; nil in tests
+	wakes   paneWake    // streams to nudge when input reaches a pane
 	screens screenMetaCache
 	resizer paneResizer  // temporary PTY resizes for narrow screen-mode viewers
 	direct  directTokens // node only: tokens for a browser on this computer

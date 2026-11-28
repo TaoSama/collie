@@ -788,7 +788,7 @@ func (s *Server) sendExternal(w http.ResponseWriter, r *http.Request) {
 	switch e.Kind {
 	case "claude":
 		if effort != "" {
-			writeJSON(w, 409, map[string]any{"error": "活会话经收件箱发送，不支持按次改思考强度（/effort 会改全局默认）"})
+			writeJSON(w, 409, map[string]any{"error": "这个 Claude 活会话仅通过收件箱接入，请在它的终端切换思考强度"})
 			return
 		}
 		reg := e.reg

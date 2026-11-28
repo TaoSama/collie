@@ -3,6 +3,7 @@ package collie
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -12,9 +13,7 @@ const switchPause = 1500 * time.Millisecond
 
 // switchCommands: what to submit to a running agent to go from one model
 // and effort to another for the rest of the session. Codex takes both in one
-// /model (0.164 on). Claude Code and Antigravity have none: their /model and
-// /effort also save the pick as the default for every new session, so they
-// aren't switched from here.
+// /model (0.164 on). Claude effort uses a separate session-only picker.
 func switchCommands(kind string, from, to [2]string) []string {
 	var c []string
 	switch kinds[kind] {
@@ -49,13 +48,37 @@ func (s *Server) switchModel(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	id, ctx := r.PathValue("id"), r.Context()
+	if kinds[body.Kind] == "claude" {
+		if body.Model != body.From[0] || !slices.Contains(allEfforts, body.Effort) {
+			writeJSON(w, 400, map[string]any{"error": "Claude 会话仅支持切换思考强度"})
+			return
+		}
+		if _, busy := s.effortSwitches.LoadOrStore(id, struct{}{}); busy {
+			fail(w, claudeEffortError("这个会话正在切换思考强度"))
+			return
+		}
+		defer s.effortSwitches.Delete(id)
+		actual, err := s.herdr.switchClaudeEffort(ctx, id, body.Effort)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		model := ""
+		if run, ok := s.herdr.Run(id); ok {
+			model = run[0]
+		}
+		s.herdr.RememberRun(id, model, actual)
+		forgetLocalTitles()
+		writeJSON(w, 200, map[string]any{"ok": true, "effort": actual})
+		return
+	}
 	to := [2]string{body.Model, body.Effort}
 	cmds := switchCommands(body.Kind, body.From, to)
 	if len(cmds) == 0 {
 		writeJSON(w, 400, map[string]any{"error": "nothing to change"})
 		return
 	}
-	id, ctx := r.PathValue("id"), r.Context()
 	for i, c := range cmds {
 		if i > 0 {
 			if err := sleepCtx(ctx, switchPause); err != nil {

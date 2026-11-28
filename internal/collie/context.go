@@ -9,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 )
@@ -110,6 +112,12 @@ func readUsage(path, format string, size int64) ctxUsage {
 		line := sc.Bytes()
 		switch format {
 		case "claude":
+			if bytes.Contains(line, []byte("<local-command-stdout>Set effort level to ")) {
+				if effort := claudeLoggedEffort(line); effort != "" {
+					last.Effort = effort
+				}
+				continue
+			}
 			if !bytes.Contains(line, []byte(`"usage"`)) {
 				continue
 			}
@@ -143,6 +151,28 @@ func readUsage(path, format string, size int64) ctxUsage {
 		}
 	}
 	return last
+}
+
+// Claude logs the session-only picker confirmation even before its next reply.
+func claudeLoggedEffort(line []byte) string {
+	var e struct {
+		Type      string `json:"type"`
+		Sidechain bool   `json:"isSidechain"`
+		Message   struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	}
+	if json.Unmarshal(line, &e) != nil || e.Type != "user" || e.Sidechain {
+		return ""
+	}
+	output, ok := strings.CutPrefix(e.Message.Content, "<local-command-stdout>")
+	if !ok {
+		return ""
+	}
+	if m := claudeEffortSaved.FindStringSubmatch(output); m != nil && slices.Contains(allEfforts, m[1]) {
+		return m[1]
+	}
+	return ""
 }
 
 func readCodexUsage(line []byte, last *ctxUsage) {

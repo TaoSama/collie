@@ -950,7 +950,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if ((m = /^\/api\/panes\/([^/]+)\/model$/.exec(p))) {
       const a = agents.find((x) => x.pane_id === decodeURIComponent(m[1]));
       if (a) a.run = [body.model || "", body.effort || ""];
-      return json({ ok: true });
+      return json({ ok: true, effort: body.effort });
     }
     if ((m = /^\/api\/panes\/([^/]+)\/(keys|text)$/.exec(p))) {
       const id = decodeURIComponent(m[1]);

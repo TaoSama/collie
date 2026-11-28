@@ -5809,7 +5809,7 @@
       mSel.title = "外部 CLI 会话不支持修改模型";
     }
     const fixed = e.kind === "claude" && e.send_via !== "headless"
-      ? "活会话经收件箱发送，不支持按次改思考强度（/effort 会改全局默认）"
+      ? "这个 Claude 活会话仅通过收件箱接入，请在它的终端切换思考强度"
       : e.kind === "agy" && e.send_via !== "headless"
       ? "Antigravity 桌面版不支持从这里改思考强度"
       : e.kind === "codex" && e.live && e.status === "working"
@@ -7018,12 +7018,8 @@
     $("#input").placeholder = isLocalRouter(v) ? "直接在 Collie 的终端里输入…" : v.is_agent ? `给 ${KIND_LABEL[v.kind] || v.kind} 发消息…` : "输入命令…";
   }
 
-  // Every agent session shows its agent, model and thinking level under the
-  // input. The agent is fixed; Codex's and Antigravity's model and level
-  // change in place, by their own slash commands. Claude Code's would also
-  // become the default of every new session, so it only shows them. What a
-  // session was started with is known when Collie started it; otherwise the
-  // agent's configured default stands in.
+  // Claude's effort picker applies to the current session. Its model chip
+  // stays read-only. Codex can switch both through /model.
   const CODEX_INLINE_MODEL = "0.164"; // codex's /model takes a model and --reasoning from here on
   const SWITCH_OK = new Set(["idle", "done", "unknown"]); // a command typed mid-turn would be read as a message
   const VERSIONS_KEEP_MS = 10 * 60e3;
@@ -7072,7 +7068,7 @@
     mSel.value = model; eSel.value = effort;
     eSel.hidden = !effs.length;
     sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], tip: own ? "agent 自己的设置" : modelName(run[0]) + (run[1] ? "，思考 " + (EFFORT_LABEL[run[1]] || run[1]) : ""),
-      fixed: kind === "claude" || kind === "agy" ? `${kind === "claude" ? "Claude Code" : "Antigravity"} 在会话里换模型或思考强度会顺带改掉以后所有新会话的默认，这里只显示`
+      fixed: kind === "agy" ? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示"
         : remote ? "另一个 hub 上的会话，到那边去换"
         : !list.length ? "没读到这台电脑上这个 agent 的模型列表"
         : kind === "codex" && cmpVer(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}` : "" };
@@ -7082,12 +7078,15 @@
   function lockSession() {
     const mSel = $("#p-model"), eSel = $("#p-effort");
     if (!sess?.pane) return;
-    const why = sess.fixed || (sessBusy ? "正在换…" : SWITCH_OK.has(find(sess.pane)?.status) ? "" : "agent 正在忙，停下来再换");
-    const title = why || `换这个会话的模型（现在用的：${sess.tip}）`;
-    if (mSel.disabled === !!why && mSel.title === title) return;
-    mSel.disabled = eSel.disabled = !!why;
-    mSel.title = title;
-    eSel.title = why || "换这个会话的思考强度";
+    const claude = sess.kind === "claude", status = find(sess.pane)?.status;
+    const why = sess.fixed || (sessBusy ? "正在换…" : status === "blocked" || status === "waiting" ? "请先处理会话里的待确认事项"
+      : SWITCH_OK.has(status) && (!claude || status !== "unknown") ? "" : "agent 正在忙，停下来再换");
+    const modelWhy = claude ? "Claude 模型在这里仅显示" : why;
+    const modelTitle = modelWhy || `换这个会话的模型（现在用的：${sess.tip}）`;
+    const effortTitle = why || (claude ? "切换思考强度，仅对当前会话生效" : "换这个会话的思考强度");
+    if (mSel.title === modelTitle && eSel.title === effortTitle && mSel.disabled === !!modelWhy && eSel.disabled === !!why) return;
+    mSel.disabled = !!modelWhy; eSel.disabled = !!why;
+    mSel.title = modelTitle; eSel.title = effortTitle;
     for (const s of [mSel, eSel]) syncPick(s);
   }
   async function switchSession(change) {
@@ -7102,8 +7101,14 @@
     }
     sessBusy = true; lockSession();
     try {
-      await api(paneURL(s.pane, "model"), { body: { kind: s.kind, ...to, from: [s.model, s.effort || ""] } });
+      if (s.kind === "claude" && $("#input").value.trim()) throw new Error("有输入草稿，请先发送或清空");
+      const result = await api(paneURL(s.pane, "model"), { body: { kind: s.kind, ...to, from: [s.model, s.effort || ""] } });
       const v = find(s.pane);
+      if (s.kind === "claude") {
+        if (v) v.run = [v.run?.[0] || "", result.effort];
+        toast(`当前会话的思考强度已切到 ${EFFORT_LABEL[result.effort] || result.effort}`);
+        return;
+      }
       if (v) v.run = [to.model, to.effort];
       toast(`已在会话里切到 ${modelName(to.model)}${to.effort ? " · 思考 " + (EFFORT_LABEL[to.effort] || to.effort) : ""}`);
     } catch (err) {
