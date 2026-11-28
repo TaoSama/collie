@@ -39,7 +39,9 @@ type ExtSetting struct {
 	Chosen  bool           `json:"chosen,omitempty"` // you picked Machine (needed when the manifest says ask)
 	Config  map[string]any `json:"config,omitempty"`
 	// NoWrites refuses its actions that change something (readonly false).
-	NoWrites bool `json:"no_writes,omitempty"`
+	NoWrites     bool      `json:"no_writes,omitempty"`
+	BindingEpoch uint64    `json:"binding_epoch,omitempty"`
+	EnabledAt    time.Time `json:"enabled_at,omitzero"`
 }
 
 type extHost struct {
@@ -52,8 +54,9 @@ type extHost struct {
 	marketMu sync.Mutex // the marketplaces' list and tokens
 	draftMu  sync.Mutex // in-flight AI reply drafts (never auto-sent)
 	drafts   map[string]*inboxDraft
-	sending  sync.Map   // refs being sent right now
-	starting sync.Map   // conversation IDs with a dedicated worker launch in flight
+	deciding sync.Map // cards whose terminal submission is in progress
+	sending  sync.Map // refs being sent right now
+	starting sync.Map // conversation IDs with a dedicated worker launch in flight
 	mu       sync.Mutex
 	cat      map[string]*ExtManifest
 	sets     map[string]ExtSetting
@@ -143,8 +146,12 @@ func (h *extHost) saveSetsLocked() {
 
 func (h *extHost) setting(id string) ExtSetting {
 	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.settingLocked(id)
+	x, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	h.mu.Unlock()
+	if routerDefault {
+		x.Machine = h.sp.routerOn()
+	}
+	return x
 }
 
 func (h *extHost) settingLocked(id string) ExtSetting {
@@ -156,11 +163,14 @@ func (h *extHost) settingLocked(id string) ExtSetting {
 		if m.Defaults.Enabled && m.Runtime.Feature != "" {
 			x.Enabled = true
 		}
-		if m.Defaults.Machine == machineRouter {
-			x.Machine = h.sp.routerOn()
-		}
 	}
 	return h.pinLocked(x)
+}
+
+func (h *extHost) routerDefaultLocked(id string) bool {
+	_, saved := h.sets[id]
+	m := h.cat[id]
+	return !saved && id != larkBotID && m != nil && !m.Local && m.Defaults.Machine == machineRouter
 }
 
 // pinLocked: a local extension runs where it was found.
@@ -186,7 +196,12 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 		h.mu.Unlock()
 		return ExtSetting{}, fmt.Errorf("no extension %q", id)
 	}
-	x := h.settingLocked(id)
+	x, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	if routerDefault {
+		h.mu.Unlock()
+		x.Machine = h.sp.routerOn()
+		h.mu.Lock()
+	}
 	before := x
 	change(&x)
 	x = h.pinLocked(x)
@@ -197,6 +212,13 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	x.Config = m.configWithDefaults(x.Config)
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
+	}
+	if id == larkBotID && (x.Enabled != before.Enabled || x.Machine != before.Machine || restart ||
+		!sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
+		x.BindingEpoch++
+		if x.Enabled || before.Enabled {
+			x.EnabledAt = time.Now()
+		}
 	}
 	h.sets[id] = x
 	h.saveSetsLocked()
@@ -216,6 +238,9 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	defer h.mu.Unlock()
 	if x.Enabled && h.runs[id] == nil && h.ctx != nil {
 		h.startLocked(m, x)
+	}
+	if id == larkBotID && x.Enabled != before.Enabled && h.runs[larkxID] != nil {
+		go h.runs[larkxID].sendSettings(context.Background())
 	}
 	if id == featureUsage && h.s != nil && !sameJSON(x.Config, before.Config) {
 		h.s.usageHub().resetCache()
@@ -339,7 +364,7 @@ func (r *extRun) session(ctx context.Context) error {
 	for k, v := range r.h.configSecrets(r.man.ID) {
 		cfg[k] = v // to the program, never into the hub's database
 	}
-	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version})
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities()})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}
@@ -448,7 +473,8 @@ func (r *extRun) sendSettings(ctx context.Context) {
 	if !r.man.has(capWorking) || !r.running() {
 		return
 	}
-	args := extproto.ChannelSettings{Contribution: r.man.Contributes.Connector.ID, Trigger: r.h.trigger(), Ignored: r.h.requestsIgnored(r.man.ID)}
+	args := extproto.ChannelSettings{Contribution: r.man.Contributes.Connector.ID, Trigger: r.h.trigger(), Ignored: r.h.requestsIgnored(r.man.ID),
+		DeferGroup: r.man.ID == larkxID && r.h.setting(larkBotID).Enabled}
 	if err := r.call(ctx, extproto.MChannelSettings, args, nil); err != nil {
 		log.Printf("ext %s: settings: %v", r.man.ID, err)
 	}
@@ -530,6 +556,8 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad delivery")
 		}
 		return struct{}{}, r.h.delivered(r, d)
+	case extproto.MDecisionRespond:
+		return r.respondDecision(ctx, params)
 	case extproto.MChannelReceive:
 		if !r.man.has(capReceive) {
 			return struct{}{}, nil // it said it doesn't: Collie reads its archive instead
@@ -538,7 +566,7 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 		if err := json.Unmarshal(params, &in); err != nil {
 			return nil, extproto.Errorf(extproto.ErrInvalidParams, "bad message")
 		}
-		if err := r.h.received(r, in.Message); err != nil {
+		if err := r.h.received(ctx, r, in.Message); err != nil {
 			return nil, err
 		}
 		return struct{}{}, nil
@@ -642,12 +670,16 @@ func (h *extHost) views() []extView {
 
 func (h *extHost) view(id string) extView {
 	h.mu.Lock()
-	v := extView{Manifest: h.cat[id], Setting: h.settingLocked(id)}
+	setting, routerDefault := h.settingLocked(id), h.routerDefaultLocked(id)
+	v := extView{Manifest: h.cat[id], Setting: setting}
 	if v.Manifest != nil && v.Manifest.Runtime.Builtin == wechatBuiltin {
 		v.AvatarURL = h.avatarURL
 	}
 	r := h.runs[id]
 	h.mu.Unlock()
+	if routerDefault {
+		v.Setting.Machine = h.sp.routerOn()
+	}
 	for k := range h.configSecrets(id) {
 		v.Secrets = append(v.Secrets, k)
 	}

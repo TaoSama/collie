@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 )
 
@@ -32,10 +31,21 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	c := inboxConversation(m, in, store.convs[id])
 	// The switch is about other people's messages: your own trigger word
 	// works in any conversation.
-	request, triggered := afterTrigger(in.Text, triggerWord(sp.st.Settings.ExtTrigger))
-	if !triggered && in.Mention && in.fromYou() {
-		// You @-mentioned yourself: the extension took the @ out already.
-		request, triggered = strings.TrimSpace(in.Text), true
+	request, triggered := in.addressedRequest(m.ID, triggerWord(sp.st.Settings.ExtTrigger))
+	deferToBot := false
+	if c.Ext == larkxID && c.Kind == chatGroup {
+		bot := h.setting(larkBotID)
+		// A redelivery of an event from coexistence keeps its original routing
+		// even after the bot stops, including events from closed inbox chats.
+		coexist := bot.Enabled || in.At.Before(bot.EnabledAt)
+		deferToBot = coexist && (in.OtherMention == nil || *in.OtherMention ||
+			(!in.fromYou() && (in.HumanSender == nil || !*in.HumanSender)))
+	}
+	if deferToBot {
+		triggered = false
+	}
+	if c.Ext == larkBotID && !h.larkBotRequestAllowed(c, in) {
+		triggered = false
 	}
 	if c.Handler == handlerAgent && triggered && reqAlias != "" {
 		if w, _ := splitFirstWord(request); w == aliasWord {
@@ -60,7 +70,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	}
 
 	var text, larkText string
-	if keep {
+	if keep && !deferToBot && (c.Ext != larkBotID || triggered) {
 		if request, ok := in.triggerRequest(m, c, request, triggered); ok {
 			var err error
 			text, err = h.requestText(m, c, in, request)
@@ -105,13 +115,17 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 		from := in.SenderName
 		if in.fromYou() {
 			from = "you"
-		} else if c.Ext == larkxID && from == "you" {
+		} else if isLarkExtension(c.Ext) && from == "you" {
 			from = "" // "you" in source policies means the authenticated account
 		}
 		t, th = sp.prepareTriggerLocked("ext:"+c.Ext, c.threadOf(topic), from, text, "ext:"+c.ID+":"+in.ID, "", in.ID)
 		if t != nil {
-			if c.Ext == larkxID {
+			if isLarkExtension(c.Ext) {
 				t.LarkRequest = newLarkRequest(c, in)
+				if c.Ext == larkBotID {
+					t.LarkRequest.Sender = in.Sender
+					t.LarkRequest.BindingEpoch = in.BindingEpoch
+				}
 				t.LarkText = larkText
 			}
 			t.Alias = reqAlias

@@ -191,8 +191,10 @@ def build(L, markdown, footer=""):
 PLACEHOLDERS = {TAG_IMG: "[图片]", TAG_EMOTION: "[表情]", TAG_MEDIA: "[视频]"}
 
 
-def at_users(L, rich):
+def at_users(L, rich, *, complete=False):
     """The user ids a received rich text really @-mentions (AT elements, not typed text)."""
+    if complete and not rich:
+        return None
     E = L.entities.RichTextElement
     out = set()
     for el in ((rich.get("elements") or {}).get("dictionary") or {}).values():
@@ -201,7 +203,11 @@ def at_users(L, rich):
             try:
                 p.ParseFromString(el.get("property") or b"")
             except Exception:
+                if complete:
+                    return None
                 continue
+            if complete and not p.userId:
+                return None
             if p.userId:
                 out.add(p.userId)
     return out

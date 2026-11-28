@@ -33,9 +33,13 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger) bool 
 			}
 			draft = list[0].ID
 		}
-		if w.DraftTrigger != draft {
+		convTrigger := ""
+		if draft == "" && list[0].Thread == w.Thread && list[0].Source == extThreadPrefix+strings.SplitN(w.Conv, ":", 2)[0] {
+			convTrigger = list[0].ID
+		}
+		if w.DraftTrigger != draft || w.ConvTrigger != convTrigger {
 			next := *w
-			next.DraftTrigger = draft
+			next.DraftTrigger, next.ConvTrigger = draft, convTrigger
 			worker = &next
 		}
 	}
@@ -72,9 +76,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}
 	var worker *Worker
-	if w := sp.st.Workers[target]; retry && w != nil && w.DraftTrigger == list[0].ID {
+	if w := sp.st.Workers[target]; retry && w != nil && (w.DraftTrigger == list[0].ID || w.ConvTrigger == list[0].ID) {
 		next := *w
-		next.DraftTrigger = ""
+		next.DraftTrigger, next.ConvTrigger = "", ""
 		worker = &next
 	}
 	if !sp.updateDeliveryStateLocked(list, notice, worker, func(t *Trigger) {
@@ -128,6 +132,7 @@ func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worke
 	}
 	if worker != nil {
 		sp.st.Workers[worker.Name].DraftTrigger = worker.DraftTrigger
+		sp.st.Workers[worker.Name].ConvTrigger = worker.ConvTrigger
 	}
 	return true
 }

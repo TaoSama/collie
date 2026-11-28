@@ -62,13 +62,13 @@ func replace(list []string, from, to string) []string {
 }
 
 func withoutLarkRequests(list []*Trigger) []*Trigger {
-	return slices.DeleteFunc(list, func(t *Trigger) bool { return t.Source == larkSource })
+	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.Source) })
 }
 
 // A Feishu request or a dedicated draft needs a turn of its own.
 func deliveryBatch(list []*Trigger, dedicated bool) []*Trigger {
 	for i, t := range list {
-		if t.Source == larkSource || (dedicated && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || (dedicated && t.Source == inboxDraftSource) {
 			if i == 0 {
 				return list[:1]
 			}
@@ -93,7 +93,7 @@ func (sp *Super) deliveryPrompt(target string, list []*Trigger, lark larkDeliver
 	for _, t := range list {
 		fmt.Fprintf(&b, "\n#%s · ", t.ID)
 		if lark.mode != "" {
-			b.WriteString("ext:larkx")
+			b.WriteString(t.Source)
 		} else {
 			fmt.Fprintf(&b, "%s · %s", t.Thread, t.Source)
 			if t.From != "" {
@@ -140,13 +140,19 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		sp.cancelLarkDeliveryLocked(list[0])
 		return larkDelivery{}, false, 0, false
 	}
+	if t := list[0]; t.Source == larkBotSource {
+		if sp.s.ext.larkBindingSnapshot() == nil || !sp.larkBotTargetLocked(t, target) ||
+			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
+			return larkDelivery{}, false, 0, false
+		}
+	}
 	if !sp.beginDeliveryLocked(target, pane, list) {
 		return larkDelivery{}, false, 0, false
 	}
 	if lark.mode != "" {
 		t := list[0]
-		log.Printf("larkx guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
-			larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
+		log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
+			t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
 	}
 	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
 	return lark, fresh, sp.st.Settings.ReplyChars, true

@@ -43,7 +43,7 @@ func larkCredentialType(text string) string {
 }
 
 func (h *extHost) checkLarkSend(c InboxConv, o *OutboxItem, notify bool, parts ...string) error {
-	if c.Ext != larkxID {
+	if !isLarkExtension(c.Ext) {
 		return nil
 	}
 	for _, text := range parts {
@@ -51,8 +51,8 @@ func (h *extHost) checkLarkSend(c InboxConv, o *OutboxItem, notify bool, parts .
 		if match == "" {
 			continue
 		}
-		log.Printf("larkx guard policy=%s block conv=%q ref=%s trigger=%q match=%s",
-			larkPolicyVersion, c.ID, o.Ref, o.Trigger, match)
+		log.Printf("%s guard policy=%s block conv=%q ref=%s trigger=%q match=%s",
+			c.Ext, larkPolicyVersion, c.ID, o.Ref, o.Trigger, match)
 		if notify {
 			h.sp.mu.Lock()
 			h.sp.addEntryLocked("event", mainThread, "已拦截发往飞书会话 "+c.ID+" 的消息，其中可能包含凭证。", o.Ref, "error")
@@ -66,8 +66,13 @@ func (h *extHost) checkLarkSend(c InboxConv, o *OutboxItem, notify bool, parts .
 // Pending entries created by an older build still pass the check before
 // sending. Links Collie generated for those files have a signature by design.
 func (h *extHost) checkPendingLarkSend(c InboxConv, o *OutboxItem) error {
-	if c.Ext != larkxID {
+	if !isLarkExtension(c.Ext) {
 		return nil
+	}
+	if o.Decision != nil {
+		if err := h.checkLarkSend(c, o, true, o.Decision.Card.Options...); err != nil {
+			return err
+		}
 	}
 	text := o.Text
 	for _, f := range o.Files {

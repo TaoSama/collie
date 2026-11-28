@@ -34,25 +34,28 @@ const (
 
 // incomingMsg is a message from either way in (archive or receive).
 type incomingMsg struct {
-	Chat, ChatName, ChatKind string
-	ID, Sender, SenderName   string
-	Mine                     bool     // sent by the signed-in account
-	Muted                    *bool    // the chat is muted in the chat app (nil: not known)
-	Folded                   *bool    // folded away in the chat app's list (nil: not known)
-	Tags                     []string // what the chat is besides its kind (nil: not known)
-	AtMe                     bool     // someone else @-mentioned you, or everyone
-	Avatar                   string   // the chat's picture ("" not known)
-	Owner                    bool     // sent by the person the bot is bound to
-	Mention                  bool     // you @-mentioned yourself: a request like the trigger word
-	Topic                    string   // a group topic that is a conversation of its own ("" none)
-	Text, Quote              string
-	Preview                  string
-	View                     *extproto.MessageView
-	At                       time.Time
-	Live                     bool // not history being caught up
-	Updated                  bool // in-place update of an existing message (e.g. card state changed)
-	Unsupported              []string
-	Files                    []string // saved on the hub
+	Chat, ChatName, ChatKind  string
+	ID, Sender, SenderName    string
+	Mine                      bool     // sent by the signed-in account
+	Muted                     *bool    // the chat is muted in the chat app (nil: not known)
+	Folded                    *bool    // folded away in the chat app's list (nil: not known)
+	Tags                      []string // what the chat is besides its kind (nil: not known)
+	AtMe                      bool     // someone else @-mentioned you, or everyone
+	Avatar                    string   // the chat's picture ("" not known)
+	Owner                     bool     // sent by the person the bot is bound to
+	Mention                   bool     // you @-mentioned yourself: a request like the trigger word
+	BindingEpoch              uint64
+	Addressed                 bool
+	OtherMention, HumanSender *bool
+	Topic                     string // a group topic that is a conversation of its own ("" none)
+	Text, Quote               string
+	Preview                   string
+	View                      *extproto.MessageView
+	At                        time.Time
+	Live                      bool // not history being caught up
+	Updated                   bool // in-place update of an existing message (e.g. card state changed)
+	Unsupported               []string
+	Files                     []string // saved on the hub
 }
 
 // extThreadPrefix starts the thread of every extension conversation:
@@ -132,16 +135,34 @@ func (h *extHost) archived(r *extRun, b extproto.ArchiveBatch, baseline bool) er
 	return nil
 }
 
-func (h *extHost) received(r *extRun, m extproto.Message) error {
+func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) error {
 	if m.ID == "" || m.ChatID == "" {
 		return extproto.Errorf(extproto.ErrInvalidParams, "a message needs id and chat_id")
 	}
 	at := parseAt(m.At)
-	if at.IsZero() {
+	var bindingEpoch uint64
+	if r.man.ID == larkBotID {
+		if at.IsZero() {
+			return extproto.Errorf(extproto.ErrInvalidParams, "a bot message needs its original timestamp")
+		}
+		binding, err := r.larkBotBinding(ctx)
+		if err != nil {
+			return err
+		}
+		id, chat, ok := strings.Cut(m.ChatID, "/")
+		if !ok || chat == "" || id != binding.ID {
+			return nil
+		}
+		owner := m.Sender == binding.Owner
+		m.Owner = &owner
+		bindingEpoch = r.set.BindingEpoch
+		m.Images, m.Files = nil, nil
+	} else if at.IsZero() {
 		at = time.Now()
 	}
 	in := incomingMsg{Chat: m.ChatID, ChatName: m.Chat, ChatKind: m.ChatKind, Muted: m.Muted, Folded: m.Folded, Tags: m.ChatTags, AtMe: m.AtMe, Avatar: m.ChatAvatar, ID: m.ID, Sender: m.Sender,
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Topic: m.Thread, Text: m.Text, Quote: m.Quote, At: at, Live: true, Updated: m.Updated,
+		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
 	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
 		p, err := saveBlob(b)
@@ -190,7 +211,7 @@ func inboxConversation(m *ExtManifest, in incomingMsg, previous *InboxConv) Inbo
 		if c.Handler != handlerAgent {
 			c.Handler = handlerCollie
 		}
-		if m.Defaults.Conversations == convsOwner && in.Owner {
+		if in.Owner && ((m.ID == larkBotID && in.ChatKind == "dm") || (m.ID != larkBotID && m.Defaults.Conversations == convsOwner)) {
 			c.On, c.Owner = true, true
 		}
 	}

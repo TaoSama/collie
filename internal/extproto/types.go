@@ -42,6 +42,7 @@ const (
 	MSecretsSave     = "connector.secrets.save"
 	MSecretsDelete   = "connector.secrets.delete"
 	MChannelReceive  = "channel.receive"
+	MDecisionRespond = "channel.decision.respond"
 	EChanged         = "connector.changed"
 	EDelivery        = "channel.delivery" // legacy notification
 	MChannelDelivery = EDelivery
@@ -56,8 +57,9 @@ type InitializeParams struct {
 }
 
 type HostInfo struct {
-	Name    string `json:"name"`    // "collie"
-	Version string `json:"version"` // Collie's version
+	Name         string   `json:"name"`    // "collie"
+	Version      string   `json:"version"` // Collie's version
+	Capabilities []string `json:"capabilities,omitempty"`
 }
 
 type ExtensionInfo struct {
@@ -89,7 +91,14 @@ type Status struct {
 	Guide     []string `json:"guide,omitempty"`
 	LastSync  string   `json:"last_sync,omitempty"`
 	// Extensions may add their own fields: the host shows Detail as is.
-	Detail map[string]any `json:"detail,omitempty"`
+	Detail  map[string]any  `json:"detail,omitempty"`
+	Binding *ChannelBinding `json:"binding,omitempty"`
+}
+
+// ChannelBinding identifies one verified application and owner pairing.
+type ChannelBinding struct {
+	ID    string `json:"id"`
+	Owner string `json:"owner"`
 }
 
 const (
@@ -209,6 +218,12 @@ type Message struct {
 	AtMe bool `json:"at_me,omitempty"`
 	// Mention: the signed-in person @-mentioned themselves (the @ already
 	// taken out of Text): a request like the trigger word.
+	// Addressed is a structured mention of the receiving bot, removed from Text.
+	Addressed bool `json:"addressed,omitempty"`
+	// OtherMention is nil when the adapter could not classify the mentions.
+	OtherMention *bool `json:"other_mention,omitempty"`
+	// HumanSender is nil when the adapter could not verify the sender type.
+	HumanSender *bool        `json:"human_sender,omitempty"`
 	Mention     bool         `json:"mention,omitempty"`
 	At          string       `json:"at,omitempty"`
 	Quote       string       `json:"quote,omitempty"`
@@ -329,7 +344,8 @@ type Send struct {
 	Images    []Blob `json:"images,omitempty"`
 	Files     []Blob `json:"files,omitempty"`
 	// Link is a download address for a file too big to send (result kind).
-	Link string `json:"link,omitempty"`
+	Link     string        `json:"link,omitempty"`
+	Decision *DecisionCard `json:"decision,omitempty"`
 }
 
 // SendResult is channel.send's answer. A send that has to wait (WeChat's
@@ -467,6 +483,7 @@ const MChannelSettings = "channel.settings"
 
 // ChannelSettings is channel.settings's params.
 type ChannelSettings struct {
+	DeferGroup   bool   `json:"defer_group,omitempty"`
 	Contribution string `json:"contribution,omitempty"`
 	Trigger      string `json:"trigger"`
 	// Ignored: 来源策略 ignores this extension's requests, so none is taken

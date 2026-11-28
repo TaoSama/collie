@@ -29,6 +29,7 @@ QR_STATUS = {1: QR_WAITING, 2: QR_SCANNED, 3: QR_FAILED, 4: QR_FAILED, 5: QR_EXP
 
 MSG_FILE, MSG_TEXT, MSG_IMAGE, MSG_SYSTEM = 3, 4, 5, 6
 CHAT_P2P = 1
+CHATTER_USER = 1
 CHATTER_BOT = 2  # Chatter.type: a bot or app, not a person
 TAG_BOT = "bot"  # chat_tags of a direct chat with a bot
 CMD_PUT_MESSAGE = 5
@@ -229,6 +230,7 @@ class Feishu:
                                   self.signed_out, on_calendar_change=lambda: self.history.invalidate_calendars())
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
+        self.defer_group = False
         self.self_mention = True  # @自己唤起: @-mentioning yourself is a request
         self.ignored = False  # 来源策略 ignores this extension: nothing gets marked
         self.group_topics = True  # 群话题各开对话: each group topic is a conversation of its own
@@ -391,8 +393,20 @@ class Feishu:
                 actions.enrich_calendars(self, [(msg, out)])
         if preview:
             out["preview"] = preview
+        p2p = msg.get("chat_type") == CHAT_P2P
         if mtype in (richtext.MSG_POST, MSG_TEXT):
             text, mention = self._written(sender, data)
+            if not p2p and self.me:
+                users = richtext.at_users(self.U.L, data.get("richText"), complete=True)
+                if users is not None:
+                    out["other_mention"] = bool(users - {self.me})
+                if (sender != self.me and sender and not out.get("updated")
+                        and not out.get("other_mention", True) and is_request(text, self.trigger or "/ai")):
+                    key = "sender_type:" + sender
+                    if self.names.peek(key) is None:
+                        self.cache_chat_profiles(chat, [sender])
+                    if (sender_type := self.names.peek(key)) is not None:
+                        out["human_sender"] = sender_type == CHATTER_USER
             if mention:
                 out["mention"] = True
             elif sender != self.me and self._at_me(data):
@@ -415,7 +429,6 @@ class Feishu:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
         self._remember(mid, root, text, again=True)
-        p2p = msg.get("chat_type") == CHAT_P2P
         out["sender_name"] = self.user_name(sender, chat)
         info = self.chat_info(chat)
         if p2p:
@@ -650,6 +663,8 @@ class Feishu:
                 person = people.get(uid)
                 if not person:
                     continue
+                if "type" in person:
+                    names.put("sender_type:" + uid, person["type"])
                 picture = picture_url(person.get("avatar") or {})
                 if picture or names.peek("pic:" + uid) is None:
                     names.put("pic:" + uid, picture)
@@ -727,6 +742,9 @@ class Feishu:
     def _quick(self, msg, got):
         """Your own request is marked before Collie hears of it: nothing to ask, the trigger word is enough."""
         if not self.trigger or not self.me or str(msg.get("from_id") or "") != self.me:
+            return
+        # Group requests wait for the hub's routing decision.
+        if self.defer_group and msg.get("chat_type") != CHAT_P2P:
             return
         if msg.get("msg_type") not in (richtext.MSG_POST, MSG_TEXT):
             return

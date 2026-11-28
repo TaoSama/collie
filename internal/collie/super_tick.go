@@ -157,6 +157,9 @@ func (sp *Super) tick(parent context.Context) {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
+		if t.Source == larkBotSource && sp.s.ext.larkBindingSnapshot() == nil {
+			continue // reconnect first so queued requests can be rechecked against the owner
+		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
 			continue
 		}
@@ -245,7 +248,7 @@ func (sp *Super) tick(parent context.Context) {
 			continue
 		}
 		if a.Status == "working" {
-			if w := settled[target]; w != nil && strings.HasPrefix(w.Conv, convID(larkxID, "")) {
+			if w := settled[target]; w != nil && (strings.HasPrefix(w.Conv, convID(larkxID, "")) || strings.HasPrefix(w.Conv, convID(larkBotID, ""))) {
 				continue // a dedicated Feishu agent finishes its turn before the next request
 			}
 			if target == routerName {

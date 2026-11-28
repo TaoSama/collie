@@ -54,7 +54,7 @@ func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter 
 	}
 	noFooter = m.Contributes.Channel.NoFooter
 	sendMedia = "none"
-	if m.has(capSend) && c.Ext != "larkx" {
+	if m.has(capSend) && c.Ext != larkxID && (c.Ext != larkBotID || c.Kind != chatGroup) {
 		sendMedia = "all"
 	}
 	if c.Owner {
@@ -277,7 +277,9 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 			display += "\n" + sum
 		}
 	}
-	h.store.putOut(o)
+	if err := h.store.putOut(o); err != nil {
+		return nil, err
+	}
 	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: c.ID, At: o.At, Mine: true, Human: human, Text: display, Ref: o.Ref})
 	previewText := text
 	if previewText == "" {

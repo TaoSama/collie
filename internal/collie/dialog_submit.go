@@ -12,8 +12,9 @@ import (
 )
 
 type dialogSelection struct {
-	Sig    string `json:"sig,omitempty"`
-	Choice string `json:"choice"`
+	Sig        string `json:"sig,omitempty"`
+	Choice     string `json:"choice"`
+	decisionID string
 }
 
 type dialogPick struct {

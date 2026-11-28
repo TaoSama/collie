@@ -44,10 +44,11 @@ type SpawnSpec struct {
 	Kind, Cwd, Task, Thread, Name, By, Machine, Model, Effort string
 	// Alias launches it through one of the computer's shell aliases: nil for
 	// the default worker alias (which goes with the default kind), "" for none.
-	Alias     *string
-	Subscribe bool
-	Resume    string
-	Conv      string // extension conversation whose first request is already queued
+	Alias      *string
+	Subscribe  bool
+	Resume     string
+	Conv       string // extension conversation whose first request is already queued
+	Restricted bool
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -123,7 +124,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
-	w.Conv, w.cwdFallback = spec.Conv, fallback
+	w.Conv, w.Restricted, w.cwdFallback = spec.Conv, spec.Restricted, fallback
 	sp.st.Workers[name] = w
 	if subscribe {
 		th := sp.threadLocked(thread)
@@ -169,7 +170,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		runModel = "" // the alias's own (aliasArgs drops --model); a plain fallback keeps it
 	}
 	w.Run, w.Alias = &[2]string{runModel, effort}, &aliasName
-	ask := sp.st.Settings.AskPermissions
+	ask := sp.st.Settings.AskPermissions || spec.Restricted
 	sp.mu.Unlock()
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
 
@@ -194,7 +195,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		bin := sp.machineBin(m)
 		// codex's resume is a subcommand: it goes first, the flags after it.
 		args := append(resumeArgs(kinds[kind], resume), wargs...)
-		if kinds[kind] == "claude" {
+		if kinds[kind] == "claude" && !spec.Restricted {
 			// Reporting back is part of the job; don't make it a permission prompt.
 			args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
 		}

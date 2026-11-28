@@ -152,6 +152,8 @@ COLLIE_HOME/ext/<id>/
 - `config` 是填好默认值的完整配置。扩展只在这里读一次配置；配置改了，Collie 会重启进程。
 - 握手要快：慢的准备工作（下载依赖、恢复登录）放到后台，期间 `connector.status` 回报进度。
 
+支持飞书决策卡片的宿主在 `initialize.hub.capabilities` 中返回 `decision_respond`。扩展只有收到这一授权才可提交卡片决策。字段省略时仍按协议 v1 握手。
+
 ### 3.3 Collie 调用的方法
 
 所有 `connector.*` 和 `channel.*` 请求都带 `"contribution": <connector id>`。
@@ -353,6 +355,27 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
   - **自带文件**：内置目录里的下载包可以有 `extensions/<id>/pkg/`（比如调用上游的适配代码）。它编进 collie 二进制（`extensions.Bundled`），安装时按原路径写进包目录。和 `files` 里的路径重复就安装失败；它的内容也算进 `install.json` 的来源，collie 升级后内容变了会重装。
   - 安装到 `COLLIE_HOME/ext/<id>/pkg/<version>/`，写 `install.json`。版本和来源不变就不重新下载。
   - 上游没有许可证的代码，**只在安装时下载，不放进本仓库或 Release**。
+
+## 飞书机器人
+
+`lark-bot` 是独立市场扩展。Collie 使用 `chat_id: "<binding>/<chat_id>"` 区分应用与主人配对代次，群话题另外传平台的 `thread`。切换应用、租户、站点或主人时，扩展使用新代次，并停用旧代次的收发和回调。配对成功后，`connector.status` 返回 `state: "ok"` 及 `binding: {"id":"<binding>","owner":"<open_id>"}`。宿主把 `sender` 与绑定的主人对比，并要求 `at` 为原消息的 RFC 3339 时间。
+
+- 绑定主人的私聊可直接发起请求。群聊需逐会话开启并选专属助手，消息必须真实提及当前机器人，由扩展设置 `addressed: true` 并从 `text` 移除匹配的提及。普通引用走回复关系，群话题只使用平台的真实话题 ID。
+- 群请求仅投递到明确选定的非 Router node。专属助手使用权限确认，部署者需为该 node 与 Agent 准备独立运行身份、凭证和数据权限。首期群回复支持文字。
+- `lark-bot` 启用时，`larkx` 群请求需由个人号适配器确认 `other_mention: false`，非本人发起还需 `human_sender: true`。真实的其他提及包括 @所有人，缺少结构化信息时请求留在收件箱。宿主可通过 `channel.settings.defer_group` 通知适配器等宿主确认接单后再点「在做了」。
+- 使用 `collie reply --thread <原线程> --re <trigger>` 回应机器人请求。宿主用原 Trigger 的平台消息 ID 填 `channel.send.reply_to`，专属助手自动带上本轮 Trigger。
+
+### 决策卡片
+
+扩展可在 `contributes.connector.capabilities` 声明 `decision_respond`。宿主只在已绑定主人的专属助手私聊里，对当前可选的终端对话框发送 `kind: "push"` 和可选 `decision` 数据。数据包含 `id`、随机 `ticket`、`options`、`expires_at` 及可用时的 `url`。选项按顺序从 1 编号。卡片的发出消息 ID 通过 `channel.send` 回执或 `channel.delivery` 登记。
+
+扩展从已验证的平台回调中取操作者、会话和卡片 ID，核对它们与当前绑定及发卡记录后调用：
+
+```json
+{"method":"channel.decision.respond","params":{"contribution":"lark-bot","ticket":"<ticket>","chat":"<binding>/<chat_id>","message_id":"<card message id>","operator":"<open_id>","option":1}}
+```
+
+`resolved` 可带实际结算的 `option`，包括原浏览器路径先完成的选项。选项未知时只显示已处理。`applying` 表示等待平台消息回执或终端处理，可重查同一票据。`expired` 表示票据已过期或与当前授权、卡片、会话或对话框不符。`uncertain` 表示终端可能已收到输入，引导操作者回 Collie 查看。`resolved` 后才更新飞书卡片为已处理。重复点击返回同一决策的已知结果，宿主保留原有浏览器确认链路。
 
 ## 10. 测试要求
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -24,6 +25,17 @@ var errLarkAccess = errors.New("只有已打开处理且允许任何人唤起的
 func (c InboxConv) larkPublic() bool { return c.Ext == larkxID && c.On && c.Anyone && !c.Owner }
 
 func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
+	if c.Ext == larkBotID {
+		if allow != nil && *allow {
+			return errLarkAccess
+		}
+		c.Anyone, c.AllowDangerous = false, false
+		if c.On != previous.On || c.Handler != previous.Handler {
+			c.LarkPublicEpoch++
+			c.BotOpenedAt = time.Now()
+		}
+		return nil
+	}
 	if c.Ext != larkxID {
 		if allow != nil {
 			return errLarkAccess
@@ -52,9 +64,11 @@ func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
 // larkRequest is written only by extension ingress. A zero grant never
 // acquires permission retroactively. Reopening public triggers starts a new epoch.
 type larkRequest struct {
-	Actor       string `json:"actor"`
-	Grant       uint64 `json:"grant,omitempty"`
-	PublicEpoch uint64 `json:"public_epoch,omitempty"`
+	Sender       string `json:"sender,omitempty"`
+	BindingEpoch uint64 `json:"binding_epoch,omitempty"`
+	Actor        string `json:"actor"`
+	Grant        uint64 `json:"grant,omitempty"`
+	PublicEpoch  uint64 `json:"public_epoch,omitempty"`
 }
 
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
@@ -77,6 +91,9 @@ type larkDelivery struct {
 }
 
 func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
+	if t.Source == larkBotSource {
+		return sp.larkBotDeliveryLocked(t)
+	}
 	if t.Source != larkSource {
 		return larkDelivery{}, true
 	}
@@ -112,13 +129,13 @@ func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
 	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(t *Trigger) {
 		t.Status, t.Targets = "ignored", nil
 	}) {
-		log.Printf("larkx guard policy=%s cancel trigger=%s thread=%q reason=public-access-revoked", larkPolicyVersion, t.ID, t.Thread)
+		log.Printf("%s guard policy=%s cancel trigger=%s thread=%q reason=access-revoked", t.Source, larkPolicyVersion, t.ID, t.Thread)
 		sp.changed()
 	}
 }
 
 func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target string) {
-	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=larkx actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, d.actor, d.mode, t.ID, t.Thread)
+	fmt.Fprintf(b, "Collie 飞书投递标记（v%s） source=%s actor=%s mode=%s trigger=%s thread=%q\n", larkPolicyVersion, strings.TrimPrefix(t.Source, extThreadPrefix), d.actor, d.mode, t.ID, t.Thread)
 	if d.mode == larkOwner {
 		b.WriteString(larkOwnerRules)
 	} else {
@@ -130,7 +147,7 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target string)
 		}
 	}
 	if target == routerName {
-		b.WriteString("如需用 collie reply --thread 回复原线程，参数取投递标记中的 thread。\n")
+		b.WriteString("如需用 collie reply --thread 回复原线程，参数取投递标记中的 thread，并用 --re 指定 trigger。\n")
 	} else if t.WaitForConvWorker {
 		b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
 		if d.mode != larkOwner {

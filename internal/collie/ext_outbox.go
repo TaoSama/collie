@@ -104,7 +104,21 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	if !ok {
 		return nil, fmt.Errorf("no conversation %s", convID)
 	}
-	ask := conv.askOf(topicOf(thread)) // a group topic answers its own request
+	ask := conv.askOf(topicOf(thread))
+	var anchorErr error
+	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress) {
+		h.sp.mu.Lock()
+		t, err := h.sp.deliveryTriggerLocked(trig)
+		h.sp.mu.Unlock()
+		switch {
+		case err != nil:
+			anchorErr = err
+		case t == nil || t.Thread != thread || t.Source != extThreadPrefix+conv.Ext:
+			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
+		default:
+			ask.AskMsg, ask.AskAt = t.Ref, t.At
+		}
+	}
 	if text = strings.TrimSpace(text); text == "" {
 		text = "（这一轮没有文字回复）"
 	}
@@ -140,7 +154,13 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 			return nil, err
 		}
 	}
+	if anchorErr != nil {
+		return nil, anchorErr
+	}
 	if len(files) > 0 {
+		if conv.Ext == larkBotID && conv.Kind == chatGroup {
+			return nil, fmt.Errorf("飞书机器人群聊只允许发送文字")
+		}
 		if m := h.manifest(conv.Ext); m == nil || !m.has(capSend) {
 			return nil, fmt.Errorf("%s 只能发文字", conv.Ext)
 		}
@@ -170,7 +190,9 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	h.store.putOut(o)
+	if err := h.store.putOut(o); err != nil {
+		return nil, err
+	}
 	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: full, Ref: o.Ref})
 	// The chat's last line is now Collie's answer: the app keeps the echo of
 	// our own send from Collie, so nothing else would move the preview on.
@@ -244,8 +266,24 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return h.store.putOutIf(o, outPending) == nil
 	}
 	ctx := context.Background()
+	if conv.Ext == larkBotID {
+		binding, err := r.larkBotBinding(ctx)
+		if err != nil {
+			return false
+		}
+		if !strings.HasPrefix(conv.Chat, binding.ID+"/") || !h.currentLarkReply(o, binding) {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "飞书机器人会话授权已变更", time.Now()
+			return h.store.putOutIf(o, outPending) == nil
+		}
+	}
 	var err error
 	var res extproto.SendResult
+	if o.Decision != nil {
+		if err := h.prepareLarkCard(r, o); err != nil {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
+			return h.store.putOutIf(o, outPending) == nil
+		}
+	}
 	o.Tries++
 	if o.ReplyMode != "" && !r.man.has(capLarkInbox) {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "飞书扩展版本不支持这个回复方式", time.Now()
@@ -253,6 +291,9 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	}
 	if r.man.has(capSend) {
 		send := extproto.Send{Contribution: r.man.Contributes.Connector.ID, Ref: o.Ref, Chat: conv.Chat, Text: o.Text, Footer: o.Footer, Kind: o.Kind, ReplyTo: o.ReplyTo, ReplyMode: o.ReplyMode}
+		if o.Decision != nil {
+			send.Decision = &o.Decision.Card
+		}
 		var links []string
 		for _, f := range o.Files {
 			if f.Link != "" { // too big: its link is in the text, or the result's
