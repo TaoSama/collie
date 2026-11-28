@@ -412,7 +412,8 @@
             if (externalContent) return pre + p;
             const rawP = unesc(p);
             return `${pre}${keep(`<a ${fileLinkAttrs(rawP, p, "打开这个文件")}>${p}</a>`)}`;
-          })
+          });
+        r = (rich?.highlight(r, keep) ?? r)
           // *italic* and _italic_, after links so a URL's or path's * and _ stay
           // as they are; not inside a word (2*3*4, snake_case) or around spaces (a * b).
           .replace(/(?<![A-Za-z0-9*])\*(?![\s*])([^*\n]*?[^\s*])\*(?![A-Za-z0-9*])/g, "<em>$1</em>")
@@ -470,14 +471,14 @@
         }
         if ((m = line.match(session ? QUOTE_LINE : /^&gt;\s?(.*)$/))) {
           flushPara(); flushList();
-          const quote = [m[1]];
-          if (session || rich?.callout(quote, inline)) {
+          const quote = [m[1]], callout = rich?.calloutMarker(m[1]);
+          if (session || callout) {
             while ((m = lines[li + 1]?.match(QUOTE_LINE))) {
               quote.push(m[1]);
               li++;
             }
           }
-          out.push(rich?.callout(quote, inline) || `<blockquote>${quote.map(inline).join("<br>")}</blockquote>`);
+          out.push(callout ? rich.callout(callout, quote.slice(1), inline) : `<blockquote>${quote.map(inline).join("<br>")}</blockquote>`);
           continue;
         }
         if (!line.trim()) { flushPara(); flushList(); continue; }

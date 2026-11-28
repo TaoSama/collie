@@ -28,11 +28,39 @@ test("rich message syntax is opt-in and isolated from the preview cache", () => 
   assert.equal(external(text, { rich: true }), md(text));
 });
 
+test("only highlights bounded prose after code and URLs are protected", () => {
+  const source = [
+    "a == 1 && b == 2",
+    "a==1&&b==2",
+    "===red===",
+    "https://example.test/?a=YQ==&b=Yg==",
+    "[下载](https://example.test/?a=YQ==&b=Yg==)",
+    "`==code==`",
+  ].join("\n");
+  assert.equal(md(source, { rich: true }), md(source));
+  assert.match(md("重点是 ==测试通过==，继续", { rich: true }), /<mark class="rich-mark">测试通过<\/mark>/);
+  assert.match(md("==好==", { rich: true }), /<mark class="rich-mark">好<\/mark>/);
+});
+
 test("supports five callout tones and preserves ordinary quotations", () => {
   for (const level of ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]) {
     assert.match(md(`> [!${level}] Details`, { rich: true }), new RegExp(`data-tone="${level.toLowerCase()}"[^]*Details`));
   }
   assert.equal(md("> first\n> second", { rich: true }), "<blockquote>first</blockquote><blockquote>second</blockquote>");
+});
+
+test("renders a callout only once after collecting continuation lines", () => {
+  const rich = context.window.collieRichContent;
+  const render = rich.callout;
+  let renders = 0;
+  rich.callout = (...args) => { renders++; return render(...args); };
+  try {
+    const html = md("> [!TIP] First line\n> Second line", { rich: true });
+    assert.match(html, /First line<br>Second line/);
+    assert.equal(renders, 1);
+  } finally {
+    rich.callout = render;
+  }
 });
 
 test("renders typed blocks and stores visual markup as escaped source", () => {
@@ -61,7 +89,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const assets = [...read("internal/collie/server_web.go").split("var shellFiles = []string{")[1].split("}")[0].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
   const main = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/rich-text.css">
-    <article class="msg assistant"></article>
+    <main id="thread"></main>
     ${["icons", "markdown", "rich-content", "rich-text"].map((name) => `<script src="/${name}.js"></script>`).join("")}`;
   const sw = read("web/sw.js").replace("__BUILD__", "rich-test").replace('["__SHELL__"]', JSON.stringify(assets));
   const requests = [];
@@ -104,11 +132,24 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   ].join("\n");
   await page.evaluate((text) => {
     const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
-    document.querySelector("article").innerHTML = md(text, { rich: true });
+    const thread = document.querySelector("#thread");
+    window.redraw = (suffix = "") => {
+      window.collieRichText.replaceThread(thread, `<div class="say"><span class="avatar"></span><article class="msg assistant" data-id="t1">${md(text, { rich: true })}</article></div>${suffix}`);
+    };
+    window.redraw();
   }, src);
   const diagram = page.frameLocator("iframe.rich-diagram");
   await diagram.locator("svg").waitFor();
   await diagram.getByRole("button", { name: "Start" }).click();
+  assert.equal(await diagram.getByRole("status").textContent(), "Check first");
+  assert.equal(await page.evaluate(() => {
+    const frame = document.querySelector(".rich-diagram");
+    const oldWindow = frame.contentWindow;
+    window.redraw('<div class="say"><span class="avatar"></span><article class="msg assistant" data-id="t2">New message</article></div>');
+    window.redraw('<div class="say"><span class="avatar"></span><article class="msg assistant" data-id="t3">Another message</article></div>');
+    return frame.isConnected && frame.contentWindow === oldWindow && !document.querySelector('[data-id="t2"]');
+  }), true);
+  assert.equal(await page.locator('[data-id="t3"]').textContent(), "Another message");
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
   await page.getByRole("button", { name: "放大流程图" }).click();
   await page.locator(".rich-dialog").frameLocator("iframe").locator("svg").waitFor();

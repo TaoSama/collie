@@ -526,11 +526,13 @@
       notifyPending();
       renderSide();
       if (view === "collie") {
-        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow);
+        const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow) &&
+          sup.entries.some((entry) => entry.id === superRead.read.latest);
+        if (keepFollowing) superRead.seeLatest();
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
         renderSuper(keepFollowing ? { scrollBottom: true } : { preserve: readChanged && !follow });
         if (readOpenPending) openSuperRead();
-        else if (keepFollowing) markSuperRead();
+        saveSuperRead();
       }
     });
     ev.addEventListener("state", (e) => {
@@ -1035,6 +1037,8 @@
     const routeKey = routeKeyFor(v, id);
     const snap = { routeKey, atBottom, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0 };
     if (v === "collie" && !atBottom) {
+      snap.readId = superRead.read?.id;
+      snap.firstUnread = superRead.read?.first_unread;
       const anc = captureCollieAnchor(sc);
       if (anc) {
         snap.anchorId = anc.anchorId;
@@ -1220,7 +1224,7 @@
     renderSide();
     if (next === "collie") {
       superRead.reopen();
-      if (superRead.read) openSuperRead();
+      if (superRead.read) openSuperRead(saved);
       else {
         readOpenPending = true;
         if (saved && !saved.atBottom) renderSuper({ force: true, restore: saved });
@@ -1421,7 +1425,7 @@
     if (!btn || !sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
     const stage = superRead.stage();
-    const unread = superRead.read?.unread || 0;
+    const unread = superRead.unread;
     const label = stage === "unread" ? "跳到未读起点" : "跳到最新消息";
     btn.dataset.stage = stage;
     btn.title = label;
@@ -1439,21 +1443,29 @@
   function superAtBottom(sc = viewScroller("collie")) {
     return !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
   }
-  async function markSuperRead() {
-    const read = superRead.read;
-    if (!read?.unread || readSending || view !== "collie" || document.hidden ||
-        !superAtBottom() || !sup.entries.some((e) => e.id === read.latest)) return;
+  function markSuperRead() {
+    const latest = superRead.read?.latest;
+    if (!latest || view !== "collie" || document.hidden || !superAtBottom() ||
+        !sup.entries.some((entry) => entry.id === latest)) return;
+    if (superRead.seeLatest()) renderSuper({ scrollBottom: true });
+    saveSuperRead();
+  }
+  async function saveSuperRead() {
+    const id = superRead.pending;
+    if (!id || readSending) return;
     readSending = true;
     try {
-      const next = await api("/api/super/read", { body: { id: read.latest } });
-      if (superRead.receive(next) && view === "collie") renderSuper({ scrollBottom: superAtBottom() });
+      const next = await api("/api/super/read", { body: { id } });
+      if (superRead.receive(next) && view === "collie") {
+        const bottom = superAtBottom();
+        renderSuper({ scrollBottom: bottom, preserve: !bottom });
+      }
     } catch (err) {
       console.warn("saving chat read position:", err);
     } finally {
       readSending = false;
     }
-    // A new message may arrive while the first receipt is on its way.
-    if (superRead.read?.latest !== read.latest && superRead.read?.id === read.latest) markSuperRead();
+    if (superRead.pending !== id) saveSuperRead();
   }
   function superMessage(id) {
     return id && $(`#super-thread .msg[data-id="${CSS.escape(id)}"]`);
@@ -1475,14 +1487,19 @@
       if (!await loadOlder(true, id)) break;
     }
   }
-  async function openSuperRead() {
+  async function openSuperRead(saved = scrollByRoute.get("collie")) {
     const read = superRead.read;
     if (!read) return;
     readOpenPending = false;
     const seq = ++readPlacement, jump = jumpSeq;
     const current = () => view === "collie" && seq === readPlacement && jump === jumpSeq;
     activeCollieRestore = null;
-    if (!read.unread) {
+    const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
+    if (saved && !saved.atBottom && (!superRead.unread || sameWaterline)) {
+      renderSuper({ force: true, restore: saved });
+      return;
+    }
+    if (!superRead.unread) {
       renderSuper({ force: true, scrollBottom: true });
       return;
     }
@@ -2667,8 +2684,9 @@
     const scroller = box.parentElement;
     const holdRestore = !forceBottom && (restore || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+    const unread = superRead.unread;
     const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
-      !opts?.preserve && !superRead.read?.unread && distBefore <= AT_BOTTOM_PX);
+      !opts?.preserve && !unread && distBefore <= AT_BOTTOM_PX);
     const jumping = flashEntry.until > Date.now();
     const liveAnchor = !atBottom && !holdRestore && !jumping && !olderBusy ? captureCollieAnchor(scroller, opts?.preserve) : null;
     const prevScrollTop = scroller.scrollTop;
@@ -2734,7 +2752,7 @@
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = chatEntries();
       runs = collieThreads.group(allEntries, talkKey);
-      if (read?.unread) {
+      if (unread) {
         // Keep both sides of the waterline reachable when a reply run is folded.
         runs.folded.delete(read.id);
         runs.folded.delete(read.first_unread);
@@ -2772,10 +2790,10 @@
           prev = "";
         }
         if (at) lastAt = at;
-        if (!unreadDivider && talk && e.id && read?.unread &&
+        if (!unreadDivider && talk && e.id && unread &&
             collieChatUnread.atOrAfter(e.id, read.first_unread)) {
           unreadDivider = true;
-          html += `<div class="super-unread-separator" id="super-unread-separator">未读消息 <b>${read.unread}</b></div>`;
+          html += `<div class="super-unread-separator" id="super-unread-separator">未读消息 <b>${unread}</b></div>`;
         }
         const cont = e.role === "collie" && prev === "collie";
         prev = prevRole = e.role;
@@ -2834,14 +2852,15 @@
     const busyChanged = (busy || "") !== prevBusy, crewChanged = crewHTML !== prevCrew;
     if (html !== superSig || force) {
       superSig = html;
-      // The thread is redrawn whole: a card already on screen must not rise
-      // again, or every new line in the thread would flash it.
+      // Decision cards already on screen should not rise again on a redraw.
       const had = new Set([...box.querySelectorAll(".ask[data-pane]")].map((x) => x.dataset.pane));
-      box.innerHTML = html;
+      window.collieRichText.replaceThread(box, html);
       for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
-      if (flashEntry.until > Date.now() && flashEntry.id) {
-        box.querySelector(`.msg[data-id="${CSS.escape(flashEntry.id)}"]`)?.classList.add("flash");
+      const flashing = flashEntry.until > Date.now() ? flashEntry.id : "";
+      for (const msg of box.querySelectorAll(".msg.flash")) {
+        if (msg.dataset.id !== flashing) msg.classList.remove("flash");
       }
+      if (flashing) box.querySelector(`.msg[data-id="${CSS.escape(flashing)}"]`)?.classList.add("flash");
     } else if (!busyChanged && !crewChanged) {
       return;
     }
@@ -2930,7 +2949,7 @@
         const id = superRead.read.first_unread;
         await loadSuperReadAnchor(id, current);
         const divider = $("#super-unread-separator");
-        if (divider && current() && !olderFailedBefore) {
+        if (divider && current() && (!olderFailedBefore || superMessage(id))) {
           superRead.jump();
           const top = sc.scrollTop + divider.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
           markProgrammaticScroll();
@@ -3555,6 +3574,7 @@
     activeCollieRestore = null;
     renderSide();
     renderSuper(restore ? { force: true, restore } : { force: true, scrollBottom: true });
+    if (!restore) markSuperRead();
     let r;
     try {
       text = mine.text = await ready;
@@ -9903,6 +9923,16 @@
     }, { passive: false });
 
     // Pointer gestures on stage: backdrop light-dismiss, click/double-tap zoom, 1-finger pan, 2-finger pinch & 1x swipe.
+    const captureLbPointer = (ev) => {
+      try {
+        lbStage.setPointerCapture(ev.pointerId);
+        return true;
+      } catch (err) {
+        endPtr(ev, true);
+        if (err.name !== "NotFoundError") throw err;
+        return false;
+      }
+    };
     const startPinch = () => {
       if (gesture?.swiping) applyLbTransform(true);
       const [a, b] = [...ptrs.values()];
@@ -9929,7 +9959,7 @@
         panX0: lbX, panY0: lbY, zoomed0: lbScale > 1.005,
         target: ev.target, moved: false, swiping: false,
       };
-      if (lbScale > 1.005 && ev.target === lbImg) lbStage.setPointerCapture(ev.pointerId);
+      if (gesture.zoomed0 && ev.target === lbImg) captureLbPointer(ev);
     });
     lbStage.addEventListener("pointermove", (ev) => {
       if (!ptrs.has(ev.pointerId)) return;
@@ -9958,9 +9988,9 @@
         if (gesture.zoomed0) {
           lightbox.classList.add("is-dragging");
         } else if (lbItems.length > 1 && Math.abs(dx) > Math.abs(dy)) {
+          if (!captureLbPointer(ev)) return;
           gesture.swiping = true;
           lightbox.classList.add("no-anim");
-          lbStage.setPointerCapture(ev.pointerId);
         }
       }
       if (!gesture.moved) return;
@@ -9979,8 +10009,10 @@
       if (ptrs.size === 0) lightbox.classList.remove("is-dragging");
       if (!gesture) return;
       if (cancelled) {
-        if (gesture.swiping) applyLbTransform(false);
-        if (!ptrs.size) gesture = null;
+        if (!ptrs.size) {
+          gesture = null;
+          applyLbTransform(false);
+        }
         return;
       }
       if (gesture.kind === "pinch") {

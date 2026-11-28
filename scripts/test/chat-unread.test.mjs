@@ -46,11 +46,12 @@ test("unread jump lands at the divider, then at the latest message and marks rea
   };
   const ctx = context({
     $: (selector) => elements[selector], snapshot, view: "collie", navCur: 0, jumpSeq: 0,
-    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "", superJumpHiding: false,
+    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpHiding: false,
     activeCollieRestore: null, performance, cancelAnimationFrame() {}, addEventListener() {},
     updateSuperJump() {}, markProgrammaticScroll() {}, captureViewScroll() {}, replayClass() {},
     matchMedia: () => ({ matches: true }),
     async loadSuperReadAnchor(id) { assert.equal(id, "e15"); },
+    superMessage: (id) => id === "e15",
     async scrollToAsync(_, top) { positions.push(top); sc.scrollTop = Math.min(top, 1100); },
     markSuperRead() { positions.push("read"); },
   });
@@ -87,7 +88,7 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   });
   const [onReplyOpt, applyAnchor] = vm.runInContext(`
     ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
-    ${section("  function superAtBottom(", "  async function markSuperRead(")}
+    ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section("  async function sendSuper(", '  $("#super-thread").addEventListener("click", onReplyOpt)')}
     [onReplyOpt, applyCollieAnchor];
   `, ctx);
@@ -101,4 +102,87 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   await onReplyOpt({ target: { closest: (selector) => selector.startsWith(".reply-opt") ? button : null } });
   assert.equal(msg.getBoundingClientRect().top - before, 0);
   assert.deepEqual(posts, [["/api/super/say", "继续", "e8"]]);
+});
+
+test("sending and two incoming SSE snapshots stay pinned and hide unread until the deferred receipt catches up", async () => {
+  const rows = [{ id: "e1" }];
+  const pendingPosts = [];
+  const draws = [];
+  const listeners = new Map();
+  const sc = { clientHeight: 500, scrollHeight: 600, scrollTop: 100 };
+  class EventSource {
+    addEventListener(name, fn) { listeners.set(name, fn); }
+  }
+  const emit = (id, unreadCount) => {
+    rows.push({ id });
+    listeners.get("super")({ data: JSON.stringify({
+      router: { alive: true }, entries: rows,
+      read: { id: "e1", latest: id, first_unread: "e2", unread: unreadCount },
+    }) });
+  };
+  const ctx = context({
+    EventSource, document: { hidden: false }, view: "collie", viewScroller: () => sc,
+    activeCollieRestore: null, liveEv: null, readOpenPending: false, readSending: false,
+    rows, normSup: (data) => data, applyWorkbench() {}, notifyPending() {}, renderSide() {},
+    pendingSays: [], targetNow: () => ({}), target: null, modelNow: () => ({}),
+    toast: (msg) => assert.fail(msg),
+    paint(rowCount, unreadCount, stage, bottom) {
+      sc.scrollHeight = 500 + rowCount * 100;
+      if (bottom) sc.scrollTop = sc.scrollHeight - sc.clientHeight;
+      draws.push([unreadCount, stage, sc.scrollTop]);
+    },
+    async api(path, { body }) {
+      if (path === "/api/super/say") {
+        emit("e2", 1);
+        return { entry: "e2" };
+      }
+      assert.equal(path, "/api/super/read");
+      return new Promise((resolve) => pendingPosts.push({ id: body.id, resolve }));
+    },
+  });
+  const send = vm.runInContext(`
+    const superRead = window.collieChatUnread.create();
+    superRead.receive({id: "e1", latest: "e1", first_unread: "", unread: 0});
+    let sup = { entries: rows, router: { alive: true } };
+    const renderSuper = ({ scrollBottom } = {}) => paint(sup.entries.length, superRead.unread, superRead.stage(), scrollBottom);
+    ${section("  function connect() {", "  let liveEv = null;")}
+    ${section("  function superAtBottom(", "  function superMessage(")}
+    ${section("  async function sendSuper(", "  async function onReplyOpt(")}
+    connect();
+    sendSuper;
+  `, ctx);
+
+  await send("继续");
+  assert.deepEqual(pendingPosts.map((req) => req.id), ["e2"]);
+  emit("e3", 2);
+  emit("e4", 3);
+  assert.deepEqual(pendingPosts.map((req) => req.id), ["e2"]);
+  assert.equal(sc.scrollTop, 400);
+  assert.ok(draws.every(([count, stage]) => count === 0 && stage === "bottom"));
+  pendingPosts[0].resolve({ id: "e2", latest: "e2", first_unread: "", unread: 0 });
+  await new Promise(setImmediate);
+  assert.deepEqual(pendingPosts.map((req) => req.id), ["e2", "e4"]);
+  pendingPosts[1].resolve({ id: "e4", latest: "e4", first_unread: "", unread: 0 });
+  await new Promise(setImmediate);
+  assert.deepEqual(draws.at(-1), [0, "bottom", 400]);
+});
+
+test("reopening chat without unread uses the saved historical anchor", async () => {
+  const draws = [];
+  const saved = { atBottom: false, anchorId: "e8", anchorOffset: -19, scrollTop: 453 };
+  const ctx = context({
+    view: "collie", jumpSeq: 0, readPlacement: 0, readOpenPending: false, activeCollieRestore: null,
+    scrollByRoute: new Map([["collie", saved]]), renderSuper: (options) => draws.push(options),
+  });
+  const open = vm.runInContext(`
+    const superRead = window.collieChatUnread.create();
+    superRead.receive({id: "e42", latest: "e42", first_unread: "", unread: 0});
+    ${section("  async function openSuperRead(", "  function optimisticallyResolved(")}
+    openSuperRead;
+  `, ctx);
+  await open();
+  await open({ atBottom: true });
+  assert.equal(draws[0].restore, saved);
+  assert.equal(draws[0].scrollBottom, undefined);
+  assert.equal(draws[1].scrollBottom, true);
 });

@@ -280,3 +280,41 @@ test("first and last slides hold at the edge and a dragged image resists then sn
   swipeOutward(-100);
   assert.equal(lb.api.state.idx, 1);
 });
+
+test("an expired pointer cancels pan or swipe without disabling animations", () => {
+  for (const zoomed of [false, true]) {
+    const lb = makeLightbox();
+    if (zoomed) lb.api.zoomLbTo(2, 640, 418, true);
+    const baseTransform = lb.lbImg.style.transform;
+    const from = { pointerId: 1, pointerType: "touch", clientX: 300, clientY: 400, target: lb.lbImg };
+    const to = { ...from, clientX: 180 };
+    let captures = 0;
+    lb.lbStage.setPointerCapture = () => {
+      captures++;
+      throw new DOMException("Pointer is no longer active", "NotFoundError");
+    };
+    lb.lbStage.emit("pointerdown", from);
+    lb.lbStage.emit("pointermove", to);
+    lb.lbStage.emit("pointerup", to);
+    assert.equal(captures, 1);
+    assert.equal(lb.lbImg.style.transform, baseTransform);
+    assert.equal(lb.lightbox.classList.contains("no-anim"), false);
+    assert.equal(lb.lightbox.classList.contains("is-dragging"), false);
+    assert.equal(lb.api.state.idx, 0);
+  }
+});
+
+test("losing stage capture cancels the swipe after inheriting capture from the image", () => {
+  const lb = makeLightbox();
+  const from = { pointerId: 1, pointerType: "touch", clientX: 300, clientY: 400, target: lb.lbImg };
+  const to = { ...from, clientX: 180 };
+  lb.lbStage.emit("pointerdown", from);
+  lb.lbStage.emit("pointermove", to);
+  lb.lbStage.emit("lostpointercapture", to);
+  assert.equal(lb.lbImg.style.transform, "translate3d(-120.0px, 0, 0)");
+  lb.lbStage.emit("lostpointercapture", { ...to, target: lb.lbStage });
+  lb.lbStage.emit("pointerup", to);
+  assert.equal(lb.lbImg.style.transform, "");
+  assert.equal(lb.lightbox.classList.contains("no-anim"), false);
+  assert.equal(lb.api.state.idx, 0);
+});

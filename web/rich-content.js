@@ -38,9 +38,13 @@
   function inline(text, keep) {
     return text
       .replace(/&lt;kbd&gt;([^\u0001\n]+?)&lt;\/kbd&gt;/gi, (_, value) => keep(`<kbd>${value}</kbd>`))
-      .replace(/==([^=\u0001\n]+)==/g, (_, value) => keep(`<mark class="rich-mark">${value}</mark>`))
       .replace(/\[\[([^|\]\u0001\n]+)\|([^\]\u0001\n]+)\]\]/g,
         (_, label, detail) => keep(`<button class="rich-entity" type="button" data-rich-entity="${detail}">${icon("file-text")}<span>${label}</span></button>`));
+  }
+
+  function highlight(text, keep) {
+    return text.replace(/(?<![\p{L}\p{N}_=])==(?=[^=\s\u0001])([^=\u0001\n]*?[^=\s\u0001])==(?![\p{L}\p{N}_=])/gu,
+      (_, value) => keep(`<mark class="rich-mark">${value}</mark>`));
   }
 
   function listItem(text, inlineText) {
@@ -49,15 +53,17 @@
     return `<li class="rich-task"><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${task[1] !== " " ? "已完成" : "待完成"}"><span>${inlineText(task[2])}</span></li>`;
   }
 
-  function callout(lines, inlineText) {
-    const marker = lines[0].match(/^\[!([A-Z]+)\]\s*(.*)$/i);
+  function calloutMarker(line) {
+    const marker = line.match(/^\[!([A-Z]+)\]\s*(.*)$/i);
     const tone = marker?.[1].toUpperCase();
-    if (!Object.hasOwn(CALLOUT, tone)) return "";
+    return Object.hasOwn(CALLOUT, tone) ? { tone, first: marker[2] } : null;
+  }
+
+  function callout({ tone, first }, body, inlineText) {
     const [label, glyph] = CALLOUT[tone];
-    const body = lines.slice(1);
-    if (marker[2]) body.unshift(marker[2]);
+    if (first) body.unshift(first);
     return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}${label}</strong>${body.length ? `<div>${body.map(inlineText).join("<br>")}</div>` : ""}</aside>`;
   }
 
-  window.collieRichContent = { fence, inline, listItem, callout };
+  window.collieRichContent = { fence, inline, highlight, listItem, calloutMarker, callout };
 })();
