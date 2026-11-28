@@ -27,6 +27,16 @@ func claudeEffortError(message string) error {
 	return &HerdrError{Code: "claude_effort", Message: message}
 }
 
+// The terminal can wrap the footer, so a picker we cannot automate can
+// still be recognized as a picker rather than an approval.
+func claudeEffortDialog(screen string) bool {
+	if !strings.Contains(screen, "\n  Effort\n") {
+		return false
+	}
+	footer := strings.Join(strings.Fields(screen), " ")
+	return strings.HasSuffix(footer, claudeEffortHint) || strings.HasSuffix(footer, claudeEffortSaveHint)
+}
+
 // claudeEffortPicker reads the slider at the bottom of the visible screen.
 // The selected level is the label whose center is nearest the marker.
 func claudeEffortPicker(screen string) (levels []string, selected int) {

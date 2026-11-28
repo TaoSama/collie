@@ -28,13 +28,28 @@ func (h *Herdr) idleButAsking(ctx context.Context, pane string) bool {
 	return asks
 }
 
-// fixStatus rewrites agent_status "idle" to "blocked" where the screen asks.
+// fixStatus distinguishes real approvals from Claude's effort picker and
+// catches prompts that Herdr sees as idle.
 func (h *Herdr) fixStatus(ctx context.Context, item map[string]any) bool {
 	pane, _ := item["pane_id"].(string)
-	if st, _ := item["agent_status"].(string); st != "idle" || pane == "" || item["agent"] == nil {
+	if pane == "" || item["agent"] == nil {
 		return false
 	}
-	if h.idleButAsking(ctx, pane) {
+	status, _ := item["agent_status"].(string)
+	if status == "blocked" && item["agent"] == "claude" {
+		if screen, err := h.Read(ctx, pane, "visible", "text", 0); err == nil {
+			if claudeEffortDialog(screen.Text) {
+				item["agent_status"] = "unknown"
+				return true
+			}
+			if effort, refused := claudeEffortReceipt(screen.Text); effort != "" || refused != nil {
+				// Herdr may still report blocked just after the picker closed.
+				item["agent_status"] = "idle"
+				return true
+			}
+		}
+	}
+	if status == "idle" && h.idleButAsking(ctx, pane) {
 		item["agent_status"] = "blocked"
 		return true
 	}
