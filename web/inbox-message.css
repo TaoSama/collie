@@ -76,6 +76,45 @@
 .im-content .im-markdown > * + * { margin-top: 6px; }
 .im-content blockquote { padding-inline-start: 10px; border-inline-start: 2px solid var(--line-2); color: var(--t-secondary); }
 .conv-msg .im-post blockquote { margin-inline: 0; }
+.im-forward {
+  display: grid; width: min(100%, 365px); min-width: 0; padding: 0; overflow: hidden;
+  text-align: start; white-space: normal; border: var(--bw) solid var(--line-2);
+  border-radius: calc(12px * var(--round)); background: var(--bg-2); color: var(--fg); cursor: pointer;
+}
+.im-forward:hover { border-color: var(--fg-4); }
+.im-forward:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.im-forward-body { display: grid; gap: 8px; padding: 12px 13px; min-width: 0; }
+.im-forward-label, .im-forward-origin, .im-forward-foot { display: flex; gap: 7px; align-items: center; font-size: var(--fs-small); }
+.im-forward-label, .im-forward-foot { justify-content: space-between; color: var(--t-secondary); }
+.im-forward-label strong { color: var(--info); font-weight: var(--fw-strong); }
+.im-forward-origin, .im-forward-meta, .im-forward-entry small { color: var(--t-meta); font-size: var(--fs-small); }
+.im-forward-origin b { color: var(--t-secondary); font-weight: var(--fw-medium); }
+.im-forward-avatar {
+  position: relative; flex: none; display: grid; place-items: center; width: 22px; height: 22px; overflow: hidden;
+  border-radius: 50%; background: var(--bg-3); color: var(--t-secondary);
+}
+.im-forward-title { font-size: var(--fs-lead); font-weight: var(--fw-strong); overflow-wrap: anywhere; }
+.im-forward-summary { display: grid; color: var(--t-secondary); overflow-wrap: anywhere; }
+.im-forward-summary > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.im-forward-foot { padding: 9px 13px; border-top: var(--bw) solid var(--line); background: var(--bg); }
+.lark-inbox-menu.im-forward-dialog {
+  inset: 0; margin: auto; padding: 0; width: min(510px, calc(100vw - 32px)); max-height: calc(100dvh - 28px);
+}
+.lark-inbox-menu.im-forward-dialog::backdrop { background: var(--scrim); }
+.im-forward-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 16px; border-bottom: var(--bw) solid var(--line);
+}
+.im-forward-head h2 { margin: 0; font-size: var(--fs-lead); }
+.im-forward-detail-body { display: grid; gap: 12px; padding: 14px 16px 18px; overflow-wrap: anywhere; }
+.im-forward-dialog .im-forward-detail-body p { margin: 0; }
+.im-forward-entry {
+  display: grid; gap: 6px; min-width: 0; padding: 11px 12px; border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round)); background: var(--bg-2);
+}
+.im-forward-entry p { white-space: pre-wrap; line-height: var(--lh-msg); }
+.conv-msg .conv-bubble.bare:has(> .lark-inbox-reactions) { padding: 8px 12px; background: var(--bg-2) !important; }
+.conv-msg.me .conv-bubble.bare:has(> .lark-inbox-reactions) { background: color-mix(in srgb, var(--info) 11%, var(--bg)) !important; }
 .im-content hr { border: 0; border-top: var(--bw) solid var(--line); }
 .im-content pre, .im-table { max-width: 100%; overflow: auto; }
 .im-content .im-columns { display: flex; flex-wrap: wrap; gap: 8px 12px; }
@@ -250,17 +289,27 @@
 
 /* Feishu reactions, message menu and topic cards. */
 [data-lark-message]:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
-.lark-inbox-reactions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin-top: 4px; }
+.lark-inbox-reactions { display: flex; flex-wrap: wrap; gap: 5px; min-width: 0; margin-top: 6px; }
 .lark-inbox-reaction {
+  --reaction-bg: var(--bg-3); --reaction-line: transparent;
+  position: relative; isolation: isolate;
   display: inline-flex; align-items: center; gap: 5px; min-height: 32px; max-width: 100%; padding: 3px 9px;
-  border: var(--bw) solid var(--line-2); border-radius: 999px; background: var(--bg-2);
+  border: 0; border-radius: 999px; background: transparent;
   font-size: var(--fs-small); color: var(--t-secondary); cursor: pointer;
 }
-.lark-inbox-reaction > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.lark-inbox-reaction:hover { background: var(--bg-3); }
+.lark-inbox-reaction::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none;
+  border: var(--bw) solid var(--reaction-line); border-radius: inherit; background: var(--reaction-bg);
+}
+.lark-inbox-reaction > span:last-child {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  border-inline-start: var(--bw) solid color-mix(in srgb, var(--t-meta) 22%, transparent); padding-inline-start: 6px;
+}
+.conv-msg.me .lark-inbox-reaction:not([aria-pressed="true"]) { --reaction-bg: color-mix(in srgb, var(--info) 11%, transparent); }
+.lark-inbox-reaction:hover { --reaction-line: var(--line-2); }
 .lark-inbox-reaction[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--info) 9%, var(--bg));
-  border-color: color-mix(in srgb, var(--info) 45%, var(--line)); color: var(--info);
+  --reaction-bg: color-mix(in srgb, var(--info) 9%, var(--bg));
+  --reaction-line: color-mix(in srgb, var(--info) 45%, var(--line)); color: var(--info);
 }
 .lark-inbox-emoji { display: inline-flex; align-items: center; justify-content: center; min-width: 1em; font-size: var(--fs-lead); line-height: 1.15; }
 .lark-inbox-emoji > img { width: 1em; height: 1em; object-fit: contain; }
@@ -356,6 +405,7 @@
 @media (pointer: coarse) {
   [data-lark-message] { -webkit-touch-callout: none; }
   .lark-inbox-reaction, .lark-topic-acts button, .lark-topic-tabs button { min-height: 44px; }
+  .lark-inbox-reaction::before { inset-block: 6px; }
 }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .lark-inbox-menu {
@@ -364,6 +414,12 @@
     border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0;
   }
   .lark-inbox-menu::before { content: ""; display: block; width: 36px; height: 4px; margin: 0 auto 7px; border-radius: 999px; background: var(--line-2); }
+  .lark-inbox-menu.im-forward-dialog {
+    inset: auto 0 0; margin: 0; width: 100%; max-width: none; max-height: 82dvh;
+    border-radius: calc(16px * var(--round)) calc(16px * var(--round)) 0 0;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .im-forward-dialog::before { display: none; }
   .lark-inbox-menu::backdrop { background: var(--scrim); }
   .lark-menu-quick button, .lark-menu-grid button { min-height: 44px; }
   .lark-topic-acts button { gap: 4px; }

@@ -151,6 +151,16 @@
 
     function show(kind, el = trigger) {
       if (!target || !el || !isCurrent()) return;
+      const detail = kind === "forward-detail";
+      dialog.classList.toggle("im-forward-dialog", detail);
+      if (detail) {
+        dialog.classList.toggle("forward", false);
+        dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? "话题详情" : "合并转发详情");
+        dialog.innerHTML = collieInboxMessage.forwardView(target.view, true);
+        trigger = el;
+        if (!dialog.open) dialog.showModal();
+        return;
+      }
       const d = getDetail(), emojis = emojiCatalog(d.lark);
       const quick = [...new Set([...(d.lark.recent_emoji || []), ...emojis.keys()])].filter((key) => emojis.has(key)).slice(0, 6);
       const pick = (key) => `<button type="button" data-lark-emoji="${esc(key)}" aria-label="${esc(emojiLabel(emojis.get(key), key))}"
@@ -208,7 +218,7 @@
     }
     function findBubble(e) {
       if (!e.target.closest || !getDetail()?.lark ||
-          e.target.closest("a, button, select, input, textarea, [contenteditable]") || window.getSelection()?.toString()) return null;
+          e.target.closest("a, button:not([data-lark-forward-view]), select, input, textarea, [contenteditable]") || window.getSelection()?.toString()) return null;
       return e.target.closest("[data-lark-message]");
     }
     root.addEventListener("contextmenu", (e) => {
@@ -257,7 +267,7 @@
       if (e.target === dialog) { close(); return; }
       const b = e.target.closest("button");
       if (!b || b.disabled) return;
-      if (b.hasAttribute("data-lark-menu-close")) { close(); return; }
+      if (b.hasAttribute("data-lark-menu-close") || b.hasAttribute("data-lark-forward-close")) { close(); return; }
       if (b.hasAttribute("data-lark-more")) { show("emoji"); return; }
       if (b.dataset.larkEmoji) { react(b, target, b.dataset.larkEmoji); return; }
       if (b.hasAttribute("data-lark-forward-confirm")) {
@@ -409,6 +419,11 @@
         focusInput();
       } else if (msg && Object.hasOwn(data, "larkOpenTopic")) {
         openTopic(msg, Object.hasOwn(data, "larkComment"));
+      } else if (msg?.view?.forward && Object.hasOwn(data, "larkForwardView")) {
+        if (!heldTouch && performance.now() >= ignoreClick) {
+          target = msg;
+          show("forward-detail", b);
+        }
       } else if (msg && Object.hasOwn(data, "larkForward")) {
         target = { ...msg, forwardThread: Object.hasOwn(data, "larkTopicForward") ? msg.thread_id : "" };
         show("forward", b);

@@ -236,7 +236,7 @@ class History:
                 text = preview = "撤回了一条消息"
                 view = dict(kind="recalled", nodes=[message_view.node("text", text)])
             else:
-                view, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me)
+                view, preview = adapter.describe_message(msg)
                 text = preview
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]

@@ -256,6 +256,23 @@ function inboxBubbleText(source, messages) {
   return [...html.matchAll(/<div class="msg conv-bubble "[^>]*>([^<]*)<\/div>/g)].map((match) => match[1]);
 }
 
+test("Feishu reactions render inside private, group, and topic reply bubbles", () => {
+  const reactions = [{ key: "HEART", count: 1, names: ["同事"] }];
+  const at = "2026-11-27T15:00:00+08:00";
+  const root = { id: "root", thread_id: "t1", text: "话题首条", at, reactions };
+  const reply = { id: "reply", root_id: "root", thread_id: "t1", text: "带表情的正文", at, reactions };
+  for (const kind of ["dm", "group", "topic"]) {
+    const conv = { id: "larkx:1", ext: "larkx", chat: "1", label: "飞书", name: "会话", kind: kind === "dm" ? "dm" : "group" };
+    const html = ext.convHTML({ conv, msgs: [root, reply], lark: {} }, "/ai", kind === "topic" ? { topicRoot: root } : {});
+    assert.match(html, /class="msg conv-bubble [^"]*"[^>]*>带表情的正文<div class="lark-inbox-reactions">\s*<button[^>]*data-lark-reaction="HEART"/);
+    if (kind === "topic") {
+      assert.match(html, /class="lark-topic-body[^"]*"[^>]*>.*话题首条.*class="lark-inbox-reactions".*<div class="lark-topic-acts"/s);
+    } else {
+      assert.match(html, /class="lark-inbox-reactions".*<\/div><\/div>\s*<button[^>]*data-lark-open-topic/s);
+    }
+  }
+});
+
 test("Feishu merged forwards hide rich-text prefixes and preserve titles and bodies", () => {
   const noTitle = "[合并转发] 滑雪群 共1条:\n  1000000000000000002: [富文本] \n正文第一行\n  正文第二行";
   const withTitle = "[合并转发] 滑雪群 共1条:\r\n  1000000000000000002: [富文本] 原帖标题\r\n富文本正文";

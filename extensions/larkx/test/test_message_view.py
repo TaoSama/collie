@@ -9,6 +9,99 @@ import message_view
 
 
 class MessageViewTest(unittest.TestCase):
+    def test_forwarded_topic_reads_the_embedded_root_and_author(self):
+        forward = U.L.entities.MergeForwardContent(groupChatName="滑雪群", originChatId=321)
+        forward.thread.id = "91"
+        forward.thread.rootMessageId = "90"
+        forward.thread.topic = "周日拼车"
+        forward.messages.add(id="92", fromId="4", type=message_view.TEXT,
+                             content=U.L.entities.TextContent(text="还有位置吗？").SerializeToString())
+        post = U.L.entities.PostContent(title="返程发车", text="周日下午三点。\n带板也可以。")
+        forward.messages.add(id="90", fromId="3", type=message_view.POST, content=post.SerializeToString())
+        chatter = forward.chatters["3"]
+        chatter.name = "原作者"
+        chatter.avatarEntity.urls.append("https://example.com/avatar")
+        forward.chatters["4"].name = "回复人"
+        raw = {"id": "99", "chatId": "123", "type": 11, "content": forward.SerializeToString()}
+        f = lark.Feishu(U, "feishu", lambda _: None)
+
+        class Client:
+            calls = []
+
+            def api(self, method, params):
+                self.calls.append((method, params))
+                return {"chatters": {"4": {"avatar": {"origin": {"urls": ["https://example.com/reply"]}}}}}
+
+        f.client = Client()
+        msg, = f.history.render_rows("123", [raw])
+        self.assertEqual(f.client.calls, [("chats.PullChatChattersByIDsRequest", {"chatId": "321", "chatterIds": [4], "needChatters": True})])
+        self.assertEqual(msg["text"], "[合并转发] 滑雪群 共2条:\n  4: 还有位置吗？\n  3: [富文本] 返程发车\n周日下午三点。\n带板也可以。")
+        self.assertEqual(msg["view"], {
+            "kind": "forward", "title": "周日拼车", "subtitle": "滑雪群",
+            "forward": {"type": "topic", "count": 2, "entries": [
+                {"sender_name": "原作者", "sender_avatar": "https://example.com/avatar", "text": "返程发车\n周日下午三点。\n带板也可以。"},
+                {"sender_name": "回复人", "sender_avatar": "https://example.com/reply", "text": "还有位置吗？"},
+            ]},
+        })
+
+    def test_forwarded_message_list_is_distinct_from_a_forwarded_topic(self):
+        forward = U.L.entities.MergeForwardContent(p2pCreatorName="甲", p2pPartnerName="乙",
+                                                    p2pCreatorUserId=3, p2pPartnerUserId=4)
+        root = forward.messages.add(id="90", fromId="3", type=message_view.POST,
+                                    content=U.L.entities.PostContent(text="无标题正文").SerializeToString())
+        root.threadMessageType = U.L.entities.Message.THREAD_ROOT_MESSAGE
+        forward.messages.add(id="92", fromId="4", type=message_view.POST,
+                             content=U.L.entities.PostContent().SerializeToString())
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        view, _ = f.describe_message(msg)
+        self.assertEqual((view["subtitle"], view["title"], view["forward"]["type"]), ("甲与乙的会话", "", "messages"))
+        self.assertEqual([(e["sender_name"], e["text"]) for e in view["forward"]["entries"]],
+                         [("甲", "无标题正文"), ("乙", "[富文本]")])
+        forward.i18nThreadTitle["zh_CN"] = "原话题标题"
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        view, _ = f.describe_message(msg)
+        self.assertEqual((view["title"], view["forward"]["type"]), ("原话题标题", "topic"))
+
+    def test_forwarded_author_fallback_batches_and_caches_names_and_avatars(self):
+        forward = U.L.entities.MergeForwardContent(groupChatName="滑雪群", originChatId=321)
+        for mid, uid in [("90", "3"), ("91", "4"), ("92", "3")]:
+            forward.messages.add(id=mid, fromId=uid, type=message_view.TEXT,
+                                 content=U.L.entities.TextContent(text="正文").SerializeToString())
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        f = lark.Feishu(U, "feishu", lambda _: None)
+
+        class Client:
+            calls = []
+
+            def api(self, method, params):
+                self.calls.append((method, params))
+                return {"chatters": {
+                    uid: {"name": name, "avatar": {"origin": {"urls": ["https://example.com/" + uid]}}}
+                    for uid, name in [("3", "甲"), ("4", "乙")]
+                }}
+
+        f.client = Client()
+        for _ in range(2):
+            view, _ = f.describe_message(msg)
+            self.assertEqual([e["sender_name"] for e in view["forward"]["entries"]], ["甲", "乙", "甲"])
+            self.assertEqual([e["sender_avatar"] for e in view["forward"]["entries"]],
+                             ["https://example.com/3", "https://example.com/4", "https://example.com/3"])
+        self.assertEqual(f.client.calls, [("chats.PullChatChattersByIDsRequest", {"chatId": "321", "chatterIds": [3, 4], "needChatters": True})])
+
+    def test_forwarded_anonymous_author_keeps_the_snapshot_identity(self):
+        forward = U.L.entities.MergeForwardContent()
+        row = forward.messages.add(id="90", fromId="3", type=message_view.TEXT,
+                                   content=U.L.entities.TextContent(text="匿名发言").SerializeToString())
+        row.anonymousInfo.isAnonymous = True
+        row.anonymousInfo.anonymousChatterId = "4"
+        forward.chatters["4"].name = "匿名小雪人"
+        msg = message_view.decode(U, {"type": 11, "content": forward.SerializeToString()}, "123")
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.names.get("user:3", lambda: "真实身份")
+        view, _ = f.describe_message(msg)
+        self.assertEqual(view["forward"]["entries"], [{"sender_name": "匿名小雪人", "sender_avatar": "", "text": "匿名发言"}])
+
     def test_card_body_and_preview(self):
         card = U.L.entities.CardContent(jsonCard=json.dumps(inbox_example.card()))
         wire = {"id": "1003", "type": 14, "content": card.SerializeToString(), "createTime": 1795764600}

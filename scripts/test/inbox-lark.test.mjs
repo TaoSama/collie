@@ -20,7 +20,7 @@ function eventTarget(props = {}) {
   };
 }
 
-function fixture({ topicMode = false, forwardError } = {}) {
+function fixture({ topicMode = false, forwardError, message = topic } = {}) {
   let now = 1000, timer, focusCount = 0;
   const calls = [], toasts = [];
   const select = { value: "larkx:destination" };
@@ -41,13 +41,16 @@ function fixture({ topicMode = false, forwardError } = {}) {
     window, document, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
-    collieInboxMessage: { legacyPreview: (s) => String(s || "") },
+    collieInboxMessage: {
+      legacyPreview: (s) => String(s || ""),
+      forwardView: (view, detail) => detail ? view.title : "",
+    },
   };
   vm.runInNewContext(source("inbox-lark.js"), ctx);
   const lark = window.collieInboxLark;
   lark.init((s) => String(s ?? ""));
   const conv = { id: "larkx:g", ext: "larkx", kind: "group" };
-  const detail = { conv, msgs: [topic], lark: { topic_mode: topicMode, emoji: [{ key: "HEART", label: "爱心" }] } };
+  const detail = { conv, msgs: [message], lark: { topic_mode: topicMode, emoji: [{ key: "HEART", label: "爱心" }] } };
   const binding = lark.bind(root, {
     detail: () => detail,
     convs: () => [{ id: select.value, ext: "larkx" }],
@@ -67,7 +70,7 @@ function fixture({ topicMode = false, forwardError } = {}) {
     getBoundingClientRect: () => ({ left: 0, top: 700, bottom: 760 }),
     closest(sel) {
       if (sel === "[data-lark-message]") return this;
-      if (sel === "[data-msg-id]") return { dataset: { msgId: topic.id } };
+      if (sel === "[data-msg-id]") return { dataset: { msgId: message.id } };
       return null;
     },
   };
@@ -102,6 +105,38 @@ test("releasing a long touch on a menu button is swallowed even after the initia
   f.click(reaction);
   await nextTick();
   assert.equal(f.calls[0].action, "reaction");
+});
+
+test("forward cards open locally and long-touch still opens the message menu", () => {
+  const f = fixture({ message: { id: "merged", view: { kind: "forward", title: "拼车话题", forward: { type: "topic" } } } });
+  const card = f.button({ larkForwardView: "" });
+  const closest = card.closest;
+  card.closest = (sel) => sel === "[data-lark-message]" ? f.msg : closest(sel);
+  f.root.dispatch("pointerdown", { target: card, pointerType: "touch", isPrimary: true });
+  f.fireTimer();
+  assert.match(f.dialog.innerHTML, /data-lark-menu-action="forward"/);
+  assert.equal(f.binding.click(card), true);
+  assert.match(f.dialog.innerHTML, /data-lark-menu-action="forward"/);
+  f.document.dispatch("touchend");
+  f.advance(500);
+  f.binding.close();
+  assert.equal(f.binding.click(card), true);
+  assert.equal(f.dialog.open, true);
+  assert.equal(f.dialog.innerHTML, "拼车话题");
+  f.click(f.button({}, ["data-lark-forward-close"]));
+  assert.equal(f.dialog.open, false);
+  assert.deepEqual(f.calls, []);
+});
+
+test("following and undoing a reaction preserves the message action payload", async () => {
+  for (const mine of [false, true]) {
+    const f = fixture({ message: { id: "bubble", reactions: [{ key: "HEART", count: 1, mine }] } });
+    assert.equal(f.binding.click(f.button({ larkReaction: "HEART" })), true);
+    await nextTick();
+    assert.equal(f.calls[0].message_id, "bubble");
+    assert.equal(f.calls[0].action, "reaction");
+    assert.equal(f.calls[0].active, !mine);
+  }
 });
 
 test("scrolling the conversation cancels a pending long touch", () => {
