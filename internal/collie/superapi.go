@@ -23,6 +23,8 @@ import (
 func (s *Server) superRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	api("GET /api/super", s.superSnapshot)
+	api("GET /api/super/read", s.superRead)
+	api("POST /api/super/read", s.superRead)
 	api("POST /api/super/say", s.superSay)
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/reply-files", s.stageReplyFile)
@@ -90,9 +92,10 @@ type routerView struct {
 }
 
 type superView struct {
-	Router  routerView `json:"router"`
-	Entries []*Entry   `json:"entries"`
-	Earlier bool       `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
+	Router  routerView   `json:"router"`
+	Read    mainChatRead `json:"read"`
+	Entries []*Entry     `json:"entries"`
+	Earlier bool         `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
 	Pending []PendingItem `json:"pending"`
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
@@ -166,6 +169,7 @@ func (s *Server) superState(ctx context.Context) superView {
 		v.Earlier = true
 	}
 	v.Entries = append([]*Entry{}, es...)
+	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}

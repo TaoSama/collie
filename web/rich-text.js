@@ -1,0 +1,318 @@
+// Hydrate rich cards only after Markdown has inserted their escaped source.
+(() => {
+  "use strict";
+  const { esc } = window.collieMarkdown;
+  const { svg: icon } = window.collieIcons;
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const htmlTags = new Set("article section header footer h1 h2 h3 h4 p div span small strong em b i code kbd mark pre dl dt dd ul ol li table thead tbody tr th td details summary label input hr br".split(" "));
+  const svgTags = new Set("svg g title desc line polyline polygon path rect circle ellipse text tspan defs linearGradient radialGradient stop clipPath".split(" "));
+  const svgGeometry = new Set("viewBox width height x y x1 y1 x2 y2 cx cy rx ry r fx fy fr dx dy offset stroke-width stroke-dasharray stroke-dashoffset stroke-miterlimit fill-opacity stroke-opacity stop-opacity opacity font-size".split(" "));
+  const svgPaint = new Set("fill stroke stop-color".split(" "));
+  const svgEnums = {
+    "fill-rule": /^(evenodd|nonzero)$/, "clip-rule": /^(evenodd|nonzero)$/,
+    "stroke-linejoin": /^(miter|round|bevel)$/, "stroke-linecap": /^(butt|round|square)$/,
+    "font-weight": /^(normal|bold|[1-9]00)$/, "text-anchor": /^(start|middle|end)$/,
+    "dominant-baseline": /^(auto|middle|central|hanging|alphabetic)$/,
+    "gradientUnits": /^(userSpaceOnUse|objectBoundingBox)$/,
+    "preserveAspectRatio": /^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/,
+  };
+  const paletteNames = ["bg", "bg-2", "bg-3", "line", "line-2", "fg", "t-meta", "t-secondary",
+    "accent", "info", "ok", "attn", "danger", "sans", "mono", "fs-body", "fs-meta", "fs-small", "lh-ui", "round"];
+  const validPaint = /^(?:[a-z]+|#[\da-f]{3,8}|(?:rgb|hsl)a?\([\d.,%/ +\-]+\)|var\(--(?:bg|bg-2|bg-3|fg|t-meta|accent|info|ok|attn|danger|line|line-2)\))$/i;
+  const numbers = /^[\dEe.,% +\-]+$/;
+  const transforms = /^(?:(?:translate|scale|rotate|skewX|skewY|matrix)\([\dEe., +\-]+\)[ ,]*)+$/;
+  const fragment = /^url\(#([A-Za-z_][\w.-]*)\)$/;
+  const localId = /^[A-Za-z_][\w.-]*$/;
+  const limit = 100000;
+  let svgSequence = 0;
+
+  function safeSVG(source) {
+    if (source.length > limit || /<!DOCTYPE/i.test(source)) return null;
+    const doc = new DOMParser().parseFromString(source, "image/svg+xml");
+    const root = doc.documentElement;
+    if (root.localName !== "svg" || doc.querySelector("parsererror")) return null;
+    const ids = new Map();
+    const prefix = `rich-svg-${++svgSequence}-`;
+    root.querySelectorAll("linearGradient[id], radialGradient[id], clipPath[id]").forEach((el) => {
+      if (localId.test(el.id)) ids.set(el.id, prefix + el.id);
+    });
+    function copy(node, depth = 0) {
+      if (depth > 64) return null;
+      if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.data);
+      const name = node.localName;
+      if (!svgTags.has(name) || (node.namespaceURI && node.namespaceURI !== SVG_NS)) return null;
+      const el = document.createElementNS(SVG_NS, name);
+      for (const { namespaceURI, localName: key, value: raw } of node.attributes) {
+        if (namespaceURI) continue;
+        const value = raw.trim();
+        const ref = fragment.exec(value)?.[1];
+        if (key === "id" && ["linearGradient", "radialGradient", "clipPath"].includes(name) && ids.has(value)) {
+          el.id = ids.get(value);
+        } else if ((svgPaint.has(key) || key === "clip-path") && ids.has(ref)) {
+          el.setAttribute(key, `url(#${ids.get(ref)})`);
+        } else if ((svgPaint.has(key) && validPaint.test(value))
+          || (svgGeometry.has(key) && numbers.test(value))
+          || (key === "points" && numbers.test(value))
+          || (key === "d" && /^[\dEeMmZzLlHhVvCcSsQqTtAa., +\-]+$/.test(value))
+          || ((key === "transform" || key === "gradientTransform") && transforms.test(value))
+          || (Object.hasOwn(svgEnums, key) && svgEnums[key].test(value))
+          || key === "aria-label") {
+          el.setAttribute(key, value);
+        } else if (key === "data-note") {
+          el.dataset.note = value;
+          el.setAttribute("role", "button");
+          el.setAttribute("tabindex", "0");
+          el.setAttribute("aria-pressed", "false");
+        }
+      }
+      for (const child of node.childNodes) {
+        const safe = copy(child, depth + 1);
+        if (safe) el.append(safe);
+      }
+      return el;
+    }
+    const svg = copy(root);
+    if (svg && !svg.querySelector("[data-note]")) svg.setAttribute("role", "img");
+    return svg;
+  }
+
+  function safeHTML(source) {
+    const template = document.createElement("template");
+    template.innerHTML = source;
+    const content = document.createElement("div");
+    function copy(parent, children) {
+      for (const node of children) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          parent.append(document.createTextNode(node.data));
+          continue;
+        }
+        const tag = node.localName;
+        if (!htmlTags.has(tag) || node.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
+        const el = document.createElement(tag);
+        if (tag === "details" && node.hasAttribute("open")) el.open = true;
+        if (tag === "input") {
+          if (node.type !== "checkbox" && node.type !== "radio") continue;
+          el.type = node.type;
+          if (node.defaultChecked) el.defaultChecked = true;
+        }
+        if (node.hasAttribute("aria-label")) el.setAttribute("aria-label", node.getAttribute("aria-label"));
+        copy(el, node.childNodes);
+        parent.append(el);
+      }
+    }
+    copy(content, template.content.childNodes);
+    return content.innerHTML;
+  }
+
+  function palette() {
+    const computed = getComputedStyle(document.documentElement);
+    return Object.fromEntries(paletteNames.map((name) => [`--${name}`, computed.getPropertyValue(`--${name}`).trim()]));
+  }
+  function paletteCSS() {
+    return Object.entries(palette()).map(([key, value]) => `${key}:${value}`).join(";");
+  }
+
+  const bareCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+  const frameHead = (csp) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
+  const cardStyle = `
+    body{margin:4px 0; color:var(--fg); font:var(--fs-body)/var(--lh-ui) var(--sans); overflow-wrap:anywhere}
+    :is(h1,h2,h3,h4,p,ul,ol,dl,pre){margin:0 0 .55em}
+    :is(summary,label){cursor:pointer;color:var(--t-secondary)}
+    details{margin-bottom:.55em}
+    input{accent-color:var(--accent)}
+    pre{white-space:pre-wrap}
+    :is(code,kbd,pre){font-family:var(--mono)}
+    table{border-collapse:collapse}
+    :is(td,th){padding:.25em .45em;text-align:start;border-bottom:1px solid var(--line-2)}
+    :is(code,kbd,mark){color:inherit;background:var(--bg-3)}`;
+
+  function syncHTML(frame) {
+    const doc = frameHead(bareCSP) + `<style>:root{${paletteCSS()};color-scheme:${document.documentElement.dataset.theme === "dark" ? "dark" : "light"}}${cardStyle}</style></head><body>${frame.safeCard}</body></html>`;
+    if (frame.srcdoc !== doc) frame.srcdoc = doc;
+  }
+
+  function mountHTML(canvas, title, source) {
+    const frame = document.createElement("iframe");
+    frame.title = title;
+    frame.setAttribute("sandbox", "");
+    frame.className = "rich-html-card";
+    const height = /^<!--\s*height:\s*(\d{2,3})\s*-->/.exec(source)?.[1];
+    frame.height = Math.min(420, Math.max(80, Number(height) || 140));
+    frame.safeCard = safeHTML(source);
+    syncHTML(frame);
+    canvas.append(frame);
+  }
+
+  const base = new URL(".", document.currentScript.src);
+  let diagramScripts;
+  const diagramStyle = `
+    body{margin:0;color:var(--fg);font:var(--fs-small)/var(--lh-ui) var(--sans)}
+    svg{display:block;width:100%;height:auto;max-height:350px;margin:auto}
+    svg .node :is(rect,polygon,path,circle,ellipse){fill:var(--bg)!important;stroke:var(--line-2)!important}
+    svg .node :is(text,tspan){fill:var(--fg)!important}
+    svg :is(.flowchart-link,.edge-thickness-normal){stroke:var(--t-meta)!important}
+    svg marker path{stroke:var(--t-meta)!important;fill:var(--t-meta)!important}
+    svg .edgeLabel :is(rect,.labelBkg){fill:var(--bg-2)!important}
+    svg .edgeLabel text{fill:var(--t-meta)!important}
+    [role=button]{cursor:pointer}
+    svg .node:is(:focus-visible,[aria-pressed=true]) :is(rect,polygon,path,circle,ellipse){stroke:var(--info)!important}
+    #note:not(:empty){margin-top:5px;color:var(--t-meta)}`;
+
+  function cachedScript(path) {
+    return fetch(new URL(path, base)).then(async (response) => {
+      if (!response.ok) throw new Error(`读取 ${path} 失败 (${response.status})`);
+      const script = await response.text();
+      return "data:text/javascript," + encodeURIComponent(script);
+    });
+  }
+
+  function offlineDiagramScripts() {
+    diagramScripts ||= Promise.all(["vendor/mermaid/mermaid.tiny.js", "rich-diagram.js"].map(cachedScript))
+      .catch((error) => { diagramScripts = null; throw error; });
+    return diagramScripts;
+  }
+
+  function syncDiagram(frame) {
+    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: palette() }, "*");
+  }
+  function showDiagramError(canvas, source) {
+    canvas.replaceChildren();
+    const note = document.createElement("p");
+    note.className = "rich-visual-note";
+    note.textContent = "无法渲染流程图";
+    const code = document.createElement("pre");
+    code.textContent = source;
+    canvas.append(note, code);
+  }
+
+  async function mountDiagram(canvas, title, source) {
+    let scripts;
+    try {
+      scripts = await offlineDiagramScripts();
+    } catch (error) {
+      console.warn("Mermaid assets:", error);
+      if (canvas.isConnected) showDiagramError(canvas, source);
+      return;
+    }
+    if (!canvas.isConnected) return;
+    const frame = document.createElement("iframe");
+    frame.className = "rich-diagram";
+    frame.title = title;
+    frame.setAttribute("sandbox", "allow-scripts");
+    frame.diagramSource = source;
+    frame.addEventListener("load", () => syncDiagram(frame), { once: true });
+    frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
+      `<style>${diagramStyle}</style></head><body><div id="diagram"></div><div id="note" role="status"></div>${scripts.map((url) => `<script src="${url}"></script>`).join("")}</body></html>`;
+    canvas.append(frame);
+  }
+
+  window.addEventListener("message", (event) => {
+    if (event.origin !== "null" || !["collie-diagram-size", "collie-diagram-error"].includes(event.data?.type)) return;
+    const frame = [...document.querySelectorAll("iframe.rich-diagram")].find((element) => element.contentWindow === event.source);
+    if (!frame) return;
+    if (event.data.type === "collie-diagram-error") showDiagramError(frame.parentNode, frame.diagramSource);
+    else if (Number.isFinite(event.data.height)) frame.style.height = `${Math.min(390, Math.max(24, event.data.height))}px`;
+  });
+
+  function mountSVG(canvas, title, source) {
+    const svg = safeSVG(source);
+    if (!svg) {
+      canvas.nextElementSibling.hidden = false;
+      return;
+    }
+    if (!svg.hasAttribute("aria-label")) svg.setAttribute("aria-label", title);
+    canvas.append(svg);
+    if (!svg.querySelector("[data-note]")) return;
+    const note = document.createElement("p");
+    note.className = "rich-visual-note";
+    note.setAttribute("role", "status");
+    note.textContent = "选择图形查看说明";
+    canvas.append(note);
+    function select(event) {
+      const point = event.target.closest("[data-note]");
+      if (!point) return;
+      event.preventDefault();
+      svg.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+      point.setAttribute("aria-pressed", "true");
+      note.textContent = point.dataset.note;
+    }
+    svg.addEventListener("click", select);
+    svg.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") select(event);
+    });
+  }
+
+  function mount(figure) {
+    const { richCard } = figure.dataset;
+    const title = figure.querySelector("figcaption").textContent.trim();
+    const source = figure.querySelector(".rich-source").textContent;
+    const canvas = figure.querySelector(".rich-canvas");
+    if (source.length > limit) {
+      canvas.nextElementSibling.hidden = false;
+      return;
+    }
+    if (richCard === "html") mountHTML(canvas, title, source);
+    if (richCard === "svg") mountSVG(canvas, title, source);
+    if (richCard === "mermaid") void mountDiagram(canvas, title, source);
+  }
+
+  const mounted = new WeakSet();
+  const pending = new IntersectionObserver((entries, observer) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      observer.unobserve(target);
+      if (mounted.has(target) || !target.isConnected) continue;
+      mounted.add(target);
+      mount(target);
+    }
+  }, { rootMargin: "200px" });
+  function watch(root) {
+    if (root.nodeType !== Node.ELEMENT_NODE) return;
+    if (root.matches("[data-rich-card]")) pending.observe(root);
+    root.querySelectorAll("[data-rich-card]").forEach((figure) => pending.observe(figure));
+  }
+  const cards = new MutationObserver((changes) => {
+    for (const change of changes) {
+      change.addedNodes.forEach(watch);
+      for (const removed of change.removedNodes) {
+        if (removed.nodeType !== Node.ELEMENT_NODE || removed.isConnected) continue;
+        if (removed.matches("[data-rich-card]")) pending.unobserve(removed);
+        removed.querySelectorAll("[data-rich-card]").forEach((figure) => pending.unobserve(figure));
+      }
+    }
+  });
+  cards.observe(document.body, { childList: true, subtree: true });
+  watch(document.body);
+  new MutationObserver(() => {
+    document.querySelectorAll(".rich-html-card").forEach(syncHTML);
+    document.querySelectorAll(".rich-diagram").forEach(syncDiagram);
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-skin"] });
+
+  document.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-rich-entity], [data-rich-expand]");
+    if (!button) return;
+    const figure = button.closest("[data-rich-card]");
+    const title = (figure?.querySelector("figcaption") || button).textContent.trim();
+    const dialog = document.createElement("dialog");
+    dialog.className = "rich-dialog";
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `<header class="rich-dialog-head"><strong>${esc(title)}</strong><button type="button" aria-label="关闭">${icon("x")}</button></header>`;
+    dialog.querySelector("button").addEventListener("click", () => dialog.close());
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+    if (figure) {
+      const source = figure.querySelector(".rich-source").textContent;
+      const canvas = document.createElement("div");
+      canvas.className = "rich-canvas";
+      const details = document.createElement("details");
+      details.innerHTML = `<summary>流程图源码</summary><pre>${esc(source)}</pre>`;
+      dialog.append(canvas, details);
+      void mountDiagram(canvas, title, source);
+    } else {
+      const detail = document.createElement("p");
+      detail.textContent = button.dataset.richEntity;
+      dialog.append(detail);
+    }
+  });
+})();

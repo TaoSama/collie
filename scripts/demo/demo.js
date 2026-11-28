@@ -124,9 +124,16 @@
     }
     return out;
   }
+  const isTalk = (e) => e.role === "user" || e.role === "collie";
+  let readID = entries.findLast(isTalk)?.id || "";
+  function readPosition() {
+    const talk = entries.filter(isTalk);
+    const unread = talk.slice(talk.findIndex((e) => e.id === readID) + 1);
+    return { id: readID, latest: talk.at(-1)?.id || "", first_unread: unread[0]?.id || "", unread: unread.length };
+  }
   const sup = () => ({
     router: { alive: true, status: routerStatus, pane_id: "w1:p1", kind: "claude", context: 23, used: 230000, window: 1000000, effort: "medium", rotate_at: 70, machine: "macbook", alias: "ccl5" },
-    entries, pending: computePending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
+    entries, read: readPosition(), pending: computePending(), pinned: computePinned(), workers, queued: 0, queued_router: 0, paused: false, earlier: true, worker_title: settings.settings.worker_title, workbench: true,
     follow: { next: new Date(new Date().setHours(33, 0, 0, 0)).toISOString(), next_text: "复查首页暗色模式的回归测试" }, // a check-again tomorrow 09:00
   });
   let routerStatus = "idle";
@@ -638,6 +645,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       else if (!body.pinned && idx >= 0) pinnedIds.splice(idx, 1);
       pushAll();
       return json({ ok: true, pinned: !!body.pinned });
+    }
+    if (p === "/api/super/read") {
+      if (method === "POST" && entries.some((e) => isTalk(e) && e.id === body.id) && Number(body.id.slice(1)) > Number(readID.slice(1))) {
+        readID = body.id;
+        pushAll();
+      }
+      return json(readPosition());
     }
     if (p === "/api/super/earlier") { // earlier history pages + direct `until` jump
       const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;

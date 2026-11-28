@@ -72,7 +72,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   const ctx = vm.createContext({
     $: (s) => nodes[s] || null,
     document: doc,
-    window: { CSS: { supports: () => false } },
+    window: { CSS: { supports: () => false }, matchMedia: () => ({ matches: false }) },
     HTMLDialogElement: function HTMLDialogElement() {},
     performance: { now: () => now },
     requestAnimationFrame: (fn) => fn(),
@@ -80,6 +80,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     state: { machines: [] },
     thumbs: new Map(),
     thumbMeta: new Map(),
+    IMG_EXT: /\.(png|jpg)$/i,
     narrow: () => isNarrow,
     view: "collie",
     viewScroller: () => null,
@@ -89,7 +90,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   });
   ctx.HTMLDialogElement.prototype.closedBy = "any";
   vm.runInContext(
-    source + "\nglobalThis.__lb = { openLightbox, zoomLbTo, get state() { return { scale: lbScale, x: lbX, y: lbY, idx: lbIdx }; } };",
+    source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo, get state() { return { scale: lbScale, x: lbX, y: lbY, idx: lbIdx }; } };",
     ctx,
   );
   const api = ctx.__lb;
@@ -106,7 +107,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     };
   };
   return {
-    lightbox, lbStage, lbImg, doc, api, screenPoint,
+    lightbox, lbStage, lbImg, doc, api, screenPoint, nodes,
     advance(ms) { now += ms; },
   };
 }
@@ -224,4 +225,58 @@ test("keyboard +/- scales pan proportionally around screen center", () => {
   };
   assert.ok(Math.abs(midAfter.u - midBefore.u) < 0.01);
   assert.ok(Math.abs(midAfter.v - midBefore.v) < 0.01);
+});
+
+test("the gallery follows message order and opens the clicked occurrence of a repeated attachment", () => {
+  const lb = makeLightbox();
+  const thread = { querySelectorAll: () => [first, linked, second, repeated, avatar] };
+  const firstMessage = { closest: () => thread };
+  const nextMessage = { closest: () => thread };
+  const image = (message, path, link = false) => {
+    const node = el({
+      dataset: link ? { path } : { img: path },
+      matches: () => link,
+      closest: (selector) => selector === ".msg" ? message : null,
+    });
+    if (!link) node.classList.add("thumb");
+    return node;
+  };
+  const first = image(firstMessage, "/one.png");
+  const linked = image(firstMessage, "/two.png", true);
+  const second = image(firstMessage, "/two.png");
+  const repeated = image(nextMessage, "/one.png");
+  const avatar = image(null, "/avatar.png");
+  const { items, index } = lb.api.collectGallery(repeated, { path: "/one.png" });
+  assert.deepEqual(Array.from(items, (item) => item.path), ["/one.png", "/two.png", "/one.png"]);
+  assert.equal(index, 2);
+});
+
+test("first and last slides hold at the edge and a dragged image resists then snaps back", () => {
+  const lb = makeLightbox();
+  const { "#lb-prev": prev, "#lb-next": next } = lb.nodes;
+  const swipeOutward = (dx) => {
+    const at = { pointerId: 1, pointerType: "touch", clientX: 300, clientY: 400 };
+    const moved = { ...at, clientX: at.clientX + dx };
+    lb.lbStage.emit("pointerdown", { ...at, target: lb.lbImg });
+    lb.lbStage.emit("pointermove", moved);
+    lb.lbStage.emit("lostpointercapture", { ...moved, target: lb.lbImg });
+    assert.equal(lb.lbImg.style.transform, `translate3d(${(dx * 0.23).toFixed(1)}px, 0, 0)`);
+    lb.lbStage.emit("pointerup", moved);
+    assert.equal(lb.lbImg.style.transform, "");
+    assert.equal(lb.lightbox.classList.contains("no-anim"), false);
+  };
+  assert.equal(prev.getAttribute("aria-disabled"), "true");
+  prev.emit("click");
+  lb.doc.emit("keydown", { key: "ArrowLeft" });
+  swipeOutward(100);
+  assert.equal(lb.api.state.idx, 0);
+
+  next.emit("click");
+  assert.equal(lb.api.state.idx, 1);
+  assert.equal(next.getAttribute("aria-disabled"), "true");
+  next.emit("click");
+  lb.doc.emit("keydown", { key: "ArrowRight" });
+  lb.lightbox.emit("wheel", { deltaX: 80, deltaY: 0, deltaMode: 0 });
+  swipeOutward(-100);
+  assert.equal(lb.api.state.idx, 1);
 });

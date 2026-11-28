@@ -1,0 +1,3 @@
+# Keep the published bundles byte-for-byte.
+web/vendor/mermaid/mermaid.tiny.js -whitespace
+docs/demo/vendor/mermaid/mermaid.tiny.js -whitespace

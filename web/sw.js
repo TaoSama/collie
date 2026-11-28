@@ -2,7 +2,8 @@
    without waiting on the network. The hub stamps BUILD and SHELL when it
    serves this file (serviceWorker in server.go), so every release is a new
    script: the browser installs it with a fresh copy of the shell and drops the
-   old copy. The page then offers a reload, as for any open page that sees a
+   old copy. The shell includes local assets fetched on demand by rich messages.
+   The page then offers a reload, as for any open page that sees a
    newer hub. API calls never go through here. */
 "use strict";
 const BUILD = "__BUILD__";

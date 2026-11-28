@@ -94,13 +94,19 @@ func TestServiceWorkerStamp(t *testing.T) {
 			t.Errorf("shell file %s: %v", p, err)
 		}
 	}
-	// Each one is linked from the page, or it is not what a launch needs.
+	// Every linked asset and each deferred diagram asset must be in the shell.
 	page, err := fs.ReadFile(web.FS, "index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	refs := regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\s(?:src|href)\s*=\s*["'](/[^/"'?#][^"'?#]*)(?:[?#][^"']*)?["']`)
-	linked := []string{"/"}
+	linked := []string{"/", "/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js",
+		"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES"}
+	for _, p := range linked {
+		if !slices.Contains(shell, p) {
+			t.Errorf("offline shell is missing %s", p)
+		}
+	}
 	for _, m := range refs.FindAllSubmatch(page, -1) {
 		p := string(m[1])
 		linked = append(linked, p)
