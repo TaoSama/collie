@@ -8,11 +8,12 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
-  const reads = [], draws = [], seen = [], writes = [], frames = [];
+  const reads = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
   const context = {
     autoData: { inbox: { convs } },
     view: "auto",
     autoTab: "inbox",
+    inboxList: { cancelRead: (id) => canceled.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {
@@ -40,8 +41,17 @@ function fixture(ids = ["one", "two"]) {
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, seen, writes, frames };
+  return { ...run, convs, draws, detail, reads, seen, writes, frames, canceled };
 }
+
+test("opening a conversation cancels its delayed inbox read", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  assert.deepEqual(f.canceled, ["one"]);
+  assert.deepEqual(f.seen, ["one"]);
+  f.reads[0].resolve(f.detail(0, "history"));
+  await f.loaded();
+});
 
 test("reopening uses cached topic history before the refresh completes", async () => {
   const f = fixture();

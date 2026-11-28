@@ -18,7 +18,10 @@ type inboxReadPosition struct {
 	AppUnread int       `json:"app_unread"`
 }
 
-var errInboxReadChanged = errors.New("会话有新的未读状态，请重试")
+var (
+	errInboxReadChanged = errors.New("会话有新的未读状态，请重试")
+	errInboxAlreadyRead = errors.New("conversation is already read")
+)
 
 func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 	var body struct {
@@ -38,13 +41,19 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 	}
 	position := body.IfCurrent
 	c, ok, err := s.ext.store.changeConv(body.IDs[0], func(c *InboxConv) error {
-		if !c.LastAt.Equal(position.LastAt) || c.Unread != position.Unread || c.AppUnread != position.AppUnread {
+		sameTime := c.LastAt.Equal(position.LastAt)
+		if sameTime && c.Unread == 0 && c.AppUnread <= position.AppUnread {
+			return errInboxAlreadyRead
+		}
+		if !sameTime || c.Unread != position.Unread || c.AppUnread != position.AppUnread {
 			return errInboxReadChanged
 		}
 		c.markRead()
 		return nil
 	})
 	switch {
+	case errors.Is(err, errInboxAlreadyRead):
+		writeJSON(w, 200, map[string]any{"read": 0})
 	case errors.Is(err, errInboxReadChanged):
 		writeJSON(w, 409, map[string]any{"error": err.Error()})
 	case err != nil:

@@ -742,6 +742,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/inbox/read" && method === "POST") {
       const cs = inboxConvs.filter((x) => body.ids.includes(x.id));
       const pos = body.if_current;
+      if (pos && cs.some((c) => c.last_at === pos.last_at && !c.unread && (c.app_unread || 0) <= pos.app_unread)) {
+        return json({ read: 0 });
+      }
       if (pos && !cs.some((c) => c.last_at === pos.last_at && (c.unread || 0) === pos.unread && (c.app_unread || 0) === pos.app_unread)) {
         return json({ error: "会话有新的未读状态，请重试" }, 409);
       }

@@ -10,12 +10,28 @@
   function bind(root, { data, api, draw, commit, toast }) {
     const pins = new Map(), reads = new Map();
     const conversation = (id) => data()?.convs.find((c) => c.id === id);
+    function cancelRead(id) {
+      const pending = reads.get(id);
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      reads.delete(id);
+      pending.close();
+    }
+
+    function pendingRead(c) {
+      const pending = reads.get(c.id);
+      if (pending && !samePosition(c, pending.pos)) {
+        cancelRead(c.id);
+        return null;
+      }
+      return pending;
+    }
+
     function present(r) {
       if (!r?.convs || (!pins.size && !reads.size)) return r;
       return { ...r, convs: r.convs.map((c) => {
         if (pins.has(c.id)) c = { ...c, pinned: pins.get(c.id) };
-        const p = reads.get(c.id);
-        return p && samePosition(c, p) ? asRead(c) : c;
+        return pendingRead(c) ? asRead(c) : c;
       }) };
     }
 
@@ -40,28 +56,28 @@
     }
 
     function read(c) {
-      if (!c.unread || reads.has(c.id)) return;
-      const p = position(c);
-      reads.set(c.id, p);
-      draw();
+      const current = conversation(c.id), pos = position(c);
+      if (!current || pendingRead(current) || !c.unread || !samePosition(current, pos)) return;
       const timer = setTimeout(async () => {
         try {
-          await api("/api/inbox/read", { body: { ids: [c.id], if_current: p } });
-          await commit(c.id, (current) => samePosition(current, p) ? asRead(current) : current);
+          await api("/api/inbox/read", { body: { ids: [c.id], if_current: pos } });
+          await commit(c.id, (current) => samePosition(current, pos) ? asRead(current) : current);
         } catch (err) {
-          toast(err.message, "attn");
+          if (reads.get(c.id) === pending) toast(err.message, "attn");
         } finally {
-          reads.delete(c.id);
+          if (reads.get(c.id) === pending) cancelRead(c.id);
           draw();
         }
       }, UNDO_MS);
-      toast(data()?.read_back?.[c.ext] ? `已标为已读 · 将同步${c.label}` : "已标为已读", "", {
+      const close = toast(data()?.read_back?.[c.ext] ? `已标为已读 · 将同步${c.label}` : "已标为已读", "", {
         ms: UNDO_MS, action: { label: "撤销", onClick: () => {
-          clearTimeout(timer);
-          reads.delete(c.id);
+          if (reads.get(c.id) === pending) cancelRead(c.id);
           draw();
         } },
       });
+      const pending = { pos, timer, close };
+      reads.set(c.id, pending);
+      draw();
     }
 
     function act(id, action, snapshot = conversation(id)) {
@@ -92,7 +108,8 @@
         touch.row.setPointerCapture(e.pointerId);
         root.querySelector("[data-inbox-search]:focus")?.blur();
       }
-      const maxRight = touch.conv.unread && !reads.has(touch.conv.id) ? SWIPE_MAX : 0;
+      const c = conversation(touch.conv.id);
+      const maxRight = c && !pendingRead(c) && touch.conv.unread ? SWIPE_MAX : 0;
       touch.item.classList.add("dragging");
       touch.item.style.setProperty("--inbox-swipe-x", Math.max(-SWIPE_MAX, Math.min(maxRight, dx)) + "px");
     });
@@ -123,7 +140,7 @@
       e.preventDefault();
     }, true);
 
-    return { present, act, tracking: () => !!touch?.row.isConnected };
+    return { present, act, cancelRead, tracking: () => !!touch?.row.isConnected };
   }
 
   window.collieInboxList = { bind };
