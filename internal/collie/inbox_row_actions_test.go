@@ -18,7 +18,7 @@ func TestInboxPinAndGuardedRead(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	post := func(handler http.HandlerFunc, path string, body any, status int) {
+	post := func(handler http.HandlerFunc, path string, body any, status int) string {
 		t.Helper()
 		data, err := json.Marshal(body)
 		if err != nil {
@@ -29,6 +29,7 @@ func TestInboxPinAndGuardedRead(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("%s: want %d, got %d: %s", path, status, w.Code, w.Body)
 		}
+		return w.Body.String()
 	}
 
 	post(h.s.inboxPin, "/api/inbox/pin", map[string]any{"id": c.ID}, 400)
@@ -52,6 +53,23 @@ func TestInboxPinAndGuardedRead(t *testing.T) {
 	post(h.s.inboxRead, "/api/inbox/read", body, 200)
 	if saved, _ := newExtStore(sp.db).conv(c.ID); !saved.Pinned || saved.Unread != 0 || saved.ReadBase != 2 {
 		t.Fatalf("guarded read changed pin or did not save: %+v", saved)
+	}
+
+	for _, tc := range []struct {
+		name      string
+		appUnread int
+	}{
+		{"opened in Collie", c.AppUnread},
+		{"read in the original app", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, ok := h.store.update(c.ID, func(c *InboxConv) { c.appRead(tc.appUnread, nil) }); !ok {
+				t.Fatal("could not update read state")
+			}
+			if got := post(h.s.inboxRead, "/api/inbox/read", body, 200); got != "{\"read\":0}\n" {
+				t.Fatalf("already read: %q", got)
+			}
+		})
 	}
 
 	post(h.s.inboxPin, "/api/inbox/pin", map[string]any{"id": c.ID, "pinned": false}, 200)

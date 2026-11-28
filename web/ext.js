@@ -387,7 +387,7 @@
       </nav>`;
   }
   // A channel's filters, with icons and how many chats each lists.
-  function subsHTML(p) {
+  function inboxFiltersHTML(p) {
     if (p.on || !p.ch) return "";
     const chip = ([k, l, pick, icon, mixed]) => {
       if (mixed && !p.ch.mixed) return "";
@@ -450,7 +450,7 @@
         ${channelsHTML(p, r, helpOpen)}
         <div class="inbox-col">
           ${search}
-          <div class="inbox-head">${subsHTML(p) || `<span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span>`}${readAll}</div>
+          <div class="inbox-head">${inboxFiltersHTML(p) || `<span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span>`}${readAll}</div>
           <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches)}</ul></div>
         </div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML(cur, detail, r?.trigger, opts.detailOpts)}</div>
@@ -702,5 +702,5 @@
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
   const known = () => Object.keys(icons).length > 0;
 
-  window.collieExt = { init, hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
+  window.collieExt = { init, hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
 })();

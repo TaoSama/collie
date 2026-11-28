@@ -394,6 +394,7 @@
     $("#toasts").append(t);
     syncToastPos();
     timer = setTimeout(close, ms ?? (action ? 6000 : kind === "attn" ? 5000 : 2600));
+    return close;
   }
 
   // ───────────────────────────── auth
@@ -3662,6 +3663,7 @@
     requestAnimationFrame(syncConvJumps);
   }
   function openInboxConv(id, pushStep = true) {
+    inboxList.cancelRead(id);
     const prevConv = (autoData.inbox?.convs || []).find((x) => x.id === id);
     const hadUnread = prevConv?.unread > 0 ? prevConv.unread : 0;
     const switching = id !== inboxCur;
@@ -3986,14 +3988,18 @@
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const atBottom = msgs && (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48);
       const prevTop = msgs ? msgs.scrollTop : 0;
-      if (sig !== body._sig && !typingSearch && !lockDock && !inboxList.tracking()) {
+      if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !inboxList.tracking()) {
+        drawInboxSearchRows(r, true);
+        body._inboxSearchSig = sig;
+      }
+      if ((sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking()) {
         // The list keeps its place while it shows the same channel, filter and query.
         const place = JSON.stringify([inboxChannel, inboxSubs[inboxChannel], inboxQuery]);
         const listTop = body._place === place ? body.querySelector(".inbox-list")?.scrollTop || 0 : 0;
         const focusedRow = active?.closest(".inbox-row");
         const focusedAction = active?.dataset.inboxRowAct;
         const neighbor = focusedRow?.parentElement.nextElementSibling || focusedRow?.parentElement.previousElementSibling;
-        body._sig = sig; body._dsig = dsig; body._place = place;
+        body._sig = sig; body._inboxSearchSig = null; body._dsig = dsig; body._place = place;
         body.innerHTML = collieExt.inboxHTML(r, inboxCur, inboxDetail, inboxChannel, inboxSubs[inboxChannel], {
           query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen, detailOpts: dOpts,
         });
@@ -5200,8 +5206,8 @@
       busy(b, false);
     }
   });
-  function drawInboxSearchRows() {
-    const r = inboxList.present(autoData.inbox), ul = $("#inbox-rows");
+  function drawInboxSearchRows(r = inboxList.present(autoData.inbox), syncFilters = false) {
+    const ul = $("#inbox-rows");
     if (!ul || !r) return;
     const sub = inboxSubs[inboxChannel];
     ul.innerHTML = collieExt.inboxListRowsHTML(r, inboxCur, inboxChannel, sub, inboxQuery, inboxSearchMatches);
@@ -5209,6 +5215,13 @@
     $("#auto-body .inbox-search-cnt").textContent = String(shown.length);
     $("#auto-body .inbox-search-meta").hidden = !inboxQuery.trim();
     $("#auto-body [data-inbox-read-all]").disabled = !shown.some((c) => c.unread > 0);
+    const filtersHTML = syncFilters && collieExt.inboxFiltersHTML(collieExt.inboxPlace(r, inboxChannel, sub));
+    const filters = filtersHTML && $("#auto-body .inbox-chips");
+    if (filters) {
+      const left = filters.scrollLeft;
+      filters.outerHTML = filtersHTML;
+      $("#auto-body .inbox-chips").scrollLeft = left;
+    }
   }
   async function refreshInboxSearch() {
     const query = inboxQuery.trim();

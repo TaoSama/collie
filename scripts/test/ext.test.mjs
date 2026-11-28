@@ -141,6 +141,47 @@ test("inbox pinned shows both read and unread chats in the active channel", () =
   assert.deepEqual(filters, ["", "pinned", "unread", "dm", "at", "group"]);
 });
 
+test("pinning old messages keeps the order in All, Unread, and Pinned", () => {
+  const convs = [
+    { id: "new", ext: "larkx", unread: 1, last_at: "2026-11-28T10:00:00Z" },
+    { id: "recent", ext: "larkx", pinned: true, last_at: "2026-11-28T09:00:00Z" },
+    { id: "old", ext: "larkx", pinned: true, unread: 1, last_at: "2026-11-20T10:00:00Z" },
+  ];
+  const list = (sub) => Array.from(ext.inboxShown({ convs }, "larkx", sub), (c) => c.id);
+  assert.deepEqual(list(""), ["new", "recent", "old"]);
+  assert.deepEqual(list("unread"), ["new", "old"]);
+  assert.deepEqual(list("pinned"), ["recent", "old"]);
+});
+
+test("redrawing rows during search refreshes the pin and unread counts", () => {
+  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const start = app.indexOf("  function drawInboxSearchRows(");
+  const end = app.indexOf("  async function refreshInboxSearch(", start);
+  const rows = {}, readAll = {}, count = {}, meta = {}, filters = { scrollLeft: 4 };
+  const elements = {
+    "#inbox-rows": rows, "#auto-body .inbox-search-cnt": count, "#auto-body .inbox-search-meta": meta,
+    "#auto-body [data-inbox-read-all]": readAll, "#auto-body .inbox-chips": filters,
+  };
+  const draw = vm.runInNewContext(app.slice(start, end) + "\ndrawInboxSearchRows", {
+    $: (p) => { assert.ok(p in elements, p); return elements[p]; },
+    collieExt: ext, inboxChannel: "larkx", inboxSubs: {}, inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
+  });
+  const chat = { id: "1", chat: "1", ext: "larkx", name: "匹配", unread: 1 };
+  draw({ convs: [chat] }, true);
+  assert.match(rows.innerHTML, /class="row inbox-row unread"/);
+  assert.equal(readAll.disabled, false);
+  draw({ convs: [{ ...chat, pinned: true, unread: 0 }] }, true);
+  assert.match(rows.innerHTML, /aria-label="已置顶"/);
+  assert.doesNotMatch(rows.innerHTML, /class="row inbox-row unread"/);
+  assert.match(filters.outerHTML, /data-inbox-sub="pinned".*inbox-nav-n">1</);
+  assert.match(filters.outerHTML, /data-inbox-sub="unread".*inbox-nav-n">0</);
+  assert.equal(count.textContent, "1");
+  assert.equal(readAll.disabled, true);
+  draw({ convs: [chat] }, true);
+  assert.match(filters.outerHTML, /data-inbox-sub="pinned".*inbox-nav-n">0</);
+  assert.equal(readAll.disabled, false);
+});
+
 test("a direct chat with a bot is labelled bot, not 私聊, in the list and the open chat", () => {
   const bot = { id: "larkx:b1", ext: "larkx", chat: "b1", label: "飞书", name: "会议纪要助手", kind: "dm", tags: ["bot"], unread: 1, preview: "纪要已生成", last_at: "2026-11-27T16:10:00+08:00" };
   assert.match(ext.inboxListRowsHTML({ convs: [bot] }, "", "larkx", "", ""), /title="飞书 · bot"/);
