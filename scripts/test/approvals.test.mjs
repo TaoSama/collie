@@ -4,6 +4,16 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const markdown = readFileSync(new URL("../../web/markdown.js", import.meta.url), "utf8");
+const window = {};
+vm.runInNewContext(markdown, { window });
+const { esc } = window.collieMarkdown;
+
+function loadMarkRenderer(globals = {}) {
+  const ctx = vm.createContext({ esc, ...globals });
+  vm.runInContext(fragment("  function approvalMarkHTML(", "\n  }\n") + "\n  }", ctx);
+  return ctx;
+}
 function fragment(start, end) {
   const from = app.indexOf(start);
   const to = app.indexOf(end, from + start.length);
@@ -12,19 +22,38 @@ function fragment(start, end) {
 }
 
 test("parsed choices wait for a signature without offering a raw Enter", () => {
-  const ctx = vm.createContext({
+  const ctx = loadMarkRenderer({
     readDialog: () => ({ q: "Proceed?", blocks: [] }),
-    esc: (value) => String(value), showRaw: false, title: () => "agent",
+    showRaw: false, title: () => "agent",
   });
-  vm.runInContext(fragment("  function approvalMarkHTML(", "\n  }\n") + "\n  }", ctx);
   for (const name of ["askHTML", "superAskHTML"]) {
     vm.runInContext(fragment(`  function ${name}(`, "\n  }\n") + "\n  }", ctx);
     const where = name === "askHTML" ? "agent" : { pane_id: "w1:p1" };
     assert.doesNotMatch(ctx[name]({ choices: [{ label: "Yes" }] }, where, ""), /data-k="enter"/);
     const fallback = ctx[name]({ choices: [] }, where, "");
     assert.match(fallback, /data-k="enter"/);
-    assert.match(fallback, /data-tone="attn">需要确认 · 类型不明</);
+    assert.match(fallback, /class="pill approval-mark attn">需要确认 · 类型不明</);
   }
+});
+
+test("approval mark uses status tones and escapes its content", () => {
+  const { approvalMarkHTML } = loadMarkRenderer();
+  assert.match(approvalMarkHTML({ label: "<rm> & sudo", tone: "danger" }), /class="pill approval-mark bad">&lt;rm&gt; &amp; sudo</);
+  assert.match(approvalMarkHTML({ label: "Hooks · 全局", tone: "ok" }), /class="pill approval-mark ok">Hooks · 全局</);
+  assert.match(approvalMarkHTML({ label: "未知", tone: 'attn" title="extra' }), /attn&quot; title=&quot;extra/);
+});
+
+test("Router shows the unknown mark on the existing unreadable-dialog card", () => {
+  const pane = "w1:p1";
+  const ctx = loadMarkRenderer({
+    state: { agents: [{ pane_id: pane, status: "blocked", kind: "claude", cwd: "/project" }] },
+    superAsks: new Map([[pane, { a: null, at: Date.now() }]]),
+    title: () => "worker", isLocalRouter: () => false, KIND_LABEL: { claude: "Claude" }, tilde: (cwd) => cwd,
+    html: "",
+  });
+  vm.runInContext(fragment("    const needs = state.agents.filter", "    renderPendingBar();"), ctx);
+  assert.match(ctx.html, /href="#\/p\/w1%3Ap1"/);
+  assert.match(ctx.html, /class="pill approval-mark attn">需要确认 · 类型不明</);
 });
 
 for (const box of ["#live", "#super-thread"]) {

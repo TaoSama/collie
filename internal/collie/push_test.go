@@ -47,7 +47,10 @@ func newPushService(t *testing.T) *pushService {
 			return
 		}
 		var n pushNote
-		if err := json.Unmarshal(ps.decrypt(body), &n); err != nil {
+		// Notification payloads must not carry display-only approval metadata.
+		dec := json.NewDecoder(bytes.NewReader(ps.decrypt(body)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&n); err != nil {
 			t.Errorf("payload: %v", err)
 		}
 		ps.got = append(ps.got, n)
