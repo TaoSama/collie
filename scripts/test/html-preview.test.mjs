@@ -15,6 +15,10 @@ const contentTypes = {
   html: "text/html; charset=utf-8", js: "application/javascript", css: "text/css",
   png: "image/png", svg: "image/svg+xml", webp: "image/webp", woff2: "font/woff2",
 };
+const quoteFixture = `<!doctype html><meta charset="utf-8">
+<style>body { margin: 4px; } #scroll { height: 130px; overflow: auto; }</style>
+<span id="quote">Selection at the top</span>
+<div id="scroll"><div style="height:20px"></div><span id="inner">Selection within the scroller</span><div style="height:350px"></div></div>`;
 const fixture = `<!doctype html><meta charset="utf-8">
 <p id="result"></p>
 <button id="external" onclick="location.href='https://outside.test/navigation'">外部导航</button>
@@ -49,7 +53,7 @@ test("HTML reports use the Collie reader and isolate their scripts", { skip: !en
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   try {
     for (const [name, mobile, viewport] of [
-      ["desktop", false, { width: 1360, height: 870 }],
+      ["desktop", false, { width: 1440, height: 900 }],
       ["mobile", true, { width: 390, height: 844 }],
     ]) {
       const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce", serviceWorkers: "block" });
@@ -109,6 +113,103 @@ test("HTML reports use the Collie reader and isolate their scripts", { skip: !en
         await closeFile(page);
         assert.equal(await page.locator("#fv-body iframe").count(), 0);
 
+        report = quoteFixture;
+        await link(htmlPath).click();
+        const quoteFrame = reportFrame(page, "#fv-body");
+        const toolbar = page.getByRole("toolbar", { name: "选中的原文" });
+        await selectText(quoteFrame.locator("#inner"));
+        await toolbar.waitFor();
+        await quoteFrame.locator("#scroll").evaluate(el => { el.scrollTop = 100; });
+        await toolbar.waitFor({ state: "hidden" });
+        await quoteFrame.locator("#scroll").evaluate(el => { el.scrollTop = 0; });
+        await toolbar.waitFor();
+
+        await selectText(quoteFrame.locator("#quote"));
+        await toolbar.getByText("第 3 行（按原文匹配）").waitFor();
+        const panelBox = await page.locator("#fv-body").boundingBox(), toolbarBox = await toolbar.boundingBox();
+        assert.ok(panelBox && toolbarBox);
+        if (!mobile) {
+          assert.ok(toolbarBox.x >= panelBox.x && toolbarBox.x + toolbarBox.width <= panelBox.x + panelBox.width);
+          assert.ok(toolbarBox.y >= panelBox.y && toolbarBox.y < panelBox.y + 100);
+        } else assert.ok(toolbarBox.y + toolbarBox.height > viewport.height - 40);
+        if (screenshots) await page.screenshot({ path: join(screenshots, `${name}-single-file-top-quote.png`), animations: "disabled" });
+        await page.evaluate(() => {
+          const base = window.fetch.bind(window);
+          window.quoteRequests = [];
+          window.fetch = async (input, opts) => {
+            const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
+            const response = await base(input, opts);
+            if (path === "/api/file" || path === "/api/super/say") window.quoteRequests.push({
+              path, method: opts?.method, empty: response.body === null,
+            });
+            return response;
+          };
+        });
+        await toolbar.getByRole("button", { name: "引用到输入框" }).click();
+        if (mobile) await page.getByRole("button", { name: "回去写意见" }).click();
+        const note = page.locator("#super-composer .qd-note").first();
+        if (mobile) assert.ok(await note.evaluate(el => parseFloat(getComputedStyle(el).fontSize) >= 16));
+        await note.fill("Keep this draft");
+        await note.press("Enter");
+        await note.press("Control+Enter");
+        assert.equal(await note.inputValue(), "Keep this draft");
+        assert.deepEqual(await page.evaluate(() => window.quoteRequests), []);
+        report = quoteFixture.replace("Selection at the top", "Selection at the TOP");
+        await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+        await page.waitForFunction(() => window.quoteRequests.length);
+        assert.deepEqual(await page.evaluate(() => window.quoteRequests), [{ path: "/api/file", method: "HEAD", empty: true }]);
+        const record = page.locator("#super-composer .qd-it");
+        await record.getByText(/文件在你引用后更新了/).waitFor();
+        assert.match(await record.locator(".qd-q").textContent(), /Selection at the top/);
+
+        report = quoteFixture;
+        if (mobile) await link(htmlPath).click();
+        const quotePopup = page.waitForEvent("popup");
+        await page.getByRole("link", { name: "在浏览器中打开" }).click();
+        const wide = await quotePopup;
+        await selectText(reportFrame(wide, "#rv-body").locator("#quote"));
+        await wide.getByRole("button", { name: "引用到输入框" }).click();
+        await wide.getByText("已引用到原标签页的输入框").waitFor();
+        await page.locator("#super-composer .qd-note").nth(1).waitFor({ state: "attached" });
+        await wide.close();
+        await closeFile(page);
+
+        if (!mobile) {
+          const cold = await context.newPage();
+          await cold.goto(home + "#/p/w5:p1");
+          await cold.locator("#thread .msg.user").first().waitFor();
+          await cold.evaluate((path) => {
+            const root = document.querySelector("#thread .msg.user");
+            const link = Object.assign(document.createElement("a"), { href: "#", className: "fpath", textContent: "打开 HTML" });
+            link.dataset.path = path;
+            root.append(link);
+            const base = window.fetch.bind(window);
+            const ready = new Promise(resolve => { window.releaseWorkerMachine = resolve; });
+            window.fetch = async (input, opts) => {
+              const response = await base(input, opts);
+              if (new URL(input instanceof Request ? input.url : input, location.href).pathname !== "/api/super/settings") return response;
+              await ready;
+              const settings = await response.json();
+              settings.settings.worker_machine = "macbook";
+              return Response.json(settings);
+            };
+          }, htmlPath);
+          await cold.locator("#thread a.fpath").click();
+          await selectText(reportFrame(cold, "#fv-body").locator("#quote"));
+          await cold.getByRole("button", { name: "引用到输入框" }).click();
+          await cold.locator("#composer .qd-note").fill("Moved note");
+          await cold.locator(".qt-to").click();
+          await cold.locator('.qt-menu [data-feedback="collie"]').click();
+          await cold.evaluate(() => window.releaseWorkerMachine());
+          await cold.waitForFunction(() => document.querySelector("#t-machine").value === "macbook");
+          const moved = cold.locator("#super-composer .qd-note");
+          await moved.waitFor();
+          assert.equal(await moved.inputValue(), "Moved note");
+          assert.equal(await cold.locator("#composer .qd-note").count(), 0);
+          if (screenshots) await cold.screenshot({ path: join(screenshots, "desktop-cold-feedback-target.png"), animations: "disabled" });
+          await cold.close();
+        }
+
         report = fixture;
         const hash = "#/file?" + new URLSearchParams({ path: htmlPath, machine: "" });
         for (const selector of ["#external", "#same-origin"]) {
@@ -155,4 +256,15 @@ async function reportControls(frame) {
 async function closeFile(page) {
   await page.locator("#file-view [data-fv-close]:visible").first().click();
   await page.locator("#file-view").waitFor({ state: "hidden" });
+}
+
+
+async function selectText(locator) {
+  await locator.evaluate(el => {
+    const selection = el.ownerDocument.getSelection();
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(el);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  });
 }

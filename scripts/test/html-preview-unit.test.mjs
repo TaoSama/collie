@@ -23,7 +23,7 @@ function viewer(options = {}) {
     quoteSelection: { clear() {} }, closeFeedbackMenu() {}, feedbackContext: () => "",
     feedbackOrigin: "", feedbackTarget: "", wideFeedback: null,
     feedbackFileLink: (path, machine) => ctx.wideFileHash(path, machine),
-    drawFeedback() {}, initQuoteFile() {},
+    drawFeedback() {}, initQuoteFile() {}, loadTargetDefault() {},
     readQuoteFile: async (f) => ({ text: f.blob ? await f.blob.text() : "", version: "" }),
     collieHTMLSelection: { bridge: () => '<script>bridge</script>' },
     state: { machines: [{ id: "other", online: true }] },
@@ -173,7 +173,8 @@ test("the preview API cannot choose an executable or foreign frame URL", async (
 test("report bytes go only to the scripts-only sandbox of the trusted viewer", () => {
   const { ctx } = viewer();
   const body = ctx.$("#fv-body");
-  ctx.renderHTMLFile(body, html, { version: "3f9a1c2" });
+  const cur = { version: "3f9a1c2" };
+  ctx.renderHTMLFile(body, html, cur);
   const frame = body.frame, report = {};
   assert.equal(frame.src, "html-viewer.html");
   frame.contentDocument = {
@@ -185,6 +186,8 @@ test("report bytes go only to the scripts-only sandbox of the trusted viewer", (
   assert.equal(report.srcdoc, undefined);
   frame.load();
   assert.equal(report.srcdoc, html + "<script>bridge</script>");
+  assert.equal(cur.frame, frame);
+  assert.equal(cur.report, report);
 
   ctx.renderHTMLFile(body, html, { version: "3f9a1c2" });
   const detached = body.frame;
@@ -202,4 +205,22 @@ test("a new hub uses the single-file route when its node lacks preview leases", 
   assert.equal(JSON.parse(requests[0].init.body).machine, "node");
   assert.equal(requests[1].url.pathname, "/api/file");
   assert.deepEqual(Object.fromEntries(requests[1].url.searchParams), { path, as: "html", machine: "node" });
+});
+
+
+test("version polling uses a routed HEAD and reads no response body", async () => {
+  const { ctx, requests } = viewer();
+  ctx.setHubs([hub]);
+  ctx.findReport = () => ({
+    ok: true, headers: new Headers({ "X-File-Kind": "html", "X-File-Version": "3f9a1c2" }),
+    blob() { assert.fail("metadata check read the body"); },
+  });
+  assert.equal((await ctx.fetchFile(path, "node!remote", { versionOnly: true })).version, "3f9a1c2");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url.host, "remote.example");
+  assert.equal(requests[0].url.pathname, "/api/file");
+  assert.equal(requests[0].url.searchParams.get("machine"), "node");
+  assert.equal(requests[0].init.method, "HEAD");
+  ctx.findReport = () => documentReport();
+  assert.equal(await ctx.fetchFile(path, "node!remote", { versionOnly: true }), null);
 });

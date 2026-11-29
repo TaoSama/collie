@@ -3301,14 +3301,19 @@
   // "派到": where this message's work runs. Shows the defaults from
   // 自动化 → 设置 (read again whenever this view opens); target holds only
   // what was picked here, so a message never carries a stale default.
-  let target = null, targetDefault = null;
+  let target = null, targetDefault = null, targetDefaultRequest;
+  function loadTargetDefault(fresh = false) {
+    if (targetDefaultRequest) return targetDefaultRequest;
+    if (targetDefault && !fresh) return Promise.resolve();
+    targetDefaultRequest = api("/api/super/settings").then(({ settings: s }) => {
+      targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
+    }).catch(() => {
+      targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
+    }).finally(() => { targetDefaultRequest = null; });
+    return targetDefaultRequest;
+  }
   async function renderTarget(fresh) {
-    if (!targetDefault || fresh) {
-      try {
-        const s = (await api("/api/super/settings")).settings;
-        targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
-      } catch { targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" }; }
-    }
+    await loadTargetDefault(fresh);
     // What was picked here over the defaults: picking only an agent leaves the
     // computer at its default, not unset.
     const t = targetNow();
@@ -8998,18 +9003,22 @@
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
   }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
-  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false } = {}) {
+  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
-    if (isHTML && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal);
+    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : "";
     const q = `/api/file?path=${encodeURIComponent(path)}${as}`;
     // Shrinking only saves the network: from this computer the original is quicker.
-    let res = isImage ? await directFile(machine, q.replace("&as=thumb", "&as=image"), signal) : null;
+    let res = isImage && !versionOnly ? await directFile(machine, q.replace("&as=thumb", "&as=image"), signal) : null;
     if (!res) {
       const hub = isHTML && hubOf(machine || "");
       if (isHTML && machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
       const r = routeReq(q + (machine ? "&machine=" + encodeURIComponent(machine) : ""), undefined, isHTML ? hub || false : undefined);
-      res = await fetch(r.url, { headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+      res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
+    }
+    if (versionOnly) {
+      const kind = res.headers.get("X-File-Kind"), version = res.headers.get("X-File-Version");
+      return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
     }
     if (res.status === 404) return null;
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || "打不开这个文件"); }
@@ -9219,6 +9228,7 @@
     const frame = document.createElement("iframe");
     frame.className = "fv-html-sandbox";
     frame.title = "HTML 报告";
+    cur.frame = frame;
     if (previewURL) {
       cur.report = frame;
       cur.scopedHTML = true;
@@ -9248,6 +9258,7 @@
     const context = origin || feedbackContext();
     if (feedbackOrigin !== context) feedbackTarget = context;
     feedbackOrigin = context;
+    loadTargetDefault();
     body.classList.remove("is-code");
     const isHTML = HTML_EXT.test(path), initMachine = fileContextMachine();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine) });
@@ -9424,6 +9435,9 @@
     }
     return null;
   }
+  async function prepareFeedback(...ids) {
+    if (ids.some((id) => id === "collie" || id.startsWith("run:"))) await loadTargetDefault();
+  }
   const feedbackDraft = (t) => t?.form._draftFor(t.scope, t.node);
   const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
   quoteTargetRow.className = "qt-row";
@@ -9477,12 +9491,15 @@
     quoteTargetMenu.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - quoteTargetMenu.offsetHeight - 8)) + "px";
     ($('[aria-pressed="true"]', quoteTargetMenu) || $("button", quoteTargetMenu))?.focus({ preventScroll: true });
   });
-  quoteTargetMenu.addEventListener("click", (e) => {
+  quoteTargetMenu.addEventListener("click", async (e) => {
     const nextId = e.target.closest("[data-feedback]")?.dataset.feedback;
     if (!nextId) return;
     closeFeedbackMenu(true);
     if (nextId === feedbackTarget) return;
-    const prev = describeFeedback(feedbackTarget), next = describeFeedback(nextId);
+    const seq = fileSeq, previous = feedbackTarget;
+    await prepareFeedback(previous, nextId);
+    if (seq !== fileSeq || feedbackTarget !== previous) return;
+    const prev = describeFeedback(previous), next = describeFeedback(nextId);
     if (!next) return;
     const from = feedbackDraft(prev), to = feedbackDraft(next);
     const moved = from?.quotes || [];
@@ -9541,10 +9558,11 @@
     drawFeedback();
     if (narrow() || fromWide) showFeedbackToast(`已引用${fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
     else focusFeedback(t, q.id);
-    refreshFeedback();
   }
-  const sendFeedback = fileQuotes.relay(feedbackTab, (q, id) => {
+  const sendFeedback = fileQuotes.relay(feedbackTab, async (q, id, until) => {
     if (!booted || $("#app").hidden || view === "file" || typeof id !== "string" || !fileQuotes.validQuote(q)) return false;
+    await prepareFeedback(id);
+    if (Date.now() >= until || $("#app").hidden || view === "file") return false;
     const t = describeFeedback(id);
     if (!t) return false;
     addFeedback(q, t, true);
@@ -9567,7 +9585,10 @@
         }
         return;
       }
-      const t = describeFeedback(feedbackTarget);
+      const seq = fileSeq, id = feedbackTarget;
+      await prepareFeedback(id);
+      if (seq !== fileSeq || feedbackTarget !== id) return;
+      const t = describeFeedback(id);
       if (!t) throw new Error("请选择意见发到哪个会话");
       addFeedback(q, t);
     },
@@ -9637,10 +9658,8 @@
     try {
       await Promise.all([...files.values()].map(async (q) => {
         try {
-          const f = await fetchFile(q.path, q.machine, { signal: AbortSignal.timeout(5000), singleHTML: true });
-          if (!f || (f.kind !== "text" && f.kind !== "html")) return;
-          const latest = await quoteVersion(f);
-          if (latest) updateFeedbackVersion(q, latest);
+          const result = await fetchFile(q.path, q.machine, { signal: AbortSignal.timeout(5000), versionOnly: true });
+          if (result) updateFeedbackVersion(q, result.version);
         } catch (err) { console.debug("检查引用版本：", err.message); }
       }));
     } finally { feedbackChecking = false; }

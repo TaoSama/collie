@@ -23,13 +23,22 @@
     return { a: found.i + 1, b: end < 0 ? found.i + 1 : end + 1 };
   }
 
-  function reportSelection(max, toTop) {
+  function reportSelection(max, singleFile) {
     let timer;
     function report() {
-      const selection = getSelection(), text = selection.toString().trim().slice(0, max);
-      const target = toTop ? top : parent;
-      if (!text) { target.postMessage({ type: "collie-file-selection", selection: null }, "*"); return; }
-      const rect = selection.getRangeAt(0).getBoundingClientRect();
+      const selection = getSelection(), text = selection?.toString().trim().slice(0, max);
+      const target = singleFile ? parent.parent : parent;
+      if (!text || !selection.rangeCount) { target.postMessage({ type: "collie-file-selection", selection: null }, "*"); return; }
+      const range = selection.getRangeAt(0), rect = range.getBoundingClientRect();
+      for (let el = range.commonAncestorContainer.nodeType === 1 ? range.commonAncestorContainer : range.commonAncestorContainer.parentElement; el && el !== document.body; el = el.parentElement) {
+        const { overflowY } = getComputedStyle(el);
+        if (!/^(auto|scroll|hidden|clip)$/.test(overflowY)) continue;
+        const bounds = el.getBoundingClientRect();
+        if (rect.bottom <= bounds.top || rect.top >= bounds.bottom) {
+          target.postMessage({ type: "collie-file-selection", selection: null }, "*");
+          return;
+        }
+      }
       let heading = "";
       for (const h of document.querySelectorAll("h1,h2,h3,h4,h5,h6")) {
         if (h.contains(selection.anchorNode) || h.compareDocumentPosition(selection.anchorNode) & Node.DOCUMENT_POSITION_FOLLOWING) {
@@ -40,10 +49,10 @@
         left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom } }, "*");
     }
     document.addEventListener("selectionchange", () => { clearTimeout(timer); timer = setTimeout(report, 90); });
-    document.addEventListener("scroll", report, { passive: true });
+    document.addEventListener("scroll", report, { capture: true, passive: true });
   }
 
-  const bridge = (toTop) => `<script>(${reportSelection.toString()})(${MAX}, ${toTop});<\/script>`;
+  const bridge = (singleFile) => `<script>(${reportSelection.toString()})(${MAX}, ${singleFile});<\/script>`;
   const validSelection = (s) => s && typeof s.text === "string" && s.text.trim() && s.text.length <= MAX &&
     [s.left, s.top, s.right, s.bottom].every(Number.isFinite);
   const headingOf = (s) => typeof s.heading === "string" ? s.heading.slice(0, 180).replace(/[\r\n]+/g, " ") : "";

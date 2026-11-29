@@ -44,3 +44,20 @@ test("HTML uses a unique source match and falls back for generated or ambiguous 
   assert.equal(matchHTML(html, "同样的话").a, 0);
   assert.equal(matchHTML(html, "渲染后才生成").a, 0);
 });
+
+test("the single-file bridge reaches the viewer's host and handles an empty range on nested scroll", () => {
+  const { bridge } = context.window.collieHTMLSelection;
+  const messages = [], listeners = new Map();
+  vm.runInNewContext(bridge(true).slice("<script>".length, -"</script>".length), {
+    getSelection: () => ({ toString: () => "text", rangeCount: 0, getRangeAt() { assert.fail("no selection range"); } }),
+    document: { addEventListener: (name, fn, options) => listeners.set(name, { fn, options }) },
+    parent: { parent: { postMessage: (message) => messages.push(message) } },
+    top: { postMessage() { assert.fail("the viewer host is not necessarily the top window"); } },
+  });
+  const { fn, options } = listeners.get("scroll");
+  assert.equal(options.capture, true);
+  fn();
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].type, "collie-file-selection");
+  assert.equal(messages[0].selection, null);
+});

@@ -110,3 +110,10 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 #fv-path:has(+ .qt-row:not([hidden])) { border-bottom: 0; }
 .qt-row { border-bottom: var(--bw) solid var(--line); }
 .qt-menu .name, .qt-menu .sub { display: block; }
+
+:root[data-theme="dark"] .qt-to img, :root[data-theme="dark"] .qt-menu img { filter: invert(1); }
+@media (pointer: coarse) {
+  .qd-note { font-size: max(16px, var(--fs-lead)) !important; }
+  .qd-src button { position: relative; }
+  .qd-src button::after { content: ""; position: absolute; inset: -10px; }
+}

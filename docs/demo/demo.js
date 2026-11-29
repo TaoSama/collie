@@ -949,19 +949,30 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const downloadName = b.type === "image/webp" ? baseName.replace(/\.[^.]+$/, "") + ".webp" : baseName;
         return new Response(b, { headers: { "X-File-Kind": dl ? "download" : "image", "X-File-Size": String(b.size), "X-File-Path": encodeURIComponent(fp), ...dlHead(downloadName) } });
       }
+      const textFile = async (text, path, kind = "text") => {
+        const blob = new Blob([text]);
+        const headers = { "Content-Type": "application/octet-stream", "X-File-Kind": dl ? "download" : kind,
+          "X-File-Size": String(blob.size), "X-File-Path": encodeURIComponent(path), ...dlHead(path.split("/").pop()) };
+        if (method === "HEAD") {
+          const version = await window.collieFileQuotes.version(blob);
+          if (version) headers["X-File-Version"] = version;
+          return new Response(null, { headers });
+        }
+        return new Response(blob, { headers });
+      };
       if (/bench-pagination\.html$/i.test(fp)) {
         const html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
         const isHtml = !dl && q.get("as") === "html";
-        return new Response(html, { headers: { "Content-Type": "application/octet-stream", "X-File-Kind": dl ? "download" : (isHtml ? "html" : "text"), "X-File-Size": String(new Blob([html]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/bench-pagination.html"), ...dlHead("bench-pagination.html") } });
+        return textFile(html, "~/code/shop-api/bench-pagination.html", isHtml ? "html" : "text");
       }
       if (!mach && /perf-audit-v1\.4\.md$/.test(fp)) {
-        return new Response(perfAuditMd, { headers: { "X-File-Kind": dl ? "download" : "text", "X-File-Size": String(new Blob([perfAuditMd]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/docs/perf-audit-v1.4.md"), ...dlHead("perf-audit-v1.4.md") } });
+        return textFile(perfAuditMd, "~/code/shop-api/docs/perf-audit-v1.4.md");
       }
       if (mach === "macbook" && /CHANGELOG\.md$/.test(fp)) {
-        return new Response(changelog, { headers: { "X-File-Kind": dl ? "download" : "text", "X-File-Size": String(new Blob([changelog]).size), "X-File-Path": encodeURIComponent("~/code/shop-web/CHANGELOG.md"), ...dlHead("CHANGELOG.md") } });
+        return textFile(changelog, "~/code/shop-web/CHANGELOG.md");
       }
       if (!mach && /(?:internal\/orders\/)?list\.go$/.test(fp)) {
-        return new Response(ordersListGo, { headers: { "X-File-Kind": dl ? "download" : "text", "X-File-Size": String(new Blob([ordersListGo]).size), "X-File-Path": encodeURIComponent("~/code/shop-api/internal/orders/list.go"), ...dlHead("list.go") } });
+        return textFile(ordersListGo, "~/code/shop-api/internal/orders/list.go");
       }
       return json({ error: "找不到这个文件" }, 404);
     }
