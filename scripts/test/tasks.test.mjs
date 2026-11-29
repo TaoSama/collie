@@ -114,9 +114,14 @@ test("a message being sent only clears explicit pending items it quotes", () => 
 
 function taskLoader() {
   let now = 60000;
-  const requests = [];
+  const requests = [], timeouts = [];
   const panel = vm.createContext({
     Date: { now: () => now },
+    AbortSignal: { timeout(ms) {
+      const controller = new AbortController();
+      timeouts.push({ ms, controller });
+      return controller.signal;
+    } },
     TASK_REFRESH_MS: 10000,
     view: "collie",
     taskAuthenticated: false,
@@ -131,11 +136,15 @@ function taskLoader() {
     taskReminder: { open: false },
     setInterval: () => {},
     taskPanelHTML: () => panel.taskFiles?.[0] ?? panel.taskErr ?? "",
-    api: (path) => new Promise((resolve, reject) => requests.push({ path, resolve, reject })),
+    api: (path, { signal }) => new Promise((resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      requests.push({ path, resolve, reject });
+    }),
   });
   vm.runInContext(appSection("  function renderTaskPanel(", "  function editTaskReminder(") +
-    appSection("  function toggleTaskPanel(", "  taskBtn.addEventListener("), panel);
-  return { panel, requests, advance: (ms) => { now += ms; } };
+    appSection("  function toggleTaskPanel(", "  taskBtn.addEventListener(") +
+    appSection("  const isOpenTask =", "  // A task names the workers") + "\nthis.isOpenTask = isOpenTask;", panel);
+  return { panel, requests, timeouts, advance: (ms) => { now += ms; } };
 }
 
 test("task prefetch shares the first click and serves a fresh reopen without fetching", async () => {
@@ -201,4 +210,57 @@ test("opening after a failed task prefetch retries immediately", async () => {
   requests[1].resolve({ files: ["online"] });
   await panel.taskLoad;
   assert.equal(panel.taskPanel.innerHTML, "online");
+});
+
+test("task refresh can retry after a timeout or a bad successful response", async () => {
+  const { panel, requests, timeouts } = taskLoader();
+  panel.toggleTaskPanel(true);
+  assert.equal(timeouts[0].ms, panel.TASK_REFRESH_MS);
+  timeouts[0].controller.abort(new Error("timeout"));
+  await panel.taskLoad;
+  assert.equal(panel.taskLoad, null);
+  assert.equal(panel.taskPanel.innerHTML, "timeout");
+
+  panel.toggleTaskPanel(false);
+  panel.toggleTaskPanel(true);
+  requests[1].resolve(null);
+  await panel.taskLoad;
+  assert.equal(panel.taskLoad, null);
+  assert.match(panel.taskErr, /null/);
+
+  panel.toggleTaskPanel(false);
+  panel.toggleTaskPanel(true);
+  requests[2].resolve({ files: ["recovered"] });
+  await panel.taskLoad;
+  assert.equal(panel.taskPanel.innerHTML, "recovered");
+});
+
+test("an active task edit invalidates the snapshot and detaches an older refresh", async () => {
+  const { panel, requests } = taskLoader();
+  panel.taskAuthenticated = true;
+  panel.prefetchTasks();
+  requests[0].resolve({ files: ["old snapshot"] });
+  await panel.taskLoad;
+
+  panel.view = "auto";
+  const beforeEdit = panel.loadTasks(true);
+  panel.taskMemoryChanged("notes/note.md");
+  panel.taskMemoryChanged("tasks/done/archived.md");
+  assert.equal(panel.taskFiles[0], "old snapshot");
+  assert.equal(panel.taskLoad, beforeEdit);
+
+  panel.taskMemoryChanged("tasks/a.md");
+  assert.equal(panel.taskFiles, null);
+  assert.equal(panel.taskLoad, null);
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ files: ["old response"] });
+  await beforeEdit;
+  assert.equal(panel.taskFiles, null);
+
+  panel.view = "collie";
+  panel.prefetchTasks();
+  panel.toggleTaskPanel(true);
+  requests[2].resolve({ files: ["after edit"] });
+  await panel.taskLoad;
+  assert.equal(panel.taskPanel.innerHTML, "after edit");
 });
