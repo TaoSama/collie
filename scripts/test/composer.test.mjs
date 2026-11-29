@@ -15,6 +15,7 @@ function section(start, end) {
   return app.slice(first, last);
 }
 const source = [
+  section("  const DRAFT_CHANGE =", "  // One column: phones,"),
   section("  function offerReload()", "  // ───────────────────────────── other hubs"),
   section("  function bindFiles(", "  // Images a Collie message"),
   section("  const draftStorage =", '  bindComposer($("#composer")'),
@@ -46,7 +47,7 @@ const file = (name) => ({ name, type: "text/plain", size: 2 });
 const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" + name }) });
 
 function composer({
-  send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null,
+  send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null, readDraft = (records, key) => records.get(key), onEmpty = null,
 } = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   form.id = "composer";
@@ -68,7 +69,8 @@ function composer({
     form, input, document,
     drawFeedback() {},
     describeFeedback: () => null, feedbackContext: () => "",
-    send, console,
+    send, console, onEmpty,
+    localShareStateReady: false,
     store: { get() {}, set() {}, del() {} },
     localStorage: {},
     crypto,
@@ -107,14 +109,14 @@ function composer({
   vm.runInContext(shareStorage + share, context);
   const disk = context.collieShareStorage;
   disk.epoch = async () => 0;
-  disk.getDraft = async (key) => records.get(key);
+  disk.getDraft = async (key) => readDraft(records, key);
   disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
     if (record.text || record.reply || record.files.length) records.set(key, record);
     else records.delete(key);
     return record;
   };
-  vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, null, null, scope);", context);
+  vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
     input, box, form,
@@ -376,4 +378,27 @@ test("a restored attachment waits for its hub and records the resulting path", a
   await flush();
   assert.deepEqual(paths, ["https://other.example/api/uploads?name=saved.pdf"]);
   assert.equal(records.get(key).files[0].path, "/uploads/saved.pdf");
+});
+
+test("submit waits for a fresh draft without sending changes the user hasn't seen", async () => {
+  const sent = [], refresh = defer();
+  let delayed = false, empty = 0;
+  const { form, input, loaded, change } = composer({
+    readDraft: () => delayed ? refresh.promise : null,
+    send: async (_, ready) => { sent.push(await ready); },
+    onEmpty: () => { empty++; },
+  });
+  await loaded;
+  delayed = true;
+  change(draftKey("composer", "A", "node-a"));
+  form.requestSubmit();
+  form.requestSubmit();
+  refresh.resolve({ text: "shared while waiting", files: [] });
+  await flush();
+  assert.deepEqual(sent, []);
+  assert.equal(empty, 0);
+  assert.equal(input.value, "shared while waiting");
+  form.requestSubmit();
+  await flush();
+  assert.deepEqual(sent, ["shared while waiting"]);
 });

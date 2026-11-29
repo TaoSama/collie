@@ -174,3 +174,17 @@ test("the store releases outdated IndexedDB handles and reopens a closed one", a
   assert.equal(await epoch(), 2);
   assert.equal(opened.length, 4);
 });
+
+test("draft cleanup protects active and oversized drafts and evicts oldest orphans first", () => {
+  const mb = 1024 * 1024;
+  const at = Date.now(), old = at - 15 * 86400_000;
+  const draft = (key, at, size) => ({ key, at, bytes: size * mb });
+  const candidates = [
+    draft("active", old, 100), draft("newest", at, 130), draft("middle", at - 1, 100), draft("oldest", at - 2, 1),
+  ];
+  const keys = (removed) => Array.from(removed, (entry) => entry.key);
+  const remove = ctx.collieShareStorage.expiredDrafts;
+  assert.deepEqual(keys(remove(candidates, (key) => key !== "active", at)), ["oldest", "middle"]);
+  assert.deepEqual(keys(remove([draft("large", at, 300)], () => false, at)), []);
+  assert.deepEqual(keys(remove([draft("closed", old, 1), draft("active", old, 1)], (key) => key === "closed", at)), ["closed"]);
+});

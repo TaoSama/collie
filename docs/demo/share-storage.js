@@ -147,21 +147,24 @@
   };
   const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
   const getDraft = (key) => single("draftFiles", "readonly", (s) => s.get(key));
-  function trimDrafts(store, index) {
-    let bytes = 0, count = 0;
-    const cutoff = Date.now() - DRAFT_AGE;
-    for (const entry of index.sort((a, b) => b.at - a.at)) {
-      if (count < DRAFT_COUNT && bytes + entry.bytes <= DRAFT_BYTES && entry.at >= cutoff) {
-        bytes += entry.bytes;
-        count++;
-      } else {
-        store("draftIndex").delete(entry.key);
-        store("draftFiles").delete(entry.key);
-      }
-    }
+  function expiredDrafts(index, canRemove, now = Date.now()) {
+    let bytes = index.reduce((total, draft) => total + draft.bytes, 0), count = index.length;
+    return index.filter((draft) => canRemove(draft.key)).sort((a, b) => a.at - b.at).filter((draft) => {
+      if (draft.at >= now - DRAFT_AGE && count <= DRAFT_COUNT && bytes <= DRAFT_BYTES) return false;
+      count--;
+      bytes -= draft.bytes;
+      return true;
+    });
   }
-  const pruneDrafts = () => transaction(["draftFiles", "draftIndex"], "readwrite", (store) => {
-    onResult(store("draftIndex").getAll(), (index) => trimDrafts(store, index));
+  const pruneDrafts = (canRemove) => transaction(["draftFiles", "draftIndex"], "readwrite", (store, finish) => {
+    onResult(store("draftIndex").getAll(), (index) => {
+      const removed = expiredDrafts(index, canRemove);
+      for (const { key } of removed) {
+        store("draftIndex").delete(key);
+        store("draftFiles").delete(key);
+      }
+      finish(removed.map(({ key }) => key));
+    });
   });
 
   // Apply the local text edit to the latest committed draft. Disjoint edits
@@ -211,7 +214,6 @@
           const record = { ...draft, key, at: Date.now() };
           drafts.put(record, key);
           index.put(draftMeta(record), key);
-          onResult(index.getAll(), (entries) => trimDrafts(store, entries));
         } else {
           drafts.delete(key);
           index.delete(key);
@@ -230,6 +232,6 @@
 
   globalThis.collieShareStorage = {
     MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
-    draftKey, untangleMachine, newID, emptyDraft, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, mergeText, patchDraft,
+    draftKey, untangleMachine, newID, emptyDraft, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, mergeText, patchDraft,
   };
 })();
