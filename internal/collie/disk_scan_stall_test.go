@@ -12,29 +12,37 @@ import (
 )
 
 var (
-	diskOpenHook  sync.Once
-	diskOpenMu    sync.Mutex
-	diskOpenGates = map[string]chan struct{}{}
+	diskOpenHook   sync.Once
+	diskOpenMu     sync.Mutex
+	diskOpenGates  = map[string]chan struct{}{}
+	diskOpenDelays = map[string]time.Duration{}
 )
 
-// blockDiskOpen makes opening a directory with the given name hang until the
-// returned function is called, like an open waiting on a privacy prompt.
 // Abandoned walkers outlive the test, so the hook stays installed and only
-// the gates change.
-func blockDiskOpen(t *testing.T, name string) (release func()) {
-	t.Helper()
+// the gates and delays change.
+func hookDiskOpen() {
 	diskOpenHook.Do(func() {
 		open := diskOpenat
 		diskOpenat = func(dirfd int, path string, flags int, mode uint32) (int, error) {
 			diskOpenMu.Lock()
-			gate := diskOpenGates[path]
+			gate, delay := diskOpenGates[path], diskOpenDelays[path]
 			diskOpenMu.Unlock()
 			if gate != nil {
 				<-gate
 			}
+			if delay > 0 {
+				time.Sleep(delay)
+			}
 			return open(dirfd, path, flags, mode)
 		}
 	})
+}
+
+// blockDiskOpen makes opening a directory with the given name hang until the
+// returned function is called, like an open waiting on a privacy prompt.
+func blockDiskOpen(t *testing.T, name string) (release func()) {
+	t.Helper()
+	hookDiskOpen()
 	gate := make(chan struct{})
 	diskOpenMu.Lock()
 	diskOpenGates[name] = gate

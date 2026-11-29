@@ -35,6 +35,7 @@ type diskScanScope struct {
 	ctx    context.Context
 	// Each running walker holds a slot. Free slots take forked subdirectories.
 	slots   chan struct{}
+	opening chan struct{} // opens handed to helpers that have not returned
 	forkOff atomic.Bool
 }
 
@@ -107,15 +108,15 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
-	s.ctx, s.slots = ctx, make(chan struct{}, diskScanSlots())
+	s.ctx, s.slots, s.opening = ctx, make(chan struct{}, diskScanSlots()), make(chan struct{}, diskPendingOpens)
 	jobs := make(chan diskJob)
-	updates := make(chan diskUpdate, diskScanWorkers)
+	updates := make(chan diskUpdate, diskScanJobs)
 	var workers sync.WaitGroup
 	workers.Go(func() {
 		defer close(jobs)
 		s.schedule(ctx, home.Path, roots, jobs, updates)
 	})
-	for worker := range diskScanWorkers {
+	for worker := range diskScanJobs {
 		workers.Go(func() {
 			for job := range jobs {
 				if ctx.Err() != nil {
@@ -203,7 +204,7 @@ func (w *diskWalk) run() {
 	w.base = w.scope.mounts.home
 	if rel, inside := diskRelativePath(path, w.base); inside {
 		parent, name := filepath.Split(rel)
-		dir, err := openDiskParent(w.rootDir, strings.TrimSuffix(parent, string(filepath.Separator)), w.scope.dev)
+		dir, err := openDiskParent(w.rootDir, strings.TrimSuffix(parent, string(filepath.Separator)), w.scope.dev, w.openWaiting)
 		if err != nil {
 			// A link or regular file in a named root's ancestry is outside
 			// the directory tree we traverse.
@@ -253,7 +254,7 @@ func (w *diskWalk) visit(parent *os.File, name, path string, private bool) {
 		return
 	}
 	if diskIsDir(&info) {
-		dir, err := openDiskChild(parent, name)
+		dir, err := w.openWaiting(parent, name)
 		if err != nil {
 			w.counts.skip(path, err, private)
 			return
@@ -277,11 +278,21 @@ func (w *diskWalk) scanDir(dir *os.File, path string, private bool, info *unix.S
 }
 
 func (w *diskWalk) walk(dir *os.File, folder *diskFolder, depth int, inode uint64) {
+	w.walkUnder(dir, nil, folder, depth, inode)
+}
+
+// walkUnder lists folder and joins its forks. Below a parent, unfinished
+// forks are detached instead and it reports true; the parent joins them.
+func (w *diskWalk) walkUnder(dir *os.File, parent, folder *diskFolder, depth int, inode uint64) bool {
 	if !w.matchDir(dir, folder, inode) {
-		return
+		return false
 	}
 	w.readDir(dir, folder, depth, inode)
+	if parent != nil && w.detach(parent, folder, depth) {
+		return true
+	}
 	w.join(folder, depth)
+	return false
 }
 
 func (w *diskWalk) readDirNames(dir *os.File, folder *diskFolder, depth int, inode uint64) {
@@ -356,7 +367,14 @@ func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFol
 	}
 	w.at(path, private)
 	defer w.at(folder.Path, folder.private)
-	dir, err := openDiskChild(parent, name)
+	opened, pending := openDiskChildWithin(parent, name, diskOpenWait)
+	if pending != nil {
+		if w.forkOpening(pending, folder, next, depth+1, uint64(info.Ino)) {
+			return diskEntry{}, false
+		}
+		opened = <-pending
+	}
+	dir, err := opened.dir, opened.err
 	if errors.Is(err, unix.EMFILE) {
 		// Out of descriptors: stop forking and finish this folder's forks
 		// to free theirs, then retry.
@@ -375,8 +393,11 @@ func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFol
 	}
 	defer closeDiskDir(dir)
 	folder.active = next
-	w.walk(dir, next, depth+1, uint64(info.Ino))
+	detached := w.walkUnder(dir, folder, next, depth+1, uint64(info.Ino))
 	folder.active = nil
+	if detached {
+		return diskEntry{}, false
+	}
 	return next.entry(), true
 }
 
@@ -397,7 +418,7 @@ func (w *diskWalk) verifyDir(dir *os.File, folder *diskFolder, inode uint64) boo
 	if diskDirAtPath(w.rootDir, dir, rel) {
 		return true
 	}
-	current, err := openDiskParent(w.rootDir, rel, w.scope.dev)
+	current, err := openDiskParent(w.rootDir, rel, w.scope.dev, openDiskChild)
 	if err != nil {
 		w.counts.skip(folder.Path, err, folder.private)
 		return false
@@ -453,41 +474,4 @@ func diskIsDir(info *unix.Stat_t) bool {
 
 func diskEntryForStat(path string, info *unix.Stat_t) diskEntry {
 	return diskEntry{Name: filepath.Base(path), Path: path, Bytes: uint64(info.Blocks) * 512, Modified: info.Mtim.Sec, Dir: diskIsDir(info)}
-}
-
-var diskOpenat = unix.Openat // Replaced in tests to simulate a blocked open.
-
-// Only names from ReadDir or the fixed root list reach this function.
-func openDiskChild(parent *os.File, name string) (*os.File, error) {
-	fd, err := diskOpenat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
-	if err != nil {
-		return nil, err
-	}
-	return os.NewFile(uintptr(fd), name), nil
-}
-
-func openDiskParent(home *os.File, rel string, device uint64) (*os.File, error) {
-	parent := home
-	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
-		if part == "" {
-			continue
-		}
-		child, err := openDiskChild(parent, part)
-		if parent != home {
-			closeDiskDir(parent)
-		}
-		if err != nil {
-			return nil, err
-		}
-		var info unix.Stat_t
-		if err := unix.Fstat(int(child.Fd()), &info); err != nil || uint64(info.Dev) != device {
-			closeDiskDir(child)
-			if err != nil {
-				return nil, err
-			}
-			return nil, unix.EXDEV
-		}
-		parent = child
-	}
-	return parent, nil
 }
