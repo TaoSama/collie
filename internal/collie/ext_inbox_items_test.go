@@ -5,6 +5,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func TestInboxItemsChannelRequiresInstalledExtension(t *testing.T) {
@@ -45,5 +47,18 @@ func TestInboxItemsChannelRequiresInstalledExtension(t *testing.T) {
 	}
 	if got := call("fake", "detail"); got != http.StatusNotFound {
 		t.Fatalf("non-inbox extension: got %d", got)
+	}
+}
+
+func TestInboxCommentUncertain(t *testing.T) {
+	for _, code := range []string{extproto.ErrTimeout, extproto.ErrClosed, extproto.ErrUncertain} {
+		if !inboxCommentUncertain(extproto.Errorf(code, "test")) {
+			t.Errorf("%s should require checking GitHub", code)
+		}
+	}
+	for _, code := range []string{extproto.ErrHubUnavailable, extproto.ErrInvalidParams, extproto.ErrInternal} {
+		if inboxCommentUncertain(extproto.Errorf(code, "test")) {
+			t.Errorf("%s should retain the actual error", code)
+		}
 	}
 }
