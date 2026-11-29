@@ -99,7 +99,7 @@ func askSig(a Approval) string {
 
 func approvalSignature(a Approval, includeDescriptions bool) string {
 	h := sha1.New()
-	fmt.Fprintln(h, oneLine(a.Title), oneLine(a.Question))
+	fmt.Fprintln(h, oneLine(a.Title), oneLine(claudeApprovalCountdown.ReplaceAllString(a.Question, "${1}<countdown>${2}")))
 	for _, c := range a.Choices {
 		fmt.Fprintln(h, oneLine(c.Label))
 		if desc := oneLine(c.Desc); includeDescriptions && desc != "" {
