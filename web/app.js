@@ -2174,12 +2174,21 @@
   function prefetchTasks() {
     if (taskAuthenticated && view === "collie" && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
   }
-  function resetTaskPanel() {
-    taskAuthenticated = false;
+  function clearTaskSnapshot() {
     taskLoad = taskFiles = null;
     taskFollowup = {};
     taskAt = 0;
     taskTimezone = taskErr = "";
+  }
+  function taskMemoryChanged(path) {
+    if (!isOpenTask({ name: path })) return;
+    clearTaskSnapshot();
+    prefetchTasks();
+    renderTaskPanel();
+  }
+  function resetTaskPanel() {
+    taskAuthenticated = false;
+    clearTaskSnapshot();
     taskPanel.innerHTML = taskPanel._html = "";
     taskReminderEdit = null;
     if (taskReminder.open) taskReminder.close();
@@ -2188,15 +2197,17 @@
   function loadTasks(force = false) {
     if (taskLoad && !force) return taskLoad;
     // A reminder write needs a fresh read even if an older refresh is in flight.
-    const request = api("/api/super/memory?area=tasks").then((data) => {
+    const signal = AbortSignal.timeout(TASK_REFRESH_MS);
+    const request = api("/api/super/memory?area=tasks", { signal }).then((data) => {
       if (taskLoad !== request) return;
+      signal.throwIfAborted();
       taskFiles = data.files || [];
       taskFollowup = data.followup || {};
       taskTimezone = data.timezone || "";
       taskErr = "";
-    }, (err) => {
+    }).catch((err) => {
       if (taskLoad === request) taskErr = err.message;
-    }).then(() => {
+    }).finally(() => {
       if (taskLoad !== request) return;
       taskLoad = null;
       taskAt = Date.now();
@@ -5198,7 +5209,9 @@
         toast("已保存");
         fetchAuto("ext").catch(() => {});
       } else if (f.classList.contains("mem-edit")) {
-        await api("/api/super/memory", { body: { path: f.closest("[data-path]").dataset.path, text: f.text.value } });
+        const path = f.closest("[data-path]").dataset.path;
+        await api("/api/super/memory", { body: { path, text: f.text.value } });
+        taskMemoryChanged(path);
         memEditing = false;
         toast("已保存");
         loadAuto();
@@ -5958,6 +5971,7 @@
       if (!(await ask({ title: `删除「${path}」？`, text: note ? "notes/index.md 里对应的那一行也会删掉。" : "", ok: "删除", warn: true }))) return;
       try {
         await api("/api/super/memory/delete", { body: { path } });
+        taskMemoryChanged(path);
         toast("已删除");
         loadAuto();
       } catch (err) { toast(err.message, "attn"); }
