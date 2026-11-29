@@ -956,7 +956,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/inbox/conv") {
       const c = inboxConvs.find((x) => x.id === q.get("id"));
       const conv = c ? { send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c } : c;
-      return json({ conv, msgs: inboxMsgs[c.id] || [], outbox: {} });
+      if (!conv) return json({ error: "找不到这个会话" }, 404);
+      const msgs = inboxMsgs[c.id] || [];
+      if (q.get("preview") === "1") return json({ conv, msgs: c.on ? msgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
+      return json({ conv, msgs, outbox: {} });
     }
     if (p === "/api/inbox/reply" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);

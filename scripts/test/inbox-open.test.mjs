@@ -9,7 +9,7 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
-  const reads = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
+  const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
   let messages = null;
   const unreadButton = { classList: { toggle() {} } };
   const context = {
@@ -24,7 +24,8 @@ function fixture(ids = ["one", "two"]) {
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
-      return new Promise((resolve, reject) => reads.push({ path, resolve, reject }));
+      const requests = path.endsWith("&preview=1") ? previews : reads;
+      return new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
     },
     $: (selector) => {
       if (selector === "#inbox-detail .lark-topic-feed") return messages?.classList.contains("lark-topic-feed") ? messages : null;
@@ -38,7 +39,7 @@ function fixture(ids = ["one", "two"]) {
     narrow: () => false,
     syncInboxChrome() {},
     toast() {},
-    currentDetail: (id, detail, top, bottom, fromPoll) => draws.push({ id, detail, top, bottom, fromPoll }),
+    currentDetail: (id, detail, top, bottom, fromPoll, preview) => draws.push({ id, detail, top, bottom, fromPoll, preview }),
   };
   const run = vm.runInNewContext([
     historyModule,
@@ -50,7 +51,7 @@ function fixture(ids = ["one", "two"]) {
     section("    topicChanged: (", "    topicBack:"),
     "};",
     section("  function captureInboxMessagePosition(", "  function bindConvMsgs("),
-    "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll); }",
+    "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll, inboxPreview); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
@@ -59,7 +60,7 @@ function fixture(ids = ["one", "two"]) {
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, seen, writes, frames, canceled, unreadButton,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, unreadButton,
     showMessages: (element) => { messages = element; },
   };
 }
@@ -71,6 +72,39 @@ test("opening a conversation cancels its delayed inbox read", async () => {
   f.reads[0].resolve(f.detail(0, "history"));
   await f.loaded();
   assert.deepEqual(f.seen, ["one"]);
+});
+
+test("an inbox preview never marks messages read and is replaced by full history", async () => {
+  const f = fixture();
+  f.convs[0].unread = 1;
+  const opening = f.openInboxConv("one");
+  assert.equal(f.draws.at(-1).preview.conv.preview, "latest");
+  f.previews[0].resolve({ local_preview: true, ...f.detail(0, "stored locally") });
+  await Promise.resolve();
+  assert.equal(f.draws.at(-1).preview.msgs[0].text, "stored locally");
+  assert.deepEqual(f.seen, []);
+  f.reads[0].resolve(f.detail(0, "complete history", true));
+  await opening;
+  assert.equal(f.draws.at(-1).preview, null);
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "complete history");
+  assert.equal(f.draws.at(-1).top, true);
+  assert.deepEqual(f.seen, ["one"]);
+});
+
+test("a local preview that arrives after a route switch or full history is discarded", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  const opening = f.openInboxConv("two");
+  f.previews[0].resolve({ local_preview: true, ...f.detail(0, "wrong conversation") });
+  await Promise.resolve();
+  assert.equal(f.draws.at(-1).preview.conv.id, "two");
+  assert.equal(f.draws.at(-1).preview.msgs, undefined);
+  f.reads[1].resolve(f.detail(1, "complete"));
+  await opening;
+  f.previews[1].resolve({ local_preview: true, ...f.detail(1, "late local preview") });
+  await Promise.resolve();
+  assert.equal(f.draws.at(-1).preview, null);
+  assert.equal(f.draws.at(-1).detail.msgs[0].text, "complete");
 });
 
 test("reopening uses cached topic history before the refresh completes", async () => {

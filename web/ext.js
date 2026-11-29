@@ -527,7 +527,26 @@
       </div>`;
   }
 
-  const detailHTML = (cur, detail, trigger, opts = {}) => cur ? convHTML(detail, trigger, opts)
+  function convPreviewHTML(d) {
+    const c = d?.conv;
+    const preview = c?.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c?.preview;
+    const messages = d?.msgs || [];
+    return `<div class="card conv-card" data-inbox-conv-preview aria-busy="true">
+      <div class="card-h conv-head">
+        <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表" title="返回会话列表">${ico("chevron-left")}</button>
+        ${c ? `<div class="conv-title">${avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
+      </div>
+      <div class="conv-stage">
+        <div class="conv-preview-msgs">
+          ${messages.length ? `<ul class="rows" aria-label="本地已保留消息">${messages.map((m) => `<li class="empty-row">${esc(m.text)}</li>`).join("")}</ul>`
+            : preview ? `<div class="empty-row">${esc(preview)}</div>` : ""}
+        </div>
+        <div class="conv-banner" role="status">${messages.length ? "正在同步完整历史，暂显示本地已保留消息…" : "正在读取会话…"}</div>
+      </div>
+    </div>`;
+  }
+
+  const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview)
     : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>选一个会话</b><span class="muted">查看时间正序历史、直接回复、AI 帮回或带上下文发给 Collie</span></div></div></div>`;
 
   // Chronological order (oldest on top, newest at bottom), scrolled to latest on open.
