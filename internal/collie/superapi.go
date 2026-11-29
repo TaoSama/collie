@@ -122,6 +122,10 @@ type followView struct {
 }
 
 func (s *Server) superState(ctx context.Context) superView {
+	return s.superStateWindow(ctx, false)
+}
+
+func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	sp := s.sup
 	live, _ := sp.liveAgents(withCachedLists(ctx))
 	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
@@ -172,6 +176,11 @@ func (s *Server) superState(ctx context.Context) superView {
 		es = es[len(es)-superSnapshotEntries:]
 		v.Earlier = true
 	}
+	if startup {
+		first := startupChatStart(es)
+		es = es[first:]
+		v.Earlier = v.Earlier || first > 0
+	}
 	machines := s.receiptMachines()
 	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
@@ -204,8 +213,21 @@ func (s *Server) superState(ctx context.Context) superView {
 	return v
 }
 
+// Start with a recent contiguous window. Keep the latest chat message as
+// well if a run of worker events would otherwise fill the entire window.
+func startupChatStart(entries []*Entry) int {
+	const startupEntries = 24
+	first := max(0, len(entries)-startupEntries)
+	for i := len(entries) - 1; i >= 0; i-- {
+		if isMainChatMessage(entries[i]) {
+			return min(first, i)
+		}
+	}
+	return first
+}
+
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.superState(r.Context()))
+	writeJSON(w, 200, s.superStateWindow(r.Context(), r.URL.Query().Get("startup") == "1"))
 }
 
 // ---------------------------------------------------------------- conversation

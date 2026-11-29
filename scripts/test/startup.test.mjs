@@ -1,0 +1,113 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const begin = app.indexOf("  async function boot()");
+const end = app.indexOf("  // On a computer", begin);
+assert.ok(begin >= 0 && end > begin);
+
+function startup(hash, fromSnap = false) {
+  const requests = [];
+  let receiveState;
+  const state = new Promise((resolve) => { receiveState = resolve; });
+  const waitForPaint = new Promise((resolve) => setImmediate(resolve));
+  const appNode = { hidden: true };
+  const context = {
+    URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
+    view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
+    draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
+    readOpenPending: false, loadSnap: () => fromSnap, registerSW() {}, stripLarkJumpParams() {},
+    draftStorage: { prune: async () => {} }, legacyDrafts: Promise.resolve(), syncDraftIndex() {},
+    sharePicker: { refresh() {}, auth() {} }, loadHubs: async () => {},
+    $: () => appNode, showApp() { appNode.hidden = false; context.view = hash === "#/collie" ? "collie" : "pane"; },
+    api: async (path) => {
+      requests.push(path);
+      if (path === "/api/state") return state;
+      return { entries: [] };
+    },
+    sup: null, normSup: (data) => data, applyWorkbench() {},
+    setLocalState(data) { context.localState = data; },
+    renderSide() {}, renderHead() {}, renderSuper() {}, taskAuthenticated: false, prefetchTasks() {},
+    hubOf: () => false, current: null,
+    scheduleDraftPrune() {}, connect() { context.connected = true; }, loadExternal() {}, fetchHeaderStatus() {},
+    clearInterval() {}, setInterval() {}, loadHistory() {}, offerLocalApp() {}, syncPush() {},
+    setTimeout() {}, saveSnap() {},
+  };
+  const result = vm.runInNewContext(app.slice(begin, end) + "\nboot();", context);
+  return { appNode, requests, receiveState, result, waitForPaint, context };
+}
+
+test("cold main chat is available while device state is still loading", async () => {
+  const run = startup("#/collie");
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, false);
+  assert.ok(run.requests.includes("/api/super?startup=1"));
+  assert.equal(run.context.connected, true);
+  const live = { source: "event stream" };
+  run.context.localState = live;
+  run.receiveState({ source: "startup request" });
+  await run.result;
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(run.context.localState, live);
+});
+
+test("the PWA start URL uses the compact window and waits for the sidebar data", async () => {
+  const run = startup("");
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, true);
+  assert.ok(run.requests.includes("/api/super?startup=1"));
+  run.receiveState({});
+  await run.result;
+  assert.equal(run.appNode.hidden, false);
+});
+
+test("a cold pane link still waits for its device state before routing", async () => {
+  const run = startup("#/p/pane");
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, true);
+  assert.ok(run.requests.includes("/api/super"));
+  run.receiveState({});
+  await run.result;
+  assert.equal(run.appNode.hidden, false);
+});
+
+test("a warm open keeps the regular chat window when refreshing its snapshot", async () => {
+  const run = startup("#/collie", true);
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, false);
+  assert.ok(run.requests.includes("/api/super"));
+  assert.ok(!run.requests.includes("/api/super?startup=1"));
+  run.receiveState({});
+  await run.result;
+});
+
+test("the terminal script is shared across callers and can be retried after failure", async () => {
+  const start = app.indexOf("  let termScript;");
+  const finish = app.indexOf("  function ensureTerm()", start);
+  assert.ok(start >= 0 && finish > start);
+  const scripts = [];
+  const window = {};
+  const load = vm.runInNewContext(app.slice(start, finish) + "\nloadTermScript;", {
+    window,
+    document: {
+      createElement: () => ({ remove() { this.removed = true; } }),
+      head: { append: (script) => scripts.push(script) },
+    },
+  });
+  const first = load();
+  assert.equal(load(), first);
+  assert.equal(scripts.length, 1);
+  assert.equal(scripts[0].src, "vendor/xterm.js");
+  scripts[0].onerror();
+  await assert.rejects(first, /终端组件加载失败/);
+  assert.equal(scripts[0].removed, true);
+
+  const retry = load();
+  assert.equal(scripts.length, 2);
+  window.Terminal = function Terminal() {};
+  scripts[1].onload();
+  await retry;
+  assert.equal(load(), retry);
+});
