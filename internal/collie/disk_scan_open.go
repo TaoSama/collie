@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,38 +18,24 @@ const (
 	// Jobs waiting on such an open hold no slot, so more jobs than slots run
 	// and the free slots keep reading.
 	diskScanJobs = 4 * diskScanWorkers
-	// Each pending open holds a thread and a few descriptors. Past this many
-	// the parent waits for the open itself. A Mac home can have over 400.
-	diskPendingOpens = 1024
+	// A helper for a slow open holds a thread and up to diskOpenDescriptors
+	// descriptors until its walk ends. Past this many, or past a quarter of
+	// the descriptors left, the parent waits for the open itself. A Mac home
+	// can have over 400 of them at once.
+	diskPendingOpens    = 1024
+	diskOpenDescriptors = 3
 )
+
+func diskPendingForLimit(limit uint64) int {
+	if limit <= diskReservedDescriptors {
+		return 0
+	}
+	return int(min((limit-diskReservedDescriptors)/4/diskOpenDescriptors, diskPendingOpens))
+}
 
 type diskOpened struct {
 	dir *os.File
 	err error
-}
-
-// openDiskChildWithin opens name below parent and waits up to wait. If the
-// open is still pending, it returns the channel that delivers the result.
-// The open uses its own copy of parent, which the caller may close meanwhile.
-func openDiskChildWithin(parent *os.File, name string, wait time.Duration) (diskOpened, <-chan diskOpened) {
-	dup, err := diskDupDir(parent)
-	if err != nil {
-		return diskOpened{err: err}, nil
-	}
-	result := make(chan diskOpened, 1)
-	go func() {
-		dir, err := openDiskChild(dup, name)
-		closeDiskDir(dup)
-		result <- diskOpened{dir, err}
-	}()
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case opened := <-result:
-		return opened, nil
-	case <-timer.C:
-		return diskOpened{}, result
-	}
 }
 
 // openWaiting opens a job's root and gives the slot back while a slow open
@@ -83,9 +70,12 @@ func (w *diskWalk) forkOpening(pending <-chan diskOpened, parent, folder *diskFo
 		return false
 	}
 	w.spawn(parent, folder, w.scope.slots, false, root, func(helper *diskWalk) {
+		defer func() { <-w.scope.opening }()
 		opened := <-pending
-		<-w.scope.opening
 		if opened.err != nil {
+			if errors.Is(opened.err, unix.EMFILE) {
+				w.scope.forkOff.Store(true) // Let running forks give theirs back.
+			}
 			helper.counts.skip(folder.Path, opened.err, folder.private)
 			return
 		}

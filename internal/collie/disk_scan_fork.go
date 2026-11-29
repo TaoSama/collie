@@ -17,17 +17,20 @@ const (
 	diskReservedDescriptors = 128
 )
 
-// diskScanSlots bounds running walkers by the descriptor limit, so a process
-// started with a low limit scans with fewer walkers instead of failing opens.
-func diskScanSlots() int {
+// diskDescriptorLimit returns the soft descriptor limit, or 0 if it cannot
+// be read, which leaves a scan with the fewest walkers.
+func diskDescriptorLimit() uint64 {
 	var limit unix.Rlimit
 	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &limit); err != nil {
 		log.Printf("collie: read descriptor limit: %v", err)
-		return 1
+		return 0
 	}
-	return diskSlotsForLimit(limit.Cur)
+	return limit.Cur
 }
 
+// diskSlotsForLimit bounds running walkers by the descriptor limit, so a
+// process started with a low limit scans with fewer walkers instead of
+// failing opens.
 func diskSlotsForLimit(limit uint64) int {
 	if limit <= diskReservedDescriptors+diskWalkerDescriptors {
 		return 1

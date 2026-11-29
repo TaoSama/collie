@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
@@ -119,4 +120,29 @@ func (w *diskWalk) readDirFallback(dir *os.File, folder *diskFolder, depth int, 
 	}
 	defer closeDiskDir(fallback)
 	w.readDirNames(fallback, folder, depth, inode)
+}
+
+// openDiskChildWithin opens name below parent and waits up to wait. If the
+// open is still pending, usually on a privacy check, it returns the channel
+// that delivers the result.
+// The open uses its own copy of parent, which the caller may close meanwhile.
+func openDiskChildWithin(parent *os.File, name string, wait time.Duration) (diskOpened, <-chan diskOpened) {
+	dup, err := diskDupDir(parent)
+	if err != nil {
+		return diskOpened{err: err}, nil
+	}
+	result := make(chan diskOpened, 1)
+	go func() {
+		dir, err := openDiskChild(dup, name)
+		closeDiskDir(dup)
+		result <- diskOpened{dir, err}
+	}()
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case opened := <-result:
+		return opened, nil
+	case <-timer.C:
+		return diskOpened{}, result
+	}
 }
