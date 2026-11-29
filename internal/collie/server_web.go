@@ -31,7 +31,7 @@ var shellFiles = []string{
 	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/diagnostics.js", "/machine-disk.js", "/ext.js",
 	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-views.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
-	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
+	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-history.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
 
