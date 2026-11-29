@@ -35,7 +35,7 @@ type diskScanScope struct {
 	ctx    context.Context
 	// Each running walker holds a slot. Free slots take forked subdirectories.
 	slots   chan struct{}
-	opening chan struct{} // opens handed to helpers that have not returned
+	opening chan struct{} // helpers for slow opens that have not finished
 	forkOff atomic.Bool
 }
 
@@ -108,7 +108,8 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
-	s.ctx, s.slots, s.opening = ctx, make(chan struct{}, diskScanSlots()), make(chan struct{}, diskPendingOpens)
+	limit := diskDescriptorLimit()
+	s.ctx, s.slots, s.opening = ctx, make(chan struct{}, diskSlotsForLimit(limit)), make(chan struct{}, diskPendingForLimit(limit))
 	jobs := make(chan diskJob)
 	updates := make(chan diskUpdate, diskScanJobs)
 	var workers sync.WaitGroup

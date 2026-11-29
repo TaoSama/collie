@@ -2,8 +2,11 @@ package collie
 
 import (
 	"fmt"
+	"os"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const diskSlowOpen = 400 * time.Millisecond
@@ -57,5 +60,51 @@ func TestDiskScanOverlapsSlowOpens(t *testing.T) {
 				t.Fatalf("scan took %v for %d slow opens, want under %v", elapsed, dirs, limit)
 			}
 		})
+	}
+}
+
+// With room for one slow open, the others wait in their parent, and every
+// helper gives its place back once its walk ends.
+func TestDiskScanBoundsSlowOpenHelpers(t *testing.T) {
+	home := t.TempDir()
+	const dirs = 4
+	var files []string
+	for i := range dirs {
+		files = append(files, fmt.Sprintf("app%d/Data/file", i))
+	}
+	writeDiskFixture(t, home, files...)
+	slowDiskOpen(t, "Data", 100*time.Millisecond)
+	dir, err := os.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDiskDir(dir)
+	var info unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &info); err != nil {
+		t.Fatal(err)
+	}
+	folder := &diskFolder{diskEntry: diskEntryForStat(home, &info)}
+	scope := &diskScanScope{dev: uint64(info.Dev), slots: make(chan struct{}, 2), opening: make(chan struct{}, 1)}
+	scope.slots <- struct{}{}
+	walk := diskWalk{ctx: t.Context(), base: home, rootDir: dir, bulk: diskCanReadBulk(dir), folder: folder,
+		scope: scope, next: time.Now(), sample: func() {}}
+	_, walk.task = newDiskTask(t.Context(), scope.slots, home, false)
+	walk.walk(dir, folder, 0, info.Ino)
+	if walk.counts.Files != dirs || walk.counts.Skipped != 0 {
+		t.Fatalf("files=%d skipped=%d", walk.counts.Files, walk.counts.Skipped)
+	}
+	if len(scope.opening) != 0 || len(scope.slots) != 1 {
+		t.Fatalf("after the walk: %d slow-open places and %d slots held", len(scope.opening), len(scope.slots))
+	}
+}
+
+func TestDiskPendingOpensFollowDescriptorLimit(t *testing.T) {
+	for _, tc := range []struct {
+		limit uint64
+		want  int
+	}{{0, 0}, {128, 0}, {256, 10}, {1 << 20, diskPendingOpens}} {
+		if got := diskPendingForLimit(tc.limit); got != tc.want {
+			t.Errorf("limit %d: %d pending opens, want %d", tc.limit, got, tc.want)
+		}
 	}
 }
