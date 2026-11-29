@@ -100,9 +100,9 @@
     }
     function move() {
       if (!pending) return;
-      const { rect, cur, band, report } = pending;
+      const { rect, cur, band, html } = pending;
       const body = cur.body.getBoundingClientRect();
-      const frame = report?.getBoundingClientRect();
+      const frame = html && cur.frame.getBoundingClientRect();
       const r = band?.getBoundingClientRect() || (frame ? {
         left: frame.left + rect.left, right: frame.left + rect.right,
         top: frame.top + rect.top, bottom: frame.top + rect.bottom,
@@ -111,7 +111,9 @@
       if (r.bottom < Math.max(clip.top, 0) || r.top > Math.min(clip.bottom, innerHeight)) { bar.hidden = true; return; }
       bar.hidden = false;
       const x = (Math.max(r.left, body.left) + Math.min(r.right, body.right)) / 2;
-      bar.style.left = Math.max(8, Math.min(x - bar.offsetWidth / 2, innerWidth - bar.offsetWidth - 8)) + "px";
+      const left = Math.max(8, body.left + 8);
+      const right = Math.min(innerWidth, body.right) - bar.offsetWidth - 8;
+      bar.style.left = Math.max(8, Math.min(Math.max(left, x - bar.offsetWidth / 2), right)) + "px";
       const top = r.top - bar.offsetHeight - 8;
       bar.style.top = (top >= clip.top ? top : Math.min(r.bottom + 8, innerHeight - bar.offsetHeight - 8)) + "px";
     }
@@ -181,7 +183,7 @@
       const heading = headingOf(s);
       const lines = cur.scopedHTML ? { a: s.a, b: s.b } : matchHTML(cur.source, s.text, heading);
       if (!Number.isInteger(lines.a) || !Number.isInteger(lines.b) || lines.a < 0 || lines.b < lines.a) return;
-      show({ ...lines, text: s.text, heading, html: true, rect: s, report }, cur);
+      show({ ...lines, text: s.text, heading, html: true, rect: s }, cur);
     });
     bar.addEventListener("mousedown", (e) => e.preventDefault());
     bar.addEventListener("click", async (e) => {
@@ -266,6 +268,9 @@
         note?.setSelectionRange(...caret);
       }
     }
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && e.target.matches(".qd-note") && !e.isComposing && e.keyCode !== 229) e.preventDefault();
+    });
     box.addEventListener("input", (e) => {
       const q = active().quotes.find((q) => q.id === e.target.dataset.id);
       if (q) q.note = e.target.value;
@@ -302,10 +307,12 @@
     if (!window.BroadcastChannel) return async () => false;
     const channel = new BroadcastChannel(CHANNEL);
     const waiting = new Map();
-    channel.onmessage = ({ data: m }) => {
+    channel.onmessage = async ({ data: m }) => {
       if (!m || typeof m.id !== "string") return;
-      if (m.type === "add" && m.to === tab && m.until >= Date.now() && receive(m.quote, m.target)) {
-        channel.postMessage({ type: "received", id: m.id, from: tab });
+      if (m.type === "add" && m.to === tab && Number.isFinite(m.until) && m.until >= Date.now()) {
+        try {
+          if (await receive(m.quote, m.target, m.until)) channel.postMessage({ type: "received", id: m.id, from: tab });
+        } catch (err) { console.warn("接收文件引用：", err); }
       }
       if (m.type === "received") {
         const request = waiting.get(m.id);

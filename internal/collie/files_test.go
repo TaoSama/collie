@@ -97,8 +97,8 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	}
 	handler := hubSrv.Routes()
 
-	get := func(target string, extraHeaders map[string]string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, target, nil)
+	request := func(method, target string, extraHeaders map[string]string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, nil)
 		if _, hasAuth := extraHeaders["Authorization"]; !hasAuth {
 			req.AddCookie(&http.Cookie{Name: cookieName, Value: "secret-tok"})
 		}
@@ -110,6 +110,10 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec
+	}
+
+	get := func(target string, headers map[string]string) *httptest.ResponseRecorder {
+		return request(http.MethodGet, target, headers)
 	}
 
 	// 1. Default mode (no as=html) stays an opaque attachment download.
@@ -184,6 +188,14 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	}
 	assertAttachment(rec)
 	assertVersion(rec)
+	for _, url := range []string{"/api/file?path=~/notes.txt", "/api/file?path=~/large2m.html&as=html", remote} {
+		preview := get(url, nil)
+		head := request(http.MethodHead, url, nil)
+		if head.Code != http.StatusOK || head.Body.Len() != 0 ||
+			head.Header().Get("X-File-Version") == "" || head.Header().Get("X-File-Version") != preview.Header().Get("X-File-Version") {
+			t.Fatalf("HEAD %s: status=%d bytes=%d version=%q", url, head.Code, head.Body.Len(), head.Header().Get("X-File-Version"))
+		}
+	}
 	rec = get("/api/file?path=~/old-node.html&as=html&machine=mac", nil)
 	if rec.Code != 200 || rec.Body.String() != nodeHTML {
 		t.Fatalf("legacy node HTML: %d %q", rec.Code, rec.Body.String())

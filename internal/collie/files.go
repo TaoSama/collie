@@ -164,7 +164,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-File-Version", filePreviewVersion(b))
 		h.Set("X-File-Size", strconv.Itoa(len(b)))
 		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
-		w.Write(b)
+		if r.Method != http.MethodHead {
+			w.Write(b)
+		}
 		return
 	}
 
@@ -173,7 +175,11 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	if isImage {
 		limit = fileImageMax
 	}
-	b, _ := io.ReadAll(io.LimitReader(f, limit))
+	b, err := io.ReadAll(io.LimitReader(f, limit))
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": "无法读取文件"})
+		return
+	}
 	kind := "text"
 	if isImage {
 		kind = "image"
@@ -197,7 +203,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	}
 	h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 	h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
-	w.Write(b)
+	if r.Method != http.MethodHead {
+		w.Write(b)
+	}
 }
 
 // tryRemoteDownloadFile looks across connected online nodes when a direct
