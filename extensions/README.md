@@ -346,7 +346,7 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
     清单里的 `id`、`version` 必须和索引一致，不能写 `source`、`runtime.builtin`。
   - **凭证**：私有仓库要一个能读它的 GitHub token（细粒度 token 只给这个仓库 Contents 只读即可，读索引和下载 Release 都靠它），在添加市场时填，只存在 hub 的 `COLLIE_HOME/market/secrets.json`（0600），不显示、不进数据库和日志。运行扩展的 node 不需要它。
-  - **安装**：hub 把分支解析成具体 commit，读那个 commit 的索引。`path` 下载这个目录；`package` 用 token 经 GitHub API 下载 Release 里的文件，大小和 sha256 与索引不一致就失败。解包时拒绝链接、设备文件、`..` 和绝对路径，单个文件不超过 96 MB、整包不超过 256 MB。记下每个文件的 sha256，放进 `COLLIE_HOME/market/pkgs/<id>/<version>/`。扩展跑在 node 上时，node 用自己的设备令牌从 hub 下载这份包（`/api/super/ext-pkg/…`），逐个校验 sha256。
+  - **安装**：hub 把分支解析成具体 commit，读那个 commit 的索引。`path` 下载这个目录，`package` 下载 Release 里的文件并校验大小和 sha256。未配置 token 的市场用公开直链读取索引和下载 Release 文件，配置了 token 的市场通过 GitHub API 读取。解包时拒绝链接、设备文件、`..` 和绝对路径，单个文件不超过 96 MB、整包不超过 256 MB。记下每个文件的 sha256，放进 `COLLIE_HOME/market/pkgs/<id>/<version>/`。扩展跑在 node 上时，node 用自己的设备令牌从 hub 下载这份包（`/api/super/ext-pkg/…`），逐个校验 sha256。
   - **更新**：索引里的版本比已装的新时显示「更新」，更新后正在运行的扩展会重启。**卸载**：停掉它，删掉设置和 hub 上的安装包；选「删除数据」时，连它在那台电脑上的 `COLLIE_HOME/ext/<id>/`（数据和登录态）一起删。
 - **本地扩展**：开发时，扩展可以不经过市场。把整个包（`collie-extension.json` 和程序）放进运行它的那台电脑的 `COLLIE_HOME/ext/<id>/pkg/<version>/`，Collie 每分钟扫描一次 hub 和在线的 node，接入页把它列为「本地扩展」，由你决定是否打开。
   - 清单规则不变（协议版本、`runtime.command` 相对路径或按平台的映射、环境变量白名单），但不能写 `source` 或 `runtime.builtin`。目录名必须等于清单的 `id` 和 `version`；同一个 id 有多个版本时取最新的。

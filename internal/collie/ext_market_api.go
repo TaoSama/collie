@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -14,12 +15,15 @@ type marketView struct {
 }
 
 func (s *Server) marketViews(ms []ExtMarket) []marketView {
-	toks := s.ext.marketTokens()
+	toks, err := s.ext.marketTokens()
+	if err != nil {
+		log.Printf("ext: %v", err)
+	}
 	out := []marketView{}
 	for _, m := range ms {
 		v := marketView{ExtMarket: m, HasToken: toks[m.Repo] != "", Installed: map[string]string{}}
 		for _, e := range m.Index {
-			if x := s.ext.manifest(e.ID); x != nil && x.Market != nil && strings.EqualFold(x.Market.Repo, m.Repo) {
+			if x := s.ext.manifest(e.ID); x != nil && x.Market != nil && sameMarketRepo(x.Market.Repo, m.Repo) {
 				v.Installed[e.ID] = x.Version
 			}
 		}

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -62,14 +63,20 @@ func validEntry(e MarketEntry) bool {
 
 // fetchEntry writes the files of e into dst.
 func (h *extHost) fetchEntry(ctx context.Context, repo, commit string, e *MarketEntry, dst string) error {
+	toks, err := h.marketTokens()
+	if err != nil {
+		return err
+	}
+	token := toks[repo]
+	repoPath := marketRepoPath(repo)
 	if e.Package == nil {
-		tarball, err := h.github(ctx, repo, "/tarball/"+commit, "application/vnd.github+json")
+		tarball, err := marketGET(ctx, marketAPI+"/repos/"+repoPath+"/tarball/"+url.PathEscape(commit), "application/vnd.github+json", token, marketTarMost)
 		if err != nil {
 			return fmt.Errorf("下载：%v", err)
 		}
 		return extractSubdir(tarball, e.Path, dst)
 	}
-	b, err := h.downloadRelease(ctx, repo, e.Package)
+	b, err := downloadMarketRelease(ctx, repoPath, token, e.Package)
 	if err != nil {
 		return fmt.Errorf("下载 %s：%v", e.Package.URL, err)
 	}
@@ -79,14 +86,34 @@ func (h *extHost) fetchEntry(ctx context.Context, repo, commit string, e *Market
 	})
 }
 
-// downloadRelease fetches a release asset through the API (the repository
-// token reads a private one) and checks its size and sha256.
-func (h *extHost) downloadRelease(ctx context.Context, repo string, p *MarketPackage) ([]byte, error) {
+// downloadMarketRelease checks the size and sha256 of the public or private asset.
+func downloadMarketRelease(ctx context.Context, repoPath, token string, p *MarketPackage) ([]byte, error) {
 	tag, file, ok := p.release()
 	if !ok || !p.valid() {
 		return nil, fmt.Errorf("索引里的 package 不对")
 	}
-	raw, err := h.github(ctx, repo, "/releases/tags/"+tag, "application/vnd.github+json")
+	var b []byte
+	var err error
+	if token == "" {
+		endpoint := marketWeb + "/" + repoPath + "/releases/download/" + url.PathEscape(tag) + "/" + url.PathEscape(file)
+		b, err = marketGET(ctx, endpoint, "", "", p.Size)
+	} else {
+		b, err = downloadPrivateMarketRelease(ctx, marketAPI+"/repos/"+repoPath, tag, file, token, p.Size)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) != p.Size {
+		return nil, fmt.Errorf("下载到 %d 字节，索引写的是 %d", len(b), p.Size)
+	}
+	if sha256Hex(b) != strings.ToLower(p.SHA256) {
+		return nil, fmt.Errorf("sha256 和索引不一致")
+	}
+	return b, nil
+}
+
+func downloadPrivateMarketRelease(ctx context.Context, repoAPI, tag, file, token string, size int64) ([]byte, error) {
+	raw, err := marketGET(ctx, repoAPI+"/releases/tags/"+url.PathEscape(tag), "application/vnd.github+json", token, marketTarMost)
 	if err != nil {
 		return nil, fmt.Errorf("读不到 Release %s：%v", tag, err)
 	}
@@ -103,8 +130,8 @@ func (h *extHost) downloadRelease(ctx context.Context, repo string, p *MarketPac
 	var id int64
 	for _, a := range rel.Assets {
 		if a.Name == file {
-			if a.Size != p.Size {
-				return nil, fmt.Errorf("%s 有 %d 字节，索引写的是 %d", file, a.Size, p.Size)
+			if a.Size != size {
+				return nil, fmt.Errorf("%s 有 %d 字节，索引写的是 %d", file, a.Size, size)
 			}
 			id = a.ID
 		}
@@ -112,17 +139,7 @@ func (h *extHost) downloadRelease(ctx context.Context, repo string, p *MarketPac
 	if id == 0 {
 		return nil, fmt.Errorf("Release %s 里没有 %s", tag, file)
 	}
-	b, err := h.githubLimit(ctx, repo, fmt.Sprintf("/releases/assets/%d", id), "application/octet-stream", p.Size)
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(b)) != p.Size {
-		return nil, fmt.Errorf("下载到 %d 字节，索引写的是 %d", len(b), p.Size)
-	}
-	if sha256Hex(b) != strings.ToLower(p.SHA256) {
-		return nil, fmt.Errorf("sha256 和索引不一致")
-	}
-	return b, nil
+	return marketGET(ctx, fmt.Sprintf("%s/releases/assets/%d", repoAPI, id), "application/octet-stream", token, size)
 }
 
 // extractSubdir writes the files under subdir of a GitHub tarball into dst,
