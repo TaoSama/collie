@@ -475,6 +475,7 @@ class MessageViewTest(unittest.TestCase):
         latest, metadata, _ = f.history.page("123")
         boundary = dict(metadata["read"])
         self.assertGreater(boundary.pop("sampled_ms"), 0)
+        self.assertTrue(boundary.pop("sample_source"))
         self.assertEqual(boundary, {"stream": "m", "position": 6, "badge": 5, "last_badge": 12, "account": "example-account"})
         self.assertEqual(metadata["next"], "m:7")
         self.assertEqual(latest[0]["inbox_position"], {"stream": "m", "position": 7, "badge": 6, "badged": True})

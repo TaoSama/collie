@@ -132,3 +132,24 @@ func TestInboxSourceReadMergesFieldsAndIgnoresAnOlderSample(t *testing.T) {
 		t.Fatalf("older cached window changed the boundary: %+v unread=%d", c.ReadSource, c.Unread)
 	}
 }
+
+func TestInboxReadSampleClockResetsAcrossConnectorProcesses(t *testing.T) {
+	c := InboxConv{Ext: larkxID, ReadThrough: &extproto.InboxPosition{Stream: "m", Position: 11, Badge: 6}}
+	c.observeInboxRead(&extproto.InboxReadBoundary{
+		Stream: "m", Account: "fixture-account", Position: 10, Badge: 5, LastBadge: 12,
+		SampleSource: "old-process", SampledMS: 5_000_000,
+	})
+	next := extproto.InboxReadBoundary{
+		Stream: "m", Account: "fixture-account", Position: 9, Badge: 4, LastBadge: 10,
+		SampleSource: "new-process", SampledMS: 1_000,
+	}
+	if !c.observeInboxRead(&next) || c.ReadSource.SampleSource != next.SampleSource ||
+		c.ReadSource.SampledMS != next.SampledMS || c.ReadSource.Position != 10 ||
+		c.ReadSource.Badge != 5 || c.ReadThrough == nil || c.Unread != 4 {
+		t.Fatalf("connector switch froze or reset read progress: source=%+v through=%+v unread=%d", c.ReadSource, c.ReadThrough, c.Unread)
+	}
+	next.SampledMS, next.LastBadge = 999, 12
+	if c.observeInboxRead(&next) || c.ReadSource.LastBadge != 10 {
+		t.Fatalf("accepted an older snapshot from the new process: %+v", c.ReadSource)
+	}
+}

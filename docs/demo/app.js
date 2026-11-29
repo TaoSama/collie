@@ -3895,7 +3895,11 @@
       refreshInboxUnread(inboxDetail);
     }
     await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
-    if (id === inboxCur && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, true);
+    if (view === "auto" && autoTab === "inbox") {
+      const listed = inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === id);
+      if (listed) collieExt.syncInboxUnreadBadge($("#auto-body"), listed);
+      if (id === inboxCur) drawAuto(autoData.inbox, null, true, true);
+    }
     return conv;
   }
   const inboxReadProgress = collieInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: toast });

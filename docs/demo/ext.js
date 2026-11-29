@@ -400,6 +400,29 @@
     return `<div class="inbox-chips${p.ch.mixed ? " mixed" : ""}" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
   }
 
+  const inboxUnreadTitle = (n, muted) => `${n} 条未读${muted ? "（免打扰）" : ""}`;
+  const inboxUnreadBadge = (n, muted) => n > 0
+    ? `<span class="inbox-unread${muted ? " muted" : ""}" title="${inboxUnreadTitle(n, muted)}">${unreadText(n)}</span>`
+    : "";
+
+  function syncInboxUnreadBadge(root, c) {
+    const row = root.querySelector(`#inbox-rows [data-conv="${CSS.escape(c.id)}"]`);
+    if (!row) return;
+    const n = c.unread || 0;
+    row.classList.toggle("unread", n > 0);
+    if (!atMe(c)) row.querySelector(".inbox-at")?.remove();
+    const badge = row.querySelector(".inbox-unread");
+    if (n <= 0) {
+      badge?.remove();
+    } else if (badge) {
+      badge.textContent = unreadText(n);
+      badge.title = inboxUnreadTitle(n, c.muted);
+      badge.classList.toggle("muted", !!c.muted);
+    } else {
+      row.querySelector(".inbox-l2").insertAdjacentHTML("beforeend", inboxUnreadBadge(n, c.muted));
+    }
+  }
+
   function inboxListRowsHTML(r, cur, channel, sub, query = "", matches) {
     const p = inboxPlace(r, channel, sub);
     const shown = inboxShown(r, channel, sub, query, matches);
@@ -420,7 +443,7 @@
               <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${pinLabel}" aria-pressed="${!!c.pinned}" title="${pinLabel}">${ico("pin")}</button>
               ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="标为已读" title="标为已读">${ico("check")}</button>` : ""}
             </span></div>
-            <div class="inbox-l2"><span class="inbox-prev">${atMe(c) ? `<span class="inbox-at">[有人@我]</span>` : ""}${hi(preview, q)}</span>${n ? `<span class="inbox-unread${c.muted ? " muted" : ""}" title="${n} 条未读${c.muted ? "（免打扰）" : ""}">${unreadText(n)}</span>` : ""}</div>
+            <div class="inbox-l2"><span class="inbox-prev">${atMe(c) ? `<span class="inbox-at">[有人@我]</span>` : ""}${hi(preview, q)}</span>${inboxUnreadBadge(n, c.muted)}</div>
             ${c.on ? outLine(c.out) : ""}
           </div>
         </div>
@@ -718,5 +741,5 @@
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
   const known = () => Object.keys(icons).length > 0;
 
-  window.collieExt = { init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
+  window.collieExt = { init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
 })();
