@@ -21,7 +21,7 @@ type diskAggregate struct {
 	report   diskReport
 	personal diskFolder
 	groups   [len(diskCategories)]diskGroup
-	active   [diskScanWorkers]diskUpdate
+	active   [diskScanJobs]diskUpdate
 }
 
 func (a *diskAggregate) accept(update diskUpdate) {

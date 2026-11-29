@@ -50,32 +50,67 @@ func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, ino
 	default:
 		return false
 	}
-	root, err := diskDupDir(w.rootDir)
-	if err != nil {
-		if errors.Is(err, unix.EMFILE) {
-			w.scope.forkOff.Store(true)
-		}
+	root, ok := w.dupRoot()
+	if !ok {
 		<-w.scope.slots
 		return false
 	}
-	ctx, task := newDiskTask(w.ctx, w.scope.slots, folder.Path, folder.private)
-	task.folder, task.done, task.entry = folder, make(chan diskReport, 1), folder.diskEntry
-	w.jobTask().track(task)
-	parent.forks = append(parent.forks, task)
+	w.spawn(parent, folder, w.scope.slots, true, root, func(helper *diskWalk) {
+		helper.walk(dir, folder, depth, inode)
+		closeDiskDir(dir)
+	})
+	return true
+}
+
+// detach hands a listed folder whose forks are still running to a helper
+// that joins them, so the parent goes on to the folder's siblings instead of
+// waiting, for example, on an open stuck behind a privacy check. The helper
+// holds no slot and is joined by the parent like a fork.
+func (w *diskWalk) detach(parent, folder *diskFolder, depth int) bool {
+	if len(folder.forks) == 0 || w.ctx.Err() != nil || w.task == nil {
+		return false
+	}
+	w.spawn(parent, folder, nil, false, nil, func(helper *diskWalk) { helper.join(folder, depth) })
+	return true
+}
+
+// spawn runs body as a fork of folder that parent joins later. held says
+// whether the caller already took a slot for it. A non-nil root is the
+// helper's own root descriptor, closed when body returns.
+func (w *diskWalk) spawn(parent, folder *diskFolder, slots chan struct{}, held bool, root *os.File, body func(helper *diskWalk)) {
+	ctx, task := newDiskTask(w.ctx, slots, folder.Path, folder.private)
+	task.holding = held
+	task.folder, task.done = folder, make(chan diskReport, 1)
 	helper := &diskWalk{
 		ctx: ctx, scope: w.scope, job: w.job, rootDir: root, base: w.base, bulk: w.bulk,
 		folder: folder, task: task, next: time.Now().Add(diskWorkerTick),
 	}
 	helper.sample = func() { task.publish(helper.folder.entry(), helper.progress()) }
+	helper.sample()
+	w.jobTask().track(task)
+	parent.forks = append(parent.forks, task)
 	go func() {
-		helper.walk(dir, folder, depth, inode)
-		closeDiskDir(dir)
-		closeDiskDir(root)
+		body(helper)
+		if root != nil {
+			closeDiskDir(root)
+		}
 		helper.release()
 		task.finish()
 		task.done <- helper.counts
 	}()
-	return true
+}
+
+// dupRoot gives a helper its own root descriptor. Running out of
+// descriptors turns forking off for the rest of the scan.
+func (w *diskWalk) dupRoot() (*os.File, bool) {
+	root, err := diskDupDir(w.rootDir)
+	if err != nil {
+		if errors.Is(err, unix.EMFILE) {
+			w.scope.forkOff.Store(true)
+		}
+		return nil, false
+	}
+	return root, true
 }
 
 func (w *diskWalk) jobTask() *diskTask {
