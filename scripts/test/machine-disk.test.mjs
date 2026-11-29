@@ -71,7 +71,9 @@ test("tile categories refine scan groups and classify only named paths", () => {
     { category: "cache", bytes: 6, children: [
       entry("pip", home, [entry("logo.png", home + "/pip"), { name: "其他", bytes: 2 }]),
     ] },
-    { category: "appdata", bytes: 7, children: [entry("sessions", home, [])] },
+    { category: "appdata", bytes: 7, children: [
+      entry("sessions", home, [entry("logo.png", home + "/sessions"), { name: "其他", bytes: 2 }]),
+    ] },
   ] });
   const [personal, cache, appdata, remainder] = root.children;
   const kinds = (node) => Array.from(node.children, (child) => child.tileCategory);
@@ -83,7 +85,10 @@ test("tile categories refine scan groups and classify only named paths", () => {
   assert.equal(project.children.at(-1).path, undefined);
   assert.equal(project.children.at(-1).modified, undefined);
   assert.deepEqual(kinds(cache.children[0]), ["cache", "other"]);
-  assert.deepEqual(kinds(appdata), ["apps"]);
+  assert.equal(appdata.tileCategory, "appdata");
+  assert.equal(appdata.name, "应用数据");
+  assert.deepEqual(kinds(appdata), ["appdata"]);
+  assert.deepEqual(kinds(appdata.children[0]), ["appdata", "other"]);
   assert.equal(appdata.category, "appdata");
   assert.equal(remainder.tileCategory, "other");
 });
