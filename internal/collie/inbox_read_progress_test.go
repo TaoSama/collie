@@ -84,11 +84,11 @@ func TestInboxMarkAllCoversKnownBadgeWithoutConsumingNewMessages(t *testing.T) {
 	c.observeInboxRead(&extproto.InboxReadBoundary{Stream: "t", Position: 10, Badge: 15, LastBadge: 25})
 	c.AppUnread++ // a push arrived before the source refresh
 	c.markRead()
-	if c.Unread != 0 || c.ReadThrough.Badge != 26 {
-		t.Fatalf("mark all ignored the delivered unread: %+v", c)
+	if c.Unread != 0 || c.ReadThrough.Badge != 25 {
+		t.Fatalf("mark all persisted an unverified position: %+v", c)
 	}
 	c.observeInboxRead(&extproto.InboxReadBoundary{Stream: "t", Position: 10, Badge: 15, LastBadge: 29})
-	if c.Unread != 3 {
+	if c.Unread != 4 {
 		t.Fatalf("mark all consumed newer unread: %+v", c)
 	}
 }

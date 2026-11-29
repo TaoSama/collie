@@ -82,8 +82,9 @@ func (c *InboxConv) thread() string { return extThreadPrefix + c.ID }
 // until the app is told or you read it there.
 func (c *InboxConv) markRead() {
 	if source := c.ReadSource; source != nil {
-		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1,
-			Badge: min(maxInboxBadge, max(source.LastBadge, source.Badge+int64(c.AppUnread)))})
+		// Push counts may include replies or duplicate badge events. Only the
+		// source's confirmed badge tail can become a durable absolute position.
+		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1, Badge: source.LastBadge})
 	}
 	c.Unread, c.AtMe, c.ReadBase = 0, false, c.AppUnread
 }
