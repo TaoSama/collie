@@ -1159,7 +1159,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const encode = (frame) => new TextEncoder().encode(JSON.stringify(frame) + "\n");
       return new Response(new ReadableStream({
         async start(controller) {
-          controller.enqueue(encode({ progress: { ...report, groups: [], files: 0 } }));
+          controller.enqueue(encode({ progress: { ...report, groups: [], files: 0, elapsed_ms: 0 } }));
           await wait(550);
           const groups = report.groups.slice(0, 2).map(({ category, children }) => {
             const entries = children.slice(0, 3).map((entry) => ({
@@ -1167,7 +1167,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             }));
             return { category, children: entries, bytes: entries.reduce((total, entry) => total + entry.bytes, 0) };
           });
-          controller.enqueue(encode({ progress: { ...report, groups, files: 34102 } }));
+          controller.enqueue(encode({ progress: { ...report, groups, files: 34102, elapsed_ms: 550 } }));
           await wait(1650);
           diskReports.set(machine, report);
           controller.enqueue(encode({ report }));

@@ -1,6 +1,9 @@
 (() => {
   "use strict";
 
+  const scanLimitSeconds = 120;
+  const scanRequestMs = (scanLimitSeconds + 20) * 1000;
+
   const categoryLabels = {
     personal: "你的文件", code: "代码与依赖", cache: "缓存与构建",
     media: "媒体", documents: "文档", apps: "应用", appdata: "应用数据", other: "系统与其他", free: "可用",
@@ -159,7 +162,7 @@
       refresh(entry);
       try {
         const { report } = await api(endpoint(id, true), {
-          method: "POST", signal: AbortSignal.timeout(30000),
+          method: "POST", signal: AbortSignal.timeout(scanRequestMs),
           incomplete: "磁盘扫描没有读完，请重新扫描",
           progress(sample) { entry.progress = sample; refresh(entry); },
         });
@@ -220,15 +223,19 @@
       return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path;
     };
     const modified = (node) => node.modified ? ` · ${when(node.modified * 1000)}修改` : "";
-    const scanLabel = () => `正在扫描${state.progress ? " · 已读 " + state.progress.files.toLocaleString() + " 个文件" : "…"}`;
     const offline = () => !machine.online || state.error?.code === "offline";
 
     function draw() {
       const { report, canSwitch, previous } = diskView(state);
+      const scanProgress = `<progress class="disk-scan-progress" aria-label="已用扫描时间" max="${scanLimitSeconds}" value="0"></progress>`;
       const updateScanStatus = () => {
         const status = panel.querySelector("[data-disk-scan-status]");
-        const label = scanLabel();
+        const bar = panel.querySelector(".disk-scan-progress");
+        const elapsed = Math.min(scanLimitSeconds, (state.progress?.elapsed_ms || 0) / 1000);
+        const files = state.progress ? ` · 已读 ${state.progress.files.toLocaleString()} 个文件` : "";
+        const label = `正在扫描 · 已用 ${Math.floor(elapsed)} 秒，最多 ${scanLimitSeconds} 秒${files}`;
         if (status && status.textContent !== label) status.textContent = label;
+        if (bar) bar.value = elapsed;
       };
       const treeChanged = report !== reportOnScreen;
       if (treeChanged) {
@@ -241,6 +248,7 @@
       const used = report?.total ? report.used : metrics?.disk_used;
       const old = machine.online && (machine.disk_scan === false || state.old && state.oldVersion === machine.version);
       const hasMap = !old && report?.total > 0;
+      const elapsedAtDeadline = Math.round(report?.elapsed_ms / 1000) || scanLimitSeconds;
       const actions = hasMap ? `<div class="disk-actions">
         <div class="seg disk-colors" role="group" aria-label="着色">${["category", "age"].map((mode) =>
           `<button type="button" class="${colorBy === mode ? "on" : ""}" aria-pressed="${colorBy === mode}" data-disk-color="${mode}">${mode === "age" ? "按修改时间" : "按类别"}</button>`).join("")}</div>
@@ -251,7 +259,7 @@
         const entries = [...root.children, free].filter((node) => node.bytes > 0);
         const partial = report.timed_out || report.skipped || report.inode_limit;
         const notes = [
-          report.timed_out ? "达到 20 秒扫描上限，大小为已扫描的下限。" : "",
+          report.timed_out ? `达到扫描时限（用时 ${elapsedAtDeadline} 秒），大小为已扫描的下限。` : "",
           report.inode_limit ? "硬链接数量超过统计上限，部分文件的占用未计入。" : "",
           report.skipped ? `有 ${report.skipped} 项无法读取${report.unreadable?.length ? "，包括 " + report.unreadable.map((path) => esc(shownPath(path))).join("、") : ""}。` : "",
         ].filter(Boolean).join(" ");
@@ -262,6 +270,7 @@
           ${state.scanning ? `<span>${previous ? "显示上次结果" : "显示已扫描的下限"}</span>` : ""}
           ${canSwitch ? `<button type="button" data-disk-act="preview">${previous ? "看本次目录" : "看上次结果"}</button>` : ""}
           <span>普通用户可写 ${size(report.writable)}</span>${partial ? '<button type="button" data-disk-act="partial">部分结果</button>' : ""}</div>
+          ${state.scanning ? scanProgress : ""}
           <div class="disk-capacity" aria-hidden="true">${entries.map((node) => `<i class="${node.category === "free" ? "disk-free" : ""}" style="flex:${node.bytes};--disk-fill:${categoryColor(node.category)}"></i>`).join("")}</div>
           <div class="disk-legend">${entries.map((node) => `<span><i class="${node.category === "free" ? "disk-free" : ""}" style="--disk-fill:${categoryColor(node.category)}"></i>${categoryLabels[node.category]} <b>${size(node.bytes)}</b></span>`).join("")}</div>
           ${partial ? `<p class="disk-note" tabindex="-1">${ico("info")}<span>${notes}</span></p>` : ""}
@@ -272,10 +281,10 @@
           <div class="disk-selection" aria-live="polite"></div>`;
       } else {
         let title = total ? `看看 ${size(used)} 都用在哪了` : "看看磁盘都用在哪了";
-        let description = "扫描你的用户目录和常见开发缓存，按大小列出来。只读，最多 20 秒，扫到上限会标明「部分结果」。";
+        let description = `扫描你的用户目录和常见开发缓存，按大小列出来。只读，最多 ${scanLimitSeconds} 秒，扫到上限会标明「部分结果」。`;
         let button = `<button class="btn primary" type="button" data-disk-act="scan">${ico("search")}扫描这台电脑</button>`;
         if (state.loading || state.scanning) {
-          title = state.scanning ? scanLabel() : "正在读取上次扫描…";
+          title = state.scanning ? '<span data-disk-scan-status></span>' : "正在读取上次扫描…";
           description = ""; button = "";
         } else if (offline()) {
           title = "电脑离线";
@@ -286,11 +295,11 @@
           button = `<button class="btn" type="button" data-disk-act="update">${ico("copy")}复制更新命令</button>`;
         } else if (report?.timed_out) {
           title = "部分结果";
-          description = `扫描于 ${esc(when(report.at))}，未能在 20 秒内读到磁盘容量。`;
+          description = `扫描于 ${esc(when(report.at))}，等待 ${elapsedAtDeadline} 秒后仍未读到磁盘容量。`;
         } else if (state.error) {
           title = esc(state.error.message);
         }
-        contents = `<div class="disk-empty" role="status"><span>${ico(old ? "refresh-cw" : "hard-drive")}</span><h4>${title}</h4>${description ? `<p>${description}</p>` : ""}${button}</div>`;
+        contents = `<div class="disk-empty" role="status"><span>${ico(old ? "refresh-cw" : "hard-drive")}</span><h4>${title}</h4>${state.scanning ? scanProgress : ""}${description ? `<p>${description}</p>` : ""}${button}</div>`;
       }
 
       const html = `<section class="disk-card${offline() ? " stale" : ""}">

@@ -14,7 +14,7 @@ const (
 	nodeDiskScanHeader = "X-Collie-Disk-Scan"
 	diskScanKey        = "disk-scan:"
 	diskPreviewQuery   = "preview"
-	diskNodeGrace      = 4 * time.Second
+	diskNodeGrace      = 10 * time.Second // tunnel setup and delivery of the final frame
 	diskScanSettle     = 100 * time.Millisecond
 )
 

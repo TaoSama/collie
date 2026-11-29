@@ -3,8 +3,9 @@ import fs from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+const source = fs.readFileSync(new URL("../../web/machine-disk.js", import.meta.url), "utf8");
 const context = { window: {} };
-vm.runInNewContext(fs.readFileSync(new URL("../../web/machine-disk.js", import.meta.url), "utf8"), context);
+vm.runInNewContext(source, context);
 const { squarify, makeTree, topFolders, diskView, restoreDiskTrail } = context.window.collieMachineDisk;
 
 test("squarified cells fit landscape and portrait bounds and have proportional area", () => {
@@ -105,6 +106,46 @@ test("a scan keeps its last clickable report and exposes the live preview when a
   assert.equal(diskView({ ...scan, progress, showPrevious: false }).report, progress);
   assert.equal(diskView({ scanning: true, progress }).report, progress);
   assert.equal(diskView({ scanning: false, report }).report, report);
+});
+
+test("the scan panel accepts late progress and waits for the 120-second report", async () => {
+  const browser = {
+    window: {}, document: {}, URLSearchParams,
+    ResizeObserver: class { disconnect() {} },
+    AbortSignal: { timeout: (ms) => ms },
+  };
+  vm.runInNewContext(source, browser);
+  const status = {}, bar = {};
+  let click;
+  const panel = {
+    isConnected: true,
+    addEventListener(type, fn) { if (type === "click") click = fn; },
+    querySelector(selector) {
+      if (!this.innerHTML.includes("disk-scan-progress")) return null;
+      if (selector === ".disk-scan-progress") return bar;
+      if (selector === "[data-disk-scan-status]") return status;
+      return null;
+    },
+  };
+  const disk = browser.window.collieMachineDisk.mount({
+    async api(path, options) {
+      if (!options.method) return null;
+      assert.match(path, /preview=1/);
+      assert.equal(options.signal, 140_000);
+      assert.match(panel.innerHTML, /<progress [^>]*max="120"/);
+      options.progress({ files: 23, elapsed_ms: 119_250 });
+      assert.equal(bar.value, 119.25);
+      assert.match(status.textContent, /已用 119 秒，最多 120 秒 · 已读 23 个文件/);
+      return { report: { timed_out: true, elapsed_ms: 120_000 } };
+    },
+    esc: String, ico: () => "", when: () => "刚刚",
+  });
+  disk.attach(panel, { id: "test-node", online: true });
+  await new Promise(setImmediate);
+  assert.match(panel.innerHTML, /最多 120 秒/);
+  await click({ target: { closest: () => ({ dataset: { diskAct: "scan" } }) } });
+  assert.match(panel.innerHTML, /等待 120 秒后仍未读到磁盘容量/);
+  assert.doesNotMatch(panel.innerHTML, /disk-scan-progress/);
 });
 
 test("updating a directory preview follows stable paths and recovers the nearest available level", () => {

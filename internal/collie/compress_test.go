@@ -20,8 +20,11 @@ import (
 )
 
 func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
-	progress := diskReport{Total: 1000}
-	report := diskReport{Total: progress.Total, Groups: []diskGroup{{Category: "personal"}}}
+	if diskScanLimit != 120*time.Second || diskScanTick != 750*time.Millisecond {
+		t.Fatalf("scan limit = %s, sample interval = %s", diskScanLimit, diskScanTick)
+	}
+	progress := diskReport{Total: 1000, Elapsed: (119 * time.Second).Milliseconds()}
+	report := diskReport{Total: progress.Total, Elapsed: diskScanLimit.Milliseconds(), TimedOut: true, Groups: []diskGroup{{Category: "personal"}}}
 	for i := range diskMapEntries {
 		path := fmt.Sprintf("/home/person/long-directory-name/project-%04d/source.go", i)
 		report.Groups[0].Children = append(report.Groups[0].Children, diskEntry{Path: path, Bytes: 10})
@@ -53,6 +56,10 @@ func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
 	defer node.Close()
 
 	machine := &Machine{client: &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		if remaining := time.Until(deadline); !ok || remaining <= diskScanLimit || remaining > diskScanLimit+diskNodeGrace {
+			t.Errorf("node request deadline leaves %s, want the full scan plus transport time", remaining)
+		}
 		r.URL.Host = strings.TrimPrefix(node.URL, "http://")
 		res, err := node.Client().Transport.RoundTrip(r)
 		if err == nil && !res.Uncompressed {
@@ -95,7 +102,7 @@ func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
 	defer zr.Close()
 	decoder := json.NewDecoder(zr)
 	var first diskScanFrame
-	if err := decoder.Decode(&first); err != nil || first.Progress == nil || first.Progress.Total != progress.Total {
+	if err := decoder.Decode(&first); err != nil || first.Progress == nil || first.Progress.Total != progress.Total || first.Progress.Elapsed != progress.Elapsed {
 		t.Fatalf("progress must arrive before the scan completes: %+v, %v", first, err)
 	}
 	close(finish)
