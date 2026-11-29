@@ -1,0 +1,331 @@
+{
+  "jsonCard": {
+    "schema": "2.0",
+    "header": {
+      "tag": "card_header",
+      "property": {
+        "template": "turquoise",
+        "title": {
+          "tag": "plain_text",
+          "property": {
+            "content": "日报示例"
+          }
+        }
+      }
+    },
+    "body": {
+      "elements": [
+        {
+          "tag": "plain_text",
+          "property": {
+            "content": "客户端升级提示"
+          }
+        }
+      ]
+    },
+    "newBody": {
+      "tag": "body",
+      "property": {
+        "elements": [
+          {
+            "tag": "interactive_container",
+            "property": {
+              "backgroundStyle": "blue-50",
+              "hasBorder": true,
+              "borderColor": "blue-200",
+              "elements": [
+                {
+                  "tag": "markdown",
+                  "property": {
+                    "elements": [
+                      {
+                        "tag": "plain_text",
+                        "property": {
+                          "content": "本日进展",
+                          "textStyle": {
+                            "attributes": [
+                              "bold"
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "tag": "br",
+                        "property": {}
+                      },
+                      {
+                        "tag": "list",
+                        "property": {
+                          "items": [
+                            {
+                              "type": "ul",
+                              "level": 0,
+                              "elements": [
+                                {
+                                  "tag": "plain_text",
+                                  "property": {
+                                    "content": "第一项 "
+                                  }
+                                },
+                                {
+                                  "tag": "link",
+                                  "property": {
+                                    "content": "详情",
+                                    "url": {
+                                      "url": "https://example.org/details"
+                                    }
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "type": "ol",
+                              "level": 1,
+                              "elements": [
+                                {
+                                  "tag": "plain_text",
+                                  "property": {
+                                    "content": "子任务"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "type": "ul",
+                              "level": 0,
+                              "elements": [
+                                {
+                                  "tag": "plain_text",
+                                  "property": {
+                                    "content": "第二项"
+                                  }
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "tag": "collapsible_panel",
+            "property": {
+              "backgroundColor": "grey-50",
+              "border": {
+                "borderColor": "grey-200"
+              },
+              "expanded": false,
+              "header": {
+                "title": {
+                  "tag": "plain_text",
+                  "property": {
+                    "content": "查看详情"
+                  }
+                },
+                "expandedTitle": {
+                  "tag": "plain_text",
+                  "property": {
+                    "content": "收起详情"
+                  }
+                },
+                "iconPosition": "right"
+              },
+              "elements": [
+                {
+                  "tag": "img",
+                  "property": {
+                    "imageID": "3",
+                    "alt": {
+                      "tag": "plain_text",
+                      "property": {
+                        "content": "趋势图"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "tag": "column_set",
+            "property": {
+              "flexMode": "stretch",
+              "columns": [
+                {
+                  "tag": "column",
+                  "property": {
+                    "width": "weighted",
+                    "weight": 2,
+                    "elements": [
+                      {
+                        "tag": "button",
+                        "property": {
+                          "text": {
+                            "tag": "plain_text",
+                            "property": {
+                              "content": "打开看板"
+                            }
+                          },
+                          "type": "primary",
+                          "widthValue": {
+                            "value": "fill"
+                          },
+                          "actions": [
+                            {
+                              "type": "open_url",
+                              "action": {
+                                "url": "https://example.org/dashboard"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "tag": "column",
+                  "property": {
+                    "width": "weighted",
+                    "weight": 1,
+                    "elements": [
+                      {
+                        "tag": "button",
+                        "property": {
+                          "text": {
+                            "tag": "markdown",
+                            "property": {
+                              "elements": [
+                                {
+                                  "tag": "plain_text",
+                                  "property": {
+                                    "content": "查看报告"
+                                  }
+                                }
+                              ]
+                            }
+                          },
+                          "actions": [
+                            {
+                              "type": "action_request",
+                              "action": {
+                                "actionID": "sample-report"
+                              }
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "tag": "select_static",
+            "property": {
+              "placeholder": {
+                "tag": "plain_text",
+                "property": {
+                  "content": "forbidden"
+                }
+              },
+              "initialIndex": 1,
+              "options": [
+                {
+                  "text": {
+                    "tag": "plain_text",
+                    "property": {
+                      "content": "静默 12 小时"
+                    }
+                  },
+                  "value": "43200"
+                },
+                {
+                  "text": {
+                    "tag": "plain_text",
+                    "property": {
+                      "content": "取消静默"
+                    }
+                  },
+                  "value": "0"
+                },
+                {
+                  "text": {
+                    "tag": "plain_text",
+                    "property": {
+                      "content": "静默 24 小时"
+                    }
+                  },
+                  "value": "86400",
+                  "disabled": true
+                }
+              ],
+              "actions": [
+                {
+                  "type": "action_request",
+                  "action": {
+                    "actionID": "sample-mute"
+                  }
+                }
+              ],
+              "confirm": {
+                "title": {
+                  "tag": "plain_text",
+                  "property": {
+                    "content": "确认设置静默？"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "tag": "button",
+            "property": {
+              "text": {
+                "tag": "plain_text",
+                "property": {
+                  "content": "不支持的回调"
+                }
+              },
+              "actions": [
+                {
+                  "type": "action_request",
+                  "action": {
+                    "actionID": "unsupported"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  "jsonAttachment": {
+    "images": {
+      "3": {
+        "token": "img_v3_test_chart",
+        "originKey": "img_v3_origin_test"
+      }
+    }
+  },
+  "actions": {
+    "sample-report": {
+      "method": 2,
+      "url": "https://sample.feishu.cn/card/action"
+    },
+    "sample-mute": {
+      "method": 2,
+      "url": "https://sample.feishu.cn/card/action"
+    },
+    "unsupported": {
+      "method": 2,
+      "url": "https://example.org/callback"
+    }
+  }
+}

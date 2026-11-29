@@ -21,7 +21,9 @@
     if (n.kind === "image") {
       const alt = esc(n.text || "飞书图片");
       const cls = n.tone === "sticker" ? "im-image im-sticker" : "im-image";
-      return url ? `<img class="${cls}" src="${url}" alt="${alt}" loading="lazy">` : `<span class="im-note">图片暂不可用</span>`;
+      if (!url) return '<span class="im-note">图片暂不可用 · 飞书未提供图片资源</span>';
+      return `<figure class="im-figure"><img class="${cls}" src="${url}" alt="${alt}" loading="lazy" decoding="async">
+        <figcaption class="im-note" hidden>图片暂不可用 · <a href="${url}" target="_blank" rel="noopener noreferrer">查看原因</a></figcaption></figure>`;
     }
     const name = esc(n.text || "飞书文件");
     const bytes = Number(n.tone);
@@ -109,18 +111,46 @@
     row: ["tr", ""], cell: ["td", ""],
   };
 
+  function cardColor(value) {
+    const match = /^(red|orange|yellow|green|lime|turquoise|cyan|blue|wathet|indigo|purple|violet|carmine|grey|gray|neutral)(?:-\d{2,3})?$/.exec(value || "");
+    if (!match) return "";
+    const aliases = { lime: "green", cyan: "turquoise", wathet: "blue", violet: "purple", carmine: "red", gray: "grey", neutral: "grey" };
+    return aliases[match[1]] || match[1];
+  }
+
+  function panelAttrs(n) {
+    const background = cardColor(n.background);
+    const border = n.border && (cardColor(n.border) || "grey");
+    const layout = /^(stretch|flow|auto|weighted|horizontal|left|follow_text)$/.test(n.layout) ? n.layout : "";
+    const style = [
+      background && `--im-background:var(--im-color-${background})`,
+      border && `--im-border:var(--im-color-${border})`,
+      Number.isInteger(n.weight) && n.weight > 0 && n.weight <= 20 && `--im-weight:${n.weight}`,
+    ].filter(Boolean).join(";");
+    return (background ? ' data-im-background' : "") + (border ? ' data-im-border' : "") +
+      (layout ? ` data-im-layout="${layout}"` : "") + (style ? ` style="${style}"` : "");
+  }
+
+  const useFeishu = "需在飞书中操作";
+  const controlNote = (control) => `<span class="im-disabled-control">${control}<small>${useFeishu}</small></span>`;
+
+  function confirmAttrs(n) {
+    return n.confirm_title || n.confirm_text
+      ? ` data-im-confirm-title="${esc(n.confirm_title || "确认操作")}" data-im-confirm-text="${esc(n.confirm_text)}"`
+      : "";
+  }
+
   function actionAttrs(n, kind = "card") {
     if (!n.action || !n.sig || n.disabled) return "";
     return ` data-im-act="${esc(kind)}" data-im-id="${esc(n.action)}" data-im-sig="${esc(n.sig)}"` +
       (n.name ? ` data-im-name="${esc(n.name)}"` : "") +
-      (n.value ? ` data-im-val="${esc(n.value)}"` : "");
+      (n.value ? ` data-im-val="${esc(n.value)}"` : "") + confirmAttrs(n);
   }
 
   function renderSelect(n) {
     const opts = Array.isArray(n.options) ? n.options : [];
     const ph = esc(n.placeholder || (n.tone === "person" ? "选择成员" : "请选择"));
     const act = actionAttrs(n);
-    const title = n.tone === "person" ? ' title="选人组件请在飞书中使用"' : (!act && !n.name ? ' title="在飞书中使用此操作"' : "");
     const disabled = n.disabled || (!act && !n.name) ? " disabled" : "";
     const nameAttr = n.name ? ` name="${esc(n.name)}"` : "";
     const cur = String(n.value || "");
@@ -129,29 +159,32 @@
       `<option value=""${hasCur ? "" : " selected"} disabled>${ph}</option>`,
       ...opts.map((o) => {
         const v = String(o?.value ?? ""), l = esc(o?.text || v);
-        return `<option value="${esc(v)}"${v === cur && hasCur ? " selected" : ""}>${l}</option>`;
+        return `<option value="${esc(v)}"${v === cur && hasCur ? " selected" : ""}${o?.disabled ? " disabled" : ""}>${l}</option>`;
       }),
     ].join("");
-    return `<select class="im-select"${act}${nameAttr}${disabled}${title} aria-label="${ph}">${items}</select>`;
+    const title = n.tone === "person" ? ' title="选人组件请在飞书中使用"' : "";
+    const select = `<select class="im-select"${act}${nameAttr}${disabled}${title} aria-label="${ph}">${items}</select>`;
+    return disabled ? controlNote(select) : select;
   }
 
   function renderOverflow(n) {
     const opts = (Array.isArray(n.options) ? n.options : []).filter((o) => o && (o.text || o.value));
     if (!opts.length) return "";
-    const anyLive = opts.some((o) => httpURL(o.url) || (o.action && o.sig));
+    const anyLive = !n.disabled && opts.some((o) => !o.disabled && (httpURL(o.url) || (o.action && o.sig)));
     const items = [
       `<option value="" selected disabled>更多操作…</option>`,
       ...opts.map((o, i) => {
         const u = httpURL(o.url);
         const label = esc(o.text || o.value);
-        if (u) return `<option value="${i}" data-url="${esc(u)}">${label}</option>`;
-        if (o.action && o.sig) {
+        if (!o.disabled && u) return `<option value="${i}" data-url="${esc(u)}">${label}</option>`;
+        if (!o.disabled && o.action && o.sig) {
           return `<option value="${i}" data-im-id="${esc(o.action)}" data-im-sig="${esc(o.sig)}" data-im-val="${esc(o.value || "")}">${label}</option>`;
         }
         return `<option value="${i}" disabled>${label}</option>`;
       }),
     ].join("");
-    return `<select class="im-select im-overflow"${anyLive ? "" : ' disabled title="在飞书中使用此操作"'} aria-label="更多操作">${items}</select>`;
+    const menu = `<select class="im-select im-overflow"${anyLive ? "" : " disabled"} aria-label="更多操作">${items}</select>`;
+    return anyLive ? menu : controlNote(menu);
   }
 
   function renderPicker(n) {
@@ -171,7 +204,8 @@
       const text = esc(n.text), inner = text + nodes(n.children, depth + 1);
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
-        return `<${tag}${cls ? ` class="${cls}"` : ""}>${inner}</${tag}>`;
+        const attrs = n.kind === "group" || n.kind === "columns" ? panelAttrs(n) : "";
+        return `<${tag}${cls ? ` class="${cls}"` : ""}${attrs}>${inner}</${tag}>`;
       }
       switch (n.kind) {
         case "text":
@@ -191,17 +225,36 @@
         case "rule": return "<hr>";
         case "link": return renderRichLink(n, inner);
         case "link-card": return renderLinkCard(n);
+        case "disclosure": {
+          const icon = window.collieIcons.svg("chevron-down");
+          const title = text || "详情";
+          const labels = n.expanded_title
+            ? `<span class="im-collapsed-title">${title}</span><span class="im-expanded-title">${esc(n.expanded_title)}</span>`
+            : `<span>${title}</span>`;
+          return `<details class="im-disclosure"${panelAttrs(n)}${n.expanded ? " open" : ""}>
+            <summary>${labels}${icon}</summary><div class="im-disclosure-body">${nodes(n.children, depth + 1)}</div></details>`;
+        }
+        case "panel": {
+          const url = httpURL(n.url), act = actionAttrs(n);
+          const link = url && !n.disabled ? external(url, "打开链接", "im-panel-link") : "";
+          const button = act ? `<button type="button" class="btn small im-action"${act}>执行操作</button>` : "";
+          return `<div class="im-panel"${panelAttrs(n)}>${inner}${link || button}</div>`;
+        }
+        case "image-grid": {
+          const cols = /^(triple|trisect)$/.test(n.tone) ? 3 : 2;
+          return `<div class="im-image-grid" data-columns="${cols}">${inner}</div>`;
+        }
         case "button": {
           const url = httpURL(n.url), label = inner || "打开";
           const tone = /^primary(?:_|$)/.test(n.tone) ? " primary" : /^danger(?:_|$)/.test(n.tone) ? " danger" : "";
-          const cls = `btn small im-action${tone}`;
+          const cls = `btn small im-action${tone}${n.layout === "fill" ? " im-action-fill" : ""}`;
           if (url && !n.disabled) return external(url, label, cls);
           const act = actionAttrs(n);
           if (act) {
             const btype = n.name === "submit" ? "submit" : "button";
             return `<button type="${btype}" class="${cls}"${act}>${label}</button>`;
           }
-          return `<button type="button" class="${cls}" disabled title="在飞书中使用此操作">${label}</button>`;
+          return controlNote(`<button type="button" class="${cls}" disabled>${label}</button>`);
         }
         case "select": return renderSelect(n);
         case "overflow": return renderOverflow(n);
@@ -317,7 +370,7 @@
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
-    const tone = /^(red|orange|yellow)$/.test(view.tone) ? "attn" : /^green$/.test(view.tone) ? "ok" : "info";
+    const tone = cardColor(view.tone) || "blue";
     const title = esc(view.title || (isEvent ? "日程" : isCard && !body ? "飞书卡片" : ""));
     const url = httpURL(view.url);
     const header = title || view.subtitle ? `<header class="im-heading"><strong>${url && title ? external(url, title) : title}</strong>${

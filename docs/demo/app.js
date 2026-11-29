@@ -5020,6 +5020,11 @@
     </form>`;
   }
 
+  $("#auto-body").addEventListener("error", (e) => {
+    if (!e.target.matches?.(".im-figure > .im-image")) return;
+    e.target.hidden = true;
+    e.target.nextElementSibling.hidden = false;
+  }, true);
   $("#auto-body").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -5271,9 +5276,14 @@
     inboxCardActions.add(key);
     const isBtn = el.tagName === "BUTTON";
     if (isBtn) busy(el);
-    else el.disabled = true;
+    else {
+      el.disabled = true;
+      if (el._pick) syncPick(el);
+    }
     const priorView = inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
     try {
+      if (el.dataset.imConfirmTitle && !await ask({ title: el.dataset.imConfirmTitle, text: el.dataset.imConfirmText })) return;
+      if (!el.isConnected && el.dataset.imConfirmTitle) return;
       const body = { id: convId, message_id: msgId, kind, action_id: actionId, sig };
       if (value) body.value = value;
       if (params && Object.keys(params).length) body.params = params;
@@ -5308,7 +5318,10 @@
     } finally {
       inboxCardActions.delete(key);
       if (isBtn) busy(el, false);
-      else el.disabled = false;
+      else {
+        el.disabled = false;
+        if (el._pick) syncPick(el);
+      }
     }
   }
   $("#auto-body").addEventListener("change", (e) => {
@@ -5327,6 +5340,10 @@
     if (!ctrl || ctrl.closest("form[data-im-form]")) return;
     const val = ctrl.type === "datetime-local" ? ctrl.value.replace("T", " ") : ctrl.value;
     if (!val) return;
+    if (ctrl.dataset.imConfirmTitle && ctrl.tagName === "SELECT") {
+      ctrl.selectedIndex = [...ctrl.options].findIndex((opt) => opt.defaultSelected);
+      syncPick(ctrl);
+    }
     runInboxAction(ctrl, { kind: ctrl.dataset.imAct, actionId: ctrl.dataset.imId, sig: ctrl.dataset.imSig, value: val });
   });
   $("#auto-body").addEventListener("submit", (e) => {

@@ -250,7 +250,7 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 			}
 			for j := range n.Options {
 				opt := &n.Options[j]
-				if opt.Action != "" {
+				if opt.Action != "" && !opt.Disabled && !n.Disabled {
 					opt.Sig = s.inboxActionSig(conv, m.ID, "card", opt.Action)
 				} else {
 					opt.Sig = ""
@@ -334,8 +334,15 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 	}
 	var blob extproto.Blob
 	if err := run.call(r.Context(), extproto.MInboxMedia, extproto.InboxMediaRequest{ChatID: c.Chat, MessageID: mid, Key: key}, &blob); err != nil {
-		log.Printf("ext %s: inbox media: %v", c.Ext, err)
-		http.Error(w, "无法读取附件", http.StatusBadGateway)
+		switch {
+		case extproto.IsCode(err, "media_forbidden"):
+			http.Error(w, "当前飞书账号没有此资源的访问权限", http.StatusForbidden)
+		case extproto.IsCode(err, "media_unavailable"):
+			http.Error(w, "飞书资源已失效或已被移除", http.StatusGone)
+		default:
+			log.Printf("ext %s: inbox media: %v", c.Ext, err)
+			http.Error(w, "无法读取附件", http.StatusBadGateway)
+		}
 		return
 	}
 	if len(blob.Data) > base64.StdEncoding.EncodedLen(inboxMediaMost) {

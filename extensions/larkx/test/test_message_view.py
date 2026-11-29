@@ -639,6 +639,8 @@ class MessageViewTest(unittest.TestCase):
         posted = {}
 
         class FakeResp:
+            status_code = 200
+
             def raise_for_status(self): pass
             def json(self): return {"code": 0, "toast": {"content": "已批准"}}
 
