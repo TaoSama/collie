@@ -16,6 +16,7 @@ var (
 	diskOpenMu     sync.Mutex
 	diskOpenGates  = map[string]chan struct{}{}
 	diskOpenDelays = map[string]time.Duration{}
+	diskOpenFails  = map[string]error{} // returned once, after any delay
 )
 
 // Abandoned walkers outlive the test, so the hook stays installed and only
@@ -32,6 +33,13 @@ func hookDiskOpen() {
 			}
 			if delay > 0 {
 				time.Sleep(delay)
+			}
+			diskOpenMu.Lock()
+			fail := diskOpenFails[path]
+			delete(diskOpenFails, path)
+			diskOpenMu.Unlock()
+			if fail != nil {
+				return -1, fail
 			}
 			return open(dirfd, path, flags, mode)
 		}

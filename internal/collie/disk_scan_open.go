@@ -72,10 +72,14 @@ func (w *diskWalk) forkOpening(pending <-chan diskOpened, parent, folder *diskFo
 	w.spawn(parent, folder, w.scope.slots, false, root, func(helper *diskWalk) {
 		defer func() { <-w.scope.opening }()
 		opened := <-pending
+		if errors.Is(opened.err, unix.EMFILE) {
+			// Out of descriptors: stop forking and retry once a slot frees,
+			// which means another walker finished and closed its own.
+			w.scope.forkOff.Store(true)
+			helper.acquire()
+			opened.dir, opened.err = helper.reopen(folder)
+		}
 		if opened.err != nil {
-			if errors.Is(opened.err, unix.EMFILE) {
-				w.scope.forkOff.Store(true) // Let running forks give theirs back.
-			}
 			helper.counts.skip(folder.Path, opened.err, folder.private)
 			return
 		}
@@ -86,6 +90,15 @@ func (w *diskWalk) forkOpening(pending <-chan diskOpened, parent, folder *diskFo
 		}
 	})
 	return true
+}
+
+// reopen opens folder again from the walk's root.
+func (w *diskWalk) reopen(folder *diskFolder) (*os.File, error) {
+	rel, inside := diskRelativePath(folder.Path, w.base)
+	if !inside {
+		return nil, unix.EMFILE
+	}
+	return openDiskParent(w.rootDir, rel, w.scope.dev, openDiskChild)
 }
 
 var diskOpenat = unix.Openat // Replaced in tests to simulate a blocked open.
