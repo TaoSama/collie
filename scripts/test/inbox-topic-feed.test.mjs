@@ -28,7 +28,11 @@ function mockTopicGroup() {
       at: new Date(Date.UTC(2026, 10, i < 10 ? 27 : 28, 8, i)).toISOString(),
       sender_name: "示例成员 " + (i % 3 + 1),
       sender: "example-" + i % 3,
-      ...(kind === "topic" ? { thread_id: "thread-" + i, subscribed: i === 12, view: { title: "示例话题 " + i } } : {}),
+      ...(kind === "topic" ? {
+        thread_id: "thread-" + i,
+        subscribed: i === 12,
+        view: { kind: "post", title: "示例话题 " + i, nodes: [{ kind: "text", text: "这是用于验证话题列表的示例内容。" }] },
+      } : {}),
       ...(["recalled", "system"].includes(kind) ? { view: { kind, nodes: [{ kind: "text", text }] } } : {}),
     };
   };
