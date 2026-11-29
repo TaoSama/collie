@@ -1750,23 +1750,26 @@
   function historyPrefetch() {
     let pending;
     function cancel() {
-      pending?.controller.abort();
+      if (!pending) return;
+      clearTimeout(pending.timer);
+      pending.controller.abort();
       pending = null;
     }
     function prime(url) {
       if (pending?.url === url && pending.until > Date.now()) return;
       cancel();
       const controller = new AbortController();
-      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HISTORY_PREFETCH_MS)]);
-      pending = { url, controller, until: Date.now() + HISTORY_PREFETCH_MS,
-        promise: Promise.resolve().then(() => api(url, { signal })).catch((err) => {
-          if (!signal.aborted) console.debug("prefetching conversation history:", err.message);
+      const timer = setTimeout(() => controller.abort(), HISTORY_PREFETCH_MS);
+      pending = { url, controller, timer, until: Date.now() + HISTORY_PREFETCH_MS,
+        promise: Promise.resolve().then(() => api(url, { signal: controller.signal })).catch((err) => {
+          if (!controller.signal.aborted) console.debug("prefetching conversation history:", err.message);
           return null;
-        }) };
+        }).finally(() => clearTimeout(timer)) };
     }
     function get(url) {
       if (pending?.url === url && pending.until > Date.now()) {
-        const { promise } = pending;
+        const { promise, timer } = pending;
+        clearTimeout(timer);
         pending = null;
         return promise;
       }
@@ -3500,9 +3503,11 @@
     if (targetDefaultRequest) return targetDefaultRequest;
     if (targetDefault && !fresh) return Promise.resolve();
     const request = readSuperSettings().then(({ settings: s }) => {
-      if (targetDefaultRequest === request) targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
-    }).catch(() => {
-      if (targetDefaultRequest === request) targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
+      if (targetDefaultRequest !== request) return targetDefaultRequest;
+      targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
+    }, () => {
+      if (targetDefaultRequest !== request) return targetDefaultRequest;
+      targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
     }).finally(() => { if (targetDefaultRequest === request) targetDefaultRequest = null; });
     targetDefaultRequest = request;
     return request;
@@ -7939,8 +7944,9 @@
       <div class="pair-grid">
         <div class="card pair-card">
           <div class="card-h">${cardTitle("smartphone", "连接手机或平板")}</div>
-          <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="/api/qr?text=${encodeURIComponent(phoneURL)}">` : ""}</div>
-          <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。<b>${pb ? left(pb) : ""}</b> 内有效，只能用一次。</p>
+          <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="/api/qr?text=${encodeURIComponent(phoneURL)}">`
+            : browserCodeError ? '<button class="btn small" id="retry-browser-code">生成失败，重试</button>' : '<span role="status">正在生成二维码…</span>'}</div>
+          <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。${pb ? `<b>${left(pb)}</b> 内有效，只能用一次。` : ""}</p>
           <div class="code"><span>${esc(phoneURL)}</span><button class="icon-btn" data-copy="${esc(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
           ${addrSel}
         </div>
@@ -7959,7 +7965,7 @@
   }
 
   const DEVICE_PREVIEW_MS = 30_000;
-  let devSeq = 0, lastDevicesAt = 0, deviceListRequest, browserCodeRequest;
+  let devSeq = 0, lastDevicesAt = 0, deviceListRequest, browserCodeRequest, browserCodeError = false;
   function deviceList() {
     if (!deviceListRequest) {
       const request = api("/api/devices").finally(() => {
@@ -7972,7 +7978,13 @@
   function browserCode() {
     if (pairing.browser?.expires - Date.now() > 15000) return null;
     if (!browserCodeRequest) {
-      const request = newCode("browser").finally(() => {
+      const request = newCode("browser").then(() => {
+        if (browserCodeRequest === request) browserCodeError = false;
+      }, (err) => {
+        if (browserCodeRequest !== request || err.message === "unauthorized") return;
+        browserCodeError = true;
+        console.warn("loading device pairing code:", err);
+      }).finally(() => {
         if (browserCodeRequest === request) browserCodeRequest = null;
       });
       browserCodeRequest = request;
@@ -7983,9 +7995,7 @@
     const seq = ++devSeq, tab = devTab, body = $("#devices-body");
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     const listing = deviceList();
-    const code = (tab === "connect" ? browserCode() : null)?.catch((err) => {
-      if (err.message !== "unauthorized") console.warn("loading device pairing code:", err);
-    });
+    const code = tab === "connect" ? browserCode() : null;
     const current = () => seq === devSeq && view === "devices" && devTab === tab;
     let r;
     try {
@@ -8011,7 +8021,7 @@
     else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
     if (code) {
       await code;
-      if (pairing.browser) draw();
+      draw();
     }
   }
 
@@ -8058,6 +8068,7 @@
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast("已复制"); }
+      else if (b.id === "retry-browser-code") { browserCodeError = false; await loadDevices(); }
       else if (b.dataset.machineDetail !== undefined) await openMachineDetail(b.dataset.machineDetail, b.dataset.machineOpenTab);
       else if (b.dataset.machineBack !== undefined) {
         const top = machineDetail.scrollTop;
@@ -12882,6 +12893,7 @@
     inboxOlderPrefetch.cancel();
     devSeq++;
     lastDevices = deviceListRequest = browserCodeRequest = null;
+    browserCodeError = false;
     pairing = { browser: null, machine: null };
     workbench.reset();
     inboxDetails.clear();
