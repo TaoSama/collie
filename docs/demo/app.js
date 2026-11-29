@@ -11446,9 +11446,14 @@
   let draftPruneTimer, draftSources = "", nextDraftPrune = Infinity;
   const missingSince = new Map();
   const justSavedDrafts = new Set();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { scheduleDraftPrune(); return; }
+    missingSince.clear();
+    nextDraftPrune = Infinity;
+  });
   function scheduleDraftPrune(key) {
     if (key) justSavedDrafts.add(key);
-    if (draftPruneTimer || $("#app").hidden || !localShareStateReady) return;
+    if (draftPruneTimer || document.hidden || $("#app").hidden || !localShareStateReady) return;
     draftPruneTimer = setTimeout(async () => {
       draftPruneTimer = null;
       if ($("#app").hidden) return;
@@ -11459,7 +11464,7 @@
         const now = Date.now();
         nextDraftPrune = Infinity;
         const removed = await draftStorage.pruneDrafts((key) => {
-          const missing = !protectedKeys.has(key) && !justSavedDrafts.has(key) && draftMissingFromLists(key);
+          const missing = !document.hidden && !protectedKeys.has(key) && !justSavedDrafts.has(key) && draftMissingFromLists(key);
           const due = draftStorage.orphanDeadline(missingSince, key, missing, now);
           if (due > now) nextDraftPrune = Math.min(nextDraftPrune, due);
           return due !== 0 && due <= now;
