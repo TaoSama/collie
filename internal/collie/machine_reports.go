@@ -9,12 +9,14 @@ import (
 	"time"
 )
 
+const machineReportContentType = "application/x-ndjson"
+
 func machineReportError(w http.ResponseWriter, status int, message, code string) {
 	writeJSON(w, status, map[string]string{"error": message, "code": code})
 }
 
 func machineReportFrames(w http.ResponseWriter) (func(any) error, error) {
-	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Type", machineReportContentType)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	flush := http.NewResponseController(w).Flush
