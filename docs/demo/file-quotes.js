@@ -1,0 +1,328 @@
+(() => {
+  "use strict";
+
+  const { esc } = collieMarkdown;
+  const { headingOf, matchHTML, validSelection } = collieHTMLSelection;
+  const CHANNEL = "collie-file-quotes";
+
+  const lineLabel = (a, b) => a === b ? `第 ${a} 行` : `第 ${a}–${b} 行`;
+  const where = (q) => q.a ? lineLabel(q.a, q.b) : `「${q.heading || "报告"}」一节`;
+  const versionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
+  const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  const fileKey = (q) => JSON.stringify([q.machine, q.path]);
+  const version = async (blob) => {
+    if (!crypto.subtle) return "";
+    const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
+    return Array.from(new Uint8Array(hash).subarray(0, 4), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 7);
+  };
+  const format = (quotes, extra = "") => {
+    if (!quotes.length) return extra;
+    return quotes.map((q, i) =>
+      `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n` +
+      q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
+    ).concat(extra.trim() || []).join("\n\n");
+  };
+
+  // Read the same plain text the agent sees, before the attachment renderer runs.
+  function renderSent(text) {
+    const quotes = [];
+    const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\n]+ 读取）\n/;
+    for (let h; (h = header.exec(text));) {
+      const raw = /^(?:> [^\n]*(?:\n|$))+/.exec(text.slice(h[0].length));
+      if (!raw) break;
+      const snippet = raw[0].replace(/\n$/, "").replace(/^> /gm, "");
+      text = text.slice(h[0].length + raw[0].length);
+      const note = /^意见：([^\n]*)(?:\n|$)/.exec(text);
+      if (note) text = text.slice(note[0].length);
+      text = text.replace(/^\n/, "");
+      const name = h[1].split("/").pop();
+      quotes.push(`<div class="re" title="${esc(snippet)}"><span class="q-t"><span class="re-who">${esc(name)} · ${esc(h[2])}</span>${esc(snippet.replace(/\s+/g, " "))}</span>${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
+    }
+    return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
+  }
+
+  function selectionIn(root, selection) {
+    if (!root || !selection?.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    if (!root.contains(range.startContainer) || !root.contains(range.endContainer)) return null;
+    const lineAt = (node, offset, end) => {
+      const el = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+      const marked = el.closest("[data-source-line]");
+      if (marked && root.contains(marked)) {
+        return +(end ? marked.dataset.sourceEnd || marked.dataset.sourceLine : marked.dataset.sourceLine);
+      }
+      if (root.matches("pre, code")) {
+        const prefix = document.createRange();
+        prefix.selectNodeContents(root);
+        prefix.setEnd(node, offset);
+        const text = prefix.toString();
+        return text.split("\n").length - (end && text.endsWith("\n") ? 1 : 0);
+      }
+      const child = el.childNodes[offset + (end ? -1 : 0)];
+      if (child?.nodeType === Node.ELEMENT_NODE) {
+        const hits = child.matches("[data-source-line]") ? [child] : child.querySelectorAll("[data-source-line]");
+        const hit = end ? hits[hits.length - 1] : hits[0];
+        if (hit) return +(end ? hit.dataset.sourceEnd || hit.dataset.sourceLine : hit.dataset.sourceLine);
+      }
+      return 0;
+    };
+    // Use the browser's selection formatting, including table and paragraph boundaries.
+    const text = selection.toString();
+    const a = lineAt(range.startContainer, range.startOffset, false);
+    const b = lineAt(range.endContainer, range.endOffset, true);
+    return text.trim() && a ? { a, b: Math.max(a, b), text, rect: range.getBoundingClientRect() } : null;
+  }
+
+  function bindSelection({ getView, current, copy, add, changed, icon }) {
+    const bar = document.createElement("div");
+    bar.className = "qbar";
+    bar.hidden = true;
+    bar.setAttribute("role", "toolbar");
+    bar.setAttribute("aria-label", "选中的原文");
+    bar.innerHTML = `<span class="q-where"></span><span class="q-sep"></span>
+      <button type="button" data-quote-copy>${icon("copy")}复制</button><button type="button" class="q-main">${icon("quote")}引用到输入框</button>`;
+    document.body.append(bar);
+    let pending = null, gutter = null, timer, committing = false;
+    const hide = () => {
+      pending?.band?.remove();
+      if (!pending) return;
+      pending = null;
+      bar.hidden = true;
+      changed();
+    };
+    function show(sel, cur, band) {
+      pending?.band?.remove();
+      pending = { ...sel, cur, band };
+      bar.querySelector(".q-where").textContent = where(sel) + (sel.html && sel.a ? "（按原文匹配）" : "");
+      bar.hidden = false;
+      changed();
+      move();
+    }
+    function move() {
+      if (!pending) return;
+      const { rect, cur, band, report } = pending;
+      const body = cur.body.getBoundingClientRect();
+      const frame = report?.getBoundingClientRect();
+      const r = band?.getBoundingClientRect() || (frame ? {
+        left: frame.left + rect.left, right: frame.left + rect.right,
+        top: frame.top + rect.top, bottom: frame.top + rect.bottom,
+      } : pending.range?.getBoundingClientRect() || rect);
+      const clip = (cur.body.closest("#rv-scroller") || cur.body).getBoundingClientRect();
+      if (r.bottom < Math.max(clip.top, 0) || r.top > Math.min(clip.bottom, innerHeight)) { bar.hidden = true; return; }
+      bar.hidden = false;
+      const x = (Math.max(r.left, body.left) + Math.min(r.right, body.right)) / 2;
+      bar.style.left = Math.max(8, Math.min(x - bar.offsetWidth / 2, innerWidth - bar.offsetWidth - 8)) + "px";
+      const top = r.top - bar.offsetHeight - 8;
+      bar.style.top = (top >= clip.top ? top : Math.min(r.bottom + 8, innerHeight - bar.offsetHeight - 8)) + "px";
+    }
+    const read = () => {
+      if (bar.contains(document.activeElement) || document.activeElement?.closest(".qt-row, .qt-menu")) return;
+      const cur = current();
+      if (!cur?.version) return hide();
+      const selection = getSelection();
+      const picked = selectionIn(cur.root, selection);
+      if (!picked) { if (!gutter && !pending?.html) hide(); return; }
+      gutter = null;
+      const isCode = cur.root.closest(".fv-code");
+      if (isCode) {
+        picked.copyText = picked.text;
+        picked.text = cur.lines.slice(picked.a - 1, picked.b).join("\n");
+      }
+      picked.range = selection.getRangeAt(0);
+      show(picked, cur);
+    };
+    document.addEventListener("selectionchange", () => {
+      clearTimeout(timer);
+      timer = setTimeout(read, 90);
+    });
+    document.addEventListener("scroll", () => { if (!bar.hidden || pending) move(); }, { capture: true, passive: true });
+    addEventListener("resize", move);
+    document.addEventListener("pointerdown", (e) => {
+      if (!pending || e.target.closest(".qbar, .qt-row, .qt-menu, .fv-ln")) return;
+      gutter = null;
+      hide();
+    });
+    document.addEventListener("click", (e) => {
+      const button = e.target.closest(".fv-ln button");
+      const cur = current();
+      if (!cur?.version || !button || !cur.body.contains(button)) return;
+      const previous = button.parentElement.querySelector('[tabindex="0"]');
+      if (previous) previous.tabIndex = -1;
+      button.tabIndex = 0;
+      const n = +button.textContent;
+      if (!e.shiftKey || gutter?.cur !== cur) gutter = { n, cur };
+      const a = Math.min(n, gutter.n), b = Math.max(n, gutter.n);
+      getSelection().removeAllRanges();
+      const band = lineBand(cur, a, b);
+      show({ a, b, text: cur.lines.slice(a - 1, b).join("\n"), rect: button.getBoundingClientRect() }, cur, band);
+    });
+    document.addEventListener("keydown", (e) => {
+      const button = e.target.closest(".fv-ln button");
+      if (!button || (e.key !== "ArrowDown" && e.key !== "ArrowUp")) return;
+      const next = e.key === "ArrowDown" ? button.nextElementSibling : button.previousElementSibling;
+      if (!next) return;
+      e.preventDefault();
+      button.tabIndex = -1;
+      next.tabIndex = 0;
+      next.focus();
+    });
+    addEventListener("message", (e) => {
+      const cur = current(), report = cur?.report;
+      if (!report || e.source !== report.contentWindow || e.origin !== "null") return;
+      if (cur.scopedHTML && e.data?.type === "collie-file-version" && /^[0-9a-f]{7}$/.test(e.data.version)) {
+        cur.setVersion(e.data.version);
+        changed();
+        return;
+      }
+      if (!cur.version || e.data?.type !== "collie-file-selection") return;
+      const s = e.data.selection;
+      if (!s) { if (pending?.html) hide(); return; }
+      if (!validSelection(s)) return;
+      const heading = headingOf(s);
+      const lines = cur.scopedHTML ? { a: s.a, b: s.b } : matchHTML(cur.source, s.text, heading);
+      if (!Number.isInteger(lines.a) || !Number.isInteger(lines.b) || lines.a < 0 || lines.b < lines.a) return;
+      show({ ...lines, text: s.text, heading, html: true, rect: s, report }, cur);
+    });
+    bar.addEventListener("mousedown", (e) => e.preventDefault());
+    bar.addEventListener("click", async (e) => {
+      if (!e.target.closest("button") || !pending || committing) return;
+      committing = true;
+      const { cur, text, a, b, heading, copyText } = pending;
+      try {
+        if (e.target.closest("[data-quote-copy]")) await copy(copyText || text, "已复制选中的文字");
+        else await add({ a, b, heading, text, version: cur.version, partial: cur.partial, node: cur.node,
+          path: cur.path, machine: cur.machine, at: cur.at, code: cur.code }, getView());
+        if (pending?.cur === cur && pending.text === text) {
+          gutter = null;
+          hide();
+          getSelection().removeAllRanges();
+        }
+      } catch (err) {
+        cur.onError(err);
+      } finally { committing = false; }
+    });
+    return { clear: () => { gutter = null; hide(); }, pending: () => pending };
+  }
+
+  function lineBand(cur, a, b, done = false) {
+    const gutter = cur.body.querySelector(".fv-ln");
+    const first = gutter?.children[a - 1], last = gutter?.children[b - 1];
+    if (!first || !last) return null;
+    const el = document.createElement("div");
+    el.className = "q-band" + (done ? " done" : "");
+    const start = first.getBoundingClientRect().top;
+    el.style.top = start - gutter.parentElement.getBoundingClientRect().top + "px";
+    el.style.height = last.getBoundingClientRect().bottom - start + "px";
+    gutter.parentElement.append(el);
+    return el;
+  }
+
+  function mark(cur, quotes) {
+    cur.body.querySelectorAll(".q-on").forEach((el) => el.classList.remove("q-on"));
+    cur.body.querySelectorAll(".q-num, .q-band.done").forEach((el) => el.remove());
+    quotes.forEach((q, i) => {
+      if (fileKey(q) !== fileKey(cur) || q.version !== cur.version) return;
+      if (cur.code) { lineBand(cur, q.a, q.b, true); return; }
+      const hits = [...cur.body.querySelectorAll("[data-source-line]")].filter((el) =>
+        +el.dataset.sourceLine <= q.b && +(el.dataset.sourceEnd || el.dataset.sourceLine) >= q.a);
+      hits.forEach((el, j) => {
+        el.classList.add("q-on");
+        if (j) return;
+        const badge = document.createElement("span");
+        badge.className = "q-num";
+        badge.dataset.number = i + 1;
+        badge.setAttribute("aria-hidden", "true");
+        (el.cells?.[0] || el).prepend(badge);
+      });
+    });
+  }
+
+  function bindDraft(form, input, active, { name, changed, open, toast }) {
+    const box = document.createElement("div");
+    box.className = "qd";
+    box.hidden = true;
+    form.querySelector(".cbox").prepend(box);
+    const quotePlaceholder = "整体还想说的（可不填），Enter 发送";
+    let placeholder = input.placeholder;
+    function draw(draft) {
+      const list = draft.quotes;
+      const focused = box.contains(document.activeElement) && document.activeElement;
+      const id = focused?.dataset?.id;
+      const caret = focused?.tagName === "INPUT" ? [focused.selectionStart, focused.selectionEnd] : null;
+      box.hidden = !list.length;
+      box.innerHTML = list.length ? `<div class="qd-head"><b>${list.length} 段引用</b><span>· 发到「${esc(name())}」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div>` + list.map((q, i) => `
+        <div class="qd-it">
+          <div class="qd-src"><span class="n">${i + 1}</span><span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span><span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
+          <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
+          ${q.latest && q.latest !== q.version ? `<div class="qd-warn">文件在你引用后更新了（${esc(q.version)} → ${esc(q.latest)}）。发出去的仍是你看到的那版原文。<button type="button" data-q-open="${q.id}">看新版</button></div>` : ""}
+          <input class="qd-note" data-id="${q.id}" placeholder="这段要改什么（可不填）" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
+        </div>`).join("") : "";
+      if (input.placeholder !== quotePlaceholder) placeholder = input.placeholder;
+      if (list.length) input.placeholder = quotePlaceholder;
+      else if (input.placeholder === quotePlaceholder) input.placeholder = placeholder;
+      if (caret && id) {
+        const note = box.querySelector(`[data-id="${id}"]`);
+        note?.focus({ preventScroll: true });
+        note?.setSelectionRange(...caret);
+      }
+    }
+    box.addEventListener("input", (e) => {
+      const q = active().quotes.find((q) => q.id === e.target.dataset.id);
+      if (q) q.note = e.target.value;
+    });
+    box.addEventListener("click", (e) => {
+      const owner = active(), btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.dataset.qOpen) {
+        const q = owner.quotes.find((q) => q.id === btn.dataset.qOpen);
+        if (q) open(q);
+        return;
+      }
+      const id = btn.dataset.qRemove;
+      if (id === undefined) return;
+      const old = owner.quotes;
+      owner.quotes = id ? old.filter((q) => q.id !== id) : [];
+      draw(owner);
+      changed();
+      if (!id) toast(`已移除 ${old.length} 段引用`, "", { action: { label: "撤销", onClick: () => {
+        owner.quotes = old.concat(owner.quotes);
+        if (active() === owner) draw(owner);
+        changed();
+      } } });
+    });
+    return { draw, focus: (id) => box.querySelector(`[data-id="${id}"]`)?.focus({ preventScroll: true }) };
+  }
+
+  const validQuote = (q) => q && /^[0-9a-f]{7}$/.test(q.version) &&
+    ["node", "path", "machine", "at", "text"].every((k) => typeof q[k] === "string") &&
+    Number.isInteger(q.a) && Number.isInteger(q.b) && q.a >= 0 && q.b >= q.a &&
+    (q.heading === undefined || typeof q.heading === "string") && Number.isFinite(Date.parse(q.at));
+
+  function relay(tab, receive) {
+    if (!window.BroadcastChannel) return async () => false;
+    const channel = new BroadcastChannel(CHANNEL);
+    const waiting = new Map();
+    channel.onmessage = ({ data: m }) => {
+      if (!m || typeof m.id !== "string") return;
+      if (m.type === "add" && m.to === tab && m.until >= Date.now() && receive(m.quote, m.target)) {
+        channel.postMessage({ type: "received", id: m.id, from: tab });
+      }
+      if (m.type === "received") {
+        const request = waiting.get(m.id);
+        if (request?.to === m.from) request.finish(true);
+      }
+    };
+    return (to, target, quote) => {
+      if (!to || !target || to === tab) return Promise.resolve(false);
+      return new Promise((resolve) => {
+        const id = crypto.getRandomValues(new Uint32Array(4)).join("-"), ms = 800;
+        const finish = (ok) => { clearTimeout(timer); waiting.delete(id); resolve(ok); };
+        const timer = setTimeout(() => finish(false), ms);
+        waiting.set(id, { to, finish });
+        channel.postMessage({ type: "add", id, to, target, quote, until: Date.now() + ms });
+      });
+    };
+  }
+
+  window.collieFileQuotes = { bindDraft, bindSelection, fileKey, format, mark, relay, renderSent, validQuote, version, versionLabel, where };
+})();

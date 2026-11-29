@@ -2,6 +2,8 @@ package collie
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -125,6 +127,15 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		t.Fatalf("default CSP = %q, want sandbox", csp)
 	}
 
+	assertVersion := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		want := fmt.Sprintf("%x", sha256.Sum256(rec.Body.Bytes()))[:7]
+		if got := rec.Header().Get("X-File-Version"); got != want {
+			t.Fatalf("X-File-Version = %q, want %q", got, want)
+		}
+	}
+	assertVersion(rec)
+
 	assertAttachment := func(rec *httptest.ResponseRecorder) {
 		t.Helper()
 		for name, want := range map[string]string{
@@ -142,6 +153,7 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 			t.Fatalf("as=html %s status = %d: %s", p, rec.Code, rec.Body.String())
 		}
 		assertAttachment(rec)
+		assertVersion(rec)
 	}
 
 	// 3. Non-HTML suffixes and binary disguised as .html are rejected on ?as=html.
@@ -171,6 +183,7 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		t.Fatalf("explicit remote HTML: %d %q", rec.Code, rec.Body.String())
 	}
 	assertAttachment(rec)
+	assertVersion(rec)
 	rec = get("/api/file?path=~/old-node.html&as=html&machine=mac", nil)
 	if rec.Code != 200 || rec.Body.String() != nodeHTML {
 		t.Fatalf("legacy node HTML: %d %q", rec.Code, rec.Body.String())

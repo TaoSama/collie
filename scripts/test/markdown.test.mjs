@@ -42,3 +42,17 @@ test("adds a code toolbar and only closes fences on a matching standalone line",
   assert.match(reply("```\n"), /<span>纯文本<\/span>/);
   assert.doesNotMatch(md("```go\npackage main\n```"), /md-code/);
 });
+
+test("file preview keeps source lines across tables, fences, math and CRLF", () => {
+  const src = ["# Heading", "", "one", "two", "", "| A | B |", "|---|---|", "| a | b |",
+    "", "```go", "package main", "```", "", "$$", "x^2", "$$", "", "- item"].join("\r\n");
+  const html = md(src, { sourceLines: true });
+  assert.match(html, /<h2 data-source-line="1">Heading/);
+  assert.match(html, /<span data-source-line="3">one<\/span><br><span data-source-line="4">two/);
+  assert.match(html, /<tr data-source-line="6"><th>A/);
+  assert.match(html, /<tr data-source-line="8"><td>a/);
+  assert.match(html, /<pre data-source-line="10" data-source-end="12">/);
+  assert.match(html, /<div data-source-line="14" data-source-end="16" class="md-math/);
+  assert.match(html, /<li data-source-line="18">item/);
+  assert.doesNotMatch(md(src), /data-source-line/);
+});

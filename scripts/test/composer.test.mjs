@@ -45,11 +45,11 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   const document = {
     ...element(),
-    createElement: element,
+    createElement: () => ({ ...element(), contains: () => false }),
     getElementById: () => null,
     body: { append() {}, classList: { add() {} } },
   };
-  const nodes = new Map([[".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
+  const nodes = new Map([[".cbox", { prepend() {} }], [".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
   form.querySelector = (selector) => nodes.get(selector);
   form.append = () => {};
   form.requestSubmit = () => form.emit("submit");
@@ -59,6 +59,8 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
   const context = vm.createContext({
     form, input, document,
     send,
+    drawFeedback() {},
+    describeFeedback: () => null, feedbackContext: () => "",
     $: (selector) => nodes.get(selector),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
@@ -83,6 +85,11 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
     machineOf: () => machine,
     scope: () => pane,
   });
+  for (const file of ["markdown", "html-selection", "file-quotes"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), context);
+    Object.assign(context, context.window);
+  }
+  context.fileQuotes = context.window.collieFileQuotes;
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, null, null, scope);", context);
   form._selectDraft?.();
   return {
@@ -98,10 +105,13 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
   };
 }
 
-test("failed text and attachments return only to the originating pane", async () => {
+test("failed text, attachments and file quotes return only to the originating pane", async () => {
   const result = defer();
   const { input, box, form, open, add } = composer({ send: async (_, ready) => { await ready; await result.promise; } });
+  const quote = { node: "node-a", machine: "node-a", path: "/project/report.md", a: 8, b: 8,
+    version: "3f9a1c2", at: "2026-11-29T04:41:00Z", text: "original", note: "check", id: "abc" };
   input.value = "A draft";
+  form._selectDraft().quotes.push(quote);
   add(file("A.txt"));
   form.requestSubmit();
   open("B", "node-b");
@@ -110,10 +120,12 @@ test("failed text and attachments return only to the originating pane", async ()
   result.reject(new Error("A failed"));
   await flush();
   assert.equal(input.value, "B draft");
+  assert.equal(form._selectDraft().quotes.length, 0);
   assert.match(box.innerHTML, /B\.txt/);
   assert.doesNotMatch(box.innerHTML, /A\.txt/);
   open("A", "node-a");
   assert.equal(input.value, "A draft");
+  assert.equal(form._selectDraft().quotes[0], quote);
   assert.match(box.innerHTML, /A\.txt/);
   assert.doesNotMatch(box.innerHTML, /B\.txt/);
   open("B", "node-b");

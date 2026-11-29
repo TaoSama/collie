@@ -85,6 +85,7 @@
   const SOURCE_LABEL = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
   const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
   const { svg: ico, title: cardTitle } = collieIcons;
+  const fileQuotes = window.collieFileQuotes;
   // Where an event came from: an extension's logo, or a line icon (a webhook by default).
   const sourceMark = (s) => (s?.startsWith("ext:") && collieExt.logo(s.slice(4))) || ico(SOURCE_ICON[s] || "webhook");
   const collieStatus = (s) => COLLIE_STATUS[s] || "空闲";
@@ -370,9 +371,9 @@
     else host.style.removeProperty("--toast-max");
   }
 
-  function toast(msg, kind = "", { action, ms } = {}) {
+  function toast(msg, kind = "", { action, ms, nearFile } = {}) {
     const t = document.createElement("div");
-    t.className = ["toast", kind, action ? "has-act" : ""].filter(Boolean).join(" ");
+    t.className = ["toast", kind, action ? "has-act" : "", nearFile ? "for-file" : ""].filter(Boolean).join(" ");
     let timer = null;
     const close = () => { clearTimeout(timer); t.remove(); };
     if (action) {
@@ -1190,7 +1191,8 @@
     if (prevView && performance.now() >= programmaticScrollUntil) {
       captureViewScroll(prevView, prevId, prevIdx);
     }
-    if ($("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) closeFilePane();
+    if (next !== "file" && prevView === "file") quoteSelection.clear();
+    if (!keepFeedbackFile && $("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) closeFilePane();
     if (view === "file" && next !== "file") $("#rv-body > .fv-html-sandbox")?.remove();
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
@@ -6152,10 +6154,7 @@
       }
       throw err;
     }
-  }, () => { // files go to the computer it runs on (through its hub, if another)
-    const e = ext.find((x) => x.id === extCur);
-    return e?.hub ? tagged(e.machine || "", e.hub) : e?.machine || "";
-  }, null, () => {
+  }, () => extDraftMachine(ext.find((x) => x.id === extCur)), null, () => {
     const e = ext.find((x) => x.id === extCur);
     return e ? slashCtx(e.hub ? tagged(e.machine || "", e.hub) : e.machine, e.kind, e.cwd, false) : null;
   }, () => extCur, (d) => drawExtReply(d));
@@ -9027,7 +9026,7 @@
     }
     const blob = await res.blob();
     if (isHTML && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error("HTML 文件读取不完整");
-    return { kind, size, thumb: res.headers.get("X-File-Thumb") === "1",
+    return { kind, size, version: res.headers.get("X-File-Version"), thumb: res.headers.get("X-File-Thumb") === "1",
       path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob, machine };
   }
   // A picture on the computer this browser runs on comes from its node's
@@ -9091,9 +9090,13 @@
   let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
   let fvCur = null, rvCur = null;
   const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
-  const wideFileHash = (path, machine) => {
+  const wideFileHash = (path, machine, handoff = null) => {
     const q = new URLSearchParams({ path });
-    if (machine || (machine === "" && HTML_EXT.test(path))) q.set("machine", machine);
+    if (machine || (machine === "" && (handoff || HTML_EXT.test(path)))) q.set("machine", machine);
+    if (handoff) {
+      q.set("from", handoff.from);
+      q.set("feedback", handoff.target);
+    }
     return "#/file?" + q.toString();
   };
   const baseFileName = (raw) => {
@@ -9197,9 +9200,9 @@
     for (let i = 0; i < norm.length && lines <= HL_MAX_LINES + 1; i++) if (norm.charCodeAt(i) === 10) lines++;
     let inner = "";
     if (lang && norm.length <= HL_MAX_BYTES && lines <= HL_MAX_LINES) {
-      const nums = Array.from({ length: lines }, (_, i) => i + 1).join("\n");
+      const nums = Array.from({ length: lines }, (_, i) => `<button type="button" tabindex="${i ? "-1" : "0"}" aria-label="第 ${i + 1} 行">${i + 1}</button>`).join("");
       body.classList.add("is-code");
-      inner = `<div class="fv-code"><div class="fv-ln" aria-hidden="true">${nums}</div><pre class="fv-pre"><code id="${srcId}">${highlightCode(norm, lang.id)}</code></pre></div>`;
+      inner = `<div class="fv-code"><div class="fv-ln" role="group" aria-label="选择代码行">${nums}</div><pre class="fv-pre"><code id="${srcId}">${highlightCode(norm, lang.id)}</code></pre></div>`;
     } else if (lang) {
       body.classList.add("is-code");
       inner = `<pre class="fv-pre fv-large" id="${srcId}">${esc(norm)}</pre>`;
@@ -9212,11 +9215,13 @@
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
     return lang;
   }
-  function renderHTMLFile(body, text, previewURL) {
+  function renderHTMLFile(body, text, cur, previewURL) {
     const frame = document.createElement("iframe");
     frame.className = "fv-html-sandbox";
     frame.title = "HTML 报告";
     if (previewURL) {
+      cur.report = frame;
+      cur.scopedHTML = true;
       frame.setAttribute("sandbox", "allow-scripts");
       frame.src = previewURL;
       body.replaceChildren(frame);
@@ -9226,16 +9231,23 @@
     frame.addEventListener("load", () => {
       if (frame.parentNode !== body) return;
       const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
-      if (report) report.srcdoc = text;
-      else body.innerHTML = '<p class="fv-note">无法加载 HTML 阅读器</p>';
+      if (report) {
+        cur.report = report;
+        report.srcdoc = text + (cur.version ? collieHTMLSelection.bridge(true) : "");
+      } else body.innerHTML = '<p class="fv-note">无法加载 HTML 阅读器</p>';
     }, { once: true });
     frame.src = "html-viewer.html";
     body.replaceChildren(frame);
   }
-  async function openFile(path, fromHistory = false) {
+  async function openFile(path, fromHistory = false, { machine, origin } = {}) {
     if (IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
     const body = $("#fv-body"), seq = ++fileSeq;
+    quoteSelection.clear();
     fvCur = null;
+    closeFeedbackMenu();
+    const context = origin || feedbackContext();
+    if (feedbackOrigin !== context) feedbackTarget = context;
+    feedbackOrigin = context;
     body.classList.remove("is-code");
     const isHTML = HTML_EXT.test(path), initMachine = fileContextMachine();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine) });
@@ -9243,7 +9255,7 @@
     $("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
     showFilePane(path, fromHistory);
-    const tries = isHTML && initMachine != null ? [initMachine] : fileTries();
+    const tries = machine != null ? [machine] : isHTML && initMachine != null ? [initMachine] : fileTries();
     let f = null;
     try {
       f = await findFile(path, tries);
@@ -9259,13 +9271,15 @@
     $("#fv-path").textContent = where + f.path + " · " + fmtSize(f.size);
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size <= FILE_DL_MAX;
-    const wHref = wideFileHash(path, f.machine || "");
+    const wHref = feedbackFileLink(path, f.machine || "");
     fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (isHTML) {
-      const text = f.previewURL ? "" : await f.blob.text();
+      const cur = fvCur, { text, version } = await readQuoteFile(f);
       if (seq !== fileSeq) return;
+      initQuoteFile(cur, f, body, text, version, "fv");
       syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: "在浏览器中打开" });
-      renderHTMLFile(body, text, f.previewURL);
+      renderHTMLFile(body, text, cur, f.previewURL);
+      drawFeedback();
       return;
     }
     if (f.kind === "image") {
@@ -9280,20 +9294,21 @@
       body.innerHTML = `<p class="fv-note">这个文件不是文本${f.size > 20 << 20 ? "，也太大了" : ""}，没法在这里预览${canDl ? "（可点右上角下载原件）" : ""}。</p>`;
       return;
     }
-    const text = await f.blob.text();
+    const cur = fvCur, { text, version } = await readQuoteFile(f);
     if (seq !== fileSeq) return;
+    initQuoteFile(cur, f, body, text, version, "fv");
     const truncated = f.size > f.blob.size;
     fvCur.rawText = text;
     fvCur.truncated = truncated;
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
-      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text)}</div>${cut}`;
-      body.scrollTop = body.scrollLeft = 0;
-      return;
+      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { sourceLines: true })}</div>${cut}`;
+    } else {
+      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
+      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
     }
-    const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
-    syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
+    bindQuoteRoot(cur, "fv");
     body.scrollTop = body.scrollLeft = 0;
   }
   async function openWideFile(rawQuery, restore = null) {
@@ -9301,7 +9316,9 @@
     const path = (q.get("path") || "").trim();
     const machineHint = (q.get("machine") || "").trim(), isHTML = HTML_EXT.test(path);
     const body = $("#rv-body"), sc = $("#rv-scroller"), seq = ++wideSeq;
+    quoteSelection.clear();
     rvCur = null;
+    wideFeedback = { from: q.get("from"), target: q.get("feedback") };
     body.classList.remove("is-code");
     syncFileBar("rv", {});
     if (!path) {
@@ -9316,10 +9333,10 @@
     $("#rv-path").textContent = (machineHint ? machineName(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    const tries = isHTML && q.has("machine") ? [machineHint] : [...new Set([machineHint, ...fileTries()])];
+    const tries = q.has("machine") && (isHTML || wideFeedback.from) ? [machineHint] : [...new Set([machineHint, ...fileTries()])];
     let f = null;
     try {
-      if (isHTML && machineHint.includes("!")) await hubsLoaded;
+      if (machineHint.includes("!")) await hubsLoaded;
       if (seq !== wideSeq || view !== "file") return;
       f = await findFile(path, tries);
     } catch (e) {
@@ -9334,10 +9351,12 @@
     const canDl = f.size <= FILE_DL_MAX;
     rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (isHTML) {
-      const text = f.previewURL ? "" : await f.blob.text();
+      const cur = rvCur, { text, version } = await readQuoteFile(f);
       if (seq !== wideSeq || view !== "file") return;
+      initQuoteFile(cur, f, body, text, version, "rv");
       syncFileBar("rv", { langLabel: "HTML", downloadable: canDl });
-      renderHTMLFile(body, text, f.previewURL);
+      renderHTMLFile(body, text, cur, f.previewURL);
+      drawFeedback();
       return;
     }
     if (f.kind === "image") {
@@ -9353,22 +9372,283 @@
       body.innerHTML = `<p class="fv-note">这个文件不是文本${f.size > 20 << 20 ? "，也太大了" : ""}，没法在这里预览${canDl ? "（可点右上角下载原件）" : ""}。</p>`;
       return;
     }
-    const text = await f.blob.text();
+    const cur = rvCur, { text, version } = await readQuoteFile(f);
     if (seq !== wideSeq || view !== "file") return;
+    initQuoteFile(cur, f, body, text, version, "rv");
     const truncated = f.size > f.blob.size;
     rvCur.rawText = text;
     rvCur.truncated = truncated;
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("rv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl });
-      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text)}</article>${cut}`;
+      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { sourceLines: true })}</article>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "rv-code-src", true);
       syncFileBar("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl });
     }
+    bindQuoteRoot(cur, "rv");
     if (restore) restoreSimpleScroll(sc, restore);
     else { markProgrammaticScroll(); sc.scrollTop = sc.scrollLeft = 0; }
   }
+  // The file panel retains the conversation that opened it. Only quote cards
+  // move when the feedback destination changes.
+  let feedbackOrigin = "", feedbackTarget = "", keepFeedbackFile = false, wideFeedback, closeFeedbackToast;
+  const feedbackTab = [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(16).padStart(8, "0")).join("");
+  const paneDraftMachine = (id = "") => {
+    const at = id.lastIndexOf("@"), hub = hubOf(id);
+    return at >= 0 ? id.slice(at + 1) : hub ? tagged("", hub.key) : "";
+  };
+  const extDraftMachine = (e) => e?.hub ? tagged(e.machine || "", e.hub) : e?.machine || "";
+  function feedbackContext(form) {
+    if (form?.id === "run-composer") return "run:" + runOpen?.root;
+    if (form?.id === "composer" || (!form && view === "pane")) return current ? "p:" + current : "collie";
+    if (form?.id === "x-composer" || (!form && view === "ext" && !$("#x-composer").hidden)) return "x:" + extCur;
+    return "collie";
+  }
+  function describeFeedback(id) {
+    if (id === "collie") return { id, name: "和 Collie 对话", sub: "Collie 主聊天", hash: "#/collie", form: $("#super-composer"), scope: "", node: targetNow().machine || "" };
+    const key = id.slice(id.indexOf(":") + 1);
+    if (id.startsWith("run:")) {
+      const run = runs.threads.get(key);
+      if (run) return { id, name: "这串回复", sub: "和 Collie 对话", hash: "#/collie", form: $("#run-composer"), scope: key, node: targetNow().machine || "" };
+    }
+    if (id.startsWith("p:")) {
+      const agent = find(key);
+      if (agent?.is_agent || (agent && feedbackOrigin === id)) return { id, name: agent.is_agent ? title(agent) : termName(agent), sub: `${KIND_LABEL[agent.kind] || agent.kind || "终端"} · ${machineName(agent.machine)} · ${tilde(agent.cwd)}`,
+        hash: "#/p/" + encodeURIComponent(key), form: $("#composer"), scope: key, node: paneDraftMachine(key), glyph: glyph(agent) };
+    }
+    if (id.startsWith("x:")) {
+      const session = ext.find((e) => e.id === key && e.can_send);
+      if (session) return { id, name: extName(session), sub: `${KIND_LABEL[session.kind] || session.kind} · ${machineName(session.machine)} · ${tilde(session.cwd)}`,
+        hash: "#/x/" + encodeURIComponent(key), form: $("#x-composer"), scope: key, node: extDraftMachine(session) };
+    }
+    return null;
+  }
+  const feedbackDraft = (t) => t?.form._draftFor(t.scope, t.node);
+  const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
+  quoteTargetRow.className = "qt-row";
+  quoteTargetRow.hidden = true;
+  quoteTargetRow.innerHTML = `<span>意见发到</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${ico("chevron-down")}</button><span class="qt-n"></span>`;
+  $("#fv-path").after(quoteTargetRow);
+  quoteTargetMenu.className = "qt-menu";
+  quoteTargetMenu.hidden = true;
+  quoteTargetMenu.setAttribute("role", "dialog");
+  quoteTargetMenu.setAttribute("aria-label", "意见发到哪个会话");
+  document.body.append(quoteTargetMenu);
+
+  function drawFeedback() {
+    const t = describeFeedback(feedbackTarget);
+    const list = feedbackDraft(t)?.quotes || [];
+    if (quoteSelection.pending()) closeFeedbackToast?.();
+    const cur = fvCur;
+    const seen = cur?.version && $("#app").classList.contains("has-file");
+    quoteTargetRow.hidden = !seen || (!list.length && quoteSelection.pending()?.cur !== cur);
+    if (!seen) return;
+    const currentCount = list.filter((q) => fileQuotes.fileKey(q) === fileQuotes.fileKey(cur)).length;
+    $(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
+    $(".qt-to span", quoteTargetRow).textContent = t?.name || "选择会话";
+    $(".qt-n", quoteTargetRow).innerHTML = list.length ? `已引用 <b>${currentCount}</b> 段${list.length > currentCount ? `（共 ${list.length} 段）` : ""}` : "";
+    $("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine);
+    fileQuotes.mark(cur, list);
+  }
+  const feedbackFileLink = (path, machine) => wideFileHash(path, machine,
+    feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null);
+
+  function closeFeedbackMenu(focus = false) {
+    quoteTargetMenu.hidden = true;
+    $(".qt-to", quoteTargetRow).setAttribute("aria-expanded", "false");
+    if (focus) $(".qt-to", quoteTargetRow).focus({ preventScroll: true });
+  }
+  $(".qt-to", quoteTargetRow).addEventListener("click", (e) => {
+    if (!quoteTargetMenu.hidden) { closeFeedbackMenu(true); return; }
+    closeFeedbackToast?.();
+    const ids = new Set([feedbackOrigin, "collie", ...state.agents.filter((a) => !isLocalRouter(a)).map((a) => "p:" + a.pane_id)]);
+    const choices = [...ids].filter(Boolean).map(describeFeedback).filter(Boolean);
+    quoteTargetMenu.innerHTML = `<h5>意见发到哪个会话</h5>` + choices.map((t) => `
+      <button type="button" class="item" data-feedback="${esc(t.id)}" aria-pressed="${t.id === feedbackTarget}">
+        <span class="glyph">${t.id === "collie" ? '<img src="icon.svg" alt="">' : t.glyph || ico("message-square-text")}</span>
+        <span class="body"><span class="name">${esc(t.name)}</span><span class="sub">${esc(t.sub)}</span></span>
+        <span class="tick">${ico("check")}</span>
+      </button>`).join("") + "<p>已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。</p>";
+    quoteTargetMenu.hidden = false;
+    const anchor = e.currentTarget, r = anchor.getBoundingClientRect();
+    anchor.setAttribute("aria-expanded", "true");
+    quoteTargetMenu.style.left = Math.max(8, Math.min(r.left, innerWidth - quoteTargetMenu.offsetWidth - 8)) + "px";
+    quoteTargetMenu.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - quoteTargetMenu.offsetHeight - 8)) + "px";
+    ($('[aria-pressed="true"]', quoteTargetMenu) || $("button", quoteTargetMenu))?.focus({ preventScroll: true });
+  });
+  quoteTargetMenu.addEventListener("click", (e) => {
+    const nextId = e.target.closest("[data-feedback]")?.dataset.feedback;
+    if (!nextId) return;
+    closeFeedbackMenu(true);
+    if (nextId === feedbackTarget) return;
+    const prev = describeFeedback(feedbackTarget), next = describeFeedback(nextId);
+    if (!next) return;
+    const from = feedbackDraft(prev), to = feedbackDraft(next);
+    const moved = from?.quotes || [];
+    if (moved.length) {
+      to.quotes = to.quotes.concat(moved);
+      from.quotes = [];
+      prev.form._refreshQuotes(from);
+      next.form._refreshQuotes(to);
+    }
+    feedbackTarget = nextId;
+    drawFeedback();
+    if (moved.length) {
+      if (!narrow()) focusFeedback(next);
+      if (narrow()) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
+      else toast(`引用改发到「${next.name}」`);
+    }
+  });
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest(".qt-menu, .qt-to")) closeFeedbackMenu();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !quoteTargetMenu.hidden) { e.preventDefault(); closeFeedbackMenu(true); }
+  });
+
+  function focusFeedback(t, id) {
+    if (narrow() && $("#app").classList.contains("has-file")) {
+      // Keep the existing file history entry so back and forward still work.
+      if (location.hash === t.hash && (!t.id.startsWith("run:") || t.scope === runOpen?.root) && history.state?.file) {
+        addEventListener("popstate", () => t.form._refreshQuotes(feedbackDraft(t), id), { once: true });
+        dismissFile();
+        return;
+      }
+      closeFilePane();
+    }
+    if (location.hash !== t.hash) {
+      const path = $("#app").classList.contains("has-file") ? fvCur?.reqPath : "";
+      history.pushState({ collieIdx: navCur + 1, colliePrev: navHash }, "", t.hash);
+      keepFeedbackFile = !!path;
+      try { route(); } finally { keepFeedbackFile = false; }
+      if (path) showFilePane(path);
+    }
+    if (t.id.startsWith("run:") && runOpen?.root !== t.scope) openRun(t.scope);
+    if (t.form.id === "composer" && curMode() !== "chat") setMode("chat");
+    t.form._refreshQuotes(feedbackDraft(t), id);
+  }
+  function showFeedbackToast(message, t, id) {
+    closeFeedbackToast?.();
+    closeFeedbackToast = toast(message, "", { nearFile: true, action: { label: "回去写意见", onClick: () => focusFeedback(t, id) } });
+  }
+
+  function addFeedback(q, t, fromWide = false) {
+    const draft = feedbackDraft(t);
+    q.id = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(16)).join("-");
+    draft.quotes.push(q);
+    t.form._refreshQuotes(draft);
+    drawFeedback();
+    if (narrow() || fromWide) showFeedbackToast(`已引用${fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
+    else focusFeedback(t, q.id);
+    refreshFeedback();
+  }
+  const sendFeedback = fileQuotes.relay(feedbackTab, (q, id) => {
+    if (!booted || $("#app").hidden || view === "file" || typeof id !== "string" || !fileQuotes.validQuote(q)) return false;
+    const t = describeFeedback(id);
+    if (!t) return false;
+    addFeedback(q, t, true);
+    return true;
+  });
+  const copySelection = async (text, message) => { await copy(text); toast(message); };
+  const quoteSelection = fileQuotes.bindSelection({
+    current: () => view === "file" ? rvCur : $("#app").classList.contains("has-file") ? fvCur : null,
+    getView: () => view, copy: copySelection, changed: drawFeedback, icon: ico,
+    add: async (q, from) => {
+      if (from === "file") {
+        const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);
+        if (delivered) toast("已引用到原标签页的输入框");
+        else {
+          const text = fileQuotes.format([q]);
+          try { await copySelection(text, "已复制带出处的引用"); }
+          catch (err) {
+            toast(err.message, "attn", { action: { label: "复制带出处的引用", onClick: () => copySelection(text, "已复制带出处的引用") } });
+          }
+        }
+        return;
+      }
+      const t = describeFeedback(feedbackTarget);
+      if (!t) throw new Error("请选择意见发到哪个会话");
+      addFeedback(q, t);
+    },
+  });
+
+  const quoteVersion = (f) => /^[0-9a-f]{7}$/.test(f.version) ? f.version : fileQuotes.version(f.blob);
+  async function readQuoteFile(f) {
+    if (!f.blob) return { text: "", version: "" };
+    const [text, version] = await Promise.all([f.blob.text(), Promise.resolve().then(() => quoteVersion(f)).catch((err) => {
+      console.warn("读取文件版本：", err);
+      return "";
+    })]);
+    return { text, version };
+  }
+  function initQuoteFile(cur, f, body, text, version, prefix) {
+    const partial = Boolean(f.blob && f.size > f.blob.size);
+    Object.assign(cur, { version, partial, body, source: f.kind === "html" ? text : "", node: machineName(cur.machine), at: new Date().toISOString(),
+      onError: (err) => toast(err.message, "attn") });
+    cur.setVersion = (next) => {
+      if (!next) return;
+      cur.version = next;
+      const meta = $("#" + prefix + "-path");
+      const label = $(".fv-ver", meta);
+      if (label) label.textContent = fileQuotes.versionLabel(cur);
+      else meta.append(" · ", Object.assign(document.createElement("span"), { className: "fv-ver", textContent: fileQuotes.versionLabel(cur) }));
+      updateFeedbackVersion(cur, next);
+    };
+    cur.setVersion(version);
+  }
+  function bindQuoteRoot(cur, prefix) {
+    cur.root = $("#" + prefix + "-code-src");
+    cur.code = cur.body.classList.contains("is-code");
+    if (cur.code) cur.lines = cur.root.textContent.split("\n");
+    drawFeedback();
+  }
+  const quoteDrafts = function* () {
+    for (const form of $$("form.composer")) {
+      for (const draft of form._quoteDrafts?.() || []) {
+        if (draft.quotes.length) yield { form, draft };
+      }
+    }
+  };
+  function updateFeedbackVersion(file, latest) {
+    const key = fileQuotes.fileKey(file);
+    let notify = false;
+    for (const { form, draft } of quoteDrafts()) {
+      let updated = false;
+      for (const q of draft.quotes) {
+        if (fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
+        q.latest = latest;
+        updated = true;
+      }
+      if (updated && form._refreshQuotes(draft) && form.getClientRects().length) {
+        notify ||= draft.quotes.some((q) => fileQuotes.fileKey(q) === key && q.version !== latest);
+      }
+    }
+    if (notify) toast(`${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
+  }
+  let feedbackChecking = false;
+  async function refreshFeedback() {
+    if (feedbackChecking || document.hidden || $("#app").hidden) return;
+    const files = new Map();
+    for (const { draft } of quoteDrafts()) {
+      for (const q of draft.quotes) files.set(fileQuotes.fileKey(q), q);
+    }
+    feedbackChecking = true;
+    try {
+      await Promise.all([...files.values()].map(async (q) => {
+        try {
+          const f = await fetchFile(q.path, q.machine, { signal: AbortSignal.timeout(5000), singleHTML: true });
+          if (!f || (f.kind !== "text" && f.kind !== "html")) return;
+          const latest = await quoteVersion(f);
+          if (latest) updateFeedbackVersion(q, latest);
+        } catch (err) { console.debug("检查引用版本：", err.message); }
+      }));
+    } finally { feedbackChecking = false; }
+  }
+  setInterval(refreshFeedback, 15000);
+  document.addEventListener("visibilitychange", refreshFeedback);
+  addEventListener("resize", drawFeedback);
+
   $("#fv-dl")?.addEventListener("click", () => downloadCurFile(fvCur));
   $("#rv-dl")?.addEventListener("click", () => downloadCurFile(rvCur));
   $("#rv-home")?.addEventListener("click", (ev) => {
@@ -10178,10 +10458,10 @@
         return;
       }
       if (view === "file") {
-        location.hash = wideFileHash(path, rvCur?.machine);
+        location.hash = wideFileHash(path, rvCur?.machine, wideFeedback.from ? wideFeedback : null);
         return;
       }
-      openFile(path);
+      openFile(path, false, { origin: a.closest("#run-thread") && runOpen ? "run:" + runOpen.root : undefined });
       return;
     }
     const wideImg = e.target.closest(".rv-img img[data-wide-img]");
@@ -10224,6 +10504,8 @@
   function closeFilePane() {
     $("#app").classList.remove("has-file");
     fileSeq++;
+    quoteSelection.clear();
+    closeFeedbackMenu();
     $("#fv-body > .fv-html-sandbox")?.remove();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {
@@ -10248,7 +10530,7 @@
     if (!open) { fileIdx = navCur; openFile(f, true); }
   }
   pane.addEventListener("click", (e) => { if (e.target.closest("[data-fv-close]")) dismissFile(); });
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
+  document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
   let fileDragW = 0;
   dragGrip($("#fv-grip"), {
     onStart: fileMax,
@@ -10814,6 +11096,9 @@
       quote = quoteLine({ who: qm[1], text: qm[2] });
       t = t.slice(qm[0].length);
     }
+    const file = fileQuotes.renderSent(t);
+    t = file.text;
+    quote += file.html;
     const i = t.lastIndexOf("附件：\n");
     if (i < 0) return quote + withImages(linkUserFiles(esc(t)));
     const paths = t.slice(i + 4).split("\n").map((p) => p.trim()).filter(Boolean);
@@ -10827,26 +11112,42 @@
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
     const drafts = new Map();
     let active;
-    const selectDraft = form._selectDraft = () => {
-      const node = machine?.() || "", key = JSON.stringify([scope(), node]);
-      if (active?.key === key) return active;
+    const draftFor = form._draftFor = (scopeKey, node) => {
+      const key = JSON.stringify([scopeKey, node]);
       if (!drafts.has(key)) {
         drafts.set(key, {
-          key, machine: node, hub: hubOf(node), text: active ? "" : input.value,
-          files: [], restored: "", pending: 0, last: Promise.resolve(),
+          key, machine: node, hub: hubOf(node), text: drafts.size ? "" : input.value,
+          files: [], quotes: [], restored: "", pending: 0, last: Promise.resolve(),
         });
       }
+      return drafts.get(key);
+    };
+    const selectDraft = form._selectDraft = () => {
+      const next = draftFor(scope(), machine?.() || "");
+      if (active === next) return active;
       if (active) active.text = input.value;
-      active = drafts.get(key);
+      active = next;
       input.value = active.text;
       grow(input);
       fileBox?.draw();
       onSelect?.(active);
+      quoteBox.draw(active);
       return active;
     };
     const fileBox = machine && bindFiles(form, selectDraft, () => active.files);
+    const quoteBox = fileQuotes.bindDraft(form, input, selectDraft, {
+      name: () => describeFeedback(feedbackContext(form))?.name || "当前会话",
+      changed: drawFeedback, toast, open: (q) => openFile(q.path, false, { machine: q.machine, origin: feedbackContext(form) }),
+    });
+    form._quoteDrafts = () => drafts.values();
+    form._refreshQuotes = (draft, focus) => {
+      if (draft !== active) return false;
+      quoteBox.draw(active);
+      if (focus) quoteBox.focus(focus);
+      return true;
+    };
     form._hasDraft = () => [...drafts.values()].some((draft) =>
-      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply);
+      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
     if (slashOf) input._slashPrefetch = bindSlash(input, slashOf);
     input.addEventListener("input", () => grow(input));
     const hint = () => { input.enterKeyHint = touchMQ.matches ? "enter" : "send"; };
@@ -10859,9 +11160,10 @@
     });
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
-    const queue = (owner, text, files, restore) => {
-      const ready = owner.last.then(() => withFiles(fileBox, files, text));
-      const shown = withLocalFiles(text, files);
+    const queue = (owner, text, files, restore, quotes = []) => {
+      const message = fileQuotes.format(quotes, text);
+      const ready = owner.last.then(() => withFiles(fileBox, files, message));
+      const shown = withLocalFiles(message, files);
       const deliver = async () => send(shown.text, ready, owner, files.length > 0);
       owner.pending++;
       owner.last = Promise.all([ready, deliver()]).then(() => {
@@ -10874,11 +11176,14 @@
           owner.restored = head ? head + "\n" + text : text;
           owner.text = tail.trim() ? owner.restored + "\n" + tail : owner.restored;
           owner.files = files.concat(owner.files);
+          owner.quotes = quotes.concat(owner.quotes);
           if (owner === active) {
             input.value = owner.text;
             grow(input);
             fileBox?.draw();
+            quoteBox.draw(owner);
           }
+          if (quotes.length) drawFeedback();
         }
         toast(err.message, "attn");
       }).finally(() => {
@@ -10890,13 +11195,16 @@
     form._sendText = (text) => queue(selectDraft(), text, [], false);
     form.addEventListener("submit", (e) => {
       e.preventDefault();
-      const owner = selectDraft(), text = input.value, files = owner.files;
-      if (!text.trim() && !files.length) { onEmpty?.(); return; }
+      const owner = selectDraft(), text = input.value, files = owner.files, quotes = owner.quotes;
+      if (!text.trim() && !files.length && !quotes.length) { onEmpty?.(); return; }
       input.value = owner.text = owner.restored = "";
       owner.files = [];
+      owner.quotes = [];
       grow(input);
       fileBox?.draw();
-      return queue(owner, text, files, true);
+      quoteBox.draw(owner);
+      if (quotes.length) drawFeedback();
+      return queue(owner, text, files, true, quotes);
     });
   }
 
@@ -10922,10 +11230,7 @@
       }
       throw err;
     }
-  }, () => {
-    const id = current || "", at = id.lastIndexOf("@"), hub = hubOf(id);
-    return at >= 0 ? id.slice(at + 1) : hub ? tagged("", hub.key) : "";
-  }, () => sendKeys(["enter"]), () => {
+  }, () => paneDraftMachine(current || ""), () => sendKeys(["enter"]), () => {
     const v = find(current);
     return v?.is_agent ? slashCtx(v.machine, v.kind, v.cwd, true) : null;
   }, () => current, (d) => drawPaneReply(d));

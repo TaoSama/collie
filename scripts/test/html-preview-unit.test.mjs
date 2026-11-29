@@ -10,7 +10,7 @@ function section(start, end) {
   return app.slice(from, to);
 }
 const routes = section("  let hubsLoaded;", "  // Ids in a remote hub");
-const files = section("  const IMG_EXT =", "  // Images a message carries");
+const files = section("  const IMG_EXT =", "  // The file panel retains");
 const path = "~/report.html";
 const html = "<!doctype html><script>document.title = 'report'</script>";
 const previewPath = "/preview/" + "5".repeat(48) + "/report.html";
@@ -20,6 +20,12 @@ function viewer(options = {}) {
   const requests = [], nodes = new Map();
   const ctx = vm.createContext({
     view: "ext", extCur: "live", ext: [], hist: [], current: "pane", find: () => null,
+    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, feedbackContext: () => "",
+    feedbackOrigin: "", feedbackTarget: "", wideFeedback: null,
+    feedbackFileLink: (path, machine) => ctx.wideFileHash(path, machine),
+    drawFeedback() {}, initQuoteFile() {},
+    readQuoteFile: async (f) => ({ text: f.blob ? await f.blob.text() : "", version: "" }),
+    collieHTMLSelection: { bridge: () => '<script>bridge</script>' },
     state: { machines: [{ id: "other", online: true }] },
     URLSearchParams, AbortController, URL, IMG_FIXED: /$^/,
     window: {}, location: { href: "https://local.example/" },
@@ -167,7 +173,7 @@ test("the preview API cannot choose an executable or foreign frame URL", async (
 test("report bytes go only to the scripts-only sandbox of the trusted viewer", () => {
   const { ctx } = viewer();
   const body = ctx.$("#fv-body");
-  ctx.renderHTMLFile(body, html);
+  ctx.renderHTMLFile(body, html, { version: "3f9a1c2" });
   const frame = body.frame, report = {};
   assert.equal(frame.src, "html-viewer.html");
   frame.contentDocument = {
@@ -178,9 +184,9 @@ test("report bytes go only to the scripts-only sandbox of the trusted viewer", (
   };
   assert.equal(report.srcdoc, undefined);
   frame.load();
-  assert.equal(report.srcdoc, html);
+  assert.equal(report.srcdoc, html + "<script>bridge</script>");
 
-  ctx.renderHTMLFile(body, html);
+  ctx.renderHTMLFile(body, html, { version: "3f9a1c2" });
   const detached = body.frame;
   detached.parentNode = null;
   detached.load();

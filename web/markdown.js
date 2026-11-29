@@ -11,8 +11,9 @@
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false } = {}) {
+    function md(src, { session = false, rich = false, sourceLines = false } = {}) {
       rich = rich && !externalContent ? window.collieRichContent : null;
+      if (sourceLines && !session) return mdRender(String(src || ""), false, rich, true);
       const mdCache = (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const key = String(src || "");
       let out = mdCache.get(key);
@@ -107,7 +108,7 @@
           : `<div class="md-math-block md-math-fallback"><code>${esc(src)}</code></div>`)
         : `<span class="md-math md-math-fallback"><code>${esc(src)}</code></span>`;
     }
-    function extractMathBlocks(text, blocks) {
+    function extractMathBlocks(text, blocks, blockSpans) {
       const rawLines = text.split("\n");
       const outLines = [];
       for (let i = 0; i < rawLines.length; i++) {
@@ -134,6 +135,7 @@
                 if (!hasUnescapedToken(beforeClose, "$$")) {
                   const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
                   if (expr) {
+                    blockSpans?.set(blocks.length, j - i);
                     blocks.push(renderMath(expr, true));
                     outLines.push(`\u0000${blocks.length - 1}\u0000`);
                     i = j;
@@ -167,6 +169,7 @@
                 if (!hasUnescapedToken(beforeClose, "\\]")) {
                   const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
                   if (looksLikeLatexMath(expr)) {
+                    blockSpans?.set(blocks.length, j - i);
                     blocks.push(renderMath(expr, true));
                     outLines.push(`\u0000${blocks.length - 1}\u0000`);
                     i = j;
@@ -239,8 +242,11 @@
       }
       return result + text.slice(cursor);
     }
-    function mdRender(src, session, rich) {
+    function mdRender(src, session, rich, sourceLines = false) {
       const blocks = [];
+      const spans = sourceLines ? new Map() : null;
+      const attrs = (a, b = a) => sourceLines
+        ? ` data-source-line="${a}"${a !== b ? ` data-source-end="${b}"` : ""}` : "";
       const storeCode = (info, code) => {
         const raw = code.replace(/\n$/, "");
         const block = rich?.fence(info, raw);
@@ -253,8 +259,11 @@
       };
       let text = src.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
       text = session ? extractSessionFences(text, storeCode)
-        : text.replace(/```([^\n`]*)\n([\s\S]*?)(```|$)/g, (_, info, code) => storeCode(info, code));
-      text = extractMathBlocks(text, blocks);
+        : text.replace(/```([^\n`]*)\n([\s\S]*?)(```|$)/g, (match, info, code) => {
+          spans?.set(blocks.length, match.split("\n").length - 1);
+          return storeCode(info, code);
+        });
+      text = extractMathBlocks(text, blocks, spans);
       text = esc(text);
       const inline = (s) => {
         const stash = [];
@@ -423,14 +432,26 @@
       };
       const out = [];
       let list = null, para = [];
-      const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join("<br>")}</p>`); para = []; } };
-      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map((x) => rich ? rich.listItem(x, inline) : `<li>${inline(x)}</li>`).join("")}</${list.tag}>`); list = null; } };
+      const flushPara = () => { if (para.length) { out.push(`<p>${para.map(({ line, n }) => sourceLines ? `<span${attrs(n)}>${inline(line)}</span>` : inline(line)).join("<br>")}</p>`); para = []; } };
+      const flushList = () => { if (list) { out.push(`<${list.tag}${list.start > 1 ? ` start="${list.start}"` : ""}>${list.items.map(({ line, n }) => rich ? rich.listItem(line, inline) : `<li${attrs(n)}>${inline(line)}</li>`).join("")}</${list.tag}>`); list = null; } };
       // A GFM table: a | row, a |---| row, then more | rows.
       const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
       const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
       const lines = text.split("\n");
+      let offset = 0;
+      const source = lines.map((line, i) => {
+        const n = i + 1 + offset;
+        if (spans) {
+          for (const match of line.matchAll(/\u0000(\d+)\u0000/g)) {
+            const index = +match[1], extra = spans.get(index) || 0;
+            blocks[index] = blocks[index].replace(/^<[a-z][^\s>]*/i, "$&" + attrs(i + 1 + offset, i + 1 + offset + extra));
+            offset += extra;
+          }
+        }
+        return n;
+      });
       for (let li = 0; li < lines.length; li++) {
-        const line = lines[li];
+        const line = lines[li], n = source[li];
         let m;
         if (line.includes("|") && li + 1 < lines.length && isSep(lines[li + 1]) && lines[li + 1].includes("|")) {
           flushPara(); flushList();
@@ -439,10 +460,11 @@
             if (c.endsWith(":")) return c.startsWith(":") ? "center" : "right";
             return session && c.startsWith(":") ? "left" : "";
           });
-          const rows = [];
+          const rows = [], rowSources = [];
           li += 2;
           while (li < lines.length && lines[li].includes("|") && lines[li].trim()) {
             rows.push(cells(lines[li]));
+            rowSources.push(source[li]);
             li++;
           }
           li--;
@@ -454,19 +476,19 @@
             const direction = align[k] || (numeric[k] ? "right" : "");
             return `<${tag}${numeric[k] ? ' class="md-number"' : ""}${direction ? ` style="text-align:${direction}"` : ""}>${inline(c)}</${tag}>`;
           };
-          const body = rows.map((row) => `<tr>${head.map((_, k) => td("td", row[k] || "", k)).join("")}</tr>`).join("");
-          out.push(`<div class="md-table" tabindex="0" role="region" aria-label="数据表格"><table><thead><tr>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${body}</tbody></table></div>`);
+          const body = rows.map((row, i) => `<tr${attrs(rowSources[i])}>${head.map((_, k) => td("td", row[k] || "", k)).join("")}</tr>`).join("");
+          out.push(`<div class="md-table" tabindex="0" role="region" aria-label="数据表格"><table><thead><tr${attrs(n)}>${head.map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${body}</tbody></table></div>`);
           continue;
         }
         if (/^\u0000\d+\u0000$/.test(line.trim())) { flushPara(); flushList(); out.push(line.trim()); continue; }
-        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push("<hr>"); continue; }
-        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = session ? m[1].length : Math.min(m[1].length + 1, 4); out.push(`<h${h}>${inline(m[2])}</h${h}>`); continue; }
+        if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) { flushPara(); flushList(); out.push(`<hr${attrs(n)}>`); continue; }
+        if ((m = line.match(/^(#{1,4})\s+(.*)$/))) { flushPara(); flushList(); const h = session ? m[1].length : Math.min(m[1].length + 1, 4); out.push(`<h${h}${attrs(n)}>${inline(m[2])}</h${h}>`); continue; }
         if ((m = line.match(/^\s*[-*•]\s+(.*)$/)) || (m = line.match(/^\s*\d+[.)]\s+(.*)$/))) {
           const tag = /^\s*\d/.test(line) ? "ol" : "ul";
           flushPara();
           // "2." after a few bullets carries on the numbering, as the agent wrote it.
           if (!list || list.tag !== tag) { flushList(); list = { tag, items: [], start: parseInt(line) || 1 }; }
-          list.items.push(m[1]);
+          list.items.push({ line: m[1], n });
           continue;
         }
         if ((m = line.match(session ? QUOTE_LINE : /^&gt;\s?(.*)$/))) {
@@ -478,12 +500,12 @@
               li++;
             }
           }
-          out.push(callout ? rich.callout(callout, quote.slice(1), inline) : `<blockquote>${quote.map(inline).join("<br>")}</blockquote>`);
+          out.push(callout ? rich.callout(callout, quote.slice(1), inline) : `<blockquote${attrs(n, source[li])}>${quote.map(inline).join("<br>")}</blockquote>`);
           continue;
         }
         if (!line.trim()) { flushPara(); flushList(); continue; }
         flushList();
-        para.push(line);
+        para.push({ line, n });
       }
       flushPara(); flushList();
       return out.join("").replace(/\u0000(\d+)\u0000/g, (_, n) => blocks[+n]);

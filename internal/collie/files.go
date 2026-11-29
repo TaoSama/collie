@@ -2,6 +2,8 @@ package collie
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/url"
@@ -60,6 +62,12 @@ func (s *Server) routeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.readFile(w, r)
+}
+
+// Hash the preview bytes, including on HTTP where browsers lack Web Crypto.
+func filePreviewVersion(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:4])[:7]
 }
 
 func attachmentDisposition(p string) string {
@@ -153,6 +161,7 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		setFileAttachmentHeaders(h, "attachment")
 		h.Set("X-File-Kind", "html")
+		h.Set("X-File-Version", filePreviewVersion(b))
 		h.Set("X-File-Size", strconv.Itoa(len(b)))
 		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
 		w.Write(b)
@@ -183,6 +192,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	}
 	setFileAttachmentHeaders(h, "attachment")
 	h.Set("X-File-Kind", kind)
+	if kind == "text" {
+		h.Set("X-File-Version", filePreviewVersion(b))
+	}
 	h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 	h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
 	w.Write(b)

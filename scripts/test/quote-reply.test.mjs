@@ -191,6 +191,11 @@ function createHarness() {
     title: (v) => v.name,
   });
 
+  for (const file of ["markdown", "html-selection", "file-quotes"]) {
+    vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), ctx);
+    Object.assign(ctx, ctx.window);
+  }
+  ctx.fileQuotes = ctx.window.collieFileQuotes;
   vm.runInContext(
     quoteSrc + "\nglobalThis.exports = { withQuotePrefix, userText, clipQuote, setReply };",
     ctx

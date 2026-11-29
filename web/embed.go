@@ -8,3 +8,8 @@ import "embed"
 //
 //go:embed *.html *.css *.js *.svg *.png *.webmanifest vendor fonts
 var FS embed.FS
+
+// HTMLSelection is the selection bridge inlined by the scoped HTML reader.
+//
+//go:embed html-selection.js
+var HTMLSelection string
