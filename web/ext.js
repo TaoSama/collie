@@ -528,8 +528,11 @@
     if (mode === "ai" && !hasAI) mode = "reply";
     const inputText = opts.inputText || "";
     const draft = opts.draft || null;
-    const history = !topicRoot && opts.older?.next
-      ? `<li class="conv-history"><button type="button" class="btn ghost" data-inbox-older ${opts.older.loading ? 'disabled aria-busy="true"' : ""}>${opts.older.loading ? "正在加载…" : opts.older.error ? "重试加载更早消息" : topicFeed ? "加载更早话题" : "加载更早消息"}</button>${opts.older.error ? `<span role="status">${esc(opts.older.error)}</span>` : ""}</li>`
+    const older = opts.older;
+    const history = !topicRoot && (older?.next || older?.error)
+      ? `<li class="conv-history">
+          ${older.next ? `<button type="button" class="btn ghost" data-inbox-older ${older.loading ? 'disabled aria-busy="true"' : ""}>${older.loading ? "正在加载…" : older.error ? "重试加载更早消息" : topicFeed ? "加载更早话题" : "加载更早消息"}</button>` : ""}
+          ${older.error ? `<span role="status">${esc(older.error)}</span>` : ""}</li>`
       : "";
     const showUnreadBtn = !!unreadAnchor && unreadCount > 0;
     const ctxN = Math.min(msgs.length, 20);

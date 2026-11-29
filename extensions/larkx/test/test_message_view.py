@@ -7,6 +7,7 @@ from unittest.mock import patch
 from test_adapter import E, U, lark, protobuf_to_dict, richtext
 import inbox_example
 import message_view
+from peer import Error
 
 
 class MessageViewTest(unittest.TestCase):
@@ -416,7 +417,8 @@ class MessageViewTest(unittest.TestCase):
                     return {
                         "threads": {"501": {"id": "501", "position": 757, "rootMessageId": "101",
                                             "badgeCount": 33, "isBadged": True, "readPosition": 0,
-                                            "lastVisibleMessagePosition": 2}},
+                                            "lastVisibleMessagePosition": 2, "readPositionBadgeCount": 1,
+                                            "lastMessagePositionBadgeCount": 2}},
                         "rootMessages": {"101": root},
                         "lastReplyMessages": {"101": r2},
                         "threadMessages": {"101": {"rootMessage": root, "lastMessages": [r1]}},
@@ -443,12 +445,23 @@ class MessageViewTest(unittest.TestCase):
         _, metadata, _ = f.history.page("750", "t:746")
         self.assertEqual([p for method, p in f.client.calls if method == "thread.PullThreadsByPositionsRequest"][-1]["positions"], list(range(734, 746)))
         self.assertEqual(metadata["next"], "t:734")
+        with self.assertRaisesRegex(Error, "历史位置已失效"):
+            f.history.page("750", "m:746")
+
+    def test_unread_comments_require_both_a_read_root_and_unread_badges(self):
+        source = {"readPosition": 1, "lastVisibleMessagePosition": 2,
+                  "readPositionBadgeCount": 1, "lastMessagePositionBadgeCount": 2}
+        root = {"threadPosition": 1}
+        self.assertTrue(lark.history.unread_comments(source, root))
+        for changed in ({"readPosition": 0}, {"lastMessagePositionBadgeCount": 1},
+                        {"readPositionBadgeCount": None}, {"lastVisibleMessagePosition": "invalid"}):
+            self.assertFalse(lark.history.unread_comments({**source, **changed}, root))
 
     def test_message_pages_keep_the_source_position_and_badge_boundary(self):
         class Client:
             def api(self, method, params):
                 if method == "chats.PullChatsByIdsRequest":
-                    return {"chats": {"123": {"lastMessagePosition": 18, "firstChatMessagePosition": 4,
+                    return {"chats": {"123": {"lastVisibleMessagePosition": 0, "lastMessagePosition": 18, "firstChatMessagePosition": 4,
                                               "readPosition": 6, "readPositionBadgeCount": 5,
                                               "lastMessagePositionBadgeCount": 12}}}
                 if method == "messages.PullMessagesByPositionsRequest":
@@ -468,23 +481,29 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(metadata, {})
 
     def test_topic_group_without_threads_falls_back_to_chat_messages(self):
-        """A brand-new topic group with no topics still reads chat position 0."""
+        """A topic group without visible threads still reads its ordinary preview."""
         class Client:
-            calls = []
+            def __init__(self, last):
+                self.last = last
+                self.calls = []
 
             def api(self, method, params):
                 self.calls.append((method, params))
                 if method == "chats.PullChatsByIdsRequest":
-                    return {"chats": {"751": {"chatMode": 3, "lastThreadPosition": -1}}}
+                    return {"chats": {"751": {"chatMode": 3, "lastThreadPosition": self.last}}}
                 if method == "messages.PullMessagesByPositionsRequest":
                     return {"messages": {"0": {"id": "1", "chatId": "751", "type": 6, "createTime": 1795700000, "content": b""}}}
                 return {}
 
-        f = lark.Feishu(U, "feishu", lambda _: None)
-        f.client = Client()
-        rows = f.history.recent("751")
-        self.assertEqual([r["id"] for r in rows], ["1"])
-        self.assertNotIn("thread.PullThreadsByPositionsRequest", [c[0] for c in f.client.calls])
+        for last in (-1, 0, 20):
+            with self.subTest(last=last):
+                f = lark.Feishu(U, "feishu", lambda _: None)
+                f.client = Client(last)
+                rows, metadata, topic_mode = f.history.page("751")
+                self.assertEqual([r["id"] for r in rows], ["1"])
+                self.assertEqual("thread.PullThreadsByPositionsRequest" in [m for m, _ in f.client.calls], last >= 0)
+                self.assertTrue(topic_mode)
+                self.assertEqual(metadata, {})
 
     def test_senders_have_their_pictures(self):
         """The window batches profiles, with individual fallback for a missing person."""

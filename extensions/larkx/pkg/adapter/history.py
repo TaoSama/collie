@@ -54,6 +54,18 @@ def inbox_position(stream, position, source):
     return dict(stream=stream, position=int(position), badge=int(source["badgeCount"]), badged=bool(source.get("isBadged")))
 
 
+def unread_comments(topic, root):
+    """Require both a reply tail and unread badges after a known, already-read root."""
+    try:
+        read, tail, first = (int(value) for value in (
+            topic.get("readPosition"), topic.get("lastVisibleMessagePosition"), root.get("threadPosition"),
+        ))
+        read_badge, last_badge = (int(topic[key]) for key in ("readPositionBadgeCount", "lastMessagePositionBadgeCount"))
+    except (TypeError, ValueError, KeyError):
+        return False
+    return 0 <= first <= read < tail and 0 <= read_badge < last_badge
+
+
 def _recalled_view():
     return dict(kind="recalled", nodes=[message_view.node("text", RECALLED_TEXT)])
 
@@ -199,11 +211,7 @@ class History:
                 setting = settings.get(tid) or {}
                 raw = rows[mid] = cls.topic_root(rows[mid], tid, mid, topic, setting)
                 raw["_inbox_position"] = inbox_position("t", topic.get("position"), topic)
-                read, last = topic.get("readPosition"), topic.get("lastVisibleMessagePosition")
-                root_position = raw.get("threadPosition")
-                # Only label comments when the source identifies the root and the reply tail.
-                if read is not None and last is not None and root_position is not None:
-                    raw["_unread_comments"] = int(last) > max(int(read), int(root_position))
+                raw["_unread_comments"] = unread_comments(topic, raw)
         for mid, raw in rows.items():
             root = raw.get("_root")
             if root and root != mid:
@@ -217,7 +225,7 @@ class History:
         if mode == "t":
             last = int(thread_last)
         else:
-            message_last = info.get("lastVisibleMessagePosition", info.get("lastMessagePosition"))
+            message_last = info.get("lastVisibleMessagePosition") or info.get("lastMessagePosition")
             last = max(0, int(message_last or 0))
         if before:
             stream, sep, edge = before.partition(":")
@@ -237,6 +245,11 @@ class History:
                 "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
             }) or {}
             rows = self.thread_rows(chat, result)
+            if not rows and not before:
+                # Retain the legacy preview when the topic positions have no rows.
+                # Its message cursor cannot page the advertised thread stream.
+                fallback, _ = self._pull_raw(chat, info, False, "")
+                return fallback, {}
             return sorted(rows.values(), key=_raw_time_key), history
         result = client.api("messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
         rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))

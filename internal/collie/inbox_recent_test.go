@@ -203,7 +203,7 @@ func TestInboxHistoryCursorDoesNotChangePreviewAndRejectsLegacyPages(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	var legacy atomic.Bool
+	var legacy, invalid atomic.Bool
 	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
 	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		var req extproto.InboxRecentRequest
@@ -212,6 +212,9 @@ func TestInboxHistoryCursorDoesNotChangePreviewAndRejectsLegacyPages(t *testing.
 		}
 		if method != extproto.MInboxRecent || req.ChatID != chat || req.Before != "m:10" {
 			t.Errorf("unexpected %s: %+v", method, req)
+		}
+		if invalid.Load() {
+			return nil, &extproto.Error{Code: inboxHistoryCursor, Message: "示例游标已失效"}
 		}
 		page := extproto.InboxRecentResult{Messages: []extproto.Message{{ID: "8", ChatID: chat,
 			At: at.Add(-time.Minute).Format(time.RFC3339), Text: "示例历史消息"}}}
@@ -251,5 +254,9 @@ func TestInboxHistoryCursorDoesNotChangePreviewAndRejectsLegacyPages(t *testing.
 	legacy.Store(true)
 	if rec := get(); rec.Code != http.StatusConflict {
 		t.Fatalf("legacy extension page: %d %s", rec.Code, rec.Body.String())
+	}
+	invalid.Store(true)
+	if rec := get(); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"code":"history_cursor"`) {
+		t.Fatalf("invalid cursor: %d %s", rec.Code, rec.Body.String())
 	}
 }

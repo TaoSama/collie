@@ -311,10 +311,14 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	}
 	if before := r.URL.Query().Get("before"); before != "" {
 		if len(before) > 128 {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的历史位置"})
+			writeJSON(w, http.StatusBadRequest, map[string]string{"code": inboxHistoryCursor, "error": "无效的历史位置，请重新打开会话"})
 			return
 		}
 		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before)
+		if page.cursorInvalid {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": inboxHistoryCursor, "error": "历史位置已失效，请重新打开会话"})
+			return
+		}
 		if page.history == nil {
 			code, message := http.StatusConflict, "当前扩展不支持继续加载历史"
 			if page.unavailable {
