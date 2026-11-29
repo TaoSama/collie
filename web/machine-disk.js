@@ -73,7 +73,7 @@
 
   function mount({ api, esc, ico, narrow, size, when, fullTime, copy, toast, install, launch }) {
     const reports = new Map();
-    let panel, machine, metrics, state, checkedOnline;
+    let panel, machine, metrics, state;
     let root, stack, selected, colorBy, nodes, rows, reportOnScreen;
     const observer = new ResizeObserver(() => { if (panel) paintMap(); });
     const endpoint = (id) => "/api/disk-scan?" + new URLSearchParams(id ? { machine: id } : {});
@@ -84,26 +84,30 @@
       entry.error = null;
       refresh(entry);
       try {
-        const { report } = await api(endpoint(id), { signal: AbortSignal.timeout(8000) });
-        entry.report = report || entry.report;
+        const report = await api(endpoint(id), { signal: AbortSignal.timeout(8000) });
+        if (report?.at !== entry.report?.at) entry.report = report;
       } catch (err) { entry.error = err; }
       finally { entry.loading = false; refresh(entry); }
     }
 
     async function scan() {
-      const entry = state;
+      const entry = state, { id, version } = machine;
       entry.scanning = true;
       entry.error = null;
       stack = root ? [root] : [];
       selected = null;
       refresh(entry);
       try {
-        entry.report = await api(endpoint(machine.id), {
-          method: "POST", signal: AbortSignal.timeout(26000),
+        const { report } = await api(endpoint(id), {
+          method: "POST", signal: AbortSignal.timeout(30000),
           incomplete: "磁盘扫描没有读完，请重新扫描",
           progress(sample) { entry.progress = sample; refresh(entry); },
         });
-      } catch (err) { entry.error = err; }
+        entry.report = report;
+      } catch (err) {
+        if (err.code === "old_node") { entry.old = true; entry.oldVersion = version; }
+        entry.error = err;
+      }
       finally {
         entry.scanning = false;
         entry.progress = null;
@@ -113,25 +117,26 @@
 
     function attach(host, nextMachine, capacity) {
       const changed = panel !== host;
-      const online = nextMachine.online;
+      const opening = !panel || machine?.id !== nextMachine.id;
+      const reconnected = nextMachine.online && machine?.online === false;
       machine = nextMachine;
       metrics = capacity;
       if (changed) {
         detach();
         panel = host;
-        state = reports.get(machine.id) || {};
-        reports.set(machine.id, state);
-        reportOnScreen = null;
-        root = selected = null;
-        stack = [];
-        colorBy = "category";
+        const entry = reports.get(machine.id) || {};
+        reports.set(machine.id, entry);
+        if (state !== entry) {
+          state = entry;
+          reportOnScreen = null;
+          root = selected = null;
+          stack = [];
+          colorBy = "category";
+        }
         panel.addEventListener("click", click);
         panel.addEventListener("keydown", keydown);
       }
-      if (!state.loading && !state.scanning && ((changed && !state.report) || (online && (changed || !checkedOnline)))) {
-        load(state, machine.id);
-      }
-      checkedOnline = online;
+      if (!state.loading && !state.scanning && (opening || reconnected)) load(state, machine.id);
       draw();
     }
 
@@ -157,7 +162,7 @@
     };
     const modified = (node) => node.modified ? ` · ${when(node.modified * 1000)}修改` : "";
     const scanLabel = () => `正在扫描${state.progress ? " · 已读 " + state.progress.files.toLocaleString() + " 个文件" : "…"}`;
-    const offline = () => !machine.online || state.error?.status === 503;
+    const offline = () => !machine.online || state.error?.code === "offline";
 
     function draw() {
       const report = state.progress || state.report;
@@ -170,7 +175,7 @@
       }
       const total = report?.total || metrics?.disk_total;
       const used = report?.total ? report.used : metrics?.disk_used;
-      const old = state.error?.status === 404;
+      const old = machine.online && (machine.disk_scan === false || state.old && state.oldVersion === machine.version);
       const hasMap = !old && report?.total > 0;
       const actions = hasMap ? `<div class="disk-actions">
         <div class="seg disk-colors" role="group" aria-label="着色">${["category", "age"].map((mode) =>

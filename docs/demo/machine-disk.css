@@ -21,16 +21,10 @@
   --disk-age-4: #1d62b0;
 }
 
-#devices-body:has(> .machine-detail) { padding-inline: max(16px, calc((100% - 1000px) / 2)); }
-.mc-disk[data-machine-disk] { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; }
-.mc-disk[data-machine-disk]:hover { background: var(--bg-2); }
+.mc-disk[data-machine-open-tab="disk"] { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; }
+.mc-disk[data-machine-open-tab="disk"]:hover { background: var(--bg-2); }
 .mc-disk-link { display: inline-flex; align-items: center; gap: 2px; color: var(--t-secondary); white-space: nowrap; font-size: var(--fs-small); }
 .mc-more .mc-disk-link { background: none; border: 0; padding: 0; cursor: pointer; color: var(--info); }
-.machine-detail-back { margin: -4px 0 10px; }
-.machine-detail .mc-h { align-items: center; padding: 0 0 16px; }
-.machine-detail .mc-sub { white-space: nowrap; }
-.machine-detail .mc-h .seg { margin-left: auto; }
-.machine-detail.off .mc-on { background: var(--bg-2); color: var(--t-meta); }
 
 .disk-card {
   --disk-inset: 18px;
@@ -148,7 +142,7 @@ button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
 .disk-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disk-tile small { color: color-mix(in srgb, var(--fg) 75%, transparent); font: inherit; font-weight: var(--fw-normal); white-space: nowrap; }
 .disk-tile.selected { outline: 2px solid var(--info); outline-offset: -2px; }
-.disk-tile:focus-visible, .mc-disk[data-machine-disk]:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.disk-tile:focus-visible, .mc-disk[data-machine-open-tab="disk"]:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
 .disk-tile .disk-cold { position: absolute; right: 6px; bottom: 5px; width: 12px; height: 12px; }
 .disk-tile.disk-free { box-shadow: inset 0 0 0 1px var(--line-2); }
 @media (prefers-reduced-motion: no-preference) {
@@ -216,14 +210,9 @@ button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
 .disk-folder-row > :last-child { min-width: 64px; text-align: right; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  #devices-body:has(> .machine-detail) { padding: 12px 12px 96px; }
-  .machine-detail .mc-h { flex-wrap: wrap; gap: 10px; padding-bottom: 12px; }
-  .machine-detail .mc-h .seg { position: relative; width: 100%; height: 40px; }
-  .machine-detail .mc-h .seg button { flex: 1; justify-content: center; height: 36px; }
-  .machine-detail .mc-h .seg button::after { content: ""; position: absolute; inset: -2px 0; }
-  .mc-disk[data-machine-disk], .mc-more .mc-disk-link, .machine-detail-back,
+  .mc-disk[data-machine-open-tab="disk"], .mc-more .mc-disk-link,
   .disk-card .btn, .disk-meta button, .disk-crumb button { min-height: 44px; }
-  .mc-disk[data-machine-disk] { gap: 6px; }
+  .mc-disk[data-machine-open-tab="disk"] { gap: 6px; }
   .disk-card { --disk-inset: 14px; padding-top: 14px; }
   .disk-lead { margin-top: 8px; font-size: var(--fs-lead); }
   .disk-heading .disk-colors { display: none; }

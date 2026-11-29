@@ -111,7 +111,7 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		send, err := diagnosticFrames(w)
+		send, err := machineReportFrames(w)
 		if err != nil {
 			t.Error(err)
 			return

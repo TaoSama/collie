@@ -15,6 +15,7 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -39,8 +40,10 @@ type Server struct {
 	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
 	diagnosticRuns sync.Map // machine ID → active self-check
 
-	aliases  aliasBook // hub only: launcher aliases each computer has
-	diskScan diskScanState
+	diskScanRuns    sync.Map    // machine ID → active hub request
+	diskScanRunning atomic.Bool // this machine's filesystem walker
+
+	aliases  aliasBook   // hub only: launcher aliases each computer has
 	sysmon   *sysMonitor // this computer's load and tokens; nil in tests
 	wakes    paneWake    // streams to nudge when input reaches a pane
 	screens  screenMetaCache
@@ -122,8 +125,6 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
 	mux.Handle("GET /api/aliases", wrap(s.getAliases))
 	mux.Handle("GET /api/sysmon", wrap(s.getSysmon))
-	mux.Handle("GET "+diskScanPath, wrap(s.getDiskScan))
-	mux.Handle("POST "+diskScanPath, wrap(s.startDiskScan))
 	mux.Handle("GET /api/sub-usage", wrap(s.getSubUsage))
 	mux.Handle("GET /api/sub-usage/inventory", wrap(s.getSubUsageInventory))
 	mux.Handle("GET /api/sub-usage/probe", wrap(s.getSubUsageProbe))
@@ -159,6 +160,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
+	mux.HandleFunc("POST "+nodeDiskScanPath, s.nodeDiskScan)
 	return mux
 }
 

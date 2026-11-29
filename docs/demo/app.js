@@ -1239,6 +1239,7 @@
     if (view === "devices" && next !== "devices") {
       clearInterval(devTimer);
       machineDetail = null;
+      machineDisk.detach();
     }
     if (view === "wb" && next !== "wb") workbench.close();
     if (next !== "collie") {
@@ -6847,6 +6848,10 @@
 
   function openDevices(restore = null) {
     if (!(devTab in DEV_VIEW)) store.set("devTab", devTab = "connect"); // a tab merged into 连接
+    if (devTab !== "machines") {
+      machineDetail = null;
+      machineDisk.detach();
+    }
     markTab("#dev-tabs", devTab);
     clearInterval(devTimer);
     if (restore) restoreSimpleScroll($("#devices-body"), restore);
@@ -6999,8 +7004,7 @@
   }
   function drawFleetUp() {
     if (view !== "devices" || devTab !== "machines" || !lastDevices) return;
-    const body = $("#devices-body"), html = DEV_VIEW.machines(lastDevices);
-    if (body._html !== html) body.innerHTML = body._html = html;
+    drawDevicesBody($("#devices-body"), DEV_VIEW.machines(lastDevices), lastDevices);
   }
   async function startFleetUp() {
     if (fleetUpBusy) return;
@@ -7081,6 +7085,16 @@
     const u = unitOf(total);
     return unitOf(used) === u ? `${inUnit(used, u)} / ${inUnit(total, u)} ${UNITS[u]}` : `${bytesText(used)} / ${bytesText(total)}`;
   };
+  const diskSize = (bytes) => bytesText(bytes).replace(/\.(\d*?)0+ /, (_, fraction) => (fraction ? "." + fraction : "") + " ");
+  const machineDisk = window.collieMachineDisk.mount({
+    api, esc, ico, narrow, when, fullTime, copy, toast, install: INSTALL, size: diskSize,
+    launch(machine, entry, size) {
+      openLauncher({
+        machine: machine.id,
+        prompt: `看一下 ${JSON.stringify(entry.path)}（${size}）能不能安全清理。先列出其中占用最大的内容、它们属于哪个项目以及清理建议，等我在会话里确认后再动手。路径仅作为文件名使用。`,
+      });
+    },
+  });
   const rateText = (n) => n == null ? "—" : bytesText(n) + "/s";
   const pctText = (v) => v == null ? "—" : v.toFixed(1) + "%";
   const tokText = (n) => n < 1e3 ? String(Math.round(n)) : n < 1e6 ? num(n / 1e3, 1) + "K" : n < 1e9 ? num(n / 1e6, 1) + "M" : num(n / 1e9, 2) + "B";
@@ -7135,6 +7149,7 @@
     }));
     const box = $("#dev-machines");
     if (box && lastDevices && view === "devices") box.innerHTML = machineCards(lastDevices);
+    else if (machineDetail?.tab === "disk") drawFleetUp();
   }
 
   // Drawn again only when a new sample or minute of tokens came.
@@ -7142,10 +7157,10 @@
     const st = sysm.get(m.id), r = st?.r;
     if (!r) return "";
     const key = `${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
-    if (st.key !== key) st.key = key, st.html = drawMetrics(st, r);
+    if (st.key !== key) st.key = key, st.html = drawMetrics(m.id, st, r);
     return st.html;
   }
-  function drawMetrics(st, r) {
+  function drawMetrics(id, st, r) {
     const pts = st.samples, last = pts.at(-1) || {}, end = last.t || Date.now() / 1000, every = r.every || 10;
     const mem = last.mem_total ? (last.mem_used / last.mem_total) * 100 : null;
     const disk = last.disk_total ? (last.disk_used / last.disk_total) * 100 : null;
@@ -7162,9 +7177,10 @@
         spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
       ${cell("Token", `${tokText(tk.per_minute || 0)}/分`, `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
     </div>
-    ${disk == null ? "" : `<div class="mc-disk" title="${esc(disks)}"><span class="mc-l">磁盘</span>
+    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${esc(id)}" data-machine-open-tab="disk" title="${esc(disks)}"><span class="mc-l">磁盘</span>
       <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>
-      <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span></div>`}`;
+      <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span>
+      <span class="mc-disk-link">去向${ico("chevron-right")}</span></button>`}`;
   }
 
   // What a computer is and has: the details under its card.
@@ -7180,7 +7196,8 @@
       ${row("型号", esc(sys.model || ""))}
       ${row("CPU", esc([sys.cpu, sys.cores ? sys.cores + " 核" : ""].filter(Boolean).join(" · ")))}
       ${row("开机", up == null ? "" : `${when(sys.boot * 1000)}（已运行 ${up} 天）`)}
-      ${row("磁盘", (r?.disks || []).map((d) => `<span class="mono">${esc(d.mount)}</span> ${ofText(d.used, d.total)}`).join("<br>"))}
+      ${row("磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${esc(d.mount)}</span> ${ofText(d.used, d.total)}`),
+        `<button type="button" class="mc-disk-link" data-machine-detail="${esc(m.id)}" data-machine-open-tab="disk">磁盘去向${ico("chevron-right")}</button>`].join("<br>"))}
       ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
       ${row("herdr", m.online ? esc(ver.herdr || "没检测到") : "")}
       ${row("Collie", `<span class="mc-tags">${verTag(m.version, latest, cmd)}</span>`)}
@@ -7224,7 +7241,7 @@
     const m = machineList(r).find((m) => m.id === machineDetail?.id);
     if (!m) return "";
     const st = sysm.get(m.id), sys = st?.r?.system || {}, sample = st?.samples.at(-1);
-    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && bytesText(sample.mem_total) + " 内存"].filter(Boolean).join(" · ");
+    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && diskSize(sample.mem_total) + " 内存"].filter(Boolean).join(" · ");
     const tab = machineDetail.tab, ds = diagnosticStates.get(m.id);
     const tabs = [["disk", "磁盘"], ["diag", "自检"]].map(([key, label]) =>
       `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
@@ -7234,14 +7251,35 @@
         <div class="mx-n"><b>${esc(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
         <p class="mx-sub">${esc(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
       <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
-        ? `<section class="mc ${m.online ? "" : "off"}">${m.online ? metricsHTML(m) : ""}${detailsHTML(m, r.latest)}</section>`
-        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds.oldVersion === m.version && ds.old }, { esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
+        ? ""
+        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
+  }
+
+  function drawDevicesBody(body, html, r) {
+    if (body._html !== html) body.innerHTML = body._html = html;
+    const panel = body.querySelector('[data-machine-panel="disk"]');
+    if (panel) {
+      const machine = machineList(r).find((m) => m.id === machineDetail.id);
+      machineDisk.attach(panel, machine, sysm.get(machine.id)?.samples.at(-1));
+    } else machineDisk.detach();
   }
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
-  async function openMachineDetail(id) {
-    machineDetail = { id, tab: "diag", scrollTop: $("#devices-body").scrollTop };
-    $("#devices-body").scrollTop = 0;
+  function openMachineDetail(id, tab = "diag") {
+    const body = $("#devices-body");
+    machineDetail = { id, tab, scrollTop: body.scrollTop };
+    markProgrammaticScroll();
+    body.scrollTop = 0;
+    return selectMachineTab(tab);
+  }
+
+  async function selectMachineTab(tab) {
+    machineDetail.tab = tab;
+    if (tab === "disk") {
+      drawFleetUp();
+      return;
+    }
+    const { id } = machineDetail;
     let ds = diagnosticStates.get(id);
     if (!ds) {
       ds = { open: new Set(), partial: [], loading: true };
@@ -7372,7 +7410,7 @@
       const pb = pairing.browser;
       if (tab === "connect" && !(pb && pb.expires - Date.now() > 15000)) await newCode("browser").catch(() => {});
     } catch (err) {
-      if (seq === devSeq) body.innerHTML = body._html = `<p class="panel-intro">${esc(err.message)}</p>`;
+      if (seq === devSeq && view === "devices") drawDevicesBody(body, `<p class="panel-intro">${esc(err.message)}</p>`);
       return;
     }
     // An answer for a tab since left, or a page since closed, draws nothing.
@@ -7382,8 +7420,7 @@
     const keepOpen = (pickOpen && pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
     if (keepOpen) return; // don't redraw under an open select or a half-typed form
     const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
-    const html = DEV_VIEW[tab](r);
-    if (body._html !== html) body.innerHTML = body._html = html;
+    drawDevicesBody(body, DEV_VIEW[tab](r), r);
     document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
     if (restore) restoreSimpleScroll(body, restore);
     else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
@@ -7432,13 +7469,13 @@
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast("已复制"); }
-      else if (b.dataset.machineDetail !== undefined) await openMachineDetail(b.dataset.machineDetail);
+      else if (b.dataset.machineDetail !== undefined) await openMachineDetail(b.dataset.machineDetail, b.dataset.machineOpenTab);
       else if (b.dataset.machineBack !== undefined) {
         const top = machineDetail.scrollTop;
         machineDetail = null;
         drawFleetUp();
         $("#devices-body").scrollTop = top;
-      } else if (b.dataset.machineTab) { machineDetail.tab = b.dataset.machineTab; drawFleetUp(); }
+      } else if (b.dataset.machineTab && b.dataset.machineTab !== machineDetail.tab) await selectMachineTab(b.dataset.machineTab);
       else if (b.dataset.diagCheck) expandDiagnostic(b.dataset.diagCheck);
       else if (b.dataset.diagAct) {
         const ds = diagnosticStates.get(machineDetail.id);
@@ -7452,7 +7489,7 @@
           }
           case "command": await copy(collieDiagnostics.verifyCommand); toast("已复制核对命令"); break;
           case "proxy": expandDiagnostic("proxy", true); break;
-          case "disk": machineDetail.tab = "disk"; drawFleetUp(); $("#devices-body").scrollTop = 0; break;
+          case "disk": await selectMachineTab("disk"); $("#devices-body").scrollTop = 0; break;
         }
       } else if (b.dataset.mc !== undefined) {
         const id = b.dataset.mc;
@@ -7478,6 +7515,8 @@
       else if (b.dataset.delDev) {
         if (!(await ask({ title: `移除「${b.dataset.name}」？`, text: "它需要重新配对才能再连进来。", ok: "移除", warn: true }))) return;
         await api(`/api/devices/${encodeURIComponent(b.dataset.delDev)}/delete`, { body: {} });
+        machineDisk.forget(b.dataset.delDev);
+        diagnosticStates.delete(b.dataset.delDev);
         loadDevices();
       }
     } catch (err) { toast(err.message, "attn"); }
@@ -11945,12 +11984,12 @@
     resetDir();
     suggestName();
   });
-  function openLauncher() {
+  function openLauncher({ machine, prompt = "" } = {}) {
     nameTouched = false;
     $("#launch-error").textContent = "";
-    $("#l-prompt").value = "";
+    $("#l-prompt").value = prompt;
     // The computer picked here last; never picked: the one work goes to by default.
-    pickMachine = store.get("machine", null) ?? targetDefault?.machine ?? "";
+    pickMachine = machine ?? store.get("machine", null) ?? targetDefault?.machine ?? "";
     renderMachinePick();
     const recent = store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
@@ -11958,12 +11997,16 @@
     const radio = $(`input[name=kind][value="${store.get("kind", "claude")}"]`);
     if (radio && !radio.disabled) radio.checked = true;
     markKinds();
+    if (prompt && $("input[name=kind]:checked")?.value === "shell") {
+      const agent = $$("input[name=kind]").find((input) => input.value !== "shell" && !input.disabled);
+      if (agent) { agent.checked = true; fillLaunchAliases(); }
+    }
     suggestName();
     browse(cwdInput.value);
     sheet.showModal();
     if (prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
-  $("#new-btn").addEventListener("click", openLauncher);
+  $("#new-btn").addEventListener("click", () => openLauncher());
   $$("input[name=kind]").forEach((r) => r.addEventListener("change", () => {
     fillLaunchAliases();
     suggestName();

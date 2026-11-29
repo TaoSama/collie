@@ -422,6 +422,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/version", s.getVersion)
 	api("GET "+diagnosticsPath, s.getDiagnostics)
 	api("POST "+diagnosticsPath, s.runDiagnostics)
+	api("GET "+diskScanPath, s.getDiskScan)
+	api("POST "+diskScanPath, s.startDiskScan)
 	api("GET /api/history", s.listHistory)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("GET /api/marks", s.listMarks)
@@ -538,6 +540,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		Version     string   `json:"version,omitempty"`
 		Agents      []string `json:"agents"`
 		Diagnostics bool     `json:"diagnostics"`
+		DiskScan    bool     `json:"disk_scan"`
 	}
 	_, me := s.identity(r)
 	out := []view{}
@@ -546,7 +549,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		v.Hash = ""
 		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
 			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
-			v.Diagnostics = m.diagnostics
+			v.Diagnostics, v.DiskScan = m.diagnostics, m.diskScan
 		}
 		v.Current = me != nil && me.ID == d.ID
 		out = append(out, v)
@@ -569,8 +572,8 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.Kind == "machine" {
 		s.herdr.detach(d.ID, nil)
-		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k=?", diagnosticReportKey(*d)); err != nil {
-			log.Printf("diagnostics: delete retired report: %v", err)
+		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
+			log.Printf("computers: delete retired reports: %v", err)
 		}
 	}
 	if s.wbGate != nil {
@@ -625,6 +628,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		ext:         streamDialer(open, nodeStreamExt),
 		snap:        &listSnap{},
 		diagnostics: r.Header.Get(nodeDiagnosticsHeader) == "1",
+		diskScan:    r.Header.Get(nodeDiskScanHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,
