@@ -83,6 +83,49 @@ func TestWorkerAutoTrustRechecksRemoteDialog(t *testing.T) {
 	}
 }
 
+func TestWorkerDialogCountdownKeepsDecisionAndSignedAnswer(t *testing.T) {
+	sp, herdr, worker, _ := decisionTestSuper(t)
+	sp.st.Settings.Paused = true
+	pane := herdr.panes[worker.PaneID]
+	const screen = `Bash command
+  printf '%s' '12:50'
+
+ Claude Code can't be sure it read this command the way the shell will.
+ ⚠ Claude Code will automatically block this request in 1:56, to avoid holding up an unattended session
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+
+ Esc to cancel · Tab to amend`
+	pane.screen = screen
+	sp.tick(t.Context())
+	entry := sp.lastAskLocked(worker.PaneID)
+	if entry == nil || entry.Ask.Sig == "" {
+		t.Fatal("the initial approval was not recorded")
+	}
+	for _, countdown := range []string{"1:53", "1:46"} {
+		pane.screen = strings.Replace(screen, "1:56", countdown, 1)
+		sp.tick(t.Context())
+	}
+	if sp.lastAskLocked(worker.PaneID) != entry || entry.Ask.Done != nil ||
+		len(sp.st.Entries) != 1 || len(sp.st.Triggers) != 1 || len(sp.notifyBuf) != 1 {
+		t.Fatalf("countdown should keep one open decision: entries=%d triggers=%d notices=%d",
+			len(sp.st.Entries), len(sp.st.Triggers), len(sp.notifyBuf))
+	}
+
+	selection := map[string]any{"id": entry.ID, "choice": "Yes"}
+	pane.screen = strings.Replace(pane.screen, "'12:50'", "'12:51'", 1)
+	if status, _ := decide(t, sp, selection); status != 409 || len(pane.sentKeys) != 0 {
+		t.Fatalf("a changed command must require a fresh signature: status=%d keys=%v", status, pane.sentKeys)
+	}
+	pane.screen = strings.Replace(screen, "1:56", "1:42", 1)
+	if status, out := decide(t, sp, selection); status != 200 || out["picked"] != "Yes" ||
+		entry.Ask.Done == nil || entry.Ask.Done.Choice != "Yes" || !slices.Equal(pane.sentKeys, []string{"enter"}) {
+		t.Fatalf("the original decision should still be answerable: status=%d result=%v keys=%v", status, out, pane.sentKeys)
+	}
+}
+
 func TestWorkerDialogReopensWithoutAnotherRouterEvent(t *testing.T) {
 	sp, f, worker, _ := decisionTestSuper(t)
 	sp.st.Settings.Paused = true

@@ -113,6 +113,9 @@ const (
 	unfoldPoll  = 150 * time.Millisecond
 )
 
+// Claude repaints this line while the same command approval is open.
+var claudeApprovalCountdown = regexp.MustCompile(`(?m)^([ \t]*⚠\x{FE0F}? Claude Code will automatically block this request in )[0-9]+:[0-9]{2}(, to avoid holding up an unattended session[ \t]*)$`)
+
 var queuedQuestionRe = regexp.MustCompile(`^\?\s+\d+\s+questions?$`)
 
 // codexQueuedAsk: Codex's folded question ("? 1 question" over "⇧← to
