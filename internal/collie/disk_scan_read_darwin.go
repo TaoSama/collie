@@ -26,6 +26,33 @@ func diskDirAtPath(root, dir *os.File, rel string) bool {
 	return ok && dirPath == filepath.Join(rootPath, rel)
 }
 
+// Reading these asks the person for permission the first time. The nested
+// ones are scanned as their own roots so a prompt holds back only them.
+var (
+	diskPrivacyFolders = map[string]bool{
+		"Desktop": true, "Documents": true, "Downloads": true, "Pictures": true, "Music": true, "Movies": true,
+		"Library/Mobile Documents": true, "Library/CloudStorage": true,
+		"Library/Containers/com.apple.CloudPhotosConfiguration": true,
+	}
+	diskPrivacyRoots = []diskRoot{
+		{"Library/Mobile Documents", "personal"}, {"Library/CloudStorage", "personal"},
+		{"Library/Containers/com.apple.CloudPhotosConfiguration", "appdata"},
+	}
+)
+
+func diskPrivacyPath(home, path string) bool {
+	rel, inside := diskRelativePath(path, home)
+	return inside && diskPrivacyFolders[rel]
+}
+
+func diskPlatformRoots(home string) []diskRoot {
+	roots := make([]diskRoot, 0, len(diskPrivacyRoots))
+	for _, root := range diskPrivacyRoots {
+		roots = append(roots, diskRoot{filepath.Join(home, root.path), root.category})
+	}
+	return roots
+}
+
 // File providers evict directories as dataless placeholders. Reading their
 // entries asks the provider to materialize them.
 func diskDataless(info *unix.Stat_t) bool { return info.Flags&unix.SF_DATALESS != 0 }

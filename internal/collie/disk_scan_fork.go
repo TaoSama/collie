@@ -4,7 +4,6 @@ import (
 	"log"
 	"os"
 	"slices"
-	"sync"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -16,15 +15,6 @@ const (
 	diskWalkerDescriptors   = 64
 	diskReservedDescriptors = 128
 )
-
-type diskFork struct {
-	folder *diskFolder
-	done   chan diskReport
-
-	mu     sync.Mutex
-	entry  diskEntry
-	counts diskReport
-}
 
 // diskScanSlots bounds running walkers by the descriptor limit, so a process
 // started with a low limit scans with fewer walkers instead of failing opens.
@@ -48,6 +38,8 @@ func diskSlotsForLimit(limit uint64) int {
 // the other slots idle. The parent joins it after its own listing, so the
 // tree, depth limits and privacy are the same as a sequential walk. Until
 // then the helper publishes partial totals that the parent's samples include.
+// The helper gets its own root descriptor because an abandoned helper can
+// outlive the job that opened the root.
 func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, inode uint64) bool {
 	if w.scope.forkOff.Load() {
 		return false
@@ -57,42 +49,48 @@ func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, ino
 	default:
 		return false
 	}
-	fork := &diskFork{folder: folder, done: make(chan diskReport, 1), entry: folder.diskEntry}
-	parent.forks = append(parent.forks, fork)
-	helper := &diskWalk{
-		ctx: w.ctx, scope: w.scope, job: w.job, rootDir: w.rootDir, base: w.base, bulk: w.bulk,
-		folder: folder, next: time.Now().Add(diskWorkerTick),
+	root, err := diskDupDir(w.rootDir)
+	if err != nil {
+		<-w.scope.slots
+		return false
 	}
-	helper.sample = func() { fork.publish(helper.folder.entry(), helper.progress()) }
+	ctx, task := newDiskTask(w.ctx, folder.Path)
+	task.folder, task.done, task.entry = folder, make(chan diskReport, 1), folder.diskEntry
+	parent.forks = append(parent.forks, task)
+	helper := &diskWalk{
+		ctx: ctx, scope: w.scope, job: w.job, rootDir: root, base: w.base, bulk: w.bulk,
+		folder: folder, task: task, holding: true, next: time.Now().Add(diskWorkerTick),
+	}
+	helper.sample = func() { task.publish(helper.folder.entry(), helper.progress()) }
 	go func() {
 		helper.walk(dir, folder, depth, inode)
 		closeDiskDir(dir)
-		<-w.scope.slots
-		fork.done <- helper.counts
+		closeDiskDir(root)
+		helper.release()
+		task.finish()
+		task.done <- helper.counts
 	}()
 	return true
 }
 
-func (f *diskFork) publish(entry diskEntry, counts diskReport) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.entry, f.counts = entry, counts
-}
-
-func (f *diskFork) latest() (diskEntry, diskReport) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.entry, f.counts
+func diskDupDir(dir *os.File) (*os.File, error) {
+	fd, err := unix.Dup(int(dir.Fd()))
+	if err != nil {
+		return nil, err
+	}
+	unix.CloseOnExec(fd)
+	return os.NewFile(uintptr(fd), dir.Name()), nil
 }
 
 // join collects the forked children of folder. The caller gives up its slot
 // while it waits, which keeps the number of running walkers bounded, and
-// keeps sampling so progress does not stall behind a large fork.
+// keeps sampling so progress does not stall behind a large fork. A fork that
+// stops making progress keeps its partial totals and is marked unreadable.
 func (w *diskWalk) join(folder *diskFolder, depth int) {
 	if len(folder.forks) == 0 {
 		return
 	}
-	<-w.scope.slots
+	w.release()
 	for len(folder.forks) > 0 {
 		fork := folder.forks[0]
 		select {
@@ -102,14 +100,14 @@ func (w *diskWalk) join(folder *diskFolder, depth int) {
 			folder.collect(fork.folder.entry(), fork.folder.private, depth)
 		case <-time.After(time.Until(w.next)):
 			w.tick()
+			if entry, counts, ok := fork.abandonStalled(w.ctx, fork.folder.private); ok {
+				folder.forks = folder.forks[1:]
+				w.counts.merge(counts)
+				folder.collect(entry, fork.folder.private, depth)
+			}
 		}
 	}
-	w.scope.slots <- struct{}{}
-}
-
-func (w *diskWalk) tick() {
-	w.sample()
-	w.next = time.Now().Add(diskWorkerTick)
+	w.acquire()
 }
 
 // progress adds the partial counts of unjoined forks along the active chain.

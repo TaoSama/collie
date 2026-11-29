@@ -28,6 +28,23 @@ func (s *diskScanScope) schedule(ctx context.Context, home string, roots []diskR
 			return false
 		}
 	}
+	// Privacy-protected folders go last, so a prompt they raise holds back
+	// only their own results.
+	var deferred []diskJob
+	dispatch := func(job diskJob) bool {
+		if diskPrivacyPath(home, job.path) {
+			deferred = append(deferred, job)
+			return true
+		}
+		return send(job)
+	}
+	defer func() {
+		for _, job := range deferred {
+			if !send(job) {
+				return
+			}
+		}
+	}()
 	homePending := s.roots[home]
 	var names []string
 	for ctx.Err() == nil {
@@ -35,7 +52,7 @@ func (s *diskScanScope) schedule(ctx context.Context, home string, roots []diskR
 		for category, queue := range named {
 			if len(queue) > 0 {
 				named[category] = queue[1:]
-				if !send(diskJob{path: queue[0], category: category}) {
+				if !dispatch(diskJob{path: queue[0], category: category}) {
 					return
 				}
 				scheduled = true
@@ -57,7 +74,7 @@ func (s *diskScanScope) schedule(ctx context.Context, home string, roots []diskR
 			name := names[0]
 			names = names[1:]
 			path := filepath.Join(home, name)
-			if !s.roots[path] && !s.mounts.contains(path) && !send(diskJob{path: path, homeChild: true}) {
+			if !s.roots[path] && !s.mounts.contains(path) && !dispatch(diskJob{path: path, homeChild: true}) {
 				return
 			}
 		} else if !scheduled && !homePending {
