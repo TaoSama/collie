@@ -143,15 +143,15 @@ func TestDiskScanDeadlinePrefersQueuedFinalSample(t *testing.T) {
 	progress := make(chan diskReport, 1)
 	progress <- diskReport{Files: 42}
 	done <- diskScanResult{report: diskReport{Files: 43, TimedOut: true}}
-	if got := diskResultAtDeadline(done, progress, diskReport{}); got.report.Files != 43 || !got.report.TimedOut {
+	if got := diskResultAtDeadline(t.Context(), diskScanLimit, done, progress, diskReport{}); got.report.Files != 43 || !got.report.TimedOut {
 		t.Fatalf("queued final sample was dropped: %+v", got)
 	}
-	if got := diskResultAtDeadline(done, progress, diskReport{}); got.report.Files != 42 || !got.report.TimedOut || got.report.Elapsed != diskScanLimit.Milliseconds() {
+	if got := diskResultAtDeadline(t.Context(), diskScanLimit, done, progress, diskReport{}); got.report.Files != 42 || !got.report.TimedOut || got.report.Elapsed != diskScanLimit.Milliseconds() {
 		t.Fatalf("deadline fallback did not take newest progress: %+v", got)
 	}
 	err := errors.New("filesystem failed")
 	done <- diskScanResult{err: err}
-	if got := diskResultAtDeadline(done, progress, diskReport{}); !errors.Is(got.err, err) {
+	if got := diskResultAtDeadline(t.Context(), diskScanLimit, done, progress, diskReport{}); !errors.Is(got.err, err) {
 		t.Fatalf("queued error was dropped: %v", got.err)
 	}
 }

@@ -15,6 +15,7 @@ const (
 	diskScanKey        = "disk-scan:"
 	diskPreviewQuery   = "preview"
 	diskNodeGrace      = 4 * time.Second
+	diskScanSettle     = 100 * time.Millisecond
 )
 
 type diskScanResult struct {
@@ -151,6 +152,12 @@ func diskScanBusy(w http.ResponseWriter) {
 }
 
 func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist func(diskReport) error) {
+	s.streamDiskScanWith(w, r, persist, diskScanLimit, func(ctx context.Context, progress func(diskReport)) (diskReport, error) {
+		return scanDisk(ctx, s.home, diskRoots(s.home), progress)
+	})
+}
+
+func (s *Server) streamDiskScanWith(w http.ResponseWriter, r *http.Request, persist func(diskReport) error, limit time.Duration, run func(context.Context, func(diskReport)) (diskReport, error)) {
 	if !s.diskScanRunning.CompareAndSwap(false, true) {
 		diskScanBusy(w)
 		return
@@ -161,7 +168,7 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 		log.Printf("disk scan: start report: %v", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), diskScanLimit)
+	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
 	progress := make(chan diskReport, 1)
 	done := make(chan diskScanResult, 1)
@@ -174,7 +181,7 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 	// A syscall stalled on the home filesystem may outlive the HTTP request.
 	// Keep one walker per machine until the syscall returns.
 	go func() {
-		report, err := scanDisk(ctx, s.home, diskRoots(s.home), func(p diskReport) {
+		report, err := run(ctx, func(p diskReport) {
 			// Replace a queued sample when the network writer falls behind.
 			select {
 			case <-progress:
@@ -213,8 +220,9 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 			complete(result)
 			return
 		case <-ctx.Done():
+			result := diskResultAtDeadline(r.Context(), limit, done, progress, last)
 			if r.Context().Err() == nil {
-				complete(diskResultAtDeadline(done, progress, last))
+				complete(result)
 			}
 			return
 		}
@@ -242,18 +250,22 @@ func sendDiskFrame(r *http.Request, send func(any) error, frame diskScanFrame) b
 	return true
 }
 
-// Prefer a final sample already queued when the deadline fires.
-func diskResultAtDeadline(done <-chan diskScanResult, progress <-chan diskReport, last diskReport) diskScanResult {
+// Workers normally finish as soon as their scan context expires. A blocked
+// syscall can outlive the request, so keep the last full sample as a fallback.
+func diskResultAtDeadline(ctx context.Context, limit time.Duration, done <-chan diskScanResult, progress <-chan diskReport, last diskReport) diskScanResult {
+	timer := time.NewTimer(diskScanSettle)
+	defer timer.Stop()
 	select {
 	case result := <-done:
 		return result
-	default:
+	case <-timer.C:
+	case <-ctx.Done():
 	}
 	select {
 	case last = <-progress:
 	default:
 	}
-	last.Elapsed = diskScanLimit.Milliseconds()
+	last.Elapsed = limit.Milliseconds()
 	last.TimedOut = true
 	return diskScanResult{report: last}
 }

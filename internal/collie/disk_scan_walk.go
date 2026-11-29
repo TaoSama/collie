@@ -180,11 +180,7 @@ type diskWalk struct {
 func (w *diskWalk) update(worker int, done bool) diskUpdate {
 	entry := w.entry
 	if w.folder != nil {
-		depth := 1
-		if done {
-			depth = diskMapDepth + 1
-		}
-		entry = w.folder.view(depth)
+		entry = w.folder.entry()
 	}
 	counts := w.counts
 	counts.Unreadable = slices.Clone(counts.Unreadable)
@@ -206,7 +202,11 @@ func (w *diskWalk) run() {
 		parent, name := filepath.Split(rel)
 		dir, err := openDiskParent(w.rootDir, strings.TrimSuffix(parent, string(filepath.Separator)), w.scope.dev)
 		if err != nil {
-			w.counts.skip(path, err, private)
+			// A link or regular file in a named root's ancestry is outside
+			// the directory tree we traverse.
+			if !errors.Is(err, unix.ELOOP) && !errors.Is(err, unix.ENOTDIR) {
+				w.counts.skip(path, err, private)
+			}
 			return
 		}
 		if dir != w.rootDir {
