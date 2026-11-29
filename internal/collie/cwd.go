@@ -18,7 +18,7 @@ import (
 )
 
 // homePrefixRe matches the home directory a path starts with on the usual
-// macOS and Linux layouts (企业受管设备 keep homes under /data00).
+// macOS and Linux layouts, including Linux homes on a separate data volume.
 var homePrefixRe = regexp.MustCompile(`^(/Users/[^/]+|/data00/home/[^/]+|/home/[^/]+|/root)(/|$)`)
 
 // rehome moves an absolute path under another computer's home to the same
@@ -83,7 +83,7 @@ func launchDir(home, p string) (string, error) {
 // checkedLaunchDir keeps blank and home launches compatible with older nodes.
 func checkedLaunchDir(require bool, dir string) bool {
 	dir = strings.TrimSpace(dir)
-	return require && dir != "" && dir != "~"
+	return require && dir != "" && dir != "~" && dir != "~/"
 }
 
 // orHome keeps a directory resolveDir couldn't find from stopping anything:

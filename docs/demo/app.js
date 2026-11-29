@@ -12125,7 +12125,7 @@
         }
       }
       const hub = hubOf(machine);
-      const checkedHub = hub && body.cwd && body.cwd !== "~";
+      const checkedHub = hub && !["", "~", "~/"].includes(body.cwd);
       const r = await api(checkedHub ? "/api/agents/launch" : "/api/agents", {
         body, hub: hub || false, missingRouteMessage: checkedHub ? "目标 Collie 需要更新后才能核对启动目录" : "",
       });

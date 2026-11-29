@@ -16,8 +16,8 @@ import (
 
 func TestRehome(t *testing.T) {
 	for _, c := range []struct{ p, home, want string }{
-		{"/Users/alex/Workspaces/collie", "/home/alex", "/home/alex/Workspaces/collie"},
-		{"/home/alex/Workspaces/collie", "/Users/alex", "/Users/alex/Workspaces/collie"},
+		{"/Users/alex/projects/sample", "/home/alex", "/home/alex/projects/sample"},
+		{"/home/alex/projects/sample", "/Users/alex", "/Users/alex/projects/sample"},
 		{"/data00/home/alex/x", "/Users/me", "/Users/me/x"},
 		{"/root/x", "/home/me", "/home/me/x"},
 		{"/Users/alex", "/home/alex", "/home/alex"},
@@ -33,12 +33,12 @@ func TestRehome(t *testing.T) {
 
 func TestResolveDir(t *testing.T) {
 	home := t.TempDir()
-	repo := filepath.Join(home, "Workspaces", "collie")
+	repo := filepath.Join(home, "projects", "sample")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"~/Workspaces/collie", "Workspaces/collie", repo,
-		"/Users/collie-nobody/Workspaces/collie", "/home/collie-nobody/Workspaces/collie"} {
+	for _, p := range []string{"~/projects/sample", "projects/sample", repo,
+		"/Users/collie-nobody/projects/sample", "/home/collie-nobody/projects/sample"} {
 		if got, err := resolveDir(home, p); err != nil || got != repo {
 			t.Errorf("resolveDir(%q) = %q, %v; want %s", p, got, err, repo)
 		}
@@ -64,7 +64,7 @@ func TestResolveDir(t *testing.T) {
 
 func TestResolveDirOnNode(t *testing.T) {
 	nodeHome := t.TempDir()
-	repo := filepath.Join(nodeHome, "Workspaces", "collie")
+	repo := filepath.Join(nodeHome, "projects", "sample")
 	if err := os.MkdirAll(repo, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestResolveDirOnNode(t *testing.T) {
 	h.attach(&Machine{ID: "odd", Name: "odd", Home: "/srv/people/me", Online: true})
 	s := &Server{herdr: h, home: "/root"}
 
-	for _, p := range []string{"~/Workspaces/collie", repo, "/Users/collie-nobody/Workspaces/collie", "/srv/people/me/Workspaces/collie"} {
+	for _, p := range []string{"~/projects/sample", repo, "/Users/collie-nobody/projects/sample", "/srv/people/me/projects/sample"} {
 		if got, err := s.resolveDirOn(box, p); err != nil || got != repo {
 			t.Errorf("resolveDirOn(%q) = %q, %v; want %s", p, got, err, repo)
 		}
@@ -184,6 +184,7 @@ func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
 		{"offline", "project", "/api/agents", "", "不在线", nil, 503},
 		{"older", "project", "/api/agents", nodeLaunchAgentPath, "需要更新 Collie", legacy, 502},
 		{"older-home", "~", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
+		{"older-home-slash", "~/", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"older-blank", "", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"business-not-found", "project", "/api/agents", nodeLaunchAgentPath, "workspace not found", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]string{"error": "workspace not found"})
