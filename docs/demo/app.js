@@ -3482,19 +3482,34 @@
   // "派到": where this message's work runs. Shows the defaults from
   // 自动化 → 设置 (read again whenever this view opens); target holds only
   // what was picked here, so a message never carries a stale default.
-  let target = null, targetDefault = null, targetDefaultRequest;
+  let target = null, targetDefault = null, targetDefaultRequest, settingsRequest;
+  function readSuperSettings() {
+    if (!settingsRequest) {
+      const request = api("/api/super/settings").finally(() => {
+        if (settingsRequest === request) settingsRequest = null;
+      });
+      settingsRequest = request;
+    }
+    return settingsRequest;
+  }
+  function invalidateSuperSettings() {
+    settingsRequest = targetDefaultRequest = null;
+    delete autoInflight.settings;
+  }
   function loadTargetDefault(fresh = false) {
     if (targetDefaultRequest) return targetDefaultRequest;
     if (targetDefault && !fresh) return Promise.resolve();
-    targetDefaultRequest = api("/api/super/settings").then(({ settings: s }) => {
-      targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
+    const request = readSuperSettings().then(({ settings: s }) => {
+      if (targetDefaultRequest === request) targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
     }).catch(() => {
-      targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
-    }).finally(() => { targetDefaultRequest = null; });
-    return targetDefaultRequest;
+      if (targetDefaultRequest === request) targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
+    }).finally(() => { if (targetDefaultRequest === request) targetDefaultRequest = null; });
+    targetDefaultRequest = request;
+    return request;
   }
   async function renderTarget(fresh) {
     await loadTargetDefault(fresh);
+    if (!targetDefault) return;
     // What was picked here over the defaults: picking only an agent leaves the
     // computer at its default, not unset.
     const t = targetNow();
@@ -4444,13 +4459,16 @@
   }
   function fetchAuto(src) {
     if (autoInflight[src]) return autoInflight[src];
-    const p = api(AUTO_PATH[src] || "/api/super/" + src).then((r) => {
+    const request = src === "settings" ? readSuperSettings() : api(AUTO_PATH[src] || "/api/super/" + src);
+    const p = request.then((r) => {
+      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
       autoData[src] = r;
       delete autoErr[src];
       if (src === "ext" || src === "inbox") collieExt.learn(r);
       if (src === "memory") (window.requestIdleCallback || setTimeout)(() => memHTML(r));
       return r;
-    }).catch((err) => {
+    }, (err) => {
+      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
       autoErr[src] = err?.message || "加载失败";
       throw err;
     }).finally(() => {
@@ -4582,7 +4600,6 @@
     const sources = autoSources(tab, sub);
     // A sign-in can still be waiting for its extension even on another 接入 page.
     if (tab === "hooks" && extLogin?.waiting && !sources.includes("ext")) sources.push("ext");
-    if (tab === "timers") sources.push("inbox");
     const stillOpen = () => view === "auto" && autoTab === tab && hooksSub() === sub;
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
@@ -4607,6 +4624,9 @@
         });
         if (!showGitHubInbox() && !inboxSearchTimer && !inboxSearchRequest) refreshInboxSearch();
       }
+      if (tab === "timers") fetchAuto("inbox").then(() => {
+        if (stillOpen()) updateTimerChannels();
+      }, (err) => console.debug("loading timer channels:", err.message));
       const [r] = await Promise.all(requests);
       if (!stillOpen()) return;
       if (tab === "hooks") {
@@ -4618,6 +4638,7 @@
         inboxList.retrySeen(inboxCur);
         scheduleInboxReads();
       }
+      if (tab === "timers") updateTimerChannels();
       if (tab === "settings") api("/api/super/lark?fresh").then((l) => { autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {
@@ -5030,6 +5051,25 @@
     sum.classList.toggle("err", !!r.err);
   }
 
+  function updateTimerChannels() {
+    const select = $("#timer-form select[name=channel]");
+    if (!select) return;
+    const channels = collieExt.timerChannels(autoData.inbox);
+    const html = '<option value="" data-sub="Collie 的对话">Collie</option>' + channels;
+    const selected = select.value;
+    select.closest("label").hidden = !channels;
+    if (select._html !== html) {
+      select.innerHTML = select._html = html;
+      select.value = [...select.options].some((o) => o.value === selected) ? selected : "";
+      if (pickOpen === select) {
+        if (channels) openPick(select);
+        else closePick();
+      }
+    }
+    syncPick(select);
+    for (const row of $$("[data-timer-thread]", $("#auto-body"))) row.textContent = "发到 " + convName(row.dataset.timerThread);
+  }
+
   function timersHTML(ts = []) {
     const soon = new Date(Date.now() + 60 * 60 * 1000); soon.setMinutes(0);
     setTimeout(() => { const f = $("#timer-form"); if (f) syncTimerForm(f); });
@@ -5048,7 +5088,7 @@
     });
     const timerRow = (t) => `<li class="row">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? "启用" : "已结束"}</span>
-        <div><div class="meta"><b title="${esc(t.spec)}">${esc(describeSpec(t.spec))}</b><span>→ ${esc(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span>发到 ${esc(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${when(t.next_run)}</span>` : t.last_run ? `<span>上次 ${when(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : esc(t.owner) + " 设的"}</span>` : ""}</div>
+        <div><div class="meta"><b title="${esc(t.spec)}">${esc(describeSpec(t.spec))}</b><span>→ ${esc(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${esc(t.thread)}">发到 ${esc(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${when(t.next_run)}</span>` : t.last_run ? `<span>上次 ${when(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : esc(t.owner) + " 设的"}</span>` : ""}</div>
         <div class="text">${esc(t.text)}</div></div>
         <button class="btn ghost small" data-del-timer="${esc(t.id)}">删除</button></li>`;
     return `<p class="panel-intro">到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。</p>
@@ -5066,7 +5106,7 @@
           </div>
           <label class="tm-text"><span class="tm-lab">说什么</span><textarea name="text" rows="2" placeholder="例如：检查各个任务的进展，有卡住的告诉我" required></textarea></label>
           <div class="tm-foot">
-            ${collieExt.timerChannels(autoData.inbox) ? `<label class="tm-target"><span class="tm-lab">发到</span><select name="channel" data-pick="compact" data-title="结果发到哪里"><option value="" data-sub="Collie 的对话">Collie</option>${collieExt.timerChannels(autoData.inbox)}</select></label>` : ""}
+            <label class="tm-target"${collieExt.timerChannels(autoData.inbox) ? "" : " hidden"}><span class="tm-lab">发到</span><select name="channel" data-pick="compact" data-title="结果发到哪里"><option value="" data-sub="Collie 的对话">Collie</option>${collieExt.timerChannels(autoData.inbox)}</select></label>
             <label class="tm-target"><span class="tm-lab">交给</span><select name="target" data-pick="compact" data-title="到点交给谁"><option value="" data-sub="由它决定怎么处理">Collie</option>${sup.workers.filter((w) => !w.ended).map((w) => `<option value="${esc(w.name)}" data-sub="${esc(KIND_LABEL[w.kind] || w.kind)}">${esc(w.name)}</option>`).join("")}</select></label>
             <span class="tm-sum muted"></span>
             <button class="btn primary small">添加</button>
@@ -5414,6 +5454,7 @@
           ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
         };
         await api("/api/super/settings", { body: { settings: s } });
+        invalidateSuperSettings();
         renderTarget(true);
         const relaunch = s.router_kind !== cur.router_kind || s.router_machine !== (cur.router_machine || "") || s.router_model !== (cur.router_model || "") || s.router_effort !== (cur.router_effort || "") || s.router_alias !== (cur.router_alias || "") || s.router_args.join(" ") !== (cur.router_args || []).join(" ") || s.ask_permissions !== !!cur.ask_permissions;
         toast(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
@@ -6244,7 +6285,12 @@
         source: $("[data-f=source]", row).value.trim(), action: $("[data-f=action]", row).value,
         allow: $("[data-f=allow]", row).value.split(",").map((x) => x.trim()).filter(Boolean),
       })).filter((p) => p.source);
-      try { await api("/api/super/settings", { body: { policies } }); toast("策略已保存"); fetchAuto("settings").catch(() => {}); } catch (err) { toast(err.message, "attn"); }
+      try {
+        await api("/api/super/settings", { body: { policies } });
+        invalidateSuperSettings();
+        toast("策略已保存");
+        fetchAuto("settings").catch(() => {});
+      } catch (err) { toast(err.message, "attn"); }
     }
   });
 
@@ -12519,6 +12565,8 @@
       if (act === "pause") {
         const cur = (await api("/api/super/settings")).settings;
         await api("/api/super/settings", { body: { settings: { ...cur, paused: !cur.paused } } });
+        invalidateSuperSettings();
+        fetchAuto("settings").catch((err) => console.debug("refreshing settings:", err.message));
         toast(cur.paused ? "已恢复投递" : "已暂停投递");
       }
       if (act === "auto") location.hash = "#/auto";
@@ -12835,6 +12883,7 @@
     devSeq++;
     lastDevices = deviceListRequest = browserCodeRequest = null;
     pairing = { browser: null, machine: null };
+    workbench.reset();
     inboxDetails.clear();
     inboxLoading = null;
     inboxDetail = inboxPreview = null;

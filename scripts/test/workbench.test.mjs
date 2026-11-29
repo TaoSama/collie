@@ -398,6 +398,47 @@ test("an extension action replaces an in-flight view refresh and announces the r
   }
 });
 
+test("extension view consumes one prefetch and only reuses fresh, non-sensitive content", async () => {
+  let now = 5000, requestCount = 0;
+  const viewCtx = {
+    window: {}, document: { querySelector: () => ({}) }, AbortController,
+    Date: { now: () => now }, setInterval: () => 0, clearInterval() {},
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  const main = { innerHTML: "", contains: () => false };
+  const views = viewCtx.window.collieWorkbenchViews.mount({
+    esc: (x) => String(x ?? ""),
+    async api() {
+      requestCount++;
+      return { state: "ready", view: { sections: [{ title: "Retained view" }] } };
+    },
+  });
+  const module = { id: "sample" };
+  const prefetch = views.prefetch(module.id);
+  assert.equal(requestCount, 1);
+  views.showExtension(module, main, prefetch);
+  await new Promise(setImmediate);
+  assert.equal(requestCount, 1);
+  assert.match(main.innerHTML, /Retained view/);
+  views.hideExtension();
+
+  views.showExtension(module, main);
+  assert.match(main.innerHTML, /Retained view/);
+  views.hideExtension();
+  now += 30_001;
+  views.showExtension(module, main);
+  assert.doesNotMatch(main.innerHTML, /Retained view/);
+  views.hideExtension();
+
+  views.showExtension({ ...module, sensitive: true }, main);
+  await new Promise(setImmediate);
+  assert.match(main.innerHTML, /Retained view/);
+  views.hideExtension();
+  views.showExtension(module, main);
+  assert.doesNotMatch(main.innerHTML, /Retained view/);
+  views.hideExtension();
+});
+
 test("extension trend refreshes reuse the default two-digit number formatter", async () => {
   const values = [1234.567, -12.345, 0, 0.1001];
   const expected = values.map((value) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)).join(" · ");

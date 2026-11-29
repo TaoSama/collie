@@ -10,6 +10,12 @@
 
   function mount({ api, esc, ico }) {
     const cache = new Map();
+    const viewCacheMs = 30_000;
+    const cachedView = (id) => {
+      const stored = cache.get(id);
+      if (stored && stored.until > Date.now()) return stored.view;
+      cache.delete(id);
+    };
     let current = null, actionPending = false;
     const dialog = document.querySelector("#wb-confirm");
 
@@ -46,21 +52,36 @@
         <details><summary>趋势数值</summary><p>${esc(points.map(number).join(" · "))}</p></details></div>`;
     }
 
-    async function refresh(entry, replace = false) {
+    const extensionPath = (id) => `/api/wb/${encodeURIComponent(id)}`;
+    function prefetch(id) {
+      const controller = new AbortController();
+      const result = api(extensionPath(id) + "/render", { signal: controller.signal }).then(
+        (view) => ({ view }), (error) => ({ error }));
+      return { controller, result };
+    }
+
+    async function refresh(entry, replace = false, prefetched = null) {
       if (entry.request && !replace) return;
       entry.request?.abort();
-      const request = new AbortController();
+      const request = prefetched?.controller || new AbortController();
       entry.request = request;
       try {
-        const got = await api(entry.path + "/render", { signal: request.signal });
+        let got;
+        if (prefetched) {
+          const { view, error } = await prefetched.result;
+          if (error) throw error;
+          got = view;
+        } else {
+          got = await api(entry.path + "/render", { signal: request.signal });
+        }
         if (entry !== current || entry.request !== request) return;
         const ready = got.state === "ready";
-        if (ready) cache.set(entry.m.id, got.view);
-        if (got.state !== "offline" && !ready) cache.delete(entry.m.id);
-        const view = ready ? got.view : cache.get(entry.m.id);
+        if (ready && !entry.m.sensitive) cache.set(entry.m.id, { view: got.view, until: Date.now() + viewCacheMs });
+        else if (got.state !== "offline" || entry.m.sensitive) cache.delete(entry.m.id);
+        const view = ready ? got.view : cachedView(entry.m.id);
         draw(entry, view, ready, states[got.state] || (view?.status || "扩展在线"));
       } catch (err) {
-        if (entry === current && entry.request === request) draw(entry, cache.get(entry.m.id), false, err.message);
+        if (entry === current && entry.request === request) draw(entry, cachedView(entry.m.id), false, err.message);
       } finally {
         if (entry.request === request) entry.request = null;
       }
@@ -116,12 +137,12 @@
       }
     }
 
-    function showExtension(m, main) {
-      const entry = { m, main, path: `/api/wb/${encodeURIComponent(m.id)}`, report: "" };
+    function showExtension(m, main, prefetched = null) {
+      const entry = { m, main, path: extensionPath(m.id), report: "" };
       current = entry;
-      if (["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
-      draw(entry, cache.get(m.id), false, states[m.ext_view?.state] || "正在加载扩展视图…");
-      refresh(entry);
+      if (m.sensitive || ["disabled", "unavailable"].includes(m.ext_view?.state)) cache.delete(m.id);
+      draw(entry, cachedView(m.id), false, states[m.ext_view?.state] || "正在加载扩展视图…");
+      refresh(entry, false, prefetched);
       entry.poll = setInterval(() => { if (!document.hidden && !actionPending && !dialog.open) refresh(entry); }, 15000);
     }
 
@@ -266,7 +287,7 @@
       return { reload, close() { attempt++; stopDiagnosis(); clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
     }
 
-    return { states, confirm, showExtension, hideExtension, reload: reloadView, action, frameHTML, mountFrame };
+    return { states, confirm, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView, action, frameHTML, mountFrame };
   }
 
   window.collieWorkbenchViews = { mount };
