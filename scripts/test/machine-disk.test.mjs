@@ -43,3 +43,47 @@ test("directory ranking keeps its breadcrumb trail and leaves unmeasured usage v
   assert.equal(rows[1].node.name, "folder9");
   assert.equal(rows[1].parents.map((p) => p.name).join("/"), "这块磁盘/你的文件/Projects");
 });
+
+test("tile categories refine scan groups and classify only named paths", () => {
+  const home = "/home/alex";
+  const entry = (name, parentPath = home, children) => ({
+    name, path: parentPath + "/" + name, bytes: 1, dir: Boolean(children), children,
+  });
+  const workspacePath = home + "/Workspaces";
+  const workspace = entry("Workspaces", home, [
+    entry("shop-web", workspacePath, [
+      entry("node_modules", workspacePath + "/shop-web", []),
+      entry("build", workspacePath + "/shop-web", []),
+      entry("cover.HEIC", workspacePath + "/shop-web"),
+      entry("README.md", workspacePath + "/shop-web"),
+      { name: "其他", bytes: 1 },
+    ]),
+  ]);
+  const root = makeTree({ used: 50, groups: [
+    { category: "personal", bytes: 30, children: [
+      workspace,
+      entry("Pictures", home, [entry("album", home + "/Pictures", [])]),
+      entry("source.TS"),
+      entry("Documents", home, []),
+      entry("Editor.app", home, []),
+      entry("Archive.zip"),
+    ] },
+    { category: "cache", bytes: 6, children: [
+      entry("pip", home, [entry("logo.png", home + "/pip"), { name: "其他", bytes: 2 }]),
+    ] },
+    { category: "appdata", bytes: 7, children: [entry("sessions", home, [])] },
+  ] });
+  const [personal, cache, appdata, remainder] = root.children;
+  const kinds = (node) => Array.from(node.children, (child) => child.tileCategory);
+  assert.deepEqual(kinds(personal), ["code", "media", "code", "documents", "apps", "other"]);
+  assert.equal(personal.children[1].children[0].tileCategory, "media");
+  const project = personal.children[0].children[0];
+  assert.equal(project.tileCategory, "code");
+  assert.deepEqual(kinds(project), ["code", "cache", "media", "documents", "other"]);
+  assert.equal(project.children.at(-1).path, undefined);
+  assert.equal(project.children.at(-1).modified, undefined);
+  assert.deepEqual(kinds(cache.children[0]), ["cache", "other"]);
+  assert.deepEqual(kinds(appdata), ["apps"]);
+  assert.equal(appdata.category, "appdata");
+  assert.equal(remainder.tileCategory, "other");
+});

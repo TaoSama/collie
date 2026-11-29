@@ -6,6 +6,33 @@
     appdata: ["应用数据", "database"], apps: ["应用", "monitor"],
     other: ["系统与其他", "ellipsis"], free: ["可用", "hard-drive"],
   };
+  const tileCategories = {
+    personal: "你的文件", code: "代码与依赖", cache: "缓存与构建",
+    media: "媒体", documents: "文档", apps: "应用与系统", other: "其他", free: "可用",
+  };
+  const folderCategories = {
+    code: /^(code|dev|repos|src|source|projects|workspaces|node_modules|vendor|\.git|\.venv)$/,
+    cache: /^(build|dist|target|out|caches?|\.cache|deriveddata|\.next|\.turbo|__pycache__)$/,
+    media: /^(pictures|photos|movies|music|videos|图片|照片|电影|音乐|视频)$/,
+    documents: /^(documents|docs|文档)$/,
+    apps: /^(applications|system|应用程序)$/,
+  };
+  const extensionCategories = {
+    code: /\.(c|cc|cpp|h|hpp|css|go|html|java|js|jsx|kt|lua|php|py|rb|rs|sh|sql|swift|ts|tsx|vue)$/,
+    media: /\.(avif|gif|heic|jpe?g|png|svg|webp|raw|tiff?|aac|flac|m4a|mp3|ogg|wav|avi|mkv|mov|mp4|webm)$/,
+    documents: /\.(csv|docx?|epub|md|od[pts]|pdf|pptx?|rtf|txt|xlsx?)$/,
+    apps: /\.(appimage|deb|dmg|exe|msi|pkg|rpm)$/,
+  };
+
+  function classifyTile(node, parent) {
+    if (!node.path) return "other";
+    if (parent === "cache" || parent === "apps") return parent;
+    const name = node.name.toLowerCase();
+    if (node.dir && name.endsWith(".app")) return "apps";
+    const rules = node.dir ? folderCategories : extensionCategories;
+    return Object.keys(rules).find((key) => rules[key].test(name)) || (parent === "personal" ? "other" : parent);
+  }
+
   const largest = (a, b) => b.bytes - a.bytes;
   const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
   const oneYear = 365 * 86400;
@@ -48,16 +75,19 @@
     return rects;
   }
 
-  function withCategory(node, category) {
-    return { ...node, category, children: node.children?.map((child) => withCategory(child, category)) };
+  function withCategory(node, category, tileCategory) {
+    return {
+      ...node, category, tileCategory,
+      children: node.children?.map((child) => withCategory(child, category, classifyTile(child, tileCategory))),
+    };
   }
 
   function makeTree(report) {
     const children = (report.groups || []).map((group) => withCategory({
       ...group, name: categories[group.category][0],
-    }, group.category));
+    }, group.category, group.category === "appdata" ? "apps" : group.category));
     const missing = report.used - sum(children);
-    if (missing > 0) children.push({ name: categories.other[0], bytes: missing, category: "other" });
+    if (missing > 0) children.push({ name: categories.other[0], bytes: missing, category: "other", tileCategory: "other" });
     return { name: "这块磁盘", bytes: sum(children), children };
   }
 
@@ -150,7 +180,7 @@
 
     const forget = (id) => reports.delete(id);
 
-    const color = (node) => colorBy === "age" && node.modified ? `var(--disk-age-${age(node)})` : `var(--disk-${node.category})`;
+    const color = (node) => colorBy === "age" && node.modified ? `var(--disk-age-${age(node)})` : `var(--disk-${node.tileCategory})`;
     const categoryColor = (node) => `var(--disk-${node.category})`;
     const age = (node) => {
       const days = (Date.now() / 1000 - node.modified) / 86400;
@@ -202,6 +232,7 @@
           ${state.error && !offline() ? `<p class="disk-note" role="status">${esc(state.error.message)}</p>` : ""}
           <nav class="disk-crumb" aria-label="目录层级"></nav>
           <div class="disk-map${state.scanning ? " scanning" : ""}" role="group" tabindex="-1"></div>
+          <div class="disk-legend disk-map-legend" role="group" aria-label="方块图颜色" hidden></div>
           <div class="disk-selection" aria-live="polite"></div>`;
       } else {
         let title = total ? `看看 ${size(used)} 都用在哪了` : "看看磁盘都用在哪了";
@@ -243,7 +274,7 @@
       return `<section class="card disk-top"><header class="card-h"><span>占用最多的目录</span><small>点一行在上图定位</small></header>
         ${rows.map(({ node }, i) => `<button type="button" class="disk-folder-row" data-disk-row="${i}" style="--disk-fill:${color(node)}">
           <span class="disk-folder-icon">${ico(categories[node.category][1])}</span>
-          <span class="disk-folder-label"><span class="disk-folder-name">${esc(node.name)}</span><small>${categories[node.category][0]}${esc(modified(node))}</small>
+          <span class="disk-folder-label"><span class="disk-folder-name">${esc(node.name)}</span><small>${tileCategories[node.tileCategory]}${esc(modified(node))}</small>
           <span class="mono disk-path" title="${esc(node.path)}" dir="ltr">${esc(shownPath(node.path))}</span></span>
           <span class="disk-folder-bar"><i style="width:${node.bytes / rows[0].node.bytes * 100}%"></i></span><span>${size(node.bytes)}</span></button>`).join("")}</section>`;
     }
@@ -266,7 +297,7 @@
       const children = entry.children || [];
       const rest = entry.bytes - sum(children);
       return children.length && rest > 0
-        ? [...children, { name: "其他", category: entry.category, bytes: rest }]
+        ? [...children, { name: "其他", category: entry.category, tileCategory: "other", bytes: rest }]
         : children;
     }
 
@@ -277,16 +308,19 @@
       const curr = stack.at(-1), phone = narrow();
       const free = reportOnScreen.total - reportOnScreen.used;
       const tiles = childrenOf(curr);
-      const entries = stack.length === 1 ? [...tiles, { name: "可用", bytes: free, category: "free" }] : tiles;
+      const entries = stack.length === 1 ? [...tiles, { name: "可用", bytes: free, category: "free", tileCategory: "free" }] : tiles;
       const rects = squarify(entries, 0, 0, width, height);
 
       nodes = [];
+      const visibleCategories = new Set();
       function tile({ entry, x, y, width: w, height: h }, parents, nested = false) {
+        visibleCategories.add(entry.tileCategory);
         const style = `--disk-fill:${color(entry)};left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
         const label = w >= 44 && h >= 22 ? `<span>${esc(entry.name)}</span>${nested || h >= 40 ? `<small>${size(entry.bytes)}</small>` : ""}` : "";
-        const labelText = `${entry.name} ${size(entry.bytes)}`;
+        const labelText = `${entry.name} ${size(entry.bytes)}` +
+          (colorBy === "category" && entry.path ? ` · ${tileCategories[entry.tileCategory]}` : "");
         const pathTitle = esc(labelText + (entry.path ? " · " + shownPath(entry.path) : ""));
-        const classes = `disk-tile${nested ? " group" : ""}${w >= 150 && h >= 70 ? " big" : ""}${entry === selected ? " selected" : ""}${entry.category === "free" ? " disk-free" : ""}`;
+        const classes = `disk-tile${nested ? " disk-tile-group" : ""}${w >= 150 && h >= 70 ? " big" : ""}${entry === selected ? " selected" : ""}${entry.category === "free" ? " disk-free" : ""}`;
         const cold = entry.modified && Date.now() / 1000 - entry.modified >= oneYear && w >= 44 && h >= 44 ? ico("snowflake", "disk-cold") : "";
         if (!entry.path && !entry.children?.length) return `<div class="${classes}" style="${style}" title="${pathTitle}">${label}</div>`;
         // Small map cells stay visible. The enclosing directory and ranked list provide larger targets.
@@ -303,13 +337,18 @@
           .map((child) => tile(child, [...stack, rect.entry])).join("");
       }).join("");
       if (map._html !== html) map.innerHTML = map._html = html;
+      const legend = panel.querySelector(".disk-map-legend");
+      const keys = colorBy === "category" ? Object.keys(tileCategories).filter((key) => visibleCategories.has(key)) : [];
+      const legendHTML = keys.map((key) => `<span><i aria-hidden="true" class="${key === "free" ? "disk-free" : ""}" style="--disk-fill:var(--disk-${key})"></i>${tileCategories[key]}</span>`).join("");
+      if (legend.innerHTML !== legendHTML) legend.innerHTML = legendHTML;
+      legend.hidden = !keys.length;
     }
 
     function drawSelection() {
       const detail = panel.querySelector(".disk-selection");
       const entry = selected;
       const pct = entry ? Math.round(entry.bytes / stack.at(-1).bytes * 100) : 0;
-      detail.innerHTML = entry ? `<span class="disk-selected"><b>${esc(entry.name)}</b><span>${size(entry.bytes)} · 占这一层 ${pct}%${esc(modified(entry))}</span>
+      detail.innerHTML = entry ? `<span class="disk-selected"><b>${esc(entry.name)}</b><span>${tileCategories[entry.tileCategory]} · ${size(entry.bytes)} · 占这一层 ${pct}%${esc(modified(entry))}</span>
         <span class="mono disk-path" dir="ltr" title="${esc(entry.path)}">${esc(shownPath(entry.path))}</span></span>
         <button type="button" class="btn small ghost" data-disk-act="copy">${ico("copy")}复制路径</button><button type="button" class="btn small" data-disk-act="launch" ${offline() || machine.agents?.length === 0 ? "disabled" : ""}>${ico("bot")}派活清理…</button>`
         : `<span>${narrow() ? "点区块进入目录，点最底层的项目看详情。" : "点区块进入目录，点最底层的项目看详情。Esc 返回上一级。"}</span>`;

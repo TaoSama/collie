@@ -26,6 +26,9 @@
   --toast-act: #6ea8fe;
   --logo-bg: #ffffff;
   --image-bg: #f6f6f4; /* stays light behind transparent images */
+  --disk-code: #8adbd6;
+  --disk-media: #efafc0;
+  --disk-documents: #d2b8ef;
   --c-cpu: #1a7cf2;
   --c-mem: #1f8a4c;
   --c-rx: #b45309;
@@ -141,6 +144,9 @@
   --line: #232326;
   --line-2: #313135;
   --fg: #ececee;
+  --disk-code: #175c59;
+  --disk-media: #79354d;
+  --disk-documents: #58417f;
   --fg-2: #b8bac0;
   --fg-3: #8e9299;
   --fg-4: #64676e;
