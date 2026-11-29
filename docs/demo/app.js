@@ -1287,7 +1287,7 @@
     $("#v-ext").hidden = next !== "ext";
     $("#detail").hidden = next !== "pane";
     $("#v-file").hidden = next !== "file";
-    const head = $(".main > .view:not([hidden]) > .d-head");
+    const head = $(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
     if (head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
     renderSide();
     if (next === "collie") {
@@ -2754,7 +2754,7 @@
     crewStrip.toggleAttribute("data-more", clientWidth > 0 && scrollWidth - clientWidth - scrollLeft > 1);
   }
   crewStrip.addEventListener("scroll", syncCrewOverflow, { passive: true });
-  new ResizeObserver(syncCrewOverflow).observe(crewStrip);
+  if (typeof ResizeObserver === "function") new ResizeObserver(syncCrewOverflow).observe(crewStrip);
   document.fonts?.ready.then(syncCrewOverflow);
   function renderSuperMain(opts) {
     const force = opts === true || !!opts?.force;

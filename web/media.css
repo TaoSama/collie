@@ -1,6 +1,7 @@
 /* ─── standalone wide-screen file reader (#/file?path=...) ─── */
-body.reading-file .app { grid-template-columns: minmax(0, 1fr) !important; transition: none; }
-body.reading-file .side, body.reading-file .filepane, body.reading-file .runpane { display: none !important; }
+body.reading-file .app { grid-template-columns: var(--reader-columns, minmax(0, 1fr)) !important; transition: none; }
+body.reading-file .side { display: var(--reader-side, none) !important; }
+body.reading-file .filepane, body.reading-file .runpane { display: none !important; }
 body.reading-file .main { display: flex !important; }
 .reader-view { background: var(--bg); }
 .rv-head {
