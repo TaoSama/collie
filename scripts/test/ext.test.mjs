@@ -480,3 +480,20 @@ test("an opening inbox conversation shows a read-only local preview", () => {
   assert.match(retained, /正在同步完整历史/);
   assert.doesNotMatch(retained, /data-conv-input|data-unread-anchor|data-msg-id|data-im-act/);
 });
+
+test("Feishu signup avatar keeps link settings under the optional upload", () => {
+  const view = {
+    manifest: { id: "lark-bot", name: "飞书机器人", runtime: { command: "fixture" },
+      contributes: { connector: { capabilities: ["signup_avatar"], login: "qr" } },
+      configuration: { properties: { signup_avatar: { type: "string" } } } },
+    setting: { enabled: true, config: { signup_avatar: "https://example.com/avatar.png" } },
+    proc: { state: "running" }, status: { state: "not_signed_in" },
+  };
+  const render = (login = null, state = {}) => ext.extPage(view, { machines: [] }, login, { convs: [] }, state);
+  assert.match(render(), /data-signup-avatar-pick\s*>上传/);
+  assert.match(render(), /<details class="signup-avatar-advanced">.*高级选项/s);
+  assert.match(render(), /data-ext-config="signup_avatar" value="https:\/\/example.com\/avatar.png"/);
+  const preview = render({ id: "lark-bot", waiting: true }, { signupAvatarPreview: "blob:test/avatar" });
+  assert.match(preview, /src="blob:test\/avatar"/);
+  assert.match(preview, /data-signup-avatar-pick disabled>更换/);
+});

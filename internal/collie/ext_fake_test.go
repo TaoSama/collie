@@ -215,8 +215,19 @@ func fakeExtMain(args []string) int {
 			}
 			return struct{}{}, nil
 		case extproto.MLoginStep:
-			var p struct{ Step, Secret string }
-			json.Unmarshal(raw, &p)
+			var p struct {
+				Step, Secret string
+				AvatarURL    string `json:"signup_avatar_url"`
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.AvatarURL != "" {
+				return extproto.LoginStep{Step: "avatar-qr", Kind: "qr", URL: p.AvatarURL, Interval: 2, RegistrationTTL: 30}, nil
+			}
+			if p.Step == "avatar-qr" {
+				return extproto.LoginStep{Step: p.Step, Kind: "qr", RegistrationComplete: true, Interval: 2}, nil
+			}
 			if p.Step == "busy" {
 				return nil, extproto.Errorf(extproto.ErrNotReady, "fixture is busy")
 			}

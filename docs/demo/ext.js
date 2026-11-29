@@ -87,10 +87,13 @@
       ${writes ? `<div class="conv-rule"><button type="button" class="switch" role="switch" aria-checked="${!v.setting.no_writes}" aria-label="允许会改动的动作" data-ext-writes></button><span>允许会改动的动作</span></div>` : ""}</div></div>`;
   }
 
-  function configFields(v) {
+  function configFields(v, entry) {
     const props = v.manifest.configuration?.properties || {};
     return Object.entries(props).map(([k, p]) => {
       const val = v.setting.config?.[k] ?? p.default;
+      if (k === "signup_avatar" && v.manifest.contributes?.connector?.capabilities?.includes("signup_avatar")) {
+        return signupAvatarField(val, entry);
+      }
       if (p["x-secret"]) {
         const isSet = (v.secrets || []).includes(k);
         return `<label>${esc(p.title || k)}<input type="password" autocomplete="off" data-ext-config="${esc(k)}" placeholder="${isSet ? "已设置，留空不改" : "未设置"}">${p.description ? `<small>${esc(p.description)}</small>` : ""}</label>`;
@@ -111,11 +114,22 @@
       ${v.avatar_url ? `<button type="button" class="btn small ghost" data-ext-avatar-clear>恢复默认</button>` : ""}
     </div><small>显示在 Collie 的微信会话中。</small></div>`;
   }
+  function signupAvatarField(link, { preview, scanning }) {
+    return `<div class="ext-avatar" data-signup-avatar><span>创建时的头像</span><div class="ext-avatar-row">
+      <span class="inbox-ava sq">${ico("user")}<img class="inbox-pic" alt="头像预览" ${preview ? `src="${esc(preview)}"` : "hidden"}></span>
+      <input type="file" accept="image/png,image/jpeg" hidden data-signup-avatar-input>
+      <button type="button" class="btn small" data-signup-avatar-pick ${scanning ? "disabled" : ""}>${preview ? "更换" : "上传"}</button>
+      <button type="button" class="btn small ghost" data-signup-avatar-clear ${preview ? "" : "hidden"} ${scanning ? "disabled" : ""}>移除</button>
+    </div><small>选图后裁成正方形，点登录时上传。</small>
+    <details class="signup-avatar-advanced"><summary>高级选项${link ? " · 已设链接" : ""}</summary>
+      <label>HTTPS 头像链接<input type="url" data-ext-config="signup_avatar" value="${esc(link ?? "")}"><small>可使用飞书能访问的图片链接。已选图片优先。</small></label>
+    </details></div>`;
+  }
   // The choices first, then the switches in one column, and those that
   // leave chats out of the 收件箱 (x-hide) under a heading of their own.
-  function configGrid(v) {
+  function configGrid(v, entry) {
     const props = Object.entries(v.manifest.configuration?.properties || {});
-    const fields = configFields(v), hides = props.map(([, p]) => p.type === "boolean" && !!p["x-hide"]);
+    const fields = configFields(v, entry), hides = props.map(([, p]) => p.type === "boolean" && !!p["x-hide"]);
     const pick = (f) => fields.filter((_, i) => f(props[i][1], hides[i])).join("");
     const choices = pick((p) => p.type !== "boolean") + wechatAvatarField(v), switches = pick((p, h) => p.type === "boolean" && !h), hidden = pick((_, h) => h);
     return (choices ? `<div class="set-grid">${choices}</div>` : "") + (switches ? `<div class="ext-switches">${switches}</div>` : "")
@@ -139,6 +153,7 @@
     if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>正在准备登录</b><p class="muted">扩展装好、启动后会自动出现${usesSecretLogin(v) ? "密钥输入框" : "二维码"}。第一次大约要 1–2 分钟。</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button></div>`;
     if (qr.error && !qr.kind) return `<div class="ext-login"><p class="ext-warn" role="alert">${esc(qr.error)}</p><button type="button" class="btn small ghost" data-ext-login-cancel>关闭</button></div>`;
     if (qr.kind === "secret") return `<form class="ext-login ext-secret" data-ext-secret="${esc(qr.step || "")}"><label>${esc(qr.label || "密钥")}<input type="password" name="secret" autocomplete="off" required><small>${esc(qr.hint || "")} 提交后由扩展自己保存，Collie 不显示也不记录。</small></label>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}<div class="form-actions"><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button><button class="btn primary small">提交</button></div></form>`;
+    if (qr.registrationComplete && !qr.done) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>应用已创建</b>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}</div><button type="button" class="btn small ghost" data-ext-login-cancel>关闭</button></div>`;
     const open = !qr.done && /^https:\/\//i.test(qr.url || "") ? `<a class="btn small" href="${esc(qr.url)}" target="_blank" rel="noopener noreferrer">在此设备打开</a>` : "";
     return `<div class="ext-login ext-qr">${qr.img ? `<img src="${esc(qr.img)}" alt="登录二维码">` : `<span class="spinner" aria-hidden="true"></span>`}<div><b>${qr.done ? "登录成功" : esc(qr.label || `用${m.label || "手机"} App 扫码并确认`)}</b><p class="muted">${esc(qr.hint || (qr.done ? "" : "确认后这里会自动继续，二维码过期会自动刷新。"))}</p>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}${open}${qr.done ? "" : `<button type="button" class="btn small ghost" data-ext-login-cancel>取消</button>`}</div></div>`;
   }
@@ -244,7 +259,7 @@
       </div></div>
       ${botProfile(v)}
       ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
-      ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v)}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
+      ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v, { preview: state.signupAvatarPreview, scanning: qr?.id === m.id && !qr.done && (!qr.error || !!qr.kind) })}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>会话</b></div><div class="text">${convs.length} 个会话${convs.filter((c) => c.on).length ? `，${convs.filter((c) => c.on).length} 个${AI_HANDLED_LABEL}` : ""}，在收件箱里打开要处理的</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
       <div class="card"><div class="card-h">${cardTitle("info", "说明")}</div><div class="form">
@@ -802,5 +817,5 @@
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
   const known = () => Object.keys(icons).length > 0;
 
-  window.collieExt = { init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
+  window.collieExt = { usesSecretLogin, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
 })();

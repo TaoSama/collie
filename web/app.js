@@ -175,7 +175,7 @@
     if (r.hub) headers.Authorization = "Bearer " + r.hub.token;
     const res = await fetch(r.url, {
       method: opts.body ? "POST" : (opts.method || "GET"),
-      headers, body: r.body, signal: opts.signal, keepalive: !!opts.keepalive,
+      headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
       credentials: r.hub ? "omit" : "same-origin",
     });
     if (!r.hub) noteBuild(res.headers.get("X-Collie-Web"));
@@ -3972,6 +3972,7 @@
   let larkThreadOpen = null;
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
+  let signupAvatar = null;
   const inboxDetails = new Map();
   let inboxOlder = null;
   const INBOX_DETAIL_CACHE_SIZE = 20;
@@ -4799,7 +4800,8 @@
               : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取 Webhook 与策略…</span></div></div>`);
         }
       } else {
-        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr]
+        if (id && signupAvatar?.id === id) hState.signupAvatarPreview = signupAvatar.preview;
+        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview]
           : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
           : sub === "markets" ? [autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
           : sub === "webhooks" ? [r || null, hState.settingsErr]
@@ -5649,15 +5651,42 @@
     else if (Date.now() >= until) extLogin = { id, error: "等待扩展启动超时，请检查扩展状态后重试" };
     else if (state.login && !retrying) { extLogin = { id, until }; extLoginStep(id, ""); }
   }
+  function setSignupAvatar(id, blob) {
+    if (signupAvatar) URL.revokeObjectURL(signupAvatar.preview);
+    signupAvatar = blob ? { id, blob, preview: URL.createObjectURL(blob) } : null;
+    const field = $("#auto-body [data-signup-avatar]");
+    if (!field || field.closest("[data-ext]").dataset.ext !== id) return;
+    const preview = field.querySelector("img");
+    preview.hidden = !blob;
+    if (blob) preview.src = signupAvatar.preview;
+    else preview.removeAttribute("src");
+    field.querySelector("[data-signup-avatar-pick]").textContent = blob ? "更换" : "上传";
+    field.querySelector("[data-signup-avatar-clear]").hidden = !blob;
+  }
+  function revokeSignupAvatar(id, step) {
+    if (!step) return;
+    api(`/api/ext/${encodeURIComponent(id)}/login-avatar/${encodeURIComponent(step)}`, { method: "DELETE" })
+      .catch(() => console.warn("无法立即撤销扫码头像，链接将自动过期"));
+  }
   // A sign-in: wait for secret input or poll the QR code until done.
   async function extLoginStep(id, step) {
     const pending = extLogin;
     if (pending?.id !== id) return;
     try {
-      const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step } });
-      if (extLogin !== pending) return;
+      const v = (autoData.ext?.extensions || []).find((item) => item.manifest.id === id);
+      const upload = !step && signupAvatar?.id === id && v && !collieExt.usesSecretLogin(v) &&
+        v.manifest.contributes?.connector?.capabilities?.includes("signup_avatar") ? signupAvatar.blob : null;
+      const path = `/api/ext/${encodeURIComponent(id)}/login`;
+      const r = upload ? await api(path + "-avatar", { method: "POST", upload }) : await api(path, { body: { step } });
       const st = r.step || {};
-      extLogin = { id, kind: st.kind, label: st.label, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done };
+      if (extLogin !== pending) {
+        if (upload && st.kind === "qr") revokeSignupAvatar(id, st.step);
+        return;
+      }
+      if ((st.registration_complete || st.done) && signupAvatar?.id === id) setSignupAvatar(id, null);
+      extLogin = { id, kind: st.kind, label: st.label, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done,
+        registrationComplete: !!st.registration_complete,
+        uploadedAvatar: !st.registration_complete && !st.done && st.kind === "qr" && (!!upload || pending.uploadedAvatar) };
       if (st.done) { toast("已登录"); setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500); }
       else if (st.kind !== "secret" && st.step) {
         const poll = extLogin;
@@ -5673,7 +5702,10 @@
         setTimeout(() => {
           if (extLogin === retry) { extLogin = { id, until }; extLoginStep(id, ""); }
         }, 5000);
-      } else extLogin = { id, error: err.message };
+      } else {
+        if (pending.uploadedAvatar) revokeSignupAvatar(id, pending.step);
+        extLogin = { id, error: err.message };
+      }
     }
     if (view === "auto" && autoTab === "hooks") { await fetchAuto("ext").catch(() => {}); drawAuto(autoData.settings); }
   }
@@ -6082,6 +6114,7 @@
       extLogin = null;
       extConfigure(id, { enabled: false }, "已关闭");
     } else if (b.hasAttribute("data-ext-login-cancel")) {
+      if (extLogin?.uploadedAvatar) revokeSignupAvatar(id, extLogin.step);
       extLogin = null; drawAuto(autoData.settings);
     } else if (b.hasAttribute("data-ext-uninstall")) {
       const purge = await ask({ title: "卸载这个扩展？", text: "会停掉它、删掉它的设置和 hub 上的安装包。要连它在那台电脑上的数据和登录态一起删，在下面输入「删除数据」。", value: "", ok: "卸载", warn: true });
@@ -6111,6 +6144,10 @@
         forgetInboxExtension(id);
         toast("已退出登录");
       }).catch((err) => toast(err.message, "attn")).then(loadAuto);
+    } else if (b.hasAttribute("data-signup-avatar-pick")) {
+      card.querySelector("[data-signup-avatar-input]")?.click();
+    } else if (b.hasAttribute("data-signup-avatar-clear")) {
+      setSignupAvatar(id, null);
     } else if (b.hasAttribute("data-ext-avatar-pick")) {
       card.querySelector("[data-ext-avatar-input]")?.click();
     } else if (b.hasAttribute("data-ext-avatar-clear")) {
@@ -6215,6 +6252,19 @@
     }
     const sel = e.target.closest("[data-ext-machine]");
     if (sel) { extConfigure(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, "已换电脑"); return; }
+    const signup = e.target.closest("[data-signup-avatar-input]");
+    if (signup) {
+      const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;
+      signup.value = "";
+      if (!file) return;
+      if (file.size > 25 * 1024 * 1024) { toast("请选择不超过 25 MiB 的图片", "attn"); return; }
+      const src = URL.createObjectURL(file);
+      try {
+        const result = await window.collieImageEditor.openAvatar(src, (msg) => toast(msg, "attn"));
+        if (result?.blob) setSignupAvatar(id, result.blob);
+      } finally { URL.revokeObjectURL(src); }
+      return;
+    }
     const input = e.target.closest("[data-ext-avatar-input]");
     if (!input) return;
     const file = input.files?.[0];
