@@ -44,6 +44,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			continue // its computer didn't answer: it may well be running
 		}
 		if !alive {
+			if w.Status == "unknown" && w.PaneID == "" && now.Sub(w.CreatedAt) < workerLaunchWait {
+				continue // a launch interrupted by a hub restart can still be naming its agent
+			}
 			if w.Status != "starting" && w.Status != "failed" && settled[w.Name] == w {
 				w.Ended, w.Status = true, "gone"
 				w.Background = nil
@@ -80,7 +83,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 						}
 					}
 				}
-				sp.failReceiptsLocked(unsent, "会话启动失败", a.Pane)
+				sp.unavailableReceiptsLocked(unsent, a.Pane)
 				dead = append(dead, w)
 				sp.changed()
 			}

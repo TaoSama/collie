@@ -3663,7 +3663,7 @@
   receiptDialog.addEventListener("click", (ev) => { if (ev.target === receiptDialog) receiptDialog.close(); });
 
   async function submitSuperSay(mine, renderOptions) {
-    mine.client_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    mine.client_id ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
     mine.pending = true;
     mine.receipt = { state: "sending" };
     renderSuper(renderOptions);

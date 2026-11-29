@@ -66,7 +66,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if failure != "" {
 		var ids []string
 		for _, t := range list {
-			if t.Receipt == nil && t.Source != taskFollowupSource {
+			if !tracksDelivery(t, target) && t.Source != taskFollowupSource {
 				ids = append(ids, "#"+t.ID)
 			}
 		}
@@ -90,7 +90,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if !sp.updateDeliveryStateLocked(list, notice, worker, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
-		if !retry && t.Receipt != nil {
+		if !retry && tracksDelivery(t, target) {
 			r := *t.Receipt
 			r.PaneID, r.Started, r.Finished = attempt.Pane, &attempt.At, receiptTime()
 			r.Machine = machineOf(attempt.Pane)
