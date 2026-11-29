@@ -416,6 +416,8 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.waitForFunction(() => window.progressWrites.length > 0);
       const visibleBadge = await page.evaluate(() => window.progressWrites[0]);
       assert.ok(visibleBadge >= 27 && visibleBadge < 48, `acknowledged only visible history, got ${visibleBadge}`);
+      await page.waitForFunction((next) => document.querySelector("[data-unread-anchor] + [data-msg-id]")?.dataset.msgId === "plain-" + next,
+        visibleBadge + 1);
       if (screenshots) await page.screenshot({
         path: join(screenshots, "read-visible-progress-mobile.png"),
         style: ".demo-badge { visibility: hidden; }",

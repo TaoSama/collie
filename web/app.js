@@ -3890,7 +3890,10 @@
   async function writeInboxRead(id, message) {
     const { conv } = await api("/api/inbox/read-through", { body: { id, message_id: message.id, position: message.inbox_position } });
     const apply = (current) => collieInboxReadProgress.apply(current, conv);
-    if (inboxDetail?.conv.id === id) inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
+    if (inboxDetail?.conv.id === id) {
+      inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
+      refreshInboxUnread(inboxDetail);
+    }
     await commitInboxConv(id, apply);
     if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
     return conv;
@@ -5187,6 +5190,18 @@
     const idx = Math.max(0, msgs.length - u.count);
     u.anchorId = msgs[idx]?.id || "";
   }
+  function refreshInboxUnread(detail) {
+    const u = inboxUnread, source = detail.conv.read_source, through = detail.conv.read_through;
+    if (!u?.exact || u.conv !== detail.conv.id || !source) return;
+    const point = detail.msgs?.find((m) => m.id === u.anchorId)?.inbox_position;
+    const covered = Math.max(source.badge, through?.stream === source.stream ? through.badge : 0);
+    if (point?.stream !== source.stream || point.badge > covered) return;
+    u.count = detail.conv.unread || 0;
+    u.anchorId = u.count ? collieInboxHistory.firstUnread(detail, {
+      appUnread: detail.conv.app_unread, base: detail.conv.read_base,
+    }) : "";
+    u.jump = false;
+  }
   async function loadInboxOlder() {
     const history = inboxOlder, id = inboxCur;
     if (!history?.next || history.loading || !inboxDetail) return;
@@ -5239,6 +5254,7 @@
         d = { ...d, msgs: inboxOlder.pages };
       }
       inboxDetail = d;
+      refreshInboxUnread(d);
       await inboxLark.refreshTopic();
     }).catch((err) => {
       if (id === inboxCur && inboxLoading === request) {
