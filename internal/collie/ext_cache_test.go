@@ -40,11 +40,11 @@ func TestExtensionViewRevalidatesAfterChangeAndRequiresAuth(t *testing.T) {
 	first := get("/api/ext", "", true)
 	tag := first.Header().Get("ETag")
 	vary := strings.Join(first.Header().Values("Vary"), ",")
-	if first.Code != http.StatusOK || tag == "" || first.Header().Get("Cache-Control") != privateRevalidate ||
-		!strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Authorization") {
+	if first.Code != http.StatusOK || !strings.HasPrefix(tag, `W/"`) || first.Header().Get("Cache-Control") != privateRevalidate ||
+		!strings.Contains(vary, "Cookie") || !strings.Contains(vary, "Authorization") || !strings.Contains(vary, "Accept-Encoding") {
 		t.Fatalf("initial extension view: %d %v", first.Code, first.Header())
 	}
-	if w := get("/api/ext", "W/"+tag, true); w.Code != http.StatusNotModified || w.Body.Len() != 0 {
+	if w := get("/api/ext", tag, true); w.Code != http.StatusNotModified || w.Body.Len() != 0 {
 		t.Fatalf("unchanged extension view: %d with %d bytes", w.Code, w.Body.Len())
 	}
 	h.mu.Lock()

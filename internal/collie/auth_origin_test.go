@@ -69,12 +69,13 @@ func TestBrowserLogoutOrigin(t *testing.T) {
 				t.Fatalf("logout = %d, want %d", w.Code, c.status)
 			}
 			cookies := w.Result().Cookies()
+			clear := w.Header().Get("Clear-Site-Data")
 			if c.status == http.StatusForbidden {
-				if len(cookies) != 0 {
-					t.Fatal("refused logout changed a cookie")
+				if len(cookies) != 0 || clear != "" {
+					t.Fatal("refused logout changed cookies or cache")
 				}
-			} else if len(cookies) != 1 || cookies[0].Name != cookieName || cookies[0].MaxAge != -1 {
-				t.Fatal("logout must expire the session cookie, even without an active session")
+			} else if len(cookies) != 1 || cookies[0].Name != cookieName || cookies[0].MaxAge != -1 || clear != `"cache"` {
+				t.Fatal("logout must expire the session cookie and clear the HTTP cache")
 			}
 		})
 	}

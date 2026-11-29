@@ -34,6 +34,10 @@ func serveExtAsset(w http.ResponseWriter, r *http.Request, typ, version string, 
 		policy = privateImmutable
 	}
 	cacheExtResponse(h, policy)
+	if compressible(typ, false, false) {
+		h.Add("Vary", "Accept-Encoding")
+		tag = "W/" + tag
+	}
 	h.Set("Content-Type", typ)
 	h.Set("ETag", tag)
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(body))
