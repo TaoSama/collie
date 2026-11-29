@@ -12,7 +12,7 @@ function fixture() {
   const requests = [];
   const draws = [];
   const pairing = { browser: null };
-  const later = (kind, apply) => new Promise((resolve) => requests.push({ kind, resolve(data) { apply?.(data); resolve(data); } }));
+  const later = (kind, apply) => new Promise((resolve, reject) => requests.push({ kind, reject, resolve(data) { apply?.(data); resolve(data); } }));
   const ctx = {
     $: () => ({ clientHeight: 0 }), pairing, view: "devices", devTab: "connect",
     lastDevices: null, sysmAt: 0,
@@ -21,10 +21,10 @@ function fixture() {
     DEV_VIEW: { connect: (r) => [r.devices.length, pairing.browser?.code], machines: () => ["machines"] },
     document: { querySelectorAll: () => [], activeElement: null },
     drawDevicesBody: (_body, html) => draws.push(Array.from(html)),
-    pickOpen: null, pollSysmon() {}, console,
+    pickOpen: null, pollSysmon() {}, console: { warn() {} },
   };
-  const load = vm.runInNewContext(app.slice(start, end) + "\nloadDevices;", ctx);
-  return { load, requests, draws, ctx };
+  const { load, pairError } = vm.runInNewContext(app.slice(start, end) + "\n({ load: loadDevices, pairError: () => browserCodeError });", ctx);
+  return { load, pairError, requests, draws, ctx };
 }
 
 test("device rows render while pairing runs and parallel requests are shared", async () => {
@@ -49,4 +49,21 @@ test("a pairing response from a tab since left does not redraw that tab", async 
   f.requests[1].resolve({ code: "fixture" });
   await pending;
   assert.deepEqual(f.draws, [[0, undefined]]);
+});
+
+test("a failed QR request keeps the device list visible and can be retried", async () => {
+  const f = fixture();
+  const first = f.load();
+  f.requests[0].resolve({ devices: [{ kind: "browser" }] });
+  f.requests[1].reject(new Error("offline"));
+  await first;
+  assert.equal(f.pairError(), true);
+  assert.deepEqual(f.draws.at(-1), [1, undefined]);
+
+  const next = f.load();
+  f.requests[2].resolve({ devices: [{ kind: "browser" }] });
+  f.requests[3].resolve({ code: "retry", expires: Date.now() + 300_000 });
+  await next;
+  assert.equal(f.pairError(), false);
+  assert.deepEqual(f.draws.at(-1), [1, "retry"]);
 });

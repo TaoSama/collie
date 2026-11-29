@@ -46,6 +46,7 @@ test("main conversation can retry the same history page after an error", async (
 
 test("approaching older history reuses one request when the reader reaches the top", async () => {
   const requests = [];
+  let timer;
   let finish;
   const response = new Promise((resolve) => { finish = resolve; });
   const scroller = { scrollHeight: 1000, scrollTop: 12 };
@@ -53,7 +54,9 @@ test("approaching older history reuses one request when the reader reaches the t
     let sup = { entries: [{ id: "latest" }], earlier: true };
     ({ prefetchOlder, loadOlder, chatEntries });
   `, {
-    view: "collie", pendingSays: [], AbortController, AbortSignal,
+    view: "collie", pendingSays: [], AbortController,
+    setTimeout(fn) { return timer = fn; },
+    clearTimeout(id) { if (id === timer) timer = null; },
     $: () => ({ parentElement: scroller }), renderSuper() {}, markProgrammaticScroll() {}, console,
     api(path) { requests.push(path); return response; },
   });
@@ -62,7 +65,9 @@ test("approaching older history reuses one request when the reader reaches the t
   await Promise.resolve();
   assert.deepEqual(requests, ["/api/super/earlier?before=latest"]);
   assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["latest"]);
+  assert.equal(typeof timer, "function");
   const loading = run.loadOlder();
+  assert.equal(timer, null, "taking over an in-flight prefetch removes the speculative timeout");
   finish({ entries: [{ id: "early" }], more: false });
   assert.equal(await loading, true);
   assert.equal(requests.length, 1);
