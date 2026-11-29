@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func TestInboxConversationPreviewProjectsBoundedLocalText(t *testing.T) {
@@ -51,6 +53,19 @@ func TestInboxConversationPreviewProjectsBoundedLocalText(t *testing.T) {
 	if len(msgs) != inboxPreviewMessages || !strings.HasPrefix(msgs[0].Text, "message 04 ") ||
 		!strings.HasPrefix(msgs[len(msgs)-1].Text, "message 11 ") || len(msgs[0].Text) > inboxPreviewText+len(" …") {
 		t.Fatalf("preview window or projection incorrect: %d messages", len(msgs))
+	}
+	host.store.addMsg(InboxMsg{ID: "recalled", Conv: id, At: now.Add(time.Hour), Text: "revoked original",
+		View: &extproto.MessageView{Kind: "recalled"}})
+	host.store.addMsg(InboxMsg{ID: "topic", Conv: id, At: now.Add(time.Hour), Text: "other topic body",
+		LarkMessage: extproto.LarkMessage{ThreadID: "other-topic"}})
+	msgs = load(true)
+	if len(msgs) != inboxPreviewMessages-2 {
+		t.Fatalf("excluded wrong preview rows: %d", len(msgs))
+	}
+	for _, msg := range msgs {
+		if strings.Contains(msg.Text, "original") || strings.Contains(msg.Text, "other topic") {
+			t.Fatalf("preview includes a topic or recalled message: %q", msg.Text)
+		}
 	}
 	if msgs := load(false); len(msgs) != 0 {
 		t.Fatalf("disabled conversation returned %d retained messages", len(msgs))

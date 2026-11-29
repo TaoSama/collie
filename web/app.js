@@ -4236,7 +4236,7 @@
     const legacySeen = prevConv && prevConv.ext !== "larkx";
     if (legacySeen) inboxList.seen(id);
     drawAuto(autoData.inbox);
-    return loadConv(true).then(() => {
+    return loadConv(!activeInboxLink?.topic).then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
       resolveInboxUnread(inboxDetail, true);
       if (!legacySeen && inboxDetail && !inboxDetail.history_unavailable &&
@@ -4519,12 +4519,13 @@
     // The logos the 收件箱 and 事件 show come with the extension list, read once.
     const logoTab = () => view === "auto" && (autoTab === "inbox" || autoTab === "events");
     if (logoTab() && !collieExt.known()) loaded.then(() => {
-      if (!logoTab() || collieExt.known()) return;
+      const source = AUTO_API[autoTab];
+      if (!logoTab() || collieExt.known() || autoErr[source] || !autoData[source]) return;
       fetchAuto("ext").then(() => {
-        if (!logoTab()) return;
+        if (!logoTab() || AUTO_API[autoTab] !== source || autoErr[source] || !autoData[source]) return;
         $("#auto-body")._sig = "";
-        drawAuto(autoData[AUTO_API[autoTab]], null, true);
-      }).catch((err) => console.debug("loading extension icons:", err.message));
+        drawAuto(autoData[source], null, true);
+      }, (err) => console.debug("loading extension icons:", err.message));
     });
     if (autoTab === "memory") autoTimer = setInterval(() => { if (!memEditing) loadAuto(); }, 5000);
   }

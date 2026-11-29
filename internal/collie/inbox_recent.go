@@ -2,6 +2,7 @@ package collie
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -70,6 +71,13 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	}
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
+	}
+	if c.On {
+		for _, m := range recent.Messages {
+			if m.ID != "" && m.ChatID == c.Chat && m.View != nil && m.View.Kind == "recalled" {
+				s.ext.store.updateMsgView(c.ID, m.ID, cmp.Or(m.Text, "撤回了一条消息"), m.View)
+			}
+		}
 	}
 	if before != "" {
 		// A legacy connector can ignore the cursor and return the newest page.

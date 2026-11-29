@@ -21,6 +21,9 @@ func (s *Server) inboxConvPreview(w http.ResponseWriter, c InboxConv) {
 	if c.On {
 		err := loadRows(s.ext.store.db, `SELECT data FROM ext_msgs WHERE conv = ? ORDER BY at DESC LIMIT ?`,
 			func(m *InboxMsg) {
+				if m.Ref != "" || m.ThreadID != "" || m.RootID != "" || m.View != nil && m.View.Kind == "recalled" {
+					return
+				}
 				if text := strings.TrimSpace(m.Text); text != "" {
 					msgs = append(msgs, inboxPreviewMessage{Text: clip(text, inboxPreviewText)})
 				}
