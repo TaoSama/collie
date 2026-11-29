@@ -14,6 +14,7 @@ RECENT_TTL = 30
 RECENT_CHATS = 16
 MEDIA_MOST = 20 << 20
 CHANNEL_CHAT = 1
+RECALLED_TEXT = "撤回了一条消息"
 
 log = logging.getLogger("larkx")
 
@@ -30,6 +31,10 @@ def _raw_time_key(raw):
         ms = sec if sec > 10 ** 12 else sec * 1000
     mid = raw.get("id") or ""
     return (ms, int(mid) if str(mid).isdigit() else 0)
+
+
+def _recalled_view():
+    return dict(kind="recalled", nodes=[message_view.node("text", RECALLED_TEXT)])
 
 
 class History:
@@ -49,8 +54,13 @@ class History:
         with self.lock:
             self.topic_replies.setdefault(chat, collections.deque(maxlen=RECENT_COUNT)).append((raw, entry))
 
-    def invalidate(self, chat):
+    def invalidate(self, chat, *, recalled_id=""):
         with self.lock:
+            if recalled_id and (replies := self.topic_replies.get(chat)):
+                # Replies from the push stream may be absent from the chat's positions.
+                for index, (_, entry) in enumerate(replies):
+                    if entry["id"] == recalled_id:
+                        replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()))
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
 
@@ -233,8 +243,8 @@ class History:
             sender = str(msg["from_id"] or "")
             recalled = raw.get("status") == adapter.U.L.entities.Message.DELETED
             if recalled:
-                text = preview = "撤回了一条消息"
-                view = dict(kind="recalled", nodes=[message_view.node("text", text)])
+                text = preview = RECALLED_TEXT
+                view = _recalled_view()
             else:
                 view, preview = adapter.describe_message(msg)
                 text = preview

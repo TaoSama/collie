@@ -329,6 +329,24 @@ class MessageViewTest(unittest.TestCase):
                 self.assertEqual(row["preview"], row["text"])
                 self.assertEqual(row["view"], {"kind": "recalled", "nodes": [{"kind": "text", "text": row["text"]}]})
 
+    def test_own_group_announcement_is_visible_but_not_recallable(self):
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.me = "12"
+        f.user_pictures = lambda *args: {}
+        f.user_name = lambda *args: ""
+        message = U.L.entities.Message
+
+        def post(mid, announcement):
+            body = U.L.entities.PostContent(title="测试公告" if announcement else "普通文字",
+                                           isGroupAnnouncement=announcement)
+            return {"id": mid, "type": message.POST, "fromId": f.me, "content": body.SerializeToString()}
+
+        normal, announcement = f.history.render_rows("123", [post("1", False), post("2", True)])
+        self.assertTrue(normal["can_recall"])
+        self.assertTrue(announcement["owner"])
+        self.assertEqual(announcement["view"]["title"], "测试公告")
+        self.assertNotIn("can_recall", announcement)
+
     def test_first_message_is_at_position_0(self):
         """A chat whose only message is a bot's card has it at position 0: the window reads it."""
         class Client:
