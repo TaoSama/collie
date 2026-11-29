@@ -8,9 +8,9 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -33,7 +33,8 @@ type diskScanScope struct {
 	mu     sync.Mutex
 	inodes map[uint64]struct{}
 	// Each running walker holds a slot. Free slots take forked subdirectories.
-	slots chan struct{}
+	slots   chan struct{}
+	forkOff atomic.Bool
 }
 
 type diskJob struct {
@@ -105,7 +106,7 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
-	s.slots = make(chan struct{}, diskScanWorkers)
+	s.slots = make(chan struct{}, diskScanSlots())
 	jobs := make(chan diskJob)
 	updates := make(chan diskUpdate, diskScanWorkers)
 	var workers sync.WaitGroup
@@ -187,9 +188,7 @@ func (w *diskWalk) update(worker int, done bool) diskUpdate {
 	if w.folder != nil {
 		entry = w.folder.entry()
 	}
-	counts := w.counts
-	counts.Unreadable = slices.Clone(counts.Unreadable)
-	return diskUpdate{worker: worker, job: w.job, entry: entry, counts: counts, done: done}
+	return diskUpdate{worker: worker, job: w.job, entry: entry, counts: w.progress(), done: done}
 }
 
 func diskRelativePath(path, root string) (string, bool) {
@@ -311,8 +310,7 @@ func (w *diskWalk) collectChild(dir *os.File, folder *diskFolder, depth int, nam
 		return false
 	}
 	if time.Now().After(w.next) {
-		w.sample()
-		w.next = time.Now().Add(diskWorkerTick)
+		w.tick()
 	}
 	path := filepath.Join(folder.Path, name)
 	if w.scope.roots[path] || w.scope.mounts.contains(path) {
@@ -352,6 +350,15 @@ func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFol
 		return next.entry(), true
 	}
 	dir, err := openDiskChild(parent, name)
+	if errors.Is(err, unix.EMFILE) {
+		// Out of descriptors: stop forking and finish this folder's forks
+		// to free theirs, then retry.
+		w.scope.forkOff.Store(true)
+		if len(folder.forks) > 0 {
+			w.join(folder, depth)
+			dir, err = openDiskChild(parent, name)
+		}
+	}
 	if err != nil {
 		w.counts.skip(path, err, private)
 		return next.entry(), true
