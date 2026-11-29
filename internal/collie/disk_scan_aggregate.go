@@ -54,11 +54,8 @@ func (a *diskAggregate) add(update diskUpdate) {
 }
 
 func (a diskAggregate) snapshot(final bool) diskReport {
-	out := a.report
-	out.Elapsed = time.Since(out.At).Milliseconds()
-	out.Unreadable = slices.Clone(out.Unreadable)
+	a.report.Unreadable = slices.Clone(a.report.Unreadable)
 	if !final {
-		a.report.Unreadable = nil
 		a.personal.Children = slices.Clone(a.personal.Children)
 		for i := range a.groups {
 			a.groups[i].Children = slices.Clone(a.groups[i].Children)
@@ -66,8 +63,9 @@ func (a diskAggregate) snapshot(final bool) diskReport {
 		for _, update := range a.active {
 			a.add(update)
 		}
-		out.Files, out.Skipped, out.InodeLimit = a.report.Files, a.report.Skipped, a.report.InodeLimit
 	}
+	out := a.report
+	out.Elapsed = time.Since(out.At).Milliseconds()
 	out.Groups = make([]diskGroup, 0, len(a.groups))
 	personal := a.personal.entry()
 	group := &a.groups[0]
@@ -82,10 +80,6 @@ func (a diskAggregate) snapshot(final bool) diskReport {
 			out.Groups = append(out.Groups, group)
 		}
 	}
-	if final {
-		limitDiskEntries(out.Groups)
-	} else {
-		out = diskProgressPreview(out, true)
-	}
+	limitDiskEntries(out.Groups)
 	return out
 }
