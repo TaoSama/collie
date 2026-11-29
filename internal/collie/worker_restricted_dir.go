@@ -29,8 +29,21 @@ func matchesRestrictedWorkerDir(dir, key string) bool {
 	return filepath.IsAbs(dir) && filepath.Base(dir) == key && filepath.Base(filepath.Dir(dir)) == restrictedWorkerRoot
 }
 
-func (w *Worker) hasRestrictedDir() bool {
-	return w.Restricted && matchesRestrictedWorkerDir(w.Cwd, restrictedWorkerKey(w.Conv))
+func (w *Worker) hasRestrictedLaunch() bool {
+	return w.Restricted && w.RestrictedLaunch && matchesRestrictedWorkerDir(w.Cwd, restrictedWorkerKey(w.Conv))
+}
+
+// The account's ordinary CLI defaults can bypass approvals, even without an alias.
+func restrictedWorkerArgs(kind string) []string {
+	switch kind {
+	case "codex":
+		return []string{"--sandbox", "workspace-write", "--ask-for-approval", "on-request"}
+	case "claude":
+		return []string{"--permission-mode", "default", "--settings", `{"permissions":{"defaultMode":"default","disableBypassPermissionsMode":"disable"}}`}
+	case "agy":
+		return []string{"--sandbox", "--dangerously-skip-permissions=false"}
+	}
+	return nil
 }
 
 func (s *Server) restrictedWorkerDir(m *Machine, conv string) (string, error) {

@@ -93,20 +93,26 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			w.CompletionSeq = a.CompletionSeq
 			sp.dirty = true
 		}
-		if a.Status == "blocked" && now.Sub(sp.lastAnswer[a.Pane]) < 2*time.Second {
-			continue // give a just-answered dialog a moment to clear (or show the next one)
+		if a.Status == "blocked" {
+			if now.Sub(sp.lastAnswer[a.Pane]) < dialogRedraw {
+				continue // give a just-answered dialog a moment to redraw
+			}
+			// Start may already have recorded "blocked". The next dialog can
+			// also replace this one without changing herdr's status.
+			fin = append(fin, workerTickResult{w: w, blocked: true})
+		} else {
+			delete(sp.lastTrust, a.Pane)
 		}
-		if a.Status != prev {
+		if a.Status != prev || w.PaneID != a.Pane {
+			if prev == "blocked" {
+				sp.settleAskLocked(w.PaneID, "", "") // answered in its terminal, or it moved on
+			}
 			w.Status = a.Status
 			w.PaneID = a.Pane
 			sp.changed()
-			if prev == "blocked" {
-				sp.settleAskLocked(a.Pane, "", "") // answered in its terminal, or it moved on
-			}
 			switch a.Status {
 			case "blocked":
 				w.Background = nil
-				fin = append(fin, workerTickResult{w: w, blocked: true})
 			case "working":
 				w.Background = nil
 				w.ResumeAt = time.Time{} // it got going again: a message, the human, or Collie's own nudge

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -123,4 +125,35 @@ func (s *Server) remoteDir(m *Machine, p string) (string, error) {
 		return "", fmt.Errorf("%s on %s", r.Error, m.Name)
 	}
 	return r.Path, nil
+}
+
+// matchesTrustDir compares the path in the live menu on the pane's machine.
+func (s *Server) matchesTrustDir(ctx context.Context, machine, dir, shown string) bool {
+	m, err := s.herdr.machine(machine)
+	if err != nil {
+		return false
+	}
+	if m.Home != "" && (shown == "~" || strings.HasPrefix(shown, "~/")) {
+		shown = expandIn(m.Home, shown)
+	}
+	if !filepath.IsAbs(shown) {
+		return false
+	}
+	shown = filepath.Clean(shown)
+	if shown == filepath.Clean(dir) {
+		return true
+	}
+	if m.Local {
+		real, err := filepath.EvalSymlinks(dir)
+		return err == nil && shown == real
+	}
+	client, err := s.herdr.Client(machine)
+	if err != nil {
+		return false
+	}
+	var out struct{ Canonical string }
+	if err := nodeJSON(ctx, client, http.MethodGet, "/api/dirs?canonical="+url.QueryEscape(dir), nil, &out); err != nil {
+		return false
+	}
+	return shown == out.Canonical
 }

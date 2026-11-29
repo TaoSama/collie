@@ -2,10 +2,10 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
-	"path"
-	"regexp"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -30,14 +30,21 @@ func choicesText(a *Approval) string {
 // it, so asking the human adds friction without adding safety. Any other
 // dialog (and any other directory) is left for the human.
 func (sp *Super) trustOwnDir(ctx context.Context, pane string) {
-	if dir := sp.routerCwd(sp.routerOn()); sp.answerTrust(ctx, pane, dir) {
-		log.Printf("router: trusted its own directory %s", dir)
+	dir := sp.routerCwd(machineOf(pane))
+	if dir == "" {
+		return
+	}
+	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
+	if err != nil {
+		return
+	}
+	if a, ok := visibleApproval(rr.Text); ok {
+		sp.answerTrust(ctx, pane, dir, a)
 	}
 }
 
 func isTrustChoice(label string) bool {
-	l := strings.ToLower(strings.TrimSpace(label))
-	return (strings.HasPrefix(l, "yes") && strings.Contains(l, "trust")) || strings.HasPrefix(l, "trust and continue")
+	return strings.EqualFold(label, "Yes, I trust this folder") || strings.EqualFold(label, "Trust and continue")
 }
 
 func (sp *Super) noteAnsweredLocked(w *Worker) {
@@ -54,29 +61,40 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 	}
 }
 
-// answerTrust picks "Yes, I trust this folder" / "Trust and continue" when
-// pane shows a folder-trust dialog for dir, the folder Collie started that
-// agent in. It reports whether it answered. Nothing else is ever answered this way.
-func (sp *Super) answerTrust(ctx context.Context, pane, dir string) bool {
+// answerTrust submits only the current folder's trust menu. A stale or
+// inflight submission will be reconciled with the next screen.
+func (sp *Super) answerTrust(ctx context.Context, pane, dir string, a Approval) bool {
+	shown := trustDialogDir(a)
+	if !filepath.IsAbs(dir) || shown == "" {
+		return false
+	}
+	sig := askSig(a)
 	sp.mu.Lock()
-	if sp.lastTrust == nil {
-		sp.lastTrust = map[string]time.Time{}
-	}
-	if time.Since(sp.lastTrust[pane]) < 5*time.Second {
-		sp.mu.Unlock()
-		return false
-	}
-	sp.lastTrust[pane] = time.Now()
+	attempted := sp.lastTrust[pane] == sig
 	sp.mu.Unlock()
-
-	rr, err := sp.s.herdr.Read(ctx, pane, "detection", "text", 0)
-	if err != nil || !trustDialogFor(rr.Text, dir, sp.s.tilde(dir)) {
+	if attempted || !sp.s.matchesTrustDir(ctx, machineOf(pane), dir, shown) {
 		return false
 	}
-	for _, c := range parseApproval(rr.Text).Choices {
-		if isTrustChoice(c.Label) {
-			return sp.s.herdr.chooseDialog(ctx, pane, c) == nil
+	for _, c := range a.Choices {
+		if !isTrustChoice(c.Label) {
+			continue
 		}
+		_, err := sp.answerPane(ctx, pane, byCollie, dialogSelection{Sig: sig, Choice: oneLine(c.Label)})
+		if err != nil {
+			if errors.Is(err, errNotAsking) {
+				return true
+			}
+			log.Printf("trust directory in pane %s: %v", pane, err)
+			return false
+		}
+		sp.mu.Lock()
+		if sp.lastTrust == nil {
+			sp.lastTrust = map[string]string{}
+		}
+		sp.lastTrust[pane] = sig
+		sp.mu.Unlock()
+		log.Printf("pane %s: trusted its folder %s", pane, dir)
+		return true
 	}
 	return false
 }
@@ -117,15 +135,28 @@ func pickChoice(a Approval, want string) (Choice, bool) {
 	return Choice{}, false
 }
 
-// trustDialogFor: the screen asks whether to trust a folder, and names dir
-// (as given, with ~, or by its last part: the screen may show the path a
-// symlink resolves to).
-func trustDialogFor(screen, dir, tilde string) bool {
-	if !strings.Contains(strings.ToLower(screen), "trust") || dir == "" {
-		return false
+// trustDialogDir reads the path immediately below a recognized trust heading.
+func trustDialogDir(a Approval) string {
+	lines := strings.Split(a.Question, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		var prompt string
+		switch strings.TrimSpace(lines[i]) {
+		case "Folder access":
+			prompt = "Trust this folder?"
+		case "Accessing workspace:":
+			prompt = "Quick safety check:"
+			if strings.Contains(a.Question, "Do you trust the contents of this project?") {
+				prompt = "Do you trust the contents of this project?"
+			}
+		default:
+			continue
+		}
+		body := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
+		dir, question, ok := strings.Cut(body, "\n")
+		if !ok || !strings.HasPrefix(strings.TrimSpace(question), prompt) {
+			return "" // also excludes a different Git root receiving trust
+		}
+		return strings.TrimSpace(dir)
 	}
-	if strings.Contains(screen, dir) || strings.Contains(screen, tilde) {
-		return true
-	}
-	return regexp.MustCompile(`(?m)/` + regexp.QuoteMeta(path.Base(dir)) + `/?\s*$`).MatchString(screen)
+	return ""
 }

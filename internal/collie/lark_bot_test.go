@@ -414,6 +414,10 @@ func TestLarkBotGroupDeliveryStaysOnRestrictedWorker(t *testing.T) {
 			t.Fatalf("group delivered to %s at %s", target.name, target.pane)
 		}
 	}
+	if _, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg}); ok {
+		t.Fatal("group delivered to a worker started before explicit restrictions")
+	}
+	worker.RestrictedLaunch = true
 	d, _, _, ok := f.sp.prepareDelivery(worker.Name, worker.PaneID, []*Trigger{tg})
 	if !ok || d.mode != larkRestricted || worker.ConvTrigger != tg.ID {
 		t.Fatalf("restricted delivery failed: %+v %t trigger=%s", d, ok, worker.ConvTrigger)

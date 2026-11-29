@@ -1,0 +1,38 @@
+package collie
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
+
+// Plain-text pane captures and the Codex 0.172.0 renderer snapshot for a nested Git directory.
+func readDialogFixture(t *testing.T, fixture string) string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", fixture+".txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestCLIDialogFixtures(t *testing.T) {
+	for _, tc := range []struct {
+		fixture string
+		choices []string
+		dir     string
+	}{
+		{"claude-folder-trust", []string{"No, exit", "Yes, I trust this folder"}, "/workspaces/project"},
+		{"agy-login", []string{"Google OAuth", "Use a Google Cloud project"}, ""},
+		{"codex-folder-child", []string{"Trust and continue", "Back to Agent Command Center"}, ""},
+		{"codex-update-npm", []string{"Update now (runs `npm install -g @openai/codex`)", "Skip", "Skip until next version"}, ""},
+	} {
+		t.Run(tc.fixture, func(t *testing.T) {
+			dialog, visible := visibleApproval(readDialogFixture(t, tc.fixture))
+			if !visible || !slices.Equal(choiceLabels(dialog), tc.choices) || trustDialogDir(dialog) != tc.dir {
+				t.Fatalf("dialog choices=%v trustDir=%q visible=%v", choiceLabels(dialog), trustDialogDir(dialog), visible)
+			}
+		})
+	}
+}

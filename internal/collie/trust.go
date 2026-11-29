@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -24,6 +25,8 @@ func agySettings(home string) string {
 	return filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")
 }
 
+var agyTrustMu sync.Mutex
+
 // trustAgyFolder adds dir (and the path it resolves to) to agy's trusted
 // workspaces on this computer, keeping every other setting as it is.
 func trustAgyFolder(home, dir string) error {
@@ -34,6 +37,9 @@ func trustAgyFolder(home, dir string) error {
 	if r, err := filepath.EvalSymlinks(dir); err == nil && r != want[0] {
 		want = append(want, r)
 	}
+	// Multiple workers can be launched concurrently on this computer.
+	agyTrustMu.Lock()
+	defer agyTrustMu.Unlock()
 	file := agySettings(home)
 	cfg := map[string]json.RawMessage{}
 	if b, err := os.ReadFile(file); err == nil {
