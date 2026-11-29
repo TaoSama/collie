@@ -316,7 +316,8 @@
         const labelText = `${entry.name} ${size(entry.bytes)}` +
           (colorBy === "category" && entry.path ? ` · ${tileCategories[entry.tileCategory]}` : "");
         const pathTitle = esc(labelText + (entry.path ? " · " + shownPath(entry.path) : ""));
-        const classes = `disk-tile${nested ? " disk-tile-group" : ""}${w >= 150 && h >= 70 ? " big" : ""}${entry === selected ? " selected" : ""}${entry.category === "free" ? " disk-free" : ""}`;
+        const categoryFill = entry.category !== "free" && (colorBy === "category" || !entry.modified);
+        const classes = `disk-tile${categoryFill ? " disk-tile-category" : ""}${nested ? " disk-tile-group" : ""}${w >= 150 && h >= 70 ? " big" : ""}${entry === selected ? " selected" : ""}${entry.category === "free" ? " disk-free" : ""}`;
         const cold = entry.modified && Date.now() / 1000 - entry.modified >= oneYear && w >= 44 && h >= 44 ? ico("snowflake", "disk-cold") : "";
         if (!entry.path && !entry.children?.length) return `<div class="${classes}" style="${style}" title="${pathTitle}">${label}</div>`;
         // Small map cells stay visible. The enclosing directory and ranked list provide larger targets.

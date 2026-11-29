@@ -26,12 +26,14 @@
   --toast-act: #6ea8fe;
   --logo-bg: #ffffff;
   --image-bg: #f6f6f4; /* stays light behind transparent images */
-  --disk-personal: #b9cecf;
-  --disk-code: #b0c4b5;
-  --disk-cache: #d2b992;
-  --disk-apps: #aebdd1;
-  --disk-appdata: #c0b5ca;
-  --disk-other: #c7c8cb;
+  --disk-personal: #0d7273;
+  --disk-code: #247042;
+  --disk-cache: #a36100;
+  --disk-apps: #095ec6;
+  --disk-appdata: #7d3db4;
+  --disk-other: #62646d;
+  --disk-ink: #ffffff;
+  --disk-shade: #000000;
   --c-cpu: #1a7cf2;
   --c-mem: #1f8a4c;
   --c-rx: #b45309;
@@ -147,12 +149,6 @@
   --line: #232326;
   --line-2: #313135;
   --fg: #ececee;
-  --disk-personal: #2e4b50;
-  --disk-code: #3b5040;
-  --disk-cache: #5a4630;
-  --disk-apps: #36475d;
-  --disk-appdata: #4b4359;
-  --disk-other: #3d3f44;
   --fg-2: #b8bac0;
   --fg-3: #8e9299;
   --fg-4: #64676e;

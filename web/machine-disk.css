@@ -133,15 +133,28 @@ button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
 }
 .disk-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .disk-tile small { color: color-mix(in srgb, var(--fg) 86%, transparent); font: inherit; font-weight: var(--fw-normal); white-space: nowrap; }
+.disk-tile-category { color: var(--disk-ink); }
+.disk-tile-category small { color: inherit; }
+.disk-tile-group.disk-tile-category {
+  background-color: var(--disk-fill);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--disk-ink) 55%, var(--disk-fill));
+}
+button.disk-tile-category:hover {
+  filter: none;
+  background-color: color-mix(in srgb, var(--disk-fill) 90%, var(--disk-shade));
+}
 .disk-tile.selected { outline: 2px solid var(--info); outline-offset: -2px; }
 .disk-tile:focus-visible, .mc-disk[data-machine-open-tab="disk"]:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
 .disk-tile .disk-cold { position: absolute; right: 6px; bottom: 5px; width: 12px; height: 12px; }
 .disk-tile.disk-free { box-shadow: inset 0 0 0 1px var(--line-2); }
 @media (prefers-reduced-motion: no-preference) {
   .disk-map.scanning .disk-tile:not(.disk-free) {
-    background-image: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--bg) 25%, transparent) 10px 20px);
+    background-image: repeating-linear-gradient(135deg, transparent 0 10px, var(--disk-stripe, color-mix(in srgb, var(--bg) 25%, transparent)) 10px 20px);
     background-size: 28px 28px;
     animation: disk-sampling 900ms linear infinite;
+  }
+  .disk-map.scanning .disk-tile-category {
+    --disk-stripe: color-mix(in srgb, var(--disk-shade) 20%, transparent);
   }
   @keyframes disk-sampling { to { background-position: 28px 0; } }
 }
