@@ -45,6 +45,7 @@ function fixture(ids = ["one", "two"]) {
   const run = vm.runInNewContext([
     historyModule,
     "const { collieInboxHistory } = window;",
+    section("  const HISTORY_PREFETCH_MS", "  const olderPageURL"),
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",
     section("  function switchInboxTopic(", "  // 收件箱's channel"),

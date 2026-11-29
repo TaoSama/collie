@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,6 +184,19 @@ func TestDiskScanHubRetainsPrivateSafeReportPerPairing(t *testing.T) {
 	var retained diskReport
 	if err := json.Unmarshal(response.Body.Bytes(), &retained); err != nil || !retained.At.Equal(finished.At) || retained.Total != finished.Total {
 		t.Fatalf("retained report: %+v, %v", retained, err)
+	}
+	readKnown := func(known time.Time) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		srv.getDiskScan(w, httptest.NewRequest(http.MethodGet, path+"&known_at="+url.QueryEscape(known.Format(time.RFC3339Nano)), nil))
+		return w
+	}
+	if w := readKnown(retained.At); w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"unchanged":true}` {
+		t.Fatalf("current disk report did not return the small response: %d %s", w.Code, w.Body)
+	} else {
+		t.Logf("same disk report: %d bytes for a full response, %d bytes with its known timestamp", response.Body.Len(), w.Body.Len())
+	}
+	if w := readKnown(retained.At.Add(-time.Second)); !bytes.Equal(w.Body.Bytes(), response.Body.Bytes()) {
+		t.Fatalf("changed disk report did not return the full response: %d %s", w.Code, w.Body)
 	}
 
 	srv.auths.remove(device.ID)

@@ -136,9 +136,10 @@
     let panel, machine, metrics, state;
     let root, stack, selected, colorBy, nodes, rows, reportOnScreen;
     const observer = new ResizeObserver(() => { if (panel) paintMap(); });
-    const endpoint = (id, preview = false) => {
+    const endpoint = (id, preview = false, knownAt = "") => {
       const query = new URLSearchParams(id ? { machine: id } : {});
       if (preview) query.set("preview", "1");
+      if (knownAt) query.set("known_at", knownAt);
       return "/api/disk-scan?" + query;
     };
     const refresh = (entry) => { if (state === entry && panel?.isConnected) draw(); };
@@ -147,9 +148,10 @@
       entry.loading = true;
       entry.error = null;
       refresh(entry);
+      const knownAt = entry.report?.at;
       try {
-        const report = await api(endpoint(id), { signal: AbortSignal.timeout(8000) });
-        if (report?.at !== entry.report?.at) entry.report = report;
+        const report = await api(endpoint(id, false, knownAt), { signal: AbortSignal.timeout(8000) });
+        if (!report?.unchanged && entry.report?.at === knownAt && report?.at !== knownAt) entry.report = report;
       } catch (err) { entry.error = err; }
       finally { entry.loading = false; refresh(entry); }
     }

@@ -47,6 +47,10 @@ func (s *Server) getDiskScan(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, nil)
 		return
 	}
+	if at, err := time.Parse(time.RFC3339Nano, r.URL.Query().Get("known_at")); err == nil && at.Equal(report.At) {
+		writeJSON(w, http.StatusOK, map[string]bool{"unchanged": true})
+		return
+	}
 	writeJSON(w, 200, report)
 }
 

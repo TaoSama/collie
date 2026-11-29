@@ -43,3 +43,28 @@ test("main conversation can retry the same history page after an error", async (
   assert.deepEqual(Array.from(chatEntries(), (entry) => entry.id), ["earlier", "latest", "new"]);
   assert.equal(canLoadOlder(), false);
 });
+
+test("approaching older history reuses one request when the reader reaches the top", async () => {
+  const requests = [];
+  let finish;
+  const response = new Promise((resolve) => { finish = resolve; });
+  const scroller = { scrollHeight: 1000, scrollTop: 12 };
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [{ id: "latest" }], earlier: true };
+    ({ prefetchOlder, loadOlder, chatEntries });
+  `, {
+    view: "collie", pendingSays: [], AbortController, AbortSignal,
+    $: () => ({ parentElement: scroller }), renderSuper() {}, markProgrammaticScroll() {}, console,
+    api(path) { requests.push(path); return response; },
+  });
+  run.prefetchOlder();
+  run.prefetchOlder();
+  await Promise.resolve();
+  assert.deepEqual(requests, ["/api/super/earlier?before=latest"]);
+  assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["latest"]);
+  const loading = run.loadOlder();
+  finish({ entries: [{ id: "early" }], more: false });
+  assert.equal(await loading, true);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["early", "latest"]);
+});
