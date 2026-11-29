@@ -17,7 +17,7 @@ func machineReportError(w http.ResponseWriter, status int, message, code string)
 
 func machineReportFrames(w http.ResponseWriter) (func(any) error, error) {
 	w.Header().Set("Content-Type", machineReportContentType)
-	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Cache-Control", "no-store, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
 	flush := http.NewResponseController(w).Flush
 	if err := flush(); err != nil {

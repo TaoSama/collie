@@ -2,7 +2,7 @@
 
 ## 界面不要等网络
 
-浏览器到 hub、hub 到 node 各隔一段公网。2026-11 实测 sample-mac 到中转 hub 往返约 345ms，抖动时一次请求要 1–2 秒。发一条消息要过浏览器→hub→node→herdr，herdr 的 `agent.prompt` 自己还要约 300ms。所以用户操作的即时反馈不能等接口返回：
+浏览器到 hub、hub 到 node 各隔一段公网。公网实测中，浏览器到 hub 往返约 345ms，抖动时一次请求要 1–2 秒。发一条消息要过浏览器→hub→node→herdr，herdr 的 `agent.prompt` 自己还要约 300ms。所以用户操作的即时反馈不能等接口返回：
 
 - 输入框（`bindComposer`）提交时立刻清空，消息按顺序排队发出。发送失败时把原文按发送顺序放回框里，附件也放回去。
 - 发出的消息先以 `.msg.user.sending` 显示在会话末尾（`trackSend`），等 agent 自己的记录里出现同样的文字再换掉。文字一直对不上时，发出 20 秒后去掉。
@@ -12,12 +12,13 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 ## 启动不等网络
 
-2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，到中转 hub 真实往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。反向代理 只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
+2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，浏览器到 hub 的公网往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。测量时反向代理只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
 
 - **service worker**（`web/sw.js`）。缓存启动要的文件，页面和这些文件不再走网络。文件清单是 `server_web.go` 的 `shellFiles`，hub 发 `sw.js` 时写入清单和版本号（`webBuild`，涵盖清单里所有文件和 `sw.js`）。发新版后浏览器发现 `sw.js` 变了，装上新的缓存并删掉旧的。所以发版后第一次启动仍是旧代码，新的 service worker 接管后才换新。页面发现自己是旧代码时（`controllerchange`，或接口返回的 `X-Collie-Web` 变了），如果打开或回到前台后还没点过、没按过键，且输入框都是空的，就直接刷新；否则弹出「有新版本」。`/api/`、`/direct/` 和 `/preview/` 请求都交给网络。往 `index.html` 加启动必需的文件时同步改 `shellFiles`，`compress_test.go` 会检查两边一致。
 - **启动快照**（`app.js` 的 `saveSnap` / `loadSnap`）。页面切到后台、关闭时，以及启动 5 秒后，把侧栏、Collie 对话最近 80 条、外部会话和历史存到 localStorage 的 `collie.snap`。启动时先画快照，再并行请求 `session`、`super`、`state`、`hubs`，回来后补齐。其他 hub 的令牌不存，它们的会话等 `/api/hubs` 回来后才能点开。
 - **退出和失效**。点退出先清快照和 `collie-*` 缓存再刷新。任何 401（`showLogin`）都会清快照。设备被移除后，下次启动会先画出上次的快照，hub 拒绝后才回到登录页，这段时间约一次往返。
-- **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖 反向代理 配置。事件流（SSE）不压缩，保证每条事件立刻送到。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
+- **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖反向代理的压缩配置。事件流（SSE）不压缩，保证每条事件立刻送到。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
+- **磁盘扫描流**（`disk_scan_api.go`、`machine_reports.go`）。完整目录快照可达数百 KB，node 到 hub、hub 到浏览器两段 NDJSON 都按 `Accept-Encoding` 协商 gzip。每帧先刷新 gzip，再刷新 HTTP 响应，让进度帧及时可读。响应使用 `Cache-Control: no-store, no-transform` 和 `X-Accel-Buffering: no`。
 
 效果（同样仿真，本机 hub 加 330ms 延迟，中位数）：手机冷启动 2512ms → 162ms，热启动 2456ms → 140ms；桌面 2442ms → 64ms。剩下的时间主要是解析和执行 `app.js`、排版整页。测量脚本做法：Playwright 持久化配置模拟冷/热启动，MutationObserver 记下 `#app` 显示且 `#side-groups` 有内容的时刻。
 
@@ -25,7 +26,7 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 浏览器和 node 在同一台电脑上时，终端（屏幕流、文字和按键）不经过 hub，直接走 node 本机界面端口下的 `/direct/`（`http://127.0.0.1:17788/direct/…`），回显从两次公网往返降到本机。
 
-- hub 的 `POST /api/direct` 只在浏览器的来源 IP 等于这台 node 连 hub 的 IP 时，才向 node 要一个 12 小时的令牌。hub 在 反向代理 后面，IP 取 `X-Forwarded-For`（`clientIP`，只在请求来自本机反代时才信这个头）。
+- hub 的 `POST /api/direct` 只在浏览器的来源 IP 等于这台 node 连 hub 的 IP 时，才向 node 要一个 12 小时的令牌。hub 经本机反向代理接收请求时，IP 取 `X-Forwarded-For`（`clientIP`，只在请求来自本机反代时才信这个头）。
 - node 只认自己发的令牌，只开放终端那几条路由，跨源只接受 hub 页面和本机界面这两个来源。
 - 请求不带自定义头、正文用 `text/plain`，省掉 CORS 预检。Chrome 允许 https 页面访问 `http://127.0.0.1`，可能会先问一次是否允许访问本机。
 - 直连失败（node 重启后令牌作废、浏览器拒绝、不是这台电脑）就自动改走 hub，过一会儿再试。
@@ -47,14 +48,14 @@ hub 以前每次组装状态都要依次问每台电脑的 workspace、pane、ag
 
 ## 自动化页切 tab 不等网络
 
-自动化页的 tab 以前点了才请求 `/api/super/{triggers,timers,memory,settings}`，内容等接口回来才换。2026-11 实测线上（Linux 开发机 无头 Chrome，到中转 hub 单次 1.4–8.5 秒）每次切换 0.4–3 秒，旧请求晚到时还会把别的 tab 的内容画进当前 tab。现在：
+自动化页的 tab 以前点了才请求 `/api/super/{triggers,timers,memory,settings}`，内容等接口回来才换。2026-11 用无头 Chrome 测量（单次接口请求 1.4–8.5 秒）每次切换 0.4–3 秒，旧请求晚到时还会把别的 tab 的内容画进当前 tab。现在：
 
 - 每个接口的上次结果存在 `autoData`（也进启动快照），点 tab 先用它同步画出来，请求只负责刷新；画之前核对 tab 没变。进自动化页时同时预取其他 tab 的数据，没有缓存的 tab 先清空，不显示别的 tab 的内容。
 - 定时、接入、设置有表单，刷新结果和已画的一样就不重画，免得冲掉正在填的内容。保存设置后在后台刷新缓存。
 - 记忆页最重：所有文件的 Markdown 和编辑框。渲染结果按数据签名记住（`memHTML`），数据到达后空闲时先算好；切走时保留它的节点（不在编辑时），切回且数据没变就直接放回。
 - 收件箱、线程的行和记忆的折叠块用 `content-visibility: auto`，长列表只排版屏幕内的部分。
 
-v2026.1125.39 线上结果（Linux 开发机 无头 Chrome，点击到内容画出，事件处理时间 / Event Timing 时长）：桌面 2–11ms / 16–32ms，首次打开记忆约 30ms / 64ms。Pixel 7 尺寸加 4 倍 CPU 降速 10–55ms / 16–64ms，首次打开记忆约 105ms / 160ms，剩下的是解析和排版表单、Markdown 的时间。测量脚本用 Playwright 在 `#auto-tabs` 上记点击时刻，MutationObserver 等 `#auto-body` 变化后的下一帧，加上 Event Timing 的 `processingEnd` 和 `duration`。
+v2026.1125.39 测量结果（无头 Chrome，点击到内容画出，事件处理时间 / Event Timing 时长）：桌面 2–11ms / 16–32ms，首次打开记忆约 30ms / 64ms。Pixel 7 尺寸加 4 倍 CPU 降速 10–55ms / 16–64ms，首次打开记忆约 105ms / 160ms，剩下的是解析和排版表单、Markdown 的时间。测量脚本用 Playwright 在 `#auto-tabs` 上记点击时刻，MutationObserver 等 `#auto-body` 变化后的下一帧，加上 Event Timing 的 `processingEnd` 和 `duration`。
 
 ## 读不到 pane 不等于 pane 关了
 
@@ -69,14 +70,14 @@ v2026.1125.39 线上结果（Linux 开发机 无头 Chrome，点击到内容画�
 2026-11 实测线上（桌面和 Pixel 7 仿真，从缩略图出现在页面到图片显示），你发的附件 0.8–2.5 秒，Collie 回复里引用的截图 4–14 秒，再次打开一样慢。原因有三：
 
 - **逐台串行找文件**。路径不带电脑，页面按 hub、各台电脑的顺序一台一台问，每次 404 都是一次往返（0.35–0.7 秒），文件在列表后面的电脑上就要等五六次。现在 `findFile` 同时问所有电脑，按原来的顺序取第一个有的，其余的请求取消。
-- **原图过网**。1 MB 的照片从 Linux 开发机 经 hub 要 5.8 秒。缩略图请求 `?as=thumb`，文件所在的电脑把 PNG/JPEG 缩到 1320×780 以内（`thumb.go`，不透明的转 JPEG），450 KB 的截图变成约 100 KB，生成约 60ms。GIF、WebP、SVG 和小于 96 KB 的文件原样发。灯箱先显示缩略图，原图到了再换上。老版本 node 不认 `as=thumb` 时页面改要原图。
+- **原图过网**。1 MB 的照片从文件所在 node 经 hub 传到浏览器要 5.8 秒。缩略图请求 `?as=thumb`，文件所在的电脑把 PNG/JPEG 缩到 1320×780 以内（`thumb.go`，不透明的转 JPEG），450 KB 的截图变成约 100 KB，生成约 60ms。GIF、WebP、SVG 和小于 96 KB 的文件原样发。灯箱先显示缩略图，原图到了再换上。老版本 node 不认 `as=thumb` 时页面改要原图。
 - **没有缓存**。响应是 `no-store`，图片只存在内存里，刷新就全部重取。现在缩略图存进 Cache Storage 的 `collie-img`（最多 400 张），再次打开直接从本地显示。Collie 自己命名的文件（`~/.collie/images/`、`~/.collie/uploads/`）不会变，不再请求；其他路径先显示存的，再后台取一次，内容变了才换。收到 401 或退出时删掉这个缓存。
 
-你发的图片：上传要经 hub 到派活的那台电脑（多半是 Linux 开发机），450 KB 的截图从 sample-mac 传要约 5 秒。消息先用浏览器里的原文件显示（`withLocalFiles`，用只有本页认得的 `/collie-local/…` 路径），上传完成后换成真实路径，这时已经用本地文件填进缩略图和缓存（`seedImage`），刷新和重开都不再请求。同一台电脑上的其他浏览器、换一台设备看，才要经 hub 取。
+你发的图片：上传要经 hub 到任务所在的 node，实测一张 450 KB 的截图约需 5 秒。消息先用浏览器里的原文件显示（`withLocalFiles`，用只有本页认得的 `/collie-local/…` 路径），上传完成后换成真实路径，这时已经用本地文件填进缩略图和缓存（`seedImage`），刷新和重开都不再请求。同一台电脑上的其他浏览器、换一台设备看，才要经 hub 取。
 
-上传前浏览器先压缩（`shrinkImage`）：96 KB 以上的 PNG、JPEG、BMP 缩到 agent 读图的上限以内（长边 2576、375 万像素，Claude 高分辨率档；再大 agent 自己也会缩），转成 WebP（质量 0.85），文件名改成 `.webp`；浏览器不会写 WebP（Safari）时转 JPEG，透明处填白。没变小就传原文件，GIF、SVG、WebP 原样传。消息里显示的仍是浏览器里的原文件。2026-11 实测（Linux 开发机 上的 Chrome）：桌面截图 214 KB → 61 KB、319 KB → 137 KB，手机截图 1.0 MB → 208 KB，Pixel 7 照片 3.8 MB → 0.9 MB；压缩耗时 0.3–0.7 秒，照片约 2 秒。JPEG 同质量下截图只小到 60–77%，文字边缘还有毛刺，所以用 WebP。Claude、Codex 实测能读 WebP；Antigravity 依据文档支持，未实测。
+上传前浏览器先压缩（`shrinkImage`）：96 KB 以上的 PNG、JPEG、BMP 缩到 agent 读图的上限以内（长边 2576、375 万像素，Claude 高分辨率档；再大 agent 自己也会缩），转成 WebP（质量 0.85），文件名改成 `.webp`；浏览器不会写 WebP（Safari）时转 JPEG，透明处填白。没变小就传原文件，GIF、SVG、WebP 原样传。消息里显示的仍是浏览器里的原文件。2026-11 用 Chrome 测量：桌面截图 214 KB → 61 KB、319 KB → 137 KB，手机截图 1.0 MB → 208 KB，Pixel 7 照片 3.8 MB → 0.9 MB；压缩耗时 0.3–0.7 秒，照片约 2 秒。JPEG 同质量下截图只小到 60–77%，文字边缘还有毛刺，所以用 WebP。Claude、Codex 实测能读 WebP；Antigravity 依据文档支持，未实测。
 
-图片就在浏览器所在的电脑上时，走终端同样的本机直连：`/direct/api/file` 只开放 `as=image` 和 `as=thumb`（不能下载，也不能打开 HTML）。页面第一次要这台电脑的图片时还不知道能不能直连，先经 hub，同时在后台探测。`~/.collie/uploads/`、`~/.collie/images/` 下的文件名只在一台电脑上有，哪台先答就用哪台，不再等排在前面的电脑回 404。其他路径按顺序取，能直连的本机排在消息来源之后、hub 之前，也不用等别的电脑。Chrome 访问 `127.0.0.1` 要用户允许访问本地网络。看图片只在这个权限已经是 `granted` 时才去探测直连（权限是打开本机终端时问的），绝不为看图弹出提示：v2026.1125.31 看到本机图片就探测，弹出的提示让 Chromium 等自动化浏览器把页面交还给人，看起来像所有会话卡在骨架屏。没允许、查不到这个权限或不是 Chrome（Safari 拦截 https 页面访问 http）时，照旧经 hub。
+图片就在浏览器所在的电脑上时，走终端同样的本机直连：`/direct/api/file` 只开放 `as=image` 和 `as=thumb`（不能下载，也不能打开 HTML）。页面第一次要这台电脑的图片时还不知道能不能直连，先经 hub，同时在后台探测。`~/.collie/uploads/`、`~/.collie/images/` 下的文件名只在一台电脑上有，哪台先答就用哪台，不再等排在前面的电脑回 404。其他路径按顺序取，能直连的本机排在消息来源之后、hub 之前，也不用等别的电脑。Chrome 访问 `127.0.0.1` 要用户允许访问本地网络。看图片只在这个权限已经是 `granted` 时才去探测直连（权限是打开本机终端时问的），绝不为看图弹出提示：v2026.1125.31 看到本机图片就探测，弹出的提示让部分自动化浏览器把页面交还给人，看起来像所有会话卡在骨架屏。没允许、查不到这个权限或不是 Chrome（Safari 拦截 https 页面访问 http）时，照旧经 hub。
 
 首次看到别人的图片受网络限制：浏览器到 hub 一次往返约 330ms，加上 hub 到那台电脑的往返和传输，到不了 20ms。
 

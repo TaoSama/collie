@@ -91,15 +91,20 @@ func (g *gzipWriter) Write(b []byte) (int, error) {
 }
 
 func (g *gzipWriter) Flush() {
+	// http.Flusher cannot return errors. ResponseController uses FlushError.
+	_ = g.FlushError()
+}
+
+func (g *gzipWriter) FlushError() error {
 	if !g.decided {
 		g.WriteHeader(http.StatusOK)
 	}
 	if g.gz != nil {
-		g.gz.Flush()
+		if err := g.gz.Flush(); err != nil {
+			return err
+		}
 	}
-	if f, ok := g.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(g.ResponseWriter).Flush()
 }
 
 func (g *gzipWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }

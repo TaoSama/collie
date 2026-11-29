@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -83,6 +84,9 @@ func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
 	if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("Content-Type") != machineReportContentType {
 		t.Fatalf("unexpected scan headers: %v", res.Header)
 	}
+	if got := res.Header.Get("Cache-Control"); got != "no-store, no-transform" {
+		t.Fatalf("scan Cache-Control = %q", got)
+	}
 	compressed := &bytes.Buffer{}
 	zr, err := gzip.NewReader(io.TeeReader(res.Body, compressed))
 	if err != nil {
@@ -107,6 +111,80 @@ func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
 	}
 	if compressed.Len() >= len(want)/2 {
 		t.Fatalf("compressed stream is %d bytes for a %d byte terminal frame", compressed.Len(), len(want))
+	}
+}
+
+func TestDiskScanCompressionFallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, accept string
+		status             int
+	}{
+		{"hub without gzip", diskScanPath, "", http.StatusOK},
+		{"node without gzip", nodeDiskScanPath, "", http.StatusOK},
+		{"diagnostics with gzip", diagnosticsPath, "gzip", http.StatusOK},
+		{"disk scan conflict with gzip", diskScanPath, "gzip", http.StatusConflict},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.path, nil)
+			if tc.accept != "" {
+				req.Header.Set("Accept-Encoding", tc.accept)
+			}
+			rec := httptest.NewRecorder()
+			h := compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status != http.StatusOK {
+					machineReportError(w, tc.status, "busy", "running")
+					return
+				}
+				send, err := machineReportFrames(w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := send(map[string]int{"total": 1000}); err != nil {
+					t.Fatal(err)
+				}
+			}))
+			h.ServeHTTP(rec, req)
+			if encoding := rec.Header().Get("Content-Encoding"); encoding != "" || rec.Code != tc.status {
+				t.Fatalf("status = %d, encoding = %q, want %d and plain JSON", rec.Code, encoding, tc.status)
+			}
+			want := `{"total":1000}`
+			if tc.status != http.StatusOK {
+				want = `{"code":"running","error":"busy"}`
+			}
+			if got := strings.TrimSpace(rec.Body.String()); got != want {
+				t.Fatalf("body = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+type failingFlushWriter struct {
+	*httptest.ResponseRecorder
+	writeErr, flushErr error
+}
+
+func (w failingFlushWriter) Write(b []byte) (int, error) {
+	if w.writeErr != nil {
+		return 0, w.writeErr
+	}
+	return w.ResponseRecorder.Write(b)
+}
+
+func (w failingFlushWriter) FlushError() error { return w.flushErr }
+
+func TestGzipStreamPropagatesFlushErrors(t *testing.T) {
+	disconnected := errors.New("client disconnected")
+	for _, w := range []failingFlushWriter{
+		{ResponseRecorder: httptest.NewRecorder(), writeErr: disconnected},
+		{ResponseRecorder: httptest.NewRecorder(), flushErr: disconnected},
+	} {
+		req := httptest.NewRequest(http.MethodPost, diskScanPath, nil)
+		req.Header.Set("Accept-Encoding", "gzip")
+		compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if _, err := machineReportFrames(w); !errors.Is(err, disconnected) {
+				t.Fatalf("flush error = %v, want %v", err, disconnected)
+			}
+		})).ServeHTTP(w, req)
 	}
 }
 
