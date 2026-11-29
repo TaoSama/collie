@@ -33,6 +33,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/ext/{id}", s.extConfigure)
 	api("POST /api/ext/{id}/login", s.extLogin)
 	api("POST /api/ext/{id}/logout", s.extLogout)
+	api("POST /api/ext/{id}/bot-profile", s.extBotProfile)
 	api("GET /api/ext/{id}/icon", s.extIcon)
 	api("GET /api/ext/{id}/avatar", s.extAvatar)
 	api("POST /api/ext/{id}/avatar", s.extSetAvatar)

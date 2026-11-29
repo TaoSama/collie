@@ -201,6 +201,19 @@ func fakeExtMain(args []string) int {
 				return extproto.Status{State: extproto.StateOK, Account: "tester"}, nil
 			}
 			return extproto.Status{State: extproto.StateNotSignedIn}, nil
+		case "connector.bot_profile.update":
+			var p struct {
+				extproto.Contribution
+				Name   string
+				Avatar []byte
+			}
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			if p.Name != "资料名称" || string(p.Avatar) != "profile-image" {
+				return nil, extproto.Errorf(extproto.ErrInvalidParams, "unexpected profile")
+			}
+			return struct{}{}, nil
 		case extproto.MLoginStep:
 			var p struct{ Step, Secret string }
 			json.Unmarshal(raw, &p)

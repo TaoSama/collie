@@ -449,3 +449,21 @@ test("lark-bot shows the selected login method", () => {
     assert.ok(render({ id: "lark-bot", waiting: true }).includes(`会自动出现${content}`));
   }
 });
+
+test("Feishu bot profile shows an upload only for an eligible signed-in app", () => {
+  const view = {
+    manifest: { id: "lark-bot", name: "飞书机器人", runtime: { command: "fixture" },
+      contributes: { connector: { capabilities: ["bot_profile"] } } },
+    setting: { enabled: true, config: {} },
+    proc: { state: "running" }, status: { state: "ok", detail: { profile_editable: true } },
+  };
+  const render = () => ext.extPage(view, { machines: [] }, null, { convs: [] });
+  assert.match(render(), /<form class="form" data-bot-profile>/);
+  assert.match(render(), /type="file" accept="image\/png,image\/jpeg"/);
+  assert.match(render(), /提交发布/);
+  view.status.detail.profile_editable = false;
+  assert.doesNotMatch(render(), /data-bot-profile/);
+  assert.match(render(), /可在创建时预填/);
+  view.status.state = "not_signed_in";
+  assert.doesNotMatch(render(), /机器人资料/);
+});
