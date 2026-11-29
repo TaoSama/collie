@@ -230,6 +230,18 @@
       heldTouch = true;
       ignoreClick = performance.now() + 350;
     }
+    const topicSurface = (el) => el.closest(".lark-topic-feed .lark-topic-card") &&
+      !el.closest(".lark-topic-acts, .conv-ava, a, button:not(h3 button), input, select, textarea, [contenteditable], [role=button], [role=link]");
+    let topicTap;
+    root.addEventListener("click", (e) => {
+      if (!isCurrent() || !topicSurface(e.target)) return;
+      if (e.detail && (heldTouch || performance.now() < ignoreClick ||
+          (topicTap && (topicTap.moved || performance.now() - topicTap.at >= HOLD_MS)) || window.getSelection()?.toString())) {
+        e.stopImmediatePropagation();
+        return;
+      }
+      if (!e.target.closest("button")) openTopic(getMessage(e.target.closest("[data-msg-id]").dataset.msgId), false);
+    });
     function findBubble(e) {
       if (!e.target.closest || !getDetail()?.lark ||
           e.target.closest("a, button:not([data-lark-forward-view]), select, input, textarea, [contenteditable]") || window.getSelection()?.toString()) return null;
@@ -254,7 +266,10 @@
       openMessage(el);
     });
     root.addEventListener("pointerdown", (e) => {
-      if (e.pointerType !== "touch" || !e.isPrimary) return;
+      if (!e.isPrimary) return;
+      if (!heldTouch) ignoreClick = 0;
+      topicTap = e.pointerType === "touch" && topicSurface(e.target) ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
+      if (e.pointerType !== "touch") return;
       const el = findBubble(e);
       if (!el) return;
       clearHold();
@@ -264,6 +279,7 @@
       }, HOLD_MS) };
     }, { passive: true });
     root.addEventListener("pointermove", (e) => {
+      if (topicTap && Math.hypot(e.clientX - topicTap.x, e.clientY - topicTap.y) > HOLD_SLOP) topicTap.moved = true;
       if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > HOLD_SLOP) clearHold();
     }, { passive: true });
     root.addEventListener("scroll", clearHold, { capture: true, passive: true });
@@ -352,7 +368,7 @@
     }
 
     async function openTopic(msg, comment, fromHistory = false) {
-      if (!msg.thread_id) return;
+      if (!msg?.thread_id) return;
       if (topic?.root.thread_id !== msg.thread_id) {
         topic = { root: msg, msgs: commentsIn(getDetail().msgs || [], msg) };
         reply = null;
@@ -476,7 +492,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, interacting: () => dialog.open };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, interacting: () => dialog.open || !!down };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, quoteHTML, title, subscribeButton };

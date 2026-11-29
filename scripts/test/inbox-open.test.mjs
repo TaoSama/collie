@@ -10,17 +10,16 @@ function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
   let messages = null;
-  const unreadButton = {};
+  const unreadButton = { classList: { toggle() {} } };
   const context = {
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
     autoTab: "inbox",
-    inboxList: { cancelRead: (id) => canceled.push(id) },
+    inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, seen: (id) => seen.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {
-      if (options?.body?.seen) { seen.push(options.body.id); return Promise.resolve(); }
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
       return new Promise((resolve, reject) => reads.push({ path, resolve, reject }));
     },
@@ -45,12 +44,12 @@ function fixture(ids = ["one", "two"]) {
     "const topicHooks = {",
     section("    topicChanged: (", "    topicBack:"),
     "};",
-    section("  function captureInboxTopicFeed(", "  function bindConvMsgs("),
+    section("  function captureInboxMessagePosition(", "  function bindConvMsgs("),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  let inboxLoading =", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxTopicFeed, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
@@ -199,7 +198,7 @@ function messageList({ topic = false, top = 0, anchorTop = 2400 } = {}) {
     get scrollTop() { return top; },
     set scrollTop(value) { top = Math.max(0, Math.min(value, height - viewport)); },
     classList: { contains: (name) => topic && name === "lark-topic-feed" },
-    getBoundingClientRect: () => ({ top: 0 }),
+    getBoundingClientRect: () => ({ top: 0, bottom: viewport }),
   };
   const anchor = {
     dataset: { msgId: "sample" },
@@ -247,8 +246,8 @@ test("returning to a read topic feed restores its anchor through a parent redraw
   f.placeInboxMessages(parent, {}, { atBottom: true, top: 0 });
   assert.equal(parent.scrollTop, 2350);
 
-  const previous = f.captureInboxTopicFeed(parent);
+  const previous = f.captureInboxMessagePosition(parent);
   const refreshed = messageList({ topic: true, anchorTop: 2560 });
-  f.placeInboxMessages(refreshed, {}, { feed: previous, top: parent.scrollTop });
+  f.placeInboxMessages(refreshed, {}, { position: previous });
   assert.equal(refreshed.scrollTop, 2510);
 });

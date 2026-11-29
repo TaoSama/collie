@@ -2562,6 +2562,7 @@ select.picked { display: none; }
 @media (prefers-reduced-motion: reduce) {
   .inbox-row { transition: none; }
 }
+.inbox-item:not(.dragging) .inbox-row:active:not(.sel, :has([data-inbox-row-act]:active)) { background: var(--bg-2); }
 .inbox-row.sel { background: color-mix(in srgb, var(--info) 7%, var(--bg)); box-shadow: inset 3px 0 0 var(--info); }
 .inbox-row { grid-template-columns: auto minmax(0, 1fr); gap: 11px; align-items: center; padding: 10px 14px; }
 .inbox-ava { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 50%; background: var(--bg-3); color: var(--t-secondary); flex: none; }
@@ -2679,6 +2680,7 @@ select.picked { display: none; }
   color: var(--info); font-size: var(--fs-small); font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
 }
+.conv-jump-unread.below > svg { transform: rotate(180deg); }
 .conv-jump-unread:hover { background: color-mix(in srgb, var(--info) 8%, var(--bg)); border-color: var(--info); }
 .conv-jump-bottom { width: 36px; height: 36px; padding: 0; border-radius: 50%; color: var(--fg); }
 /* Bottom 3-mode action dock: direct reply, AI draft & confirm, send to Collie. */
@@ -2772,6 +2774,8 @@ select.picked { display: none; }
   .inbox-ava { width: 32px; height: 32px; }
   .conv-head { padding: 9px 11px; gap: 8px; }
   .conv-msgs { padding: 8px 12px 18px; }
+  .conv-jump { min-height: 44px; }
+  .conv-jump-bottom { width: 44px; }
   .conv-dock { padding: 8px 11px 10px; }
   .conv-mode { padding: 0 5px; font-size: var(--fs-tiny); gap: 4px; }
   .conv-act-btn { padding: 0 10px; }

@@ -508,7 +508,7 @@
       const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
       const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0
         ? `<li class="conv-unread-line" data-unread-anchor><span>以下是 ${unreadCount} 条未读消息</span></li>` : "";
-      if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys">${collieInboxMessage.render(m.view)}</li>`;
+      if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>${collieInboxMessage.render(m.view)}</li>`;
       const ai = who(m) === "ai", mine = ai ? !c.owner : m.mine;
       // Chronological: a run's header sits on its first (top) message, or right after the unread divider.
       const head = !prev || !!unreadEl || who(prev) !== who(m) || dayLabel(prev.at) !== day || Date.parse(m.at) - Date.parse(prev.at) > RUN_GAP;
