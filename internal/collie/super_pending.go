@@ -100,7 +100,7 @@ type PinnedItem struct {
 }
 
 func pinnableEntry(e *Entry) bool {
-	return e != nil && e.ID != "" && (e.Thread == "" || e.Thread == mainThread) && (e.Role == "collie" || e.Role == "user")
+	return e != nil && !e.Removed && e.ID != "" && (e.Thread == "" || e.Thread == mainThread) && (e.Role == "collie" || e.Role == "user")
 }
 
 func (sp *Super) entryForPinLocked(id string) *Entry {
@@ -274,7 +274,7 @@ func (sp *Super) replyLocked(i int, linked bool) *Entry {
 	e := sp.st.Entries[i]
 	canInfer := !e.Check && !linked
 	for _, next := range sp.st.Entries[i+1:] {
-		if next.Thread != "" && next.Thread != mainThread {
+		if next.Removed || next.Thread != "" && next.Thread != mainThread {
 			continue
 		}
 		switch next.Role {

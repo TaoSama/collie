@@ -14,7 +14,7 @@ function section(first, last) {
   return app.slice(start, end);
 }
 function context(values = {}) {
-  const ctx = vm.createContext({ window: {}, ...values });
+  const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, ...values });
   vm.runInContext(unread, ctx);
   return ctx;
 }
@@ -89,7 +89,7 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   const [onReplyOpt, applyAnchor] = vm.runInContext(`
     ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
-    ${section("  async function sendSuper(", '  $("#super-thread").addEventListener("click", onReplyOpt)')}
+    ${section("  async function submitSuperSay(", '  $("#super-thread").addEventListener("click", onReplyOpt)')}
     [onReplyOpt, applyCollieAnchor];
   `, ctx);
   ctx.renderSuper = ({ restore, scrollBottom }) => {
@@ -149,7 +149,7 @@ test("incoming SSE snapshots stay pinned and only changed read receipts redraw",
     const renderSuper = ({ scrollBottom } = {}) => paint(sup.entries.length, superRead.unread, superRead.stage(), scrollBottom);
     ${section("  function connect() {", "  let liveEv = null;")}
     ${section("  function superAtBottom(", "  function superMessage(")}
-    ${section("  async function sendSuper(", "  async function onReplyOpt(")}
+    ${section("  async function submitSuperSay(", "  async function onReplyOpt(")}
     connect();
     sendSuper;
   `, ctx);

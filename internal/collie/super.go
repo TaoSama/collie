@@ -20,10 +20,11 @@ import (
 // system is a Trigger in a durable inbox; Collie filters, routes, batches and
 // delivers triggers whenever the target session is free.
 type Super struct {
-	s   *Server
-	db  *sql.DB
-	bin string
-	dir string // ~/.config/collie
+	receiptActions sync.Mutex
+	s              *Server
+	db             *sql.DB
+	bin            string
+	dir            string // ~/.config/collie
 
 	mu            sync.Mutex
 	st            *State
@@ -107,6 +108,7 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {
 		return nil, fmt.Errorf("load main chat read cursor: %w", err)
 	}
+	sp.recoverReceiptLaunches()
 	sp.wb = newWorkbench(db, dir, sp.routerDir())
 	if sp.push, err = newWebPush(db); err != nil {
 		return nil, fmt.Errorf("web push: %w", err)

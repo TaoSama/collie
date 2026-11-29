@@ -15,7 +15,7 @@ const quoteSrc = [
   section("  // Markdown as one plain line, for quotes:", "  // A user message's attachments:"),
   section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Collie's"),
   section("  const QUOTE_PREFIX_RE =", "  function bindComposer("),
-  section("  // Quoting a message: rides along with what you send next", "  async function sendSuper("),
+  section("  // Quoting a message: rides along with what you send next", "  function receiptSession("),
 ].join("\n");
 
 function makeEl(id = "", { classes = [], dataset = {}, text = "", parent = null, hidden = false, tag = "DIV" } = {}) {

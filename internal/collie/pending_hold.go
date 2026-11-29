@@ -58,7 +58,7 @@ func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string]*Ent
 func (sp *Super) quotesLocked() map[string]*Entry {
 	out := map[string]*Entry{}
 	for _, e := range sp.st.Entries {
-		if e.Role == "user" && e.Re != nil && e.Re.Entry != "" && (e.Thread == "" || e.Thread == mainThread) {
+		if !e.Removed && e.Role == "user" && e.Re != nil && e.Re.Entry != "" && (e.Thread == "" || e.Thread == mainThread) {
 			if _, seen := out[e.Re.Entry]; !seen {
 				out[e.Re.Entry] = e
 			}

@@ -158,8 +158,14 @@ func (sp *Super) tick(parent context.Context) {
 	sp.tickTaskFollowupsLocked(now, answered)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	for _, t := range sp.st.Triggers {
-		if t.Status != "queued" {
+		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
+		}
+		if r := t.Receipt; r != nil && r.Target != routerName {
+			if w := sp.st.Workers[r.Target]; w != nil && (w.CreatedAt.After(t.At) || w.Machine != r.Machine) && len(t.Deliveries) == 0 {
+				sp.failReceiptsLocked([]*Trigger{t}, "原会话已退出", "")
+				continue
+			}
 		}
 		if !sp.taskTriggerCurrentLocked(t) {
 			t.Status = "ignored"

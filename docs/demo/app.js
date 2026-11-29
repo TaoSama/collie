@@ -1527,10 +1527,10 @@
 
   function optimisticallyResolved({ id, explicit, check }, list) {
     if (dismissedLocal.has(id)) return true;
-    if (!pendingSays.length) return false;
-    if (pendingSays.some((m) => m.re?.entry === id)) return true;
+    const sending = pendingSays.filter((m) => m.pending);
+    if (sending.some((m) => m.re?.entry === id)) return true;
     if (explicit || check) return false;
-    if (!pendingSays.some((m) => !m.re?.entry)) return false;
+    if (!sending.some((m) => !m.re?.entry)) return false;
     const idx = list.findIndex((e) => e.id === id);
     if (idx < 0) return false;
     for (let j = idx + 1; j < list.length; j++) {
@@ -1682,7 +1682,11 @@
   let older = [], olderMore = null, olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
   function chatEntries() {
     const have = new Set(sup.entries.map((e) => e.id));
-    for (let i = pendingSays.length - 1; i >= 0; i--) if (pendingSays[i].id && have.has(pendingSays[i].id)) pendingSays.splice(i, 1);
+    const clients = new Set(sup.entries.map((e) => e.client_id).filter(Boolean));
+    for (let i = pendingSays.length - 1; i >= 0; i--) {
+      const mine = pendingSays[i];
+      if (have.has(mine.id) || clients.has(mine.client_id)) pendingSays.splice(i, 1);
+    }
     const old = older.length ? older.filter((e) => !have.has(e.id)) : [];
     return old.length || pendingSays.length ? [...old, ...sup.entries, ...pendingSays] : sup.entries;
   }
@@ -2741,6 +2745,10 @@
     }).join("");
     if (crewHTML !== prevCrew) crew.innerHTML = crewHTML;
     renderTaskPanel();
+    const banner = $("#receipt-banner");
+    const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], esc);
+    if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
+    banner.hidden = !bannerHTML;
     let html = "", prevRole = "";
     const read = superRead.read;
     let unreadDivider = false;
@@ -2784,6 +2792,7 @@
       };
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
+        if (e.removed || e.receipt?.state === "removed") continue;
         if (e.ref === ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
         if (e.role === "event" && workerChatter(e)) continue;
         if (runs.folded.has(talkKey(e))) continue;
@@ -2808,7 +2817,7 @@
         prev = prevRole = e.role;
         const pinned = !!(e.id && pinIds.has(e.id));
         if (e.role === "user") {
-          html += talkHTML(e, { quote: quote(e), pinned, more: runMore(e) });
+          html += talkHTML(e, { quote: quote(e), pinned, more: runMore(e), receipt: receiptHTML(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
           html += talkHTML(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), more: runMore(e) });
@@ -2827,7 +2836,7 @@
             : past ? `a href="#/h/${encodeURIComponent(past.id)}" title="看它的完整记录"`
             : pane ? `a href="#/p/${encodeURIComponent(pane)}"${e.pane_id ? ' title="查看原会话"' : ""}` : "div";
           // A spawn line spins only while that worker is still at it; history stays still.
-          const w = e.tone === "spawn" ? sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.at)) : null;
+          const w = e.tone === "spawn" ? sup.workers.find((x) => x.name === e.ref && new Date(x.created_at) <= new Date(e.receipt?.received || e.at)) : null;
           const busy = w && workerBusy(w);
           const st = w && workerStatus(w);
           const stuck = w && !w.ended && st === "blocked";
@@ -2835,7 +2844,16 @@
             : { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
           // A spawn line carries its worker's state, in place of a line per change.
           const state = w ? (st === "failed" ? "失败" : w.ended ? "已结束" : st === "compacting" || st === "waiting" ? STATUS_LABEL[st] : busy ? "还在跑" : stuck ? "等你确认" : "") : "";
-          html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}"><span class="dot ${tone}"></span><span class="when">${hhmm(e.at)}</span><span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>${state ? `<span class="wstate">${state}</span>` : ""}</${tag.split(" ")[0]}>`;
+          const contents = `<span class="dot ${tone}"></span><span class="when">${hhmm(e.at)}</span>`;
+          const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
+          const workerState = state ? `<span class="wstate">${state}</span>` : "";
+          const receipt = receiptHTML(e);
+          if (receipt) {
+            const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
+            html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
+          } else {
+            html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}">${contents}${text}${workerState}</${tag.split(" ")[0]}>`;
+          }
         }
       }
     }
@@ -3583,43 +3601,118 @@
     }
   }, true);
 
+  function receiptSession(e) {
+    const r = e.receipt;
+    if (!r) return "";
+    const target = r.target || ROUTER;
+    const pane = r.pane_id || paneOf(target);
+    if (pane && find(pane)) return "#/p/" + encodeURIComponent(pane);
+    const past = target === ROUTER ? routerHist(e.at) : workerHist(target, e.at);
+    return past ? "#/h/" + encodeURIComponent(past.id) : "";
+  }
+  const receiptHTML = (e) => collieDeliveryReceipts.line(e, esc, hhmm, receiptSession(e));
+  const receiptDialog = $("#receipt-dialog");
+  const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+  const receiptActions = new Set();
+  async function onReceiptAction(ev) {
+    const b = ev.target.closest("[data-receipt-action]");
+    if (!b) return;
+    const { receiptAction: action, receiptId: id } = b.dataset;
+    const entry = id && chatEntries().find((e) => (e.id || e.client_id) === id);
+    if (action === "detail" && entry) {
+      collieDeliveryReceipts.detail(receiptDialog, entry, esc, receiptDetailTime, receiptSession(entry));
+      return;
+    }
+    if (action === "check" && entry) {
+      const href = receiptSession(entry);
+      if (href) {
+        if (receiptDialog.open) receiptDialog.close();
+        location.hash = href.slice(1);
+      }
+      return;
+    }
+    if (!entry && action !== "cancel-all" || receiptActions.has(id)) return;
+    receiptActions.add(id);
+    b.disabled = true;
+    try {
+      if (entry && !entry.id) {
+        if (action === "delete") pendingSays.splice(pendingSays.indexOf(entry), 1);
+        else await submitSuperSay(entry);
+        renderSide();
+        renderSuper();
+      } else {
+        const ids = action === "cancel-all" ? sup.offline_receipts.map((r) => r.entry_id) : [id];
+        const res = await api("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
+        const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
+        older = older.map((e) => changed.has(e.id) ? { ...e, receipt: changed.get(e.id) } : e);
+        renderSuper();
+      }
+      if (receiptDialog.open) receiptDialog.close();
+    } catch (err) {
+      toast(err.message, "attn");
+    } finally {
+      b.disabled = false;
+      receiptActions.delete(id);
+    }
+  }
+  for (const parent of [$("#super-thread"), $("#receipt-banner"), receiptDialog]) {
+    parent.addEventListener("click", onReceiptAction);
+  }
+  receiptDialog.addEventListener("click", (ev) => { if (ev.target === receiptDialog) receiptDialog.close(); });
+
+  async function submitSuperSay(mine, renderOptions) {
+    mine.client_id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    mine.pending = true;
+    mine.receipt = { state: "sending" };
+    renderSuper(renderOptions);
+    try {
+      const r = await api("/api/super/say", {
+        body: { ...mine.body, text: mine.text, client_id: mine.client_id },
+        signal: AbortSignal.timeout(60_000),
+      });
+      mine.id = r.entry;
+      mine.receipt = { state: "queued", received: new Date().toISOString() };
+    } catch (err) {
+      mine.pending = false;
+      const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
+      mine.receipt = {
+        state: rejected ? "failed" : "unknown", retry: true,
+        reason: err.code === "queue_write_failed" ? "Hub 没能保存这条消息" : rejected ? err.message : "没有收到 Hub 的确认",
+        finished: new Date().toISOString(),
+      };
+    }
+    renderSide();
+    renderSuper(renderOptions);
+  }
+
   async function sendSuper(text, re, ready = text, attachmentMachine, restore = null) {
     // The hub fills its defaults in, except files must follow the machine that has them.
     const t = targetNow(), p = target || {};
     const { model, effort } = modelNow(t);
-    // Your message shows at once; the hub's copy takes its place when it arrives.
-    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re };
+    const body = { re: re?.entry || "",
+      machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
+      kind: "kind" in p ? t.kind : "",
+      model: "model" in p || "kind" in p ? model : "",
+      effort: "effort" in p || "kind" in p ? effort : "",
+      ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, body, receipt: { state: "sending" } };
     pendingSays.push(mine);
     activeCollieRestore = null;
     renderSide();
     renderSuper(restore ? { force: true, restore } : { force: true, scrollBottom: true });
     if (!restore) markSuperRead();
-    let r;
     try {
-      text = mine.text = await ready;
-      r = await api("/api/super/say", { body: { text, re: re?.entry || "",
-      machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
-      kind: "kind" in p ? t.kind : "",
-      model: "model" in p || "kind" in p ? model : "",
-      effort: "effort" in p || "kind" in p ? effort : "",
-      ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) } });
+      mine.text = await ready;
     } catch (err) {
-      const idx = pendingSays.indexOf(mine);
-      if (idx >= 0) pendingSays.splice(idx, 1);
+      pendingSays.splice(pendingSays.indexOf(mine), 1);
       renderSide();
-      renderSuper({ force: true });
+      renderSuper();
       throw err;
     }
-    // The hub's copy may already be here (its push beat the reply): swap now.
-    mine.id = r?.entry || "";
-    if (!mine.id || sup.entries.some((e) => e.id === mine.id)) {
-      const idx = pendingSays.indexOf(mine);
-      if (idx >= 0) pendingSays.splice(idx, 1);
-      renderSide();
-      renderSuper({ force: true });
-    }
+    await submitSuperSay(mine, restore ? { restore } : undefined);
     if (!restore) markSuperRead();
-    if (!sup.router?.alive) toast("正在唤醒 Collie…");
   }
 
   async function onReplyOpt(ev) {
@@ -9889,11 +9982,11 @@
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${esc(q.text)}"><span class="re-who">${esc(q.who)}</span>${esc(plainLine(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Collie's, in the chat or in a run beside it.
-  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "" }) {
+  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${esc(fullTime(at))}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
-      return `<div class="mine${pinned ? " is-pinned" : ""}">${pinBadge}<div class="msg user" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}</div>`;
+      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
     }
     return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }

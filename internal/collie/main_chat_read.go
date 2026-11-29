@@ -17,10 +17,10 @@ type mainChatRead struct {
 }
 
 const mainChatReadKey = "main_chat_read"
-const mainChatMessages = `FROM entries WHERE thread IN ('', ?) AND data->>'role' IN ('user', 'collie')`
+const mainChatMessages = `FROM entries WHERE thread IN ('', ?) AND data->>'role' IN ('user', 'collie') AND COALESCE(data->>'removed', 0) = 0`
 
 func isMainChatMessage(e *Entry) bool {
-	return (e.Thread == mainThread || e.Thread == "") && (e.Role == "user" || e.Role == "collie")
+	return !e.Removed && (e.Thread == mainThread || e.Thread == "") && (e.Role == "user" || e.Role == "collie")
 }
 
 func chatEntryID(n int64) string {
