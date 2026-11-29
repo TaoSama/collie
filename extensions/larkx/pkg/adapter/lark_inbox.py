@@ -18,6 +18,8 @@ INBOX_READ_TTL = 10
 INBOX_READ_MAX = 64
 TOPIC_WINDOW = 50
 TOPIC_PREVIEW_REPLIES = 3
+UNCERTAIN_RECALL = "撤回结果不确定，请到飞书确认"
+RECALL_READBACK_WAITS = (0, 0.25, 0.5)
 UNCERTAIN_FORWARD = "没有收到转发回执，消息可能已经转发，请到飞书确认"
 EMOJI_KEY_MAX = 256
 READ_POOL = ThreadPoolExecutor(max_workers=8)
@@ -42,22 +44,24 @@ def require_client(adapter):
     return client
 
 
-def _request(adapter, method, data, forwarding=False):
+def _request(adapter, method, data, *, forwarding=False, uncertain_message="", client=None):
     """Decode the status before the payload so a gateway refusal can't look like success."""
     import requests
     from google.protobuf.message import DecodeError
-    client = require_client(adapter)
+    if client is None:
+        client = require_client(adapter)
     U = adapter.U
     gateway = U.gateway
     cmd, req, response = gateway.resolve_cmd(method)
     pkt = gateway.build_packet(cmd, U.ids.generate_long_request_id(), req_msg=gateway.request_from_dict(req, data))
-    uncertain = (peer.Error("uncertain", UNCERTAIN_FORWARD) if forwarding
+    uncertain_message = UNCERTAIN_FORWARD if forwarding else uncertain_message
+    uncertain = (peer.Error("uncertain", uncertain_message) if uncertain_message
                  else ValueError("飞书网关没有确认操作"))
     try:
         raw = client._gateway_post(pkt)
     except requests.exceptions.HTTPError as e:
         status = e.response.status_code if e.response is not None else 0
-        if 400 <= status < 500:
+        if 400 <= status < 500 and not (uncertain_message == UNCERTAIN_RECALL and status == 408):
             if forwarding and status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（HTTP 403）") from e
             raise ValueError("飞书拒绝操作（HTTP %s）" % status) from e
@@ -82,6 +86,15 @@ def _matches_chat(raw, chat):
     return bool(ids) and all(value == chat for value in ids)
 
 
+def recallable(adapter, raw, owner):
+    message = adapter.U.L.entities.Message
+    return (bool(owner) and str(raw.get("fromId") or "") == owner
+            and raw.get("fromType") != message.BOT
+            and raw.get("type") in (message.TEXT, message.POST)
+            and raw.get("status", message.NORMAL) in (message.NORMAL, message.MODIFIED)
+            and bool(raw_id(raw.get("id"))))
+
+
 class Inbox:
     def __init__(self, adapter):
         self.adapter = adapter
@@ -90,6 +103,8 @@ class Inbox:
         self.mru = (0, [])
         self.reads = OrderedDict()
         self.read_generation = 0
+        self.recall_pending = set()
+        self.recall_requested = set()  # A write that may have arrived is never sent again in this session.
 
     def invalidate(self, chat):
         with self.lock:
@@ -270,6 +285,8 @@ class Inbox:
         require_client(self.adapter)
         chat, mid, tid = (params.get(key) or "" for key in ("chat_id", "message_id", "thread_id"))
         action = params.get("action")
+        if action == "recall":
+            return self.recall(chat, mid)
         if action == "topic":
             return {"messages": self._cached(("comments", chat, tid, mid), lambda: self.comments(chat, tid, mid))}
         if action == "reaction":
@@ -302,6 +319,67 @@ class Inbox:
         else:
             raise ValueError("未知的飞书收件箱操作")
         return {}
+
+    def _recall_message(self, client, chat, mid):
+        reply = _request(self.adapter, "messages.PullMessagesByIdsRequest", {"messageIds": [mid]}, client=client)
+        raw = (reply.get("messages") or {}).get(mid)
+        if not raw or str(raw.get("id") or "") != mid or not _matches_chat(raw, chat):
+            raise ValueError("找不到当前会话里的这条飞书消息")
+        return raw
+
+    def recall(self, chat, mid):
+        if not raw_id(chat) or not raw_id(mid):
+            raise ValueError("消息尚未从飞书回读，暂时无法撤回")
+        adapter = self.adapter
+        client = require_client(adapter)
+        owner = str(client.auth.user_id or "")
+        history = adapter.history
+        key = (chat, mid)
+        with self.lock:
+            if key in self.recall_pending:
+                raise peer.Error("uncertain", "这条消息正在撤回，请等待飞书确认")
+            self.recall_pending.add(key)
+            already_requested = key in self.recall_requested
+
+        write_may_have_arrived = already_requested
+        try:
+            raw = self._recall_message(client, chat, mid)
+            if not owner or str(raw.get("fromId") or "") != owner:
+                raise ValueError("只能撤回本人发送的飞书消息")
+            deleted = adapter.U.L.entities.Message.DELETED
+            if raw.get("status") == deleted:
+                return {}
+            if already_requested:
+                raise peer.Error("uncertain", UNCERTAIN_RECALL)
+            if not recallable(adapter, raw, owner):
+                raise ValueError("这条飞书消息暂不可撤回")
+            if adapter.client is not client:
+                raise peer.Error("not_signed_in", "飞书登录会话已变更，请重新打开消息")
+            try:
+                _request(adapter, "messages.DeleteMessageRequest", {"id": mid},
+                         uncertain_message=UNCERTAIN_RECALL, client=client)
+            except peer.Error as err:
+                if err.code != "uncertain":
+                    raise
+            write_may_have_arrived = True
+            for delay in RECALL_READBACK_WAITS:
+                if delay:
+                    time.sleep(delay)
+                if self._recall_message(client, chat, mid).get("status") == deleted:
+                    return {}
+            raise peer.Error("uncertain", UNCERTAIN_RECALL)
+        except Exception as err:
+            if write_may_have_arrived and not isinstance(err, peer.Error):
+                log.warning("recall readback: %s", err)
+                raise peer.Error("uncertain", UNCERTAIN_RECALL) from err
+            raise
+        finally:
+            with self.lock:
+                if write_may_have_arrived:
+                    self.recall_requested.add(key)
+                self.recall_pending.remove(key)
+            history.invalidate(chat)
+            self.invalidate(chat)
 
     def prepare_reply(self, req, chat, mid, mode):
         adapter = self.adapter

@@ -2,6 +2,7 @@
 (() => {
   const { svg: ico } = window.collieIcons;
   const LIKE = "THUMBSUP";
+  const RECALL_UNCERTAIN = "撤回结果不确定，请到飞书确认";
   const HOLD_MS = 470;
   const HOLD_SLOP = 10;
   const EMOJI_FALLBACK = {
@@ -11,6 +12,7 @@
   let esc;
   const rawID = (m) => m.source_id || m.id;
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
+  const canRecall = (m) => availableMessage(m) && m.mine && m.can_recall;
   const summary = (m) => collieInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
   const title = (m) => m?.view?.title || [...summary(m)].slice(0, 48).join("") || "话题";
   const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
@@ -123,7 +125,7 @@
     const getDetail = () => hooks.detail();
     const isCurrent = () => !!convID && getDetail()?.conv?.id === convID;
     const allMessages = () => [...(topic?.msgs || []), ...(getDetail()?.msgs || [])];
-    const getMessage = (id) => allMessages().find((m) => m.id === id || rawID(m) === id);
+    const getMessage = (id) => id && allMessages().find((m) => m.id === id || rawID(m) === id);
     const rootFor = () => topic && (getMessage(rawID(topic.root)) || topic.root);
     const focusInput = () => root.querySelector("#inbox-detail [data-conv-input]")?.focus({ preventScroll: true });
     const redraw = () => hooks.draw();
@@ -169,8 +171,9 @@
         title="${esc(emojiLabel(emojis.get(key), key))}" aria-pressed="${!!target.reactions?.some((r) => r.key === key && r.mine)}">${emojiIcon(emojis.get(key), key)}</button>`;
       const heading = (text) => `<div class="lark-menu-head"><b>${text}</b><button type="button" class="icon-btn" data-lark-menu-close aria-label="关闭">${ico("x")}</button></div>`;
       const forwardTitle = target.forwardThread ? "转发话题" : "转发消息";
-      dialog.classList.toggle("forward", kind === "forward");
-      dialog.setAttribute("aria-label", kind === "menu" ? "消息操作" : kind === "emoji" ? "表情回应" : forwardTitle);
+      const recall = kind === "recall";
+      dialog.classList.toggle("forward", kind === "forward" || recall);
+      dialog.setAttribute("aria-label", kind === "menu" ? "消息操作" : kind === "emoji" ? "表情回应" : recall ? "撤回消息" : forwardTitle);
       if (kind === "menu") {
         const topicHome = d.lark.topic_mode && !topic;
         const actions = [
@@ -178,6 +181,7 @@
           ["forward", "forward", "转发"],
           ["create_topic", "file-text", "创建话题"],
           ["copy", "copy", "复制"],
+          ...(canRecall(target) ? [["recall", "undo-2", "撤回"]] : []),
         ].map(([action, icon, text]) => {
           const disabled = (action === "create_topic" && (d.conv.kind !== "group" || d.lark.topic_mode || target.thread_id)) ||
             (action === "quote" && topicHome && !isRoot(target));
@@ -190,6 +194,14 @@
         dialog.innerHTML = `${heading("表情回应")}${quick.length ? `<h3>常用表情</h3><div class="lark-menu-grid">${quick.map(pick).join("")}</div>` : ""}
           <h3>全部表情</h3><div class="lark-menu-grid">${[...emojis.keys()].map(pick).join("")}</div>
           ${emojis.size ? "" : '<p class="muted">暂时无法读取表情</p>'}`;
+      } else if (recall) {
+        const excerpt = [...summary(target)];
+        const preview = excerpt.slice(0, 100).join("") + (excerpt.length > 100 ? "…" : "");
+        dialog.innerHTML = `${heading("撤回消息")}
+          <p class="lark-recall-preview"><b>${esc(d.conv.name || d.conv.chat)}</b><br>${esc(preview)}</p>
+          <p class="form-error" role="alert" data-lark-recall-error></p>
+          <div class="lark-forward-acts"><button type="button" class="btn ghost" data-lark-menu-close>取消</button>
+          <button type="button" class="btn danger" data-lark-recall-confirm>确认撤回</button></div>`;
       } else {
         const items = hooks.convs().filter((c) => c.ext === "larkx" && c.kind !== "doc" && c.send_as !== "none");
         dialog.innerHTML = `${heading(forwardTitle)}
@@ -277,6 +289,16 @@
         if (dest) write(b, target, { action: "forward", target: dest, thread_id: target.forwardThread || undefined });
         return;
       }
+      if (b.hasAttribute("data-lark-recall-confirm")) {
+        const msg = getMessage(target?.id);
+        if (canRecall(msg) && rawID(msg) === rawID(target)) {
+          write(b, msg, { action: "recall", message_id: rawID(msg) });
+        } else {
+          close();
+          hooks.toast("这条消息暂不可撤回", "attn");
+        }
+        return;
+      }
       dispatchMenu(b.dataset.larkMenuAction);
     });
     dialog.addEventListener("change", (e) => {
@@ -297,6 +319,7 @@
     async function dispatchMenu(action) {
       if (!action || !target || !isCurrent()) return;
       if (action === "forward") { show("forward"); return; }
+      if (action === "recall") { if (canRecall(target)) show("recall"); return; }
       const msg = target;
       close();
       if (action === "copy") {
@@ -348,18 +371,19 @@
 
     async function write(b, msg, body) {
       if (!msg || !isCurrent()) return;
-      const id = convID, key = `${id}:${msg.id}:${body.action}:${body.key || ""}`;
+      const id = convID, key = `${id}:${body.message_id || msg.id}:${body.action}:${body.key || ""}`;
       if (pending.has(key)) return;
       pending.add(key);
       const inMenu = dialog.open && dialog.contains(b);
-      const forwardError = inMenu && body.action === "forward" ? dialog.querySelector("[data-lark-forward-error]") : null;
-      if (forwardError) forwardError.textContent = "";
+      const recall = body.action === "recall", forward = body.action === "forward";
+      const formError = inMenu && (recall || forward) ? dialog.querySelector(`[data-lark-${body.action}-error]`) : null;
+      if (formError) formError.textContent = "";
       hooks.busy(b);
       let sent = false;
       try {
         await hooks.action({ id, message_id: msg.id, ...body });
         sent = true;
-        if (body.action === "forward") hooks.toast("已转发");
+        if (forward) hooks.toast("已转发");
         if (convID === id && isCurrent()) {
           if (inMenu && dialog.contains(b)) close();
           topicRequest = null;
@@ -367,11 +391,12 @@
         }
       } catch (err) {
         const transportFailure = err instanceof TypeError && err.status == null;
-        const uncertain = !sent && body.action === "forward" && (err.code === "uncertain" || transportFailure);
+        const uncertain = !sent && (forward || recall) && (err.code === "uncertain" || transportFailure);
         if (uncertain && dialog.open && dialog.contains(b)) close();
-        const message = uncertain && transportFailure ? "没有收到转发回执，消息可能已经转发，请到飞书确认" : err.message;
-        if (!sent && !uncertain && forwardError && dialog.open && dialog.contains(b)) {
-          forwardError.textContent = message;
+        const fallback = recall ? RECALL_UNCERTAIN : "没有收到转发回执，消息可能已经转发，请到飞书确认";
+        const message = uncertain && transportFailure ? fallback : err.message;
+        if (!sent && !uncertain && formError && dialog.open && dialog.contains(b)) {
+          formError.textContent = message;
           if (trigger?.isConnected) fixed(dialog, trigger.getBoundingClientRect());
         } else {
           hooks.toast(message, "attn");

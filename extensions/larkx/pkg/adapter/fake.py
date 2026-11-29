@@ -41,6 +41,8 @@ class Fake:
             self._message("c_group", "9001", "今天优先回归弱网切换、识别纠错和蓝牙连接。请把复测结果补到同一条记录里。",
                           reactions=[{"key": "THUMBSUP", "count": 2, "names": ["林同学", "陈同学"], "mine": False},
                                      {"key": "HEART", "count": 3, "mine": False}]),
+            self._message("c_group", "9002", "测试：请撤回这条消息",
+                          owner=True, sender=ME, sender_name=ACCOUNT, can_recall=True),
             self._message(TOPICS, "9101", "已汇总本轮联测问题。弱网切换和蓝牙连接优先复测。",
                           view={"kind": "post", "title": "周末联测进展", "nodes": [{"kind": "text", "text": "已汇总本轮联测问题。弱网切换和蓝牙连接优先复测。"}]},
                           thread_id="9101", root_id="9101", reply_count=1, subscribed=False,
@@ -148,6 +150,15 @@ class Fake:
                     item["mine"] = active
                     if item["count"] == 0:
                         reactions.remove(item)
+            elif action == "recall":
+                if not msg or not msg["owner"]:
+                    raise lark.NotSent("只能撤回本人发送的飞书消息")
+                if (msg.get("view") or {}).get("kind") != "recalled" and not msg.get("can_recall"):
+                    raise lark.NotSent("这条飞书消息暂不可撤回")
+                text = "撤回了一条消息"
+                msg.update(text=text, preview=text, view={"kind": "recalled", "nodes": [{"kind": "text", "text": text}]})
+                msg.pop("can_recall", None)
+                msg.pop("reactions", None)
             elif action == "forward":
                 target = params["target"]
                 sent = self._message(target, "fwd_%d" % len(self.inbox), msg["text"])

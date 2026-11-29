@@ -307,19 +307,24 @@ class MessageViewTest(unittest.TestCase):
                 if method == "chats.PullChatsByIdsRequest":
                     return {"chats": {"123": {"lastVisibleMessagePosition": 3}}}
                 return {"messages": {
-                    "0": {"id": "1", "type": 4, "status": message.MODIFIED, "content": body, "createTime": 1795700000},
-                    "1": {"id": "2", "type": 4, "status": message.DELETED, "createTime": 1795700001},
+                    "0": {"id": "1", "type": 4, "status": message.MODIFIED, "fromId": "12", "content": body, "createTime": 1795700000},
+                    "1": {"id": "2", "type": 4, "status": message.DELETED, "fromId": "12", "createTime": 1795700001},
                     "2": {"id": "3", "type": 2, "status": message.DELETED, "createTime": 1795700002},
                     "3": {"id": "4", "type": 14, "status": message.DELETED, "createTime": 1795700003},
                 }}
 
         f = lark.Feishu(U, "feishu", lambda _: None)
         f.client = Client()
+        f.me = "12"
+        f.user_pictures = lambda *args: {}
+        f.user_name = lambda *args: ""
         edited, *recalled = f.history.recent("123")
         self.assertEqual(edited["text"], "编辑后的消息")
         self.assertIsNone(edited["view"])
+        self.assertTrue(edited["can_recall"])
         for row in recalled:
             with self.subTest(id=row["id"]):
+                self.assertNotIn("can_recall", row)
                 self.assertEqual(row["text"], "撤回了一条消息")
                 self.assertEqual(row["preview"], row["text"])
                 self.assertEqual(row["view"], {"kind": "recalled", "nodes": [{"kind": "text", "text": row["text"]}]})

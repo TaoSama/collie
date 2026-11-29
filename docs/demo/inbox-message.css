@@ -349,6 +349,9 @@
   border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); color: var(--fg);
   background: var(--bg-2); white-space: nowrap; font-size: var(--fs-small);
 }
+.lark-menu-actions:has([data-lark-menu-action="recall"]) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.lark-menu-actions [data-lark-menu-action="recall"] { color: var(--danger); }
+.lark-recall-preview { overflow-wrap: anywhere; }
 .lark-menu-actions button:hover:not(:disabled) { background: var(--bg-3); }
 .lark-menu-actions button:disabled { opacity: .45; cursor: default; }
 .lark-menu-actions .ico, .lark-menu-quick .ico { width: 18px; height: 18px; }
