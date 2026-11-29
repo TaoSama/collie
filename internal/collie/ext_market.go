@@ -41,16 +41,17 @@ type ExtMarketRef struct {
 	Files   map[string]string `json:"files"`             // relative path → sha256
 }
 
-// ExtMarket is one marketplace you added (kv "ext_markets"; its token is
+// ExtMarket is one configured marketplace (kv "ext_markets"; its token is
 // in COLLIE_HOME/market/secrets.json).
 type ExtMarket struct {
-	Repo    string        `json:"repo"` // owner/name
-	Ref     string        `json:"ref"`  // branch or tag, "" for the default branch
-	Name    string        `json:"name,omitempty"`
-	Commit  string        `json:"commit,omitempty"`
-	Checked time.Time     `json:"checked,omitempty"`
-	Error   string        `json:"error,omitempty"`
-	Index   []MarketEntry `json:"index,omitempty"`
+	Repo     string        `json:"repo"` // owner/name
+	Ref      string        `json:"ref"`  // branch or tag, "" for the default branch
+	Name     string        `json:"name,omitempty"`
+	Disabled bool          `json:"disabled,omitempty"`
+	Commit   string        `json:"commit,omitempty"`
+	Checked  time.Time     `json:"checked,omitempty"`
+	Error    string        `json:"error,omitempty"`
+	Index    []MarketEntry `json:"index,omitempty"`
 }
 
 // MarketEntry is one line of collie-marketplace.json.
@@ -79,21 +80,6 @@ func validRepo(r string) bool {
 	return ok && o != "" && n != "" && !strings.ContainsAny(r, " ?#@:") && strings.Count(r, "/") == 1 && !strings.Contains(r, "..")
 }
 
-func (h *extHost) markets() []ExtMarket {
-	var out []ExtMarket
-	if raw := h.store.kv("ext_markets"); raw != "" {
-		if err := json.Unmarshal([]byte(raw), &out); err != nil {
-			log.Printf("ext: markets: %v", err)
-		}
-	}
-	return out
-}
-
-func (h *extHost) saveMarkets(ms []ExtMarket) {
-	b, _ := json.Marshal(ms)
-	h.store.setKV("ext_markets", string(b))
-}
-
 func (h *extHost) marketTokens() map[string]string {
 	out := map[string]string{}
 	b, err := os.ReadFile(filepath.Join(marketDir(h.home), "secrets.json"))
@@ -112,62 +98,96 @@ func (h *extHost) addMarket(ctx context.Context, repo, ref, token string) (ExtMa
 	}
 	h.marketMu.Lock()
 	defer h.marketMu.Unlock()
-	if token != "" {
-		toks := h.marketTokens()
-		toks[repo] = token
-		if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
-			return ExtMarket{}, err
-		}
+	ms, err := h.readMarkets()
+	if err != nil {
+		return ExtMarket{}, err
 	}
-	ms := h.markets()
 	i := indexOfMarket(ms, repo)
 	if i < 0 {
 		ms = append(ms, ExtMarket{Repo: repo})
 		i = len(ms) - 1
 	}
-	ms[i].Ref = ref
-	h.readIndex(ctx, &ms[i])
-	h.saveMarkets(ms)
-	if ms[i].Error != "" {
-		return ms[i], fmt.Errorf("%s", ms[i].Error)
+	m := &ms[i]
+	if token != "" {
+		toks := h.marketTokens()
+		toks[m.Repo] = token
+		if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
+			return ExtMarket{}, err
+		}
 	}
-	return ms[i], nil
+	m.Ref = ref
+	if !m.Disabled {
+		h.readIndex(ctx, m)
+	}
+	if err := h.saveMarkets(ms); err != nil {
+		return *m, err
+	}
+	if !m.Disabled && m.Error != "" {
+		return *m, fmt.Errorf("%s", m.Error)
+	}
+	return *m, nil
 }
 
-func (h *extHost) removeMarket(repo string) {
+func (h *extHost) removeMarket(repo string) error {
 	h.marketMu.Lock()
 	defer h.marketMu.Unlock()
-	ms := h.markets()
-	if i := indexOfMarket(ms, repo); i >= 0 {
-		ms = append(ms[:i], ms[i+1:]...)
+	ms, err := h.readMarkets()
+	if err != nil {
+		return err
 	}
-	h.saveMarkets(ms)
+	i := indexOfMarket(ms, repo)
+	if i < 0 {
+		return nil
+	}
+	repo = ms[i].Repo
+	if strings.EqualFold(repo, defaultMarketRepo) {
+		if err := h.initDefaultMarket(); err != nil {
+			return err
+		}
+	}
+	if err := h.saveMarkets(append(ms[:i], ms[i+1:]...)); err != nil {
+		return err
+	}
 	toks := h.marketTokens()
-	delete(toks, repo)
-	if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
-		log.Printf("ext: market secrets: %v", err)
+	if _, ok := toks[repo]; ok {
+		delete(toks, repo)
+		if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
+			log.Printf("ext: market secrets: %v", err)
+		}
 	}
+	return nil
 }
 
 func indexOfMarket(ms []ExtMarket, repo string) int {
 	for i, m := range ms {
-		if m.Repo == repo {
+		if strings.EqualFold(m.Repo, repo) {
 			return i
 		}
 	}
 	return -1
 }
 
-// refreshMarkets reads every marketplace's index again.
-func (h *extHost) refreshMarkets(ctx context.Context) []ExtMarket {
+// refreshMarkets reads active markets, or just the default on its first visit.
+func (h *extHost) refreshMarkets(ctx context.Context, initialOnly bool) ([]ExtMarket, error) {
 	h.marketMu.Lock()
 	defer h.marketMu.Unlock()
-	ms := h.markets()
+	ms, err := h.readMarkets()
+	if err != nil {
+		return nil, err
+	}
+	if initialOnly && !defaultMarketNeedsIndex(ms) {
+		return ms, nil
+	}
 	for i := range ms {
+		if ms[i].Disabled || (initialOnly && !strings.EqualFold(ms[i].Repo, defaultMarketRepo)) {
+			continue
+		}
 		h.readIndex(ctx, &ms[i])
 	}
-	h.saveMarkets(ms)
-	return ms
+	if initialOnly && ctx.Err() != nil {
+		return ms, ctx.Err()
+	}
+	return ms, h.saveMarkets(ms)
 }
 
 // readIndex pins the ref to a commit and reads the index there.
@@ -251,16 +271,28 @@ func (h *extHost) githubLimit(ctx context.Context, repo, rest, accept string, mo
 // the commit its index was read at.
 func (h *extHost) installFromMarket(ctx context.Context, repo, id string) (*ExtManifest, error) {
 	h.marketMu.Lock()
-	ms := h.markets()
+	ms, err := h.readMarkets()
+	if err != nil {
+		h.marketMu.Unlock()
+		return nil, err
+	}
 	i := indexOfMarket(ms, repo)
 	if i < 0 {
 		h.marketMu.Unlock()
 		return nil, fmt.Errorf("没有这个市场：%s", repo)
 	}
+	if ms[i].Disabled {
+		h.marketMu.Unlock()
+		return nil, fmt.Errorf("市场已停用：%s", repo)
+	}
+	repo = ms[i].Repo
 	h.readIndex(ctx, &ms[i])
-	h.saveMarkets(ms)
 	mk := ms[i]
+	err = h.saveMarkets(ms)
 	h.marketMu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	if mk.Error != "" {
 		return nil, fmt.Errorf("%s", mk.Error)
 	}

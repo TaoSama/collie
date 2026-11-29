@@ -99,4 +99,19 @@ curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://192
   EOF
   ```
 
+## 扩展市场
+
+扩展市场把 GitHub 仓库里发布的扩展列在 Collie 中，供你浏览、安装和更新。Collie 默认添加公开市场 [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions)，使用 `main` 分支，无需 Token。
+
+1. 打开「自动化 → 接入 → 扩展市场」，找到需要的扩展，点「安装」。
+2. 回到「接入」，打开已安装的扩展，按它的说明完成配置或登录。市场发布新版后，可以在市场页点「刷新」查看更新。
+
+在市场卡片上点「停用」可以暂停读取该源和从该源安装或更新，之后可重新启用。点「移除」会从列表删除该源，后续升级也会记住这个选择。已安装的扩展可以继续使用。
+
+### 添加自己的市场
+
+如果要发布只供自己或团队使用的扩展，可以创建一个私有 GitHub 仓库。仓库根目录放 `collie-marketplace.json` 索引，各扩展可以放在 `extensions/<id>/`，每个扩展包都带 `collie-extension.json` 清单。索引示例、目录结构和 Release 包格式见 [自建扩展市场](https://github.com/TaoSama/collie-extensions/blob/main/README.md#自建扩展市场)。
+
+在「自动化 → 接入 → 扩展市场」找到「添加市场」，填仓库的 `owner/name` 和分支或标签（留空使用仓库默认分支）。在 GitHub 创建细粒度个人访问 Token，授权范围只选这个私有仓库，仓库权限给 `Contents: Read-only`。将它填入 Token 栏后，点「添加或更新」。Token 保存在 hub，运行扩展的其他电脑无需配置它。
+
 本地构建、验证和维护说明见 [CLAUDE.md](CLAUDE.md)。

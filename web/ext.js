@@ -164,7 +164,8 @@
         <span class="right ext-row-state"><span class="ext-st">${statePill(st)}${v.setting.enabled && !declarative(m) ? `<span class="ext-st-on">${esc(machineName(ms, v.setting.machine))}</span>` : ""}</span><span class="chev" aria-hidden="true">›</span></span></a>`;
     };
     const nav = (href, title, sub, icon) => `<a class="row ext-row" href="${href}">${symTile(icon)}<div><div class="meta"><b>${title}</b></div><div class="text">${esc(sub)}</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a>`;
-    const updates = (markets?.markets || []).reduce((n, mk) => n + (mk.index || []).filter((e) => mk.installed?.[e.id] && mk.installed[e.id] !== e.version).length, 0);
+    const updates = (markets?.markets || []).filter((mk) => !mk.disabled)
+      .reduce((n, mk) => n + (mk.index || []).filter((e) => mk.installed?.[e.id] && mk.installed[e.id] !== e.version).length, 0);
     const extBody = r
       ? (list.map(row).join("") || `<div class="empty-row with-ico">${ico("package")}<div>没有可用的扩展</div></div>`)
       : state.extErr
@@ -255,17 +256,18 @@
     const entry = (m, e) => {
       const have = m.installed?.[e.id], newer = have && have !== e.version;
       const state = !have ? "" : newer ? `<span class="pill info">可更新 · 已装 ${esc(have)}</span>` : `<span class="pill ok">已安装</span>`;
-      const dis = m.error ? " disabled" : "";
+      const dis = m.disabled || m.error ? " disabled" : "";
       const act = !have ? `<button class="btn small" data-market-install="${esc(e.id)}"${dis}>安装</button>`
         : newer ? `<button class="btn small primary" data-market-install="${esc(e.id)}"${dis}>更新到 ${esc(e.version)}</button>` : "";
       return `<li class="row market-entry">${entryTile(e, have)}<div><div class="meta"><b>${esc(e.name || e.id)}</b><span class="mono">${esc(e.id)} ${esc(e.version)}</span></div><div class="text">${esc(e.description || "")}</div></div><span class="right market-act">${state}${act}</span></li>`;
     };
     const market = (m) => `<div class="card market" data-market="${esc(m.repo)}">
         <div class="card-h market-h">${symTile("folder-git-2")}<div class="market-t"><b>${esc(m.name || m.repo)}</b><span class="muted mono">${esc(m.repo)}${m.ref ? "@" + esc(m.ref) : ""}${m.commit ? " · " + esc(m.commit.slice(0, 7)) : ""}</span></div>
-          ${m.error ? `<span class="pill bad">出错</span>` : `<span class="pill ok">可用</span>`}${m.has_token ? `<span class="pill plain off">有 token</span>` : ""}
+          ${m.disabled ? `<span class="pill off">已停用</span>` : m.error ? `<span class="pill bad">出错</span>` : `<span class="pill ok">可用</span>`}${m.has_token ? `<span class="pill plain off">有 token</span>` : ""}
+          <button class="btn small" data-market-disable="${!m.disabled}">${m.disabled ? "启用" : "停用"}</button>
           <button class="btn small danger" data-market-remove>移除</button></div>
-        ${m.error ? `<p class="ext-warn bad market-err">${esc(m.error)}</p>` : ""}
-        <ul class="rows">${(m.index || []).map((e) => entry(m, e)).join("") || (m.error ? "" : `<li class="empty-row">这个市场里还没有扩展</li>`)}</ul></div>`;
+        ${!m.disabled && m.error ? `<p class="ext-warn bad market-err">${esc(m.error)}</p>` : ""}
+        <ul class="rows">${(m.index || []).map((e) => entry(m, e)).join("") || (m.disabled || m.error ? "" : `<li class="empty-row">这个市场里还没有扩展</li>`)}</ul></div>`;
     const body = mr
       ? `${state.error ? `<div class="card">${errBox("刷新扩展市场失败：" + state.error, "markets")}</div>` : ""}${ms.map(market).join("") || `<div class="card"><div class="empty-row with-ico">${ico("store")}<div>还没有市场，在下面添加一个</div></div></div>`}`
       : state.error

@@ -648,6 +648,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const ghExt = { manifest: ghManifest, setting: { id: "github", enabled: true, machine: "" },
     proc: { state: "running" }, status: { state: "ok", account: "you" } };
   extData.extensions.push(ghExt);
+  const markets = [
+    { repo: ghManifest.market.repo, name: "Collie 扩展市场", ref: "main", installed: { github: ghManifest.version },
+      index: [{ id: "github", version: ghManifest.version, name: "GitHub", description: ghManifest.description }] },
+    { repo: "owner/collie-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
+      index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] },
+  ];
   const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false } };
   const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
     id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
@@ -857,8 +863,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/ext/header-status") return json({ slots: [] });
     if (p === "/api/ext/settings") { Object.assign(extData, { trigger: body.trigger ?? extData.trigger, footer: body.footer ?? extData.footer }); return json({ trigger: extData.trigger, footer: extData.footer }); }
     if (p === "/api/ext") return json(extData);
-    if (p === "/api/ext-markets") return json({ markets: [{ repo: "owner/collie-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
-      index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] }] });
+    if (p === "/api/ext-markets") return json({ markets });
+    if (p === "/api/ext-markets/state" || p === "/api/ext-markets/remove") {
+      const i = markets.findIndex((market) => market.repo === body.repo);
+      if (i >= 0) {
+        if (p.endsWith("/remove")) markets.splice(i, 1);
+        else markets[i].disabled = body.disabled;
+      }
+      return json({ markets });
+    }
     if (p === "/api/ext/wechat/avatar") {
       const v = extData.extensions.find((x) => x.manifest.id === "wechat");
       if (method === "POST" && init.body) {

@@ -97,6 +97,9 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	for _, m := range cat {
 		h.cat[m.ID] = m
 	}
+	if err := h.initDefaultMarket(); err != nil {
+		log.Printf("ext: initialize default market: %v", err)
+	}
 	h.loadMarketInstalled()
 	for _, m := range scanLocalExts(home) {
 		if h.cat[m.ID] == nil {

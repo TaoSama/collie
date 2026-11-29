@@ -106,6 +106,18 @@ test("hooksList and marketsHTML render loading skeletons and retry errors instea
   assert.match(marketsLoaded, /src="\/api\/ext\/demo-ext\/icon"/);
 });
 
+test("disabled marketplace can be enabled or removed but cannot install extensions", () => {
+  const market = { repo: "o/r", index: [{ id: "notes", version: "1.1.0" }] };
+  const active = ext.marketsHTML({ markets: [market] });
+  assert.match(active, /data-market-disable="true">停用/);
+  assert.match(active, /data-market-install="notes">安装/);
+  const disabled = ext.marketsHTML({ markets: [{ ...market, disabled: true }] });
+  assert.match(disabled, /已停用/);
+  assert.match(disabled, /data-market-disable="false">启用/);
+  assert.match(disabled, /data-market-install="notes" disabled/);
+  assert.match(disabled, /data-market-remove>移除/);
+});
+
 test("inbox search filters and highlights matches without dropping bot-chat DM exclusion", () => {
   const r = {
     trigger: "/ai",
