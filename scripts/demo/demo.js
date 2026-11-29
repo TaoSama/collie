@@ -1157,7 +1157,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/disk-scan") {
       const machine = q.get("machine") || "";
-      if (method !== "POST") return json(diskReports.get(machine) || null);
+      if (method !== "POST") {
+        const saved = diskReports.get(machine);
+        return json(saved && saved.at === q.get("known_at") ? { unchanged: true } : saved || null);
+      }
       const report = demoDiskScan(machine);
       const encode = (frame) => new TextEncoder().encode(JSON.stringify(frame) + "\n");
       return new Response(new ReadableStream({

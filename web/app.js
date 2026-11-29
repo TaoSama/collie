@@ -1746,6 +1746,42 @@
   // Older chat, loaded a page at a time when you ask: the hub only sends the
   // latest 200 lines. olderMore: whether there is more before that.
   let older = [], olderMore = null, olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
+  const HISTORY_PREFETCH_MS = 10_000;
+  function historyPrefetch() {
+    let pending;
+    function cancel() {
+      pending?.controller.abort();
+      pending = null;
+    }
+    function prime(url) {
+      if (pending?.url === url && pending.until > Date.now()) return;
+      cancel();
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(HISTORY_PREFETCH_MS)]);
+      pending = { url, controller, until: Date.now() + HISTORY_PREFETCH_MS,
+        promise: Promise.resolve().then(() => api(url, { signal })).catch((err) => {
+          if (!signal.aborted) console.debug("prefetching conversation history:", err.message);
+          return null;
+        }) };
+    }
+    function get(url) {
+      if (pending?.url === url && pending.until > Date.now()) {
+        const { promise } = pending;
+        pending = null;
+        return promise;
+      }
+      cancel();
+      return null;
+    }
+    return { prime, get, cancel };
+  }
+  const olderPrefetch = historyPrefetch(), inboxOlderPrefetch = historyPrefetch();
+  const olderPageURL = (before) => "/api/super/earlier?before=" + encodeURIComponent(before);
+  function prefetchOlder() {
+    if (view !== "collie" || !canLoadOlder() || olderBusy || olderFailedBefore) return;
+    const before = chatEntries().find((e) => e.id)?.id;
+    if (before) olderPrefetch.prime(olderPageURL(before));
+  }
   function chatEntries() {
     const have = new Set(sup.entries.map((e) => e.id));
     const clients = new Set(sup.entries.map((e) => e.client_id).filter(Boolean));
@@ -1766,9 +1802,9 @@
     const scroller = $("#super-thread").parentElement;
     let added = false;
     try {
-      let url = `/api/super/earlier?before=${encodeURIComponent(before)}`;
-      if (untilId) url += `&until=${encodeURIComponent(untilId)}`;
-      const r = await api(url);
+      const url = olderPageURL(before) + (untilId ? "&until=" + encodeURIComponent(untilId) : "");
+      const primed = olderPrefetch.get(url);
+      const r = (primed && await primed) || await api(url);
       const batch = r.entries || [];
       if (batch.length) {
         const seen = new Set(older.map((x) => x?.id));
@@ -3053,7 +3089,10 @@
     };
     sc?.addEventListener("scroll", () => {
       updateSuperJump();
-      if (performance.now() < userScrollUntil && performance.now() >= programmaticScrollUntil) markSuperRead();
+      const now = performance.now();
+      if (now < programmaticScrollUntil || now >= userScrollUntil) return;
+      if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) prefetchOlder();
+      markSuperRead();
     }, { passive: true });
     sc?.addEventListener("wheel", (e) => {
       manualScroll();
@@ -4186,9 +4225,15 @@
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs || msgs._bound) return;
     msgs._bound = true;
+    let historyIntentUntil = 0;
+    for (const event of ["wheel", "touchmove", "keydown", "pointerdown"]) {
+      msgs.addEventListener(event, () => { historyIntentUntil = performance.now() + 1200; }, { passive: true });
+    }
     msgs.addEventListener("scroll", () => {
       syncConvJumps();
       scheduleInboxReads();
+      const now = performance.now();
+      if (now < historyIntentUntil && now >= programmaticScrollUntil) prefetchInboxOlder(msgs);
     }, { passive: true });
     if (inboxNeedBottom) {
       inboxNeedBottom = false;
@@ -4220,6 +4265,7 @@
         appUnread: prevConv.app_unread, base: prevConv.read_base } : null;
       inboxLark.reset(id);
       resetInboxReads();
+      inboxOlderPrefetch.cancel();
       inboxOlder = inboxDetail?.history ? { ...inboxDetail.history, pages: [] } : null;
       inboxTopicDrafts.clear();
       inboxTopicContext = "";
@@ -4264,6 +4310,7 @@
     inboxCur = ""; inboxDetail = inboxPreview = null; inboxCfgOpen = false; inboxSentBanner = ""; inboxDraft = null; inboxInput = "";
     inboxLark.reset();
     resetInboxReads();
+    inboxOlderPrefetch.cancel();
     inboxOlder = null;
     inboxTopicDrafts.clear();
     inboxTopicContext = "";
@@ -5407,6 +5454,16 @@
     }) : "";
     u.jump = false;
   }
+  const inboxHistoryURL = (id, before) => "/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(before);
+  function prefetchInboxOlder(list) {
+    if (!inboxCur || !inboxOlder?.next || inboxOlder.loading || inboxOlder.error) return;
+    const more = list.querySelector("[data-inbox-older]");
+    if (!more) return;
+    const button = more.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+    if (button.bottom >= viewport.top - list.clientHeight && button.top <= viewport.bottom + list.clientHeight) {
+      inboxOlderPrefetch.prime(inboxHistoryURL(inboxCur, inboxOlder.next));
+    }
+  }
   async function loadInboxOlder() {
     const history = inboxOlder, id = inboxCur;
     if (!history?.next || history.loading || !inboxDetail) return;
@@ -5416,7 +5473,8 @@
     history.error = "";
     drawAuto(autoData.inbox, null, true);
     try {
-      const page = await api("/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(history.next));
+      const url = inboxHistoryURL(id, history.next), primed = inboxOlderPrefetch.get(url);
+      const page = (primed && await primed) || await api(url);
       if (inboxCur !== id || inboxOlder !== history) return;
       history.next = page.history?.next || "";
       history.pages = collieInboxHistory.merge(page.msgs || [], history.pages);
@@ -5463,6 +5521,7 @@
         if (inboxDetails.size > INBOX_DETAIL_CACHE_SIZE) inboxDetails.delete(inboxDetails.keys().next().value);
       }
       if (!inboxOlder?.paged && !inboxOlder?.loading && !d.history_unavailable && inboxOlder?.next !== d.history?.next) {
+        inboxOlderPrefetch.cancel();
         inboxOlder = d.history ? { ...d.history, pages: [] } : null;
       } else if (inboxOlder?.paged) {
         inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, inboxDetail?.msgs || []);
@@ -7300,14 +7359,21 @@
     }
     markTab("#dev-tabs", devTab);
     clearInterval(devTimer);
-    if (restore) restoreSimpleScroll($("#devices-body"), restore);
+    const body = $("#devices-body");
+    if (lastDevices && Date.now() - lastDevicesAt < DEVICE_PREVIEW_MS) {
+      drawDevicesBody(body, DEV_VIEW[devTab](lastDevices), lastDevices);
+    } else {
+      drawDevicesBody(body, '<div class="card"><p class="fv-note" role="status">正在读取设备…</p></div>');
+    }
+    if (restore) restoreSimpleScroll(body, restore);
     loadDevices(restore);
     devTimer = setInterval(() => loadDevices(), 5000);
   }
 
   async function newCode(kind) {
+    const active = pairing;
     const r = await api("/api/pair/new", { body: { kind } });
-    pairing[kind] = { code: r.code, expires: new Date(r.expires).getTime() };
+    if (pairing === active) pairing[kind] = { code: r.code, expires: new Date(r.expires).getTime() };
     return r;
   }
 
@@ -7815,7 +7881,7 @@
       const addrs = r.addresses || [];
       if (!addrs.includes(devAddr)) devAddr = addrs[0] || location.origin;
       const fresh = (k) => pairing[k] && pairing[k].expires - Date.now() > 15000;
-      const pb = pairing.browser;
+      const pb = fresh("browser") ? pairing.browser : null;
       const phoneURL = pb ? `${devAddr}/?pair=${pb.code}` : "";
       const pm = fresh("machine") ? pairing.machine : null;
       const nodeCmd = pm ? `collie node --hub ${devAddr} --code ${pm.code}` : "";
@@ -7829,7 +7895,7 @@
           <div class="card-h">${cardTitle("smartphone", "连接手机或平板")}</div>
           <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="/api/qr?text=${encodeURIComponent(phoneURL)}">` : ""}</div>
           <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。<b>${pb ? left(pb) : ""}</b> 内有效，只能用一次。</p>
-          <div class="code"><span>${esc(phoneURL)}</span><button class="icon-btn" data-copy="${esc(phoneURL)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          <div class="code"><span>${esc(phoneURL)}</span><button class="icon-btn" data-copy="${esc(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
           ${addrSel}
         </div>
 
@@ -7846,30 +7912,61 @@
       </div>`;
   }
 
-  let devSeq = 0;
+  const DEVICE_PREVIEW_MS = 30_000;
+  let devSeq = 0, lastDevicesAt = 0, deviceListRequest, browserCodeRequest;
+  function deviceList() {
+    if (!deviceListRequest) {
+      const request = api("/api/devices").finally(() => {
+        if (deviceListRequest === request) deviceListRequest = null;
+      });
+      deviceListRequest = request;
+    }
+    return deviceListRequest;
+  }
+  function browserCode() {
+    if (pairing.browser?.expires - Date.now() > 15000) return null;
+    if (!browserCodeRequest) {
+      const request = newCode("browser").finally(() => {
+        if (browserCodeRequest === request) browserCodeRequest = null;
+      });
+      browserCodeRequest = request;
+    }
+    return browserCodeRequest;
+  }
   async function loadDevices(restore = null) {
     const seq = ++devSeq, tab = devTab, body = $("#devices-body");
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
-    let r = null;
+    const listing = deviceList();
+    const code = (tab === "connect" ? browserCode() : null)?.catch((err) => {
+      if (err.message !== "unauthorized") console.warn("loading device pairing code:", err);
+    });
+    const current = () => seq === devSeq && view === "devices" && devTab === tab;
+    let r;
     try {
-      r = await api("/api/devices");
-      const pb = pairing.browser;
-      if (tab === "connect" && !(pb && pb.expires - Date.now() > 15000)) await newCode("browser").catch(() => {});
+      r = await listing;
     } catch (err) {
-      if (seq === devSeq && view === "devices") drawDevicesBody(body, `<p class="panel-intro">${esc(err.message)}</p>`);
+      if (current()) drawDevicesBody(body, `<p class="panel-intro">${esc(err.message)}</p>`);
       return;
     }
-    // An answer for a tab since left, or a page since closed, draws nothing.
-    if (seq !== devSeq || view !== "devices") return;
-    if (r) lastDevices = r;
+    if (!current()) return;
+    lastDevices = r;
+    lastDevicesAt = Date.now();
     if (tab === "machines" && Date.now() - sysmAt > 9000) pollSysmon(["", ...r.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)]);
-    const keepOpen = (pickOpen && pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
-    if (keepOpen) return; // don't redraw under an open select or a half-typed form
-    const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
-    drawDevicesBody(body, DEV_VIEW[tab](r), r);
-    document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+    const draw = () => {
+      if (!current()) return;
+      const keepOpen = (pickOpen && pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
+      if (keepOpen) return;
+      const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
+      drawDevicesBody(body, DEV_VIEW[tab](r), r);
+      document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+    };
+    draw();
     if (restore) restoreSimpleScroll(body, restore);
     else if (keepTop && !keepTop.atBottom) { markProgrammaticScroll(); body.scrollTop = keepTop.scrollTop; }
+    if (code) {
+      await code;
+      if (pairing.browser) draw();
+    }
   }
 
   $("#devices-body").addEventListener("change", (e) => {
@@ -12733,6 +12830,11 @@
   }
   async function dropSnap(all) {
     store.del(SNAP_KEY);
+    olderPrefetch.cancel();
+    inboxOlderPrefetch.cancel();
+    devSeq++;
+    lastDevices = deviceListRequest = browserCodeRequest = null;
+    pairing = { browser: null, machine: null };
     inboxDetails.clear();
     inboxLoading = null;
     inboxDetail = inboxPreview = null;
