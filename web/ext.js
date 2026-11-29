@@ -187,6 +187,27 @@
   // icon: an extension's page leads with its icon, the name and version beside it.
   const pageHead = (title, sub = "", icon = "") => `<div class="sub-head"><a class="sub-back" href="#/auto" data-sub-back aria-label="返回接入">‹ 接入</a>${icon ? `<div class="ext-head">${icon}<div><h3>${title}</h3>${sub}</div></div>` : `<h3>${title}</h3>${sub}`}</div>`;
 
+  function botProfile(v) {
+    const m = v.manifest;
+    if (!v.setting.enabled || v.status?.state !== "ok" ||
+      !m.contributes?.connector?.capabilities?.includes("bot_profile")) return "";
+    const portal = '<a href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">飞书开放平台</a>';
+    const heading = `<div class="card-h">${cardTitle("bot", "机器人资料")}</div>`;
+    if (v.status.detail?.profile_editable === false) {
+      return `<section class="card">${heading}<div class="form"><p class="ext-desc">扫码应用的名称和头像可在创建时预填。已创建的应用请在${portal}查看是否可编辑。</p></div></section>`;
+    }
+    return `<section class="card" data-ext="${esc(m.id)}">${heading}
+      <form class="form" data-bot-profile>
+        <div class="set-grid">
+          <label>机器人名称<input name="name" maxlength="64" autocomplete="off" placeholder="留空保留现有名称"><small>更新飞书应用的简体中文名称。</small></label>
+          <label>头像<input name="avatar" type="file" accept="image/png,image/jpeg"><small>PNG 或 JPEG，宽高均大于 240 像素，最多 2 MiB。</small></label>
+        </div>
+        <p class="ext-desc">支持开发者后台创建并已开通「修改应用信息」权限的自建应用。保存后在${portal}提交发布，审核通过后生效。</p>
+        <div class="form-actions"><button class="btn small">保存资料</button></div>
+      </form>
+    </section>`;
+  }
+
   // One extension's page: its state and the one thing to do next on top.
   function extPage(v, r, qr, inbox, state = {}) {
     if (!v) {
@@ -212,6 +233,7 @@
         ${machineNote}
         ${loginPanel(v, qr)}
       </div></div>
+      ${botProfile(v)}
       ${m.id === "github" ? collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v)}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>

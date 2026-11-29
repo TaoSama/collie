@@ -4530,7 +4530,7 @@
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
       resumeLogin();
-      if ($("#auto-body .ext-config.dirty")) return;
+      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty")) return;
       drawAuto(autoData[sources[0]], rest);
     };
     if (tab === "hooks" && !sub && !autoData.markets && !autoInflight.markets) {
@@ -5273,6 +5273,34 @@
   $("#auto-body").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
+    if (f.hasAttribute("data-bot-profile")) {
+      const btn = f.querySelector("button");
+      if (btn.disabled) return;
+      const data = new FormData(f);
+      const name = String(data.get("name") || "").trim(), avatar = data.get("avatar");
+      if (!name && !avatar?.size) { toast("请填写机器人名称或选择头像", "attn"); return; }
+      if (avatar?.size > 2 * 1024 * 1024) { toast("头像不能超过 2 MiB", "attn"); return; }
+      if (!avatar?.size) data.delete("avatar");
+      const id = f.closest("[data-ext]").dataset.ext;
+      f.classList.add("dirty");
+      const controls = f.querySelectorAll("input, button");
+      controls.forEach((control) => { control.disabled = true; });
+      busy(btn, true, "保存中…");
+      try {
+        const res = await fetch(`/api/ext/${encodeURIComponent(id)}/bot-profile`, { method: "POST", body: data, credentials: "same-origin" });
+        if (res.status === 401) { showLogin(); throw new Error("登录已过期"); }
+        const result = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(result.error || res.statusText);
+        f.reset();
+        f.classList.remove("dirty");
+        toast("资料已保存，请到飞书开放平台提交发布");
+      } catch (err) { toast(err.message, "attn"); }
+      finally {
+        busy(btn, false, "保存资料");
+        controls.forEach((control) => { control.disabled = false; });
+      }
+      return;
+    }
     try {
       if (f.id === "timer-form") {
         const r = timerSpec(f);
@@ -6030,6 +6058,7 @@
   // A setting changed and not yet saved: the save button says so, and the
   // page is not redrawn under it.
   $("#auto-body").addEventListener("input", (e) => {
+    e.target.closest("[data-bot-profile]")?.classList.add("dirty");
     if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
     if (e.target.matches("[data-inbox-search]")) setInboxQuery(e.target.value);
     if (e.target.matches("[data-conv-input]")) {
