@@ -52,31 +52,14 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 }
 
 func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
-	if !blocked && sp.workerWaiting(ctx, w) {
-		return
-	}
-	// The human chose to bypass permissions in settings, so a worker's
-	// "trust this folder?" (the folder Collie started it in) isn't theirs to
-	// click. Anything else still goes to them.
-	sp.mu.Lock()
-	ask := sp.st.Settings.AskPermissions || w.Restricted
-	sp.mu.Unlock()
-	if blocked && !ask && sp.answerTrust(ctx, w.PaneID, w.Cwd) {
-		sp.mu.Lock()
-		sp.noteAnsweredLocked(w)
-		sp.mu.Unlock()
-		log.Printf("worker %s: trusted its folder %s", w.Name, w.Cwd)
-		return
-	}
-	var dialog *Approval
 	if blocked {
-		if screen, err := sp.s.herdr.ReadAsk(ctx, w.PaneID); err == nil {
-			if a, ok := visibleApproval(screen); ok {
-				dialog = &a
-			}
-		}
+		sp.workerDialog(ctx, w)
+		return
 	}
-	if w.Conv != "" && !blocked && sp.s.ext != nil {
+	if sp.workerWaiting(ctx, w) {
+		return
+	}
+	if w.Conv != "" && sp.s.ext != nil {
 		sp.mu.Lock()
 		trigger := w.ConvTrigger
 		sp.mu.Unlock()
@@ -108,23 +91,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	summary := sp.lastAssistant(ctx, w)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if blocked {
-		last := sp.lastAskLocked(w.PaneID)
-		decision := sp.addAskLocked(w, dialog)
-		if strings.HasPrefix(w.Thread, larkBotSource+":") {
-			if sp.s.ext != nil && w.ConvTrigger != "" && (last == nil || last.ID != decision) {
-				go func(thread, trigger string) {
-					if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
-						log.Printf("lark-bot: queue decision %s: %v", decision, err)
-					}
-				}(w.Thread, w.ConvTrigger)
-			}
-			return
-		}
-		sp.ingestLocked("worker", w.Thread, w.Name,
-			fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `collie answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), w.Name), "", "", w.Name)
-		return
-	}
 	if w.Ended {
 		return
 	}
@@ -146,6 +112,68 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		fmt.Sprintf("worker %s finished a turn.%s Last message:\n%s", w.Name, resumedNote(w.Resumed), summary), "", "", w.Name)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+}
+
+// workerDialog runs for each blocked observation. The live menu, not the
+// herdr status edge, tells us whether there is a new decision to handle.
+func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
+	sp.mu.Lock()
+	pane, dir := w.PaneID, w.Cwd
+	sp.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var dialog *Approval
+	var sig, summary string
+	if screen, err := sp.s.herdr.ReadAsk(ctx, pane); err == nil {
+		a, visible := visibleApproval(screen)
+		summary = clip(a.Screen, 1200)
+		if visible {
+			dialog, sig = &a, askSig(a)
+		}
+	}
+
+	sp.mu.Lock()
+	if !sp.workerDialogCurrentLocked(w, pane) {
+		sp.mu.Unlock()
+		return
+	}
+	if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
+		if sig == "" || last.Ask.Sig == sig {
+			sp.mu.Unlock()
+			return // same decision, or the next frame is still drawing
+		}
+		sp.settleAskLocked(pane, "", "")
+	}
+	auto := !sp.st.Settings.AskPermissions && !w.Restricted && w.cwdFallback == ""
+	sp.mu.Unlock()
+	if auto && dialog != nil && sp.answerTrust(ctx, pane, dir, *dialog) {
+		return
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if !sp.workerDialogCurrentLocked(w, pane) {
+		return
+	}
+	last := sp.lastAskLocked(pane)
+	decision := sp.addAskLocked(w, dialog)
+	if strings.HasPrefix(w.Thread, larkBotSource+":") {
+		if sp.s.ext != nil && w.ConvTrigger != "" && (last == nil || last.ID != decision) {
+			go func(thread, trigger string) {
+				if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
+					log.Printf("lark-bot: queue decision %s: %v", decision, err)
+				}
+			}(w.Thread, w.ConvTrigger)
+		}
+		return
+	}
+	sp.ingestLocked("worker", w.Thread, w.Name,
+		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `collie answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), w.Name), "", "", w.Name)
+}
+
+func (sp *Super) workerDialogCurrentLocked(w *Worker, pane string) bool {
+	return sp.st.Workers[w.Name] == w && !w.Ended && w.PaneID == pane && w.Status == "blocked" &&
+		!sp.answering[pane] && time.Since(sp.lastAnswer[pane]) >= dialogRedraw
 }
 
 func (sp *Super) clearConvTrigger(w *Worker, trigger string) {

@@ -78,9 +78,10 @@ type Worker struct {
 	CompletionSeq uint64 `json:"completion_seq,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.
-	Conv        string `json:"conv,omitempty"`
-	ConvTrigger string `json:"conv_trigger,omitempty"`
-	Restricted  bool   `json:"restricted,omitempty"`
+	Conv             string `json:"conv,omitempty"`
+	ConvTrigger      string `json:"conv_trigger,omitempty"`
+	Restricted       bool   `json:"restricted,omitempty"`
+	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
 	DraftTrigger string `json:"draft_trigger,omitempty"`
 	// cwdFallback says the asked-for directory wasn't there, so it started in

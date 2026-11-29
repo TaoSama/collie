@@ -160,7 +160,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if def {
 		aliasName = sp.st.Settings.WorkerAlias
 	}
-	if spec.Alias != nil {
+	if spec.Restricted {
+		aliasName = ""
+	} else if spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
 	if def && aliasName == sp.st.Settings.WorkerAlias {
@@ -179,6 +181,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	ask := sp.st.Settings.AskPermissions || spec.Restricted
 	sp.mu.Unlock()
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
+	if spec.Restricted {
+		wargs = append(wargs, restrictedWorkerArgs(kinds[kind])...)
+	}
 
 	// started answers whoever is still waiting on the spawn (superSpawn waits
 	// a few seconds): a failure it hears it can say at once, as the spawn's
@@ -247,6 +252,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 			return
 		}
+		w.RestrictedLaunch = spec.Restricted
 		w.Status = "idle"
 		if blocked {
 			w.Status = "blocked"

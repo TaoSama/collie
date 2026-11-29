@@ -196,13 +196,18 @@ func (sp *Super) tick(parent context.Context) {
 	sp.mu.Unlock()
 
 	// Worker completion summaries need file/screen IO: do it outside the lock.
+	var dialogs sync.WaitGroup
 	for _, f := range fin {
-		if f.draft != "" {
+		switch {
+		case f.blocked:
+			dialogs.Go(func() { sp.workerSettled(ctx, f.w, true) })
+		case f.draft != "":
 			sp.finishDraftTurn(ctx, f.w, f.draft, f.interrupted)
-		} else {
-			sp.workerSettled(ctx, f.w, f.blocked)
+		default:
+			sp.workerSettled(ctx, f.w, false)
 		}
 	}
+	dialogs.Wait()
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
 	}

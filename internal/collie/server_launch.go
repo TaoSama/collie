@@ -205,6 +205,15 @@ func (s *Server) herdrStart(ctx context.Context, paneID, name, herdrKind string,
 
 // listDirs powers the directory picker in the launcher.
 func (s *Server) listDirs(w http.ResponseWriter, r *http.Request) {
+	if dir := r.URL.Query().Get("canonical"); filepath.IsAbs(dir) {
+		real, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"canonical": real})
+		return
+	}
 	dir, err := resolveDir(s.home, r.URL.Query().Get("path"))
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})

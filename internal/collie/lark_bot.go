@@ -95,7 +95,7 @@ func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
 	c, ok := sp.s.ext.store.conv(id)
 	w := sp.st.Workers[target]
 	return ok && w != nil && w.Conv == c.convKey(topicOf(t.Thread)) &&
-		w.Thread == t.Thread && w.Machine == sp.s.ext.convMachine(larkBotID) && (c.Kind != chatGroup || w.hasRestrictedDir())
+		w.Thread == t.Thread && w.Machine == sp.s.ext.convMachine(larkBotID) && (c.Kind != chatGroup || w.hasRestrictedLaunch())
 }
 
 func (m *ExtManifest) hostCapabilities() []string {

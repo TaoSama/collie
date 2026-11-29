@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,24 +39,59 @@ func TestTrustAgyFolder(t *testing.T) {
 	}
 }
 
-func TestTrustDialogFor(t *testing.T) {
-	claude := " Accessing workspace:\n\n /data00/home/u/agent-workspace   \n\n Quick safety check: Is this a project you created or one you trust?\n ❯ 1. Yes, I trust this folder\n   2. No, exit\n Enter to confirm · Esc to cancel"
-	if !trustDialogFor(claude, "/home/u/agent-workspace", "~/agent-workspace") {
-		t.Error("trust dialog for a symlinked folder not recognised")
+func TestTrustAgyConcurrentFolders(t *testing.T) {
+	home := t.TempDir()
+	const launches = 12
+	start := make(chan struct{})
+	errs := make(chan error, launches)
+	for i := range launches {
+		go func() {
+			<-start
+			errs <- trustAgyFolder(home, filepath.Join(home, fmt.Sprint(i)))
+		}()
 	}
-	if trustDialogFor(claude, "/home/u/other", "~/other") {
-		t.Error("trust dialog for another folder answered")
+	close(start)
+	for range launches {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
 	}
-	hooks := "Hooks need review\n 4 hooks are new or changed.\n Hooks can run outside the sandbox after you trust them.\n› 1. Review hooks\n  2. Trust all and continue"
-	if trustDialogFor(hooks, "/home/u/agent-workspace", "~/agent-workspace") {
-		t.Error("hooks review taken as a folder trust dialog")
+	var got struct{ TrustedWorkspaces []string }
+	b, err := os.ReadFile(agySettings(home))
+	if err != nil {
+		t.Fatal(err)
 	}
-	codex := "Folder access\n  /Users/u/agent-workspace/collie\n  Trust this folder?\n› 1. Trust and continue\n  2. Back to Agent Command Center\n  enter continue · esc back"
-	if !trustDialogFor(codex, "/Users/u/agent-workspace/collie", "~/agent-workspace/collie") {
-		t.Error("codex trust dialog not recognised")
+	if err := json.Unmarshal(b, &got); err != nil || len(got.TrustedWorkspaces) != launches {
+		t.Fatalf("lost concurrent trust entries: %s, %v", b, err)
 	}
-	if !isTrustChoice("Yes, I trust this folder") || !isTrustChoice("Trust and continue") || isTrustChoice("Trust all and continue") || isTrustChoice("No, exit") {
-		t.Error("isTrustChoice mismatch")
+}
+
+func TestTrustDirOnTarget(t *testing.T) {
+	targetHome := t.TempDir()
+	real := filepath.Join(t.TempDir(), "project")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(targetHome, "project")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	node := (&Server{home: targetHome, node: true}).NodeRoutes()
+	h, m := remoteNode(t, newFakeHerdr(t), node, true)
+	m.Home = targetHome
+	s := &Server{herdr: h}
+	for _, tc := range []struct {
+		shown string
+		want  bool
+	}{
+		{"~/project", true},
+		{real, true},
+		{"/another/project", false},
+		{link + "-other", false},
+	} {
+		if got := s.matchesTrustDir(t.Context(), m.ID, link, tc.shown); got != tc.want {
+			t.Errorf("matchesTrustDir(%q) = %v, want %v", tc.shown, got, tc.want)
+		}
 	}
 }
 

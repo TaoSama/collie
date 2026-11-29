@@ -50,7 +50,7 @@ type Super struct {
 	handover       *handover            // set while the router writes its memory before a fresh session
 	dream          *dreamRun            // set while Collie sleeps and a dream session tidies its memory
 	wb             *workbench           // the workbench: modules the human pins, and what agents may read of them
-	lastTrust      map[string]time.Time // pane → when its trust dialog was last answered
+	lastTrust      map[string]string    // pane → most recently submitted trust dialog signature
 	lastAnswer     map[string]time.Time // pane → when a dialog there was just answered
 	lastScreen     map[string]screenMark
 	transcripts    map[string]*transcript
