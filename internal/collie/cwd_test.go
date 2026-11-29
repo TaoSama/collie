@@ -184,6 +184,7 @@ func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
 		{"offline", "project", "/api/agents", "", "不在线", nil, 503},
 		{"older", "project", "/api/agents", nodeLaunchAgentPath, "需要更新 Collie", legacy, 502},
 		{"older-home", "~", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
+		{"older-home-slash", "~/", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"older-blank", "", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
 		{"business-not-found", "project", "/api/agents", nodeLaunchAgentPath, "workspace not found", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]string{"error": "workspace not found"})

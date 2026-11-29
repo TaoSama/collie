@@ -83,7 +83,7 @@ func launchDir(home, p string) (string, error) {
 // checkedLaunchDir keeps blank and home launches compatible with older nodes.
 func checkedLaunchDir(require bool, dir string) bool {
 	dir = strings.TrimSpace(dir)
-	return require && dir != "" && dir != "~"
+	return require && dir != "" && dir != "~" && dir != "~/"
 }
 
 // orHome keeps a directory resolveDir couldn't find from stopping anything:
