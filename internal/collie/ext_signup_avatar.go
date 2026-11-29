@@ -59,6 +59,7 @@ func (s *signupAvatarStore) bind(token, ext, step string, ttl int) bool {
 	if e == nil || !time.Now().Before(e.until) {
 		return false
 	}
+	s.removeBoundLocked(ext, "", token)
 	e.ext, e.step = ext, step
 	if ttl > 0 && ttl < int(signupAvatarTTL/time.Second) {
 		delay := time.Duration(ttl) * time.Second
@@ -95,8 +96,18 @@ func (s *signupAvatarStore) removeStep(ext, step string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.removeBoundLocked(ext, step, "")
+}
+
+func (s *signupAvatarStore) removeExtension(ext string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.removeBoundLocked(ext, "", "")
+}
+
+func (s *signupAvatarStore) removeBoundLocked(ext, step, keep string) {
 	for token, e := range s.byToken {
-		if e.ext == ext && e.step == step {
+		if token != keep && e.ext == ext && (step == "" || e.step == step) {
 			e.timer.Stop()
 			delete(s.byToken, token)
 		}

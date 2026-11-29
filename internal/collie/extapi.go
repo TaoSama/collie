@@ -183,6 +183,9 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Enabled != nil {
+		if !set.Enabled {
+			s.signupAvatars.removeExtension(id)
+		}
 		s.sup.wb.refreshIndex()
 		if id == featureWorkbench {
 			s.workbenchToggled()
@@ -242,7 +245,9 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentSte
 		writeJSON(w, 502, body)
 		return
 	}
-	if step.Done || step.RegistrationComplete || step.Kind != "qr" {
+	if currentStep == "" && (avatarToken == "" || step.Kind != "qr") {
+		s.signupAvatars.removeExtension(id)
+	} else if step.Done || step.RegistrationComplete || step.Kind != "qr" {
 		s.signupAvatars.removeStep(id, currentStep)
 	}
 	res := map[string]any{"step": step}
