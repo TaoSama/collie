@@ -120,14 +120,7 @@ func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEn
 				if ctx.Err() != nil {
 					return
 				}
-				walk := diskWalk{ctx: ctx, scope: s, job: job, next: time.Now().Add(diskWorkerTick)}
-				walk.sample = func() {
-					updates <- walk.update(worker, false)
-				}
-				s.slots <- struct{}{}
-				walk.run()
-				<-s.slots
-				updates <- walk.update(worker, true)
+				s.runJob(ctx, worker, job, updates)
 			}
 		})
 	}
@@ -177,6 +170,8 @@ type diskWalk struct {
 	base    string
 	folder  *diskFolder
 	bulk    bool
+	task    *diskTask
+	holding bool // whether the walker holds a scope slot
 	entry   diskEntry
 	counts  diskReport
 	next    time.Time
@@ -200,8 +195,12 @@ func diskRelativePath(path, root string) (string, bool) {
 
 func (w *diskWalk) run() {
 	path := w.job.path
-	w.rootDir, w.base = w.scope.dir, w.scope.mounts.home
 	private := privateDiskPath(path)
+	if diskPathStalled(path) {
+		w.counts.skip(path, errDiskStalled, private)
+		return
+	}
+	w.base = w.scope.mounts.home
 	if rel, inside := diskRelativePath(path, w.base); inside {
 		parent, name := filepath.Split(rel)
 		dir, err := openDiskParent(w.rootDir, strings.TrimSuffix(parent, string(filepath.Separator)), w.scope.dev)
@@ -309,7 +308,9 @@ func (w *diskWalk) collectChild(dir *os.File, folder *diskFolder, depth int, nam
 	if w.ctx.Err() != nil {
 		return false
 	}
-	if time.Now().After(w.next) {
+	now := time.Now()
+	w.alive(now)
+	if now.After(w.next) {
 		w.tick()
 	}
 	path := filepath.Join(folder.Path, name)
@@ -347,6 +348,10 @@ func (w *diskWalk) collectChild(dir *os.File, folder *diskFolder, depth int, nam
 func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFolder, private bool, info *unix.Stat_t, depth int) (diskEntry, bool) {
 	next := &diskFolder{diskEntry: diskEntryForStat(path, info), private: private}
 	if diskDataless(info) {
+		return next.entry(), true
+	}
+	if diskPathStalled(path) {
+		w.counts.skip(path, errDiskStalled, private)
 		return next.entry(), true
 	}
 	dir, err := openDiskChild(parent, name)
@@ -448,9 +453,11 @@ func diskEntryForStat(path string, info *unix.Stat_t) diskEntry {
 	return diskEntry{Name: filepath.Base(path), Path: path, Bytes: uint64(info.Blocks) * 512, Modified: info.Mtim.Sec, Dir: diskIsDir(info)}
 }
 
+var diskOpenat = unix.Openat // Replaced in tests to simulate a blocked open.
+
 // Only names from ReadDir or the fixed root list reach this function.
 func openDiskChild(parent *os.File, name string) (*os.File, error) {
-	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	fd, err := diskOpenat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}

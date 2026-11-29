@@ -45,6 +45,7 @@ func TestDiskScanForkMatchesSequentialWalk(t *testing.T) {
 		}
 		if slots != nil {
 			slots <- struct{}{} // The walker's own slot.
+			walk.holding = true
 		}
 		walk.walk(dir, folder, 0, info.Ino)
 		if slots != nil && len(slots) != 1 {
@@ -79,7 +80,7 @@ func TestDiskScanSamplesIncludeUnjoinedForks(t *testing.T) {
 	for _, private := range []bool{false, true} {
 		parent := &diskFolder{diskEntry: diskEntry{Name: "home", Path: "/home", Dir: true}}
 		child := &diskFolder{diskEntry: diskEntry{Name: "large", Path: "/home/large", Dir: true}, private: private}
-		fork := &diskFork{folder: child}
+		fork := &diskTask{folder: child}
 		fork.publish(diskEntry{Name: "large", Path: "/home/large", Bytes: 4096, Dir: true}, diskReport{Files: 3})
 		parent.forks = append(parent.forks, fork)
 

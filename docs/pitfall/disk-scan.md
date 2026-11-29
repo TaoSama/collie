@@ -18,3 +18,12 @@
 - dataless 目录（被 iCloud 或其他文件提供者移出的目录）不要打开：读它的目录项会让提供者把内容下载回来。
 
 自己写的基准跑出来的数字，与 collie node（launchd 拉起）的实际表现可能差好几倍。比较前后版本时，要在同一台机器、同一种启动方式下对比。
+
+## 隐私授权弹窗会让读取一直卡住
+
+launchd 拉起的 collie 第一次读到受 TCC 保护的目录（Desktop、Documents、Downloads、Pictures、Music、Movies、iCloud Drive、照片、其他 App 的容器）时，macOS 会弹授权框，open 要等人点完才返回，可能卡上几分钟。2026-11-29 上线 v2026.1129.43 后，扫描第一次走到这些目录，macpro 上 node 卡住，后续扫描都返回「正在扫描」。终端里的进程沿用终端的权限，测不出这个问题。
+
+- 这类目录排在最后扫（`internal/collie/disk_scan_read_darwin.go` 的 `diskPrivacyFolders`）。iCloud Drive、CloudStorage 和照片容器作为独立的根，卡住时只影响它们自己。
+- job 和 fork 都在独立 goroutine 里跑，并持续发心跳。心跳停的时间超过 `diskStallLimit`（扫描取消后是两个采样间隔）就放弃这棵子树：保留已扫到的部分合计，把路径记为无法读取，扫描照常结束。被放弃的 walker 仍卡在系统调用里，它的路径记进 `diskStalledPaths`，之后的扫描直接跳过，等它返回后再删掉（`internal/collie/disk_scan_stall.go`）。
+- 被放弃的 walker 可能活得比扫描还久，所以 job 和 fork 各自 dup 一份根目录描述符，不会用到扫描已经关掉的那份。
+- 已知限制：被放弃的 walker 一直占着本次扫描的一个槽位。如果 8 个槽都被卡住，剩下的 job 要等到截止才结束，下一次扫描不受影响。

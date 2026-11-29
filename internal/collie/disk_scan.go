@@ -67,6 +67,7 @@ func diskRoots(home string) []diskRoot {
 	for _, path := range []string{"Library/Application Support", "Library/Containers", ".local/share/containers", ".claude/projects", ".codex/sessions"} {
 		roots = append(roots, diskRoot{filepath.Join(home, path), "appdata"})
 	}
+	roots = append(roots, diskPlatformRoots(home)...)
 	return append(roots, diskRoot{filepath.Join(home, "Applications"), "apps"},
 		diskRoot{"/Library/Caches", "cache"}, diskRoot{"/var/cache", "cache"})
 }
@@ -76,7 +77,7 @@ type diskFolder struct {
 	other        diskEntry
 	omitted      int
 	active       *diskFolder
-	forks        []*diskFork
+	forks        []*diskTask
 	private      bool
 	privateBytes uint64
 }
