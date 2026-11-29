@@ -13,8 +13,15 @@ const msg = (text) => ({ kind: "assistant", text });
 
 function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async () => ({ messages: [msg("older")], earlier: 0, generation: "one" }) } = {}) {
   const sources = [], timers = new Map(), shown = [], events = new EventTarget();
-  const document = Object.assign(new EventTarget(), { hidden: false });
-  const nodes = { "#pane-reconnect": { textContent: "" }, "#thread": {}, "#gone": { hidden: true } };
+  const buttons = [];
+  const document = Object.assign(new EventTarget(), {
+    hidden: false,
+    createElement: () => ({ remove() { buttons.splice(buttons.indexOf(this), 1); } }),
+  });
+  const nodes = {
+    "#pane-reconnect": { textContent: "" }, "#thread": {}, "#gone": { hidden: true },
+    "#screen": { append: (button) => buttons.push(button) },
+  };
   let selector = 0;
   class Source extends EventTarget {
     constructor(url) { super(); this.url = url; sources.push(this); }
@@ -34,7 +41,7 @@ function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async (
   ].join("\n"), {
     $: (s) => nodes[s], document, addEventListener: events.addEventListener.bind(events),
     window: terminalLoad ? {} : { Terminal: class {} },
-    loadTermScript: () => terminalLoad,
+    loadTermScript: () => typeof terminalLoad === "function" ? terminalLoad() : terminalLoad,
     navigator: { onLine: true }, Math: Object.assign(Object.create(Math), { random: () => random }),
     curMode: () => mode, applyMode() {}, primeThread() {}, keepThread() {},
     withSending: (_, msgs) => msgs,
@@ -58,7 +65,7 @@ function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async (
     return timer.delay;
   };
   runtime.open();
-  return { runtime, sources, timers, shown, nodes, events, document, runTimer };
+  return { runtime, sources, timers, shown, nodes, events, document, buttons, runTimer };
 }
 
 test("chat retries a 503 with increasing jittered backoff and clears status on a usable frame", () => {
@@ -157,6 +164,25 @@ test("screen receives frames before xterm loads and paints the latest buffered f
   assert.deepEqual(f.shown, ["newest frame"]);
   f.sources[0].emit("frame", { text: "live frame" });
   assert.deepEqual(f.shown, ["newest frame", "live frame"]);
+});
+
+test("a failed xterm download closes the buffered stream and retries on click", async () => {
+  let attempt = 0;
+  const f = fixture({
+    mode: "screen",
+    terminalLoad: () => attempt++ === 0 ? Promise.reject(new Error("download failed")) : Promise.resolve(),
+  });
+  f.sources[0].emit("frame", { text: "discarded frame" });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.sources[0].closed, true);
+  assert.equal(f.buttons.length, 1);
+  assert.equal(f.shown.length, 0);
+  f.buttons[0].onclick();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(f.buttons.length, 0);
+  assert.equal(f.sources.length, 2);
+  f.sources[1].emit("frame", { text: "retried frame" });
+  assert.deepEqual(f.shown, ["retried frame"]);
 });
 
 test("rapid A → B → A cancels retries and discards stale events even on the same pane", () => {

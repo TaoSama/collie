@@ -253,7 +253,9 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if time.Since(beat) > 15*time.Second {
-			sse.comment()
+			if err := sse.comment(); err != nil {
+				return
+			}
 			beat = time.Now()
 		}
 		if !pollAfter(r.Context().Done(), wake, rates, &woke) {

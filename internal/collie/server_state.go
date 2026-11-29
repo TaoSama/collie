@@ -199,7 +199,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-beat.C:
-			sse.comment()
+			if err := sse.comment(); err != nil {
+				return
+			}
 		case <-ch:
 		case <-listsChanged:
 		case <-tick.C:

@@ -46,6 +46,9 @@ func TestPaneChatGzipFlushesBeforeStreamCloses(t *testing.T) {
 	if response.Header.Get("Content-Encoding") != "gzip" {
 		t.Fatalf("chat response did not negotiate gzip: %s", response.Header.Get("Content-Encoding"))
 	}
+	if got := response.Header.Get("Cache-Control"); !strings.Contains(got, "no-transform") {
+		t.Fatalf("chat response permits proxy transformation: %s", got)
+	}
 	compressed, err := gzip.NewReader(response.Body)
 	if err != nil {
 		t.Fatal(err)

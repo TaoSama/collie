@@ -45,6 +45,8 @@ func compress(h http.Handler) http.Handler {
 			return
 		}
 		path := r.URL.Path
+		// The measured large-frame path is the managed pane conversation.
+		// External session streams keep their previous encoding.
 		g := &gzipWriter{
 			ResponseWriter: w,
 			diskScan:       path == diskScanPath || path == nodeDiskScanPath,
