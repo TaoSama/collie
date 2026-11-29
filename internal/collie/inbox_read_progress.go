@@ -27,7 +27,7 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 	}
 	have, merged := c.ReadSource, *next
 	if have != nil {
-		if next.SampledMS > 0 && next.SampledMS < have.SampledMS {
+		if have.SampleSource == next.SampleSource && next.SampledMS > 0 && next.SampledMS < have.SampledMS {
 			return false
 		}
 		if have.Account != next.Account || have.Stream != next.Stream {
@@ -37,7 +37,9 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 			merged.Badge = max(have.Badge, next.Badge)
 			// Recall or changed visibility can shrink the tail without undoing a read.
 			merged.LastBadge = max(merged.Badge, next.LastBadge)
-			merged.SampledMS = max(have.SampledMS, next.SampledMS)
+			if have.SampleSource == next.SampleSource {
+				merged.SampledMS = max(have.SampledMS, next.SampledMS)
+			}
 		}
 	} else if c.ReadBase > 0 {
 		// Convert a legacy read count once, relative to the source account's badge.
@@ -48,7 +50,7 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 	c.ReadSource = &merged
 	c.AppUnread = int(merged.LastBadge - merged.Badge)
 	c.applyInboxRead()
-	return !sameInboxReadBoundary(have, &merged) || c.AppUnread != appUnread ||
+	return !sameInboxReadBoundary(have, &merged) || have.SampleSource != merged.SampleSource || c.AppUnread != appUnread ||
 		c.Unread != unread || c.ReadBase != base || c.AtMe != atMe
 }
 

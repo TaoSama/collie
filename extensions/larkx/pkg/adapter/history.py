@@ -4,6 +4,7 @@ import collections
 import logging
 import threading
 import time
+import uuid
 
 from requests import HTTPError
 
@@ -20,6 +21,11 @@ CHANNEL_CHAT = 1
 RECALLED_TEXT = "撤回了一条消息"
 
 log = logging.getLogger("larkx")
+_SAMPLE_SOURCE = uuid.uuid4().hex
+
+
+def read_sample():
+    return {"sample_source": _SAMPLE_SOURCE, "sampled_ms": time.monotonic_ns() // 1000000}
 
 
 def message_at(msg):
@@ -261,12 +267,12 @@ class History:
 
     def _read(self, chat, before=""):
         adapter = self.adapter
-        sampled_ms = time.time_ns() // 1000000
+        sample = read_sample()
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
         raws, history = self._pull_raw(chat, info, topic_mode, before)
         if boundary := history.get("read"):
-            boundary["sampled_ms"] = sampled_ms
+            boundary.update(sample)
         window = self._render(chat, raws, topic_counts=not topic_mode)
         if topic_mode or before:
             return window, topic_mode, history

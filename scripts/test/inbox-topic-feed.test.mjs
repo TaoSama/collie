@@ -410,6 +410,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.waitForTimeout(450);
       assert.deepEqual(await page.evaluate(() => window.progressWrites), [], "background view cannot acknowledge messages");
       await page.evaluate(() => {
+        window.pagedListRow = document.querySelector('[data-conv="larkx:paged"]');
         delete document.visibilityState;
         document.dispatchEvent(new Event("visibilitychange"));
       });
@@ -418,6 +419,9 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.ok(visibleBadge >= 27 && visibleBadge < 48, `acknowledged only visible history, got ${visibleBadge}`);
       await page.waitForFunction((next) => document.querySelector("[data-unread-anchor] + [data-msg-id]")?.dataset.msgId === "plain-" + next,
         visibleBadge + 1);
+      assert.ok(await page.locator('[data-conv="larkx:paged"]').evaluate((row, badge) =>
+        row === window.pagedListRow && row.querySelector(".inbox-unread")?.textContent === String(60 - badge),
+        visibleBadge), "a visible-read receipt updates the existing list row immediately");
       if (screenshots) await page.screenshot({
         path: join(screenshots, "read-visible-progress-mobile.png"),
         style: ".demo-badge { visibility: hidden; }",

@@ -306,12 +306,13 @@ type InboxHistory struct {
 
 // InboxReadBoundary is the source read watermark and badge counters in one chat stream.
 type InboxReadBoundary struct {
-	Stream    string `json:"stream"` // m: ordinary messages, t: topic roots
-	Account   string `json:"account,omitempty"`
-	Position  int64  `json:"position"`
-	Badge     int64  `json:"badge"`
-	LastBadge int64  `json:"last_badge"`
-	SampledMS int64  `json:"sampled_ms,omitempty"` // when the connector started fetching this snapshot
+	Stream       string `json:"stream"` // m: ordinary messages, t: topic roots
+	Account      string `json:"account,omitempty"`
+	Position     int64  `json:"position"`
+	Badge        int64  `json:"badge"`
+	LastBadge    int64  `json:"last_badge"`
+	SampleSource string `json:"sample_source,omitempty"` // connector process that fetched the snapshot
+	SampledMS    int64  `json:"sampled_ms,omitempty"`    // monotonic milliseconds within the process
 }
 
 type InboxRecentResult struct {
