@@ -9,6 +9,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -167,25 +168,38 @@ func (s *Server) runDiagnostics(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if r.Context().Err() != nil && len(report.Checks) < len(diagnosticProbeIDs)+2 {
+			return
+		}
 	} else {
-		for range diagnosticProbeCount {
+		seen := make(map[string]bool)
+		for {
 			var check diagnosticCheck
 			err := remote.Decode(&check)
-			if errors.Is(err, io.EOF) {
+			if err != nil {
+				if r.Context().Err() != nil {
+					if len(seen) < len(diagnosticProbeIDs) {
+						return // The user stopped an unfinished run.
+					}
+				} else if !errors.Is(err, io.EOF) && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					fail("节点自检中断，请重试")
+					return
+				}
 				break
 			}
-			if err != nil {
-				fail("节点自检中断，请重试")
-				return
+			if !slices.Contains(diagnosticProbeIDs, check.ID) || seen[check.ID] {
+				continue
 			}
+			seen[check.ID] = true
 			if !progress(check) {
 				return
 			}
 		}
-	}
-	if len(report.Checks) != diagnosticProbeCount+2 {
-		fail("自检没有测完，请重试")
-		return
+		for _, check := range missingDiagnosticChecks(seen, errors.Is(ctx.Err(), context.DeadlineExceeded)) {
+			if !progress(check) {
+				return
+			}
+		}
 	}
 	report.MS = time.Since(start).Milliseconds()
 	// A finished report should survive a browser closing before it reads it.
@@ -207,16 +221,16 @@ func (s *Server) saveDiagnosticReport(ctx context.Context, device Device, report
 		return err
 	}
 	a := s.auths
-	if device.ID != "" {
-		// Order the write against removing this pairing.
-		a.mu.Lock()
-		defer a.mu.Unlock()
-		if a.devices[device.Hash] == nil {
-			return errors.New("diagnostic device removed")
-		}
+	if device.ID != "" && !a.has(device.Hash) {
+		return errors.New("diagnostic device removed")
 	}
+	key := diagnosticReportKey(device)
 	_, err = a.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES(?,?)
-		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, diagnosticReportKey(device), string(raw))
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, key, string(raw))
+	if err == nil && device.ID != "" && !a.has(device.Hash) {
+		// Removal can race the unlocked write. This key belongs to that pairing.
+		_, err = a.db.ExecContext(ctx, "DELETE FROM kv WHERE k=?", key)
+	}
 	return err
 }
 
@@ -226,7 +240,7 @@ func (s *Server) nodeDiagnostics(w http.ResponseWriter, r *http.Request) {
 		log.Printf("diagnostics: start node checks: %v", err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), diagnosticLimit)
+	ctx, cancel := context.WithTimeout(r.Context(), nodeDiagnosticLimit)
 	defer cancel()
 	for check := range s.collectDiagnostics(ctx) {
 		if err := send(check); err != nil {

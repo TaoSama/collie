@@ -100,8 +100,12 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 		t.Fatalf("initial report: %d %s", w.Code, w.Body)
 	}
 
-	var complete atomic.Bool
-	complete.Store(true)
+	var mode atomic.Int32
+	const (
+		complete = iota
+		broken
+		mixedVersion
+	)
 	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != nodeDiagnosticsPath {
 			http.NotFound(w, r)
@@ -112,13 +116,29 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if !complete.Load() {
-			return
-		}
-		for i := range diagnosticProbeCount {
-			if err := send(diagnosticCheck{ID: string(rune('a' + i)), State: "ok"}); err != nil {
+		switch mode.Load() {
+		case complete:
+			for _, id := range diagnosticProbeIDs {
+				if err := send(diagnosticCheck{ID: id, State: "ok"}); err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		case broken:
+			if _, err := w.Write([]byte("invalid\n")); err != nil {
 				t.Error(err)
-				return
+			}
+		case mixedVersion:
+			for _, check := range []diagnosticCheck{
+				{ID: "disk", State: "ok", Value: "47%"},
+				{ID: "new-probe", State: "ok"},
+				{ID: "disk", State: "bad", Value: "duplicate"},
+				{ID: "proxy", State: "warn", Value: "超时"},
+			} {
+				if err := send(check); err != nil {
+					t.Error(err)
+					return
+				}
 			}
 		}
 	}))
@@ -138,26 +158,26 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w := httptest.NewRecorder()
-	writer := cancelDiagnosticWriter{w, cancel, []byte(`"id":"` + string(rune('a'+diagnosticProbeCount-1)) + `"`)}
+	writer := cancelDiagnosticWriter{w, cancel, []byte(`"id":"` + diagnosticProbeIDs[len(diagnosticProbeIDs)-1] + `"`)}
 	s.runDiagnostics(writer, httptest.NewRequest(http.MethodPost, path, nil).WithContext(ctx))
 	if w.Code != 200 {
 		t.Fatalf("run report: %d %s", w.Code, w.Body)
 	}
 	dec := json.NewDecoder(w.Body)
-	for i := range diagnosticProbeCount + 2 {
+	for i := range len(diagnosticProbeIDs) + 2 {
 		var f struct{ Progress *diagnosticCheck }
 		if err := dec.Decode(&f); err != nil || f.Progress == nil {
 			t.Fatalf("progress %d: %+v, %v", i, f.Progress, err)
 		}
 	}
 	var finished diagnosticReport
-	if err := dec.Decode(&finished); err != nil || len(finished.Checks) != diagnosticProbeCount+2 {
+	if err := dec.Decode(&finished); err != nil || len(finished.Checks) != len(diagnosticProbeIDs)+2 {
 		t.Fatalf("complete report: %+v, %v", finished, err)
 	}
 
-	complete.Store(false)
+	mode.Store(broken)
 	w = post(context.Background())
-	if !strings.Contains(w.Body.String(), "自检没有测完") {
+	if !strings.Contains(w.Body.String(), "节点自检中断") {
 		t.Fatalf("interrupted report: %s", w.Body)
 	}
 	s.herdr.detach(id, m)
@@ -169,6 +189,32 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 	if err := json.NewDecoder(w.Body).Decode(&cached); err != nil || !reflect.DeepEqual(cached, finished) {
 		t.Fatalf("offline report: %+v, %v", cached, err)
 	}
+	s.herdr.attach(&Machine{ID: id, Version: "v0.2.41", Online: true, client: client})
+	mode.Store(mixedVersion)
+	w = post(context.Background())
+	if w.Code != 200 || strings.Contains(w.Body.String(), "new-probe") || strings.Contains(w.Body.String(), "duplicate") {
+		t.Fatalf("mixed-version stream: %d %s", w.Code, w.Body)
+	}
+	w = get()
+	if err := json.NewDecoder(w.Body).Decode(&cached); err != nil || len(cached.Checks) != len(diagnosticProbeIDs)+2 {
+		t.Fatalf("mixed-version report: %+v, %v", cached, err)
+	}
+	for _, check := range cached.Checks {
+		switch check.ID {
+		case "disk":
+			if check.State != "ok" || check.Value != "47%" {
+				t.Errorf("completed check: %+v", check)
+			}
+		case "proxy":
+			if check.State != "warn" || check.Value != "超时" {
+				t.Errorf("timed-out check: %+v", check)
+			}
+		case "claude-api":
+			if check.State != "skip" || check.Value != "节点未上报" {
+				t.Errorf("missing check: %+v", check)
+			}
+		}
+	}
 	removed := s.auths.remove(id)
 	newPair := &Device{ID: id, Kind: "machine", Hash: "new-pair", CreatedAt: removed.CreatedAt.Add(time.Second)}
 	s.auths.devices[newPair.Hash] = newPair
@@ -178,7 +224,6 @@ func TestDiagnosticsKeepsLastCompleteReportWhenNodeGoesOffline(t *testing.T) {
 	if w = get(); w.Code != 200 || strings.TrimSpace(w.Body.String()) != "null" {
 		t.Fatalf("new pairing inherited old report: %d %s", w.Code, w.Body)
 	}
-
 }
 
 // Cancel the browser request as soon as the last progress frame is sent.
@@ -220,5 +265,35 @@ func TestDiagnosticCLILookupFailureIsNotReportedAsMissing(t *testing.T) {
 	check := diagnosticCLI(ctx, t.TempDir(), "collie-diagnostic-cli-fixture")
 	if check.State != "warn" {
 		t.Fatalf("unavailable login shell: %+v", check)
+	}
+}
+
+func TestDiagnosticResultsKeepQueuedChecksOnDeadline(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	results := make(chan diagnosticCheck, 1)
+	results <- diagnosticCheck{ID: "disk", State: "ok", Value: "47%"}
+	var seen = make(map[string]diagnosticCheck)
+	for check := range diagnosticResults(ctx, results) {
+		if _, duplicate := seen[check.ID]; duplicate {
+			t.Fatalf("duplicate result: %+v", check)
+		}
+		seen[check.ID] = check
+	}
+	if len(seen) != len(diagnosticProbeIDs) || seen["disk"].Value != "47%" {
+		t.Fatalf("completed results: %+v", seen)
+	}
+	for _, id := range diagnosticProbeIDs {
+		if id != "disk" && (seen[id].State != "warn" || seen[id].Value != "超时") {
+			t.Errorf("pending check %s: %+v", id, seen[id])
+		}
+	}
+}
+
+func TestDiagnosticResultsDoNotFillChecksOnCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for check := range diagnosticResults(ctx, make(chan diagnosticCheck)) {
+		t.Fatalf("canceled run emitted a placeholder: %+v", check)
 	}
 }
