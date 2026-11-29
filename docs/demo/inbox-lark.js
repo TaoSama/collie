@@ -92,7 +92,7 @@
       return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor) : renderMessage(m, i, list, anchor);
     }).join("");
     return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
-      <ul class="conv-msgs lark-topic-list" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
+      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
   }
 
   function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {
