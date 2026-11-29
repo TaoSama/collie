@@ -428,6 +428,35 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual([r["text"] for r in rows], ["话题根消息", "第一条回复", "最后一条回复"])
         pull = [c for c in f.client.calls if c[0] == "thread.PullThreadsByPositionsRequest"][0][1]
         self.assertEqual((pull["channelId"], pull["type"], pull["positions"]), ("750", 1, list(range(746, 758))))
+        _, metadata, topic_mode = f.history.page("750")
+        self.assertTrue(topic_mode)
+        self.assertEqual(metadata["next"], "t:746")
+        _, metadata, _ = f.history.page("750", "t:746")
+        self.assertEqual([p for method, p in f.client.calls if method == "thread.PullThreadsByPositionsRequest"][-1]["positions"], list(range(734, 746)))
+        self.assertEqual(metadata["next"], "t:734")
+
+    def test_message_pages_keep_the_source_position_and_badge_boundary(self):
+        class Client:
+            def api(self, method, params):
+                if method == "chats.PullChatsByIdsRequest":
+                    return {"chats": {"123": {"lastMessagePosition": 18, "firstChatMessagePosition": 4,
+                                              "readPosition": 6, "readPositionBadgeCount": 5,
+                                              "lastMessagePositionBadgeCount": 12}}}
+                if method == "messages.PullMessagesByPositionsRequest":
+                    return {"messages": {str(i): {"id": str(100 + i), "chatId": "123", "type": 6,
+                                                  "createTime": 1795700000 + i, "content": b"",
+                                                  "badgeCount": 6, "isBadged": i == 7} for i in params["positions"]}}
+                return {}
+
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = Client()
+        latest, metadata, _ = f.history.page("123")
+        self.assertEqual(metadata["read"], {"stream": "m", "position": 6, "badge": 5, "last_badge": 12})
+        self.assertEqual(metadata["next"], "m:7")
+        self.assertEqual(latest[0]["inbox_position"], {"stream": "m", "position": 7, "badge": 6, "badged": True})
+        older, metadata, _ = f.history.page("123", "m:7")
+        self.assertEqual([m["id"] for m in older], ["104", "105", "106"])
+        self.assertEqual(metadata, {})
 
     def test_topic_group_without_threads_falls_back_to_chat_messages(self):
         """A brand-new topic group with no topics still reads chat position 0."""

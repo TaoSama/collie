@@ -65,7 +65,7 @@
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
       <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
         <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
-          <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time></div>
+          <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${m.unread_comments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
         ${detail ? `<h3>${esc(heading)}</h3>` : `<h3><button type="button" data-lark-open-topic>${esc(heading)}</button></h3>`}
         ${body ? `<div class="lark-topic-content">${body}</div>` : ""}
         ${reactions(m, m.reactions?.filter((r) => r.key !== LIKE))}
@@ -79,7 +79,7 @@
     </li>`;
   }
 
-  function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount) {
+  function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount, history = "", unreadExact = false) {
     const roots = msgs.filter(isRoot);
     const rootIDs = new Set(roots.map(rawID));
     const threadIDs = new Set(roots.map((m) => m.thread_id));
@@ -91,10 +91,10 @@
     const cards = [...records].reverse().map((m, i, list) => {
       const anchor = unread && unreadCount > 0 && (m === unread ||
         (isRoot(m) && (m.thread_id === unread.thread_id || rawID(m) === unread.root_id)));
-      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor) : renderMessage(m, i, list, anchor);
+      return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor && (unreadExact ? "exact" : true)) : renderMessage(m, i, list, anchor);
     }).join("");
     return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
-      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
+      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}${history}</ul>`;
   }
 
   function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {

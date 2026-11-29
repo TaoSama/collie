@@ -309,6 +309,26 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no conversation " + id})
 		return
 	}
+	if before := r.URL.Query().Get("before"); before != "" {
+		if len(before) > 128 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "无效的历史位置"})
+			return
+		}
+		page := s.inboxRecentWindow(r.Context(), &c, nil, nil, before)
+		if page.history == nil {
+			code, message := http.StatusConflict, "当前扩展不支持继续加载历史"
+			if page.unavailable {
+				code, message = http.StatusBadGateway, "暂时无法加载更早的消息"
+			}
+			writeJSON(w, code, map[string]string{"error": message})
+			return
+		}
+		for i := range page.msgs {
+			s.inboxMessageURLs(c.ID, &page.msgs[i])
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
+		return
+	}
 	outs := map[string]*OutboxItem{}
 	for _, o := range s.ext.store.outs(`conv = ?`, id) {
 		outs[o.Ref] = o
@@ -331,6 +351,9 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		s.inboxMessageURLs(c.ID, &msgs[i])
 	}
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
+	if recent.history != nil {
+		out["history"] = recent.history
+	}
 	if recent.lark != nil {
 		out["lark"] = recent.lark
 	}

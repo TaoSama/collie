@@ -35,13 +35,24 @@ type LarkForwardEntry struct {
 	Text         string `json:"text"`
 }
 
+// InboxPosition identifies a row in the conversation's badge stream. Replies
+// inside topics are outside the topic feed's stream.
+type InboxPosition struct {
+	Stream   string `json:"stream"`
+	Position int64  `json:"position"`
+	Badge    int64  `json:"badge"`
+	Badged   bool   `json:"badged,omitempty"`
+}
+
 type LarkMessage struct {
-	CanRecall  bool           `json:"can_recall,omitempty"`
-	Reactions  []LarkReaction `json:"reactions,omitempty"`
-	ThreadID   string         `json:"thread_id,omitempty"`
-	RootID     string         `json:"root_id,omitempty"`
-	ReplyCount int            `json:"reply_count,omitempty"`
-	Subscribed *bool          `json:"subscribed,omitempty"`
+	InboxPosition  *InboxPosition `json:"inbox_position,omitempty"`
+	UnreadComments bool           `json:"unread_comments,omitempty"`
+	CanRecall      bool           `json:"can_recall,omitempty"`
+	Reactions      []LarkReaction `json:"reactions,omitempty"`
+	ThreadID       string         `json:"thread_id,omitempty"`
+	RootID         string         `json:"root_id,omitempty"`
+	ReplyCount     int            `json:"reply_count,omitempty"`
+	Subscribed     *bool          `json:"subscribed,omitempty"`
 }
 
 type InboxLarkActionRequest struct {

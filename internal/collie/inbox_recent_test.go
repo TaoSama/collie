@@ -189,3 +189,67 @@ func TestInboxConversationProjectsMessageURLs(t *testing.T) {
 		t.Errorf("projection changed stored message: avatar %q, image %+v", stored.Avatar, stored.View.Nodes[0])
 	}
 }
+
+func TestInboxHistoryCursorDoesNotChangePreviewAndRejectsLegacyPages(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(larkxID, "receive")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxRecent)
+	hubConn, extConn := net.Pipe()
+	defer hubConn.Close()
+	defer extConn.Close()
+	const chat = "123"
+	at := time.Now().Truncate(time.Second)
+	seed, _, err := h.fileIncoming(m, incomingMsg{Chat: chat, ID: "12", Text: "示例最新消息", At: at, Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy atomic.Bool
+	peer := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	remote := extproto.NewPeer(extConn, extConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var req extproto.InboxRecentRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		if method != extproto.MInboxRecent || req.ChatID != chat || req.Before != "m:10" {
+			t.Errorf("unexpected %s: %+v", method, req)
+		}
+		page := extproto.InboxRecentResult{Messages: []extproto.Message{{ID: "8", ChatID: chat,
+			At: at.Add(-time.Minute).Format(time.RFC3339), Text: "示例历史消息"}}}
+		if !legacy.Load() {
+			page.History = &extproto.InboxHistory{Next: "m:2"}
+		}
+		return page, nil
+	}, nil)
+	go peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	h.mu.Lock()
+	h.cat[larkxID] = m
+	h.runs[larkxID] = &extRun{h: h, man: m, peer: peer, proc: extProcState{State: extRunning}}
+	h.mu.Unlock()
+
+	get := func() *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		sp.s.inboxConv(rec, httptest.NewRequest("GET", "/api/inbox/conv?id="+url.QueryEscape(seed.ID)+"&before=m%3A10", nil))
+		return rec
+	}
+	rec := get()
+	var response struct {
+		Msgs    []InboxMsg
+		History *extproto.InboxHistory
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusOK || response.History == nil || response.History.Next != "m:2" ||
+		len(response.Msgs) != 1 || response.Msgs[0].ID != "8" {
+		t.Fatalf("unexpected page: %d %s", rec.Code, rec.Body.String())
+	}
+	after, _ := h.store.conv(seed.ID)
+	if after.Preview != seed.Preview || !after.LastAt.Equal(seed.LastAt) || after.Unread != seed.Unread {
+		t.Fatalf("older page changed the inbox row: %+v", after)
+	}
+	legacy.Store(true)
+	if rec := get(); rec.Code != http.StatusConflict {
+		t.Fatalf("legacy extension page: %d %s", rec.Code, rec.Body.String())
+	}
+}

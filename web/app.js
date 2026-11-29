@@ -3846,6 +3846,7 @@
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, extLogin = null;
   const inboxDetails = new Map();
+  let inboxOlder = null;
   const INBOX_DETAIL_CACHE_SIZE = 20;
   const INBOX_DETAIL_TTL_MS = 5 * 60_000;
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
@@ -3968,6 +3969,8 @@
       settingsOpen: inboxCfgOpen,
       unreadAnchor: u?.anchorId || "",
       unreadCount: u?.count || 0,
+      unreadExact: !!u?.exact,
+      older: inboxOlder && { next: inboxOlder.next, loading: inboxOlder.loading, error: inboxOlder.error },
       composerMode: inboxMode,
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via },
       inputText: inboxInput,
@@ -3975,10 +3978,10 @@
       ...inboxLark.opts(),
     };
   }
-  function captureInboxMessagePosition(msgs) {
+  function captureInboxMessagePosition(msgs, pinTop = true) {
     if (!msgs) return null;
     const scrollTop = msgs.scrollTop;
-    if (!scrollTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
+    if (!scrollTop && pinTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
     const edge = msgs.getBoundingClientRect().top;
     const anchor = [...msgs.children].find((row) => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
     return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
@@ -3987,9 +3990,10 @@
   function restoreInboxMessagePosition(msgs, place) {
     const anchor = place.anchorId && msgs.querySelector(`[data-msg-id="${CSS.escape(place.anchorId)}"]`);
     if (anchor) {
-      msgs.scrollTop += anchor.getBoundingClientRect().top - msgs.getBoundingClientRect().top - place.offset;
+      const delta = anchor.getBoundingClientRect().top - msgs.getBoundingClientRect().top - place.offset;
+      if (Math.abs(delta) >= 1) msgs.scrollTop += delta;
     } else {
-      msgs.scrollTop = place.scrollTop;
+      if (msgs.scrollTop !== place.scrollTop) msgs.scrollTop = place.scrollTop;
     }
   }
   function inboxUnreadTop(msgs, anchor) {
@@ -4013,7 +4017,7 @@
       msgs.scrollTop = 0;
     } else if (inboxNeedBottom || (!topicFeed && previous.atBottom)) {
       inboxNeedBottom = false;
-      msgs.scrollTop = msgs.scrollHeight;
+      if (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight > 1) msgs.scrollTop = msgs.scrollHeight;
     } else if (previous.position) {
       restoreInboxMessagePosition(msgs, previous.position);
     }
@@ -4066,8 +4070,10 @@
       inboxDraftSeq++;
       inboxInput = "";
       inboxDraft = null;
-      inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true } : null;
+      inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
+        appUnread: prevConv.app_unread, base: prevConv.read_base } : null;
       inboxLark.reset(id);
+      inboxOlder = inboxDetail?.history ? { ...inboxDetail.history, pages: [] } : null;
       inboxTopicDrafts.clear();
       inboxTopicContext = "";
       inboxParentScroll = null;
@@ -4081,12 +4087,7 @@
     drawAuto(autoData.inbox);
     loadConv().then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
-      if (inboxDetail?.msgs?.length && inboxUnread?.conv === id && !inboxUnread.anchorId) {
-        const ms = inboxDetail.lark?.topic_mode ? inboxDetail.msgs.filter(collieInboxLark.isRoot) : inboxDetail.msgs;
-        const idx = Math.max(0, ms.length - inboxUnread.count);
-        inboxUnread.anchorId = ms[idx]?.id || "";
-        inboxUnread.count = ms.length - idx;
-      }
+      resolveInboxUnread(inboxDetail, true);
       if (narrow() && history.state?.inboxTopic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
@@ -4110,6 +4111,7 @@
     inboxDraftSeq++;
     inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxSentBanner = ""; inboxDraft = null; inboxInput = "";
     inboxLark.reset();
+    inboxOlder = null;
     inboxTopicDrafts.clear();
     inboxTopicContext = "";
     inboxParentScroll = null;
@@ -4384,7 +4386,7 @@
         body._inboxSearchSig = sig;
       }
       const redrawList = (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking();
-      const detailToRedraw = !redrawList && dsig !== body._dsig && !lockDock && $("#inbox-detail");
+      const detailToRedraw = dsig !== body._dsig && !lockDock && $("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
@@ -4398,10 +4400,11 @@
         const focusedRow = active?.closest(".inbox-row");
         const focusedAction = active?.dataset.inboxRowAct;
         const neighbor = focusedRow?.parentElement.nextElementSibling || focusedRow?.parentElement.previousElementSibling;
-        body._sig = sig; body._inboxSearchSig = null; body._dsig = dsig; body._place = place;
-        body.innerHTML = collieExt.inboxHTML(r, inboxCur, inboxDetail, inboxChannel, inboxSubs[inboxChannel], {
+        body._sig = sig; body._inboxSearchSig = null; body._place = place;
+        const listHTML = collieExt.inboxHTML(r, inboxCur, inboxDetail, inboxChannel, inboxSubs[inboxChannel], {
           query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen, detailOpts: dOpts,
         });
+        if (!collieInboxHistory.patchList(body, listHTML)) body._dsig = dsig;
         const list = body.querySelector(".inbox-list");
         if (list) list.scrollTop = listTop;
         if (focusedRow) {
@@ -4425,8 +4428,10 @@
           selected?.classList.remove("sel");
           body.querySelector(`#inbox-rows [data-conv="${CSS.escape(inboxCur)}"]`)?.classList.add("sel");
         }
+      }
+      if (detailToRedraw?.isConnected) {
+        collieInboxHistory.patchDetail(detailToRedraw, collieExt.detailHTML(inboxCur, inboxDetail, r?.trigger, dOpts), body._conv === inboxCur);
         body._dsig = dsig;
-        detailToRedraw.innerHTML = collieExt.detailHTML(inboxCur, inboxDetail, r?.trigger, dOpts);
       }
       body._conv = inboxCur;
       const m2 = body.querySelector(".conv-msgs");
@@ -5094,6 +5099,41 @@
     return c ? `${c.label} · ${c.name || c.chat}` : thread.replace(/^ext:/, "");
   };
   const wechatThreadName = (thread) => thread?.startsWith("ext:wechat:") ? convName(thread) : thread;
+  function resolveInboxUnread(detail, entering = false) {
+    const u = inboxUnread;
+    if (!detail?.msgs?.length || !u || u.conv !== inboxCur || u.anchorId) return;
+    if (detail.history) {
+      u.anchorId = collieInboxHistory.firstUnread(detail, u);
+      u.exact = !!u.anchorId;
+      if (entering && !u.exact) u.jump = false;
+      return;
+    }
+    if (!entering) return;
+    const msgs = detail.lark?.topic_mode ? detail.msgs.filter(collieInboxLark.isRoot) : detail.msgs;
+    const idx = Math.max(0, msgs.length - u.count);
+    u.anchorId = msgs[idx]?.id || "";
+  }
+  async function loadInboxOlder() {
+    const history = inboxOlder, id = inboxCur;
+    if (!history?.next || history.loading || !inboxDetail) return;
+    history.loading = true;
+    history.error = "";
+    drawAuto(autoData.inbox, null, true);
+    try {
+      const page = await api("/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(history.next));
+      if (inboxCur !== id || inboxOlder !== history) return;
+      history.next = page.history?.next || "";
+      history.paged = true;
+      history.pages = collieInboxHistory.merge(page.msgs || [], inboxDetail.msgs || []);
+      inboxDetail = { ...inboxDetail, msgs: history.pages };
+      resolveInboxUnread(inboxDetail);
+    } catch (err) {
+      if (inboxOlder === history) history.error = err.message;
+    } finally {
+      history.loading = false;
+      if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+    }
+  }
   let inboxLoading = null;
   function loadConv() {
     const id = inboxCur;
@@ -5112,6 +5152,12 @@
       if (!d.history_unavailable) {
         inboxDetails.set(id, { detail: d, until: Date.now() + INBOX_DETAIL_TTL_MS });
         if (inboxDetails.size > INBOX_DETAIL_CACHE_SIZE) inboxDetails.delete(inboxDetails.keys().next().value);
+      }
+      if (!inboxOlder?.paged && !inboxOlder?.loading && !d.history_unavailable && inboxOlder?.next !== d.history?.next) {
+        inboxOlder = d.history ? { ...d.history, pages: [] } : null;
+      } else if (inboxOlder?.paged) {
+        inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, inboxDetail?.msgs || []);
+        d = { ...d, msgs: collieInboxHistory.merge(inboxOlder.pages, d.msgs || []) };
       }
       inboxDetail = d;
       await inboxLark.refreshTopic();
@@ -5453,6 +5499,7 @@
     }
     if (inboxLark.click(b)) return;
     if (b.hasAttribute("data-conv-close")) { closeInboxConv(); return; }
+    if (b.hasAttribute("data-inbox-older")) { loadInboxOlder(); return; }
     if (b.hasAttribute("data-conv-cfg")) { inboxCfgOpen = !inboxCfgOpen; drawAuto(autoData.inbox); return; }
     if (b.hasAttribute("data-conv-banner-close")) { inboxSentBanner = ""; drawAuto(autoData.inbox); return; }
     if (b.hasAttribute("data-conv-jump-unread")) {
