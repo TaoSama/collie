@@ -139,8 +139,8 @@ func claudeApprovalMark(lines []string) *approvalMark {
 	if mark := commandApprovalMark(strings.Join(lines, "\n")); mark != nil {
 		return mark
 	}
-	// The status command can be followed by a separate description line.
-	if len(lines) < 2 || !approvalGitStatus.MatchString(oneLine(lines[0])) {
+	// Claude may show a separate description below a simple command.
+	if len(lines) < 2 {
 		return nil
 	}
 	description := trimBlank(lines[1:])
@@ -148,7 +148,7 @@ func claudeApprovalMark(lines []string) *approvalMark {
 		text := strings.TrimSpace(description[0])
 		if !approvalShellParts.MatchString(text) &&
 			(strings.HasPrefix(text, "Description: ") || claudeDescription.MatchString(text)) {
-			return &approvalMark{"执行命令 · 查看状态", "ok"}
+			return commandApprovalMark(lines[0])
 		}
 	}
 	return nil

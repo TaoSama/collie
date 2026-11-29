@@ -53,6 +53,7 @@ func TestApprovalMarks(t *testing.T) {
 		{name: "codex sandbox deletion", screen: "Would you like to run the following command outside the sandbox?\n  $ rm -rf /tmp/demo" + sandboxMenu, label: "执行命令 · 可能删除", tone: "danger"},
 		{name: "claude status with labelled description", screen: "Bash command\n  git status\n  Description: inspect working tree\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 查看状态", tone: "ok"},
 		{name: "claude status with description", screen: "Bash command\n  git status --short\n\n  Show the working tree status\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 查看状态", tone: "ok"},
+		{name: "claude push with description", screen: "Bash command\n  git push origin main\n  Push branch to origin\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 推送远端", tone: "attn"},
 		{name: "claude push then wrapped deletion", screen: "Bash command\n  git push origin main &&\n  rm -rf .\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 可能删除", tone: "danger"},
 		{name: "claude deletion after blank line", screen: "Bash command\n  git status\n\n  rm -rf .\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 可能删除", tone: "danger"},
 		{name: "unknown visible menu", screen: "Choose an option:" + codexMenu},
