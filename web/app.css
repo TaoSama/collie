@@ -2647,6 +2647,7 @@ select.picked { display: none; }
 .conv-history { display: grid; justify-items: center; gap: 4px; padding: 8px 0; color: var(--t-meta); font-size: var(--fs-small); }
 .conv-history > button { min-height: 44px; }
 .conv-msgs-empty { display: grid; place-items: center; }
+.conv-preview-msgs { flex: 1; min-height: 0; overflow: auto; overflow-wrap: anywhere; }
 /* A chat's messages: chronological (oldest on top, newest at bottom). */
 .conv-msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; align-items: start; padding-top: 3px; border-radius: calc(10px * var(--round)); transition: background .35s; }
 .conv-msg.head { padding-top: 12px; }

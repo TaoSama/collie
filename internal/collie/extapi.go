@@ -319,6 +319,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no conversation " + id})
 		return
 	}
+	if r.URL.Query().Get("preview") == "1" {
+		s.inboxConvPreview(w, c)
+		return
+	}
 	if before := r.URL.Query().Get("before"); before != "" {
 		if len(before) > 128 {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"code": inboxHistoryCursor, "error": "无效的历史位置，请重新打开会话"})

@@ -3912,7 +3912,7 @@
   let autoTimer;
   let larkThreadOpen = null;
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
-  let inboxCur = "", inboxDetail = null, extLogin = null;
+  let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
   const inboxDetails = new Map();
   let inboxOlder = null;
   const INBOX_DETAIL_CACHE_SIZE = 20;
@@ -4092,6 +4092,7 @@
     const dr = inboxDraft && inboxDraft.conv === inboxCur ? inboxDraft : null;
     return {
       settingsOpen: inboxCfgOpen,
+      preview: inboxDetail ? null : inboxPreview,
       unreadAnchor: u?.anchorId || "",
       unreadCount: u?.count || 0,
       unreadExact: !!u?.exact,
@@ -4211,6 +4212,7 @@
         previous.last_at === prevConv.last_at && previous.preview === prevConv.preview &&
         !!previous.on === !!prevConv.on && !!previous.owner === !!prevConv.owner
         ? { ...cached.detail, conv: previous.read_topics ? { ...prevConv, read_topics: previous.read_topics } : prevConv } : null;
+      inboxPreview = !inboxDetail && prevConv ? { conv: prevConv } : null;
       inboxDraftSeq++;
       inboxInput = "";
       inboxDraft = null;
@@ -4234,7 +4236,7 @@
     const legacySeen = prevConv && prevConv.ext !== "larkx";
     if (legacySeen) inboxList.seen(id);
     drawAuto(autoData.inbox);
-    return loadConv().then(() => {
+    return loadConv(true).then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
       resolveInboxUnread(inboxDetail, true);
       if (!legacySeen && inboxDetail && !inboxDetail.history_unavailable &&
@@ -4259,7 +4261,7 @@
       return;
     }
     inboxDraftSeq++;
-    inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxSentBanner = ""; inboxDraft = null; inboxInput = "";
+    inboxCur = ""; inboxDetail = inboxPreview = null; inboxCfgOpen = false; inboxSentBanner = ""; inboxDraft = null; inboxInput = "";
     inboxLark.reset();
     resetInboxReads();
     inboxOlder = null;
@@ -4486,7 +4488,7 @@
     }
   }
 
-  // all: the page was just opened, so the other tabs' data is fetched too.
+  // Warm the other tabs when opening automation outside the inbox.
   function openAuto(restore = null, all = false) {
     const body = $("#auto-body");
     const link = inboxLink(current || "");
@@ -4508,15 +4510,22 @@
     } else if (have || autoTab === "hooks") drawAuto(have, restore);
     else body.innerHTML = `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`;
     clearInterval(autoTimer);
-    loadAuto(have ? null : restore);
-    if (all) {
+    const loaded = loadAuto(have ? null : restore);
+    if (all && autoTab !== "inbox") {
       for (const k of new Set(Object.values(AUTO_API))) if (!sources.includes(k)) fetchAuto(k).catch(() => {});
       if (autoData.memory) (window.requestIdleCallback || setTimeout)(() => memHTML(autoData.memory));
     }
     if (autoTab === "inbox" || autoTab === "events" || autoTab === "hooks") autoTimer = setInterval(() => loadAuto(), autoTab === "hooks" ? 3000 : 4000);
     // The logos the 收件箱 and 事件 show come with the extension list, read once.
     const logoTab = () => view === "auto" && (autoTab === "inbox" || autoTab === "events");
-    if (logoTab() && !collieExt.known()) fetchAuto("ext").then(() => { if (logoTab()) { $("#auto-body")._sig = ""; loadAuto(); } }).catch(() => {});
+    if (logoTab() && !collieExt.known()) loaded.then(() => {
+      if (!logoTab() || collieExt.known()) return;
+      fetchAuto("ext").then(() => {
+        if (!logoTab()) return;
+        $("#auto-body")._sig = "";
+        drawAuto(autoData[AUTO_API[autoTab]], null, true);
+      }).catch((err) => console.debug("loading extension icons:", err.message));
+    });
     if (autoTab === "memory") autoTimer = setInterval(() => { if (!memEditing) loadAuto(); }, 5000);
   }
 
@@ -4545,7 +4554,9 @@
         return i > 0 ? request.catch(() => autoData[src]) : request;
       });
       if (tab === "inbox") {
-        if (inboxCur) requests.push(loadConv());
+        if (inboxCur) loadConv().then(() => {
+          if (stillOpen()) drawAuto(autoData.inbox, null, true, true);
+        });
         if (!showGitHubInbox() && !inboxSearchTimer && !inboxSearchRequest) refreshInboxSearch();
       }
       const [r] = await Promise.all(requests);
@@ -5421,13 +5432,24 @@
     }
   }
   let inboxLoading = null;
-  function loadConv() {
+  function loadConv(preview = false) {
     const id = inboxCur;
     if (!id) return Promise.resolve();
     if (inboxLoading?.id === id) return inboxLoading.promise;
     const request = { id };
     inboxLoading = request;
-    request.promise = api("/api/inbox/conv?id=" + encodeURIComponent(id)).then(async (d) => {
+    const url = "/api/inbox/conv?id=" + encodeURIComponent(id);
+    const fresh = api(url);
+    // The list preview paints immediately. A small local window can arrive
+    // next while the history request waits for the extension.
+    if (preview && !inboxDetail && (!inboxPreview || inboxPreview.conv.on)) {
+      api(url + "&preview=1").then((d) => {
+        if (id !== inboxCur || inboxLoading !== request || inboxDetail || !d.local_preview || d.conv?.id !== id) return;
+        inboxPreview = d;
+        if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, true);
+      }).catch((err) => console.debug("loading local inbox preview:", err.message));
+    }
+    request.promise = fresh.then(async (d) => {
       if (id !== inboxCur || inboxLoading !== request) return;
       if (d.conv?.id !== id) throw new Error("读取会话失败");
       if (!!inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
@@ -5447,12 +5469,13 @@
         d = { ...d, msgs: inboxOlder.pages };
       }
       inboxDetail = d;
+      inboxPreview = null;
       refreshInboxUnread(d);
       await inboxLark.refreshTopic();
     }).catch((err) => {
       if (id === inboxCur && inboxLoading === request) {
         inboxDetails.delete(id);
-        inboxCur = ""; inboxDetail = null; inboxLark.reset(); toast(err.message, "attn");
+        inboxCur = ""; inboxDetail = inboxPreview = null; inboxLark.reset(); toast(err.message, "attn");
         if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
       }
     }).finally(() => {
@@ -5786,7 +5809,7 @@
       // Clear stale detail if the open conversation does not belong to the new channel view (UX-07).
       if (inboxCur) {
         const shownNow = collieExt.inboxShown(inboxList.present(autoData.inbox), inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches);
-        if (showGitHubInbox() || !shownNow.some((c) => c.id === inboxCur)) { inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxLark.reset(); }
+        if (showGitHubInbox() || !shownNow.some((c) => c.id === inboxCur)) { inboxCur = ""; inboxDetail = inboxPreview = null; inboxCfgOpen = false; inboxLark.reset(); }
       }
       syncInboxChrome();
       drawAuto(autoData.inbox); return;
@@ -12711,7 +12734,7 @@
     store.del(SNAP_KEY);
     inboxDetails.clear();
     inboxLoading = null;
-    inboxDetail = null;
+    inboxDetail = inboxPreview = null;
     if (!("caches" in window)) return;
     try {
       for (const k of await caches.keys()) if (all ? k.startsWith("collie-") : k === IMG_CACHE) await caches.delete(k);

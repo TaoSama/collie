@@ -467,3 +467,16 @@ test("Feishu bot profile shows an upload only for an eligible signed-in app", ()
   view.status.state = "not_signed_in";
   assert.doesNotMatch(render(), /机器人资料/);
 });
+
+test("an opening inbox conversation shows a read-only local preview", () => {
+  const conv = { name: "<Group>", ext: "larkx", chat: "test", preview: "known summary" };
+  const arrival = ext.detailHTML("larkx:test", null, "/ai", { preview: { conv } });
+  assert.match(arrival, /&lt;Group&gt;/);
+  assert.match(arrival, /known summary/);
+  assert.match(arrival, /data-conv-close/);
+  assert.match(arrival, /正在读取会话/);
+  const retained = ext.detailHTML("larkx:test", null, "/ai", { preview: { conv, msgs: [{ text: "<locally retained>" }] } });
+  assert.match(retained, /&lt;locally retained&gt;/);
+  assert.match(retained, /正在同步完整历史/);
+  assert.doesNotMatch(retained, /data-conv-input|data-unread-anchor|data-msg-id|data-im-act/);
+});
