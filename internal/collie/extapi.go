@@ -257,6 +257,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	for _, c := range convs {
 		sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
 		v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter}
+		v.ReadTopics = nil // comment positions are scoped to an opened conversation
 		if m := s.ext.manifest(c.Ext); m != nil {
 			v.Label = extLabel(m)
 			if _, ok := hides[c.Ext]; !ok {
@@ -358,7 +359,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	}
 	for i := range msgs {
 		s.inboxMessageURLs(c.ID, &msgs[i])
-		if recent.history != nil {
+		if recent.history != nil && recent.history.Read != nil {
 			s.signInboxRead(c, &msgs[i])
 		}
 	}

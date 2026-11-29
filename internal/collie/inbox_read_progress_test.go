@@ -92,3 +92,43 @@ func TestInboxMarkAllCoversKnownBadgeWithoutConsumingNewMessages(t *testing.T) {
 		t.Fatalf("mark all consumed newer unread: %+v", c)
 	}
 }
+
+func TestInboxReadPollReconcilesPushWithoutChangingTheBoundary(t *testing.T) {
+	_, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "seed", Text: "示例话题", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sync := func(source extproto.InboxReadBoundary) InboxConv {
+		host.store.appRead(larkxID, map[string]extproto.ChatRead{"123": {Boundary: &source}})
+		current, _ := host.store.conv(conv.ID)
+		return current
+	}
+	boundary := extproto.InboxReadBoundary{Stream: "t", Account: "fixture-account", Position: 10, Badge: 5, LastBadge: 5, SampledMS: 1}
+	sync(boundary)
+	_, _, err = host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "comment", Text: "示例评论", At: time.Now(), Live: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if current, _ := host.store.conv(conv.ID); current.AppUnread != 1 || current.Unread != 1 {
+		t.Fatalf("expected a provisional push count: %+v", current)
+	}
+	if current := sync(boundary); current.AppUnread != 0 || current.Unread != 0 {
+		t.Fatalf("same source boundary must correct the push count: %+v", current)
+	}
+}
+
+func TestInboxSourceReadMergesFieldsAndIgnoresAnOlderSample(t *testing.T) {
+	c := InboxConv{Ext: larkxID}
+	c.observeInboxRead(&extproto.InboxReadBoundary{Stream: "m", Account: "fixture-account", Position: 10, Badge: 5, LastBadge: 12, SampledMS: 1})
+	c.observeInboxRead(&extproto.InboxReadBoundary{Stream: "m", Account: "fixture-account", Position: 9, Badge: 6, LastBadge: 9, SampledMS: 3})
+	want := extproto.InboxReadBoundary{Stream: "m", Account: "fixture-account", Position: 10, Badge: 6, LastBadge: 9, SampledMS: 3}
+	if *c.ReadSource != want || c.Unread != 3 {
+		t.Fatalf("wanted a corrected tail and monotonically merged read fields: %+v unread=%d", c.ReadSource, c.Unread)
+	}
+	c.observeInboxRead(&extproto.InboxReadBoundary{Stream: "m", Account: "fixture-account", Position: 10, Badge: 5, LastBadge: 12, SampledMS: 2})
+	if *c.ReadSource != want || c.Unread != 3 {
+		t.Fatalf("older cached window changed the boundary: %+v unread=%d", c.ReadSource, c.Unread)
+	}
+}

@@ -322,3 +322,11 @@ test("a retired cursor remains unavailable across a newer poll", async () => {
   assert.equal(f.history().next, "");
   assert.equal(f.history().error, "请重新打开会话");
 });
+
+test("Feishu history without an authoritative read boundary keeps opening-as-read compatibility", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, "history"), history: { next: "m:10" } });
+  await f.loaded();
+  assert.deepEqual(f.seen, ["one"]);
+});

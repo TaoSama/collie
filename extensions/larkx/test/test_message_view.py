@@ -471,14 +471,18 @@ class MessageViewTest(unittest.TestCase):
                 return {}
 
         f = lark.Feishu(U, "feishu", lambda _: None)
-        f.client = Client()
+        f.client, f.me = Client(), "example-account"
         latest, metadata, _ = f.history.page("123")
-        self.assertEqual(metadata["read"], {"stream": "m", "position": 6, "badge": 5, "last_badge": 12})
+        boundary = dict(metadata["read"])
+        self.assertGreater(boundary.pop("sampled_ms"), 0)
+        self.assertEqual(boundary, {"stream": "m", "position": 6, "badge": 5, "last_badge": 12, "account": "example-account"})
         self.assertEqual(metadata["next"], "m:7")
         self.assertEqual(latest[0]["inbox_position"], {"stream": "m", "position": 7, "badge": 6, "badged": True})
         older, metadata, _ = f.history.page("123", "m:7")
         self.assertEqual([m["id"] for m in older], ["104", "105", "106"])
         self.assertEqual(metadata, {})
+        self.assertIsNone(lark.history.read_boundary({"readPosition": 1, "readPositionBadgeCount": 1,
+                                                     "lastMessagePositionBadgeCount": 2}, "m"))
 
     def test_topic_group_without_threads_falls_back_to_chat_messages(self):
         """A topic group without visible threads still reads its ordinary preview."""
