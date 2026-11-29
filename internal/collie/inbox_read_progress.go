@@ -25,22 +25,36 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 		next.LastBadge < next.Badge || next.LastBadge > maxInboxBadge {
 		return false
 	}
-	if have := c.ReadSource; have != nil {
+	have, merged := c.ReadSource, *next
+	if have != nil {
+		if next.SampledMS > 0 && next.SampledMS < have.SampledMS {
+			return false
+		}
 		if have.Account != next.Account || have.Stream != next.Stream {
 			c.ReadThrough, c.ReadTopics, c.ReadBase = nil, nil, 0
-		} else if have.Position > next.Position || have.Badge > next.Badge || have.LastBadge > next.LastBadge || *have == *next {
-			return false
+		} else {
+			merged.Position = max(have.Position, next.Position)
+			merged.Badge = max(have.Badge, next.Badge)
+			// Recall or changed visibility can shrink the tail without undoing a read.
+			merged.LastBadge = max(merged.Badge, next.LastBadge)
+			merged.SampledMS = max(have.SampledMS, next.SampledMS)
 		}
 	} else if c.ReadBase > 0 {
 		// Convert a legacy read count once, relative to the source account's badge.
 		c.ReadThrough = &extproto.InboxPosition{Stream: next.Stream, Position: -1,
 			Badge: min(next.LastBadge, next.Badge+int64(c.ReadBase))}
 	}
-	copy := *next
-	c.ReadSource = &copy
-	c.AppUnread = int(next.LastBadge - next.Badge)
+	appUnread, unread, base, atMe := c.AppUnread, c.Unread, c.ReadBase, c.AtMe
+	c.ReadSource = &merged
+	c.AppUnread = int(merged.LastBadge - merged.Badge)
 	c.applyInboxRead()
-	return true
+	return !sameInboxReadBoundary(have, &merged) || c.AppUnread != appUnread ||
+		c.Unread != unread || c.ReadBase != base || c.AtMe != atMe
+}
+
+func sameInboxReadBoundary(a, b *extproto.InboxReadBoundary) bool {
+	return a != nil && b != nil && a.Account == b.Account && a.Stream == b.Stream &&
+		a.Position == b.Position && a.Badge == b.Badge && a.LastBadge == b.LastBadge
 }
 
 func (c *InboxConv) applyInboxRead() {
@@ -83,7 +97,8 @@ func (c *InboxConv) advanceCommentRead(pos extproto.InboxPosition) bool {
 
 func (s *Server) observeInboxRead(c InboxConv, next *extproto.InboxReadBoundary) InboxConv {
 	updated, found, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
-		if !current.observeInboxRead(next) {
+		// A reused recent window is not a fresh reconciliation of push counts.
+		if sameInboxReadBoundary(current.ReadSource, next) || !current.observeInboxRead(next) {
 			return errInboxReadUnchanged
 		}
 		return nil

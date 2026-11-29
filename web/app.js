@@ -3883,7 +3883,7 @@
     commit: commitInboxConv,
   });
   function inboxReadView() {
-    if (view !== "auto" || autoTab !== "inbox" || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable) return null;
+    if (view !== "auto" || autoTab !== "inbox" || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
     const list = $("#inbox-detail .conv-msgs");
     return list && inboxDetail ? { detail: inboxDetail, list } : null;
   }
@@ -3894,8 +3894,8 @@
       inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
       refreshInboxUnread(inboxDetail);
     }
-    await commitInboxConv(id, apply);
-    if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+    await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
+    if (id === inboxCur && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, true);
     return conv;
   }
   const inboxReadProgress = collieInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: toast });
@@ -4130,7 +4130,7 @@
       inboxDetail = previous && cached.until > Date.now() && prevConv && !hadUnread &&
         previous.last_at === prevConv.last_at && previous.preview === prevConv.preview &&
         !!previous.on === !!prevConv.on && !!previous.owner === !!prevConv.owner
-        ? { ...cached.detail, conv: prevConv } : null;
+        ? { ...cached.detail, conv: previous.read_topics ? { ...prevConv, read_topics: previous.read_topics } : prevConv } : null;
       inboxDraftSeq++;
       inboxInput = "";
       inboxDraft = null;
@@ -4157,7 +4157,8 @@
     loadConv().then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
       resolveInboxUnread(inboxDetail, true);
-      if (!legacySeen && inboxDetail && !inboxDetail.history && !inboxDetail.history_unavailable) inboxList.seen(id);
+      if (!legacySeen && inboxDetail && !inboxDetail.history_unavailable &&
+          (!inboxDetail.history?.read || !inboxDetail.conv.read_source)) inboxList.seen(id);
       if (narrow() && history.state?.inboxTopic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
@@ -4412,7 +4413,7 @@
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
   // open. Tabs with forms are left alone when the answer hasn't changed.
-  function drawAuto(r, restore = null, fromPoll = false) {
+  function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false) {
     const body = $("#auto-body"), tab = autoTab;
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     const applyAfter = () => {
@@ -4460,7 +4461,7 @@
         drawInboxSearchRows(r, true);
         body._inboxSearchSig = sig;
       }
-      const redrawList = (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking();
+      const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking();
       const detailToRedraw = dsig !== body._dsig && !lockDock && $("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;

@@ -40,14 +40,11 @@ def read_boundary(info, stream, account=""):
     keys = ("readPosition", "readPositionBadgeCount", "lastMessagePositionBadgeCount")
     if stream == "t":
         keys = ("readThreadPosition", "readThreadPositionBadgeCount", "lastThreadPositionBadgeCount")
-    if any(info.get(key) is None for key in keys):
+    if not account or any(info.get(key) is None for key in keys):
         return None
     position, badge, latest = (int(info[key]) for key in keys)
     if position >= -1 and 0 <= badge <= latest:
-        boundary = dict(stream=stream, position=position, badge=badge, last_badge=latest)
-        if account:
-            boundary["account"] = account
-        return boundary
+        return dict(stream=stream, position=position, badge=badge, last_badge=latest, account=account)
     return None
 
 
@@ -264,9 +261,12 @@ class History:
 
     def _read(self, chat, before=""):
         adapter = self.adapter
+        sampled_ms = time.time_ns() // 1000000
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
         raws, history = self._pull_raw(chat, info, topic_mode, before)
+        if boundary := history.get("read"):
+            boundary["sampled_ms"] = sampled_ms
         window = self._render(chat, raws, topic_counts=not topic_mode)
         if topic_mode or before:
             return window, topic_mode, history

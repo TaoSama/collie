@@ -495,11 +495,12 @@ class Feishu:
             log.warning("unread @ messages: %s", e)
             at = None
         out, looked = {}, 0
+        sampled_ms = time.time_ns() // 1000000
         for k, v in self.chats_now(chats).items():
             out[k] = {"unread": unread_of(v)}
             stream = "t" if v.get("chatMode") == CHAT_TOPICS else "m"
             if boundary := history.read_boundary(v, stream, self.me):
-                out[k]["boundary"] = boundary
+                out[k]["boundary"] = {**boundary, "sampled_ms": sampled_ms}
             if at is not None:
                 out[k]["at_me"] = k in at
             if v.get("type") == CHAT_P2P:
