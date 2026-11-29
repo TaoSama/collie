@@ -9,6 +9,7 @@
   const titles = new Map(groups.flatMap(([, , rows]) => rows));
   const progressTotal = titles.size;
   const statusIcon = { ok: "circle-check", bad: "circle-x", warn: "triangle-alert", skip: "circle-dot", run: "loader-circle", off: "wifi-off" };
+  const checkStates = new Set(["ok", "bad", "warn", "skip"]);
   const icon = (name) => window.collieIcons.svg(name);
 
   function summary(checks) {
@@ -24,7 +25,7 @@
       : first ? `${titles.get(first.id)}：${first.value}` : "一切正常";
     const status = bad.length ? "bad" : warn.length ? "warn" : "ok";
     const count = [bad.length && `${bad.length} 项异常`, warn.length && `${warn.length} 项注意`].filter(Boolean).join("，")
-      || (checks.some((c) => c.state === "skip") ? `${checks.filter((c) => c.state === "ok").length} 项通过` : `${checks.length} 项都通过`);
+      || (ordered.some((c) => c.state !== "ok") ? `${ordered.filter((c) => c.state === "ok").length} 项通过` : `${ordered.length} 项都通过`);
     const host = (proxy || checks.find((c) => c.id === "proxy"))?.evidence?.find(([k]) => k === "地址")?.[1] || "";
     return { status, title, count, host, proxyModels };
   }
@@ -85,7 +86,7 @@
     const rows = groups.map(([group, i, defs]) => `<div class="dg-group"><h4>${icon(i)}${group}</h4>${defs.map(([id, label]) => {
       const c = byID.get(id);
       if (!c && !run) return "";
-      const s = c?.state || "run";
+      const s = !c ? "run" : checkStates.has(c.state) ? c.state : "skip";
       const sub = c?.free != null ? "剩 " + bytesText(c.free) : c?.sub || (id === "heartbeat" ? "这台电脑和 hub 之间" : "");
       const evidence = c?.evidence || [];
       const expanded = open.has(id) && !!c;

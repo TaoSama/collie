@@ -14,6 +14,7 @@ import (
 const (
 	diagnosticTimeout       = 10 * time.Second
 	diagnosticLimit         = 20 * time.Second
+	nodeDiagnosticLimit     = 18 * time.Second
 	diagnosticDirectTimeout = 3 * time.Second
 	resourceWarn            = 80
 	resourceBad             = 90
@@ -263,30 +264,75 @@ func diagnosticVersion(have, latest string) diagnosticCheck {
 	return check
 }
 
-const diagnosticProbeCount = len(diagnosticTargets) + len(diagnosticCLIs) + 3 // proxy, disk, memory
+var diagnosticProbeIDs = func() []string {
+	ids := []string{"proxy", "disk", "memory"}
+	for _, target := range diagnosticTargets {
+		ids = append(ids, target.id)
+	}
+	return append(ids, diagnosticCLIs[:]...)
+}()
+
+func missingDiagnosticChecks(seen map[string]bool, timedOut bool) []diagnosticCheck {
+	var missing []diagnosticCheck
+	for _, id := range diagnosticProbeIDs {
+		if !seen[id] {
+			check := diagnosticCheck{ID: id, State: "skip", Value: "节点未上报"}
+			if timedOut {
+				check.State, check.Value = "warn", "超时"
+				check.Evidence = [][2]string{{"结果", "自检到达时间上限，这项尚未完成"}}
+			}
+			missing = append(missing, check)
+		}
+	}
+	return missing
+}
 
 func (s *Server) collectDiagnostics(ctx context.Context) <-chan diagnosticCheck {
-	out := make(chan diagnosticCheck, diagnosticProbeCount)
-	pending := diagnosticProbeCount - 2 // disk and memory use the same sample
-	results := make(chan diagnosticCheck, pending)
-	go func() { results <- diagnosticProxyCheck(ctx, diagnosticTargets[:]) }()
+	results := make(chan diagnosticCheck, len(diagnosticProbeIDs))
+	publish := func(check diagnosticCheck) {
+		if ctx.Err() == nil {
+			results <- check
+		}
+	}
+	go func() { publish(diagnosticProxyCheck(ctx, diagnosticTargets[:])) }()
 	for _, target := range diagnosticTargets {
-		go func() { results <- diagnosticRoute(ctx, target) }()
+		go func() { publish(diagnosticRoute(ctx, target)) }()
 	}
 	for _, name := range diagnosticCLIs {
-		go func() { results <- diagnosticCLI(ctx, s.home, name) }()
+		go func() { publish(diagnosticCLI(ctx, s.home, name)) }()
 	}
 	go func() {
-		defer close(out)
 		disk, mem := s.diagnosticResources()
-		out <- disk
-		out <- mem
-		for range pending {
+		publish(disk)
+		publish(mem)
+	}()
+	return diagnosticResults(ctx, results)
+}
+
+func diagnosticResults(ctx context.Context, results <-chan diagnosticCheck) <-chan diagnosticCheck {
+	out := make(chan diagnosticCheck, len(diagnosticProbeIDs))
+	go func() {
+		defer close(out)
+		seen := make(map[string]bool)
+		emit := func(check diagnosticCheck) {
+			seen[check.ID] = true
+			out <- check
+		}
+		for range diagnosticProbeIDs {
 			select {
-			case <-ctx.Done():
-				return
 			case check := <-results:
-				out <- check
+				emit(check)
+			case <-ctx.Done():
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					// Include results already queued when the deadline fired.
+					for range len(results) {
+						emit(<-results)
+					}
+					for _, check := range missingDiagnosticChecks(seen, true) {
+						out <- check
+					}
+				}
+				return
 			}
 		}
 	}()

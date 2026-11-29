@@ -1037,6 +1037,10 @@
     const atBottom = dist <= AT_BOTTOM_PX;
     const routeKey = routeKeyFor(v, id);
     const snap = { routeKey, atBottom, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0 };
+    if (routeKey === "devices:machines" && machineDetail) {
+      snap.atBottom = false;
+      snap.scrollTop = machineDetail.scrollTop;
+    }
     if (v === "collie" && !atBottom) {
       snap.readId = superRead.read?.id;
       snap.firstUnread = superRead.read?.first_unread;
@@ -1197,7 +1201,10 @@
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
     if (view === "auto" && next !== "auto") { clearInterval(autoTimer); inboxLark.close(); }
-    if (view === "devices" && next !== "devices") clearInterval(devTimer);
+    if (view === "devices" && next !== "devices") {
+      clearInterval(devTimer);
+      machineDetail = null;
+    }
     if (view === "wb" && next !== "wb") workbench.close();
     if (next !== "collie") {
       readPlacement++;
@@ -7060,7 +7067,7 @@
       <header class="mx-head"><span class="mc-ic">${ico("laptop")}</span><div class="mx-t">
         <div class="mx-n"><b>${esc(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
         <p class="mx-sub">${esc(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
-      <div id="mx-body" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
+      <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
         ? `<section class="mc ${m.online ? "" : "off"}">${m.online ? metricsHTML(m) : ""}${detailsHTML(m, r.latest)}</section>`
         : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds.oldVersion === m.version && ds.old }, { esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
