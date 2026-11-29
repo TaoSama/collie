@@ -39,27 +39,47 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[target]
-	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute) {
+	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < workerLaunchWait) {
 		return // still launching
 	}
-	var undeliverable []*Trigger
+	var unavailable []*Trigger
 	for _, t := range list {
-		if t.Status != "queued" || t.Deliveries[target].Pane != "" {
+		if t.Status != "queued" {
 			continue
 		}
-		if t.Receipt != nil {
-			if w != nil {
-				if _, err := sp.s.herdr.machine(w.Machine); err != nil {
-					continue // retain the original destination while its computer is offline
-				}
+		if r := t.Receipt; r != nil {
+			// The away grace can expire while this computer is still offline.
+			if _, err := sp.s.herdr.machine(r.Machine); err == nil {
+				unavailable = append(unavailable, t)
 			}
-			undeliverable = append(undeliverable, t)
 			continue
 		}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
-	sp.failReceiptsLocked(undeliverable, "原会话已退出", "")
+	sp.unavailableReceiptsLocked(unavailable, "")
 	sp.changed()
+}
+
+func (sp *Super) unavailableReceiptsLocked(list []*Trigger, pane string) {
+	if len(list) == 0 {
+		return
+	}
+	if sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+		r := *t.Receipt
+		r.State, r.Reason, r.PaneID, r.Finished = "failed", "原会话已退出", pane, receiptTime()
+		if t.Source == "router" {
+			// Keep the original destination's result while routing the same
+			// trigger back to Collie for follow-up.
+			r.RoutedBack = true
+			r.Reason = "原会话已退出，已转回 Collie"
+			t.Targets = replace(t.Targets, r.Target, routerName)
+		} else {
+			t.Status, t.Targets = "failed", nil
+		}
+		t.Receipt = &r
+	}) {
+		sp.changed()
+	}
 }
 
 func replace(list []string, from, to string) []string {
@@ -79,17 +99,29 @@ func withoutLarkRequests(list []*Trigger) []*Trigger {
 	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.Source) })
 }
 
-// A Feishu request or a dedicated draft needs a turn of its own.
-func deliveryBatch(list []*Trigger, dedicated bool) []*Trigger {
+// A Feishu request or a dedicated draft needs a turn of its own. Keep
+// receipt-backed prompts separate so other events retain their retry policy.
+func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
+	if len(list) == 0 {
+		return nil, false
+	}
+	tracked := tracksDelivery(list[0], target)
 	for i, t := range list {
-		if isLarkSource(t.Source) || (dedicated && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
-				return list[:1]
+				return list[:1], tracked
 			}
-			return list[:i]
+			return list[:i], tracked
+		}
+		if tracksDelivery(t, target) != tracked {
+			return list[:i], tracked
 		}
 	}
-	return list
+	return list, tracked
+}
+
+func tracksDelivery(t *Trigger, target string) bool {
+	return t.Receipt != nil && t.Receipt.Target == target
 }
 
 // deliveryPrompt writes the policy outside the portion that can spill.
@@ -175,7 +207,9 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 // deliver submits a pending batch for one session as a single prompt.
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
-	list = deliveryBatch(list[:min(len(list), 20)], target != routerName)
+	sp.mu.Lock()
+	list, tracked := deliveryBatch(list[:min(len(list), 20)], target)
+	sp.mu.Unlock()
 	h := sp.s.herdr
 	pane := h.paneOfName(ctx, sp.herdrTarget(target))
 	if pane == "" || len(list) == 0 {
@@ -187,18 +221,11 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	text := sp.deliveryPrompt(target, list, lark, fresh, words)
 	var evidence deliveryReceipt
-	var probe string
-	for _, t := range list {
-		if t.Receipt != nil {
-			probe = "#" + list[0].ID + " · "
-			break
-		}
-	}
 	var err error
-	if probe == "" {
-		err = h.Prompt(ctx, pane, text)
+	if tracked {
+		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	} else {
-		err = h.prompt(ctx, pane, text, probe, &evidence)
+		err = h.Prompt(ctx, pane, text)
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

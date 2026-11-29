@@ -12,19 +12,20 @@ import (
 // A receipt records only observed milestones. In particular, accepting input
 // and finding it in the terminal or transcript do not establish that it was read.
 type deliveryReceipt struct {
-	EntryID   string     `json:"entry_id,omitempty"`
-	State     string     `json:"state"`
-	Target    string     `json:"target,omitempty"`
-	Machine   string     `json:"machine"`
-	Name      string     `json:"machine_name,omitempty"`
-	PaneID    string     `json:"pane_id,omitempty"`
-	Reason    string     `json:"reason,omitempty"`
-	Received  *time.Time `json:"received,omitempty"`
-	Started   *time.Time `json:"started,omitempty"`
-	Submitted *time.Time `json:"submitted,omitempty"`
-	Confirmed *time.Time `json:"confirmed,omitempty"`
-	Finished  *time.Time `json:"finished,omitempty"`
-	Retry     bool       `json:"retry,omitempty"`
+	EntryID    string     `json:"entry_id,omitempty"`
+	State      string     `json:"state"`
+	Target     string     `json:"target,omitempty"`
+	Machine    string     `json:"machine"`
+	Name       string     `json:"machine_name,omitempty"`
+	PaneID     string     `json:"pane_id,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Received   *time.Time `json:"received,omitempty"`
+	Started    *time.Time `json:"started,omitempty"`
+	Submitted  *time.Time `json:"submitted,omitempty"`
+	Confirmed  *time.Time `json:"confirmed,omitempty"`
+	Finished   *time.Time `json:"finished,omitempty"`
+	Retry      bool       `json:"retry,omitempty"`
+	RoutedBack bool       `json:"routed_back,omitempty"`
 }
 
 func receiptTime() *time.Time {
@@ -57,7 +58,7 @@ func (s *Server) receiptMachines() map[string]receiptMachine {
 }
 
 func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachine) *deliveryReceipt {
-	r := deliveryReceipt{Target: routerName, Machine: sp.routerOnLocked()}
+	r := deliveryReceipt{Target: routerName}
 	if t.Receipt != nil {
 		r = *t.Receipt
 	}
@@ -78,8 +79,7 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 		return &r
 	}
 	if r.State != "" {
-		r.Retry = (r.State == "failed" && t.Launch != nil) ||
-			((r.State == "failed" || r.State == "unknown") && sp.canRetryReceiptLocked(t, r))
+		r.Retry = !r.RoutedBack && (r.State == "failed" || r.State == "unknown") && sp.canRetryReceiptLocked(t, r)
 		return &r
 	}
 	switch t.Status {
@@ -110,33 +110,43 @@ func (sp *Super) canRetryReceiptLocked(t *Trigger, r deliveryReceipt) bool {
 	return w != nil && !w.Ended && (r.PaneID == "" || r.PaneID == w.PaneID) && !w.CreatedAt.After(t.At)
 }
 
-func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]receiptMachine) []*Entry {
+func receiptTriggerID(e *Entry) string {
+	if e.TriggerID == "" && e.Role == "user" {
+		// Older chat entries and their triggers were allocated consecutively.
+		return fmt.Sprintf("t%d", idNum(e.ID)+1)
+	}
+	return e.TriggerID
+}
+
+func (sp *Super) historicalReceiptTriggers(entries []*Entry) map[string]*Trigger {
+	ids := make(map[string]*Trigger)
+	var wanted []string
+	for _, e := range entries {
+		if id := receiptTriggerID(e); id != "" {
+			wanted = append(wanted, id)
+		}
+	}
+	if len(wanted) > 0 {
+		query := "SELECT data FROM triggers WHERE id IN (?" + strings.Repeat(",?", len(wanted)-1) + ")"
+		if err := loadRows(sp.db, query, func(t *Trigger) { ids[t.ID] = t }, toAny(wanted)...); err != nil {
+			log.Printf("load historical chat receipts: %v", err)
+		}
+	}
+	return ids
+}
+
+func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]receiptMachine, stored map[string]*Trigger) []*Entry {
 	ids := make(map[string]*Trigger, len(sp.st.Triggers))
 	for _, t := range sp.st.Triggers {
 		ids[t.ID] = t
 	}
-	entryTrigger := func(e *Entry) string {
-		if e.TriggerID == "" && e.Role == "user" {
-			// Older chat entries and their triggers were allocated consecutively.
-			return fmt.Sprintf("t%d", idNum(e.ID)+1)
-		}
-		return e.TriggerID
-	}
-	var missing []string
-	for _, e := range entries {
-		if id := entryTrigger(e); id != "" && ids[id] == nil {
-			missing = append(missing, id)
-		}
-	}
-	if len(missing) > 0 && sp.db != nil {
-		query := "SELECT data FROM triggers WHERE id IN (?" + strings.Repeat(",?", len(missing)-1) + ")"
-		if err := loadRows(sp.db, query, func(t *Trigger) { ids[t.ID] = t }, toAny(missing)...); err != nil {
-			log.Printf("load chat receipts: %v", err)
-		}
-	}
 	out := make([]*Entry, 0, len(entries))
 	for _, e := range entries {
-		t := ids[entryTrigger(e)]
+		id := receiptTriggerID(e)
+		t := ids[id]
+		if t == nil {
+			t = stored[id]
+		}
 		if t != nil && (e.TriggerID != "" || t.Source == "chat" && t.Ref == e.ID) {
 			row := *e
 			row.Receipt = sp.receiptViewLocked(t, machines)
@@ -172,16 +182,18 @@ func (sp *Super) failReceiptsLocked(triggers []*Trigger, reason, pane string) {
 }
 
 func (sp *Super) recoverReceiptLaunches() {
-	var interrupted []*Trigger
 	for _, t := range sp.st.Triggers {
-		if t.Receipt != nil && t.Receipt.State == "launching" {
-			interrupted = append(interrupted, t)
-			if w := sp.st.Workers[t.Receipt.Target]; w != nil && w.Status == "starting" {
-				w.Status, w.Ended = "failed", true
-			}
+		if t.Receipt == nil || t.Receipt.State != "launching" {
+			continue
 		}
+		t.Receipt.State = ""
+		if w := sp.st.Workers[t.Receipt.Target]; w != nil && w.Status == "starting" {
+			// There is no launch goroutine after a restart. Treat this worker
+			// like any other session whose liveness needs to be checked.
+			w.Status = "unknown"
+		}
+		sp.dirty = true
 	}
-	sp.failReceiptsLocked(interrupted, "Hub 重启时会话还未启动", "")
 }
 
 func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
@@ -193,8 +205,6 @@ func (s *Server) superReceiptAction(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	sp := s.sup
-	sp.receiptActions.Lock()
-	defer sp.receiptActions.Unlock()
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	machines := s.receiptMachines()
@@ -267,14 +277,17 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 		rows, indexes = append(rows, &row), append(indexes, index)
 		r, tr := *t.Receipt, *t
 		r.State = "removed"
-		tr.Receipt, tr.Status, tr.Targets = &r, "ignored", nil
+		tr.Receipt = &r
+		if !r.RoutedBack || tr.Status != "queued" {
+			tr.Status, tr.Targets = "ignored", nil
+		}
 		next = append(next, tr)
 	}
 	if err := sp.saveDeliveryStateLocked(next, nil, nil, rows...); err != nil {
 		return err
 	}
 	for i, t := range triggers {
-		t.Receipt, t.Status, t.Targets = next[i].Receipt, next[i].Status, nil
+		t.Receipt, t.Status, t.Targets = next[i].Receipt, next[i].Status, next[i].Targets
 		if index := indexes[i]; index >= 0 {
 			sp.st.Entries[index] = rows[i]
 		}
@@ -291,31 +304,16 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 }
 
 func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) error {
-	if r.State == "failed" && t.Launch != nil {
-		spec := *t.Launch
-		sp.mu.Unlock()
-		_, _, err := sp.spawn(spec, e.ID)
-		sp.mu.Lock()
-		return err
-	}
 	row := *e
 	next, th := sp.prepareTriggerLocked(t.Source, t.Thread, t.From, t.Text, "", r.Target, t.Ref)
 	trackReceipt(&row, next, r.Target, r.Machine)
-	next.Launch = t.Launch
 	// A new ID keeps read-back from matching the earlier attempt.
-	return sp.commitReceiptLocked(next, th, &row, nil, true)
-}
-
-func (sp *Super) commitReceiptLocked(t *Trigger, th *Thread, e *Entry, w *Worker, replace bool) error {
-	if !replace {
-		return sp.commitTriggerLocked(t, th, e, w)
-	}
-	if err := sp.commitTriggerLocked(t, th, nil, w, e); err != nil {
+	if err := sp.commitTriggerLocked(next, th, nil, nil, &row); err != nil {
 		return err
 	}
 	_, index := sp.entryLocked(e.ID)
 	if index >= 0 {
-		sp.st.Entries[index] = e
+		sp.st.Entries[index] = &row
 	}
 	return nil
 }

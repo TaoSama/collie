@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -167,12 +168,12 @@ func (s *Server) superState(ctx context.Context) superView {
 		v.Router.Status = "dreaming"
 	}
 	es := sp.st.Entries
-	if len(es) > 200 {
-		es = es[len(es)-200:]
+	if len(es) > superSnapshotEntries {
+		es = es[len(es)-superSnapshotEntries:]
 		v.Earlier = true
 	}
 	machines := s.receiptMachines()
-	v.Entries = sp.receiptEntriesLocked(es, machines)
+	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
 	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
@@ -228,6 +229,22 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	sp := s.sup
 	sp.mu.Lock()
+	clientID := clip(body.ClientID, 80)
+	if clientID != "" {
+		var entry, trigger string
+		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', '') FROM entries
+            WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
+            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger)
+		if err != sql.ErrNoRows {
+			sp.mu.Unlock()
+			if err != nil {
+				queuedWriteError(w, err)
+			} else {
+				writeJSON(w, 200, map[string]any{"entry": entry, "trigger": trigger})
+			}
+			return
+		}
+	}
 	// The composer's "派到" chip: a one-off choice the router should honour.
 	st := sp.st.Settings
 	var hint []string
@@ -274,7 +291,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		note = "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	e, t, err := sp.sayLocked(body.Text, body.Re, note, clip(body.ClientID, 80))
+	e, t, err := sp.sayLocked(body.Text, body.Re, note, clientID)
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -941,8 +958,9 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 		es[i], es[j] = es[j], es[i]
 	}
 	machines := s.receiptMachines()
+	stored := sp.historicalReceiptTriggers(es)
 	sp.mu.Lock()
-	es = sp.receiptEntriesLocked(es, machines)
+	es = sp.receiptEntriesLocked(es, machines, stored)
 	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"entries": es, "more": more})
 }

@@ -94,14 +94,14 @@ func TestLegacyChatReceiptUsesItsOwnTrigger(t *testing.T) {
 	}
 	e.TriggerID = ""
 	tr.Receipt, tr.Status = nil, "delivered"
-	entries := sp.receiptEntriesLocked([]*Entry{e}, sp.s.receiptMachines())
+	entries := sp.receiptEntriesLocked([]*Entry{e}, sp.s.receiptMachines(), nil)
 	raw, err := json.Marshal(entries[0])
 	if err != nil || entries[0].Receipt == nil || entries[0].Receipt.State != "delivered" ||
 		strings.Contains(string(raw), "confirmed") {
 		t.Fatalf("legacy state overclaims evidence or is missing: %s %v", raw, err)
 	}
 	e2 := &Entry{ID: "e1234", Role: "user", At: time.Now()}
-	if got := sp.receiptEntriesLocked([]*Entry{e2}, sp.s.receiptMachines())[0]; got.Receipt != nil {
+	if got := sp.receiptEntriesLocked([]*Entry{e2}, sp.s.receiptMachines(), nil)[0]; got.Receipt != nil {
 		t.Fatalf("invented a receipt: %+v", got.Receipt)
 	}
 }
@@ -125,6 +125,10 @@ func TestSpawnReceiptTracksTheInitialBrief(t *testing.T) {
 	tr := sp.st.trigger(row.TriggerID)
 	if row.Tone != "spawn" || tr.Receipt.State != "" || !strings.Contains(tr.Text, "检查列表") {
 		t.Fatalf("initial brief is missing: %+v %+v", row, tr)
+	}
+	saved, err := loadState(sp.db)
+	if err != nil || saved.trigger(tr.ID).Receipt.State != "" || saved.Workers[w.Name].PaneID != w.PaneID {
+		t.Fatalf("start result should be durable before ACK: %+v %v", saved, err)
 	}
 	f.mu.Lock()
 	f.panes[w.PaneID].sim = true

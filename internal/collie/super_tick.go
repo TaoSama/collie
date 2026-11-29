@@ -161,10 +161,12 @@ func (sp *Super) tick(parent context.Context) {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
 		}
-		if r := t.Receipt; r != nil && r.Target != routerName {
+		if r := t.Receipt; r != nil && r.Target != routerName && !r.RoutedBack {
 			if w := sp.st.Workers[r.Target]; w != nil && (w.CreatedAt.After(t.At) || w.Machine != r.Machine) && len(t.Deliveries) == 0 {
-				sp.failReceiptsLocked([]*Trigger{t}, "原会话已退出", "")
-				continue
+				sp.unavailableReceiptsLocked([]*Trigger{t}, "")
+				if t.Status != "queued" || !t.Receipt.RoutedBack {
+					continue
+				}
 			}
 		}
 		if !sp.taskTriggerCurrentLocked(t) {

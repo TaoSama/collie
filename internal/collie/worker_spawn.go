@@ -11,6 +11,8 @@ import (
 	"time"
 )
 
+const workerLaunchWait = 2 * time.Minute
+
 var workerNameRe = regexp.MustCompile(`[^a-z0-9_-]+`)
 
 func cleanWorkerName(name string) string {
@@ -52,10 +54,6 @@ type SpawnSpec struct {
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
-	return sp.spawn(spec, "")
-}
-
-func (sp *Super) spawn(spec SpawnSpec, replaceEntry string) (*Worker, <-chan error, error) {
 	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, spec.By, spec.Machine, spec.Model, spec.Effort
 	subscribe, resume := spec.Subscribe, spec.Resume
 	m, err := sp.s.herdr.machine(machine)
@@ -150,24 +148,14 @@ func (sp *Super) spawn(spec SpawnSpec, replaceEntry string) (*Worker, <-chan err
 	bin := sp.machineBin(m)
 	var initial *Trigger
 	if thread == mainThread && spec.Conv == "" {
-		e := &Entry{Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn"}
-		if replaceEntry == "" {
-			e.ID = sp.st.nextID("e")
-		} else {
-			e.ID = replaceEntry
-			if old, _ := sp.entryLocked(replaceEntry); old != nil {
-				e.At = old.At
-			}
-		}
+		e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn"}
 		t, th := sp.prepareTriggerLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
 		if subscribe && !slices.Contains(th.Subscribers, name) {
 			th.Subscribers = append(th.Subscribers, name)
 		}
 		trackReceipt(e, t, name, m.ID)
 		t.Receipt.State = "launching"
-		spec.Kind, spec.Name, spec.Machine = kind, name, m.ID
-		t.Launch = &spec
-		if err := sp.commitReceiptLocked(t, th, e, w, replaceEntry != ""); err != nil {
+		if err := sp.commitTriggerLocked(t, th, e, w); err != nil {
 			sp.mu.Unlock()
 			return nil, nil, fmt.Errorf("save dispatch: %w", err)
 		}
@@ -233,7 +221,7 @@ func (sp *Super) spawn(spec SpawnSpec, replaceEntry string) (*Worker, <-chan err
 		}
 	}
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), workerLaunchWait)
 		defer cancel()
 		// codex's resume is a subcommand: it goes first, the flags after it.
 		args := append(resumeArgs(kinds[kind], resume), wargs...)
@@ -292,7 +280,14 @@ func (sp *Super) spawn(spec SpawnSpec, replaceEntry string) (*Worker, <-chan err
 			w.Status = "blocked"
 		}
 		if initial != nil {
-			initial.Receipt.State = ""
+			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, func(t *Trigger) {
+				receipt := *t.Receipt
+				receipt.State = ""
+				t.Receipt = &receipt
+			}) {
+				// The ordinary state flush will retry the write.
+				initial.Receipt.State = ""
+			}
 		}
 		sp.changed()
 		sp.mu.Unlock()

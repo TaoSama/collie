@@ -20,11 +20,10 @@ import (
 // system is a Trigger in a durable inbox; Collie filters, routes, batches and
 // delivers triggers whenever the target session is free.
 type Super struct {
-	receiptActions sync.Mutex
-	s              *Server
-	db             *sql.DB
-	bin            string
-	dir            string // ~/.config/collie
+	s   *Server
+	db  *sql.DB
+	bin string
+	dir string // ~/.config/collie
 
 	mu            sync.Mutex
 	st            *State
