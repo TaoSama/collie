@@ -135,6 +135,30 @@ func TestWorkerDialogRetriesFailedReads(t *testing.T) {
 	}
 }
 
+func TestWorkerDialogReadFailuresResetAfterAnswer(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	paneID := worker.PaneID
+	pane := f.panes[paneID]
+	delete(f.panes, paneID)
+	for range workerDialogReadAttempts - 1 {
+		sp.workerSettled(t.Context(), worker, true)
+	}
+	f.panes[paneID] = pane
+	if _, err := sp.answerPane(t.Context(), paneID, byYou, dialogSelection{Choice: "Yes"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// The next menu keeps the same pane blocked after the redraw grace period.
+	sp.lastAnswer[paneID] = time.Now().Add(-dialogRedraw)
+	worker.Status = "blocked"
+	delete(f.panes, paneID)
+	sp.workerSettled(t.Context(), worker, true)
+	if worker.dialogReadFailures != 1 || len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 || len(sp.notifyBuf) != 0 {
+		t.Fatalf("the next menu should have its own retry budget: failures=%d entries=%v triggers=%v",
+			worker.dialogReadFailures, sp.st.Entries, sp.st.Triggers)
+	}
+}
+
 func TestTrustAttemptsClearWhenNonWorkerPanesMoveOn(t *testing.T) {
 	sp, f, worker, _ := decisionTestSuper(t)
 	sp.st.Settings.Paused = true
