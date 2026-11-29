@@ -64,6 +64,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
+	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)
 }
 
@@ -1192,6 +1193,10 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 202, map[string]any{"ok": true, "ignored": "empty event"})
 		return
 	}
+	s.acceptWebhook(w, src, thread, from, text, idem)
+}
+
+func (s *Server) acceptWebhook(w http.ResponseWriter, src, thread, from, text, idem string) {
 	t, err := s.sup.ingestDurable("webhook:"+src, thread, from, text, idem, "", "")
 	if err != nil {
 		queuedWriteError(w, err)
@@ -1256,6 +1261,8 @@ func genericEvent(src string, p map[string]any, raw []byte, r *http.Request) (th
 	return
 }
 
+// githubEvent formats manually configured hooks. The managed route filters by
+// repository, action and verified reviewer before formatting the delivery.
 func githubEvent(kind string, p map[string]any) (thread, from, text string) {
 	repo := str(dig(p, "repository", "full_name"))
 	num := str(dig(p, "issue", "number"))
