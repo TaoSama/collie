@@ -10,7 +10,7 @@ function fixture({ sending, committing, drawing } = {}) {
   const data = { convs: [{ id: "chat", ext: "wechat", last_at: "old", unread: 1, app_unread: 1 }] };
   let next = 0;
   const ctx = {
-    window: {}, innerWidth: 390,
+    window: {}, innerWidth: 390, console: { debug() {} },
     setTimeout: (callback) => { timers.set(++next, callback); return next; },
     clearTimeout: (id) => timers.delete(id),
   };
@@ -19,7 +19,7 @@ function fixture({ sending, committing, drawing } = {}) {
     addEventListener: (type, listener) => listeners.set(type, listener),
     querySelector: () => null,
   }, {
-    data: () => data,
+    data: () => data, active: () => "chat",
     api: sending || (async (_path, { body }) => { sent.push(body.if_current); }),
     commit: async (_, change) => {
       if (committing) await committing;
@@ -110,9 +110,40 @@ test("an older read acknowledgement preserves newly unread messages", async () =
   assert.equal(f.list.present(f.data).convs[0].unread, 2);
 });
 
-test("a failed read acknowledgement leaves unread state available for retry", async () => {
-  const f = fixture({ sending: async () => { throw new Error("connection interrupted"); } });
-  await f.list.seen("chat");
+test("reopening during a read shows the latest without hiding the inbox badge or sending a duplicate", async () => {
+  let finishRead, count = 0;
+  const f = fixture({ sending: () => {
+    count++;
+    return new Promise((resolve) => { finishRead = resolve; });
+  } });
+  const saving = f.list.seen("chat");
+  assert.equal(f.list.forOpen(f.data.convs[0]).unread, 0);
   assert.equal(f.list.present(f.data).convs[0].unread, 1);
-  assert.equal(f.notices.length, 1);
+  assert.equal(f.list.forOpen({ ...f.data.convs[0], unread: 2 }).unread, 2);
+  await f.list.seen("chat");
+  assert.equal(count, 1);
+  finishRead({ conv: { id: "chat", last_at: "old", unread: 0 } });
+  await saving;
 });
+
+for (const changed of [false, true]) {
+  test(`failed automatic reads stay quiet and retry only the same position (changed=${changed})`, async () => {
+    const requests = [];
+    const f = fixture({ sending: async (path, { body }) => {
+      requests.push({ path, body });
+      if (path === "/api/inbox/conv") throw new TypeError("connection interrupted");
+      return { read: 1 };
+    } });
+    await f.list.seen("chat");
+    assert.equal(f.list.forOpen(f.data.convs[0]).unread, 1);
+    if (changed) f.data.convs[0] = { ...f.data.convs[0], unread: 2, app_unread: 2 };
+    await f.list.retrySeen("chat");
+    assert.equal(f.list.present(f.data).convs[0].unread, changed ? 2 : 0);
+    assert.equal(f.notices.length, 0);
+    assert.equal(requests.length, changed ? 1 : 2);
+    if (!changed) {
+      assert.equal(requests[1].path, "/api/inbox/read");
+      assert.equal(requests[1].body.if_current.unread, 1);
+    }
+  });
+}

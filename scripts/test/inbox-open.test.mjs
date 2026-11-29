@@ -16,7 +16,7 @@ function fixture(ids = ["one", "two"]) {
     autoData: { inbox: { convs } },
     view: "auto",
     autoTab: "inbox",
-    inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, seen: (id) => seen.push(id) },
+    inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, forOpen: (c) => c, seen: (id) => seen.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {

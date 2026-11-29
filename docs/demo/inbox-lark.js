@@ -230,22 +230,25 @@
       heldTouch = true;
       ignoreClick = performance.now() + 350;
     }
-    const topicSurface = (el) => el.closest(".lark-topic-feed .lark-topic-card") &&
-      !el.closest(".lark-topic-acts, .conv-ava, a, button:not(h3 button), input, select, textarea, [contenteditable], [role=button], [role=link]");
+    const topicCardAt = (el) => !el.closest(".lark-topic-acts, .conv-ava, a, button:not(h3 button), input, select, textarea, [contenteditable], [role=button], [role=link]") &&
+      el.closest(".lark-topic-feed .lark-topic-card");
+    const selectionIn = (el) => { const s = window.getSelection(); return s && !s.isCollapsed && s.containsNode(el, true); };
+    const openCard = (card) => openTopic(getMessage(card.dataset.msgId), false);
     let topicTap;
     root.addEventListener("click", (e) => {
-      if (!isCurrent() || !topicSurface(e.target)) return;
-      if (e.detail && (heldTouch || performance.now() < ignoreClick ||
-          (topicTap && (topicTap.moved || performance.now() - topicTap.at >= HOLD_MS)) || window.getSelection()?.toString())) {
+      const card = topicCardAt(e.target), title = e.target.closest("button");
+      if (!isCurrent() || !card) return;
+      if (e.detail && (heldTouch || performance.now() < ignoreClick || topicTap?.moved || (!title && selectionIn(card)))) {
         e.stopImmediatePropagation();
         return;
       }
-      if (!e.target.closest("button")) openTopic(getMessage(e.target.closest("[data-msg-id]").dataset.msgId), false);
+      if (!title) openCard(card);
     });
     function findBubble(e) {
       if (!e.target.closest || !getDetail()?.lark ||
-          e.target.closest("a, button:not([data-lark-forward-view]), select, input, textarea, [contenteditable]") || window.getSelection()?.toString()) return null;
-      return e.target.closest("[data-lark-message]");
+          e.target.closest("a, button:not([data-lark-forward-view]), select, input, textarea, [contenteditable]")) return null;
+      const bubble = e.target.closest("[data-lark-message]");
+      return bubble && !selectionIn(topicCardAt(e.target) || bubble) ? bubble : null;
     }
     root.addEventListener("contextmenu", (e) => {
       const el = findBubble(e);
@@ -263,12 +266,14 @@
       const el = findBubble(e);
       if (!el || e.target !== el) return;
       e.preventDefault();
-      openMessage(el);
+      const card = e.key === "Enter" && topicCardAt(el);
+      if (card) openCard(card);
+      else openMessage(el);
     });
     root.addEventListener("pointerdown", (e) => {
       if (!e.isPrimary) return;
       if (!heldTouch) ignoreClick = 0;
-      topicTap = e.pointerType === "touch" && topicSurface(e.target) ? { x: e.clientX, y: e.clientY, at: performance.now() } : null;
+      topicTap = e.pointerType === "touch" && topicCardAt(e.target) ? { x: e.clientX, y: e.clientY } : null;
       if (e.pointerType !== "touch") return;
       const el = findBubble(e);
       if (!el) return;
@@ -353,7 +358,6 @@
         focusInput();
       }
     }
-
     async function refreshTopic(notify = false) {
       if (!topic || !isCurrent()) return;
       if (topicRequest?.topic === topic) return topicRequest.promise;
@@ -366,7 +370,6 @@
         .finally(() => { if (topicRequest === request) topicRequest = null; });
       return request.promise;
     }
-
     async function openTopic(msg, comment, fromHistory = false) {
       if (!msg?.thread_id) return;
       if (topic?.root.thread_id !== msg.thread_id) {
@@ -384,7 +387,6 @@
       redraw();
       if (comment) focusInput();
     }
-
     async function write(b, msg, body) {
       if (!msg || !isCurrent()) return;
       const id = convID, key = `${id}:${body.message_id || msg.id}:${body.action}:${body.key || ""}`;
@@ -425,7 +427,6 @@
     function react(b, msg, key) {
       return write(b, msg, { action: "reaction", key, active: !msg?.reactions?.some((r) => r.key === key && r.mine) });
     }
-
     function leaveTopic() {
       topic = reply = null;
       topicRequest = null;

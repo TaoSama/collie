@@ -3869,6 +3869,7 @@
   let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
   const inboxList = collieInboxList.bind($("#auto-body"), {
     data: () => autoData.inbox, api, toast,
+    active: () => view === "auto" && autoTab === "inbox" ? inboxCur : "",
     draw: (fromPoll = false) => { if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, fromPoll); },
     commit: async (id, change) => {
       if (autoInflight.inbox) {
@@ -4048,7 +4049,7 @@
   }
   function openInboxConv(id, pushStep = true) {
     inboxList.cancelRead(id);
-    const prevConv = inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id);
+    const prevConv = inboxList.forOpen(inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id));
     const hadUnread = prevConv?.unread > 0 ? prevConv.unread : 0;
     const switching = id !== inboxCur;
     inboxCur = id;
@@ -4317,6 +4318,7 @@
         return;
       }
       drawAuto(tab === "inbox" ? autoData.inbox : r, restore, true);
+      if (tab === "inbox") inboxList.retrySeen(inboxCur);
       if (tab === "settings") api("/api/super/lark?fresh").then((l) => { autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {

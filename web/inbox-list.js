@@ -7,8 +7,9 @@
   const samePosition = (c, p) => c.last_at === p.last_at && (c.unread || 0) === p.unread && (c.app_unread || 0) === p.app_unread;
   const asRead = (c) => ({ ...c, unread: 0, at_me: false });
 
-  function bind(root, { data, api, draw, commit, toast }) {
-    const pins = new Map(), reads = new Map(), confirmedReads = new Map();
+  function bind(root, { data, api, draw, commit, toast, active }) {
+    const pins = new Map(), reads = new Map(), seenReads = new Map();
+    let seenRetry;
     const conversation = (id) => data()?.convs.find((c) => c.id === id);
     function cancelRead(id) {
       const pending = reads.get(id);
@@ -28,33 +29,51 @@
     }
 
     function present(r) {
-      if (!r?.convs || (!pins.size && !reads.size && !confirmedReads.size)) return r;
+      if (!r?.convs || (!pins.size && !reads.size && !seenReads.size)) return r;
       return { ...r, convs: r.convs.map((c) => {
         if (pins.has(c.id)) c = { ...c, pinned: pins.get(c.id) };
-        const confirmed = confirmedReads.get(c.id);
-        if (confirmed) c = confirmed(c);
+        const seen = seenReads.get(c.id);
+        if (seen?.confirmed) c = seen.apply(c);
         return pendingRead(c) ? asRead(c) : c;
       }) };
     }
 
-    async function seen(id) {
-      const before = conversation(id);
+    function forOpen(c) {
+      const seen = c && seenReads.get(c.id);
+      return seen ? seen.apply(c) : c;
+    }
+
+    async function seen(id, retry = false) {
+      if (seenReads.has(id)) return;
+      seenRetry = null;
+      const before = conversation(id), pos = before && position(before);
+      const apply = (current) => pos?.unread && samePosition(current, pos) ? asRead(current) : current;
+      const pending = { apply, confirmed: false };
+      seenReads.set(id, pending);
       try {
-        const { conv } = await api("/api/inbox/conv", { body: { id, seen: true } });
-        if (!before?.unread || conv?.id !== id || conv.unread || conv.last_at !== before.last_at) return;
-        const pos = position(before);
-        const apply = (current) => samePosition(current, pos) ? asRead(current) : current;
-        // The list poll may still be in flight with the pre-read snapshot.
-        confirmedReads.set(id, apply);
-        draw(true);
-        try {
-          await commit(id, apply);
-        } finally {
-          if (confirmedReads.get(id) === apply) confirmedReads.delete(id);
+        if (retry) {
+          await api("/api/inbox/read", { body: { ids: [id], if_current: pos } });
+        } else {
+          const { conv } = await api("/api/inbox/conv", { body: { id, seen: true } });
+          if (!pos?.unread || conv?.id !== id || conv.unread || conv.last_at !== pos.last_at) return;
         }
+        // A poll can still be in flight with the pre-read snapshot.
+        pending.confirmed = true;
+        draw(true);
+        await commit(id, apply);
       } catch (err) {
-        toast(err.message, "attn");
+        console.debug("Inbox read:", err.message);
+        if (!retry && pos?.unread && active() === id && (!err.status || err.status >= 500)) seenRetry = { id, pos };
+      } finally {
+        seenReads.delete(id);
       }
+    }
+
+    function retrySeen(id) {
+      const retry = seenRetry;
+      seenRetry = null;
+      const c = conversation(id);
+      if (retry?.id === id && c && samePosition(c, retry.pos)) return seen(id, true);
     }
 
     async function pin(c, pinned, undo = true) {
@@ -162,7 +181,7 @@
       e.preventDefault();
     }, true);
 
-    return { present, act, cancelRead, seen, tracking: () => !!touch?.row.isConnected };
+    return { present, act, cancelRead, seen, forOpen, retrySeen, tracking: () => !!touch?.row.isConnected };
   }
 
   window.collieInboxList = { bind };
