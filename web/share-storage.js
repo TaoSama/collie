@@ -6,48 +6,105 @@
   const MAX_MB = 25; // maxUpload in internal/collie/upload.go
   const MAX_BYTES = MAX_MB * 1024 * 1024;
   const LIFETIME = 30 * 60 * 1000;
+  const DRAFT_AGE = 14 * 24 * 60 * 60 * 1000;
+  const DRAFT_COUNT = 50, DRAFT_BYTES = 250 * 1024 * 1024;
   let opening;
 
   function open() {
-    return opening ||= new Promise((resolve, reject) => {
-      const request = indexedDB.open("collie-compose", 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore("shares").createIndex("expires", "expires");
-        request.result.createObjectStore("draftFiles");
+    if (opening) return opening;
+    const attempt = new Promise((resolve, reject) => {
+      const request = indexedDB.open("collie-compose", 2);
+      request.onupgradeneeded = (event) => {
+        const db = request.result;
+        if (event.oldVersion === 0) {
+          db.createObjectStore("shares").createIndex("expires", "expires");
+          db.createObjectStore("draftFiles");
+        }
+        const index = db.createObjectStore("draftIndex");
+        db.createObjectStore("composeSession");
+        if (event.oldVersion === 1) {
+          const drafts = request.transaction.objectStore("draftFiles");
+          onResult(drafts.openCursor(), function migrate(cursor) {
+            if (!cursor) return;
+            if (!cursor.value.at) {
+              const key = draftKey(...JSON.parse(cursor.key));
+              const record = { ...emptyDraft(), ...cursor.value, key, at: Date.now() };
+              record.files = record.files.map((file) => ({ ...file, id: newID(), stamp: newID() }));
+              if (key !== cursor.key) cursor.delete();
+              drafts.put(record, key);
+              index.put(draftMeta(record), key);
+            }
+            cursor.continue();
+          });
+        }
       };
-      request.onsuccess = () => resolve(request.result);
+      request.onsuccess = () => {
+        const db = request.result;
+        const reset = () => { if (opening === attempt) opening = null; };
+        db.onclose = reset;
+        db.onversionchange = () => { reset(); db.close(); };
+        resolve(db);
+      };
       request.onerror = () => reject(request.error);
-    }).catch((err) => { opening = null; throw err; });
+    }).catch((err) => { if (opening === attempt) opening = null; throw err; });
+    return opening = attempt;
   }
 
-  async function transaction(store, mode, run) {
-    const db = await open();
+  async function transaction(names, mode, run) {
+    const used = open();
+    let db = await used, tx;
+    try {
+      tx = db.transaction(names, mode);
+    } catch (err) {
+      if (err.name !== "InvalidStateError") throw err;
+      db.close();
+      if (opening === used) opening = null;
+      db = await open();
+      tx = db.transaction(names, mode);
+    }
     return new Promise((resolve, reject) => {
-      const tx = db.transaction(store, mode);
-      const result = run(tx.objectStore(store));
-      tx.oncomplete = () => resolve(result?.result);
+      let result;
+      tx.oncomplete = () => resolve(result);
       tx.onabort = () => reject(tx.error || new Error("本机存储操作中断"));
+      run((name) => tx.objectStore(name), (value) => { result = value; });
     });
   }
 
-  const prune = () => transaction("shares", "readwrite", (store) => {
+  const onResult = (request, callback) => { request.onsuccess = () => callback(request.result); };
+  const single = (name, mode, run) => transaction(name, mode, (store, finish) => {
+    const request = run(store(name));
+    if (request) onResult(request, finish);
+  });
+  const epoch = () => single("composeSession", "readonly", (s) => s.get("epoch")).then((value) => value || 0);
+  const inSession = (stores, session, run) =>
+    transaction([...stores, "composeSession"], "readwrite", (store, finish) => {
+      onResult(store("composeSession").get("epoch"), (value) => {
+        if ((value || 0) === session) run(store, finish);
+      });
+    });
+
+  const prune = () => single("shares", "readwrite", (store) => {
     const request = store.index("expires").openCursor(IDBKeyRange.upperBound(Date.now()));
     request.onsuccess = () => {
       const cursor = request.result;
       if (cursor) { cursor.delete(); cursor.continue(); }
     };
   });
-  const putShare = (id, record) => transaction("shares", "readwrite", (s) => s.put(record, id));
-  const updateShare = (id, record) => transaction("shares", "readwrite", (s) => {
+  const putShare = (id, record, session) => inSession(["shares"], session, (store, finish) => {
+    onResult(store("shares").put(record, id), () => finish(true));
+  });
+  const updateShare = (id, record) => single("shares", "readwrite", (s) => {
     const request = s.getKey(id);
     request.onsuccess = () => { if (request.result && record.expires > Date.now()) s.put(record, id); };
   });
-  const deleteShare = (id) => transaction("shares", "readwrite", (s) => s.delete(id));
+  const deleteShare = (id) => single("shares", "readwrite", (s) => s.delete(id));
   async function getShare(id, consume = false) {
-    const record = await transaction("shares", consume ? "readwrite" : "readonly", (s) => {
-      const request = s.get(id);
-      if (consume) request.onsuccess = () => { if (request.result) s.delete(id); };
-      return request;
+    const record = await transaction("shares", consume ? "readwrite" : "readonly", (store, finish) => {
+      const s = store("shares");
+      onResult(s.get(id), (item) => {
+        if (consume && item) s.delete(id);
+        finish(item);
+      });
     });
     return record?.expires > Date.now() ? record : null;
   }
@@ -73,14 +130,106 @@
     return items;
   }
 
-  const draftKey = (composer, scope, machine) => JSON.stringify([composer, scope, machine]);
-  const draftRecords = () => transaction("draftFiles", "readonly", (s) => s.getAll());
-  const putDraftFiles = (key, files) => transaction("draftFiles", "readwrite", (s) =>
-    files.length ? s.put({ key, files }, key) : s.delete(key));
-  const clearDraftFiles = () => transaction("draftFiles", "readwrite", (s) => s.clear());
+  function untangleMachine(machine) {
+    const at = machine.lastIndexOf("!");
+    if (at < 0) return machine;
+    const suffix = machine.slice(at);
+    while (machine.endsWith(suffix + suffix)) machine = machine.slice(0, -suffix.length);
+    return machine;
+  }
+  const draftKey = (composer, scope, machine) => JSON.stringify([composer, scope, untangleMachine(machine)]);
+  const newID = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join("-");
+  const emptyDraft = () => ({ text: "", reply: null, files: [] });
+  const draftMeta = (record) => {
+    const bytes = record.text.length * 2 + (record.reply?.text?.length || 0) * 2
+      + record.files.reduce((n, f) => n + f.file.size + (f.orig?.file.size || 0), 0);
+    return { key: record.key, at: record.at, text: !!record.text.trim(), bytes };
+  };
+  const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
+  const getDraft = (key) => single("draftFiles", "readonly", (s) => s.get(key));
+  function trimDrafts(store, index) {
+    let bytes = 0, count = 0;
+    const cutoff = Date.now() - DRAFT_AGE;
+    for (const entry of index.sort((a, b) => b.at - a.at)) {
+      if (count < DRAFT_COUNT && bytes + entry.bytes <= DRAFT_BYTES && entry.at >= cutoff) {
+        bytes += entry.bytes;
+        count++;
+      } else {
+        store("draftIndex").delete(entry.key);
+        store("draftFiles").delete(entry.key);
+      }
+    }
+  }
+  const pruneDrafts = () => transaction(["draftFiles", "draftIndex"], "readwrite", (store) => {
+    onResult(store("draftIndex").getAll(), (index) => trimDrafts(store, index));
+  });
+
+  // Apply the local text edit to the latest committed draft. Disjoint edits
+  // (including two appends) survive. On an overlapping replacement keep the
+  // other tab's text and retain this tab's insertion.
+  function mergeText(before, after, current) {
+    if (before === current) return after;
+    if (after === current) return current;
+    let start = 0, end = 0;
+    while (start < before.length && start < after.length && before[start] === after[start]) start++;
+    while (end < before.length - start && end < after.length - start &&
+           before[before.length - end - 1] === after[after.length - end - 1]) end++;
+    const removed = before.slice(start, before.length - end);
+    const inserted = after.slice(start, after.length - end);
+    if (current.startsWith(before)) {
+      const at = start === before.length && inserted.startsWith("\n\n") ? current.length : start;
+      return current.slice(0, at) + inserted + current.slice(at + removed.length);
+    }
+    if (removed && current.startsWith(removed, start)) return current.slice(0, start) + inserted + current.slice(start + removed.length);
+    return inserted ? [current, inserted.trimStart()].filter(Boolean).join("\n\n") : current;
+  }
+
+  function patchDraft(current, before, next, filesChanged) {
+    const files = new Map(current.files.map((f) => [f.id, f]));
+    if (filesChanged) {
+      const was = new Map(before.files.map((f) => [f.id, f]));
+      for (const f of next.files) {
+        const old = was.get(f.id);
+        const latest = files.get(f.id);
+        if (!old || (latest && old.stamp !== f.stamp && latest.stamp === old.stamp)) files.set(f.id, f);
+        was.delete(f.id);
+      }
+      for (const id of was.keys()) files.delete(id);
+    }
+    return {
+      text: before.text === next.text ? current.text : mergeText(before.text, next.text, current.text),
+      reply: before.reply === next.reply ? current.reply : next.reply,
+      files: [...files.values()],
+    };
+  }
+  function writeDraft(key, session, before, next, filesChanged, legacy = false) {
+    return inSession(["draftFiles", "draftIndex"], session, (store, finish) => {
+      const drafts = store("draftFiles"), index = store("draftIndex");
+      onResult(drafts.get(key), (previous) => {
+        const draft = legacy && previous?.text ? previous : patchDraft(previous || emptyDraft(), before, next, filesChanged);
+        if (draft.text || draft.reply || draft.files.length) {
+          const record = { ...draft, key, at: Date.now() };
+          drafts.put(record, key);
+          index.put(draftMeta(record), key);
+          onResult(index.getAll(), (entries) => trimDrafts(store, entries));
+        } else {
+          drafts.delete(key);
+          index.delete(key);
+        }
+        finish(draft);
+      });
+    });
+  }
+  const clear = () => transaction(["shares", "draftFiles", "draftIndex", "composeSession"], "readwrite", (store) => {
+    const session = store("composeSession");
+    onResult(session.get("epoch"), (value) => {
+      for (const name of ["shares", "draftFiles", "draftIndex"]) store(name).clear();
+      session.put((value || 0) + 1, "epoch");
+    });
+  });
 
   globalThis.collieShareStorage = {
-    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare,
-    draftKey, draftRecords, putDraftFiles, clearDraftFiles,
+    MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
+    draftKey, untangleMachine, newID, emptyDraft, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, mergeText, patchDraft,
   };
 })();
