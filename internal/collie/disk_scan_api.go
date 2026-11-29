@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
-	"slices"
 	"time"
 )
 
@@ -14,6 +13,7 @@ const (
 	nodeDiskScanPath   = "/api/node/disk-scan"
 	nodeDiskScanHeader = "X-Collie-Disk-Scan"
 	diskScanKey        = "disk-scan:"
+	diskPreviewQuery   = "preview"
 	diskNodeGrace      = 4 * time.Second
 )
 
@@ -90,6 +90,12 @@ func (s *Server) relayDiskScan(w http.ResponseWriter, r *http.Request, machine *
 		machineReportError(w, 500, "无法发起节点扫描", "")
 		return
 	}
+	preview := r.URL.Query().Get(diskPreviewQuery) == "1"
+	if preview {
+		query := req.URL.Query()
+		query.Set(diskPreviewQuery, "1")
+		req.URL.RawQuery = query.Encode()
+	}
 	resp, err := machine.client.Do(req)
 	if err != nil {
 		machineReportError(w, 502, "节点没有回应扫描请求", "")
@@ -127,7 +133,8 @@ func (s *Server) relayDiskScan(w http.ResponseWriter, r *http.Request, machine *
 			return
 		}
 		if frame.Progress != nil {
-			frame.Progress = diskProgressSummary(*frame.Progress)
+			sample := diskProgressPreview(*frame.Progress, preview)
+			frame.Progress = &sample
 		}
 		if !sendDiskFrame(r, send, frame) || frame.Error != "" {
 			return
@@ -159,14 +166,21 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 	progress := make(chan diskReport, 1)
 	done := make(chan diskScanResult, 1)
 	last := diskReport{At: time.Now(), Home: s.home}
+	preview := r.URL.Query().Get(diskPreviewQuery) == "1"
+	sendProgress := func(sample diskReport) bool {
+		sample = diskProgressPreview(sample, preview)
+		return sendDiskFrame(r, send, diskScanFrame{Progress: &sample})
+	}
 	// A syscall stalled on the home filesystem may outlive the HTTP request.
 	// Keep one walker per machine until the syscall returns.
 	go func() {
 		report, err := scanDisk(ctx, s.home, diskRoots(s.home), func(p diskReport) {
+			// Replace a queued sample when the network writer falls behind.
 			select {
-			case progress <- p:
-			case <-ctx.Done():
+			case <-progress:
+			default:
 			}
+			progress <- p
 		})
 		s.diskScanRunning.Store(false)
 		done <- diskScanResult{report, err}
@@ -183,10 +197,19 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 	for {
 		select {
 		case last = <-progress:
-			if !sendDiskFrame(r, send, diskScanFrame{Progress: diskProgressSummary(last)}) {
+			if !sendProgress(last) {
 				return
 			}
 		case result := <-done:
+			if last.Total == 0 {
+				select {
+				case last = <-progress:
+					if !sendProgress(last) {
+						return
+					}
+				default:
+				}
+			}
 			complete(result)
 			return
 		case <-ctx.Done():
@@ -196,17 +219,6 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 			return
 		}
 	}
-}
-
-// Each progress frame sends category totals. Repeating the directory tree
-// can delay delivery of the final report past the browser's scan deadline.
-func diskProgressSummary(report diskReport) *diskReport {
-	report.Groups = slices.Clone(report.Groups)
-	for i := range report.Groups {
-		report.Groups[i].Children = nil
-	}
-	report.Unreadable = nil
-	return &report
 }
 
 func sendDiskResult(r *http.Request, send func(any) error, report diskReport, persist func(diskReport) error) {

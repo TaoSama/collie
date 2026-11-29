@@ -101,12 +101,43 @@
     return rows.sort((a, b) => largest(a.node, b.node) || (a.node.path < b.node.path ? -1 : 1)).slice(0, 8);
   }
 
+  function hasDiskDirectories(report) {
+    return report?.groups?.some((group) => group.children?.some((entry) => entry.dir && entry.path));
+  }
+
+  function diskView(state) {
+    const hasPreview = hasDiskDirectories(state.progress);
+    const canSwitch = state.scanning && hasDiskDirectories(state.report) && hasPreview;
+    const previous = state.scanning && state.report?.total &&
+      (!hasPreview || canSwitch && state.showPrevious);
+    return { report: previous ? state.report : state.progress || state.report, canSwitch, previous };
+  }
+
+  function restoreDiskTrail(root, oldTrail, selected) {
+    if (!root) return { stack: [], selected: null };
+    const stack = [root];
+    const key = (node) => node.path || node.category;
+    for (const old of oldTrail.slice(1)) {
+      const match = stack.at(-1).children?.find((node) => key(node) === key(old) && node.children?.length);
+      if (!match) break;
+      stack.push(match);
+    }
+    const next = selected && stack.length === oldTrail.length
+      ? stack.at(-1).children?.find((node) => key(node) === key(selected))
+      : null;
+    return { stack, selected: next || null };
+  }
+
   function mount({ api, esc, ico, narrow, size, when, fullTime, copy, toast, install, launch }) {
     const reports = new Map();
     let panel, machine, metrics, state;
     let root, stack, selected, colorBy, nodes, rows, reportOnScreen;
     const observer = new ResizeObserver(() => { if (panel) paintMap(); });
-    const endpoint = (id) => "/api/disk-scan?" + new URLSearchParams(id ? { machine: id } : {});
+    const endpoint = (id, preview = false) => {
+      const query = new URLSearchParams(id ? { machine: id } : {});
+      if (preview) query.set("preview", "1");
+      return "/api/disk-scan?" + query;
+    };
     const refresh = (entry) => { if (state === entry && panel?.isConnected) draw(); };
 
     async function load(entry, id) {
@@ -124,11 +155,10 @@
       const entry = state, { id, version } = machine;
       entry.scanning = true;
       entry.error = null;
-      stack = root ? [root] : [];
-      selected = null;
+      entry.showPrevious = true;
       refresh(entry);
       try {
-        const { report } = await api(endpoint(id), {
+        const { report } = await api(endpoint(id, true), {
           method: "POST", signal: AbortSignal.timeout(30000),
           incomplete: "磁盘扫描没有读完，请重新扫描",
           progress(sample) { entry.progress = sample; refresh(entry); },
@@ -187,19 +217,24 @@
     };
     const shownPath = (path) => {
       const home = reportOnScreen.home;
-      return path === home || path.startsWith(home + "/") ? "~" + path.slice(home.length) : path;
+      return home && (path === home || path.startsWith(home + "/")) ? "~" + path.slice(home.length) : path;
     };
     const modified = (node) => node.modified ? ` · ${when(node.modified * 1000)}修改` : "";
     const scanLabel = () => `正在扫描${state.progress ? " · 已读 " + state.progress.files.toLocaleString() + " 个文件" : "…"}`;
     const offline = () => !machine.online || state.error?.code === "offline";
 
     function draw() {
-      const report = state.progress || state.report;
-      if (report !== reportOnScreen) {
+      const { report, canSwitch, previous } = diskView(state);
+      const updateScanStatus = () => {
+        const status = panel.querySelector("[data-disk-scan-status]");
+        const label = scanLabel();
+        if (status && status.textContent !== label) status.textContent = label;
+      };
+      const treeChanged = report !== reportOnScreen;
+      if (treeChanged) {
         reportOnScreen = report;
         root = report ? makeTree(report) : null;
-        stack = root ? [root] : [];
-        selected = null;
+        ({ stack, selected } = restoreDiskTrail(root, stack, selected));
         rows = root ? topFolders(root) : [];
       }
       const total = report?.total || metrics?.disk_total;
@@ -223,14 +258,16 @@
         contents = `<p class="disk-lead"><strong>${size(used)}</strong><span> 已用，共 ${size(total)}，还剩 </span><strong>${size(free.bytes)}</strong></p>
           <div class="disk-meta" role="status">
           ${offline() ? '<span class="tag">电脑离线</span><span>显示上次扫描结果</span>' : ""}
-          ${state.scanning ? `<span>${scanLabel()}</span>` : `<span title="${esc(fullTime(report.at))}">扫描于 ${esc(when(report.at))} · 用时 ${Math.max(.1, report.elapsed_ms / 1000).toFixed(1)} 秒</span>`}
+          ${state.scanning ? '<span data-disk-scan-status></span>' : `<span title="${esc(fullTime(report.at))}">扫描于 ${esc(when(report.at))} · 用时 ${Math.max(.1, report.elapsed_ms / 1000).toFixed(1)} 秒</span>`}
+          ${state.scanning ? `<span>${previous ? "显示上次结果" : "显示已扫描的下限"}</span>` : ""}
+          ${canSwitch ? `<button type="button" data-disk-act="preview">${previous ? "看本次目录" : "看上次结果"}</button>` : ""}
           <span>普通用户可写 ${size(report.writable)}</span>${partial ? '<button type="button" data-disk-act="partial">部分结果</button>' : ""}</div>
           <div class="disk-capacity" aria-hidden="true">${entries.map((node) => `<i class="${node.category === "free" ? "disk-free" : ""}" style="flex:${node.bytes};--disk-fill:${categoryColor(node.category)}"></i>`).join("")}</div>
           <div class="disk-legend">${entries.map((node) => `<span><i class="${node.category === "free" ? "disk-free" : ""}" style="--disk-fill:${categoryColor(node.category)}"></i>${categoryLabels[node.category]} <b>${size(node.bytes)}</b></span>`).join("")}</div>
           ${partial ? `<p class="disk-note" tabindex="-1">${ico("info")}<span>${notes}</span></p>` : ""}
           ${state.error && !offline() ? `<p class="disk-note" role="status">${esc(state.error.message)}</p>` : ""}
           <nav class="disk-crumb" aria-label="目录层级"></nav>
-          <div class="disk-map${state.scanning ? " scanning" : ""}" role="group" tabindex="-1"></div>
+          <div class="disk-map${state.scanning && !previous ? " scanning" : ""}" role="group" tabindex="-1"></div>
           <div class="disk-legend disk-map-legend" role="group" aria-label="方块图颜色" hidden></div>
           <div class="disk-selection" aria-live="polite"></div>`;
       } else {
@@ -259,13 +296,23 @@
       const html = `<section class="disk-card${offline() ? " stale" : ""}">
         <header class="disk-heading"><h3>${ico("hard-drive")}磁盘去向${total && used / total > .8 ? '<span class="pill attn">快满了</span>' : ""}</h3>${actions}</header>
         ${contents}</section>${hasMap && rows.length ? folderList() : ""}`;
-      if (html === panel._html) return;
+      if (html === panel._html) {
+        if (state.scanning) updateScanStatus();
+        if (treeChanged && hasMap) drawLevel();
+        return;
+      }
+      const focused = document.activeElement;
+      const refocusMap = focused?.closest(".disk-map, .disk-crumb, .disk-selection") && panel.contains(focused);
+      const refocusPreview = focused?.dataset?.diskAct === "preview" && panel.contains(focused);
       panel.innerHTML = panel._html = html;
+      if (state.scanning) updateScanStatus();
       observer.disconnect();
       const map = panel.querySelector(".disk-map");
       if (map) {
         observer.observe(map);
         drawLevel();
+        if (refocusMap) map.focus({ preventScroll: true });
+        if (refocusPreview) (panel.querySelector('[data-disk-act="preview"]') || map).focus({ preventScroll: true });
       }
     }
 
@@ -399,6 +446,9 @@
         }
       } else if (diskAct === "scan") {
         await scan();
+      } else if (diskAct === "preview") {
+        state.showPrevious = !state.showPrevious;
+        draw();
       } else if (diskAct === "partial") {
         panel.querySelector(".disk-note").focus();
       } else if (diskAct === "launch") {
@@ -414,5 +464,5 @@
     return { attach, detach, forget };
   }
 
-  window.collieMachineDisk = { mount, squarify, makeTree, topFolders };
+  window.collieMachineDisk = { mount, squarify, makeTree, topFolders, diskView, restoreDiskTrail };
 })();

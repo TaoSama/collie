@@ -89,7 +89,7 @@
     ]);
     const group = (category, children) => ({ category, bytes: children.reduce((total, item) => total + item.bytes, 0), children });
     return {
-      at: new Date().toISOString(), elapsed_ms: 900, home, total: gib(460), used: gib(396), writable: gib(58), files: 182406,
+      at: new Date().toISOString(), elapsed_ms: 2200, home, total: gib(460), used: gib(396), writable: gib(58), files: 182406,
       groups: [
         group("personal", [
           folder("Workspaces", home, 133, 1, [project("shop-web", 21, 13), project("shop-api", 18, 19), project("old-projects", 26, 18),
@@ -1146,8 +1146,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const encode = (frame) => new TextEncoder().encode(JSON.stringify(frame) + "\n");
       return new Response(new ReadableStream({
         async start(controller) {
-          controller.enqueue(encode({ progress: { ...report, groups: report.groups.slice(0, 1).map(({ category, bytes }) => ({ category, bytes })), files: 34102 } }));
-          await wait(900);
+          controller.enqueue(encode({ progress: { ...report, groups: [], files: 0 } }));
+          await wait(550);
+          const groups = report.groups.slice(0, 2).map(({ category, children }) => {
+            const entries = children.slice(0, 3).map((entry) => ({
+              ...entry, children: entry.children?.slice(0, 3).map(({ children, ...child }) => child),
+            }));
+            return { category, children: entries, bytes: entries.reduce((total, entry) => total + entry.bytes, 0) };
+          });
+          controller.enqueue(encode({ progress: { ...report, groups, files: 34102 } }));
+          await wait(1650);
           diskReports.set(machine, report);
           controller.enqueue(encode({ report }));
           controller.close();

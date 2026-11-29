@@ -106,6 +106,13 @@ func TestDiskScanHubRetainsPrivateSafeReportPerPairing(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sensitive-file"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	public := filepath.Join(home, "projects")
+	if err := os.Mkdir(public, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(public, "source"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	node := httptest.NewServer((&Server{home: home, node: true}).NodeRoutes())
 	defer node.Close()
 	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
@@ -152,13 +159,16 @@ func TestDiskScanHubRetainsPrivateSafeReportPerPairing(t *testing.T) {
 		t.Fatalf("first progress frame: %+v, %v", frame, err)
 	}
 	for frame.Report == nil {
+		if frame.Progress == nil || hasReportedDiskDir(frame.Progress) {
+			t.Fatal("legacy node request received directory previews")
+		}
 		frame = diskScanFrame{}
 		if err := decoder.Decode(&frame); err != nil {
 			t.Fatalf("missing final sample: %v", err)
 		}
 	}
 	finished := frame.Report
-	if finished.Total == 0 || finished.At.IsZero() {
+	if finished.Total == 0 || finished.At.IsZero() || !hasReportedDiskDir(finished) {
 		t.Fatalf("incomplete final sample: %+v", finished)
 	}
 	srv.herdr.detach(device.ID, machine)
@@ -214,12 +224,12 @@ func TestDiskScanProgressDoesNotRepeatDirectoryTree(t *testing.T) {
 			Bytes: 380, Children: []diskEntry{{Name: "projects", Path: "/home/user/projects", Bytes: 380, Dir: true}},
 		}}},
 	}
-	preview := diskProgressSummary(report)
+	preview := diskProgressPreview(report, false)
 	if preview.Total != report.Total || preview.Files != report.Files ||
 		preview.Groups[0].Bytes != report.Groups[0].Bytes || preview.Skipped != report.Skipped {
 		t.Fatalf("missing progress totals: %+v", preview)
 	}
-	wire, err := json.Marshal(diskScanFrame{Progress: preview})
+	wire, err := json.Marshal(diskScanFrame{Progress: &preview})
 	if err != nil {
 		t.Fatal(err)
 	}
