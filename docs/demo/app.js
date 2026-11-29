@@ -12095,8 +12095,11 @@
       sheet.close();
       if (r.warning) toast(r.warning, "attn");
       location.hash = "#/p/" + encodeURIComponent(r.pane_id);
-    } catch (err) { $("#launch-error").textContent = err.message; }
-    finally { go.disabled = false; go.textContent = launchKind() === "shell" ? "打开" : "启动"; }
+    } catch (err) {
+      const error = $("#launch-error");
+      error.textContent = err.message;
+      error.scrollIntoView({ block: "nearest" });
+    } finally { go.disabled = false; go.textContent = launchKind() === "shell" ? "打开" : "启动"; }
   });
 
   // ───────────────────────────── viewport (mobile keyboard)
