@@ -46,12 +46,20 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	s.ext.mu.Lock()
+	epoch := s.ext.githubWebhook.Epoch
+	revoked := s.ext.githubWebhook.Revoked || !s.ext.sets[managedGitHubID].Enabled
+	s.ext.mu.Unlock()
+	if revoked {
+		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
+		return
+	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, githubDeliveryMax))
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": "could not read webhook payload"})
 		return
 	}
-	if !validGitHubSignature(s.managedWebhookSecret(), r.Header.Get("X-Hub-Signature-256"), raw) {
+	if !validGitHubSignature(s.managedWebhookSecret(epoch), r.Header.Get("X-Hub-Signature-256"), raw) {
 		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
 		return
 	}
@@ -65,7 +73,7 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
-	item, label, err := s.ext.selectGitHubWebhook(kind, payload)
+	item, label, err := s.ext.selectGitHubWebhook(epoch, kind, payload)
 	if err != nil {
 		writeJSON(w, 503, map[string]string{"error": "GitHub review identity is unavailable"})
 		return
@@ -91,7 +99,19 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 	if body := strings.TrimSpace(item.Body); body != "" {
 		text += "\n\n" + clip(body, 2500)
 	}
-	s.acceptWebhook(w, managedGitHubID, "github:"+ref, payload.Sender.Login, text, id)
+	sp := s.sup
+	sp.mu.Lock()
+	s.ext.mu.Lock()
+	if s.ext.githubWebhook.Revoked || s.ext.githubWebhook.Epoch != epoch || !s.ext.sets[managedGitHubID].Enabled {
+		s.ext.mu.Unlock()
+		sp.mu.Unlock()
+		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
+		return
+	}
+	t, err := sp.ingestDurableLocked("webhook:"+managedGitHubID, "github:"+ref, payload.Sender.Login, text, id, "", "")
+	s.ext.mu.Unlock()
+	sp.mu.Unlock()
+	writeWebhookReceipt(w, t, err)
 }
 
 func validGitHubSignature(secret, header string, raw []byte) bool {
@@ -108,12 +128,13 @@ func validGitHubSignature(secret, header string, raw []byte) bool {
 	return hmac.Equal(mac.Sum(nil), sig)
 }
 
-func (h *extHost) selectGitHubWebhook(kind string, event githubHookPayload) (githubHookItem, string, error) {
+func (h *extHost) selectGitHubWebhook(epoch uint64, kind string, event githubHookPayload) (githubHookItem, string, error) {
 	h.mu.Lock()
 	manifest := h.cat[managedGitHubID]
 	setting := h.sets[managedGitHubID]
+	revoked := h.githubWebhook.Revoked || h.githubWebhook.Epoch != epoch
 	h.mu.Unlock()
-	if manifest == nil || !manifest.hasManagedWebhook() || !setting.Enabled {
+	if revoked || manifest == nil || !manifest.hasManagedWebhook() || !setting.Enabled {
 		return githubHookItem{}, "", nil
 	}
 	config := manifest.configWithDefaults(setting.Config)
@@ -130,10 +151,14 @@ func (h *extHost) selectGitHubWebhook(kind string, event githubHookPayload) (git
 	case review && kind == "pull_request" && event.Action == "review_requested":
 		var who managedWebhookIdentity
 		raw, err := h.store.readKV(managedIdentityKey)
-		if err != nil || json.Unmarshal([]byte(raw), &who) != nil || time.Since(who.VerifiedAt) > managedIdentityMaxAge {
+		if err != nil {
 			return githubHookItem{}, "", fmt.Errorf("GitHub webhook account is missing or stale")
 		}
-		if strings.EqualFold(who.Login, event.RequestedReviewer.Login) || slices.Contains(who.TeamIDs, event.RequestedTeam.ID) {
+		if raw != "" && json.Unmarshal([]byte(raw), &who) != nil {
+			return githubHookItem{}, "", fmt.Errorf("invalid GitHub webhook account")
+		}
+		if who.Login != "" && strings.EqualFold(who.Login, event.RequestedReviewer.Login) ||
+			time.Since(who.VerifiedAt) <= managedIdentityMaxAge && slices.Contains(who.TeamIDs, event.RequestedTeam.ID) {
 			return event.PullRequest, "请求评审 PR", nil
 		}
 	}

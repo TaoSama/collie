@@ -30,6 +30,16 @@ func (h *extHost) configSecrets(id string) map[string]string {
 	return out
 }
 
+func (h *extHost) removeLegacyGitHubWebhook(secrets map[string]string) {
+	if _, exists := secrets["router_webhook"]; !exists {
+		return
+	}
+	delete(secrets, "router_webhook")
+	if err := writePrivate(h.configSecretsFile(managedGitHubID), secrets); err != nil {
+		log.Printf("ext github: remove obsolete webhook config: %v", err)
+	}
+}
+
 // setConfigSecrets saves the x-secret fields given ("" leaves one as it is)
 // and clears the ones named in clear, reporting whether any value changed.
 func (h *extHost) setConfigSecrets(m *ExtManifest, set map[string]any, clear []string) (bool, error) {

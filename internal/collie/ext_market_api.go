@@ -121,7 +121,7 @@ func (s *Server) extUninstall(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"ok": true})
+	writeJSON(w, 200, map[string]any{"ok": true, "webhook_cleanup": s.ext.gitHubWebhookFailures(r.PathValue("id"))})
 }
 
 // extPackageFile serves one file of a marketplace package from the hub's

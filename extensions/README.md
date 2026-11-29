@@ -207,7 +207,7 @@ COLLIE_HOME/ext/<id>/
 | 事件 `connector.changed` | `{contribution, scope: inbox\|chats\|status\|outbox}` | 有新消息或状态变了；有 `archive` 能力时 Collie 收到就去拉。最多每 3 秒一次 |
 | 请求 `channel.delivery` | `{contribution, ref, state: sent\|deferred\|uncertain\|failed\|expired, message_id?, reason?}` | 一次发送最后怎样了。Collie 保存成功后回 `{}`，扩展在收到应答前保留回执；Collie 也接受旧版的单向事件。`uncertain` 表示可能已发出，**不会再重发** |
 
-声明 `managed_webhook` 的扩展在 `initialize.hub.capabilities` 中确认授权后调用 `webhook.endpoint`，将 `url` 和 `secret` 分别传给 GitHub 的 webhook 配置。回调 URL 不含凭证。`secret` 只经扩展协议传输，用于核验原始请求体的 `X-Hub-Signature-256`，不能写入日志或状态。Hub 停用或卸载扩展前调用 `connector.webhook.cleanup`。扩展应停止同步并删除其管理的仓库 hook，完成后返回 `{}`，失败时返回可重试错误，Hub 会保留扩展供下次清理。
+声明 `managed_webhook` 的扩展在 `initialize.hub.capabilities` 中确认授权后调用 `webhook.endpoint`，将 `url` 和 `secret` 分别传给 GitHub 的 webhook 配置。回调 URL 不含凭证。`secret` 只经扩展协议传输，用于核验原始请求体的 `X-Hub-Signature-256`，不能写入日志或状态。扩展通过 `repos` 上报拟管理及仍有本地记录的仓库。停用或卸载时，Hub 先撤销签名，再调用 `connector.webhook.cleanup`。扩展停止同步，逐仓尝试删除并返回 `{failures:[{repo,reason}]}`。停用和卸载继续完成，未确认删除的仓库和手动操作命令会留在「接入」和 API 的 `webhook_cleanup` 状态里。
 
 托管 webhook 只将明确配置的仓库中勾选的 `issues.opened` 与请求登录账号本人或其团队评审的 `pull_request.review_requested` 入队。`labeled`、`synchronize` 等后续动作只确认接收，避免同一事项的更新重复打扰 Router。事件来源是 `webhook:github`，使用现有来源策略和 `X-GitHub-Delivery` 去重。已有手工 webhook 路由继续独立工作。
 

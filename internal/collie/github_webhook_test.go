@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -18,21 +19,22 @@ import (
 func TestManagedGitHubWebhook(t *testing.T) {
 	sp, db, _ := newPendingTestEnv(t)
 	s := sp.s
-	h := &extHost{s: s, sp: sp, store: newExtStore(db), cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{}}
+	h := &extHost{s: s, sp: sp, home: sp.dir, store: newExtStore(db), cat: map[string]*ExtManifest{}, sets: map[string]ExtSetting{}, runs: map[string]*extRun{}}
 	s.ext = h
 	m := fakeManifest("github", "actions")
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capInboxItems)
 	m.Configuration.Properties = map[string]ExtConfigProp{
 		"repos": {Type: "string"}, "review": {Type: "boolean", Default: true}, "new_issues": {Type: "boolean"},
 	}
 	set := ExtSetting{ID: m.ID, Enabled: true, Config: map[string]any{"repos": "Org/Repo, Other/*", "new_issues": true}}
 	r := &extRun{h: h, man: m, set: set}
 	h.cat[m.ID], h.sets[m.ID], h.runs[m.ID] = m, set, r
-	identity := json.RawMessage(`{"login":"me","team_ids":[123]}`)
+	identity := json.RawMessage(`{"login":"me","team_ids":[123],"repos":["Org/Repo","old/repo"]}`)
 	if _, err := r.handle(t.Context(), extproto.MWebhookEndpoint, identity); !extproto.IsCode(err, extproto.ErrUnknownMethod) {
 		t.Fatalf("undeclared capability: %v", err)
 	}
 	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, extproto.CapManagedWebhook)
-	s.publicURLs = []string{"http://hub.example", "https://localhost", "https://10.0.0.2"}
+	s.publicURLs = []string{"http://hub.example", "https://localhost", "https://10.0.0.2", "https://100.95.0.1", "https://hub.tailnet.ts.net", "https://hub.example/base"}
 	if _, err := r.handle(t.Context(), extproto.MWebhookEndpoint, identity); !extproto.IsCode(err, extproto.ErrNotReady) {
 		t.Fatalf("missing public HTTPS address: %v", err)
 	}
@@ -95,5 +97,39 @@ func TestManagedGitHubWebhook(t *testing.T) {
 	if len(got) != 3 || got[0].Thread != "github:org/repo#11" || got[1].Thread != "github:org/repo#22" ||
 		!strings.Contains(got[0].Text, "https://github.com/org/repo/issues/11") || !strings.Contains(got[1].Text, "https://github.com/org/repo/pull/22") {
 		t.Fatalf("unexpected GitHub triggers: %+v", got)
+	}
+	if err := h.store.writeKV(managedIdentityKey, `{"login":"me","team_ids":[123],"verified_at":"`+time.Now().Add(-time.Hour).Format(time.RFC3339)+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	if w := post("pull_request", "direct-stale", pull, true); w.Code != 202 || !strings.Contains(w.Body.String(), `"action":"candidate"`) {
+		t.Fatalf("last verified login must survive a team refresh outage: %d %s", w.Code, w.Body.String())
+	}
+	if w := post("pull_request", "team-stale", strings.Replace(pull, `"requested_reviewer":{"login":"ME"}`, `"requested_team":{"id":123}`, 1), true); w.Code != 202 || !strings.Contains(w.Body.String(), `"ignored"`) {
+		t.Fatalf("stale team memberships must expire: %d %s", w.Code, w.Body.String())
+	}
+	// The process is disconnected, and the configured list omits an older hook.
+	delete(h.runs, m.ID)
+	if down, err := h.configure(m.ID, func(set *ExtSetting) { set.Enabled = false }); err != nil || down.Enabled {
+		t.Fatalf("disconnected extension could not be disabled: %+v, %v", down, err)
+	}
+	cleanup := h.gitHubWebhookFailures(m.ID)
+	if len(cleanup) != 2 || cleanup[1].Repo != "org/repo" || cleanup[0].Repo != "old/repo" || !strings.Contains(cleanup[0].DeleteCommand, "repos/old/repo/hooks/<ID>") {
+		t.Fatalf("missing repository cleanup instructions: %+v", cleanup)
+	}
+	m.Market = &ExtMarketRef{}
+	if err := h.uninstall(t.Context(), m.ID, false); err != nil || len(h.gitHubWebhookFailures(m.ID)) != 2 {
+		t.Fatalf("uninstall did not preserve cleanup instructions: %v", err)
+	}
+	if w := post("issues", "after-uninstall", issue, true); w.Code != 401 {
+		t.Fatalf("old hook after uninstall: %d %s", w.Code, w.Body.String())
+	}
+	h.githubWebhook = githubWebhookState{}
+	h.loadGitHubWebhook()
+	h.cat[m.ID] = m
+	if _, err := h.configure(m.ID, func(set *ExtSetting) { set.Enabled = true }); err != nil {
+		t.Fatal(err)
+	}
+	if w := post("issues", "after-reenable", issue, true); w.Code != 401 {
+		t.Fatalf("old signature became valid after restart and re-enable: %d %s", w.Code, w.Body.String())
 	}
 }

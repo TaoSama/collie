@@ -1198,6 +1198,10 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) acceptWebhook(w http.ResponseWriter, src, thread, from, text, idem string) {
 	t, err := s.sup.ingestDurable("webhook:"+src, thread, from, text, idem, "", "")
+	writeWebhookReceipt(w, t, err)
+}
+
+func writeWebhookReceipt(w http.ResponseWriter, t *Trigger, err error) {
 	if err != nil {
 		queuedWriteError(w, err)
 		return
