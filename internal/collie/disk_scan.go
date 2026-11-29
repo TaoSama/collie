@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	diskScanLimit   = 20 * time.Second
+	diskScanLimit   = 120 * time.Second
 	diskScanTick    = 750 * time.Millisecond
 	diskMapSiblings = 8 // keep the largest directories and files separately
 	diskErrorPaths  = 16

@@ -39,6 +39,7 @@
 }
 .disk-meta { margin-top: 6px; }
 .disk-meta button { border: 0; padding: 0; font: inherit; color: var(--attn); background: none; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.disk-scan-progress { display: block; width: 100%; max-width: 240px; height: 8px; margin-top: 6px; accent-color: var(--info); }
 .disk-capacity {
   display: flex;
   gap: 2px;
