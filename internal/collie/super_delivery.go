@@ -56,22 +56,22 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 		}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
-	sp.unavailableReceiptsLocked(unavailable, "")
+	sp.unavailableReceiptsLocked(unavailable, "原会话已退出", "")
 	sp.changed()
 }
 
-func (sp *Super) unavailableReceiptsLocked(list []*Trigger, pane string) {
+func (sp *Super) unavailableReceiptsLocked(list []*Trigger, reason, pane string) {
 	if len(list) == 0 {
 		return
 	}
 	if sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
 		r := *t.Receipt
-		r.State, r.Reason, r.PaneID, r.Finished = "failed", "原会话已退出", pane, receiptTime()
+		r.State, r.Reason, r.PaneID, r.Finished = "failed", reason, pane, receiptTime()
 		if t.Source == "router" {
 			// Keep the original destination's result while routing the same
 			// trigger back to Collie for follow-up.
 			r.RoutedBack = true
-			r.Reason = "原会话已退出，已转回 Collie"
+			r.Reason += "，已转回 Collie"
 			t.Targets = replace(t.Targets, r.Target, routerName)
 		} else {
 			t.Status, t.Targets = "failed", nil
@@ -99,9 +99,31 @@ func withoutLarkRequests(list []*Trigger) []*Trigger {
 	return slices.DeleteFunc(list, func(t *Trigger) bool { return isLarkSource(t.Source) })
 }
 
+const maxDeliveryBatch = 20
+
 // A Feishu request or a dedicated draft needs a turn of its own. Keep
 // receipt-backed prompts separate so other events retain their retry policy.
 func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
+	if target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
+		return t.Source == "chat" && tracksDelivery(t, target)
+	}) {
+		// Send human chat in this tick even if earlier events use a different
+		// retry policy. Keep chat in arrival order, including older entries.
+		var chat []*Trigger
+		tracked := false
+		for _, t := range list {
+			if t.Source != "chat" {
+				continue
+			}
+			chat = append(chat, t)
+			tracked = tracked || tracksDelivery(t, target)
+			if len(chat) == maxDeliveryBatch {
+				break
+			}
+		}
+		return chat, tracked
+	}
+	list = list[:min(len(list), maxDeliveryBatch)]
 	if len(list) == 0 {
 		return nil, false
 	}
@@ -208,7 +230,7 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 	sp.mu.Lock()
-	list, tracked := deliveryBatch(list[:min(len(list), 20)], target)
+	list, tracked := deliveryBatch(list, target)
 	sp.mu.Unlock()
 	h := sp.s.herdr
 	pane := h.paneOfName(ctx, sp.herdrTarget(target))

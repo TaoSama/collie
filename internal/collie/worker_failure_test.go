@@ -51,6 +51,10 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 	p.name, p.kind, p.sim = "", "", false
 	p.screen = "flags provided but not defined: -wrong\n" + strings.Repeat("usage line\n", 45)
 	brief := sp.Ingest("system", mainThread, routerName, "initial worker brief", "", w.Name, w.Name)
+	dispatch := sp.Ingest("system", mainThread, routerName, "tracked brief", "", w.Name, w.Name)
+	dispatch.Receipt = &deliveryReceipt{Target: w.Name}
+	followup := sp.Ingest("router", mainThread, routerName, "tracked follow-up", "", w.Name, "")
+	followup.Receipt = &deliveryReceipt{Target: w.Name}
 
 	f.paneGetError = &HerdrError{Code: "timeout"}
 	sp.tick(context.Background())
@@ -72,6 +76,13 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 		event.Failure.Category != "configuration" || brief.Status != "ignored" ||
 		f.count("workspace.close") != 0 || f.count("agent.prompt") != 0 {
 		t.Fatalf("worker=%+v event=%+v brief=%+v", w, event, brief)
+	}
+	if dispatch.Status != "failed" || dispatch.Receipt.Reason != "会话启动失败" {
+		t.Fatalf("initial task failed without its launch reason: %+v %+v", dispatch, dispatch.Receipt)
+	}
+	if followup.Status != "queued" || len(followup.Targets) != 1 || followup.Targets[0] != routerName ||
+		followup.Receipt.Reason != "会话启动失败，已转回 Collie" {
+		t.Fatalf("follow-up was not routed back with the launch reason: %+v %+v", followup, followup.Receipt)
 	}
 }
 

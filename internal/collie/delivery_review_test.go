@@ -171,3 +171,35 @@ func TestHistoricalReceiptLookupAfterTriggerLeavesMemory(t *testing.T) {
 		t.Fatalf("history: %s (%v)", w.Body, err)
 	}
 }
+
+func TestTickSendsHumanChatDespiteEarlierEvents(t *testing.T) {
+	for _, status := range []string{"idle", "working"} {
+		t.Run(status, func(t *testing.T) {
+			f, sp, _ := simAgent(t)
+			paneID := f.add("router", "Collie", routerName, "claude", sp.routerDir())
+			pane := f.panes[paneID]
+			pane.sim, pane.quiet, pane.status = true, true, status
+			for range maxDeliveryBatch {
+				sp.Ingest("system", mainThread, routerName, "后台事件", "", routerName, "")
+			}
+			draft := sp.Ingest(inboxDraftSource, mainThread, "you", "起草回复", "", routerName, "")
+			_, first, err := sp.sayLocked("先看订单", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.Ingest("system", mainThread, routerName, "中间的后台事件", "", routerName, "")
+			_, second, err := sp.sayLocked("再看结算", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.tick(context.Background())
+			if first.Status != "delivered" || second.Status != "delivered" || draft.Status != "queued" ||
+				len(pane.said) != 1 || !strings.Contains(pane.said[0], "先看订单") ||
+				!strings.Contains(pane.said[0], "再看结算") ||
+				strings.Index(pane.said[0], "先看订单") >= strings.Index(pane.said[0], "再看结算") {
+				t.Fatalf("human chat did not arrive in order in this tick: %s, %s, draft %s, prompts %q",
+					first.Status, second.Status, draft.Status, pane.said)
+			}
+		})
+	}
+}
