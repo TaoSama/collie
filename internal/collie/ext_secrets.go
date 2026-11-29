@@ -76,26 +76,3 @@ func (s *Server) extConfigSecret(extID, key string) (string, error) {
 	}
 	return v, nil
 }
-
-// ExtWorkbenchItem is one contributes.workbench entry of an extension that is on.
-type ExtWorkbenchItem struct {
-	Ext  string          `json:"ext"`
-	Item json.RawMessage `json:"item"`
-}
-
-// extWorkbench lists the 工作台 modules extensions that are on declare.
-func (s *Server) extWorkbench() []ExtWorkbenchItem {
-	if s.ext == nil || !s.workbenchOn() {
-		return nil
-	}
-	var out []ExtWorkbenchItem
-	for _, v := range s.ext.views() {
-		if !v.Setting.Enabled {
-			continue
-		}
-		for _, it := range v.Manifest.Contributes.Workbench {
-			out = append(out, ExtWorkbenchItem{Ext: v.Manifest.ID, Item: it})
-		}
-	}
-	return out
-}

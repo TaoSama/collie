@@ -878,13 +878,6 @@ func TestExtDeclarative(t *testing.T) {
 	if h.run("decl") != nil {
 		t.Fatal("no program for declarations")
 	}
-	if items := h.s.extWorkbench(); len(items) != 0 {
-		t.Fatalf("the workbench is off: its modules are not shown: %+v", items)
-	}
-	turnOnWorkbench(t, h)
-	if items := h.s.extWorkbench(); len(items) != 1 || items[0].Ext != "decl" {
-		t.Fatalf("workbench items: %+v", items)
-	}
 }
 
 // turnOnWorkbench turns the 工作台 on, as 接入 does.

@@ -5,7 +5,7 @@
     unavailable: "扩展视图当前不可用",
     incompatible: "此视图需要更新 Collie 后查看",
   };
-  const number = (n) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(n);
+  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format;
   const canvasWidth = 960;
 
   function mount({ api, esc, ico }) {
