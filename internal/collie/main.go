@@ -78,6 +78,7 @@ func serve() {
 	host, _ := os.Hostname()
 	host = strings.TrimSuffix(host, ".local")
 	srv := &Server{herdr: newHerdr(*sock, host, home), token: *token, home: home, web: web.FS}
+	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	if *publicURL != "" {
 		srv.publicURLs = strings.Split(*publicURL, ",")
@@ -122,6 +123,7 @@ func serve() {
 		hs.Shutdown(sc)
 	}()
 	if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
+		srv.previews.close()
 		log.Fatal(err)
 	}
 	sup.flush()

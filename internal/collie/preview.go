@@ -51,8 +51,8 @@ func parsePreviewOrigin(raw string) string {
 	return u.Scheme + "://" + strings.ToLower(u.Host)
 }
 
-func previewOrigin(r *http.Request) string {
-	return parsePreviewOrigin(requestScheme(r) + "://" + r.Host)
+func (s *Server) previewOrigin(r *http.Request) string {
+	return parsePreviewOrigin(s.requestScheme(r) + "://" + r.Host)
 }
 
 func previewError(w http.ResponseWriter, status int) {
@@ -72,7 +72,7 @@ func previewError(w http.ResponseWriter, status int) {
 
 func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, no-store")
-	origin := previewOrigin(r)
+	origin := s.previewOrigin(r)
 	if r.Header.Get("Origin") == "null" || origin == "" {
 		previewError(w, http.StatusForbidden)
 		return
@@ -86,14 +86,7 @@ func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scope := previewScope{machine: req.Machine, origin: origin, assetOrigin: origin}
-	// A node's local UI can reverse-proxy to a different Host. The browser's
-	// own same-origin POST names the origin that its CSP must allow.
-	if r.Header.Get("Sec-Fetch-Site") == "same-origin" {
-		if browserOrigin := parsePreviewOrigin(r.Header.Get("Origin")); browserOrigin != "" {
-			scope.assetOrigin = browserOrigin
-		}
-	}
+	scope := previewScope{machine: req.Machine, origin: origin}
 	var out previewResult
 	var status int
 	if req.Machine == "" {
@@ -107,6 +100,10 @@ func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := s.previews.issue(scope)
+	if token == "" {
+		previewError(w, http.StatusServiceUnavailable)
+		return
+	}
 	out.URL = (&url.URL{Path: previewPrefix + token + "/" + out.File}).EscapedPath()
 	out.File, out.Token = "", ""
 	writeJSON(w, http.StatusOK, out)
@@ -124,7 +121,7 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, rel := splitPreviewPath(r.URL.EscapedPath())
-	origin := previewOrigin(r)
+	origin := s.previewOrigin(r)
 	if token == "" || origin == "" || previewType(rel) == "" {
 		http.NotFound(w, r)
 		return
@@ -156,11 +153,7 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid HTML", http.StatusBadRequest)
 			return
 		}
-		prefix := scope.assetOrigin + previewPrefix + token + "/"
-		h.Set("Content-Security-Policy", previewPolicy(prefix))
-		// Browsers that support this header also check connection types
-		// outside CSP's request directives, such as WebRTC.
-		h.Set("Connection-Allowlist", "("+strconv.Quote(prefix+"*")+"); webrtc=block")
+		setPreviewPolicy(h, origin+previewPrefix+token+"/")
 		h.Del("X-Frame-Options") // The Collie app can also frame a preview on a linked hub.
 	}
 	h.Set("Content-Type", contentType)
@@ -204,6 +197,16 @@ func splitPreviewPath(escaped string) (token, rel string) {
 	return token, rel
 }
 
+func setPreviewPolicy(h http.Header, prefix string) {
+	h.Set("Content-Security-Policy", previewPolicy(prefix))
+	// This header also limits WebRTC on browsers that support it.
+	h.Set("Connection-Allowlist", previewConnectionPolicy(prefix))
+}
+
+func previewConnectionPolicy(prefix string) string {
+	return "(" + strconv.Quote(prefix+"*") + "); webrtc=block"
+}
+
 func previewPolicy(prefix string) string {
 	return "sandbox allow-scripts; default-src 'none'; " +
 		"script-src 'unsafe-inline' " + prefix + "; style-src 'unsafe-inline' " + prefix + "; " +
@@ -243,6 +246,10 @@ func (s *Server) nodeMintPreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Token = s.previews.issue(previewScope{root: root})
+	if out.Token == "" {
+		previewError(w, http.StatusServiceUnavailable)
+		return
+	}
 	writeJSON(w, http.StatusOK, out)
 }
 

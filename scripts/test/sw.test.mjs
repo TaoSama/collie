@@ -74,12 +74,12 @@ test("notification links use the top-level Collie client, even with a viewer ifr
 });
 
 test("a page in front of you already shows it", async () => {
-  const sw = loadSW({ windows: [{ visibilityState: "visible", focused: true }] });
+  const sw = loadSW({ windows: [{ url: "https://c.example/", visibilityState: "visible", focused: true }] });
   await sw.push(dialog);
   assert.equal(sw.shown.length, 0);
   await sw.push({ ...dialog, tag: "push-test", always: true }); // the settings page's test
   assert.equal(sw.shown.length, 1);
-  const bg = loadSW({ windows: [{ visibilityState: "hidden", focused: false }] });
+  const bg = loadSW({ windows: [{ url: "https://c.example/", visibilityState: "hidden", focused: false }] });
   await bg.push(dialog);
   assert.equal(bg.shown.length, 1);
 });
@@ -97,4 +97,12 @@ test("dynamic preview URLs stay out of the shell cache", () => {
   for (const mode of ["navigate", "cors", "no-cors"]) {
     assert.equal(ctx.shellKey({method: "GET", url: "https://c.example/preview/token/report.html", mode}), null);
   }
+});
+
+test("a focused standalone preview does not suppress a notification", async () => {
+  const sw = loadSW({
+    windows: [{url: "https://c.example/preview/token/report.html", visibilityState: "visible", focused: true}],
+  });
+  await sw.push(dialog);
+  assert.equal(sw.shown.length, 1);
 });

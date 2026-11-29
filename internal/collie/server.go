@@ -212,7 +212,7 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode, MaxAge: -1, Expires: time.Unix(0, 0), Secure: r.TLS != nil,
 	})
 	if _, err := r.Cookie(wbActionCookie); err == nil {
-		setWBActionCookie(w, r, "", -1)
+		s.setWBActionCookie(w, r, "", -1)
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }

@@ -65,6 +65,19 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, previewPrefix) {
 			// The hub validates the unnormalized capability path.
+			token, rel := splitPreviewPath(r.URL.EscapedPath())
+			origin := parsePreviewOrigin("http://" + r.Host)
+			if token != "" && isHTMLPath(rel) && origin != "" {
+				reader := *proxy
+				reader.ModifyResponse = func(resp *http.Response) error {
+					if resp.StatusCode == http.StatusOK {
+						rebaseLocalPreview(resp.Header, origin, previewPrefix+token+"/")
+					}
+					return nil
+				}
+				reader.ServeHTTP(w, r)
+				return
+			}
 			proxy.ServeHTTP(w, r)
 			return
 		}
@@ -83,6 +96,26 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 		}
 	}()
 	return local
+}
+
+// Only rebase Collie's generated policy, leaving any other proxy policy
+// in place. The hub still checks the lease against its own origin.
+func rebaseLocalPreview(h http.Header, origin, scope string) {
+	policies := h.Values("Content-Security-Policy")
+	for i, csp := range policies {
+		_, prefix, _ := strings.Cut(csp, "; base-uri ")
+		upstream, ok := strings.CutSuffix(prefix, scope)
+		if !ok || parsePreviewOrigin(upstream) == "" || csp != previewPolicy(prefix) {
+			continue
+		}
+		policies[i] = previewPolicy(origin + scope)
+		allows := h.Values("Connection-Allowlist")
+		for j, allow := range allows {
+			if allow == previewConnectionPolicy(prefix) {
+				allows[j] = previewConnectionPolicy(origin + scope)
+			}
+		}
+	}
 }
 
 // localApp: if the browser asking runs on a computer with a local UI (a node

@@ -186,3 +186,14 @@ test("report bytes go only to the scripts-only sandbox of the trusted viewer", (
   detached.load();
   assert.equal(body.innerHTML, undefined);
 });
+
+test("a new hub uses the single-file route when its node lacks preview leases", async () => {
+  const { ctx, requests } = viewer();
+  ctx.findReport = (url) => url === "/api/file/preview"
+    ? Response.json({ error: "unsupported node" }, { status: 501 })
+    : documentReport();
+  assert.equal(await (await ctx.fetchFile(path, "node")).blob.text(), html);
+  assert.equal(JSON.parse(requests[0].init.body).machine, "node");
+  assert.equal(requests[1].url.pathname, "/api/file");
+  assert.deepEqual(Object.fromEntries(requests[1].url.searchParams), { path, as: "html", machine: "node" });
+});

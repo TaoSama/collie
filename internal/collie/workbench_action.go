@@ -35,10 +35,10 @@ type wbActionProgram struct {
 	since string
 }
 
-func setWBActionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
+func (s *Server) setWBActionCookie(w http.ResponseWriter, r *http.Request, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{
 		Name: wbActionCookie, Value: value, Path: "/api", MaxAge: maxAge,
-		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: requestScheme(r) == "https",
+		HttpOnly: true, SameSite: http.SameSiteStrictMode, Secure: s.requestScheme(r) == "https",
 	})
 }
 
@@ -52,7 +52,7 @@ func (s *Server) wbBrowser(w http.ResponseWriter, r *http.Request, prepare bool)
 	// Plain HTTP on a LAN can omit Fetch Metadata. Its Origin still identifies
 	// the page that made this POST.
 	sameOrigin := site == "same-origin" && origin != "" && origin != "null" && !crossSite(r) ||
-		site == "" && origin == requestScheme(r)+"://"+r.Host
+		site == "" && origin == s.requestScheme(r)+"://"+r.Host
 	if err != nil || !sameOrigin || (!master && (d == nil || d.Kind != "browser")) {
 		writeJSON(w, 403, map[string]string{"error": "请在当前 Collie 页面确认操作"})
 		return [32]byte{}, "", false
@@ -66,7 +66,7 @@ func (s *Server) wbBrowser(w http.ResponseWriter, r *http.Request, prepare bool)
 			return [32]byte{}, "", false
 		}
 		nonce = &http.Cookie{Value: rand.Text()}
-		setWBActionCookie(w, r, nonce.Value, 0)
+		s.setWBActionCookie(w, r, nonce.Value, 0)
 	}
 	device := "master"
 	if d != nil {
