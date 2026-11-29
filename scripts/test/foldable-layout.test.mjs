@@ -66,6 +66,17 @@ async function saveScreenshot(page, name) {
   });
 }
 
+async function checkSettingsWidth(page, right) {
+  const cards = page.locator("#settings-form .set-sec");
+  await cards.first().waitFor();
+  const overflow = await cards.evaluateAll((nodes, right) => nodes.map((card) => {
+    const edge = card.getBoundingClientRect().right;
+    return { edge, internal: card.scrollWidth - card.clientWidth, safeEdge: innerWidth - right };
+  }).filter(({ edge, internal, safeEdge }) => edge > safeEdge || internal > 1), right);
+  assert.deepEqual(overflow, [], "settings cards and their contents fit inside the safe area");
+  assert.ok(await page.locator("#auto-body").evaluate((body) => body.scrollWidth <= body.clientWidth));
+}
+
 const cases = [
   { name: "709-portrait", width: 709, height: 735, touch: true, side: 0 },
   { name: "768-landscape", width: 768, height: 670, touch: true, side: 223, right: 36, savedSide: 313 },
@@ -214,6 +225,11 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
           assert.ok(await title.evaluate((el) => el.scrollHeight <= el.clientHeight), "selected row still shows its title");
         }
         await saveScreenshot(page, "after-768-" + name + "-expanded");
+        if (name === "auto") {
+          await page.locator('#auto-tabs [data-tab="settings"]').tap();
+          await checkSettingsWidth(page, right);
+          await saveScreenshot(page, "after-768-settings-expanded");
+        }
         await routeToggle.press("Enter");
         await page.locator(".side").waitFor({ state: "hidden" });
         assert.ok(await routeToggle.evaluate((el) => document.activeElement === el));
@@ -232,7 +248,12 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
         assert.equal(bounds.bodyRight, width);
         assert.ok(bounds.headPadding >= right && bounds.bodyPadding >= right && bounds.headLeftPadding >= 24,
           name + " safe areas: " + JSON.stringify(bounds));
-        await saveScreenshot(page, "after-768-" + name + "-collapsed");
+        if (name === "auto") {
+          await checkSettingsWidth(page, right);
+          await saveScreenshot(page, "after-768-settings-collapsed");
+        } else {
+          await saveScreenshot(page, "after-768-" + name + "-collapsed");
+        }
       }
       await toggle.press("Enter");
       await page.locator("#nav-collie").tap();
