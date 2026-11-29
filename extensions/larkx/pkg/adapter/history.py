@@ -5,6 +5,8 @@ import logging
 import threading
 import time
 
+from requests import HTTPError
+
 import actions
 from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, recallable, require_client
 import message_view
@@ -299,12 +301,11 @@ class History:
         adapter = self.adapter
         auth, media = adapter.client.auth, adapter.U.media
         url = media.message_resource_url(mid, key, chat, host=auth.region.file_host)
-        from requests import HTTPError
 
         try:
             buf, mime = media.download(auth, url, max_bytes=MEDIA_MOST)
         except HTTPError as exc:
-            status = exc.response.status_code
+            status = exc.response.status_code if exc.response is not None else None
             if status in (401, 403):
                 raise Error("media_forbidden", "当前飞书账号没有此资源的访问权限") from exc
             if status in (404, 410):

@@ -25,8 +25,16 @@ def content(value):
         if isinstance(value, str):
             return value.strip()[:TEXT_MOST]
         data = obj(value)
-        value = (data.get("content") or data.get("innerText") or data.get("inner_text") or data.get("text") or data.get("property")
+        value = (data.get("content") or data.get("innerText") or data.get("inner_text") or data.get("text")
                  or data.get("zh_cn") or data.get("zh-CN") or data.get("en_us") or data.get("en-US"))
+        if not value:
+            localized = obj(data.get("i18n_content") or data.get("i18nContent"))
+            for locale in ("zh_cn", "zh-CN", "zh_CN", "en_us", "en-US", "en_US"):
+                value = localized.get(locale)
+                if isinstance(value, str) and value.strip():
+                    break
+            else:
+                value = next((text for text in localized.values() if isinstance(text, str) and text.strip()), data.get("property"))
         if value is None:
             break
     return ""
@@ -62,7 +70,7 @@ def card_text(value, depth=0):
         return content(value) if depth < 4 else ""
     data = obj(value)
     p = property_of(data)
-    text = content(p)
+    text = content(p) or content(data)
     if text:
         return text
     return " ".join(filter(None, (card_text(e, depth + 1) for e in seq(p.get("elements"))[:32])))[:TEXT_MOST]
@@ -113,8 +121,10 @@ def card_style(n):
 
 
 def confirmation(n):
-    confirm = obj(n.get("confirm"))
-    return dict(confirm_title=card_text(confirm.get("title")), confirm_text=card_text(confirm.get("text")))
+    confirm = n.get("confirm")
+    if not isinstance(confirm, dict):
+        return {}
+    return dict(confirm_title=card_text(confirm.get("title")) or "确认操作", confirm_text=card_text(confirm.get("text")))
 
 
 def action_id(n):
@@ -135,7 +145,7 @@ def action_id(n):
 class CardTree:
     def card_image(self, n):
         ref = n.get("imageID") or n.get("image_id") or n.get("img_id")
-        resource = obj(self.images.get(str(ref)))
+        resource = obj(self.images.get(str(ref))) if ref else {}
         key = next(filter(None, map(media_key, (
             resource.get("token"), resource.get("originKey"), n.get("img_key"), n.get("image_key"),
         ))), "")
@@ -236,7 +246,8 @@ class CardTree:
                             text=card_text(oo.get("text")) or content(oo.get("value")),
                             value=content(oo.get("value")), url=ourl, action=oact, disabled=bool(oo.get("disabled")),
                         ).items() if v})
-                    out.append(node("overflow", options=opts, disabled=bool(n.get("disabled")) or self.sender_cannot_click))
+                    out.append(node("overflow", options=opts, disabled=bool(n.get("disabled")) or self.sender_cannot_click,
+                                    **confirmation(n)))
                 else:
                     disabled = bool(n.get("disabled")) or self.sender_cannot_click
                     url = "" if disabled else link_of(n)
@@ -272,9 +283,11 @@ class CardTree:
                 aid = action_id(n)
                 kind_t, target = self._action_target(aid)
                 action = target if kind_t == "action" and not n.get("disabled") else ""
-                init = content(n.get("initial_date") or n.get("initial_time") or n.get("initial_datetime"))
+                init = content(n.get("initial_date") or n.get("initialDate") or n.get("initial_time") or n.get("initialTime")
+                               or n.get("initial_datetime") or n.get("initialDatetime"))
                 out.append(node(pkind, placeholder=content(n.get("placeholder")), value=init,
-                                name=content(n.get("name")), action=action, disabled=bool(n.get("disabled")) or not action))
+                                name=content(n.get("name")), action=action, disabled=bool(n.get("disabled")) or not action,
+                                **confirmation(n)))
             elif tag == "input":
                 out.append(node("input", text=content(n.get("label")), placeholder=content(n.get("placeholder")),
                                 value=content(n.get("default_value")), name=content(n.get("name")),

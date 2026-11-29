@@ -58,9 +58,9 @@
   --im-color-green: var(--ok);
   --im-color-orange: var(--attn);
   --im-color-yellow: var(--attn);
-  --im-color-turquoise: #15867c;
-  --im-color-indigo: #6261cc;
-  --im-color-purple: #9664c2;
+  --im-color-turquoise: var(--card-turquoise);
+  --im-color-indigo: var(--card-indigo);
+  --im-color-purple: var(--card-purple);
   --im-color-grey: var(--t-meta);
   --im-tone: var(--im-color-blue);
 }

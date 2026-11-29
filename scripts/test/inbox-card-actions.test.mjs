@@ -101,3 +101,90 @@ for (const kind of ["card", "calendar"]) {
     assert.deepEqual(errors, []);
   });
 }
+
+test("confirmation cancels without submission and retains the last accepted value", async () => {
+  const listeners = {}, calls = [], dialogs = [], urls = [], errors = [];
+  const card = { dataset: { imConv: "larkx:g", imMsg: "item" } };
+  const ctx = vm.createContext({
+    $: (sel) => sel === "#auto-body" ? { addEventListener: (event, fn) => { listeners[event] = fn; } } : null,
+    inboxCur: "larkx:g", inboxLoading: null, inboxDetail: { msgs: [] }, inboxDetails: new Map(),
+    view: "auto", autoTab: "inbox", CSS: { escape: (s) => s },
+    syncPick: (el) => { el.visibleIndex = el.selectedIndex; },
+    loadConv: async () => {},
+    api: async (path, { body }) => { calls.push({ path, ...body }); return { ok: true }; },
+    ask: (options) => new Promise((resolve) => { dialogs.push({ ...options, resolve }); }),
+    toast: (message) => errors.push(message),
+    window: { open: (url) => { urls.push(url); } },
+  });
+  const changeEnd = app.indexOf('  $("#auto-body").addEventListener("submit"', end);
+  vm.runInContext(app.slice(start, changeEnd), ctx);
+  function control(fields, selector) {
+    const control = { ...fields, isConnected: true,
+      dataset: { imAct: "card", imId: "action", imSig: "sig", imConfirmTitle: "确认操作" },
+      closest: (query) => query === selector ? control : query === ".im-card" ? card : null,
+    };
+    return control;
+  }
+  let el = control({
+    tagName: "SELECT", selectedIndex: 1, value: "next",
+    options: [{ defaultSelected: true }, { defaultSelected: false }, { defaultSelected: false }],
+  }, "select[data-im-act], input[data-im-act]");
+  let change = listeners.change({ target: el });
+  assert.equal(el.visibleIndex, 0);
+  assert.equal(calls.length, 0);
+  dialogs.at(-1).resolve(null);
+  await change;
+  assert.equal(calls.length, 0);
+  assert.equal(el.disabled, false);
+
+  el.selectedIndex = 1;
+  change = listeners.change({ target: el });
+  dialogs.at(-1).resolve(true);
+  await change;
+  assert.equal(calls.at(-1).path, "/api/inbox/action");
+  assert.equal(calls.at(-1).value, "next");
+  assert.equal(el.visibleIndex, 1);
+  assert.equal(el.options[1].defaultSelected, true);
+  el.selectedIndex = 2;
+  change = listeners.change({ target: el });
+  dialogs.at(-1).resolve(null);
+  await change;
+  assert.equal(el.visibleIndex, 1);
+  assert.equal(calls.length, 1);
+
+  el = control({ tagName: "INPUT", type: "datetime-local", defaultValue: "", value: "2026-11-29T19:30" },
+    "select[data-im-act], input[data-im-act]");
+  change = listeners.change({ target: el });
+  assert.equal(el.value, "");
+  dialogs.at(-1).resolve(true);
+  await change;
+  assert.equal(calls.at(-1).value, "2026-11-29 19:30");
+  assert.equal(el.defaultValue, "2026-11-29T19:30");
+
+  el = control({
+    tagName: "SELECT", selectedIndex: 1, selectedOptions: [{ dataset: { imId: "menu", imSig: "sig", imVal: "30" } }],
+  }, "select.im-overflow");
+  change = listeners.change({ target: el });
+  assert.equal(el.visibleIndex, 0);
+  assert.equal(calls.length, 2);
+  dialogs.at(-1).resolve(null);
+  await change;
+  assert.equal(calls.length, 2);
+  change = listeners.change({ target: el });
+  dialogs.at(-1).resolve(true);
+  await change;
+  assert.equal(calls.at(-1).action_id, "menu");
+  assert.equal(calls.at(-1).value, "30");
+
+  el.selectedOptions = [{ dataset: { url: "https://example.org/destination" } }];
+  change = listeners.change({ target: el });
+  dialogs.at(-1).resolve(null);
+  await change;
+  assert.deepEqual(urls, []);
+
+  ctx.ask = async () => { throw new Error("确认框不可用"); };
+  await listeners.change({ target: el });
+  assert.deepEqual(errors, ["确认框不可用"]);
+  assert.deepEqual(urls, []);
+  assert.equal(calls.length, 3);
+});
