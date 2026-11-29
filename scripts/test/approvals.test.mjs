@@ -16,11 +16,14 @@ test("parsed choices wait for a signature without offering a raw Enter", () => {
     readDialog: () => ({ q: "Proceed?", blocks: [] }),
     esc: (value) => String(value), showRaw: false, title: () => "agent",
   });
+  vm.runInContext(fragment("  function approvalMarkHTML(", "\n  }\n") + "\n  }", ctx);
   for (const name of ["askHTML", "superAskHTML"]) {
     vm.runInContext(fragment(`  function ${name}(`, "\n  }\n") + "\n  }", ctx);
     const where = name === "askHTML" ? "agent" : { pane_id: "w1:p1" };
     assert.doesNotMatch(ctx[name]({ choices: [{ label: "Yes" }] }, where, ""), /data-k="enter"/);
-    assert.match(ctx[name]({ choices: [] }, where, ""), /data-k="enter"/);
+    const fallback = ctx[name]({ choices: [] }, where, "");
+    assert.match(fallback, /data-k="enter"/);
+    assert.match(fallback, /data-tone="attn">需要确认 · 类型不明</);
   }
 });
 
