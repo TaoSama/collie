@@ -1,8 +1,12 @@
 package collie
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStartupChatWindow(t *testing.T) {
@@ -42,5 +46,63 @@ func TestStartupChatWindowLimitsLargeEntries(t *testing.T) {
 	entries[5].Text = strings.Repeat("x", 100<<10)
 	if start := startupChatStart(entries); start != 5 {
 		t.Fatalf("one oversized latest message: start = %d, want 5", start)
+	}
+}
+
+func TestSuperSnapshotWorkerSummary(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	alias := "sandbox"
+	run := [2]string{"test-model", "medium"}
+	active := &Worker{Name: "active", Kind: "codex", Status: "working", CreatedAt: now,
+		Session: "live-session", Alias: &alias, Run: &run, Task: "private task", LastReport: "private report"}
+	ended := &Worker{Name: "ended", Kind: "claude", Status: "done", CreatedAt: now.Add(-time.Hour),
+		Session: "ended-session", Ended: true, Task: "archived task"}
+	st := defaultState()
+	st.Workers[active.Name] = active
+	st.Workers[ended.Name] = ended
+	st.Workers["old"] = &Worker{Name: "old", CreatedAt: now.Add(-24 * time.Hour), Ended: true}
+	s := &Server{}
+	s.sup = &Super{s: s, st: st}
+
+	read := func(query string) []map[string]json.RawMessage {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/super"+query, nil)
+		w := httptest.NewRecorder()
+		s.superSnapshot(w, req)
+		var body struct {
+			Router  *routerView                  `json:"router"`
+			Workers []map[string]json.RawMessage `json:"workers"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != http.StatusOK || body.Router == nil || len(body.Workers) != 2 {
+			t.Fatalf("snapshot status = %d, missing router or workers", w.Code)
+		}
+		return body.Workers
+	}
+	for _, query := range []string{"?workers=summary&startup=1", "?workers=summary"} {
+		workers := read(query)
+		var summary workerSummary
+		data, err := json.Marshal(workers[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(data, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary.Name != "active" || summary.Kind != "codex" || summary.Status != "working" ||
+			!summary.CreatedAt.Equal(now) || summary.Session != "live-session" ||
+			summary.Alias == nil || *summary.Alias != alias || summary.Run == nil || *summary.Run != run {
+			t.Fatalf("active worker metadata was lost: %+v", summary)
+		}
+		if len(workers[0]) != 7 || string(workers[1]["ended"]) != "true" ||
+			string(workers[1]["session"]) != `"ended-session"` {
+			t.Fatalf("unexpected worker summary: %s", data)
+		}
+	}
+	full := read("")
+	if string(full[0]["task"]) != `"private task"` || string(full[0]["last_report"]) != `"private report"` {
+		t.Fatal("legacy API no longer returns the full worker record")
 	}
 }

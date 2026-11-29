@@ -43,7 +43,7 @@ test("cold main chat is available while device state is still loading", async ()
   const run = startup("#/collie");
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, false);
-  assert.ok(run.requests.includes("/api/super?startup=1"));
+  assert.ok(run.requests.includes("/api/super?workers=summary&startup=1"));
   assert.equal(run.context.connected, true);
   const live = { source: "event stream" };
   run.context.localState = live;
@@ -57,7 +57,7 @@ test("the PWA start URL uses the compact window and waits for the sidebar data",
   const run = startup("");
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, true);
-  assert.ok(run.requests.includes("/api/super?startup=1"));
+  assert.ok(run.requests.includes("/api/super?workers=summary&startup=1"));
   run.receiveState({});
   await run.result;
   assert.equal(run.appNode.hidden, false);
@@ -67,7 +67,7 @@ test("a cold pane link still waits for its device state before routing", async (
   const run = startup("#/p/pane");
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, true);
-  assert.ok(run.requests.includes("/api/super"));
+  assert.ok(run.requests.includes("/api/super?workers=summary"));
   run.receiveState({});
   await run.result;
   assert.equal(run.appNode.hidden, false);
@@ -77,8 +77,8 @@ test("a warm open keeps the regular chat window when refreshing its snapshot", a
   const run = startup("#/collie", true);
   await run.waitForPaint;
   assert.equal(run.appNode.hidden, false);
-  assert.ok(run.requests.includes("/api/super"));
-  assert.ok(!run.requests.includes("/api/super?startup=1"));
+  assert.ok(run.requests.includes("/api/super?workers=summary"));
+  assert.ok(!run.requests.includes("/api/super?workers=summary&startup=1"));
   run.receiveState({});
   await run.result;
 });

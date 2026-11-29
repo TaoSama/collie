@@ -176,6 +176,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		defer done()
 		ch = c
 	}
+	workerSummary := r.URL.Query().Get("workers") == "summary"
 	var lastState, lastSuper []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
@@ -187,7 +188,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		// Collie's chat first: it is quick, and a message just sent should
 		// show before the slower look across every computer's sessions.
 		if s.sup != nil {
-			if _, err := sse.sendChangedJSON("super", s.superState(r.Context()), &lastSuper); err != nil {
+			if _, err := sse.sendChangedJSON("super", s.superState(r.Context()).wireView(workerSummary), &lastSuper); err != nil {
 				return
 			}
 		}
