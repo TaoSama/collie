@@ -1,0 +1,60 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+
+const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const start = app.indexOf("  function openAuto(");
+const end = app.indexOf("  async function loadAuto(", start);
+assert.ok(start >= 0 && end > start);
+
+function fixture(tab) {
+  const body = { innerHTML: "", _memSig: "" };
+  const autoData = {};
+  const autoErr = {};
+  const draws = [];
+  let pendingLoad;
+  let pendingIcon;
+  let icons = 0;
+  const finishedLoading = new Promise((resolve) => { pendingLoad = resolve; });
+  const finishedIcons = new Promise((resolve) => { pendingIcon = resolve; });
+  const source = tab === "inbox" ? "inbox" : "triggers";
+  const runtime = {
+    $: () => body, view: "auto", autoTab: tab, autoData, autoErr, current: null,
+    inboxLink: () => null, hooksSub: () => "", memEditing: false,
+    syncInboxChrome() {}, markTab() {}, loadAuto: () => finishedLoading,
+    autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
+    collieExt: { known: () => false }, drawAuto: (r) => draws.push(r),
+    fetchAuto() { icons++; return finishedIcons; },
+    autoTimer: null, clearInterval() {}, setInterval() {},
+  };
+  const open = vm.runInNewContext(app.slice(start, end) + "\nopenAuto;", runtime);
+  return { open, pendingLoad, pendingIcon, source, autoData, autoErr, body, draws, icons: () => icons };
+}
+
+for (const tab of ["inbox", "events"]) {
+  test(`extension logo hydration preserves the ${tab} loading error`, async () => {
+    const f = fixture(tab);
+    f.open();
+    f.body.innerHTML = "error with retry";
+    f.autoErr[f.source] = "503";
+    f.pendingLoad();
+    await Promise.resolve();
+    assert.equal(f.icons(), 0);
+    assert.equal(f.body.innerHTML, "error with retry");
+    assert.deepEqual(f.draws, []);
+  });
+}
+
+test("an error arriving during extension logo hydration blocks redraw", async () => {
+  const f = fixture("inbox");
+  f.open();
+  f.autoData[f.source] = { convs: [] };
+  f.pendingLoad();
+  await Promise.resolve();
+  assert.equal(f.icons(), 1);
+  f.autoErr[f.source] = "503";
+  f.pendingIcon();
+  await Promise.resolve();
+  assert.deepEqual(f.draws, []);
+});
