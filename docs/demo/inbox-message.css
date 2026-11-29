@@ -369,13 +369,10 @@
   margin-bottom: var(--topic-gap); border: var(--bw) solid var(--line); border-radius: calc(13px * var(--round));
   background: var(--bg); min-width: 0; transition: background .35s;
 }
-.lark-topic-feed { display: grid; align-content: start; row-gap: var(--topic-gap); }
+.lark-topic-feed { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; row-gap: var(--topic-gap); }
 .lark-topic-feed > .lark-topic-card { margin-bottom: 0; }
 .lark-topic-feed > :is(.conv-msg, .conv-day, .conv-sys) { padding-block: 0; }
-.conv-card:not(.lark-topic-conv) .lark-topic-list:not(:has([data-unread-anchor])) .lark-topic-card {
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 120px;
-}
+.lark-topic-feed > .conv-sys { overflow-wrap: anywhere; }
 .lark-topic-card.flash { background: color-mix(in srgb, var(--info) 12%, var(--bg)); }
 .lark-topic-body { padding: 12px 14px; min-width: 0; overflow-wrap: anywhere; }
 .lark-topic-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: var(--fs-small); color: var(--t-meta); }

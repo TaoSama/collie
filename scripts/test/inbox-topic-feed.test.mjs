@@ -33,20 +33,38 @@ function mockTopicGroup() {
     };
   };
   let msgs = Array.from({ length: 19 }, (_, i) => make(i, { 9: "system", 15: "recalled", 16: "plain" }[i]));
-  let seen = false;
+  const readGroup = { ...conv, id: "larkx:read", chat: "read", name: "示例已读话题群", unread: 0 };
+  const plainGroup = { ...conv, id: "larkx:plain", chat: "plain", name: "示例普通群", unread: 20 };
+  let readMsgs = Array.from({ length: 60 }, (_, i) => ({
+    ...make(i),
+    text: "示例话题 " + i + " " + "不同长度的示例内容。".repeat((i % 5) * 6),
+  }));
+  const system = make(60, "system");
+  system.view.nodes[0].text = "A".repeat(160);
+  readMsgs.push(system);
+  const plainMsgs = Array.from({ length: 60 }, (_, i) => make(i, "plain"));
+  const seen = new Set();
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
   window.fetch = async (input, init) => {
-    const { pathname } = new URL(input, location.href);
-    if (pathname === "/api/inbox") return json({ convs: [{ ...conv, unread: seen ? 0 : conv.unread }] });
-    if (pathname === "/api/inbox/lark-action") return json({ msgs: [] });
-    if (pathname === "/api/inbox/conv") {
-      if (init?.method === "POST") { seen = true; return json({ conv }); }
-      if (window.delayTopicFeed) {
-        await new Promise((resolve) => { window.releaseTopicFeed = resolve; });
-        window.delayTopicFeed = false;
-        msgs = [...msgs, make(19)];
+    const url = new URL(input, location.href);
+    if (url.pathname === "/api/inbox") {
+      return json({ convs: [conv, readGroup, plainGroup].map((c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread })) });
+    }
+    if (url.pathname === "/api/inbox/lark-action") return json({ msgs: [] });
+    if (url.pathname === "/api/inbox/conv") {
+      if (init?.method === "POST") {
+        seen.add(JSON.parse(init.body).id);
+        return json({});
       }
-      return json({ conv, msgs, lark: { topic_mode: true } });
+      const id = url.searchParams.get("id");
+      if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
+      if (window.delayTopicFeed === id) {
+        await new Promise((resolve) => { window.releaseTopicFeed = resolve; });
+        window.delayTopicFeed = "";
+        if (id === readGroup.id) readMsgs = [...readMsgs, make(61)];
+        else msgs = [...msgs, make(19)];
+      }
+      return json({ conv: id === readGroup.id ? readGroup : conv, msgs: id === readGroup.id ? readMsgs : msgs, lark: { topic_mode: true } });
     }
     return demoFetch(input, init);
   };
@@ -119,17 +137,28 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       }
 
       const card = feed.locator('[data-msg-id="topic-12"] h3 button');
-      const position = () => feed.evaluate((el) => ({
+      const position = (id = "topic-12") => feed.evaluate((el, id) => ({
         top: el.scrollTop,
-        cardY: el.querySelector('[data-msg-id="topic-12"]').getBoundingClientRect().top - el.getBoundingClientRect().top,
-      }));
-      await card.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        cardY: el.querySelector(`[data-msg-id="${id}"]`).getBoundingClientRect().top - el.getBoundingClientRect().top,
+      }), id);
+      const settle = () => page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const centerTopic = async (id) => {
+        await page.waitForFunction((id) => {
+          const list = document.querySelector(".lark-topic-feed");
+          const card = list?.querySelector(`[data-msg-id="${id}"] h3 button`);
+          if (!card) return false;
+          card.scrollIntoView({ block: "center" });
+          return list.scrollTop > 0;
+        }, id);
+        await settle();
+      };
+      await centerTopic("topic-12");
       const before = await position();
       assert.ok(before.top > 0);
       await card.tap();
       const detail = page.getByRole("list", { name: "话题详情" });
       await detail.waitFor();
-      await page.evaluate(() => { window.delayTopicFeed = true; });
+      await page.evaluate(() => { window.delayTopicFeed = "larkx:example"; });
       await page.waitForFunction(() => window.releaseTopicFeed);
       await page.goBack();
       await feed.waitFor();
@@ -153,6 +182,43 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.equal(await feed.evaluate((el) => el.scrollTop), 0);
 
       assert.ok(Math.abs(unreadY - 12) < 1, `initial unread anchor was ${unreadY}px from the top`);
+
+      const closeConversation = () => page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
+      await closeConversation();
+      await page.getByText("示例已读话题群", { exact: true }).tap();
+      const readCard = feed.locator('[data-msg-id="topic-32"] h3 button');
+      await centerTopic("topic-32");
+      const readBefore = await position("topic-32");
+      assert.ok(readBefore.top > 3000);
+      assert.equal(await feed.locator("[data-unread-anchor]").count(), 0);
+      await readCard.tap();
+      await detail.waitFor();
+      await page.evaluate(() => {
+        window.releaseTopicFeed = null;
+        window.delayTopicFeed = "larkx:read";
+      });
+      await page.waitForFunction(() => window.releaseTopicFeed);
+      await page.goBack();
+      await feed.waitFor();
+      await settle();
+      const readBack = await position("topic-32");
+      assert.ok(Math.abs(readBack.top - readBefore.top) < 1, `read topic scrollTop: ${readBefore.top} → ${readBack.top}`);
+      assert.ok(Math.abs(readBack.cardY - readBefore.cardY) < 1, `read topic y: ${readBefore.cardY} → ${readBack.cardY}`);
+      await page.evaluate(() => window.releaseTopicFeed());
+      await feed.locator('[data-msg-id="topic-61"]').waitFor({ state: "attached" });
+      await settle();
+      const readRefreshed = await position("topic-32");
+      assert.ok(readRefreshed.top > readBefore.top);
+      assert.ok(Math.abs(readRefreshed.cardY - readBefore.cardY) < 1);
+      assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth));
+
+      await closeConversation();
+      await page.getByText("示例普通群", { exact: true }).tap();
+      const plainFeed = page.getByRole("list", { name: "最近消息" });
+      await plainFeed.locator("[data-unread-anchor]").waitFor({ state: "attached" });
+      const plainBottom = await plainFeed.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
+      assert.ok(plainBottom < 1, `plain conversation is ${plainBottom}px from the bottom`);
+      await page.getByRole("button", { name: "20 条未读" }).waitFor();
     } finally {
       await context.close();
     }
