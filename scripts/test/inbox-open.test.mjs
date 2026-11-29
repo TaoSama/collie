@@ -47,7 +47,7 @@ function fixture(ids = ["one", "two"]) {
     section("  function captureInboxMessagePosition(", "  function bindConvMsgs("),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
-    section("  let inboxLoading =", "  async function extConfigure("),
+    section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
     "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);

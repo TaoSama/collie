@@ -118,7 +118,7 @@ class Fake:
         with self.lock:
             return copy.deepcopy([m for m in self.inbox if m["chat_id"] == chat])
 
-    def inbox_recent(self, chat):
+    def inbox_recent(self, chat, before=""):
         return {"messages": self.recent(chat),
                 "lark": {"topic_mode": chat == TOPICS,
                          "emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],

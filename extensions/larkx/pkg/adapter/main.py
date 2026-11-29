@@ -84,7 +84,7 @@ class Extension:
             return self.working(params)
         if method == "connector.inbox.recent":
             started = time.monotonic()
-            result = self._backend().inbox_recent(params.get("chat_id") or "")
+            result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "")
             return {**result, "processing_ms": (time.monotonic() - started) * 1000}
         if method == "connector.inbox.lark_action":
             try:

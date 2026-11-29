@@ -296,12 +296,27 @@ type MessageOption struct {
 
 type InboxRecentRequest struct {
 	ChatID string `json:"chat_id"`
+	Before string `json:"before,omitempty"` // opaque cursor from history.next
+}
+
+type InboxHistory struct {
+	Next string             `json:"next,omitempty"`
+	Read *InboxReadBoundary `json:"read,omitempty"`
+}
+
+// InboxReadBoundary is the source read watermark and badge counters in one chat stream.
+type InboxReadBoundary struct {
+	Stream    string `json:"stream"` // m: ordinary messages, t: topic roots
+	Position  int64  `json:"position"`
+	Badge     int64  `json:"badge"`
+	LastBadge int64  `json:"last_badge"`
 }
 
 type InboxRecentResult struct {
-	Messages     []Message  `json:"messages"`
-	Lark         *LarkInbox `json:"lark,omitempty"`
-	ProcessingMS float64    `json:"processing_ms,omitempty"`
+	Messages     []Message     `json:"messages"`
+	History      *InboxHistory `json:"history,omitempty"`
+	Lark         *LarkInbox    `json:"lark,omitempty"`
+	ProcessingMS float64       `json:"processing_ms,omitempty"`
 }
 
 type InboxMediaRequest struct {

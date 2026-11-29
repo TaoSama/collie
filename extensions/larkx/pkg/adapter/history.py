@@ -36,6 +36,24 @@ def _raw_time_key(raw):
     return (ms, int(mid) if str(mid).isdigit() else 0)
 
 
+def read_boundary(info, stream):
+    keys = ("readThreadPosition", "readThreadPositionBadgeCount", "lastThreadPositionBadgeCount") if stream == "t" else (
+        "readPosition", "readPositionBadgeCount", "lastMessagePositionBadgeCount",
+    )
+    if any(info.get(key) is None for key in keys):
+        return None
+    position, badge, latest = (int(info[key]) for key in keys)
+    if position >= -1 and 0 <= badge <= latest:
+        return dict(stream=stream, position=position, badge=badge, last_badge=latest)
+    return None
+
+
+def inbox_position(stream, position, source):
+    if position is None or int(position) < 0 or source.get("badgeCount") is None:
+        return None
+    return dict(stream=stream, position=int(position), badge=int(source["badgeCount"]), badged=bool(source.get("isBadged")))
+
+
 def _recalled_view():
     return dict(kind="recalled", nodes=[message_view.node("text", RECALLED_TEXT)])
 
@@ -76,22 +94,29 @@ class History:
                     self.active.pop(chat, None)
 
     def recent(self, chat):
+        return self.page(chat)[0]
+
+    def page(self, chat, before=""):
         if not chat.isdigit():
-            return []
+            return [], None, False
+        if before:
+            window, topic_mode, history = self._read(chat, before)
+            return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
+        topic_mode, history = False, None
         with self.lock:
             cached = self.cache.get(chat)
             if (cached and cached[0] > time.monotonic()) or chat in self.active:
                 # A poll or second browser can reuse the last window while one request refreshes it.
-                window = cached[1] if cached else []
+                window, topic_mode, history = cached[1:] if cached else ([], False, None)
                 fetch = None
             else:
                 fetch = self.active[chat] = object()
         if fetch is not None:
             try:
-                window, topic_mode = self._read(chat)
+                window, topic_mode, history = self._read(chat)
                 with self.lock:
                     if self.active.get(chat) is fetch:
-                        self.cache[chat] = (time.monotonic() + RECENT_TTL, window, topic_mode)
+                        self.cache[chat] = (time.monotonic() + RECENT_TTL, window, topic_mode, history)
                         self.cache.move_to_end(chat)
                         while len(self.cache) > RECENT_CHATS:
                             self.cache.popitem(last=False)
@@ -100,7 +125,7 @@ class History:
                     if self.active.get(chat) is fetch:
                         del self.active[chat]
 
-        return self._shown(window) if self is self.adapter.history else []
+        return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
 
     def topic_mode(self, chat):
         with self.lock:
@@ -172,47 +197,66 @@ class History:
             if mid in rows:
                 topic = meta.get(tid) or {}
                 setting = settings.get(tid) or {}
-                rows[mid] = cls.topic_root(rows[mid], tid, mid, topic, setting)
+                raw = rows[mid] = cls.topic_root(rows[mid], tid, mid, topic, setting)
+                raw["_inbox_position"] = inbox_position("t", topic.get("position"), topic)
+                read, last = topic.get("readPosition"), topic.get("lastVisibleMessagePosition")
+                root_position = raw.get("threadPosition")
+                # Only label comments when the source identifies the root and the reply tail.
+                if read is not None and last is not None and root_position is not None:
+                    raw["_unread_comments"] = int(last) > max(int(read), int(root_position))
         for mid, raw in rows.items():
             root = raw.get("_root")
             if root and root != mid:
                 raw["_thread"] = by_root.get(root) or raw.get("_thread") or root
         return rows
 
-    def _pull_raw(self, chat, info, topic_mode):
+    def _pull_raw(self, chat, info, topic_mode, before):
         client = require_client(self.adapter)
-        if topic_mode:
-            last = info.get("lastVisibleThreadPosition")
-            if last is None:
-                last = info.get("lastThreadPosition")
-            if last is not None and int(last) >= 0:
-                last = int(last)
-                positions = list(range(max(0, last - RECENT_COUNT + 1), last + 1))
-                result = client.api("thread.PullThreadsByPositionsRequest", {
-                    "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
-                }) or {}
-                rows = self.thread_rows(chat, result)
-                if rows:
-                    return sorted(rows.values(), key=_raw_time_key)
-        last = int(info.get("lastVisibleMessagePosition") or info.get("lastMessagePosition") or 0)
-        # Positions count from 0: a chat with one message (a bot's card, say) has it at 0.
-        positions = list(range(max(0, last - RECENT_COUNT + 1), last + 1))
+        thread_last = info.get("lastVisibleThreadPosition", info.get("lastThreadPosition"))
+        mode = "t" if topic_mode and thread_last is not None and int(thread_last) >= 0 else "m"
+        if mode == "t":
+            last = int(thread_last)
+        else:
+            message_last = info.get("lastVisibleMessagePosition", info.get("lastMessagePosition"))
+            last = max(0, int(message_last or 0))
+        if before:
+            stream, sep, edge = before.partition(":")
+            if not sep or stream != mode or not edge.isascii() or not edge.isdigit() or len(edge) > 19:
+                raise Error("history_cursor", "历史位置已失效，请重新打开会话")
+            last = min(last, int(edge) - 1)
+        earliest = int(info.get("threadStartPosition" if mode == "t" else "firstChatMessagePosition") or 0)
+        start = max(0, earliest, last - RECENT_COUNT + 1)
+        history = {"next": f"{mode}:{start}"} if start > max(0, earliest) else {}
+        if not before and (not topic_mode or mode == "t") and (boundary := read_boundary(info, mode)):
+            history["read"] = boundary
+        if last < start:
+            return [], {}
+        positions = list(range(start, last + 1))
+        if mode == "t":
+            result = client.api("thread.PullThreadsByPositionsRequest", {
+                "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
+            }) or {}
+            rows = self.thread_rows(chat, result)
+            return sorted(rows.values(), key=_raw_time_key), history
         result = client.api("messages.PullMessagesByPositionsRequest", {"chatId": chat, "positions": positions}) or {}
-        return [raw for _, raw in sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))]
+        rows = sorted((result.get("messages") or {}).items(), key=lambda kv: int(kv[0]))
+        return [{**raw, "_inbox_position": inbox_position("m", position, raw)} for position, raw in rows], history
 
-    def _read(self, chat):
+    def _read(self, chat, before=""):
         adapter = self.adapter
         info = adapter.chats_now([chat]).get(chat) or {}
         topic_mode = adapter.U.decoders.is_thread_chat(info)
-        window = self._render(chat, self._pull_raw(chat, info, topic_mode), topic_counts=not topic_mode)
-        if topic_mode:
-            return window, True
+        raws, history = self._pull_raw(chat, info, topic_mode, before)
+        window = self._render(chat, raws, topic_counts=not topic_mode)
+        if topic_mode or before:
+            return window, topic_mode, history
         with self.lock:
             replies = list(self.topic_replies.get(chat, ()))
         ids = {m["id"] for _, m in window}
         window += [(msg, m) for msg, m in replies if m["id"] not in ids]
         window.sort(key=lambda item: item[1]["at"])
-        return window[-RECENT_COUNT:], False
+        # Keep the full positional window so pushed replies cannot open a gap.
+        return window, False, history
 
     def _normal_topic_counts(self, chat, window):
         roots = {m["thread_id"]: m for _, m in window
@@ -258,6 +302,10 @@ class History:
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            if raw.get("_inbox_position"):
+                entry["inbox_position"] = raw["_inbox_position"]
+            if raw.get("_unread_comments"):
+                entry["unread_comments"] = True
             if entry["owner"] and recallable(adapter, raw, adapter.me):
                 entry["can_recall"] = True
             if sender and not is_system:

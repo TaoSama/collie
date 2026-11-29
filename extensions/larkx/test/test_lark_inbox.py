@@ -137,7 +137,7 @@ class NativeInbox(unittest.TestCase):
         history = self.adapter.history
         for mid in ("90", "91"):
             history.saw_topic_reply("31", None, {"id": mid, "text": "话题回复 " + mid, "at": "2026-11-29T12:00:00Z"})
-        with patch.object(history, "_pull_raw", return_value=[]):
+        with patch.object(history, "_pull_raw", return_value=([], {})):
             with self.recall_gateway(delete=False), patch.object(lark_inbox, "RECALL_READBACK_WAITS", (0,)):
                 with self.assertRaisesRegex(peer.Error, "撤回结果不确定"):
                     self.action("recall")
@@ -211,7 +211,7 @@ class NativeInbox(unittest.TestCase):
     def test_history_error_cancels_queued_inbox_reads(self):
         emojis, mru = Future(), Future()
         with patch.object(lark_inbox.READ_POOL, "submit", side_effect=[emojis, mru]), \
-             patch.object(self.adapter.history, "recent", side_effect=RuntimeError("history failed")):
+             patch.object(self.adapter.history, "page", side_effect=RuntimeError("history failed")):
             with self.assertRaisesRegex(RuntimeError, "history failed"):
                 self.inbox.recent("31")
         self.assertTrue(emojis.cancelled())

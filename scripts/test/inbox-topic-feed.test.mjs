@@ -51,8 +51,13 @@ function mockTopicGroup() {
     const older = Array.from({ length: 5 }, (_, i) => ({ ...make(i, "plain"), id: "older-" + i }));
     plainMsgs = [...older, ...plainMsgs, make(70, "plain")];
   };
+  const pagedGroup = { ...plainGroup, id: "larkx:paged", chat: "paged", name: "示例分页群", unread: 33, app_unread: 33 };
+  const pagedMessages = Array.from({ length: 60 }, (_, i) => ({
+    ...make(i, "plain"), inbox_position: { stream: "m", position: i, badge: i, badged: true },
+  }));
+  let pagingRequests = 0;
   const seen = new Set();
-  const conversations = [conv, readGroup, plainGroup];
+  const conversations = [conv, readGroup, plainGroup, pagedGroup];
   const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
   window.fetch = async (input, init) => {
@@ -83,6 +88,16 @@ function mockTopicGroup() {
         return json({ conv: current(c) });
       }
       const id = url.searchParams.get("id");
+      if (id === pagedGroup.id) {
+        if (url.searchParams.get("before") === "m:48") {
+          if (++pagingRequests === 1) return new Response(JSON.stringify({ error: "示例网络中断" }), { status: 502 });
+          await new Promise((resolve) => { window.releaseOlder = resolve; });
+          return json({ msgs: pagedMessages.slice(24, 48), history: {} });
+        }
+        return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(48), history: {
+          next: "m:48", read: { stream: "m", position: 26, badge: 26, last_badge: 59 },
+        } });
+      }
       if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
       if (window.delayTopicFeed === id) {
         await new Promise((resolve) => { window.releaseTopicFeed = resolve; });
@@ -314,6 +329,32 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.evaluate(() => window.advancePlainHistory());
       await plainFeed.locator('[data-msg-id="plain-70"]').waitFor({ state: "attached" });
       assert.ok(Math.abs((await plainPosition()) - plainY) < 1, "history inserted above keeps the same message in view");
+
+      await closeConversation();
+      await page.getByText("示例分页群").tap();
+      await plainFeed.getByText("示例消息 48", { exact: true }).waitFor();
+      assert.equal(await plainFeed.locator("[data-unread-anchor]").count(), 0, "no guessed unread divider");
+      const older = plainFeed.getByRole("button", { name: /加载更早/ });
+      await older.tap();
+      await plainFeed.getByText("示例网络中断").waitFor();
+      await plainFeed.getByRole("button", { name: "重试加载更早消息" }).tap();
+      await plainFeed.getByRole("button", { name: "正在加载…" }).waitFor();
+      const anchorRow = plainFeed.locator('[data-msg-id="plain-50"]');
+      await anchorRow.evaluate((row) => {
+        row.scrollIntoView({ block: "start" });
+        window.anchorRow = row;
+        window.messageScroller = row.parentElement;
+        window.anchorOffset = row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top;
+      });
+      await page.evaluate(() => window.releaseOlder());
+      await plainFeed.getByText("第一条未读消息").waitFor({ state: "attached" });
+      assert.ok(await anchorRow.evaluate((row) => row === window.anchorRow && row.parentElement === window.messageScroller &&
+        Math.abs(row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top - window.anchorOffset) < 1));
+      assert.equal(await plainFeed.locator("[data-unread-anchor] + [data-msg-id]").getAttribute("data-msg-id"), "plain-27");
+      if (screenshots) {
+        await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png"), style: ".demo-badge { visibility: hidden; }" });
+      }
 
       await closeConversation();
       await page.getByText("示例话题群", { exact: true }).tap();

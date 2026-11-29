@@ -150,19 +150,22 @@ class Inbox:
                     self.reads.popitem(last=False)
         return found
 
-    def recent(self, chat):
+    def recent(self, chat, before=""):
         adapter = self.adapter
         require_client(adapter)
         if not raw_id(chat):
             return {"messages": adapter.history.recent(chat)}
+        if before:
+            messages, history, _ = adapter.history.page(chat, before)
+            self.enrich_reactions(chat, messages)
+            return {"messages": messages, "history": history}
         emojis = READ_POOL.submit(adapter.emojis)
         mru = READ_POOL.submit(self._recent_emoji)
         try:
-            history = adapter.history
-            messages = history.recent(chat)
+            messages, history, topic_mode = adapter.history.page(chat)
             self.enrich_reactions(chat, messages)
-            return {"messages": messages, "lark": {
-                "topic_mode": history.topic_mode(chat),
+            return {"messages": messages, "history": history, "lark": {
+                "topic_mode": topic_mode,
                 "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.result().items()],
                 "recent_emoji": mru.result(),
             }}

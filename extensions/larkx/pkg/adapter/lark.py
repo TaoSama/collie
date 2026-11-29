@@ -733,8 +733,8 @@ class Feishu:
             while len(self.own_cids) > RECENT_MOST:
                 self.own_cids.popitem(last=False)
 
-    def inbox_recent(self, chat):
-        return self.native_inbox.recent(chat)
+    def inbox_recent(self, chat, before=""):
+        return self.native_inbox.recent(chat, before)
 
     def inbox_lark_action(self, params):
         return self.native_inbox.action(params)

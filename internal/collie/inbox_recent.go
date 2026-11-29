@@ -30,11 +30,16 @@ type inboxRecentResult struct {
 	msgs        []InboxMsg
 	unavailable bool
 	lark        *extproto.LarkInbox
+	history     *extproto.InboxHistory
 	connector   time.Duration
 	extension   time.Duration
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
+	return s.inboxRecentWindow(ctx, c, stored, outs, "")
+}
+
+func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem, before string) inboxRecentResult {
 	result := inboxRecentResult{msgs: stored}
 	if m := s.ext.manifest(c.Ext); m == nil || !m.has(capInboxRecent) || c.Kind == "doc" {
 		return result
@@ -48,7 +53,7 @@ func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMs
 	defer cancel()
 	var recent extproto.InboxRecentResult
 	started := time.Now()
-	err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat}, &recent)
+	err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}, &recent)
 	result.connector = time.Since(started)
 	if err != nil {
 		log.Printf("ext %s: inbox history: %v", c.Ext, err)
@@ -58,6 +63,15 @@ func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMs
 	if recent.ProcessingMS > 0 && recent.ProcessingMS <= result.connector.Seconds()*1000 {
 		result.extension = time.Duration(recent.ProcessingMS * float64(time.Millisecond))
 	}
+	if before != "" {
+		// A legacy connector can ignore the cursor and return the newest page.
+		if recent.History != nil && recent.History.Next != before {
+			result.history = recent.History
+			result.msgs = mergeInboxRecent(*c, nil, recent.Messages, nil, s.ext.footer())
+		}
+		return result
+	}
+	result.history = recent.History
 	s.repairInboxPreview(c, recent.Messages)
 	merged := mergeInboxRecent(*c, stored, recent.Messages, outs, s.ext.footer())
 	// The chat app may have a message newer than the list shows (one that

@@ -507,7 +507,7 @@
       const day = dayLabel(m.at), prev = list[i - 1];
       const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
       const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0
-        ? `<li class="conv-unread-line" data-unread-anchor><span>以下是 ${unreadCount} 条未读消息</span></li>` : "";
+        ? `<li class="conv-unread-line" data-unread-anchor><span>${opts.unreadExact ? "第一条未读消息" : "未读范围参考"}</span></li>` : "";
       if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>${collieInboxMessage.render(m.view)}</li>`;
       const ai = who(m) === "ai", mine = ai ? !c.owner : m.mine;
       // Chronological: a run's header sits on its first (top) message, or right after the unread divider.
@@ -528,6 +528,9 @@
     if (mode === "ai" && !hasAI) mode = "reply";
     const inputText = opts.inputText || "";
     const draft = opts.draft || null;
+    const history = !topicRoot && opts.older?.next
+      ? `<li class="conv-history"><button type="button" class="btn ghost" data-inbox-older ${opts.older.loading ? 'disabled aria-busy="true"' : ""}>${opts.older.loading ? "正在加载…" : opts.older.error ? "重试加载更早消息" : topicFeed ? "加载更早话题" : "加载更早消息"}</button>${opts.older.error ? `<span role="status">${esc(opts.older.error)}</span>` : ""}</li>`
+      : "";
     const showUnreadBtn = !!unreadAnchor && unreadCount > 0;
     const ctxN = Math.min(msgs.length, 20);
     const replyTabLabel = botSend ? "机器人发送" : "我直接回复";
@@ -671,13 +674,13 @@
       ${outAlert}${sentBanner}
       <div class="conv-stage">
         ${topicRoot ? collieInboxLark.topicDetail(topicRoot, topicMsgs || msgs, c, lark, reactions, clock, msg)
-          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, reactions, clock, msg, topicFilter, unreadAnchor, unreadCount)
-          : msgs.length ? `<ul class="conv-msgs" aria-label="最近消息">${msgs.map(msg).join("")}</ul>`
+          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, reactions, clock, msg, topicFilter, unreadAnchor, unreadCount, history, opts.unreadExact)
+          : msgs.length || history ? `<ul class="conv-msgs" aria-label="最近消息">${history}${msgs.map(msg).join("")}</ul>`
           : `<div class="conv-msgs conv-msgs-empty"><div class="empty-row">${esc(c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "")
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}
         ${d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
         <div class="conv-jumps" aria-label="消息快速跳转">
-          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="跳转到第一条未读消息"${showUnreadBtn ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} 条未读</span></button>
+          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}</span></button>
           <button type="button" class="conv-jump conv-jump-bottom${topicFeed ? " lark-topic-latest" : ""}" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico(topicFeed ? "arrow-up" : "arrow-down")}</button>
         </div>
       </div>

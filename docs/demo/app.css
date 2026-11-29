@@ -2631,6 +2631,8 @@ select.picked { display: none; }
 .conv-rule .conv-danger-label { width: auto; }
 .conv-stage { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
 .conv-msgs { list-style: none; margin: 0; padding: 8px 16px 48px; flex: 1; min-height: 0; overflow: auto; overscroll-behavior-y: contain; }
+.conv-history { display: grid; justify-items: center; gap: 4px; padding: 8px 0; color: var(--t-meta); font-size: var(--fs-small); }
+.conv-history > button { min-height: 44px; }
 .conv-msgs-empty { display: grid; place-items: center; }
 /* A chat's messages: chronological (oldest on top, newest at bottom). */
 .conv-msg { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; align-items: start; padding-top: 3px; border-radius: calc(10px * var(--round)); transition: background .35s; }
