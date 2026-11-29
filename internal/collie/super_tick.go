@@ -163,7 +163,7 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		if r := t.Receipt; r != nil && r.Target != routerName && !r.RoutedBack {
 			if w := sp.st.Workers[r.Target]; w != nil && (w.CreatedAt.After(t.At) || w.Machine != r.Machine) && len(t.Deliveries) == 0 {
-				sp.unavailableReceiptsLocked([]*Trigger{t}, "")
+				sp.unavailableReceiptsLocked([]*Trigger{t}, "原会话已退出", "")
 				if t.Status != "queued" || !t.Receipt.RoutedBack {
 					continue
 				}

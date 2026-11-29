@@ -83,7 +83,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 						}
 					}
 				}
-				sp.unavailableReceiptsLocked(unsent, a.Pane)
+				sp.unavailableReceiptsLocked(unsent, "会话启动失败", a.Pane)
 				dead = append(dead, w)
 				sp.changed()
 			}
