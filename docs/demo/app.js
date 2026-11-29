@@ -5472,9 +5472,10 @@
   }
   async function extConfigure(id, body, done) {
     try {
-      await api("/api/ext/" + encodeURIComponent(id), { body });
+      const result = await api("/api/ext/" + encodeURIComponent(id), { body });
       clearInboxDetails(id);
-      if (done) toast(done);
+      if (body.enabled === false && result.webhook_cleanup?.length) toast("已关闭，部分 GitHub Webhook 待手动清理", "attn");
+      else if (done) toast(done);
       await Promise.all([fetchAuto("ext"), fetchAuto("inbox").catch(() => {})]);
       if (inboxDetail?.conv?.ext === id) { inboxLoading = null; loadConv().catch(() => {}); }
       fetchHeaderStatus({ fresh: true });
@@ -5957,9 +5958,10 @@
       const purge = await ask({ title: "卸载这个扩展？", text: "会停掉它、删掉它的设置和 hub 上的安装包。要连它在那台电脑上的数据和登录态一起删，在下面输入「删除数据」。", value: "", ok: "卸载", warn: true });
       if (purge === false || purge == null) return;
       try {
-        await api(`/api/ext/${encodeURIComponent(id)}/uninstall`, { body: { purge: purge === "删除数据" } });
+        const result = await api(`/api/ext/${encodeURIComponent(id)}/uninstall`, { body: { purge: purge === "删除数据" } });
         forgetInboxExtension(id);
-        toast("已卸载");
+        if (result.webhook_cleanup?.length) toast("已卸载，部分 GitHub Webhook 待手动清理", "attn");
+        else toast("已卸载");
       }
       catch (err) { toast(err.message, "attn"); }
       await Promise.all([fetchAuto("markets"), fetchAuto("ext")]).catch(() => {});

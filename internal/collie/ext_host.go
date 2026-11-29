@@ -50,18 +50,19 @@ type extHost struct {
 	home  string
 	store *extStore
 
-	cfgMu    sync.Mutex // one configure at a time: an old program stops before a new one starts
-	marketMu sync.Mutex // the marketplaces' list and tokens
-	draftMu  sync.Mutex // in-flight AI reply drafts (never auto-sent)
-	drafts   map[string]*inboxDraft
-	deciding sync.Map // cards whose terminal submission is in progress
-	sending  sync.Map // refs being sent right now
-	starting sync.Map // conversation IDs with a dedicated worker launch in flight
-	mu       sync.Mutex
-	cat      map[string]*ExtManifest
-	sets     map[string]ExtSetting
-	runs     map[string]*extRun
-	ctx      context.Context
+	cfgMu         sync.Mutex // one configure at a time: an old program stops before a new one starts
+	marketMu      sync.Mutex // the marketplaces' list and tokens
+	draftMu       sync.Mutex // in-flight AI reply drafts (never auto-sent)
+	drafts        map[string]*inboxDraft
+	deciding      sync.Map // cards whose terminal submission is in progress
+	sending       sync.Map // refs being sent right now
+	starting      sync.Map // conversation IDs with a dedicated worker launch in flight
+	mu            sync.Mutex
+	cat           map[string]*ExtManifest
+	sets          map[string]ExtSetting
+	runs          map[string]*extRun
+	ctx           context.Context
+	githubWebhook githubWebhookState
 
 	avatarBytes []byte
 	avatarType  string
@@ -115,6 +116,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	for _, x := range sets {
 		h.sets[x.ID] = x
 	}
+	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	return h
 }
@@ -225,12 +227,16 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 		return before, fmt.Errorf("先选它运行在哪台电脑：它只能在一台电脑上运行")
 	}
 	if before.Enabled && !x.Enabled && m.hasManagedWebhook() {
-		run := h.runs[id]
-		h.mu.Unlock()
-		if err := run.cleanupWebhook(); err != nil {
-			return before, err
+		h.deactivateGitHubWebhookLocked(before, h.runs[id])
+	}
+	if !before.Enabled && x.Enabled && m.hasManagedWebhook() && h.githubWebhook.Revoked {
+		state := h.githubWebhook
+		state.Revoked = false
+		if err := h.saveGitHubWebhookLocked(state); err != nil {
+			h.githubWebhook.Revoked = true
+			h.mu.Unlock()
+			return before, fmt.Errorf("启用 GitHub Webhook：%w", err)
 		}
-		h.mu.Lock()
 	}
 	x.Config = m.configWithDefaults(x.Config)
 	if m.Runtime.Builtin == "wechat" {
@@ -384,7 +390,11 @@ func (r *extRun) session(ctx context.Context) error {
 	for k, v := range r.set.Config {
 		cfg[k] = v
 	}
-	for k, v := range r.h.configSecrets(r.man.ID) {
+	secrets := r.h.configSecrets(r.man.ID)
+	if r.man.hasManagedWebhook() {
+		r.h.removeLegacyGitHubWebhook(secrets)
+	}
+	for k, v := range secrets {
 		if p, ok := r.man.Configuration.propertyOK(k); ok && p.Secret {
 			cfg[k] = v // to the program, never into the hub's database
 		}

@@ -90,7 +90,8 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Unlock()
 	writeJSON(w, 200, map[string]any{
 		"extensions": s.ext.views(), "machines": ms,
-		"trigger": set.ExtTrigger, "footer": set.ExtFooter,
+		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
+		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
 		"default_trigger": defaultTrigger, "default_footer": defaultFooter,
 	})
 }
@@ -170,11 +171,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if err != nil {
-		status := http.StatusNotFound
-		if errors.Is(err, errWebhookCleanup) {
-			status = http.StatusConflict
-		}
-		writeJSON(w, status, map[string]any{"error": err.Error()})
+		writeJSON(w, http.StatusNotFound, map[string]any{"error": err.Error()})
 		return
 	}
 	if body.Enabled != nil {
@@ -183,7 +180,7 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			s.workbenchToggled()
 		}
 	}
-	writeJSON(w, 200, map[string]any{"setting": set, "view": s.ext.view(id)})
+	writeJSON(w, 200, map[string]any{"setting": set, "view": s.ext.view(id), "webhook_cleanup": s.ext.gitHubWebhookFailures(id)})
 }
 
 // extLogin takes one step of the sign-in: a QR code to scan, until done.

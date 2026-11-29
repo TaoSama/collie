@@ -149,6 +149,14 @@
   const skelRow = (small = false) => `<div class="row skel-row" aria-hidden="true"><span class="skel-box${small ? " sm" : ""}"></span><div class="skel-lines"><span class="skel-line"></span><span class="skel-line short"></span></div><span class="right"><span class="skel-pill"></span></span></div>`;
   const loadStatus = (text) => `<div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>${esc(text)}</span></div>`;
   const errBox = (msg, src) => `<div class="skel-err"><p class="ext-warn bad">${esc(msg)}</p><button type="button" class="btn small" data-auto-retry="${esc(src)}">重试</button></div>`;
+  function githubHookCleanup(failures) {
+    if (!failures?.length) return "";
+    return `<div class="card"><div class="form"><details><summary>GitHub 有 ${failures.length} 个仓库的 Webhook 待清理</summary>
+      <p class="ext-warn">请先列出仓库的 Hook，确认是 Collie 管理的地址，再用对应 ID 删除。</p>
+      <ul class="ext-actions">${failures.map((entry) => `<li><b>${esc(entry.repo)}</b> ${esc(entry.reason || "未确认删除")}
+        <div><code>${esc(entry.list_command)}</code></div><div><code>${esc(entry.delete_command)}</code></div></li>`).join("")}</ul>
+      </details></div></div>`;
+  }
   function hooksList(r, inbox, markets, state = {}) {
     const list = [...(r?.extensions || [])].sort((a, b) => extRank(a.manifest) - extRank(b.manifest) || String(a.manifest?.id || "").localeCompare(String(b.manifest?.id || "")));
     const ms = r?.machines || [];
@@ -177,6 +185,7 @@
         ? "读取市场失败，点进去重试"
         : "正在读取市场…";
     return `<p class="panel-intro">接上飞书、微信，就能在那边和 Collie 对话；有的扩展还能让 agent 多做些事。扩展默认都关着，点进去开启、登录后才生效。</p>
+      ${githubHookCleanup(r?.webhook_cleanup)}
       <div class="card"${!r && !state.extErr ? ' aria-busy="true"' : ""}><div class="card-h">${cardTitle("package", "扩展")}</div><div class="rows">${extBody}</div></div>
       <div class="card"><div class="rows">
         ${nav("#/auto/hooks/reply", "唤起与回复", `触发词 ${r?.trigger || r?.default_trigger || "/ai"} · 回复尾标`, "message-square-reply")}
@@ -213,7 +222,7 @@
     if (!v) {
       if (!r && state.extErr) return pageHead("扩展") + `<div class="card">${errBox("读取扩展信息失败：" + state.extErr, "ext")}</div>`;
       if (!r && state.extLoading) return pageHead("扩展") + `<div class="card" aria-busy="true"><div class="rows">${skelRow()}</div>${loadStatus("正在读取扩展信息…")}</div>`;
-      return pageHead("扩展") + `<div class="card"><div class="empty-row">没有这个扩展</div></div>`;
+      return pageHead("扩展") + `<div class="card"><div class="empty-row">没有这个扩展</div></div>` + githubHookCleanup(r?.webhook_cleanup);
     }
     const m = v.manifest, st = stateOf(v), ms = r?.machines || [], on = v.setting.enabled;
     const ask = m.defaults?.machine === "ask" && !v.setting.chosen;
@@ -234,7 +243,7 @@
         ${loginPanel(v, qr)}
       </div></div>
       ${botProfile(v)}
-      ${m.id === "github" ? collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
+      ${m.id === "github" ? githubHookCleanup(r?.webhook_cleanup) + collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v)}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>会话</b></div><div class="text">${convs.length} 个会话${convs.filter((c) => c.on).length ? `，${convs.filter((c) => c.on).length} 个${AI_HANDLED_LABEL}` : ""}，在收件箱里打开要处理的</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
