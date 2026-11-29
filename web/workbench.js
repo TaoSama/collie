@@ -77,7 +77,7 @@
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
-    let cfg = null, cur = "", seq = 0, frame = null;
+    let cfg = null, cur = "", seq = 0, frame = null, coldView;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher"), extensions = $("#wb-extensions");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
@@ -165,7 +165,7 @@
         : `<button type="button" class="btn primary small" data-wb-add>${ico("plus")}添加网页</button>`;
     }
 
-    function render() {
+    function render(prefetched = null) {
       const m = mod(cur);
       if (cur && (!m || m.kind === "link")) { goHome(true); return; }
       $("#v-wb").classList.toggle("wb-on-page", !!m);
@@ -177,7 +177,7 @@
       unmountView();
       main._key = key;
       if (m?.kind === "extension") {
-        views.showExtension(m, main);
+        views.showExtension(m, main, prefetched);
       } else {
         main.innerHTML = m ? pageHTML(m) : overviewHTML();
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
@@ -195,17 +195,35 @@
       if (extensions.open) extensions.close();
       cur = id || "";
       const mine = ++seq;
+      coldView?.controller.abort();
+      coldView = null;
+      let prefetched;
       if (cfg && (!cur || mod(cur))) render();
-      else unmountView();
+      else {
+        unmountView();
+        // Extension routes carry a distinct ID, so the view can load while
+        // the list still resolves its title, permissions and navigation.
+        if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
+      }
       try {
         const next = await api("/api/wb");
-        if (mine === seq) { cfg = next; render(); }
+        if (mine === seq) {
+          cfg = next;
+          const use = prefetched && mod(cur)?.kind === "extension";
+          if (!use) prefetched?.controller.abort();
+          render(use ? prefetched : null);
+        }
       } catch (err) {
+        prefetched?.controller.abort();
         if (mine === seq) { unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; }
+      } finally {
+        if (coldView === prefetched) coldView = null;
       }
     }
     function close() {
       seq++;
+      coldView?.controller.abort();
+      coldView = null;
       if (switcher.open) switcher.close();
       if (extensions.open) extensions.close();
       unmountView();
@@ -487,7 +505,13 @@
       guard(submit)();
     });
 
-    return { open, close, current: () => cur };
+    function reset() {
+      close();
+      cfg = null;
+      views.clearCache();
+    }
+
+    return { open, close, reset, current: () => cur };
   }
 
   window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };
