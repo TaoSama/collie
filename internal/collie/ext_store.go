@@ -41,8 +41,11 @@ type InboxConv struct {
 	// AppUnread: the chat app's own unread count (capability read), counted
 	// up between its reports; ReadBase: how much of it you read in Collie
 	// without the app knowing. Unread is AppUnread - ReadBase.
-	AppUnread int `json:"app_unread,omitempty"`
-	ReadBase  int `json:"read_base,omitempty"`
+	AppUnread   int                               `json:"app_unread,omitempty"`
+	ReadBase    int                               `json:"read_base,omitempty"`
+	ReadSource  *extproto.InboxReadBoundary       `json:"read_source,omitempty"`
+	ReadThrough *extproto.InboxPosition           `json:"read_through,omitempty"`
+	ReadTopics  map[string]extproto.InboxPosition `json:"read_topics,omitempty"`
 	// Muted in the chat app: never an alert in Collie, its unread count grey.
 	Muted bool `json:"muted,omitempty"`
 	// Folded away in the chat app's list: left out of the inbox list.
@@ -78,6 +81,10 @@ func (c *InboxConv) thread() string { return extThreadPrefix + c.ID }
 // markRead: you have read it in Collie. The app's count stays where it is
 // until the app is told or you read it there.
 func (c *InboxConv) markRead() {
+	if source := c.ReadSource; source != nil {
+		c.advanceInboxRead(extproto.InboxPosition{Stream: source.Stream, Position: -1,
+			Badge: min(maxInboxBadge, max(source.LastBadge, source.Badge+int64(c.AppUnread)))})
+	}
 	c.Unread, c.AtMe, c.ReadBase = 0, false, c.AppUnread
 }
 

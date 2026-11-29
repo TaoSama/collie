@@ -51,13 +51,14 @@ class NativeInbox(unittest.TestCase):
             self.assertGreater(params["lastMessageCount"], 0, "Feishu rejects zero for this request")
             tid = params["threadIds"][0]
             return {"threads": {tid: {"id": tid, "rootMessageId": "90", "channelId": "31",
-                                      "replyCount": 2, "lastMessagePosition": 2}},
+                                      "replyCount": 2, "lastMessagePosition": 2, "readPosition": 0,
+                                      "readPositionBadgeCount": 1, "lastMessagePositionBadgeCount": 2}},
                     "rootMessages": {"90": self.raw_message("90", chat="31")},
                     "settings": {tid: {"threadId": tid, "isFollowV2": True}}}
         if method == "thread.PullThreadMessagesByPositionsRequest":
             self.assertNotIn("onlyVisibleMessages", params, "the filter drops actual Feishu replies")
             return {"messages": {
-                "1": self.raw_message("93", chat="31", thread="92", root="90"),
+                "1": {**self.raw_message("93", chat="31", thread="92", root="90"), "threadBadgeCount": 2, "isBadged": True},
                 "2": self.raw_message("94", chat="32", thread="92", root="90"),
             }}
         if method == "reactions.PullUserMRUReactionsRequest":
@@ -394,6 +395,8 @@ class NativeInbox(unittest.TestCase):
         self.assertTrue(all(r["thread_id"] == "92" and r["root_id"] == "90" for r in rows))
         self.assertEqual(rows[0]["reply_count"], 2)
         self.assertTrue(rows[0]["subscribed"])
+        self.assertEqual(rows[0]["comment_boundary"]["stream"], "r:92")
+        self.assertEqual(rows[1]["inbox_position"], {"stream": "r:92", "position": 1, "badge": 2, "badged": True})
 
     def test_explicit_send_modes_keep_legacy_thread_reply(self):
         self.adapter._remember("90", "91", "父消息")

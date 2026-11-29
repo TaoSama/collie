@@ -36,23 +36,25 @@ type LarkForwardEntry struct {
 }
 
 // InboxPosition identifies a row in the conversation's badge stream. Replies
-// inside topics are outside the topic feed's stream.
+// inside topics use a separate r:<thread ID> stream.
 type InboxPosition struct {
 	Stream   string `json:"stream"`
 	Position int64  `json:"position"`
 	Badge    int64  `json:"badge"`
 	Badged   bool   `json:"badged,omitempty"`
+	Proof    string `json:"proof,omitempty"`
 }
 
 type LarkMessage struct {
-	InboxPosition  *InboxPosition `json:"inbox_position,omitempty"`
-	UnreadComments bool           `json:"unread_comments,omitempty"`
-	CanRecall      bool           `json:"can_recall,omitempty"`
-	Reactions      []LarkReaction `json:"reactions,omitempty"`
-	ThreadID       string         `json:"thread_id,omitempty"`
-	RootID         string         `json:"root_id,omitempty"`
-	ReplyCount     int            `json:"reply_count,omitempty"`
-	Subscribed     *bool          `json:"subscribed,omitempty"`
+	InboxPosition   *InboxPosition     `json:"inbox_position,omitempty"`
+	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`
+	UnreadComments  bool               `json:"unread_comments,omitempty"`
+	CanRecall       bool               `json:"can_recall,omitempty"`
+	Reactions       []LarkReaction     `json:"reactions,omitempty"`
+	ThreadID        string             `json:"thread_id,omitempty"`
+	RootID          string             `json:"root_id,omitempty"`
+	ReplyCount      int                `json:"reply_count,omitempty"`
+	Subscribed      *bool              `json:"subscribed,omitempty"`
 }
 
 type InboxLarkActionRequest struct {

@@ -104,10 +104,11 @@
   }
 
   function firstUnread(detail, opened) {
-    const boundary = detail.history?.read;
+    const boundary = detail.conv?.read_source || detail.history?.read;
     if (!boundary) return "";
-    const base = opened.base || 0;
-    if (base > 0 && opened.appUnread !== boundary.last_badge - boundary.badge) return "";
+    const through = detail.conv?.read_through;
+    const base = through?.stream === boundary.stream ? Math.max(0, through.badge - boundary.badge) : opened.base || 0;
+    if (base > 0 && !through && opened.appUnread !== boundary.last_badge - boundary.badge) return "";
     const badge = boundary.badge + base + 1;
     if (badge > boundary.last_badge) return "";
     const candidates = (detail.msgs || []).filter((m) => {

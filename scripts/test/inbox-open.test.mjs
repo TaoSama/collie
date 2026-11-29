@@ -20,6 +20,7 @@ function fixture(ids = ["one", "two"]) {
     autoTab: "inbox",
     inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, forOpen: (c) => c, seen: (id) => seen.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
+    resetInboxReads() {},
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
@@ -67,9 +68,9 @@ test("opening a conversation cancels its delayed inbox read", async () => {
   const f = fixture();
   f.openInboxConv("one");
   assert.deepEqual(f.canceled, ["one"]);
-  assert.deepEqual(f.seen, ["one"]);
   f.reads[0].resolve(f.detail(0, "history"));
   await f.loaded();
+  assert.deepEqual(f.seen, ["one"]);
 });
 
 test("reopening uses cached topic history before the refresh completes", async () => {
@@ -83,7 +84,7 @@ test("reopening uses cached topic history before the refresh completes", async (
   f.openInboxConv("one");
   assert.equal(f.draws.at(-1).detail.msgs[0].text, "old");
   assert.equal(f.draws.at(-1).top, true);
-  assert.deepEqual(f.seen, ["one", "two", "one"]);
+  assert.deepEqual(f.seen, ["one"]);
   const refresh = f.loaded();
   f.reads[2].resolve(f.detail(0, "new", true));
   await refresh;

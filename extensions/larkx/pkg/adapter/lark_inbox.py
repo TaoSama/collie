@@ -280,7 +280,7 @@ class Inbox:
     def comments(self, chat, tid, mid):
         root, topic, reply = self.topic(chat, tid, mid)
         history = self.adapter.history
-        rows = history.thread_rows(chat, reply)
+        rows = history.thread_rows(chat, reply, self.adapter.me)
         start = _count(topic.get("messageStartPosition"))
         last = _count(topic.get("lastVisibleMessagePosition", topic.get("lastMessagePosition")))
         positions = list(range(max(start, last - TOPIC_WINDOW + 1), last + 1))
@@ -290,16 +290,18 @@ class Inbox:
             }) or {}
             if "status" in response and response["status"]:
                 raise ValueError("飞书未能读取话题评论")
-            for raw in (response.get("messages") or {}).values():
+            for position, raw in (response.get("messages") or {}).items():
                 if _matches_chat(raw, chat) and (str(raw.get("threadId") or "") == tid or
                                                 str(raw.get("rootId") or "") == root):
                     rid = str(raw.get("id") or "")
                     if rid != root:
-                        rows[rid] = {**raw, "_root": root, "_thread": tid}
+                        rows[rid] = {**raw, "_root": root, "_thread": tid,
+                                     "_inbox_position": history.inbox_position("r:" + tid, position, raw)}
         if root not in rows:
             raw = self.message(chat, root)
             setting = (reply.get("settings") or {}).get(tid) or {}
             rows[root] = history.topic_root(raw, tid, root, topic, setting)
+        rows[root]["_comment_boundary"] = history.read_boundary(topic, "r:" + tid, self.adapter.me)
         messages = history.render_rows(chat, rows.values())
         self.enrich_reactions(chat, messages)
         return messages
