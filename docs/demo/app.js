@@ -5782,6 +5782,15 @@
       } finally { busy(b, false); }
       drawAuto(autoData.settings); return;
     }
+    if (market && b.hasAttribute("data-market-disable")) {
+      busy(b);
+      try {
+        autoData.markets = await api("/api/ext-markets/state", { body: { repo: market, disabled: b.dataset.marketDisable === "true" } });
+        delete autoErr.markets;
+      } catch (err) { toast(err.message, "attn"); }
+      finally { busy(b, false); }
+      drawAuto(autoData.settings); return;
+    }
     if (market && b.hasAttribute("data-market-remove")) {
       if (!(await ask({ title: "移除这个市场？", text: "已安装的扩展不受影响，它的 token 会删掉。", ok: "移除", warn: true }))) return;
       autoData.markets = await api("/api/ext-markets/remove", { body: { repo: market } }).catch((err) => { toast(err.message, "attn"); return autoData.markets; });

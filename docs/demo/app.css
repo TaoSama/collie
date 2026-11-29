@@ -2839,6 +2839,8 @@ select.picked { display: none; }
 .market-entry .meta b { font-family: var(--sans); font-size: var(--fs-row-title); color: var(--fg); }
 .market-act { display: inline-flex; align-items: center; gap: 8px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .market-h { flex-wrap: wrap; }
+  .market-h .market-t { flex-basis: calc(100% - 42px); }
   .market-entry { grid-template-columns: auto minmax(0, 1fr); }
   .market-entry .market-act { grid-column: 2 / -1; justify-self: start; flex-wrap: wrap; }
 }
