@@ -44,6 +44,9 @@ func TestExtBotProfileUpload(t *testing.T) {
 		if res.Code != want {
 			t.Fatalf("status = %d, want %d: %s", res.Code, want, res.Body)
 		}
+		if avatar == "unexpected" && strings.TrimSpace(res.Body.String()) != `{"error":"unexpected profile"}` {
+			t.Fatalf("error includes a protocol code or lacks its message: %s", res.Body)
+		}
 	}
 
 	submit("资料名称", "profile-image", http.StatusConflict)

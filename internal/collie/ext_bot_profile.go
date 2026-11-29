@@ -54,10 +54,15 @@ func (s *Server) extBotProfile(w http.ResponseWriter, r *http.Request) {
 	}{run.contribution(), name, avatar}
 	if err := run.call(ctx, "connector.bot_profile.update", params, nil); err != nil {
 		code := http.StatusBadGateway
-		if extproto.IsCode(err, extproto.ErrInvalidParams) {
-			code = http.StatusBadRequest
+		message := err.Error()
+		var rpcErr *extproto.Error
+		if errors.As(err, &rpcErr) {
+			if rpcErr.Code == extproto.ErrInvalidParams {
+				code = http.StatusBadRequest
+			}
+			message = rpcErr.Message
 		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		writeJSON(w, code, map[string]string{"error": message})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
