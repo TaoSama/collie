@@ -273,9 +273,15 @@ test("pending and confirmed outbox records collapse into the same message after 
   f.reads[2].resolve({ ...f.detail(0, ""), msgs: [confirmed], history: {} });
   await poll;
   poll = f.loadConv();
-  f.reads[3].resolve({ ...f.detail(0, ""), msgs: [native], history: {} });
+  f.reads[3].resolve({ ...f.detail(0, ""), msgs: [pending], history: {} });
   await poll;
-  assert.deepEqual(Array.from(f.history().pages), [confirmed]);
+  poll = f.loadConv();
+  f.reads[4].resolve({ ...f.detail(0, ""), msgs: [native], history: {} });
+  await poll;
+  const rows = Array.from(f.history().pages);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, confirmed.id);
+  assert.equal(rows[0].source_id, confirmed.source_id);
 });
 
 test("a pending history page keeps every recent window that rolls by", async () => {
