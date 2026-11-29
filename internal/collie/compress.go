@@ -19,12 +19,15 @@ var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 // compressible lists the text types the web app loads. Event streams are left
 // alone so each event reaches the browser as it is sent.
-func compressible(ct string) bool {
+func compressible(ct string, diskScan bool) bool {
 	t, _, _ := mime.ParseMediaType(ct)
 	switch t {
 	case "application/json", "application/manifest+json", "image/svg+xml",
 		"text/html", "text/css", "text/javascript", "application/javascript", "text/plain":
 		return true
+	case machineReportContentType:
+		// Disk scans flush each frame and can end with a large directory tree.
+		return diskScan
 	}
 	return false
 }
@@ -39,7 +42,11 @@ func compress(h http.Handler) http.Handler {
 			h.ServeHTTP(w, r)
 			return
 		}
-		g := &gzipWriter{ResponseWriter: w}
+		path := r.URL.Path
+		g := &gzipWriter{
+			ResponseWriter: w,
+			diskScan:       path == diskScanPath || path == nodeDiskScanPath,
+		}
 		defer g.close()
 		h.ServeHTTP(g, r)
 	})
@@ -47,8 +54,9 @@ func compress(h http.Handler) http.Handler {
 
 type gzipWriter struct {
 	http.ResponseWriter
-	gz      *gzip.Writer
-	decided bool
+	gz       *gzip.Writer
+	decided  bool
+	diskScan bool
 }
 
 func (g *gzipWriter) WriteHeader(code int) {
@@ -58,7 +66,7 @@ func (g *gzipWriter) WriteHeader(code int) {
 		hd.Add("Vary", "Accept-Encoding")
 		n, err := strconv.Atoi(hd.Get("Content-Length"))
 		small := err == nil && n < minGzipSize
-		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" && compressible(hd.Get("Content-Type")) {
+		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" && compressible(hd.Get("Content-Type"), g.diskScan) {
 			hd.Del("Content-Length")
 			hd.Set("Content-Encoding", "gzip")
 			// A strong ETag names the plain bytes; the gzipped ones differ.

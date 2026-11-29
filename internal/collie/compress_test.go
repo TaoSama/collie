@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
@@ -12,9 +13,102 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/collie/web"
 )
+
+func TestDiskScanGzipRelayFlushesProgressAndPreservesReport(t *testing.T) {
+	progress := diskReport{Total: 1000}
+	report := diskReport{Total: progress.Total, Groups: []diskGroup{{Category: "personal"}}}
+	for i := range diskMapEntries {
+		path := fmt.Sprintf("/home/person/long-directory-name/project-%04d/source.go", i)
+		report.Groups[0].Children = append(report.Groups[0].Children, diskEntry{Path: path, Bytes: 10})
+	}
+	want, err := json.Marshal(diskScanFrame{Report: &report})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish := make(chan struct{})
+	node := httptest.NewServer(compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		send, err := machineReportFrames(w)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if err := send(diskScanFrame{Progress: &progress}); err != nil {
+			t.Error(err)
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-finish:
+		}
+		if err := send(diskScanFrame{Report: &report}); err != nil {
+			t.Error(err)
+		}
+	})))
+	defer node.Close()
+
+	machine := &Machine{client: &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		r.URL.Host = strings.TrimPrefix(node.URL, "http://")
+		res, err := node.Client().Transport.RoundTrip(r)
+		if err == nil && !res.Uncompressed {
+			t.Error("node response did not use negotiated gzip")
+		}
+		return res, err
+	})}}
+	saved := make(chan diskReport, 1)
+	hub := httptest.NewServer(compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		(&Server{}).relayDiskScan(w, r, machine, func(value diskReport) error {
+			saved <- value
+			return nil
+		})
+	})))
+	defer hub.Close()
+
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, hub.URL+diskScanPath, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	client := hub.Client()
+	client.Timeout = 5 * time.Second
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.Header.Get("Content-Encoding") != "gzip" || res.Header.Get("Content-Type") != machineReportContentType {
+		t.Fatalf("unexpected scan headers: %v", res.Header)
+	}
+	compressed := &bytes.Buffer{}
+	zr, err := gzip.NewReader(io.TeeReader(res.Body, compressed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	decoder := json.NewDecoder(zr)
+	var first diskScanFrame
+	if err := decoder.Decode(&first); err != nil || first.Progress == nil || first.Progress.Total != progress.Total {
+		t.Fatalf("progress must arrive before the scan completes: %+v, %v", first, err)
+	}
+	close(finish)
+	var final json.RawMessage
+	if err := decoder.Decode(&final); err != nil || !bytes.Equal(final, want) {
+		t.Fatalf("terminal report differs from the complete node snapshot: %v", err)
+	}
+	if got := <-saved; len(got.Groups[0].Children) != diskMapEntries {
+		t.Fatalf("saved report has %d entries, want %d", len(got.Groups[0].Children), diskMapEntries)
+	}
+	if _, err := io.Copy(io.Discard, zr); err != nil {
+		t.Fatal(err)
+	}
+	if compressed.Len() >= len(want)/2 {
+		t.Fatalf("compressed stream is %d bytes for a %d byte terminal frame", compressed.Len(), len(want))
+	}
+}
 
 func TestStaticGzipAndRevalidate(t *testing.T) {
 	h := (&Server{token: "tok", home: t.TempDir(), web: web.FS}).Routes()
