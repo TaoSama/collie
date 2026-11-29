@@ -8,20 +8,17 @@ description: |
 
 # Collie 部署上线（hub + 全部 node）
 
-本仓库是公开的。主机、域名、1Password 条目、node 清单这些本机和账号相关的值写在仓库根目录的 `CLAUDE.local.md`（不提交），下文用变量指代，开始前先读它：
+从仓库根目录的 `CLAUDE.local.md` 准备本次部署所需的配置。该文件受 Git 忽略，新 clone 和临时构建目录中通常没有。worktree 中可查看主工作区的本地配置。当前执行机缺少配置时，从有权访问的配置来源准备所需字段。
 
-| 变量 | 含义 | 从哪取 |
-| --- | --- | --- |
-| `URL` | hub 的公网地址 | `CLAUDE.local.md`「打开界面」 |
-| `HUB_ITEM` | hub 的 SSH 主机、端口、私钥所在的 1Password 条目 | `CLAUDE.local.md`「部署」 |
-| `HUB_ADDR` | hub 本机监听地址（`-addr` 参数） | `CLAUDE.local.md`「部署」，或 hub 上 `systemctl --user cat collie-hub` |
-| `HUB_ARGS` | hub 的启动参数（`-addr`、`-url`、`-wb-domain`） | `CLAUDE.local.md`「部署」 |
-| node 清单、各台的代理 | 哪些电脑要升级，哪台下载要走代理 | `CLAUDE.local.md`「部署」 |
+| 变量或配置 | 用途 |
+| --- | --- |
+| `URL` | hub 的公网访问地址 |
+| `HUB_HOST`、`HUB_PORT`、`HUB_USER` | hub 的 SSH 地址、端口和登录用户 |
+| `HUB_VAULT`、`HUB_ITEM` | 保存 SSH 字段的 1Password 保险库和条目 |
+| `HUB_ADDR`、`HUB_ARGS` | hub 本机监听地址及当前部署需要的启动参数 |
+| node 清单、执行机和目标 node 的网络配置 | 升级目标、Git 与 GitHub Release 的访问方式 |
 
-不要把 IP、端口、私钥、令牌写进仓库里的任何文件，也不要贴进聊天。
-
-- `CLAUDE.local.md` 被 git 忽略，只在写它的那台电脑上有，新 clone 和 `/tmp` 下的构建目录里都没有。在 Linux 开发机 这类还没有它的电脑上部署，先从 sample-mac 的仓库根目录拷一份到本机主工作区根目录；在 worktree 里干活时也去主工作区根目录读。
-- 下文的命令都用 **bash** 跑。zsh 会把 `"$TARGET:web/…"` 里的 `:w` 当成变量修饰符，取出来的路径是错的。
+公开示例使用变量和占位符。实际主机、账号、代理地址和凭证留在本地配置或授权的凭证存储中。以下命令用 Bash 执行。用 `${TARGET}:web/…` 引用 Git 对象，避免 shell 把冒号后的内容解释成变量修饰符。
 
 ## 0. 前提
 
@@ -37,6 +34,8 @@ description: |
 
 node 的 `/api/update` 从 GitHub Release 下载二进制（`internal/collie/updates.go` 的 `selfUpdate`），所以必须先发布 Release，node 才能升级。
 
+如果执行机用 SSH 访问 GitHub 超时，在隔离构建区按本地配置选用可用的 HTTPS 远端和网络出口。分别检查 Git 拉取、推标签和 GitHub CLI 的连通性。
+
 在 `/tmp` 下用全新 clone 构建，不要用 worktree：
 
 ```bash
@@ -44,8 +43,26 @@ WT=/tmp/collie-deploy-$TARGET
 git clone -q . "$WT" && cd "$WT"
 git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # release.sh 要把标签推到 GitHub
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
-sh scripts/check.sh   # 约 100 秒
+```
 
+- 全量测试约 100 秒，放后台跑，等它结束再看结果，不要挂在前台等超时。
+- 在非交互或含自定义 alias 的环境里，用临时空 `ZDOTDIR` 隔离用户 zsh 初始化文件。先确认 `command -v claude` 能找到 CLI。缺失时从本地配置确认可信安装目录 `CLAUDE_BIN_DIR`，只在本次检查中加入 `PATH`。
+
+  ```bash
+  (
+    if ! command -v claude >/dev/null; then
+      export PATH="${CLAUDE_BIN_DIR:?需要配置 Claude CLI 目录}:$PATH"
+    fi
+    command -v claude >/dev/null || exit 1
+    tmp_zdot=$(mktemp -d) || exit 1
+    trap 'rm -rf -- "$tmp_zdot"' EXIT
+    ZDOTDIR="$tmp_zdot" sh scripts/check.sh
+  )
+  ```
+
+检查通过后构建待发布产物。
+
+```bash
 # 版本号 vYYYY.MMDD.N：N 取当天已有标签的下一个
 git tag -l "v$(date +%Y.%m%d).*"
 V=v$(date +%Y.%m%d).1   # 按上一行结果递增
@@ -54,25 +71,47 @@ sh scripts/release.sh "$V" --dry
 go version -m dist/collie-linux-amd64 | grep -E 'vcs\.(revision|modified)'
 ```
 
-- 全量测试约 100 秒，放后台跑，等它结束再看结果，不要挂在前台等超时。
-- Linux 开发机 用 SSH 连 GitHub 会卡住不动（`git fetch`、`release.sh` 推标签都会卡）。在 Linux 开发机 上把 `origin` 换成 HTTPS 地址 `https://github.com/TaoSama/collie.git`，git 和 `gh` 命令前加上 `CLAUDE.local.md` 里 Linux 开发机 的 `https_proxy`。
 - `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，有一项不符或没有输出就停下。
 - 不要在主工作区构建，那里可能有别人未提交的改动。也不要用 worktree 构建，Go 会把提交记错：
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
 - 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录）。
-- 建 Release 偶尔返回 HTTP 500，标签和 Release 已经建出来但资产没传全。用 `gh release view "$V" --repo TaoSama/collie --json assets -q '.assets[].name'` 对照 `dist/` 里的 `collie-*` 和 `checksums.txt`。缺了就不要补传或重建这个版本，node 可能已经看到它了，直接把 N 加一重新发布，后面都用新的 `$V`。
+- 资产上传遇到代理超时、长时间停滞或 HTTP 408/500，先终止仍在运行的发布命令。查询远端标签是否指向 `$TARGET`，附注标签以 `^{}` 解引用后的提交为准。再检查 Release 状态：
+
+  ```bash
+  git ls-remote --tags origin "refs/tags/$V" "refs/tags/$V^{}"
+  gh release view "$V" --repo TaoSama/collie --json isDraft,assets \
+    --jq '{isDraft, assets: [.assets[] | {name, size, state}]}'
+  ```
+
+  - 已发布、标签指向目标且四个平台的二进制与 `checksums.txt` 都已上传完成，继续部署该版本。
+  - 确认是本次发布留下的残缺草稿时，用 `gh release delete "$V" --repo TaoSama/collie --yes` 删除草稿并保留标签。草稿清理后，或确认无 Release、已发布但资产残缺时，选下一个未用版本号，重新运行 `--dry` 并核对产物。标签指向异常、状态查不到或草稿归属不清时，先停下核对。
+  - 确认故障出在代理上传，且执行机能直连 GitHub API 和资产上传入口时，可在本次发布中只让 `gh` 直连，Git 推标签继续走已验证的路由。下面的函数只在这个子 shell 中生效。新版本的构建产物校验仍由发布脚本执行。
+
+    ```bash
+    (
+      gh() {
+        env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY \
+          -u http_proxy -u https_proxy -u all_proxy gh "$@"
+      }
+      export -f gh
+      gh api rate_limit --silent &&
+        bash scripts/release.sh "$V" --publish
+    )
+    ```
 
 ## 2. 切换 hub
 
-**SSH**：按 `CLAUDE.local.md` 用 `op read 'op://${HUB_VAULT}/<条目>/<字段>'` 读出 `HUB_ITEM` 的主机、端口和私钥，字段名不确定时用 `op item get <条目> --vault "${HUB_VAULT}" --format json | jq -r '.fields[].label'` 只看字段名。私钥只写到 `mktemp` 出来的临时文件并 `chmod 600`，用 `trap 'rm -f "$KEY"' EXIT` 保证用完即删。主机和端口放进当前 shell 的变量 `HOST`、`PORT`。
+hub 启动横幅可能把主令牌写到标准输出。通过服务配置核对生产日志的输出方式，避免启动标准输出进入日志。例如使用 systemd 用户服务时可通过本地 drop-in 设置 `StandardOutput=null`，保留标准错误的诊断日志。用 `systemctl --user show collie-hub -p StandardOutput -p StandardError` 核对生效值。排查用状态接口，避免把历史启动日志带入会话。
 
-到 hub 的 SSH 常在 banner 交换阶段超时（`Connection timed out during banner exchange`），先重试着建一条 ControlMaster 主连接，后面的 `ssh`、`scp` 都复用它，不再每次握手：
+**SSH** 从授权的 1Password 条目按字段读取所需值，例如 `op read "op://$HUB_VAULT/$HUB_ITEM/<字段>"`。读取前关闭命令跟踪（`set +x`）。将私钥写到 `mktemp` 创建的临时文件 `$KEY`，确认权限为 `600`，并用 `trap 'rm -f "$KEY"' EXIT` 清理。连接相关变量只用于本次操作。
+
+如果 SSH 在 banner 交换阶段超时（`Connection timed out during banner exchange`），可重试并建立 ControlMaster 主连接，后面的 `ssh`、`scp` 都复用它，不再每次握手：
 
 ```bash
 SSH_OPTS=(-i "$KEY" -o ConnectTimeout=20 -o ControlMaster=auto -o "ControlPath=/tmp/collie-hub-%C" -o ControlPersist=15m)
-for i in 1 2 3 4 5; do ssh "${SSH_OPTS[@]}" -p "$PORT" -fN "${HUB_USER}@$HOST" && break; sleep 5; done
-hub() { ssh "${SSH_OPTS[@]}" -p "$PORT" "${HUB_USER}@$HOST" "$@"; }
+for i in 1 2 3 4 5; do ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" -fN "$HUB_USER@$HUB_HOST" && break; sleep 5; done
+hub() { ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" "$HUB_USER@$HUB_HOST" "$@"; }
 # api <路径> [方法]：在 hub 本机带主令牌调用 API
 api() { hub "curl -s -H \"Authorization: Bearer \$(cat ~/.collie/token)\" ${2:+-X $2} 'http://$HUB_ADDR$1'"; }
 ```
@@ -92,14 +131,14 @@ api /api/super | jq '{queued, queued_router, router: .router | {status, pane_id,
 **替换并重启**，按 `uname -m` 选 `collie-linux-amd64` 或 `collie-linux-arm64`：
 
 ```bash
-scp "${SSH_OPTS[@]}" -P "$PORT" dist/collie-linux-amd64 docs/install.sh "${HUB_USER}@$HOST:/tmp/"
+scp "${SSH_OPTS[@]}" -P "$HUB_PORT" dist/collie-linux-amd64 docs/install.sh "$HUB_USER@$HUB_HOST:/tmp/"
 hub 'COLLIE_BINARY=/tmp/collie-linux-amd64 COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh /tmp/install.sh \
   && ~/.local/bin/collie version && systemctl --user restart collie-hub \
   && rm -f /tmp/collie-linux-amd64 /tmp/install.sh'
 ```
 
 - 不带模式运行 `install.sh` 只安装二进制：先写到 `collie.new`，再 `mv` 到原位，替换是原子的，正在运行的 hub 不受影响。不要用 `install.sh hub`，它会重写 unit，然后先 `enable --now` 再 `restart`，hub 会重启两次。
-- 由 systemd 用户 unit 只重启一次。之后轮询 `/api/state` 直到返回 `ok: true`，`journalctl --user -u collie-hub -n 50` 里不应有报错。
+- 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active collie-hub && systemctl --user show collie-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
 - 重启期间所有 pane 会短暂显示 exited，随后恢复，这是正常现象。
 
 ## 3. 逐台升级 node
@@ -119,9 +158,9 @@ api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"
 
 - 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
-- 返回 400（源码编译的 `dev` 版本）或 502（连不上 GitHub）：到那台电脑上用 `CLAUDE.local.md` 里的安装命令升级（两个 `COLLIE_NO_*` 环境变量必须带上，需要代理的那台加上代理）。
+- node 自更新连接 GitHub 超时（可能返回 502）时，可让目标 node 的进程使用 `CLAUDE.local.md` 里的代理后重试。仍失败或返回 400（源码编译的 `dev` 版本）时，下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致。再用 `CLAUDE.local.md` 里的安装命令手动升级，带上 `COLLIE_BINARY`、`COLLIE_NO_HERDR=1` 和 `COLLIE_NO_OPEN=1`，按 `/api/state` 核对上线状态和版本。
 - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`），因为旧版本没有 `reapInherited`。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`，父进程是 collie 的话就优雅重启 node：macOS 用 `launchctl kickstart -k gui/$(id -u)/com.collie.node`，Linux 用 `systemctl --user restart collie-node`，没有 systemd 的机器重跑安装命令。
-- Linux 开发机 掉线后重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
+- node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
 
 ## 4. 线上核对
 
@@ -144,5 +183,5 @@ api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"
 
 ## 5. 收尾
 
-- `rm -rf "$WT"`，删掉私钥临时文件，`ssh "${SSH_OPTS[@]}" -p "$PORT" -O exit "${HUB_USER}@$HOST"` 关掉主连接。
-- 报告内容：`$V`、`$TARGET`、hub 切换前后的 PID、每台 node 的结果，以及第 4 步四项核对的输出。
+- `rm -rf "$WT"`，删掉私钥临时文件，`ssh "${SSH_OPTS[@]}" -p "$HUB_PORT" -O exit "$HUB_USER@$HUB_HOST"` 关掉主连接。
+- 报告内容：`$V`、`$TARGET`、hub 切换前后的 PID、每台 node 的结果，以及第 4 步四项核对的结论。按节点角色和版本汇报，省略私有地址、账号、凭证及完整启动参数。
