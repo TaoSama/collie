@@ -17,10 +17,12 @@ import (
 const (
 	capLarkInbox         = "lark_inbox"
 	larkEmojiKeyMax      = 256
+	larkRecallUncertain  = "撤回结果不确定，请到飞书确认"
 	larkForwardUncertain = "没有收到转发回执，消息可能已经转发，请到飞书确认"
 )
 
 var larkInboxID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var larkRecallID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 
 func (s *Server) larkInboxRun(c InboxConv) *extRun {
 	if c.Ext != larkxID || c.Kind == "doc" || c.Owner {
@@ -87,7 +89,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	req := body.InboxLarkActionRequest
 	req.ChatID = c.Chat
-	if req.MessageID != "" {
+	if req.MessageID != "" && req.Action != "recall" {
 		req.MessageID = s.larkInboxMessageID(c, req.MessageID)
 		if req.MessageID == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "这条飞书消息暂不可操作"})
@@ -120,6 +122,9 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		if req.Action == "forward" && (code == extproto.ErrTimeout || code == extproto.ErrClosed || code == extproto.ErrUncertain) {
 			code, message = extproto.ErrUncertain, larkForwardUncertain
 		}
+		if req.Action == "recall" && (code == extproto.ErrTimeout || code == extproto.ErrClosed) {
+			code, message = extproto.ErrUncertain, larkRecallUncertain
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": message, "code": code})
 		return
 	}
@@ -139,6 +144,8 @@ func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
 		return false
 	}
 	switch req.Action {
+	case "recall":
+		return larkRecallID.MatchString(req.MessageID) && req.ThreadID == "" && req.Target == "" && req.Key == "" && req.Active == nil
 	case "reaction":
 		return req.MessageID != "" && req.Active != nil && validLarkEmojiKey(req.Key) && req.Target == ""
 	case "topic":

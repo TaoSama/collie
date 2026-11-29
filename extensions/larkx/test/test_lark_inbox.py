@@ -3,8 +3,10 @@
 import os
 import sys
 import tempfile
+import threading
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
+from types import SimpleNamespace
 from unittest.mock import patch
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -27,6 +29,7 @@ class NativeInbox(unittest.TestCase):
         self.adapter = lark.Feishu(self.U, "feishu", lambda _: None)
         self.adapter.client = self
         self.adapter.me = "12"
+        self.auth = SimpleNamespace(user_id="12")
         self.adapter.user_name = lambda uid, chat: {"12": "我", "19": "小张"}.get(uid, "")
         self.adapter.user_pictures = lambda chat, uids: {}
         self.adapter.emojis = lambda: {"THUMBSUP": ("赞", "https://example.com/like")}
@@ -76,6 +79,86 @@ class NativeInbox(unittest.TestCase):
                 {"userId": "12", "messageId": "90", "reactionType": "HEART"},
             ]}
         raise AssertionError(method)
+
+    def recall_gateway(self, *, sender="12", chat="31", write_status=0, delete=True, failure=None):
+        deleted = False
+
+        def post(packet):
+            nonlocal deleted
+            method = {8: "messages.PullMessagesByIdsRequest", 9: "messages.DeleteMessageRequest"}[packet.cmd]
+            _, request, response = self.U.gateway.resolve_cmd(method)
+            request = request.FromString(packet.payload)
+            self.posts.append(request)
+            self.assertEqual(request.id if packet.cmd == 9 else list(request.messageIds), "90" if packet.cmd == 9 else ["90"])
+            if packet.cmd == 9:
+                if failure:
+                    failure()
+                if not write_status:
+                    deleted = delete
+                return self.U.P.Packet(cmd=9, status=write_status).SerializeToString()
+            raw = dict(self.raw_message("90", chat), fromId=sender, createTime=1700000000,
+                       status=self.U.L.entities.Message.DELETED if deleted else self.U.L.entities.Message.NORMAL)
+            payload = self.U.gateway.request_from_dict(response, {"messages": {"90": raw}}).SerializeToString()
+            return self.U.P.Packet(cmd=8, payload=payload).SerializeToString()
+
+        return patch.object(self, "_gateway_post", side_effect=post)
+
+    def test_recall_checks_sender_chat_and_real_id_before_writing(self):
+        for fields, chat, mid in (({"sender": "19"}, "31", "90"), ({"chat": "32"}, "31", "90"),
+                                  ({}, "31", "out:pending")):
+            with self.subTest(fields=fields, mid=mid), self.recall_gateway(**fields):
+                self.posts.clear()
+                with self.assertRaisesRegex(ValueError, "只能撤回本人|找不到当前会话|尚未从飞书回读"):
+                    self.inbox.recall(chat, mid)
+                self.assertLessEqual(len(self.posts), 1)
+
+    def test_recall_requires_readback_and_does_not_repeat_the_write(self):
+        for delete in (True, False):
+            with self.subTest(delete=delete), self.recall_gateway(delete=delete), \
+                    patch.object(lark_inbox, "RECALL_READBACK_WAITS", (0,)):
+                self.posts.clear()
+                for _ in range(2):
+                    if delete:
+                        self.assertEqual(self.action("recall"), {})
+                    else:
+                        with self.assertRaisesRegex(peer.Error, "撤回结果不确定") as result:
+                            self.action("recall")
+                        self.assertEqual(result.exception.code, "uncertain")
+                self.assertEqual([p.DESCRIPTOR.name for p in self.posts].count("DeleteMessageRequest"), 1)
+                self.assertEqual(len(self.posts), 4)
+                self.inbox.recall_requested.clear()
+
+    def test_recall_gateway_reports_refusal_and_transport_timeout(self):
+        import requests
+
+        with self.recall_gateway(write_status=403):
+            with self.assertRaisesRegex(ValueError, "状态 403"):
+                self.action("recall")
+
+        def timeout():
+            raise requests.exceptions.ReadTimeout()
+
+        with self.recall_gateway(failure=timeout), patch.object(lark_inbox, "RECALL_READBACK_WAITS", (0,)):
+            with self.assertRaisesRegex(peer.Error, "撤回结果不确定"):
+                self.action("recall")
+
+    def test_concurrent_recall_only_writes_once(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def hold():
+            entered.set()
+            self.assertTrue(release.wait(2))
+
+        with self.recall_gateway(failure=hold), ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(self.action, "recall")
+            try:
+                self.assertTrue(entered.wait(2))
+                with self.assertRaisesRegex(peer.Error, "正在撤回"):
+                    self.action("recall")
+            finally:
+                release.set()
+            self.assertEqual(first.result(timeout=2), {})
+            self.assertEqual([p.DESCRIPTOR.name for p in self.posts].count("DeleteMessageRequest"), 1)
 
     def test_reaction_lookup_also_caches_avatars(self):
         del self.adapter.user_pictures

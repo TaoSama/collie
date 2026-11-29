@@ -36,6 +36,7 @@ type LarkForwardEntry struct {
 }
 
 type LarkMessage struct {
+	CanRecall  bool           `json:"can_recall,omitempty"`
 	Reactions  []LarkReaction `json:"reactions,omitempty"`
 	ThreadID   string         `json:"thread_id,omitempty"`
 	RootID     string         `json:"root_id,omitempty"`

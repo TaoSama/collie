@@ -6,7 +6,7 @@ import threading
 import time
 
 import actions
-from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, require_client
+from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, recallable, require_client
 import message_view
 
 RECENT_COUNT = 12
@@ -245,6 +245,8 @@ class History:
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            if entry["owner"] and recallable(adapter, raw, adapter.me):
+                entry["can_recall"] = True
             if sender and not is_system:
                 authors.append(entry)
             root = str(raw.get("_root") or raw.get("rootId") or "")

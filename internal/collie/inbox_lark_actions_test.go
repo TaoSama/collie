@@ -71,6 +71,16 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 	if g.Lark == nil || g.Lark.TopicMode || len(g.Lark.Emoji) == 0 {
 		t.Fatalf("ordinary group metadata: %+v", g.Lark)
 	}
+	if !find(g, "9002").CanRecall || find(g, "9001").CanRecall {
+		t.Fatal("only the read-back own message should be recallable")
+	}
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"out:pending"}`, 400)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9001"}`, 502)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9002"}`, 200)
+	action(`{"id":"larkx:c_group","action":"recall","message_id":"9002"}`, 200)
+	if row := find(inbox(group), "9002"); row.CanRecall || row.View == nil || row.View.Kind != "recalled" || row.Text != "撤回了一条消息" {
+		t.Fatalf("recall did not appear in the inbox: %+v", row)
+	}
 	if before := find(g, "9001").Reactions; len(before) < 1 || before[0].Count != 2 || before[0].Mine {
 		t.Fatalf("original reactions: %+v", before)
 	}
