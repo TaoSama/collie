@@ -40,6 +40,7 @@ test("draft identity includes the composer, session and computer", () => {
   const keys = [draftKey("composer", "one", "box"), draftKey("composer", "two", "box"),
     draftKey("composer", "one", "box!hub"), draftKey("x-composer", "one", "box")];
   assert.equal(new Set(keys).size, keys.length);
+  assert.equal(draftKey("x-composer", "one!hub", "node!hub!hub"), draftKey("x-composer", "one!hub", "node!hub"));
 });
 
 test("share hashes stay separate from conversation routing", () => {
@@ -53,4 +54,123 @@ test("undo can remove an intact share without removing later typing", () => {
   assert.equal(undoPosition("edited draft" + share, 5, share), 12);
   assert.equal(undoPosition(share + share, 1, share), -1);
   assert.equal(undoPosition("nothing remains", 5, share), -1);
+});
+
+function picker(items, expires = Date.now() + 30 * 60_000) {
+  const make = () => ({
+    listeners: new Map(), value: "", innerHTML: "", dataset: {}, hidden: false,
+    addEventListener(type, callback) { this.listeners.set(type, callback); },
+    replaceChildren() { this.innerHTML = ""; },
+    focus() {},
+  });
+  const nodes = new Map(), messages = [], merged = [];
+  const el = (id) => {
+    if (!nodes.has(id)) nodes.set(id, make());
+    return nodes.get(id);
+  };
+  const dialog = Object.assign(make(), {
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    querySelector() { return el("login-button"); },
+  });
+  const hash = "#/share?id=bag";
+  let record = { expires, items };
+  const sandbox = vm.createContext({
+    document: { getElementById: el }, location: { hash }, URLSearchParams,
+    setTimeout: () => 1, clearTimeout() {}, console,
+  });
+  vm.runInContext(web("share-storage.js") + web("share.js"), sandbox);
+  Object.assign(sandbox.collieShareStorage, {
+    getShare: async (_id, consume) => {
+      const found = record;
+      if (consume) record = null;
+      return found?.expires > Date.now() ? structuredClone(found) : null;
+    },
+    deleteShare: async () => { record = null; },
+    updateShare: async (_id, next) => { record = structuredClone(next); },
+  });
+  const rows = [false, true].map((offline) => ({
+    offline, name: "Sample", href: offline ? "#/p/off" : "#/p/on", computer: offline ? "away" : "here",
+    displayDir: "~/project", sub: "", draft: {},
+  }));
+  const subject = sandbox.collieShare.createPicker({
+    dialog, esc: String, ico: () => "", fmtSize: String, groups: () => [{ label: "Projects", rows }], recent: () => "",
+    openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },
+    toast: (message) => messages.push(message),
+    leave: () => { sandbox.location.hash = "#/"; },
+  });
+  const click = (selector, data) => dialog.listeners.get("click")({ target: { closest: (s) => s === selector ? data : null } });
+  return {
+    dialog, el, merged, messages, record: () => record,
+    auth: async (ok) => { subject.auth(ok); await new Promise(setImmediate); },
+    act: (action) => click("[data-share]", { dataset: { share: action } }),
+    remove: (i) => click("[data-share-remove]", { dataset: { shareRemove: i } }),
+    choose: (row) => click("[data-share-target]", { dataset: { shareTarget: row.href }, getAttribute: () => String(row.offline) }),
+    rows,
+  };
+}
+
+test("the picker saves removals while signed out and consumes only remaining items after login", async () => {
+  const p = picker([{ kind: "text", text: "deleted" }, { kind: "text", text: "keep" }]);
+  await p.auth(false);
+  assert.match(p.el("share-gate-note").textContent, /30 分钟/);
+  p.remove(0);
+  assert.equal(p.record().items.length, 1);
+  p.act("login");
+  assert.equal(p.dialog.open, false);
+  await p.auth(true);
+  p.choose(p.rows[1]);
+  assert.equal(p.el("share-go").disabled, true);
+  assert.equal(p.el("share-dest").innerHTML, "away 离线");
+  p.choose(p.rows[0]);
+  p.act("go");
+  await new Promise(setImmediate);
+  assert.equal(p.record(), null);
+  assert.equal(p.merged[0].text, "keep");
+});
+
+test("the picker disables login with all items removed and discards canceled or expired parcels", async () => {
+  const p = picker([{ kind: "text", text: "remove" }]);
+  await p.auth(false);
+  p.remove(0);
+  assert.equal(p.el("login-button").disabled, true);
+  p.act("cancel");
+  assert.equal(p.record(), null);
+  assert.equal(p.dialog.open, false);
+  const expired = picker([{ kind: "text", text: "old" }], Date.now() - 1);
+  await expired.auth(false);
+  assert.equal(expired.record(), null);
+  assert.match(expired.messages[0], /过期/);
+});
+
+test("the store releases outdated IndexedDB handles and reopens a closed one", async () => {
+  const opened = [];
+  const indexedDB = {
+    open() {
+      const request = {}, connection = {
+        close() { this.closed = true; },
+        transaction() {
+          if (this.closed) throw new DOMException("closed database", "InvalidStateError");
+          const read = { result: 2 }, tx = { objectStore: () => ({ get: () => read }) };
+          queueMicrotask(() => { read.onsuccess(); tx.oncomplete(); });
+          return tx;
+        },
+      };
+      opened.push(connection);
+      queueMicrotask(() => { request.result = connection; request.onsuccess(); });
+      return request;
+    },
+  };
+  const sandbox = vm.createContext({ indexedDB });
+  vm.runInContext(web("share-storage.js"), sandbox);
+  const { epoch } = sandbox.collieShareStorage;
+  assert.equal(await epoch(), 2);
+  opened.at(-1).onversionchange();
+  assert.equal(opened[0].closed, true);
+  assert.equal(await epoch(), 2);
+  opened.at(-1).onclose();
+  assert.equal(await epoch(), 2);
+  opened.at(-1).close();
+  assert.equal(await epoch(), 2);
+  assert.equal(opened.length, 4);
 });

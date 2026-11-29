@@ -46,7 +46,7 @@ const file = (name) => ({ name, type: "text/plain", size: 2 });
 const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" + name }) });
 
 function composer({
-  send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), storage = new Map(), attachments = new Map(),
+  send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), records = new Map(), hubReady = null,
 } = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
   form.id = "composer";
@@ -60,19 +60,21 @@ function composer({
   form.querySelector = (selector) => nodes.get(selector);
   form.append = () => {};
   form.requestSubmit = () => form.emit("submit");
-  const hubs = [{ key: "other", url: "https://other.example", token: "test" }];
+  const configuredHub = { key: "other", url: "https://other.example", token: "test" };
+  const hubs = hubReady ? [] : [configuredHub];
   let pane = "A", machine = "node-a", reloads = 0, menu;
-  const photo = defer();
+  const photo = defer(), windowEvents = element();
   const context = vm.createContext({
     form, input, document,
     drawFeedback() {},
     describeFeedback: () => null, feedbackContext: () => "",
     send, console,
-    store: {
-      get: (key) => storage.get(key),
-      set: (key, value) => storage.set(key, value),
-      del: (key) => storage.delete(key),
-    },
+    store: { get() {}, set() {}, del() {} },
+    localStorage: {},
+    crypto,
+    addEventListener: windowEvents.addEventListener.bind(windowEvents),
+    hubsLoaded: hubReady?.then(() => { hubs.push(configuredHub); }) || Promise.resolve(),
+    hubSuffix: (id) => id?.includes("!") ? id.slice(id.lastIndexOf("!")) : "",
     $: (selector) => nodes.get(selector),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
@@ -103,14 +105,22 @@ function composer({
   }
   context.fileQuotes = context.window.collieFileQuotes;
   vm.runInContext(shareStorage + share, context);
-  context.collieShareStorage.draftRecords = async () => [...attachments].map(([key, files]) => ({ key, files }));
-  context.collieShareStorage.putDraftFiles = async (key, files) => files.length ? attachments.set(key, files) : attachments.delete(key);
+  const disk = context.collieShareStorage;
+  disk.epoch = async () => 0;
+  disk.getDraft = async (key) => records.get(key);
+  disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
+    const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
+    if (record.text || record.reply || record.files.length) records.set(key, record);
+    else records.delete(key);
+    return record;
+  };
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, null, null, scope);", context);
   form._selectDraft?.();
   return {
     input, box, form,
-    loaded: vm.runInContext("loadDraftFiles", context),
-    open(id, node) { pane = id; machine = node; form._selectDraft?.(); },
+    loaded: form._selectDraft().loading,
+    change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
+    open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
     add(f) { input.emit("paste", { clipboardData: { files: [f] } }); },
     camera() { attach.emit("click"); menu.camera(); return photo; },
     reply(text) {
@@ -124,6 +134,7 @@ function composer({
 test("failed text, attachments and file quotes return only to the originating pane", async () => {
   const result = defer();
   const { input, box, form, open, add } = composer({ send: async (_, ready) => { await ready; await result.promise; } });
+  await flush();
   const quote = { node: "node-a", machine: "node-a", path: "/project/report.md", a: 8, b: 8,
     version: "3f9a1c2", at: "2026-11-29T04:41:00Z", text: "original", note: "check", id: "abc" };
   input.value = "A draft";
@@ -289,12 +300,11 @@ test("attach menu stays open on sibling scroll and repositions across keyboard r
 
 test("a fresh composer restores persisted files and text for the matching session", async () => {
   const key = draftKey("composer", "B", "node-b");
-  const storage = new Map([["draft." + key, { text: "draft B" }]]);
-  const attachments = new Map([[key, [{ file: file("prior.pdf"), name: "prior.pdf", size: 2, path: "/old/prior.pdf" }]]]);
-  const { input, box, loaded, open } = composer({ storage, attachments });
+  const records = new Map([[key, { text: "draft B", files: [{ id: "old", file: file("prior.pdf"), name: "prior.pdf", size: 2, path: "/old/prior.pdf" }] }]]);
+  const { input, box, loaded, open } = composer({ records });
   await loaded;
   assert.equal(input.value, "");
-  open("B", "node-b");
+  await open("B", "node-b");
   assert.equal(input.value, "draft B");
   assert.match(box.innerHTML, /prior\.pdf/);
   assert.doesNotMatch(box.innerHTML, /busy/);
@@ -305,7 +315,7 @@ test("undoing a share keeps the original attachment and later typing", async () 
   input.value = "before";
   input.emit("input");
   add(file("prior.pdf"));
-  const { undo } = form._appendShare("new link", [file("new.pdf")]);
+  const { undo } = await form._appendShare("new link", [file("new.pdf")], "node-a");
   assert.equal(input.value, "before\n\nnew link");
   input.value += "\nafter";
   input.emit("input");
@@ -314,4 +324,56 @@ test("undoing a share keeps the original attachment and later typing", async () 
   assert.equal(input.value, "before\nafter");
   assert.match(box.innerHTML, /prior\.pdf/);
   assert.doesNotMatch(box.innerHTML, /new\.pdf/);
+});
+
+test("tabs restore text and files together and apply a stale edit without discarding the share", async () => {
+  const records = new Map(), key = draftKey("composer", "A", "node-a");
+  const first = composer({ records }), second = composer({ records });
+  await Promise.all([first.loaded, second.loaded]);
+  first.input.value = "existing";
+  first.input.emit("input");
+  await flush();
+  second.change(key);
+  await flush();
+  const { saved } = await second.form._appendShare("shared link", [file("shared.pdf")], "node-a");
+  await saved;
+  first.input.value = "existing typing";
+  first.input.emit("input");
+  first.change(key);
+  await flush();
+  assert.match(first.input.value, /existing typing\n\nshared link/);
+  assert.match(first.box.innerHTML, /shared\.pdf/);
+  const third = composer({ records });
+  await third.loaded;
+  assert.equal(third.input.value, first.input.value);
+  assert.match(third.box.innerHTML, /shared\.pdf/);
+});
+
+test("undo on an edited text-only share reports no removal", async () => {
+  const { input, form, loaded } = composer();
+  await loaded;
+  const { saved, undo } = await form._appendShare("shared text", [], "node-a");
+  await saved;
+  input.value = "edited text";
+  input.emit("input");
+  assert.equal(await undo(), false);
+  assert.equal(input.value, "edited text");
+});
+
+test("a restored attachment waits for its hub and records the resulting path", async () => {
+  const hub = defer(), key = draftKey("composer", "remote", "!other");
+  const pendingFile = { id: "saved", stamp: "pending", file: file("saved.pdf"), name: "saved.pdf", size: 2 };
+  const records = new Map([[key, { text: "previous", files: [pendingFile] }]]);
+  const paths = [];
+  const { open, input } = composer({
+    records, hubReady: hub.promise,
+    upload: async (url, { body }) => { paths.push(url); return uploaded(body.name); },
+  });
+  await open("remote", "!other");
+  assert.equal(input.value, "previous");
+  assert.deepEqual(paths, []);
+  hub.resolve();
+  await flush();
+  assert.deepEqual(paths, ["https://other.example/api/uploads?name=saved.pdf"]);
+  assert.equal(records.get(key).files[0].path, "/uploads/saved.pdf");
 });

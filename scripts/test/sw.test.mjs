@@ -14,7 +14,7 @@ function loadSW({ windows = [], maxActions = 2, status = 200 } = {}) {
     Notification: { maxActions },
   };
   const ctx = {
-    self, Notification: self.Notification, location: { origin: "https://c.example" }, caches: {}, URL, console,
+    self, Notification: self.Notification, location: { origin: "https://c.example" }, caches: {}, URL, Response, crypto, console: { warn() {} },
     fetch: async (url, init) => { fetched.push({ url, body: JSON.parse(init.body) }); return { ok: status === 200 }; },
   };
   const context = vm.createContext(ctx);
@@ -25,7 +25,7 @@ function loadSW({ windows = [], maxActions = 2, status = 200 } = {}) {
     handlers.push({ data: { json: () => payload, text: () => JSON.stringify(payload) }, waitUntil: (p) => { done = p; } });
     await done;
   };
-  return { push, shown, fetched, opened, ctx: context };
+  return { push, shown, fetched, opened, handlers, ctx: context };
 }
 
 const dialog = { title: "Collie", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };
@@ -107,4 +107,63 @@ test("a focused standalone preview does not suppress a notification", async () =
   });
   await sw.push(dialog);
   assert.equal(sw.shown.length, 1);
+});
+
+test("share intake accepts top-level system and same-origin navigation only", async () => {
+  const sw = loadSW();
+  let read = 0;
+  const saved = [];
+  Object.assign(sw.ctx.collieShareStorage, {
+    epoch: async () => 3,
+    prune: async () => {},
+    putShare: async (id, record, epoch) => { saved.push({ id, record, epoch }); return true; },
+  });
+  const form = new FormData();
+  form.set("text", "draft material");
+  const base = {
+    method: "POST", mode: "navigate", url: "https://c.example/share",
+    destination: "document", referrer: "", headers: new Headers(),
+    formData: async () => { read++; return form; },
+  };
+  const dispatch = (metadata) => {
+    let response;
+    sw.handlers.fetch({ request: { ...base, ...metadata }, respondWith: (p) => { response = p; } });
+    return response;
+  };
+  assert.equal(dispatch({ destination: "iframe" }), undefined);
+  assert.equal(dispatch({ mode: "cors" }), undefined);
+  for (const metadata of [
+    { referrer: "https://other.example/" },
+    { headers: new Headers({ "Sec-Fetch-Site": "same-site" }) },
+  ]) {
+    const denied = await dispatch(metadata);
+    assert.equal(denied.headers.get("location"), "https://c.example/#/share?error=1");
+  }
+  assert.equal(read, 0);
+  assert.equal(saved.length, 0);
+
+  for (const referrer of ["", "about:client", "https://c.example/"]) {
+    const response = await dispatch({ referrer });
+    assert.equal(response.status, 303);
+    assert.match(response.headers.get("location"), /#\/share\?id=/);
+  }
+  assert.equal(read, 3);
+  assert.ok(saved.every(({ record, epoch }) => epoch === 3 && record.items[0].text === "draft material"));
+});
+
+test("a share already reading when sign-out advances the epoch cannot be stored", async () => {
+  const { handlers, ctx } = loadSW();
+  const form = new FormData();
+  form.set("text", "draft");
+  Object.assign(ctx.collieShareStorage, {
+    epoch: async () => 1,
+    prune: async () => {},
+    putShare: async (_key, _record, epoch) => { assert.equal(epoch, 1); return false; },
+  });
+  let response;
+  handlers.fetch({ request: {
+    method: "POST", mode: "navigate", destination: "document",
+    url: "https://c.example/share", referrer: "", headers: new Headers(), formData: async () => form,
+  }, respondWith: (pending) => { response = pending; } });
+  assert.equal((await response).headers.get("location"), "https://c.example/#/share?error=1");
 });

@@ -37,7 +37,7 @@ function shellKey(req) {
 
 self.addEventListener("fetch", (e) => {
   const req = e.request, u = new URL(req.url);
-  if (req.method === "POST" && req.mode === "navigate" && u.origin === location.origin && u.pathname === "/share") {
+  if (req.method === "POST" && req.mode === "navigate" && req.destination === "document" && u.origin === location.origin && u.pathname === "/share") {
     e.respondWith(receiveShare(req));
     return;
   }
@@ -46,16 +46,22 @@ self.addEventListener("fetch", (e) => {
 });
 
 async function receiveShare(req) {
-  const { shareItems, prune, putShare, LIFETIME } = collieShareStorage;
+  const { shareItems, prune, putShare, epoch, LIFETIME } = collieShareStorage;
   try {
     const site = req.headers.get("Sec-Fetch-Site");
-    if (site === "cross-site" || site === "same-site") throw new Error("Cross-origin share navigation");
+    // Fetch Metadata can be added after the worker has received the request.
+    const referrer = req.referrer;
+    if ((site && site !== "none" && site !== "same-origin") ||
+        (referrer && referrer !== "about:client" && new URL(referrer).origin !== location.origin)) {
+      throw new Error("Cross-origin share navigation");
+    }
+    const session = await epoch();
     const form = await req.formData();
     const items = shareItems(form);
     if (!items.length) throw new Error("Empty share");
     const id = crypto.randomUUID();
     await prune();
-    await putShare(id, { expires: Date.now() + LIFETIME, items });
+    if (!await putShare(id, { expires: Date.now() + LIFETIME, items }, session)) throw new Error("Share session ended");
     return Response.redirect(new URL("/#/share?id=" + id, location.origin), 303);
   } catch (err) {
     console.warn("receiving share:", err);

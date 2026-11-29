@@ -21,7 +21,8 @@
     function drawItems() {
       const items = parcel.items;
       $("note").innerHTML = items.length ? `分享了 ${items.length} 项。选一个会话，材料会<b>接在它的草稿后面</b>，不会自动发出。` : "分享的东西都移掉了。";
-      $("gate-note").textContent = `分享的 ${items.length} 项先留在这台设备上。登录后回到这里选会话，30 分钟内不用重新分享。`;
+      $("gate-note").textContent = items.length ? `分享的 ${items.length} 项先留在这台设备上。登录后回到这里选会话，30 分钟内不用重新分享。` : "";
+      dialog.querySelector('[data-share="login"]').disabled = !items.length;
       $("items").hidden = !items.length;
       $("items").innerHTML = items.map((it, i) => {
         if (it.kind === "image" && it.file && !images.has(it)) images.set(it, URL.createObjectURL(it.file));
@@ -40,7 +41,10 @@
       const i = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1;
       return i < 0 ? esc(name) : esc(name.slice(0, i)) + "<mark>" + esc(name.slice(i, i + q.length)) + "</mark>" + esc(name.slice(i + q.length));
     };
-    const reason = (row) => row.offline ? `${row.computer} 离线 · 附件传不过去` : "";
+    const reason = (row) => {
+      if (!row.offline) return "";
+      return row.computer + " 离线" + (parcel.items.some((it) => it.file) ? " · 附件传不过去" : "");
+    };
     function drawList() {
       if (!dialog.open || !parcel || !authorized) return;
       const sections = groups(), all = sections.flatMap((g) => g.rows), q = search.value.trim();
@@ -48,7 +52,7 @@
       const last = all.find((r) => r.href === recent());
       const rowHTML = (row, same = false) => {
         const off = reason(row);
-        const sub = off || (same ? [row.kind, row.computer, row.cwd].filter(Boolean).join(" · ") : row.sub);
+        const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.sub);
         return `<button type="button" class="item${off ? " off" : ""}${same ? " same-name" : ""}" data-share-target="${esc(row.href)}" aria-pressed="${row === found}" ${off ? 'aria-disabled="true"' : ""} title="${esc([row.name, row.computer, row.cwd].filter(Boolean).join(" · "))}">
           <span class="glyph">${row.glyph}</span><span class="body"><div class="name">${row.worker ? `<span class="nm">${highlight(row.name, q)}</span><span class="by-collie">Collie 派出</span>` : highlight(row.name, q)}</div><div class="sub">${esc(sub)}</div></span>
           <span class="item-end">${row.draft.text ? '<span class="sh-tag draft">草稿里有字</span>' : ""}${same ? '<span class="sh-tag same">同名</span>' : ""}${off ? "" : `<span class="sh-radio">${check}</span>`}</span></button>`;
@@ -161,7 +165,7 @@
         const text = items.filter((it) => it.text).map((it) => it.text).join("\n\n");
         const files = items.filter((it) => it.file).map((it) => it.file);
         reset();
-        const { saved, undo } = openTarget(target, text, files);
+        const { saved, undo } = await openTarget(target, text, files);
         await saved;
         toast(`已放进「${target.name}」的草稿，点发送才会发出`, "", { action: { label: "撤销", onClick: async () => {
           if (await undo()) toast("已撤销");
@@ -198,7 +202,7 @@
         drawList();
       } else if (action === "cancel") cancel();
       else if (action === "go") void commit();
-      else if (action === "login") {
+      else if (action === "login" && parcel.items.length) {
         loggingIn = true;
         dialog.close();
         document.getElementById("login-token").focus();
@@ -209,6 +213,7 @@
       sync,
       auth(ok) { authorized = ok; void sync(location.hash); },
       refresh: drawList,
+      clear() { if (request(location.hash)) close(); else reset(); },
     };
   }
   globalThis.collieShare = { request, createPicker, undoPosition };
