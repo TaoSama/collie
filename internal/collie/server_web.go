@@ -28,18 +28,22 @@ var shellFiles = []string{
 	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
 	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
 	"/app.css", "/diagnostics.css", "/machine-disk.css", "/delivery-receipts.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/inbox-github.css", "/workbench.css", "/icons.css", "/skins.css", "/share.css",
-	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
+	"/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/diagnostics.js", "/machine-disk.js", "/ext.js",
 	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-views.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
 	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-history.js", "/inbox-read-progress.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
 
+// xterm loads on the first visit to a terminal. The worker caches vendor
+// requests on demand and the hash still invalidates that cached copy.
+const xtermScript = "/vendor/xterm.js"
+
 // webBuild fingerprints the web app's files, the service worker's included.
 func (s *Server) webBuild() string {
 	webBuildOnce.Do(func() {
 		h := sha256.New()
-		for _, p := range append([]string{"/sw.js", "/html-viewer.html"}, shellFiles...) {
+		for _, p := range append([]string{"/sw.js", "/html-viewer.html", xtermScript}, shellFiles...) {
 			if p == "/" {
 				p = "/index.html"
 			}

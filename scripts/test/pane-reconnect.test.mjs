@@ -32,6 +32,7 @@ function fixture({ mode = "chat", random = 0.5, loadPage = async () => ({ messag
     "({ open: () => openStream(), replace: () => openStream(), load: () => loadEarlier($('#thread')), switchTo(id) { closeStream(); resetChat(); current = id; openStream(); } })",
   ].join("\n"), {
     $: (s) => nodes[s], document, addEventListener: events.addEventListener.bind(events),
+    window: { Terminal: class {} },
     navigator: { onLine: true }, Math: Object.assign(Object.create(Math), { random: () => random }),
     curMode: () => mode, applyMode() {}, ensureTerm() {}, primeThread() {}, keepThread() {},
     withSending: (_, msgs) => msgs,

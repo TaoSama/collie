@@ -264,6 +264,12 @@ func TestServiceWorkerStamp(t *testing.T) {
 	if err := json.Unmarshal([]byte(m[1]), &shell); err != nil {
 		t.Fatal(err)
 	}
+	if slices.Contains(shell, xtermScript) {
+		t.Fatal("xterm should load on demand, outside the startup shell")
+	}
+	if _, err := fs.Stat(web.FS, xtermScript[1:]); err != nil {
+		t.Fatalf("on-demand xterm script: %v", err)
+	}
 	// One missing file fails the whole install, leaving the app uncached.
 	for _, p := range shell {
 		if p == "/" {

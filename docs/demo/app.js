@@ -8181,6 +8181,26 @@
     }
   }
 
+  let termScript;
+  function loadTermScript() {
+    if (!termScript) {
+      termScript = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "vendor/xterm.js";
+        const failed = () => {
+          script.remove();
+          reject(new Error("终端组件加载失败"));
+        };
+        script.onload = () => window.Terminal ? resolve() : failed();
+        script.onerror = failed;
+        document.head.append(script);
+      }).catch((err) => {
+        termScript = null;
+        throw err;
+      });
+    }
+    return termScript;
+  }
   function ensureTerm() {
     if (term || !window.Terminal) return;
     const css = getComputedStyle(document.documentElement);
@@ -8806,12 +8826,21 @@
     }
   });
 
+  let streamOpenSeq = 0;
   function openStream(restore = null) {
-    const id = current;
+    const seq = ++streamOpenSeq, id = current;
     applyMode();
     const m = curMode();
     if (m === "chat") return openChat(id, restore);
     if (m === "screen") {
+      if (!window.Terminal) {
+        loadTermScript().then(() => {
+          if (streamOpenSeq === seq) openStream(restore);
+        }).catch((err) => {
+          if (streamOpenSeq === seq) toast(err.message, "attn");
+        });
+        return;
+      }
       ensureTerm();
       if (typeof scheduleScreenResize === "function") scheduleScreenResize(0, true);
     }
@@ -8841,6 +8870,7 @@
     });
   }
   function closeStream() {
+    streamOpenSeq++;
     if (typeof restoreScreenSize === "function") restoreScreenSize(false, true);
     stream?.close(); stream = null; setPaneRetry(false); term?.blur();
     resetEarlier($("#thread"), null);
@@ -12772,12 +12802,31 @@
     hubsLoaded = loadHubs();
     if (fromSnap) showApp();
     const launchRead = superRead.read, launchPlacement = readPlacement, launchJump = jumpSeq;
-    const [ses, su, st] = await Promise.allSettled([api("/api/session"), api("/api/super"), api("/api/state")]);
+    const initialHash = location.hash;
+    const compactStartup = !fromSnap && ["", "#/", "#/collie"].includes(initialHash);
+    const startingState = localState;
+    let startupContentShown = false;
+    const stateRequest = api("/api/state").then((data) => {
+      if (signing !== signOutVersion || localState !== startingState) return;
+      localShareStateReady = true;
+      setLocalState(data);
+      if (!startupContentShown || $("#app").hidden) return;
+      renderSide();
+      if (view === "pane") renderHead();
+      if (view === "collie") renderSuper();
+    }).catch((err) => console.warn("loading startup device state:", err));
+    const [ses, su] = await Promise.allSettled([api("/api/session"), api(compactStartup ? "/api/super?startup=1" : "/api/super")]);
     if (signing !== signOutVersion) return;
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;
     if (su.status === "fulfilled") { sup = normSup(su.value); superRead.receive(sup.read); applyWorkbench(); }
-    if (st.status === "fulfilled") { localShareStateReady = true; setLocalState(st.value); }
+    if (ses.status === "fulfilled" && draftsSignedOut) {
+      draftSession = openDraftSession();
+      draftsSignedOut = false;
+    }
+    taskAuthenticated = ses.status === "fulfilled";
+    const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
+    if (earlyChat) showApp();
     if (fromSnap) {
       renderSide();
       if (view === "collie") {
@@ -12787,6 +12836,10 @@
         else renderSuper();
       }
       if (view === "pane") renderHead();
+    }
+    startupContentShown = fromSnap || earlyChat;
+    prefetchTasks();
+    if (startupContentShown) {
       // A session on another hub opened before that hub's address was known.
       hubsLoaded.then(() => {
         if (signing !== signOutVersion) return;
@@ -12794,18 +12847,12 @@
         else if (view === "ext" && hubOf(extCur || "")) { extCur = null; route(); }
       });
     } else {
-      await hubsLoaded;
+      await Promise.all([stateRequest, hubsLoaded]);
       if (signing !== signOutVersion) return;
       showApp();
     }
-    if (ses.status === "fulfilled" && draftsSignedOut) {
-      draftSession = openDraftSession();
-      draftsSignedOut = false;
-    }
     scheduleDraftPrune();
     sharePicker.auth(ses.status === "fulfilled" || $("#login").hidden);
-    taskAuthenticated = ses.status === "fulfilled";
-    prefetchTasks();
     connect();
     loadExternal();
     fetchHeaderStatus();
