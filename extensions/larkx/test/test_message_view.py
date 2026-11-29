@@ -406,12 +406,17 @@ class MessageViewTest(unittest.TestCase):
             def api(self, method, params):
                 self.calls.append((method, params))
                 if method == "chats.PullChatsByIdsRequest":
-                    return {"chats": {"750": {"chatMode": 3, "lastVisibleThreadPosition": 757, "lastThreadPosition": 757}}}
+                    return {"chats": {"750": {"chatMode": 3, "lastVisibleThreadPosition": 757, "lastThreadPosition": 757,
+                                              "readThreadPosition": 756, "readThreadPositionBadgeCount": 32,
+                                              "lastThreadPositionBadgeCount": 33}}}
                 if method == "thread.PullThreadsByPositionsRequest":
-                    root = text_wire("101", "话题根消息", 1795795757)
+                    root = {**text_wire("101", "话题根消息", 1795795757), "threadPosition": 0}
                     r1 = text_wire("102", "第一条回复", 1795797024, root="101")
                     r2 = text_wire("103", "最后一条回复", 1795797174, root="101")
                     return {
+                        "threads": {"501": {"id": "501", "position": 757, "rootMessageId": "101",
+                                            "badgeCount": 33, "isBadged": True, "readPosition": 0,
+                                            "lastVisibleMessagePosition": 2}},
                         "rootMessages": {"101": root},
                         "lastReplyMessages": {"101": r2},
                         "threadMessages": {"101": {"rootMessage": root, "lastMessages": [r1]}},
@@ -431,6 +436,10 @@ class MessageViewTest(unittest.TestCase):
         _, metadata, topic_mode = f.history.page("750")
         self.assertTrue(topic_mode)
         self.assertEqual(metadata["next"], "t:746")
+        self.assertEqual(metadata["read"]["position"], 756)
+        self.assertEqual(rows[0]["inbox_position"]["badge"], 33)
+        self.assertTrue(rows[0]["unread_comments"])
+        self.assertNotIn("inbox_position", rows[1])
         _, metadata, _ = f.history.page("750", "t:746")
         self.assertEqual([p for method, p in f.client.calls if method == "thread.PullThreadsByPositionsRequest"][-1]["positions"], list(range(734, 746)))
         self.assertEqual(metadata["next"], "t:734")
