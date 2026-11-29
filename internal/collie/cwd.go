@@ -143,17 +143,22 @@ func (s *Server) matchesTrustDir(ctx context.Context, machine, dir, shown string
 	if shown == filepath.Clean(dir) {
 		return true
 	}
-	if m.Local {
-		real, err := filepath.EvalSymlinks(dir)
-		return err == nil && shown == real
+	resolve := filepath.EvalSymlinks
+	if !m.Local {
+		client, err := s.herdr.Client(machine)
+		if err != nil {
+			return false
+		}
+		resolve = func(dir string) (string, error) {
+			var out struct{ Canonical string }
+			err := nodeJSON(ctx, client, http.MethodGet, "/api/dirs?canonical="+url.QueryEscape(dir), nil, &out)
+			return out.Canonical, err
+		}
 	}
-	client, err := s.herdr.Client(machine)
-	if err != nil {
+	want, err := resolve(dir)
+	if err != nil || want == "" {
 		return false
 	}
-	var out struct{ Canonical string }
-	if err := nodeJSON(ctx, client, http.MethodGet, "/api/dirs?canonical="+url.QueryEscape(dir), nil, &out); err != nil {
-		return false
-	}
-	return shown == out.Canonical
+	actual, err := resolve(shown)
+	return err == nil && actual == want
 }

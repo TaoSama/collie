@@ -76,21 +76,30 @@ func TestTrustDirOnTarget(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
+	otherLink := filepath.Join(targetHome, "other-project")
+	if err := os.Symlink(real, otherLink); err != nil {
+		t.Fatal(err)
+	}
 	node := (&Server{home: targetHome, node: true}).NodeRoutes()
 	h, m := remoteNode(t, newFakeHerdr(t), node, true)
-	m.Home = targetHome
+	m.Home, h.local.Home = targetHome, targetHome
 	s := &Server{herdr: h}
 	for _, tc := range []struct {
-		shown string
-		want  bool
+		dir, shown string
+		want       bool
 	}{
-		{"~/project", true},
-		{real, true},
-		{"/another/project", false},
-		{link + "-other", false},
+		{link, "~/project", true},
+		{link, real, true},
+		{real, "~/project", true},
+		{real, link, true},
+		{link, otherLink, true},
+		{link, "/another/project", false},
+		{link, link + "-other", false},
 	} {
-		if got := s.matchesTrustDir(t.Context(), m.ID, link, tc.shown); got != tc.want {
-			t.Errorf("matchesTrustDir(%q) = %v, want %v", tc.shown, got, tc.want)
+		for _, machine := range []string{"", m.ID} {
+			if got := s.matchesTrustDir(t.Context(), machine, tc.dir, tc.shown); got != tc.want {
+				t.Errorf("matchesTrustDir(%q, %q, %q) = %v, want %v", machine, tc.dir, tc.shown, got, tc.want)
+			}
 		}
 	}
 }

@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-// Real screens from claude 2.1 on herdr 0.8, which reports both as "idle".
+// Screens based on claude 2.1 on herdr 0.8, which reports both as "idle".
 const idleClaude = `           Claude Code v2.1.325
  ▐▛███▛█   demo-provider/demo-model[1m]
 ▝▜██████▀  API Usage Billing
@@ -25,7 +25,7 @@ const idleClaude = `           Claude Code v2.1.325
   ⎿  Failed with non-blocking status code:
      node:internal/modules/cjs/loader:1433
 
-● 已回复：自我介绍 + hostname（sample-linux），两条测试
+● 已回复：自我介绍 + hostname（sample-node），两条测试
   消息内容相同，合并为一条回复。
 
 ✻ Worked for 14s · done 5:11 AM
@@ -183,6 +183,9 @@ func TestScreenAsksQuoted(t *testing.T) {
 	if !screenAsks(agyTrust) {
 		t.Error("agy's trust dialog not seen")
 	}
+	if dir := trustDialogDir(parseApproval(agyTrust)); dir != "/data00/home/u/agent-workspace" {
+		t.Fatalf("agy trust directory = %q", dir)
+	}
 }
 
 // Claude's AskUserQuestion box: descriptions under the options, and the last
@@ -230,6 +233,9 @@ func TestCodexFolderAccessApproval(t *testing.T) {
 		t.Fatal("codex folder access dialog not seen as a question")
 	}
 	a := parseApproval(codexFolder)
+	if dir := trustDialogDir(a); dir != "/Users/alex/projects/sample/app" {
+		t.Fatalf("Codex trust directory = %q", dir)
+	}
 	if len(a.Choices) != 2 || !a.Choices[0].Current || a.Choices[0].Text != "1" {
 		t.Fatalf("choices: %+v", a.Choices)
 	}

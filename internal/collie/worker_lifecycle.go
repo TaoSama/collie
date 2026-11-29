@@ -114,6 +114,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
+const workerDialogReadAttempts = 3
+
 // workerDialog runs for each blocked observation. The live menu, not the
 // herdr status edge, tells us whether there is a new decision to handle.
 func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
@@ -125,7 +127,8 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	defer cancel()
 	var dialog *Approval
 	var sig, summary string
-	if screen, err := sp.s.herdr.ReadAsk(ctx, pane); err == nil {
+	screen, err := sp.s.herdr.ReadAsk(ctx, pane)
+	if err == nil {
 		a, visible := visibleApproval(screen)
 		summary = clip(a.Screen, 1200)
 		if visible {
@@ -138,6 +141,16 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		sp.mu.Unlock()
 		return
 	}
+	if err == nil {
+		w.dialogReadFailures = 0
+	} else if w.dialogReadFailures < workerDialogReadAttempts {
+		w.dialogReadFailures++
+		if w.dialogReadFailures < workerDialogReadAttempts {
+			sp.mu.Unlock()
+			return // the next blocked tick can read the menu again
+		}
+		log.Printf("worker %s: reading blocked pane %s after %d attempts: %v", w.Name, pane, workerDialogReadAttempts, err)
+	}
 	if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
 		if sig == "" || last.Ask.Sig == sig {
 			sp.mu.Unlock()
@@ -145,7 +158,7 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		}
 		sp.settleAskLocked(pane, "", "")
 	}
-	auto := !sp.st.Settings.AskPermissions && !w.Restricted && w.cwdFallback == ""
+	auto := !sp.st.Settings.AskPermissions && !w.Restricted && w.CwdFallback == ""
 	sp.mu.Unlock()
 	if auto && dialog != nil && sp.answerTrust(ctx, pane, dir, *dialog) {
 		return
@@ -157,8 +170,11 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	last := sp.lastAskLocked(pane)
 	decision := sp.addAskLocked(w, dialog)
+	if last != nil && last.ID == decision {
+		return // a redraw reopened the existing decision
+	}
 	if strings.HasPrefix(w.Thread, larkBotSource+":") {
-		if sp.s.ext != nil && w.ConvTrigger != "" && (last == nil || last.ID != decision) {
+		if sp.s.ext != nil && w.ConvTrigger != "" {
 			go func(thread, trigger string) {
 				if err := sp.s.ext.queueLarkDecision(thread, trigger, decision); err != nil {
 					log.Printf("lark-bot: queue decision %s: %v", decision, err)

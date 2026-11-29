@@ -130,7 +130,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
-	w.Conv, w.Restricted, w.cwdFallback = spec.Conv, spec.Restricted, fallback
+	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback
 	sp.st.Workers[name] = w
 	if subscribe {
 		th := sp.threadLocked(thread)

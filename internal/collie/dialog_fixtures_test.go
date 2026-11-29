@@ -36,3 +36,12 @@ func TestCLIDialogFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustDialogQuestionIgnoresEarlierTerminalText(t *testing.T) {
+	// Only the text after the current heading can identify the trust menu.
+	question := "Do you trust the contents of this project?\n" +
+		"Accessing workspace:\n/workspaces/project\n\nQuick safety check: Is this a project you trust?"
+	if dir := trustDialogDir(Approval{Question: question}); dir != "/workspaces/project" {
+		t.Fatalf("Claude trust directory = %q", dir)
+	}
+}
