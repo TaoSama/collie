@@ -11,8 +11,8 @@ import (
 )
 
 // minGzipSize is the smallest body worth compressing: below it the gzip
-// header and the CPU cost outweigh the bytes saved. Only responses that state
-// their length (static files) can be told apart; JSON is always compressed.
+// header and the CPU cost outweigh the bytes saved. This applies to responses
+// that state their length, such as static files and file previews.
 const minGzipSize = 1024
 
 var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
@@ -72,7 +72,11 @@ func (g *gzipWriter) WriteHeader(code int) {
 		hd.Add("Vary", "Accept-Encoding")
 		n, err := strconv.Atoi(hd.Get("Content-Length"))
 		small := err == nil && n < minGzipSize
-		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" && compressible(hd.Get("Content-Type"), g.diskScan, g.paneChat) {
+		// Text previews are attachments to keep active content inert.
+		fileKind := hd.Get("X-File-Kind")
+		textPreview := fileKind == "text" || fileKind == "html"
+		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" &&
+			(textPreview || compressible(hd.Get("Content-Type"), g.diskScan, g.paneChat)) {
 			hd.Del("Content-Length")
 			hd.Set("Content-Encoding", "gzip")
 			if g.paneChat {

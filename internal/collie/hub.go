@@ -107,6 +107,7 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 		writeJSON(w, 503, map[string]any{"error": "这台电脑现在不在线（" + machine + "）"})
 		return
 	}
+	started := time.Now()
 	rp := &httputil.ReverseProxy{
 		Transport:     client.Transport,
 		FlushInterval: -1,
@@ -124,6 +125,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if r.URL.Path == "/api/file" {
+				fileTiming(resp.Header, "file_relay", started)
+			}
 			// Only a Go mux's route miss allows the legacy herdr path. A
 			// pane not found is JSON, and a lost response may hide a write.
 			const missing = "404 page not found\n"

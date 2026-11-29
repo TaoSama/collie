@@ -2,8 +2,10 @@ package collie
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -54,6 +56,9 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if err := os.WriteFile(filepath.Join(nodeHome, "large.md"), twoMiB[:fileTextMax], 0o600); err != nil {
+		t.Fatal(err)
+	}
 	nodeSrv := &Server{home: nodeHome, node: true, web: fstest.MapFS{}}
 	nodeRoutes := nodeSrv.NodeRoutes()
 	nodeHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -179,6 +184,44 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	rec = get("/api/file?path=~/huge6m.html&as=html", nil)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized report status = %d, want 413", rec.Code)
+	}
+
+	for _, tc := range []struct {
+		target string
+		size   int
+	}{
+		{"/api/file?path=~/large2m.html&as=html", len(twoMiB)},
+		{"/api/file?path=~/large.md&machine=mac", fileTextMax},
+	} {
+		headers := map[string]string{"Accept-Encoding": "gzip"}
+		zipped := get(tc.target, headers)
+		h := zipped.Header()
+		if zipped.Code != http.StatusOK || h.Get("Content-Encoding") != "gzip" ||
+			h.Get("Content-Type") != "application/octet-stream" || h.Get("Content-Disposition") != "attachment" ||
+			h.Get("Content-Security-Policy") != "sandbox" || h.Get("Cache-Control") != "no-store" {
+			t.Fatalf("compressed preview %s: status=%d headers=%v", tc.target, zipped.Code, h)
+		}
+		z, err := gzip.NewReader(zipped.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		contents, err := io.ReadAll(z)
+		if err != nil || !bytes.Equal(contents, twoMiB[:tc.size]) {
+			t.Fatalf("compressed preview bytes=%d err=%v", len(contents), err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		timing := strings.Join(h.Values("Server-Timing"), ",")
+		if !strings.Contains(timing, "file_read;dur=") || strings.Contains(timing, "file_relay;dur=") != strings.Contains(tc.target, "machine=mac") {
+			t.Fatalf("compressed preview %s timings = %q", tc.target, timing)
+		}
+	}
+	for _, target := range []string{"/api/file?path=~/notes.txt", "/api/file?path=~/large.md&machine=mac&download=1"} {
+		rec = get(target, map[string]string{"Accept-Encoding": "gzip"})
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Encoding") != "" {
+			t.Fatalf("unexpected gzip for %s: status=%d encoding=%q", target, rec.Code, rec.Header().Get("Content-Encoding"))
+		}
 	}
 
 	remote := "/api/file?path=~/mac-only.html&as=html&machine=mac"
