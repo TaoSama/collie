@@ -3006,7 +3006,7 @@
   setInterval(() => { if (view === "collie" && state.agents.some((x) => x.status === "blocked")) renderSuper(); }, 4000);
   function approvalMarkHTML(mark) {
     const { label, tone } = mark || { label: "需要确认 · 类型不明", tone: "attn" };
-    return `<span class="approval-mark" data-tone="${esc(tone)}">${esc(label)}</span>`;
+    return `<span class="pill approval-mark ${esc(tone === "danger" ? "bad" : tone)}">${esc(label)}</span>`;
   }
 
   function superAskHTML(a, agent, sig) {

@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"net"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,8 +15,11 @@ type approvalMark struct {
 var (
 	approvalGitStatus = regexp.MustCompile(`^git status(?: --short| -s)?$`)
 	approvalGitPush   = regexp.MustCompile(`^git push(?: |$)`)
-	approvalDelete    = regexp.MustCompile(`^rm(?: |$)`)
-	approvalDomain    = regexp.MustCompile(`(?i)^(?:[a-z0-9-]+\.)+[a-z]{2,}$`)
+	approvalDelete    = regexp.MustCompile(`^(?:(?:sudo )?rm(?: |$)|git clean(?: |$)|find(?: .*?)? -delete(?: |$))`)
+	// Skip quoted text and escapes before recognizing command separators.
+	approvalShellParts = regexp.MustCompile(`'[^']*'|"(?:[^"\\]|\\.)*"|\\(?s:.)|([;&|\n]+)`)
+	approvalDomain     = regexp.MustCompile(`(?i)^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.?$`)
+	claudeDescription  = regexp.MustCompile(`^[A-Z][a-z]+ [a-zA-Z]`)
 )
 
 // classifyApproval describes a parsed dialog for display. Keep these labels
@@ -56,6 +60,9 @@ func classifyApproval(a Approval) *approvalMark {
 					strings.HasPrefix(label, "Update now (runs `npm install --global ") {
 					return &approvalMark{"CLI 升级 · 全局安装", "attn"}
 				}
+				if strings.HasPrefix(label, "Update now (runs ") && strings.Contains(label, "https://chatgpt.com/codex/install.sh") {
+					return &approvalMark{"CLI 升级 · 安装脚本", "attn"}
+				}
 			}
 			return &approvalMark{"CLI 升级 · 来源不明", "attn"}
 		case heading == "select login method:" && slices.Contains(labels, "Google OAuth"):
@@ -71,20 +78,27 @@ func classifyApproval(a Approval) *approvalMark {
 			return &approvalMark{"工具授权 · 浏览器", "attn"}
 		case heading == "allow network access?" && slices.Contains(labels, "Allow once"):
 			host := strings.ToLower(strings.TrimSpace(strings.Join(lines[i+1:], "\n")))
-			if approvalDomain.MatchString(host) && !strings.HasSuffix(host, ".local") && !strings.HasSuffix(host, ".localhost") {
-				return &approvalMark{"联网 · 外部域名", "attn"}
+			if net.ParseIP(host) != nil {
+				return &approvalMark{"联网 · IP 地址", "attn"}
+			}
+			if host == "localhost" || approvalDomain.MatchString(host) {
+				return &approvalMark{"联网 · 域名", "attn"}
 			}
 		case heading == "would you like to run the following command outside the sandbox?" && slices.Contains(labels, "Yes, proceed"):
+			if mark := commandApprovalMark(codexApprovalCommand(lines[i+1:])); mark != nil && mark.Tone == "danger" {
+				return mark
+			}
 			return &approvalMark{"执行命令 · 沙箱外", "attn"}
 		case heading == "bash command":
 			// Claude's command ends at the prompt, after any wrapped lines.
 			if prompt == "Do you want to proceed?" && i+1 < len(lines)-1 {
-				return commandApprovalMark(strings.TrimSpace(strings.Join(lines[i+1:len(lines)-1], "\n")))
+				return claudeApprovalMark(lines[i+1 : len(lines)-1])
 			}
 			return nil
-		case heading == "run command?" || heading == "would you like to run the following command?":
-			command := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
-			return commandApprovalMark(strings.TrimPrefix(command, "$ "))
+		case heading == "would you like to run the following command?":
+			return commandApprovalMark(codexApprovalCommand(lines[i+1:]))
+		case heading == "run command?":
+			return commandApprovalMark(strings.Join(lines[i+1:], "\n"))
 		}
 	}
 	return nil
@@ -101,23 +115,64 @@ func hooksApprovalMark(lines []string) *approvalMark {
 		}
 	}
 	switch {
-	case global && !project:
-		return &approvalMark{"Hooks · 全局", "ok"}
-	case project && !global:
+	case project:
 		return &approvalMark{"Hooks · 项目", "attn"}
+	case global:
+		return &approvalMark{"Hooks · 全局", "ok"}
 	default:
 		return &approvalMark{"Hooks · 来源不明", "attn"}
 	}
 }
 
+// Codex prefixes the command with "$ " when it displays a reason.
+func codexApprovalCommand(lines []string) string {
+	for i, line := range lines {
+		if command, ok := strings.CutPrefix(strings.TrimSpace(line), "$ "); ok {
+			return strings.Join(append([]string{command}, lines[i+1:]...), "\n")
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func claudeApprovalMark(lines []string) *approvalMark {
+	lines = trimBlank(lines)
+	if mark := commandApprovalMark(strings.Join(lines, "\n")); mark != nil {
+		return mark
+	}
+	// The status command can be followed by a separate description line.
+	if len(lines) < 2 || !approvalGitStatus.MatchString(oneLine(lines[0])) {
+		return nil
+	}
+	description := trimBlank(lines[1:])
+	if len(description) == 1 {
+		text := strings.TrimSpace(description[0])
+		if !approvalShellParts.MatchString(text) &&
+			(strings.HasPrefix(text, "Description: ") || claudeDescription.MatchString(text)) {
+			return &approvalMark{"执行命令 · 查看状态", "ok"}
+		}
+	}
+	return nil
+}
+
 func commandApprovalMark(command string) *approvalMark {
-	flat := oneLine(command)
+	command = strings.TrimSpace(command)
+	start := 0
+	for _, part := range approvalShellParts.FindAllStringSubmatchIndex(command, -1) {
+		if part[2] < 0 {
+			continue
+		}
+		if approvalDelete.MatchString(oneLine(command[start:part[0]])) {
+			return &approvalMark{"执行命令 · 可能删除", "danger"}
+		}
+		start = part[1]
+	}
+	flat := oneLine(command[start:])
 	switch {
 	case approvalDelete.MatchString(flat):
 		return &approvalMark{"执行命令 · 可能删除", "danger"}
-	case approvalGitPush.MatchString(flat):
+	case start == 0 && approvalGitPush.MatchString(flat):
 		return &approvalMark{"执行命令 · 推送远端", "attn"}
-	case !strings.Contains(command, "\n") && approvalGitStatus.MatchString(flat):
+	case start == 0 && approvalGitStatus.MatchString(flat):
 		return &approvalMark{"执行命令 · 查看状态", "ok"}
 	default:
 		return nil

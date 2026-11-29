@@ -1,6 +1,11 @@
 package collie
 
-import "testing"
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
 
 func TestApprovalMarks(t *testing.T) {
 	const codexMenu = "\n› 1. Allow once\n  2. Deny\n\n  Enter to confirm · Esc to cancel"
@@ -17,12 +22,12 @@ func TestApprovalMarks(t *testing.T) {
 		{name: "codex global hooks", screen: hooks + "\n Source: global" + hooksMenu, label: "Hooks · 全局", tone: "ok"},
 		{name: "codex project hooks", screen: hooks + "\n Source: project" + hooksMenu, label: "Hooks · 项目", tone: "attn"},
 		{name: "codex hooks missing source", screen: hooks + hooksMenu, label: "Hooks · 来源不明", tone: "attn"},
-		{name: "codex hooks mixed sources", screen: hooks + "\n Source: global\n Source: project" + hooksMenu, label: "Hooks · 来源不明", tone: "attn"},
-		{name: "codex network", screen: "Allow network access?\n\n  example.com" + codexMenu, label: "联网 · 外部域名", tone: "attn"},
+		{name: "codex hooks mixed sources", screen: hooks + "\n Source: global\n Source: project" + hooksMenu, label: "Hooks · 项目", tone: "attn"},
+		{name: "codex network", screen: "Allow network access?\n\n  example.com" + codexMenu, label: "联网 · 域名", tone: "attn"},
 		{name: "codex sandbox", screen: "Would you like to run the following command outside the sandbox?\n\n  git status --short" + sandboxMenu, label: "执行命令 · 沙箱外", tone: "attn"},
 		{name: "codex npm update", fixture: "codex-update-npm", label: "CLI 升级 · 全局安装", tone: "attn"},
 		{name: "codex narrow update", fixture: "codex-update-narrow", label: "CLI 升级 · 全局安装", tone: "attn"},
-		{name: "codex standalone update", fixture: "codex-update-curl", label: "CLI 升级 · 来源不明", tone: "attn"},
+		{name: "codex standalone update", fixture: "codex-update-curl", label: "CLI 升级 · 安装脚本", tone: "attn"},
 		{name: "codex question", fixture: "codex-question-expanded", label: "用户问答 · 任务选项", tone: "ok"},
 		{name: "claude folder trust", fixture: "claude-folder-trust", label: "目录信任 · 工作区", tone: "attn"},
 		{name: "claude status", screen: "Bash command\n  git status --short\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 查看状态", tone: "ok"},
@@ -40,7 +45,16 @@ func TestApprovalMarks(t *testing.T) {
 		{name: "agy browser", screen: "Allow this tool to open a browser?\n\n  Open example.com" + agyMenu, label: "工具授权 · 浏览器", tone: "attn"},
 		{name: "agy login", fixture: "agy-login", label: "登录 · 选择认证方式", tone: "ok"},
 		{name: "claude earlier edit heading", screen: "Edit file\n  README.md\n\nChoose an option:" + codexMenu},
-		{name: "codex local access", screen: "Allow network access?\n\n  service.local" + codexMenu},
+		{name: "codex local access", screen: "Allow network access?\n\n  service.local" + codexMenu, label: "联网 · 域名", tone: "attn"},
+		{name: "codex internal domain", screen: "Allow network access?\n\n  code.byted.org" + codexMenu, label: "联网 · 域名", tone: "attn"},
+		{name: "codex localhost", screen: "Allow network access?\n\n  localhost" + codexMenu, label: "联网 · 域名", tone: "attn"},
+		{name: "codex IP", screen: "Allow network access?\n\n  10.0.0.1" + codexMenu, label: "联网 · IP 地址", tone: "attn"},
+		{name: "codex command with reason", screen: "Would you like to run the following command?\n\n  Reason: Clean temporary files\n\n  $ rm -rf /tmp/demo" + sandboxMenu, label: "执行命令 · 可能删除", tone: "danger"},
+		{name: "codex sandbox deletion", screen: "Would you like to run the following command outside the sandbox?\n  $ rm -rf /tmp/demo" + sandboxMenu, label: "执行命令 · 可能删除", tone: "danger"},
+		{name: "claude status with labelled description", screen: "Bash command\n  git status\n  Description: inspect working tree\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 查看状态", tone: "ok"},
+		{name: "claude status with description", screen: "Bash command\n  git status --short\n\n  Show the working tree status\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 查看状态", tone: "ok"},
+		{name: "claude push then wrapped deletion", screen: "Bash command\n  git push origin main &&\n  rm -rf .\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 可能删除", tone: "danger"},
+		{name: "claude deletion after blank line", screen: "Bash command\n  git status\n\n  rm -rf .\n\nDo you want to proceed?" + claudeMenu, label: "执行命令 · 可能删除", tone: "danger"},
 		{name: "unknown visible menu", screen: "Choose an option:" + codexMenu},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,5 +86,49 @@ func TestApprovalMarkDoesNotEnableFlatMenu(t *testing.T) {
 	screen := "Approve this project MCP server?\nAccept  Decline"
 	if _, visible := visibleApproval(screen); visible {
 		t.Fatal("a flat MCP menu should still have no visible choices")
+	}
+}
+
+func TestCommandApprovalMark(t *testing.T) {
+	for _, tc := range []struct{ command, tone string }{
+		{"git push origin main && rm -rf .", "danger"},
+		{"false || sudo rm file", "danger"},
+		{"cd x && rm file", "danger"},
+		{"cd x; git clean -fdx", "danger"},
+		{"find . -name '*.tmp' -delete", "danger"},
+		{"printf x | rm file", "danger"},
+		{"git status && git push origin main", ""},
+		{"git push origin main; echo done", ""},
+		{"echo 'x && rm file'", ""},
+		{"echo \"x | rm file\"", ""},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			mark := commandApprovalMark(tc.command)
+			if tc.tone == "" && mark != nil || tc.tone != "" && (mark == nil || mark.Tone != tc.tone) {
+				t.Fatalf("mark = %+v, want tone %q", mark, tc.tone)
+			}
+		})
+	}
+}
+
+func TestPaneAskIncludesApprovalMark(t *testing.T) {
+	sp, _, worker, _ := decisionTestSuper(t)
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/panes/{id}/ask", sp.s.paneAsk)
+	req := httptest.NewRequest(http.MethodGet, "/api/panes/"+worker.PaneID+"/ask", nil)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	var response struct {
+		Asking   bool
+		Approval Approval
+		Sig      string
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	want := approvalMark{"执行命令 · 推送远端", "attn"}
+	if rec.Code != http.StatusOK || !response.Asking || response.Approval.Mark == nil || *response.Approval.Mark != want ||
+		response.Sig != askSig(parseApproval(testDialog)) {
+		t.Fatalf("pane ask (%d): %s", rec.Code, rec.Body.String())
 	}
 }
