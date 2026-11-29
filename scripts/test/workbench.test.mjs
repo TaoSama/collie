@@ -398,6 +398,34 @@ test("an extension action replaces an in-flight view refresh and announces the r
   }
 });
 
+test("extension trend refreshes reuse the default two-digit number formatter", async () => {
+  const values = [1234.567, -12.345, 0, 0.1001];
+  const expected = values.map((value) => new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format(value)).join(" · ");
+  let constructions = 0, poll;
+  const main = { innerHTML: "", contains: () => false };
+  const viewCtx = {
+    window: {}, document: { querySelector: () => ({}) }, AbortController,
+    setInterval: (fn) => { poll = fn; },
+    Intl: { NumberFormat: class extends Intl.NumberFormat {
+      constructor(...args) { super(...args); constructions++; }
+    } },
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
+  const views = viewCtx.window.collieWorkbenchViews.mount({
+    esc: (value) => String(value ?? ""),
+    async api() { return { state: "ready", view: { sections: [{ rows: [{ trend: values }] }] } }; },
+  });
+
+  views.showExtension({ id: "example:panel" }, main);
+  await new Promise(setImmediate);
+  const first = main.innerHTML;
+  assert.equal(first.match(/<summary>趋势数值<\/summary><p>([^<]+)<\/p>/)?.[1], expected);
+  poll();
+  await new Promise(setImmediate);
+  assert.equal(main.innerHTML, first);
+  assert.equal(constructions, 1);
+});
+
 test("an anonymous embed probe is diagnostic and cannot permanently hide a signed-in iframe", async () => {
   const listeners = {}, frameListeners = {};
   const details = {}, show = { hidden: true, hasAttribute: () => false };

@@ -104,7 +104,7 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   assert.deepEqual(posts, [["/api/super/say", "继续", "e8"]]);
 });
 
-test("sending and two incoming SSE snapshots stay pinned and hide unread until the deferred receipt catches up", async () => {
+test("incoming SSE snapshots stay pinned and only changed read receipts redraw", async () => {
   const rows = [{ id: "e1" }];
   const pendingPosts = [];
   const draws = [];
@@ -113,12 +113,14 @@ test("sending and two incoming SSE snapshots stay pinned and hide unread until t
   class EventSource {
     addEventListener(name, fn) { listeners.set(name, fn); }
   }
-  const emit = (id, unreadCount) => {
-    rows.push({ id });
+  const emitSuper = (read) => {
     listeners.get("super")({ data: JSON.stringify({
-      router: { alive: true }, entries: rows,
-      read: { id: "e1", latest: id, first_unread: "e2", unread: unreadCount },
+      router: { alive: true }, entries: rows, read,
     }) });
+  };
+  const emit = (id, unreadCount, readID = "e1") => {
+    rows.push({ id });
+    emitSuper({ id: readID, latest: id, first_unread: readID === "e1" ? "e2" : id, unread: unreadCount });
   };
   const ctx = context({
     EventSource, document: { hidden: false }, view: "collie", viewScroller: () => sc,
@@ -162,9 +164,21 @@ test("sending and two incoming SSE snapshots stay pinned and hide unread until t
   pendingPosts[0].resolve({ id: "e2", latest: "e2", first_unread: "", unread: 0 });
   await new Promise(setImmediate);
   assert.deepEqual(pendingPosts.map((req) => req.id), ["e2", "e4"]);
+  const beforeChangedReceipt = draws.length;
   pendingPosts[1].resolve({ id: "e4", latest: "e4", first_unread: "", unread: 0 });
   await new Promise(setImmediate);
+  assert.equal(draws.length, beforeChangedReceipt + 1);
   assert.deepEqual(draws.at(-1), [0, "bottom", 400]);
+
+  emit("e5", 1, "e4");
+  assert.deepEqual(pendingPosts.map((req) => req.id), ["e2", "e4", "e5"]);
+  assert.deepEqual(draws.at(-1), [0, "bottom", 500]);
+  const receipt = { id: "e5", latest: "e5", first_unread: "", unread: 0 };
+  emitSuper(receipt);
+  const beforeDuplicateReceipt = draws.length;
+  pendingPosts[2].resolve(receipt);
+  await new Promise(setImmediate);
+  assert.equal(draws.length, beforeDuplicateReceipt);
 });
 
 test("reopening chat without unread uses the saved historical anchor", async () => {

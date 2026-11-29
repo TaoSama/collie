@@ -10,6 +10,8 @@
     return {
       receive(next) {
         if (!next || (read && (!atOrAfter(next.id, read.id) || !atOrAfter(next.latest, read.latest)))) return false;
+        if (read && next.id === read.id && next.latest === read.latest &&
+            next.first_unread === read.first_unread && next.unread === read.unread) return false;
         if (next.first_unread !== read?.first_unread) jumped = false;
         read = next;
         return true;

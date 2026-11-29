@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 )
 
 const claudeEffortTestPicker = `❯ /effort
@@ -137,7 +138,7 @@ func TestClaudeEffortSwitchWithHerdr(t *testing.T) {
 		{name: "different level rejected", after: strings.Replace(claudeEffortTestSaved, "high", "low", 1), wantError: "回执显示", keys: []string{"right", "s"}},
 		{name: "identical historical receipt rejected", before: claudeEffortTestSaved + claudeEffortTestPrompt, after: claudeEffortTestSaved, wantError: "未读到", keys: []string{"right", "s"}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		check := func(t *testing.T) {
 			f := newFakeHerdr(t)
 			pane := f.add("w1", "effort", "claude-1", "claude", "/")
 			p := f.panes[pane]
@@ -194,6 +195,9 @@ func TestClaudeEffortSwitchWithHerdr(t *testing.T) {
 			if run, ok := h.Run(pane); ok != (status == http.StatusOK) || ok && run[1] != "high" {
 				t.Fatalf("recorded run = %v", run)
 			}
+		}
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, check)
 		})
 	}
 }
