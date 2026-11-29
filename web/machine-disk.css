@@ -1,20 +1,10 @@
 :root {
-  --disk-personal: #a6dbb3;
-  --disk-cache: #f6c78f;
-  --disk-appdata: #cdb9f2;
-  --disk-apps: #a9c8f5;
-  --disk-other: #c5cad3;
   --disk-age-1: #e6eef7;
   --disk-age-2: #bfd5ee;
   --disk-age-3: #8db5e0;
   --disk-age-4: #5d93d0;
 }
 :root[data-theme="dark"] {
-  --disk-personal: #1f5c35;
-  --disk-cache: #7a4411;
-  --disk-appdata: #4a3685;
-  --disk-apps: #234b82;
-  --disk-other: #404753;
   --disk-age-1: #262b32;
   --disk-age-2: #22405f;
   --disk-age-3: #1f5187;
@@ -142,7 +132,7 @@ button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
   padding: 0 7px;
 }
 .disk-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.disk-tile small { color: color-mix(in srgb, var(--fg) 75%, transparent); font: inherit; font-weight: var(--fw-normal); white-space: nowrap; }
+.disk-tile small { color: color-mix(in srgb, var(--fg) 86%, transparent); font: inherit; font-weight: var(--fw-normal); white-space: nowrap; }
 .disk-tile.selected { outline: 2px solid var(--info); outline-offset: -2px; }
 .disk-tile:focus-visible, .mc-disk[data-machine-open-tab="disk"]:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
 .disk-tile .disk-cold { position: absolute; right: 6px; bottom: 5px; width: 12px; height: 12px; }

@@ -7,30 +7,26 @@
     other: ["系统与其他", "ellipsis"], free: ["可用", "hard-drive"],
   };
   const tileCategories = {
-    personal: "你的文件", code: "代码与依赖", cache: "缓存与构建",
-    media: "媒体", documents: "文档", apps: "应用与系统", other: "其他", free: "可用",
+    personal: "个人文件", code: "代码与依赖", cache: "缓存与构建",
+    apps: "应用", appdata: "应用数据", other: "其他", free: "可用",
   };
   const folderCategories = {
     code: /^(code|dev|repos|src|source|projects|workspaces|node_modules|vendor|\.git|\.venv)$/,
     cache: /^(build|dist|target|out|caches?|\.cache|deriveddata|\.next|\.turbo|__pycache__)$/,
-    media: /^(pictures|photos|movies|music|videos|图片|照片|电影|音乐|视频)$/,
-    documents: /^(documents|docs|文档)$/,
-    apps: /^(applications|system|应用程序)$/,
+    apps: /^(applications|system|应用程序|系统)$/,
   };
   const extensionCategories = {
     code: /\.(c|cc|cpp|h|hpp|css|go|html|java|js|jsx|kt|lua|php|py|rb|rs|sh|sql|swift|ts|tsx|vue)$/,
-    media: /\.(avif|gif|heic|jpe?g|png|svg|webp|raw|tiff?|aac|flac|m4a|mp3|ogg|wav|avi|mkv|mov|mp4|webm)$/,
-    documents: /\.(csv|docx?|epub|md|od[pts]|pdf|pptx?|rtf|txt|xlsx?)$/,
     apps: /\.(appimage|deb|dmg|exe|msi|pkg|rpm)$/,
   };
 
   function classifyTile(node, parent) {
     if (!node.path) return "other";
-    if (parent === "cache" || parent === "apps") return parent;
+    if (parent === "cache" || parent === "apps" || parent === "appdata") return parent;
     const name = node.name.toLowerCase();
     if (node.dir && name.endsWith(".app")) return "apps";
     const rules = node.dir ? folderCategories : extensionCategories;
-    return Object.keys(rules).find((key) => rules[key].test(name)) || (parent === "personal" ? "other" : parent);
+    return Object.keys(rules).find((key) => rules[key].test(name)) || parent;
   }
 
   const largest = (a, b) => b.bytes - a.bytes;
@@ -85,7 +81,7 @@
   function makeTree(report) {
     const children = (report.groups || []).map((group) => withCategory({
       ...group, name: categories[group.category][0],
-    }, group.category, group.category === "appdata" ? "apps" : group.category));
+    }, group.category, group.category));
     const missing = report.used - sum(children);
     if (missing > 0) children.push({ name: categories.other[0], bytes: missing, category: "other", tileCategory: "other" });
     return { name: "这块磁盘", bytes: sum(children), children };
