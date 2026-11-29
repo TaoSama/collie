@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"path/filepath"
 )
 
 const (
@@ -21,7 +23,7 @@ func decodeMarkets(raw string) ([]ExtMarket, error) {
 	}
 	var markets []ExtMarket
 	if err := json.Unmarshal([]byte(raw), &markets); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("扩展市场配置 ext_markets 已损坏：请先备份 hub 的 herd.db，再从有效备份恢复 kv 表中的 ext_markets 记录，或将其修正为合法 JSON 数组：%w", err)
 	}
 	return markets, nil
 }
@@ -48,6 +50,28 @@ func (h *extHost) saveMarkets(ms []ExtMarket) error {
 		return err
 	}
 	return h.store.writeKV(marketsKey, string(b))
+}
+
+func (h *extHost) marketTokens() (map[string]string, error) {
+	out := map[string]string{}
+	b, err := os.ReadFile(filepath.Join(marketDir(h.home), "secrets.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("读取市场 Token：%w", err)
+	}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil, fmt.Errorf("读取市场 Token：%w", err)
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	return out, nil
+}
+
+func (h *extHost) saveMarketTokens(tokens map[string]string) error {
+	return writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), tokens)
 }
 
 // Record the one-time addition with the list so an empty list after removal

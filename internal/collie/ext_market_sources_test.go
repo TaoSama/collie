@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -27,6 +28,9 @@ func TestExtDefaultMarketUpgrade(t *testing.T) {
 			{Repo: strings.ToLower(defaultMarketRepo), Ref: "custom", Name: "Custom", Commit: "saved", Checked: time.Unix(123, 0)},
 			{Repo: other, Ref: "stable"},
 		}, want: 2},
+		{name: "legacy git suffix", legacy: []ExtMarket{
+			{Repo: defaultMarketRepo + ".git", Ref: "custom"},
+		}, want: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -76,7 +80,7 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 		case "/repos/" + defaultMarketRepo + "/commits/main":
 			commits.Add(1)
 			body = "abc123"
-		case "/repos/" + defaultMarketRepo + "/contents/" + marketIndexFile + "?ref=abc123":
+		case "/" + defaultMarketRepo + "/abc123/" + marketIndexFile:
 			indexes.Add(1)
 			body = `{"name":"Collie 扩展市场","extensions":[{"id":"notes","version":"1.0.0","path":"extensions/notes"}]}`
 		default:
@@ -89,25 +93,15 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 		}
 	}))
 	t.Cleanup(gh.Close)
-	old := marketAPI
-	marketAPI = gh.URL
-	t.Cleanup(func() { marketAPI = old })
+	oldAPI, oldRaw := marketAPI, marketRaw
+	marketAPI, marketRaw = gh.URL, gh.URL
+	t.Cleanup(func() { marketAPI, marketRaw = oldAPI, oldRaw })
 
-	h.s.token = "market-test"
-	h.s.web = web.FS
-	mux := http.NewServeMux()
-	h.s.extRoutes(mux)
+	request := newTestMarketRoutes(t, h)
 	call := func(method, path, body string, status int) []marketView {
 		t.Helper()
-		req := httptest.NewRequest(method, "/api/ext-markets"+path, strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+h.s.token)
-		res := httptest.NewRecorder()
-		mux.ServeHTTP(res, req)
-		if res.Code != status {
-			t.Fatalf("%s %s: got %d, want %d: %s", method, path, res.Code, status, res.Body.String())
-		}
 		var response struct{ Markets []marketView }
-		if err := json.Unmarshal(res.Body.Bytes(), &response); err != nil {
+		if err := json.Unmarshal(request(method, path, body, status), &response); err != nil {
 			t.Fatal(err)
 		}
 		return response.Markets
@@ -136,9 +130,84 @@ func TestExtDefaultMarketAPI(t *testing.T) {
 	if len(list) != 1 || list[0].Disabled || commits.Load() != 2 || indexes.Load() != 2 {
 		t.Fatalf("re-enabled: %+v, %d commit and %d index requests", list, commits.Load(), indexes.Load())
 	}
+	list = call("POST", "", `{"repo":"`+strings.ToLower(defaultMarketRepo)+`.GIT","ref":"main"}`, 200)
+	if len(list) != 1 || list[0].Repo != defaultMarketRepo {
+		t.Fatalf("adding .git alias created another source: %+v", list)
+	}
 	call("POST", "/remove", reqBody(""), 200)
 	h.s.ext = newExtHost(h.s, sp, dir)
 	if list := call("GET", "?fresh", "", 200); len(list) != 0 {
 		t.Fatalf("removed market was restored: %+v", list)
+	}
+}
+
+func newTestMarketRoutes(t *testing.T, h *extHost) func(method, path, body string, status int) []byte {
+	t.Helper()
+	h.s.token = "market-test"
+	h.s.web = web.FS
+	mux := http.NewServeMux()
+	h.s.extRoutes(mux)
+	return func(method, path, body string, status int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, "/api/ext-markets"+path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+h.s.token)
+		res := httptest.NewRecorder()
+		mux.ServeHTTP(res, req)
+		if res.Code != status {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, res.Code, status, res.Body.String())
+		}
+		return res.Body.Bytes()
+	}
+}
+
+func TestExtMarketRemoveTokenFailure(t *testing.T) {
+	_, h, dir := newExtTestHub(t)
+	const repo = "example/private"
+	if err := h.saveMarkets([]ExtMarket{{Repo: repo}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.saveMarketTokens(map[string]string{repo: "fixture"}); err != nil {
+		t.Fatal(err)
+	}
+	blocker := filepath.Join(marketDir(dir), "secrets.json.tmp")
+	if err := os.Mkdir(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	request := newTestMarketRoutes(t, h)
+	body := `{"repo":"example/private"}`
+	if response := request("POST", "/remove", body, 500); !strings.Contains(string(response), "删除市场 Token") {
+		t.Fatalf("missing actionable error: %s", response)
+	}
+	if len(h.markets()) != 1 {
+		t.Fatal("source must stay so removal can be retried")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	request("POST", "/remove", body, 200)
+	tokens, err := h.marketTokens()
+	if err != nil || len(tokens) != 0 || len(h.markets()) != 0 {
+		t.Fatalf("retry should remove the source and its token, got %d tokens, %v", len(tokens), err)
+	}
+}
+
+func TestExtMarketCorruptConfig(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	const corrupt = `[{"repo":`
+	if err := h.store.writeKV(marketsKey, corrupt); err != nil {
+		t.Fatal(err)
+	}
+	request := newTestMarketRoutes(t, h)
+	for _, path := range []string{"", "?fresh"} {
+		resp := request("GET", path, "", 500)
+		for _, hint := range []string{"ext_markets", "备份", "herd.db", "JSON 数组"} {
+			if !strings.Contains(string(resp), hint) {
+				t.Errorf("missing repair hint %q: %s", hint, resp)
+			}
+		}
+	}
+	request("POST", "", `{"repo":"example/tools"}`, 400)
+	if raw, err := h.store.readKV(marketsKey); err != nil || raw != corrupt {
+		t.Fatalf("corrupt value was overwritten: %q, %v", raw, err)
 	}
 }

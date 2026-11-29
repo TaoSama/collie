@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -80,19 +81,9 @@ func validRepo(r string) bool {
 	return ok && o != "" && n != "" && !strings.ContainsAny(r, " ?#@:") && strings.Count(r, "/") == 1 && !strings.Contains(r, "..")
 }
 
-func (h *extHost) marketTokens() map[string]string {
-	out := map[string]string{}
-	b, err := os.ReadFile(filepath.Join(marketDir(h.home), "secrets.json"))
-	if err == nil {
-		if err := json.Unmarshal(b, &out); err != nil {
-			log.Printf("ext: market secrets: %v", err)
-		}
-	}
-	return out
-}
-
 // addMarket adds or changes a marketplace; token "" keeps the one saved.
 func (h *extHost) addMarket(ctx context.Context, repo, ref, token string) (ExtMarket, error) {
+	repo = marketRepoName(repo)
 	if !validRepo(repo) {
 		return ExtMarket{}, fmt.Errorf("仓库写成 owner/name")
 	}
@@ -109,9 +100,12 @@ func (h *extHost) addMarket(ctx context.Context, repo, ref, token string) (ExtMa
 	}
 	m := &ms[i]
 	if token != "" {
-		toks := h.marketTokens()
+		toks, err := h.marketTokens()
+		if err != nil {
+			return ExtMarket{}, err
+		}
 		toks[m.Repo] = token
-		if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
+		if err := h.saveMarketTokens(toks); err != nil {
 			return ExtMarket{}, err
 		}
 	}
@@ -140,31 +134,56 @@ func (h *extHost) removeMarket(repo string) error {
 		return nil
 	}
 	repo = ms[i].Repo
-	if strings.EqualFold(repo, defaultMarketRepo) {
+	if sameMarketRepo(repo, defaultMarketRepo) {
 		if err := h.initDefaultMarket(); err != nil {
 			return err
 		}
 	}
-	if err := h.saveMarkets(append(ms[:i], ms[i+1:]...)); err != nil {
-		return err
+	toks, err := h.marketTokens()
+	if err != nil {
+		return fmt.Errorf("删除市场 Token：%w", err)
 	}
-	toks := h.marketTokens()
-	if _, ok := toks[repo]; ok {
+	token, hasToken := toks[repo]
+	if hasToken {
 		delete(toks, repo)
-		if err := writePrivate(filepath.Join(marketDir(h.home), "secrets.json"), toks); err != nil {
-			log.Printf("ext: market secrets: %v", err)
+		if err := h.saveMarketTokens(toks); err != nil {
+			return fmt.Errorf("删除市场 Token：%w", err)
 		}
+	}
+	if err := h.saveMarkets(append(ms[:i], ms[i+1:]...)); err != nil {
+		if hasToken {
+			toks[repo] = token
+			if restoreErr := h.saveMarketTokens(toks); restoreErr != nil {
+				return errors.Join(err, fmt.Errorf("恢复市场 Token：%w", restoreErr))
+			}
+		}
+		return err
 	}
 	return nil
 }
 
+func marketRepoName(repo string) string {
+	if strings.HasSuffix(strings.ToLower(repo), ".git") {
+		return repo[:len(repo)-len(".git")]
+	}
+	return repo
+}
+
+func sameMarketRepo(a, b string) bool {
+	return strings.EqualFold(marketRepoName(a), marketRepoName(b))
+}
+
 func indexOfMarket(ms []ExtMarket, repo string) int {
+	alias := -1
 	for i, m := range ms {
 		if strings.EqualFold(m.Repo, repo) {
 			return i
 		}
+		if alias < 0 && sameMarketRepo(m.Repo, repo) {
+			alias = i
+		}
 	}
-	return -1
+	return alias
 }
 
 // refreshMarkets reads active markets, or just the default on its first visit.
@@ -179,7 +198,7 @@ func (h *extHost) refreshMarkets(ctx context.Context, initialOnly bool) ([]ExtMa
 		return ms, nil
 	}
 	for i := range ms {
-		if ms[i].Disabled || (initialOnly && !strings.EqualFold(ms[i].Repo, defaultMarketRepo)) {
+		if ms[i].Disabled || (initialOnly && !sameMarketRepo(ms[i].Repo, defaultMarketRepo)) {
 			continue
 		}
 		h.readIndex(ctx, &ms[i])
@@ -193,13 +212,27 @@ func (h *extHost) refreshMarkets(ctx context.Context, initialOnly bool) ([]ExtMa
 // readIndex pins the ref to a commit and reads the index there.
 func (h *extHost) readIndex(ctx context.Context, m *ExtMarket) {
 	m.Checked, m.Error = time.Now(), ""
-	sha, err := h.github(ctx, m.Repo, "/commits/"+refOrHead(m.Ref), "application/vnd.github.sha")
+	toks, err := h.marketTokens()
+	if err != nil {
+		m.Error = err.Error()
+		return
+	}
+	token := toks[m.Repo]
+	repo := marketRepoPath(m.Repo)
+	api := marketAPI + "/repos/" + repo
+	sha, err := marketGET(ctx, api+"/commits/"+url.PathEscape(refOrHead(m.Ref)), "application/vnd.github.sha", token, marketTarMost)
 	if err != nil {
 		m.Error = "读不到仓库：" + err.Error()
 		return
 	}
 	commit := strings.TrimSpace(string(sha))
-	raw, err := h.github(ctx, m.Repo, "/contents/"+marketIndexFile+"?ref="+commit, "application/vnd.github.raw")
+	indexURL := marketRaw + "/" + repo + "/" + url.PathEscape(commit) + "/" + marketIndexFile
+	accept := ""
+	if token != "" {
+		indexURL = api + "/contents/" + marketIndexFile + "?ref=" + url.QueryEscape(commit)
+		accept = "application/vnd.github.raw"
+	}
+	raw, err := marketGET(ctx, indexURL, accept, token, marketTarMost)
 	if err != nil {
 		m.Error = "读不到 " + marketIndexFile + "：" + err.Error()
 		return
@@ -229,42 +262,6 @@ func refOrHead(ref string) string {
 func cleanRel(p string) bool {
 	c := path.Clean(p)
 	return p != "" && c == p && !path.IsAbs(p) && c != "." && !strings.HasPrefix(c, "../")
-}
-
-// github calls the GitHub API for repo with the marketplace's token, if any.
-func (h *extHost) github(ctx context.Context, repo, rest, accept string) ([]byte, error) {
-	return h.githubLimit(ctx, repo, rest, accept, marketTarMost)
-}
-
-// githubLimit is github for an answer of at most most bytes. A redirect to
-// another host (a release asset's storage) does not carry the token.
-func (h *extHost) githubLimit(ctx context.Context, repo, rest, accept string, most int64) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, marketWait)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, "GET", marketAPI+"/repos/"+repo+rest, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", accept)
-	if tok := h.marketTokens()[repo]; tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		if resp.StatusCode == 404 || resp.StatusCode == 401 {
-			return nil, fmt.Errorf("%s（私有仓库要填 token）", resp.Status)
-		}
-		return nil, fmt.Errorf("%s", resp.Status)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, most+1))
-	if err == nil && int64(len(b)) > most {
-		err = fmt.Errorf("超过 %d 字节", most)
-	}
-	return b, err
 }
 
 // installFromMarket installs (or updates) one extension of a marketplace at
@@ -490,6 +487,3 @@ func hashFiles(dir string) (map[string]string, error) {
 	})
 	return out, err
 }
-
-// marketAPI is GitHub's API (a test points it elsewhere).
-var marketAPI = "https://api.github.com"
