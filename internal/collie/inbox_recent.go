@@ -402,6 +402,11 @@ func (s *Server) inboxMedia(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "sandbox")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Header().Set("Cache-Control", "private, no-store")
+	if kind == "image" {
+		cacheExtResponse(w.Header(), privateRevalidate)
+		w.Header().Set("ETag", extAssetTag(data))
+	} else {
+		w.Header().Set("Cache-Control", "private, no-store")
+	}
 	http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(data))
 }

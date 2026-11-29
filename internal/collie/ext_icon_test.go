@@ -72,6 +72,15 @@ func TestExtIconServed(t *testing.T) {
 			!strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
 			t.Errorf("%s: %d %q %q", m.ID, w.Code, w.Header().Get("Content-Type"), w.Header().Get("Cache-Control"))
 		}
+		base, _, _ := strings.Cut(m.IconURL, "?")
+		r = httptest.NewRequest("GET", base+"?v=obsolete", nil)
+		r.SetPathValue("id", m.ID)
+		r.Header.Set("If-None-Match", w.Header().Get("ETag"))
+		w = httptest.NewRecorder()
+		srv.extIcon(w, r)
+		if w.Code != 304 || w.Header().Get("Cache-Control") != privateRevalidate || w.Body.Len() != 0 {
+			t.Errorf("%s obsolete version: %d %v", m.ID, w.Code, w.Header())
+		}
 	}
 	r := httptest.NewRequest("GET", "/api/ext/nope/icon", nil)
 	r.SetPathValue("id", "nope")

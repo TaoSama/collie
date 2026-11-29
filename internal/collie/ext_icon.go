@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
-	"log"
 	"net/http"
 	"net/url"
 	"path"
@@ -60,11 +59,8 @@ func (s *Server) extIcon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h := w.Header()
-	h.Set("Content-Type", m.iconType)
-	h.Set("Cache-Control", "private, max-age=31536000, immutable")
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-	if _, err := w.Write(m.icon); err != nil {
-		log.Printf("ext %s: icon: %v", m.ID, err)
-	}
+	_, version, _ := strings.Cut(m.IconURL, "?v=")
+	serveExtAsset(w, r, m.iconType, version, m.icon)
 }

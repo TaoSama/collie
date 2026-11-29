@@ -67,6 +67,7 @@ func (s *Server) Routes() http.Handler {
 
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(h)) }
 	api("GET /api/session", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		if c, err := r.Cookie(cookieName); err == nil && c.Value != "" {
 			setTokenCookie(w, r, c.Value)
 		}
@@ -199,6 +200,7 @@ func (s *Server) auth(h http.Handler) http.Handler {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	var body struct{ Token string }
 	json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body)
 	a, b := sha256.Sum256([]byte(strings.TrimSpace(body.Token))), sha256.Sum256([]byte(s.token))
@@ -212,6 +214,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !cookieAllowed(r) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
 		return
