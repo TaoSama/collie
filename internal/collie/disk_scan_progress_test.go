@@ -168,7 +168,7 @@ func TestDiskScanRevalidatesDirectoryAncestry(t *testing.T) {
 	}
 	walk := diskWalk{scope: &diskScanScope{dev: uint64(info.Dev)}, base: home, rootDir: root}
 	folder := &diskFolder{diskEntry: diskEntry{Path: path}}
-	if !walk.verifyDir(folder, info.Ino) {
+	if !walk.verifyDir(dir, folder, info.Ino) {
 		t.Fatal("original directory should be reachable")
 	}
 	moved := filepath.Join(outside, "moved")
@@ -178,7 +178,7 @@ func TestDiskScanRevalidatesDirectoryAncestry(t *testing.T) {
 	if err := os.Symlink(moved, parent); err != nil {
 		t.Fatal(err)
 	}
-	if !walk.matchDir(dir, folder, info.Ino) || walk.verifyDir(folder, info.Ino) {
+	if !walk.matchDir(dir, folder, info.Ino) || walk.verifyDir(dir, folder, info.Ino) {
 		t.Fatal("moved descriptor bypassed the scope check")
 	}
 }

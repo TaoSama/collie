@@ -76,6 +76,7 @@ type diskFolder struct {
 	other        diskEntry
 	omitted      int
 	active       *diskFolder
+	forks        []diskFork
 	private      bool
 	privateBytes uint64
 }

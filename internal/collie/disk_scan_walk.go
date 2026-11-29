@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	diskScanWorkers = 4
-	diskReadBatch   = 128
-	diskWorkerTick  = 150 * time.Millisecond
+	diskReadBatch  = 128
+	diskWorkerTick = 150 * time.Millisecond
 )
 
 var diskCategories = [...]string{"personal", "cache", "appdata", "apps"}
@@ -33,6 +32,8 @@ type diskScanScope struct {
 
 	mu     sync.Mutex
 	inodes map[uint64]struct{}
+	// Each running walker holds a slot. Free slots take forked subdirectories.
+	slots chan struct{}
 }
 
 type diskJob struct {
@@ -104,6 +105,7 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
+	s.slots = make(chan struct{}, diskScanWorkers)
 	jobs := make(chan diskJob)
 	updates := make(chan diskUpdate, diskScanWorkers)
 	var workers sync.WaitGroup
@@ -121,7 +123,9 @@ func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEn
 				walk.sample = func() {
 					updates <- walk.update(worker, false)
 				}
+				s.slots <- struct{}{}
 				walk.run()
+				<-s.slots
 				updates <- walk.update(worker, true)
 			}
 		})
@@ -171,6 +175,7 @@ type diskWalk struct {
 	rootDir *os.File
 	base    string
 	folder  *diskFolder
+	bulk    bool
 	entry   diskEntry
 	counts  diskReport
 	next    time.Time
@@ -269,6 +274,7 @@ func (w *diskWalk) scanDir(dir *os.File, path string, private bool, info *unix.S
 	if w.job.homeChild {
 		depth = 1
 	}
+	w.bulk = diskCanReadBulk(dir)
 	w.walk(dir, w.folder, depth, uint64(info.Ino))
 }
 
@@ -276,44 +282,22 @@ func (w *diskWalk) walk(dir *os.File, folder *diskFolder, depth int, inode uint6
 	if !w.matchDir(dir, folder, inode) {
 		return
 	}
+	w.readDir(dir, folder, depth, inode)
+	w.join(folder, depth)
+}
+
+func (w *diskWalk) readDirNames(dir *os.File, folder *diskFolder, depth int, inode uint64) {
 	for w.ctx.Err() == nil {
 		// Refresh the anchoring once per batch. A descriptor for a directory
 		// moved out of the tree must not keep contributing under its old name.
-		if !w.verifyDir(folder, inode) {
+		if !w.verifyDir(dir, folder, inode) {
 			return
 		}
 		names, readErr := dir.Readdirnames(diskReadBatch)
 		for _, name := range names {
-			if w.ctx.Err() != nil {
+			if !w.collectChild(dir, folder, depth, name, nil) {
 				return
 			}
-			if time.Now().After(w.next) {
-				w.sample()
-				w.next = time.Now().Add(diskWorkerTick)
-			}
-			path := filepath.Join(folder.Path, name)
-			if w.scope.roots[path] || w.scope.mounts.contains(path) {
-				continue
-			}
-			private := folder.private || privateDiskPath(path)
-			var info unix.Stat_t
-			if err := unix.Fstatat(int(dir.Fd()), name, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				w.counts.skip(path, err, private)
-				continue
-			}
-			if uint64(info.Dev) != w.scope.dev {
-				continue
-			}
-			var entry diskEntry
-			switch info.Mode & unix.S_IFMT {
-			case unix.S_IFDIR:
-				entry = w.walkChild(dir, name, path, folder, private, &info, depth)
-			case unix.S_IFREG:
-				entry = w.fileEntry(path, &info, private)
-			default:
-				continue
-			}
-			folder.collect(entry, private, depth)
 		}
 		if readErr != nil {
 			w.counts.skip(folder.Path, readErr, folder.private)
@@ -322,18 +306,64 @@ func (w *diskWalk) walk(dir *os.File, folder *diskFolder, depth int, inode uint6
 	}
 }
 
-func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFolder, private bool, info *unix.Stat_t, depth int) diskEntry {
+func (w *diskWalk) collectChild(dir *os.File, folder *diskFolder, depth int, name string, info *unix.Stat_t) bool {
+	if w.ctx.Err() != nil {
+		return false
+	}
+	if time.Now().After(w.next) {
+		w.sample()
+		w.next = time.Now().Add(diskWorkerTick)
+	}
+	path := filepath.Join(folder.Path, name)
+	if w.scope.roots[path] || w.scope.mounts.contains(path) {
+		return true
+	}
+	private := folder.private || privateDiskPath(path)
+	if info == nil {
+		var stat unix.Stat_t
+		if err := unix.Fstatat(int(dir.Fd()), name, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			w.counts.skip(path, err, private)
+			return true
+		}
+		info = &stat
+	}
+	if uint64(info.Dev) != w.scope.dev {
+		return true
+	}
+	var entry diskEntry
+	switch info.Mode & unix.S_IFMT {
+	case unix.S_IFDIR:
+		var walked bool
+		if entry, walked = w.walkChild(dir, name, path, folder, private, info, depth); !walked {
+			return true // Forked; the folder joins it later.
+		}
+	case unix.S_IFREG:
+		entry = w.fileEntry(path, info, private)
+	default:
+		return true
+	}
+	folder.collect(entry, private, depth)
+	return true
+}
+
+func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFolder, private bool, info *unix.Stat_t, depth int) (diskEntry, bool) {
 	next := &diskFolder{diskEntry: diskEntryForStat(path, info), private: private}
+	if diskDataless(info) {
+		return next.entry(), true
+	}
 	dir, err := openDiskChild(parent, name)
 	if err != nil {
 		w.counts.skip(path, err, private)
-		return next.entry()
+		return next.entry(), true
+	}
+	if w.fork(dir, folder, next, depth+1, uint64(info.Ino)) {
+		return diskEntry{}, false
 	}
 	defer closeDiskDir(dir)
 	folder.active = next
 	w.walk(dir, next, depth+1, uint64(info.Ino))
 	folder.active = nil
-	return next.entry()
+	return next.entry(), true
 }
 
 func (w *diskWalk) matchDir(dir *os.File, folder *diskFolder, inode uint64) bool {
@@ -345,18 +375,21 @@ func (w *diskWalk) matchDir(dir *os.File, folder *diskFolder, inode uint64) bool
 	return uint64(info.Dev) == w.scope.dev && info.Ino == inode
 }
 
-func (w *diskWalk) verifyDir(folder *diskFolder, inode uint64) bool {
+func (w *diskWalk) verifyDir(dir *os.File, folder *diskFolder, inode uint64) bool {
 	rel, descendant := diskRelativePath(folder.Path, w.base)
 	if !descendant {
 		return folder.Path == w.base // Already matched the opened root itself.
 	}
-	dir, err := openDiskParent(w.rootDir, rel, w.scope.dev)
+	if diskDirAtPath(w.rootDir, dir, rel) {
+		return true
+	}
+	current, err := openDiskParent(w.rootDir, rel, w.scope.dev)
 	if err != nil {
 		w.counts.skip(folder.Path, err, folder.private)
 		return false
 	}
-	defer closeDiskDir(dir)
-	return w.matchDir(dir, folder, inode)
+	defer closeDiskDir(current)
+	return w.matchDir(current, folder, inode)
 }
 
 func (w *diskWalk) fileEntry(path string, info *unix.Stat_t, private bool) diskEntry {
