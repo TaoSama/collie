@@ -16,6 +16,8 @@ import (
 
 const testPreviewHost = "https://hub.example:8443"
 
+var previewTestCSS = "body { color: red }\n" + strings.Repeat(".section { display: grid; }\n", 70)
+
 func previewCall(h http.Handler, method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 	req := httptest.NewRequest(method, testPreviewHost+target, strings.NewReader(body))
 	for key, value := range headers {
@@ -40,6 +42,7 @@ func writePreviewFixture(t *testing.T, dir string) {
 	}
 	put("prototype/report.html", `<!doctype html><script>const value = "</iframe><script>";</script>`)
 	put("prototype/style.css", "body { color: red }")
+	put("prototype/large.css", previewTestCSS)
 	put("prototype/assets/mod.mjs", "export const report = true;")
 	put("prototype/assets/sibling.htm", "<h1>nested</h1>")
 	put("prototype/assets/icon.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>throw 0</script></svg>`)
@@ -106,7 +109,15 @@ func TestScopedHTMLPreview(t *testing.T) {
 				node := &Server{home: t.TempDir(), node: true}
 				t.Cleanup(node.previews.close)
 				writePreviewFixture(t, node.home)
-				s.herdr, _ = remoteNode(t, nil, node.NodeRoutes(), false)
+				nodeRoutes := node.NodeRoutes()
+				s.herdr, _ = remoteNode(t, nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Add("Server-Timing", `other;desc="private node metadata"`)
+					nodeRoutes.ServeHTTP(w, r)
+					if strings.HasPrefix(r.URL.Path, nodePreviewPath+"/") && r.URL.Query().Get("file") == "large.css" &&
+						w.Header().Get("Content-Encoding") != "gzip" {
+						t.Error("large CSS should be gzipped on the node relay")
+					}
+				}), false)
 			}
 			h := s.Routes()
 			const entry = "~/prototype/report.html"
@@ -137,6 +148,12 @@ func TestScopedHTMLPreview(t *testing.T) {
 			other := requestPreview(t, h, entry, machine, auth, http.StatusOK)
 			if out.URL == other.URL {
 				t.Fatal("minted the same token twice")
+			}
+			css := previewCall(h, http.MethodGet, base+"large.css", "", nil)
+			timings := strings.Join(css.Header().Values("Server-Timing"), ",")
+			if css.Code != http.StatusOK || css.Body.String() != previewTestCSS ||
+				!strings.Contains(timings, "file_read;dur=") || strings.Contains(timings, "private node metadata") {
+				t.Fatalf("scoped CSS response: %d, %d bytes, timings %q", css.Code, css.Body.Len(), timings)
 			}
 
 			for _, asset := range []struct{ name, contentType, body string }{
