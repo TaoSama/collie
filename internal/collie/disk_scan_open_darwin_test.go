@@ -108,3 +108,26 @@ func TestDiskPendingOpensFollowDescriptorLimit(t *testing.T) {
 		}
 	}
 }
+
+// A slow open that ran out of descriptors stops forking and is retried, like
+// one that failed inline, instead of being reported unreadable.
+func TestDiskScanRetriesSlowOpenOutOfDescriptors(t *testing.T) {
+	home := t.TempDir()
+	writeDiskFixture(t, home, "app/Data/file", "plain/file")
+	slowDiskOpen(t, "Data", diskSlowOpen)
+	diskOpenMu.Lock()
+	diskOpenFails["Data"] = unix.EMFILE
+	diskOpenMu.Unlock()
+	t.Cleanup(func() {
+		diskOpenMu.Lock()
+		delete(diskOpenFails, "Data")
+		diskOpenMu.Unlock()
+	})
+	report, err := scanDisk(t.Context(), home, []diskRoot{{home, "personal"}}, func(diskReport) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Files != 2 || report.Skipped != 0 {
+		t.Fatalf("files=%d skipped=%d unreadable=%v", report.Files, report.Skipped, report.Unreadable)
+	}
+}

@@ -337,7 +337,7 @@ func (w *diskWalk) tick() {
 // up once the walk is canceled, and an abandoned walk hands any slot back.
 func (w *diskWalk) acquire() {
 	t := w.task
-	if t == nil || t.slots == nil {
+	if t == nil || t.slots == nil || t.held() {
 		return
 	}
 	for {
@@ -367,6 +367,12 @@ func (w *diskWalk) release() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.dropSlotLocked()
+}
+
+func (t *diskTask) held() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.holding
 }
 
 func (t *diskTask) dropSlotLocked() {

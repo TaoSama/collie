@@ -13,7 +13,7 @@
 - **每个目录的 open 次数是第一成本。** 不要每批都从根把祖先目录逐级重开一遍（这一项曾占 78% 的时间）。darwin 用 `fcntl(F_GETPATH)` 比对内核记录的当前路径，对不上才逐级重开（`internal/collie/disk_scan_read_darwin.go`）。
 - **吞吐靠并发数**，worker 数在 `disk_scan_read_*.go` 里按平台设置。
 - **一个大根会拖住整次扫描**。之前 `~/Library/Containers` 单个 job 就跑了 19.5 秒，其余 job 7 秒就扫完了。有空闲槽时把子目录 fork 出去，父目录读完自己的列表后再 join（`internal/collie/disk_scan_fork.go`）。helper 定期发布部分合计，父目录在等待 join 时继续采样，所以进度和截止时的回退快照都包含还没 join 的子树。
-- **描述符按 walker 数 × 目录深度增长。** launchd 给的软限制是 256、硬限制不限。Go 运行时在启动时会把软限制提到 `kern.maxfilesperproc`（macpro 上为 184320，已实测），不需要自己再调。如果硬限制本身很低，`diskScanSlots` 按限制减少 walker 数。open 返回 EMFILE 时停止 fork，先 join 当前目录的 fork 再重试。
+- **描述符按 walker 数 × 目录深度增长。** launchd 给的软限制是 256、硬限制不限。Go 运行时在启动时会把软限制提到 `kern.maxfilesperproc`（macpro 上为 184320，已实测），不需要自己再调。如果硬限制本身很低，`diskScanSlots` 按限制减少 walker 数。open 返回 EMFILE 时停止 fork，先 join 当前目录的 fork 再重试。慢 open 的 helper 遇到 EMFILE 时也停止 fork，等拿到槽位（说明有 walker 扫完、还回了描述符）后从根重开一次。
 - 用 getattrlistbulk 一次取回名字和分配大小，就不用逐个文件 stat。压缩文件、dataless 占位文件和 firmlink 仍走 fstatat，结果与 stat 一致（`internal/collie/disk_bulk_darwin.go`）。
 - dataless 目录（被 iCloud 或其他文件提供者移出的目录）不要打开：读它的目录项会让提供者把内容下载回来。
 
