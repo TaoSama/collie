@@ -128,13 +128,17 @@ func TestLaunchAgentChecksExplicitDirectory(t *testing.T) {
 	}
 
 	for i, tc := range []struct {
-		name, cwd, result string
-		status            int
+		name, kind, cwd, result string
+		status                  int
 	}{
-		{"missing", "removed-worktree", "目录不存在", 400},
-		{"permission", denied, "没有权限进入目录", 400},
-		{"empty", "", s.home, 200},
-		{"present", "project", repo, 200},
+		{"missing", "claude", "removed-worktree", "目录不存在", 400},
+		{"permission", "claude", denied, "没有权限进入目录", 400},
+		{"empty", "claude", "", s.home, 200},
+		{"present", "claude", "project", repo, 200},
+		{"rehome", "claude", "/Users/collie-nobody/project", repo, 200},
+		{"rehome-missing", "claude", "/Users/collie-nobody/removed-worktree", filepath.Join(s.home, "removed-worktree"), 400},
+		{"shell-missing", "shell", "removed-worktree", "目录不存在", 400},
+		{"shell-rehome", "shell", "/Users/collie-nobody/project", repo, 200},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.name == "permission" && os.Geteuid() == 0 {
@@ -142,7 +146,7 @@ func TestLaunchAgentChecksExplicitDirectory(t *testing.T) {
 			}
 			calls := f.count("workspace.create")
 			body, err := json.Marshal(map[string]any{
-				"kind": "claude", "name": tc.name, "cwd": tc.cwd, "require_cwd": true,
+				"kind": tc.kind, "name": tc.name, "cwd": tc.cwd, "require_cwd": true,
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -166,36 +170,48 @@ func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
 		t.Fatal(err)
 	}
 	node := &Server{home: t.TempDir(), node: true}
-	var paths []string
+	legacy := http.NewServeMux()
+	legacy.HandleFunc("POST /api/agents", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]string{"pane_id": "legacy-pane"})
+	})
 	for _, tc := range []struct {
-		machine, want string
-		handler       http.Handler
-		status        int
+		name, cwd, endpoint, wantPath, want string
+		handler                             http.Handler
+		status                              int
 	}{
-		{"node", "目录不存在", node.NodeRoutes(), 400},
-		{"offline", "不在线", nil, 503},
-		{"older", "需要更新 Collie", http.NewServeMux(), 502},
+		{"node", "project", "/api/agents", nodeLaunchAgentPath, "目录不存在", node.NodeRoutes(), 400},
+		{"remote-hub", "project", nodeLaunchAgentPath, nodeLaunchAgentPath, "目录不存在", node.NodeRoutes(), 400},
+		{"offline", "project", "/api/agents", "", "不在线", nil, 503},
+		{"older", "project", "/api/agents", nodeLaunchAgentPath, "需要更新 Collie", legacy, 502},
+		{"older-home", "~", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
+		{"older-blank", "", "/api/agents", "/api/agents", "legacy-pane", legacy, 200},
+		{"business-not-found", "project", "/api/agents", nodeLaunchAgentPath, "workspace not found", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			writeJSON(w, 404, map[string]string{"error": "workspace not found"})
+		}), 404},
 	} {
-		if tc.handler != nil {
-			s.herdr.attach(&Machine{ID: tc.machine, Online: true, client: &http.Client{
-				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					paths = append(paths, r.URL.Path)
-					w := httptest.NewRecorder()
-					tc.handler.ServeHTTP(w, r)
-					return w.Result(), nil
-				}),
-			}})
-		}
-		req := httptest.NewRequest("POST", "/api/agents", strings.NewReader(
-			`{"kind":"claude","cwd":"project","require_cwd":true,"machine":"`+tc.machine+`"}`))
-		w := httptest.NewRecorder()
-		s.routed(s.launchAgent)(w, req)
-		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
-			t.Errorf("%s: status = %d, body = %s", tc.machine, w.Code, w.Body)
-		}
-	}
-	if len(paths) != 2 || paths[0] != nodeLaunchAgentPath || paths[1] != nodeLaunchAgentPath {
-		t.Errorf("forwarded paths = %v", paths)
+		t.Run(tc.name, func(t *testing.T) {
+			var path string
+			if tc.handler != nil {
+				s.herdr.attach(&Machine{ID: tc.name, Online: true, client: &http.Client{
+					Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+						path = r.URL.Path
+						w := httptest.NewRecorder()
+						tc.handler.ServeHTTP(w, r)
+						return w.Result(), nil
+					}),
+				}})
+			}
+			body, err := json.Marshal(map[string]any{"kind": "claude", "cwd": tc.cwd, "machine": tc.name, "require_cwd": true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest("POST", tc.endpoint, bytes.NewReader(body))
+			w := httptest.NewRecorder()
+			s.routed(s.launchAgent)(w, req)
+			if path != tc.wantPath || w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
+				t.Errorf("path = %q, status = %d, body = %s", path, w.Code, w.Body)
+			}
+		})
 	}
 	if f.count("workspace.create") != 0 {
 		t.Fatal("started a workspace on the hub")

@@ -189,7 +189,12 @@
       if (r.hub) throw new Error(`${r.hub.name} 不认这个浏览器了，在「设备」里重新添加它`);
       showLogin(); throw new Error("unauthorized");
     }
-    if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code });
+    if (!res.ok) {
+      const missingRoute = !res.headers.get("Content-Type")?.startsWith("application/json") &&
+        (res.status === 404 || res.status === 405);
+      throw Object.assign(new Error(data.error || (missingRoute && opts.missingRouteMessage) || res.statusText),
+        { status: res.status, code: data.code });
+    }
     return r.hub ? tagIds(data, r.hub.key) : data;
   }
   async function readProgressFrames(body, progress, incomplete = "会话记录没有读完，请重试") {
@@ -9425,6 +9430,17 @@
   let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
   let fvCur = null, rvCur = null;
   const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
+  function relativeFilePath(source, path) {
+    const parts = source.split("/");
+    parts.pop();
+    const root = parts.shift();
+    for (const part of path.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+      else if (part !== ".." || root === "~") parts.push(part);
+    }
+    return root + "/" + parts.join("/");
+  }
   const wideFileHash = (path, machine, handoff = null, sameMachine = false) => {
     const q = new URLSearchParams({ path });
     if (machine || (machine === "" && (sameMachine || handoff || HTML_EXT.test(path)))) q.set("machine", machine);
@@ -9611,7 +9627,7 @@
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size <= FILE_DL_MAX;
     const wHref = feedbackFileLink(path, f.machine || "", sameMachine);
-    fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
+    fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false, sameMachine };
     if (isHTML) {
       const cur = fvCur, { text, version } = await readQuoteFile(f);
       if (seq !== fileSeq) return;
@@ -9794,7 +9810,7 @@
     $(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
     $(".qt-to span", quoteTargetRow).textContent = t?.name || "选择会话";
     $(".qt-n", quoteTargetRow).innerHTML = list.length ? `已引用 <b>${currentCount}</b> 段${list.length > currentCount ? `（共 ${list.length} 段）` : ""}` : "";
-    $("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine);
+    $("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
     fileQuotes.mark(cur, list);
   }
   const feedbackFileLink = (path, machine, sameMachine = false) => wideFileHash(path, machine,
@@ -10807,7 +10823,7 @@
       if (a.dataset.relativeFile) {
         const wide = !!a.closest("#rv-body"), source = wide ? rvCur : fvCur;
         if (!source) return;
-        const path = source.path.slice(0, source.path.lastIndexOf("/") + 1) + a.dataset.relativeFile;
+        const path = relativeFilePath(source.path, a.dataset.relativeFile);
         if (wide) {
           captureViewScroll();
           location.hash = wideFileHash(path, source.machine, wideFeedback.from ? wideFeedback : null, true);
@@ -10858,11 +10874,14 @@
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, origin, relative } = {}) {
     clearTimeout(paneTimer);
-    fileEntry = { path, machine, origin, relative };
+    const previous = $("#app").classList.contains("has-file") && history.state?.file;
+    const replace = !relative && previous;
+    const start = fromHistory ? history.state.file.start ?? navCur
+      : previous?.start ?? (replace ? navCur : navCur + 1);
+    fileEntry = { path, machine, origin, relative, start };
     if (!fromHistory) {
-      if (!relative && $("#app").classList.contains("has-file") && history.state?.file) {
-        history.replaceState({ ...history.state, file: fileEntry }, "");
-      } else layerStep({ file: fileEntry });
+      if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
+      else layerStep({ file: fileEntry });
       fileIdx = navCur; fileShut = -1;
     }
     if (!roomFor("file", 360)) dismissRun();
@@ -10883,27 +10902,38 @@
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     }, 360);
   }
-  // Closing it by hand takes back its step in history.
-  function dismissFile() {
-    if (history.state?.file && navCur === fileIdx) { history.back(); return; }
+  // The back button and system gesture step through linked files. Close and
+  // Escape dismiss the whole viewer in one action.
+  function dismissFile(back = false) {
+    if (history.state?.file && navCur === fileIdx) {
+      if (back) history.back();
+      else history.go(fileEntry.start - navCur - 1);
+      return;
+    }
     closeFilePane();
-    fileShut = fileIdx;
+    fileShut = fileEntry.start;
     if (history.state?.file) history.replaceState({ ...history.state, file: undefined }, "");
   }
   // After going back or forward: closed when back before the step that
   // opened it; opened again going forward onto that step.
   function syncFile() {
     let f = history.state?.file;
-    if (f && navCur === fileShut) { history.replaceState({ ...history.state, file: undefined }, ""); f = ""; }
+    if (typeof f === "string") f = { path: f };
+    if (f && (f.start ?? navCur) === fileShut) {
+      history.replaceState({ ...history.state, file: undefined }, "");
+      f = null;
+    }
     const open = $("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
-    if (typeof f === "string") f = { path: f };
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || (f.scrollTop != null && navCur !== fileIdx)) {
       fileIdx = navCur;
       openFile(f.path, true, f);
     }
   }
-  pane.addEventListener("click", (e) => { if (e.target.closest("[data-fv-close]")) dismissFile(); });
+  pane.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-fv-close]");
+    if (button) dismissFile(button.classList.contains("fv-back"));
+  });
   document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
   let fileDragW = 0;
   dragGrip($("#fv-grip"), {
@@ -11902,7 +11932,7 @@
   const nameInput = $("#l-name");
   let nameTouched = false;
 
-  let launchModels, launchInfo, launchKey;
+  let launchModels, launchInfo, launchKey, launchOpen = 0, launchEdit = 0;
   let pickMachine = "";
   const launchKind = () => $("input[name=kind]:checked")?.value;
 
@@ -11935,9 +11965,10 @@
     const ready = Promise.all([modelsFor(kind, machine), aliasesOn(machine)]).then(([info, aliases]) => {
       if (launchModels !== ready || launchKind() !== kind || pickMachine !== machine) return;
       launchInfo = info;
-      const list = aliasesOfKind(aliases, kind), a = list.find((x) => x.name === aSel.value);
-      aSel.innerHTML = aliasOpts(list, a?.name || "");
-      aSel.hidden = list.length === 0;
+      const list = aliasesOfKind(aliases, kind), selected = keptAlias(aliases, list, aSel.value);
+      const a = list.find((x) => x.name === selected) || (selected ? { name: selected } : null);
+      aSel.innerHTML = aliasOpts(list, selected);
+      aSel.hidden = list.length === 0 && !selected;
       syncPick(aSel);
       const effort = useAliasEffort ? a?.effort || "" : eSel.value;
       if (followAlias(mSel, a, info)) {
@@ -12014,6 +12045,7 @@
     suggestName();
   });
   function openLauncher({ machine, prompt = "" } = {}) {
+    launchOpen++;
     nameTouched = false;
     $("#launch-error").textContent = "";
     $("#l-prompt").value = prompt;
@@ -12061,11 +12093,13 @@
     cwdInput.value = up;
     browse(up);
   });
+  $("#launch-form").addEventListener("change", () => launchEdit++);
   $("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
     const kind = launchKind(), machine = pickMachine, shell = kind === "shell";
-    const body = { kind, cwd: cwdInput.value.trim(), machine };
+    const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
+    const opening = launchOpen, edit = launchEdit;
     const go = $("#launch-go");
     if (go.disabled) return;
     go.disabled = true; go.textContent = shell ? "打开中…" : "启动中…";
@@ -12074,11 +12108,15 @@
       if (!shell) {
         const alias = $("#l-alias").value;
         const model = $("#l-model").value, effort = $("#l-effort").value;
-        Object.assign(body, { require_cwd: !!body.cwd, name: nameInput.value.trim(), prompt: $("#l-prompt").value, model: "", effort: "", alias: "" });
+        Object.assign(body, { name: nameInput.value.trim(), prompt: $("#l-prompt").value, model: "", effort: "", alias: "" });
         if (alias || model || effort) {
           const ready = launchInfo?.error ? refreshLaunchModels() : launchModels;
           await ready;
-          if (!sheet.open || ready !== launchModels || machine !== pickMachine || kind !== launchKind()) return;
+          if (!sheet.open || opening !== launchOpen) return;
+          if (edit !== launchEdit || ready !== launchModels || machine !== pickMachine || kind !== launchKind() ||
+              body.cwd !== cwdInput.value.trim() || body.name !== nameInput.value.trim() || body.prompt !== $("#l-prompt").value) {
+            throw new Error("启动选项已更改，请确认后重新启动");
+          }
           if (launchInfo.error) throw new Error("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message);
           if (alias !== $("#l-alias").value || !alias && (model !== $("#l-model").value || effort !== $("#l-effort").value)) {
             throw new Error("所选模型或档位在这台电脑上不可用，请重新选择");
@@ -12086,7 +12124,11 @@
           Object.assign(body, { model: $("#l-model").value, effort: $("#l-effort").value, alias });
         }
       }
-      const r = await api("/api/agents", { body });
+      const hub = hubOf(machine);
+      const checkedHub = hub && body.cwd && body.cwd !== "~";
+      const r = await api(checkedHub ? "/api/agents/launch" : "/api/agents", {
+        body, hub: hub || false, missingRouteMessage: checkedHub ? "目标 Collie 需要更新后才能核对启动目录" : "",
+      });
       store.set("kind", body.kind);
       if (body.cwd) {
         const key = recentKey(machine);
