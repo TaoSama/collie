@@ -99,6 +99,9 @@ func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
 }
 
 func (m *ExtManifest) hostCapabilities() []string {
+	if m.hasManagedWebhook() {
+		return []string{extproto.CapManagedWebhook}
+	}
 	if m.ID == larkBotID && m.has(capReceive) && m.has(capSend) && m.has(extproto.CapDecisionRespond) {
 		return []string{extproto.CapDecisionRespond}
 	}

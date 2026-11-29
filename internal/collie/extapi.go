@@ -170,7 +170,11 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 	if err != nil {
-		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		status := http.StatusNotFound
+		if errors.Is(err, errWebhookCleanup) {
+			status = http.StatusConflict
+		}
+		writeJSON(w, status, map[string]any{"error": err.Error()})
 		return
 	}
 	if body.Enabled != nil {

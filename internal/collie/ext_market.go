@@ -357,8 +357,9 @@ func (h *extHost) adopt(m *ExtManifest) {
 	on := h.sets[m.ID].Enabled
 	h.mu.Unlock()
 	if on {
-		h.configure(m.ID, func(x *ExtSetting) { x.Enabled = false })
-		h.configure(m.ID, func(x *ExtSetting) { x.Enabled = true })
+		if _, err := h.configureWithRestart(m.ID, true, func(*ExtSetting) {}); err != nil {
+			log.Printf("ext %s: restart after install: %v", m.ID, err)
+		}
 	}
 }
 

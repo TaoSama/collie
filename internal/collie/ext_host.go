@@ -224,6 +224,14 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 		h.mu.Unlock()
 		return before, fmt.Errorf("先选它运行在哪台电脑：它只能在一台电脑上运行")
 	}
+	if before.Enabled && !x.Enabled && m.hasManagedWebhook() {
+		run := h.runs[id]
+		h.mu.Unlock()
+		if err := run.cleanupWebhook(); err != nil {
+			return before, err
+		}
+		h.mu.Lock()
+	}
 	x.Config = m.configWithDefaults(x.Config)
 	if m.Runtime.Builtin == "wechat" {
 		x.Config[wechatConversationNameKey] = m.wechatConversationName(x.Config)
@@ -377,7 +385,9 @@ func (r *extRun) session(ctx context.Context) error {
 		cfg[k] = v
 	}
 	for k, v := range r.h.configSecrets(r.man.ID) {
-		cfg[k] = v // to the program, never into the hub's database
+		if p, ok := r.man.Configuration.propertyOK(k); ok && p.Secret {
+			cfg[k] = v // to the program, never into the hub's database
+		}
 	}
 	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities()})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
@@ -573,6 +583,8 @@ func (r *extRun) handle(ctx context.Context, method string, params json.RawMessa
 		return struct{}{}, r.h.delivered(r, d)
 	case extproto.MDecisionRespond:
 		return r.respondDecision(ctx, params)
+	case extproto.MWebhookEndpoint:
+		return r.webhookEndpoint(params)
 	case extproto.MChannelReceive:
 		if !r.man.has(capReceive) {
 			return struct{}{}, nil // it said it doesn't: Collie reads its archive instead
@@ -695,8 +707,12 @@ func (h *extHost) view(id string) extView {
 	if routerDefault {
 		v.Setting.Machine = h.sp.routerOn()
 	}
-	for k := range h.configSecrets(id) {
-		v.Secrets = append(v.Secrets, k)
+	if v.Manifest != nil {
+		for k := range h.configSecrets(id) {
+			if p, ok := v.Manifest.Configuration.propertyOK(k); ok && p.Secret {
+				v.Secrets = append(v.Secrets, k)
+			}
+		}
 	}
 	sort.Strings(v.Secrets)
 	if id == featureUsage && v.Setting.Enabled && h.s != nil {

@@ -100,6 +100,7 @@ COLLIE_HOME/ext/<id>/
 | `login` | `connector.login.step`、`connector.logout` | 扫码登录 |
 | `archive` | `connector.archive.changes` | Collie 主动拉新消息（收到 `connector.changed` 后拉） |
 | `receive` | 扩展调用 `channel.receive` | 扩展主动推新消息 |
+| `managed_webhook` | `webhook.endpoint`、`connector.webhook.cleanup` | GitHub 扩展管理仓库 webhook |
 | `actions` | `connector.actions.do` | 用扩展的动作发消息（`send_action` 指定动作名） |
 | `send` | `channel.send` | 用通道发消息 |
 | `interest` | `channel.interest` | 接收「哪些会话在等结果」（微信续期提醒用） |
@@ -201,9 +202,14 @@ COLLIE_HOME/ext/<id>/
 | `connector.secrets.load` | `{contribution}` | `{data?}`：上次存的 base64 |
 | `connector.secrets.save` | `{contribution, data}` | `{}`。在扩展所在的电脑上写 `secrets.json`，不经过 hub |
 | `connector.secrets.delete` | `{contribution}` | `{}` |
+| `webhook.endpoint` | `{login, team_ids?}` | `{url, secret}`。Hub 只向声明了 `managed_webhook` 的 GitHub 扩展授予该能力。没有配置公网 HTTPS `--url` 时返回 `not_ready`。`login` 与团队 ID 来自扩展当前登录账号，用于过滤评审请求 |
 | `channel.receive` | `{contribution, message:{id, text, chat_id, chat?, chat_kind?, sender?, sender_name?, owner?, muted?, folded?, chat_tags?, chat_avatar?, at_me?, mention?, thread?, at?, quote?, images?, files?, unsupported?, preview?, view?}}` | `{}`。`muted`：这个会话在原应用里设了免打扰（不知道就不写），Collie 不为它提醒，未读数照常显示但用灰色。`folded`：在原应用的会话列表里被折叠了，收件箱不列出它。`chat_avatar`：会话的头像，一个 https 地址，主机必须在清单的 `permissions.network` 里；hub 去取并缓存一天（`COLLIE_HOME/cache/avatars/`），页面经 `/api/inbox/avatar` 向 hub 要，浏览器不直连原应用的 CDN。`at_me`：别人在这条消息里 @ 了你或 @所有人，收件箱的「@我」据此列出未读的会话。`chat_tags`：会话在种类之外的身份（例如项目工具为某个缺陷建的群），供 `x-hide` 的 `tag:` 规则使用；知道才写，Collie 记下最近一次写的。`mention`：本人在消息里真的 @ 了自己（扩展已经把这个 @ 从 `text` 里去掉），和触发词一样算请求。`thread`：群里自成一段对话的话题；有它时，这条请求进 `ext:<id>:<chat_id>#<thread>` 线程，有自己的专属 agent，回复挂在这个话题的请求下。私聊不带。同一个 `id` 只收一次，所以失败可以重试；Collie 暂时连不上时回 `hub_unavailable`，扩展应自己保留消息并稍后重试 |
 | 事件 `connector.changed` | `{contribution, scope: inbox\|chats\|status\|outbox}` | 有新消息或状态变了；有 `archive` 能力时 Collie 收到就去拉。最多每 3 秒一次 |
 | 请求 `channel.delivery` | `{contribution, ref, state: sent\|deferred\|uncertain\|failed\|expired, message_id?, reason?}` | 一次发送最后怎样了。Collie 保存成功后回 `{}`，扩展在收到应答前保留回执；Collie 也接受旧版的单向事件。`uncertain` 表示可能已发出，**不会再重发** |
+
+声明 `managed_webhook` 的扩展在 `initialize.hub.capabilities` 中确认授权后调用 `webhook.endpoint`，将 `url` 和 `secret` 分别传给 GitHub 的 webhook 配置。回调 URL 不含凭证。`secret` 只经扩展协议传输，用于核验原始请求体的 `X-Hub-Signature-256`，不能写入日志或状态。Hub 停用或卸载扩展前调用 `connector.webhook.cleanup`。扩展应停止同步并删除其管理的仓库 hook，完成后返回 `{}`，失败时返回可重试错误，Hub 会保留扩展供下次清理。
+
+托管 webhook 只将明确配置的仓库中勾选的 `issues.opened` 与请求登录账号本人或其团队评审的 `pull_request.review_requested` 入队。`labeled`、`synchronize` 等后续动作只确认接收，避免同一事项的更新重复打扰 Router。事件来源是 `webhook:github`，使用现有来源策略和 `X-GitHub-Delivery` 去重。已有手工 webhook 路由继续独立工作。
 
 ### 3.5 发送的幂等规则（所有扩展都必须遵守）
 

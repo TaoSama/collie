@@ -120,9 +120,10 @@ type extProc struct {
 
 func extKey(h extStartHeader) string {
 	b, _ := json.Marshal(struct {
-		M *ExtManifest
-		C map[string]any
-	}{h.Manifest, h.Config})
+		M            *ExtManifest
+		C            map[string]any
+		Capabilities []string `json:",omitempty"`
+	}{h.Manifest, h.Config, h.HostCapabilities})
 	return sha256Hex(b)
 }
 
