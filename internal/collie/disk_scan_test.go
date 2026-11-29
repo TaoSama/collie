@@ -1,12 +1,9 @@
 package collie
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -100,7 +97,7 @@ func TestDiskScanDeadline(t *testing.T) {
 	}
 }
 
-func TestDiskScanNodeStreamsAndKeepsLatest(t *testing.T) {
+func TestDiskScanHubRetainsPrivateSafeReportPerPairing(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".credentials")
 	if err := os.Mkdir(dir, 0o700); err != nil {
@@ -109,78 +106,82 @@ func TestDiskScanNodeStreamsAndKeepsLatest(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "sensitive-file"), []byte("fixture"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	srv := (&Server{home: home, node: true}).NodeRoutes()
-	assertRedacted := func(body []byte) {
+	node := httptest.NewServer((&Server{home: home, node: true}).NodeRoutes())
+	defer node.Close()
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	srv := &Server{auths: newAuth(db, "test"), herdr: newHerdr("", "hub", t.TempDir())}
+	device := Device{ID: "test-node", Kind: "machine", Hash: "first", CreatedAt: time.Now()}
+	srv.auths.devices[device.Hash] = &device
+	path := diskScanPath + "?machine=" + device.ID
+
+	run := func(handler http.HandlerFunc, method string) *httptest.ResponseRecorder {
 		t.Helper()
-		if bytes.Contains(body, []byte(".credentials")) || bytes.Contains(body, []byte("sensitive-file")) {
+		response := httptest.NewRecorder()
+		handler(response, httptest.NewRequest(method, path, nil))
+		if bytes.Contains(response.Body.Bytes(), []byte(".credentials")) || bytes.Contains(response.Body.Bytes(), []byte("sensitive-file")) {
 			t.Fatal("disk response includes a credential path")
 		}
+		return response
 	}
-	response := httptest.NewRecorder()
-	srv.ServeHTTP(response, httptest.NewRequest(http.MethodPost, diskScanPath, nil))
+	get := func() *httptest.ResponseRecorder { return run(srv.getDiskScan, http.MethodGet) }
+	post := func() *httptest.ResponseRecorder { return run(srv.startDiskScan, http.MethodPost) }
+	if response := get(); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "null" {
+		t.Fatalf("empty report: %d %s", response.Code, response.Body)
+	}
+	srv.herdr.attach(&Machine{ID: device.ID, Online: true, diagnostics: true})
+	if response := post(); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "old_node") {
+		t.Fatalf("diagnostics-only node: %d %s", response.Code, response.Body)
+	}
+	client := &http.Client{Transport: diagnosticTestTransport(func(r *http.Request) (*http.Response, error) {
+		r.URL.Host = strings.TrimPrefix(node.URL, "http://")
+		return node.Client().Transport.RoundTrip(r)
+	})}
+	machine := &Machine{ID: device.ID, Online: true, diskScan: true, client: client}
+	srv.herdr.attach(machine)
+	response := post()
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" {
-		t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
+		t.Fatalf("scan: %d %s", response.Code, response.Body)
 	}
-	assertRedacted(response.Body.Bytes())
-	var final diskReport
-	lines := bufio.NewScanner(response.Body)
-	lines.Buffer(make([]byte, 4096), 1<<20)
-	for lines.Scan() {
-		if err := json.Unmarshal(lines.Bytes(), &final); err != nil {
-			t.Fatal(err)
+	decoder := json.NewDecoder(response.Body)
+	var frame diskScanFrame
+	if err := decoder.Decode(&frame); err != nil || frame.Progress == nil {
+		t.Fatalf("first progress frame: %+v, %v", frame, err)
+	}
+	for frame.Report == nil {
+		frame = diskScanFrame{}
+		if err := decoder.Decode(&frame); err != nil {
+			t.Fatalf("missing final sample: %v", err)
 		}
 	}
-	if err := lines.Err(); err != nil {
-		t.Fatal(err)
+	finished := frame.Report
+	if finished.Total == 0 || finished.At.IsZero() {
+		t.Fatalf("incomplete final sample: %+v", finished)
 	}
-	if final.At.IsZero() || final.Total == 0 {
-		t.Fatalf("missing final sample: %+v", final)
+	srv.herdr.detach(device.ID, machine)
+	if response := post(); response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "offline") {
+		t.Fatalf("offline scan: %d %s", response.Code, response.Body)
 	}
-	cached := httptest.NewRecorder()
-	srv.ServeHTTP(cached, httptest.NewRequest(http.MethodGet, diskScanPath, nil))
-	assertRedacted(cached.Body.Bytes())
-	var result struct{ Report diskReport }
-	if err := json.Unmarshal(cached.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if !result.Report.At.Equal(final.At) || result.Report.Total != final.Total {
-		t.Fatalf("last result %+v differs from final sample %+v", result.Report, final)
-	}
-}
 
-func TestDiskScanHubCachesFinalFrame(t *testing.T) {
-	srv := &Server{}
-	input := "{\"progress\":{\"at\":\"2026-11-29T00:00:00Z\",\"total\":200}}\n" +
-		"{\"at\":\"2026-11-29T00:00:00Z\",\"total\":200,\"timed_out\":true}\n"
-	body := srv.captureDiskReport(io.NopCloser(strings.NewReader(input)), "node")
-	var read bytes.Buffer
-	buf := make([]byte, 9)
-	for {
-		n, err := body.Read(buf)
-		read.Write(buf[:n])
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
+	// A fresh hub with the same database can read the sample without a node.
+	srv = &Server{auths: newAuth(db, "test"), herdr: newHerdr("", "hub", t.TempDir())}
+	srv.auths.devices[device.Hash] = &device
+	response = get()
+	var retained diskReport
+	if err := json.Unmarshal(response.Body.Bytes(), &retained); err != nil || !retained.At.Equal(finished.At) || retained.Total != finished.Total {
+		t.Fatalf("retained report: %+v, %v", retained, err)
 	}
-	if err := body.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if read.String() != input {
-		t.Fatal("forwarded stream changed")
-	}
-	response := httptest.NewRecorder()
-	if !srv.writeCachedDiskReport(response, httptest.NewRequest(http.MethodGet, diskScanPath, nil), "node", diskScanPath) {
-		t.Fatal("scan result not kept by hub")
-	}
-	var result struct{ Report diskReport }
-	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	if result.Report.Total != 200 || !result.Report.TimedOut {
-		t.Fatalf("hub did not retain the final frame: %+v", result.Report)
+
+	srv.auths.remove(device.ID)
+	replacement := device
+	replacement.Hash = "second"
+	replacement.CreatedAt = device.CreatedAt.Add(time.Second)
+	srv.auths.devices[replacement.Hash] = &replacement
+	if response := get(); response.Code != http.StatusOK || strings.TrimSpace(response.Body.String()) != "null" {
+		t.Fatalf("new pairing inherited a report: %d %s", response.Code, response.Body)
 	}
 }
 

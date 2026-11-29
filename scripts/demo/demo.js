@@ -73,6 +73,40 @@
     return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });
   }
 
+  // Sample data for the on-demand disk scan in the browser-only demo.
+  const diskReports = new Map();
+  function demoDiskScan(machine) {
+    const home = machine === "macbook" ? "/Users/alex" : "/home/alex";
+    const gib = (value) => value * 2 ** 30;
+    const folder = (name, parent, gb, days, children) => ({
+      name, path: parent + "/" + name, bytes: gib(gb), dir: true,
+      modified: Math.floor(now / 1000) - days * 86400, children,
+    });
+    const workspaces = home + "/Workspaces";
+    const project = (name, modules, build) => folder(name, workspaces, modules + build, 1, [
+      folder("node_modules", workspaces + "/" + name, modules, 3),
+      folder("build", workspaces + "/" + name, build, 1),
+    ]);
+    const group = (category, children) => ({ category, bytes: children.reduce((total, item) => total + item.bytes, 0), children });
+    return {
+      at: new Date().toISOString(), elapsed_ms: 900, home, total: gib(460), used: gib(396), writable: gib(58), files: 182406,
+      groups: [
+        group("personal", [
+          folder("Workspaces", home, 133, 1, [project("shop-web", 21, 13), project("shop-api", 18, 19), project("old-projects", 26, 18),
+            project("collie", 11, 7)]),
+          folder("Downloads", home, 34, 3), folder("Movies", home, 27, 232),
+          folder("Pictures", home, 19, 34), folder("Documents", home, 18, 1), folder("Archive", home, 6, 382),
+        ]),
+        group("cache", [folder("DerivedData", home + "/Library/Developer/Xcode", 24, 14),
+          folder("Caches", home + "/Library", 21, 1), folder(".npm", home, 9.8, 3), folder("mod", home + "/go/pkg", 7.4, 7),
+          folder("Homebrew", home + "/Library/Caches", 5.6, 30), folder("ms-playwright", home + "/.cache", 3.1, 60),
+          folder("pip", home + "/.cache", 3.1, 90)]),
+        group("appdata", [folder("Containers", home + "/Library", 32, 0), folder("sessions", home + "/.codex", 14, 0)]),
+        group("apps", [folder("Xcode.app", home + "/Applications", 12, 30), folder("Docker.app", home + "/Applications", 10, 16)]),
+      ],
+    };
+  }
+
   // ───────────────────────────── the scene
   const machines = [
     { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, agents: ["claude", "codex", "agy"] },
@@ -1105,11 +1139,26 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (machine === "studio") return json({ code: "offline", error: "电脑离线，现在测不了" }, 409);
       return streamDemoDiagnostics(machine, init.signal);
     }
+    if (p === "/api/disk-scan") {
+      const machine = q.get("machine") || "";
+      if (method !== "POST") return json(diskReports.get(machine) || null);
+      const report = demoDiskScan(machine);
+      const encode = (frame) => new TextEncoder().encode(JSON.stringify(frame) + "\n");
+      return new Response(new ReadableStream({
+        async start(controller) {
+          controller.enqueue(encode({ progress: { ...report, groups: report.groups.slice(0, 1), files: 34102 } }));
+          await wait(900);
+          diskReports.set(machine, report);
+          controller.enqueue(encode({ report }));
+          controller.close();
+        },
+      }), { headers: { "Content-Type": "application/x-ndjson" } });
+    }
     if (p === "/api/sysmon") return json(demoSysmon(q.get("machine") || "", Number(q.get("since") || 0)));
     if (p === "/api/devices") return json({
       devices: [
-        { id: "macbook", kind: "machine", diagnostics: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
-        { id: "studio", kind: "machine", diagnostics: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
+        { id: "macbook", kind: "machine", diagnostics: true, disk_scan: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+        { id: "studio", kind: "machine", diagnostics: true, disk_scan: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
         { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],

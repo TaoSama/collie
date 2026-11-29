@@ -1,42 +1,153 @@
 package collie
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"log"
 	"net/http"
-	"sync"
-	"sync/atomic"
 	"time"
 )
 
-const diskScanPath = "/api/disk-scan"
+const (
+	diskScanPath       = "/api/disk-scan"
+	nodeDiskScanPath   = "/api/node/disk-scan"
+	nodeDiskScanHeader = "X-Collie-Disk-Scan"
+	diskScanKey        = "disk-scan:"
+	diskNodeGrace      = 4 * time.Second
+)
 
 type diskScanResult struct {
 	report diskReport
 	err    error
 }
 
-type diskScanState struct {
-	running atomic.Bool
-	last    atomic.Pointer[diskReport]
-	remote  sync.Map // machine ID -> *atomic.Pointer[diskReport], for an offline node
+type diskScanFrame struct {
+	Progress *diskReport `json:"progress,omitempty"`
+	Error    string      `json:"error,omitempty"`
+	Report   *diskReport `json:"report,omitempty"`
 }
 
 func (s *Server) getDiskScan(w http.ResponseWriter, r *http.Request) {
-	writeDiskReport(w, s.diskScan.last.Load())
-}
-
-func writeDiskReport(w http.ResponseWriter, report *diskReport) {
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]*diskReport{"report": report})
+	device, ok := s.machineReportDevice(r)
+	if !ok {
+		machineReportError(w, 404, "找不到这台电脑", "unknown_machine")
+		return
+	}
+	var report diskReport
+	found, err := s.loadMachineReport(r.Context(), machineReportKey(diskScanKey, device), &report)
+	if err != nil {
+		log.Printf("disk scan: read report: %v", err)
+		machineReportError(w, 500, "读不到上次扫描结果", "")
+		return
+	}
+	if !found {
+		writeJSON(w, 200, nil)
+		return
+	}
+	writeJSON(w, 200, report)
 }
 
 func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
-	if !s.diskScan.running.CompareAndSwap(false, true) {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "这台电脑正在扫描，请稍后重试"})
+	device, ok := s.machineReportDevice(r)
+	if !ok {
+		machineReportError(w, 404, "找不到这台电脑", "unknown_machine")
+		return
+	}
+	if _, running := s.diskScanRuns.LoadOrStore(device.ID, true); running {
+		diskScanBusy(w)
+		return
+	}
+	defer s.diskScanRuns.Delete(device.ID)
+	persist := func(report diskReport) error {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 3*time.Second)
+		defer cancel()
+		return s.saveMachineReport(ctx, device, machineReportKey(diskScanKey, device), report)
+	}
+	if device.ID == "" {
+		s.streamDiskScan(w, r, persist)
+		return
+	}
+	machine, err := s.herdr.machine(device.ID)
+	if err != nil {
+		machineReportError(w, 409, "电脑离线，现在扫不了", "offline")
+		return
+	}
+	if !machine.diskScan {
+		machineReportError(w, 409, "这台电脑的 Collie 还不会扫描目录", "old_node")
+		return
+	}
+	s.relayDiskScan(w, r, machine, persist)
+}
+
+func (s *Server) relayDiskScan(w http.ResponseWriter, r *http.Request, machine *Machine, persist func(diskReport) error) {
+	ctx, cancel := context.WithTimeout(r.Context(), diskScanLimit+diskNodeGrace)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://node"+nodeDiskScanPath, nil)
+	if err != nil {
+		log.Printf("disk scan: build node request: %v", err)
+		machineReportError(w, 500, "无法发起节点扫描", "")
+		return
+	}
+	resp, err := machine.client.Do(req)
+	if err != nil {
+		machineReportError(w, 502, "节点没有回应扫描请求", "")
+		return
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotFound:
+		machineReportError(w, 409, "这台电脑的 Collie 还不会扫描目录", "old_node")
+		return
+	case http.StatusConflict:
+		diskScanBusy(w)
+		return
+	case http.StatusOK:
+	default:
+		machineReportError(w, 502, "节点无法开始扫描", "")
+		return
+	}
+	send, err := machineReportFrames(w)
+	if err != nil {
+		log.Printf("disk scan: start node report: %v", err)
+		return
+	}
+	decoder := json.NewDecoder(resp.Body)
+	for {
+		var frame diskScanFrame
+		if err := decoder.Decode(&frame); err != nil {
+			if r.Context().Err() == nil {
+				sendDiskFrame(r, send, diskScanFrame{Error: "节点扫描中断，请重新扫描"})
+			}
+			return
+		}
+		if frame.Report != nil {
+			sendDiskResult(r, send, *frame.Report, persist)
+			return
+		}
+		if !sendDiskFrame(r, send, frame) || frame.Error != "" {
+			return
+		}
+	}
+}
+
+func (s *Server) nodeDiskScan(w http.ResponseWriter, r *http.Request) {
+	s.streamDiskScan(w, r, nil)
+}
+
+func diskScanBusy(w http.ResponseWriter) {
+	machineReportError(w, 409, "这台电脑正在扫描，请稍后重试", "running")
+}
+
+func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist func(diskReport) error) {
+	if !s.diskScanRunning.CompareAndSwap(false, true) {
+		diskScanBusy(w)
+		return
+	}
+	send, err := machineReportFrames(w)
+	if err != nil {
+		s.diskScanRunning.Store(false)
+		log.Printf("disk scan: start report: %v", err)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), diskScanLimit)
@@ -44,8 +155,8 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 	progress := make(chan diskReport, 1)
 	done := make(chan diskScanResult, 1)
 	last := diskReport{At: time.Now(), Home: s.home}
-	// Keep one walker per machine even if a syscall on the home filesystem
-	// is still returning after the request deadline.
+	// A syscall stalled on the home filesystem may outlive the HTTP request.
+	// Keep one walker per machine until the syscall returns.
 	go func() {
 		report, err := scanDisk(ctx, s.home, diskRoots(s.home), func(p diskReport) {
 			select {
@@ -53,39 +164,22 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 			}
 		})
-		s.diskScan.running.Store(false)
+		s.diskScanRunning.Store(false)
 		done <- diskScanResult{report, err}
 	}()
 
-	w.Header().Set("Content-Type", "application/x-ndjson")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Accel-Buffering", "no")
-	enc := json.NewEncoder(w)
-	controller := http.NewResponseController(w)
-	send := func(frame any) bool {
-		if err := enc.Encode(frame); err != nil {
-			log.Printf("collie: send disk scan: %v", err)
-			return false
-		}
-		if err := controller.Flush(); err != nil {
-			log.Printf("collie: flush disk scan: %v", err)
-			return false
-		}
-		return true
-	}
 	complete := func(result diskScanResult) {
 		if result.err != nil {
-			log.Printf("collie: scan disk: %v", result.err)
-			send(map[string]string{"error": "无法读取这台电脑的磁盘容量"})
+			log.Printf("disk scan: scan filesystem: %v", result.err)
+			sendDiskFrame(r, send, diskScanFrame{Error: "无法读取这台电脑的磁盘容量"})
 			return
 		}
-		retainDiskReport(&s.diskScan.last, &result.report)
-		send(result.report)
+		sendDiskResult(r, send, result.report, persist)
 	}
 	for {
 		select {
 		case last = <-progress:
-			if !send(map[string]diskReport{"progress": last}) {
+			if !sendDiskFrame(r, send, diskScanFrame{Progress: &last}) {
 				return
 			}
 		case result := <-done:
@@ -100,8 +194,28 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Prefer a final sample already queued when the deadline fires. A blocked
-// filesystem call must not extend the request while we wait for a result.
+func sendDiskResult(r *http.Request, send func(any) error, report diskReport, persist func(diskReport) error) {
+	if persist != nil {
+		if err := persist(report); err != nil {
+			log.Printf("disk scan: save report: %v", err)
+			sendDiskFrame(r, send, diskScanFrame{Error: "磁盘扫描结果保存失败"})
+			return
+		}
+	}
+	sendDiskFrame(r, send, diskScanFrame{Report: &report})
+}
+
+func sendDiskFrame(r *http.Request, send func(any) error, frame diskScanFrame) bool {
+	if err := send(frame); err != nil {
+		if r.Context().Err() == nil {
+			log.Printf("disk scan: send report: %v", err)
+		}
+		return false
+	}
+	return true
+}
+
+// Prefer a final sample already queued when the deadline fires.
 func diskResultAtDeadline(done <-chan diskScanResult, progress <-chan diskReport, last diskReport) diskScanResult {
 	select {
 	case result := <-done:
@@ -115,62 +229,4 @@ func diskResultAtDeadline(done <-chan diskScanResult, progress <-chan diskReport
 	last.Elapsed = diskScanLimit.Milliseconds()
 	last.TimedOut = true
 	return diskScanResult{report: last}
-}
-
-func retainDiskReport(slot *atomic.Pointer[diskReport], report *diskReport) {
-	for {
-		last := slot.Load()
-		if (last != nil && last.At.After(report.At)) || slot.CompareAndSwap(last, report) {
-			return
-		}
-	}
-}
-
-func (s *Server) writeCachedDiskReport(w http.ResponseWriter, r *http.Request, machine, path string) bool {
-	if path == diskScanPath && r.Method == http.MethodGet {
-		if slot, ok := s.diskScan.remote.Load(machine); ok {
-			if report := slot.(*atomic.Pointer[diskReport]).Load(); report != nil {
-				writeDiskReport(w, report)
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func (s *Server) captureDiskReport(body io.ReadCloser, machine string) io.ReadCloser {
-	slot, _ := s.diskScan.remote.LoadOrStore(machine, new(atomic.Pointer[diskReport]))
-	return &diskScanBody{ReadCloser: body, save: func(report *diskReport) {
-		retainDiskReport(slot.(*atomic.Pointer[diskReport]), report)
-	}}
-}
-
-// Keep the final frame at the hub too, so another browser can see it if the
-// node disconnects. Progress frames still stream straight through.
-type diskScanBody struct {
-	io.ReadCloser
-	pending []byte
-	save    func(*diskReport)
-}
-
-func (b *diskScanBody) Read(dst []byte) (int, error) {
-	n, err := b.ReadCloser.Read(dst)
-	chunk := dst[:n]
-	for len(chunk) > 0 {
-		i := bytes.IndexByte(chunk, '\n')
-		if i < 0 {
-			b.pending = append(b.pending, chunk...)
-			break
-		}
-		frame := append(b.pending, chunk[:i]...)
-		if !bytes.HasPrefix(frame, []byte(`{"progress":`)) {
-			var report diskReport
-			if decodeErr := json.Unmarshal(frame, &report); decodeErr == nil && !report.At.IsZero() {
-				b.save(&report)
-			}
-		}
-		b.pending = b.pending[:0]
-		chunk = chunk[i+1:]
-	}
-	return n, err
 }
