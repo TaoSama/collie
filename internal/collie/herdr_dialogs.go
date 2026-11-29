@@ -113,8 +113,12 @@ const (
 	unfoldPoll  = 150 * time.Millisecond
 )
 
-// Claude repaints this line while the same command approval is open.
-var claudeApprovalCountdown = regexp.MustCompile(`(?m)^([ \t]*⚠\x{FE0F}? Claude Code will automatically block this request in )[0-9]+:[0-9]{2}(, to avoid holding up an unattended session[ \t]*)$`)
+// Claude repaints this warning while the approval is open. It can wrap
+// between words, so accept a line break at each space but never a blank line.
+var claudeApprovalCountdown = regexp.MustCompile(strings.ReplaceAll(
+	`(?m)^([\t\x20]*⚠\x{FE0F}? Claude Code will automatically block this request in )(?:[0-9]+:[0-9]{2}|about [0-9]+ (?:minute|second)s?)(, to avoid holding up an unattended session[\t\x20]*)$`,
+	" ", `(?:[ \t]+|[ \t]*\n[ \t]*)`,
+))
 
 var queuedQuestionRe = regexp.MustCompile(`^\?\s+\d+\s+questions?$`)
 
