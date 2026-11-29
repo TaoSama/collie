@@ -7,6 +7,7 @@
   const MAX_BYTES = MAX_MB * 1024 * 1024;
   const LIFETIME = 30 * 60 * 1000;
   const DRAFT_AGE = 14 * 24 * 60 * 60 * 1000;
+  const ORPHAN_GRACE = 24 * 60 * 60 * 1000;
   const DRAFT_COUNT = 50, DRAFT_BYTES = 250 * 1024 * 1024;
   let opening;
 
@@ -22,6 +23,8 @@
         }
         const index = db.createObjectStore("draftIndex");
         db.createObjectStore("composeSession");
+        // Remove this migration after the first release with persisted drafts.
+        // It preserves drafts from builds that used the first share schema.
         if (event.oldVersion === 1) {
           const drafts = request.transaction.objectStore("draftFiles");
           onResult(drafts.openCursor(), function migrate(cursor) {
@@ -139,14 +142,27 @@
   }
   const draftKey = (composer, scope, machine) => JSON.stringify([composer, scope, untangleMachine(machine)]);
   const newID = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), (n) => n.toString(36)).join("-");
-  const emptyDraft = () => ({ text: "", reply: null, files: [] });
+  const emptyDraft = () => ({ text: "", reply: null, files: [], quotes: [] });
+  const hasDraft = (record) => !!(record.text || record.reply || record.files.length || record.quotes?.length);
+  const sameQuote = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const draftQuotesDiffer = (before, after) => before.length !== after.length ||
+    after.some((quote, i) => !sameQuote(before[i], quote));
   const draftMeta = (record) => {
     const bytes = record.text.length * 2 + (record.reply?.text?.length || 0) * 2
+      + (record.quotes?.length ? JSON.stringify(record.quotes).length * 2 : 0)
       + record.files.reduce((n, f) => n + f.file.size + (f.orig?.file.size || 0), 0);
     return { key: record.key, at: record.at, text: !!record.text.trim(), bytes };
   };
   const draftIndex = () => single("draftIndex", "readonly", (s) => s.getAll());
   const getDraft = (key) => single("draftFiles", "readonly", (s) => s.get(key));
+  // A failed or partial session list can omit an active conversation.
+  // Track absence within this page's observations and reset on reappearance.
+  function orphanDeadline(missingSince, key, missing, now) {
+    if (!missing) { missingSince.delete(key); return 0; }
+    const since = missingSince.get(key) ?? now;
+    missingSince.set(key, since);
+    return since + ORPHAN_GRACE;
+  }
   function expiredDrafts(index, canRemove, now = Date.now()) {
     let bytes = index.reduce((total, draft) => total + draft.bytes, 0), count = index.length;
     return index.filter((draft) => canRemove(draft.key)).sort((a, b) => a.at - b.at).filter((draft) => {
@@ -199,10 +215,23 @@
       }
       for (const id of was.keys()) files.delete(id);
     }
+    const quotes = new Map((current.quotes || []).map((q) => [q.id, q]));
+    const previousQuotes = new Map((before.quotes || []).map((q) => [q.id, q]));
+    for (const quote of next.quotes || []) {
+      const old = previousQuotes.get(quote.id), latest = quotes.get(quote.id);
+      if (!old) quotes.set(quote.id, quote);
+      else if (latest && !sameQuote(old, quote)) {
+        const changed = Object.entries(quote).filter(([key, value]) => old[key] !== value);
+        quotes.set(quote.id, { ...latest, ...Object.fromEntries(changed) });
+      }
+      previousQuotes.delete(quote.id);
+    }
+    for (const id of previousQuotes.keys()) quotes.delete(id);
     return {
       text: before.text === next.text ? current.text : mergeText(before.text, next.text, current.text),
       reply: before.reply === next.reply ? current.reply : next.reply,
       files: [...files.values()],
+      quotes: [...quotes.values()],
     };
   }
   function writeDraft(key, session, before, next, filesChanged, legacy = false) {
@@ -210,7 +239,7 @@
       const drafts = store("draftFiles"), index = store("draftIndex");
       onResult(drafts.get(key), (previous) => {
         const draft = legacy && previous?.text ? previous : patchDraft(previous || emptyDraft(), before, next, filesChanged);
-        if (draft.text || draft.reply || draft.files.length) {
+        if (hasDraft(draft)) {
           const record = { ...draft, key, at: Date.now() };
           drafts.put(record, key);
           index.put(draftMeta(record), key);
@@ -232,6 +261,6 @@
 
   globalThis.collieShareStorage = {
     MAX_MB, LIFETIME, shareItems, prune, putShare, getShare, updateShare, deleteShare, epoch, clear,
-    draftKey, untangleMachine, newID, emptyDraft, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, mergeText, patchDraft,
+    draftKey, untangleMachine, newID, emptyDraft, hasDraft, draftQuotesDiffer, draftIndex, draftMeta, getDraft, writeDraft, pruneDrafts, expiredDrafts, orphanDeadline, mergeText, patchDraft,
   };
 })();

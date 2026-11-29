@@ -57,14 +57,15 @@ function composer({
     getElementById: () => null,
     body: { append() {}, classList: { add() {} } },
   };
-  const nodes = new Map([[".cbox", { prepend() {} }], [".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
+  let quoteUI;
+  const nodes = new Map([[".cbox", { prepend(el) { quoteUI = el; } }], [".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
   form.querySelector = (selector) => nodes.get(selector);
   form.append = () => {};
   form.requestSubmit = () => form.emit("submit");
   const configuredHub = { key: "other", url: "https://other.example", token: "test" };
   const hubs = hubReady ? [] : [configuredHub];
   let pane = "A", machine = "node-a", reloads = 0, menu;
-  const photo = defer(), windowEvents = element();
+  const photo = defer(), windowEvents = element(), messages = [];
   const context = vm.createContext({
     form, input, document,
     drawFeedback() {},
@@ -80,7 +81,7 @@ function composer({
     $: (selector) => nodes.get(selector),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
-    fmtSize: String, RETRY_SVG: "", grow() {}, toast() {},
+    fmtSize: String, RETRY_SVG: "", grow() {}, toast: (msg) => messages.push(msg),
     navigator: { userAgent: "Desktop" },
     window: {},
     AbortController, URL, URLSearchParams,
@@ -112,14 +113,14 @@ function composer({
   disk.getDraft = async (key) => readDraft(records, key);
   disk.writeDraft = async (key, _epoch, before, next, filesChanged) => {
     const record = disk.patchDraft(records.get(key) || disk.emptyDraft(), before, next, filesChanged);
-    if (record.text || record.reply || record.files.length) records.set(key, record);
+    if (disk.hasDraft(record)) records.set(key, structuredClone(record));
     else records.delete(key);
     return record;
   };
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, onEmpty, null, scope);", context);
   form._selectDraft?.();
   return {
-    input, box, form,
+    input, box, form, quoteUI, messages,
     loaded: form._selectDraft().loading,
     change(key) { windowEvents.emit("storage", { key: "collie.compose-change", newValue: JSON.stringify({ key }) }); },
     open(id, node) { pane = id; machine = node; return form._selectDraft().loading; },
@@ -401,4 +402,58 @@ test("submit waits for a fresh draft without sending changes the user hasn't see
   form.requestSubmit();
   await flush();
   assert.deepEqual(sent, ["shared while waiting"]);
+});
+
+const sampleQuote = (id) => ({ id, path: "/fixture/report.md", node: "node-a", machine: "node-a", a: 2, b: 3,
+  version: "3f9a1c2", at: "2026-11-29T04:41:00Z", text: "Quoted selection", note: "" });
+
+test("quote-only drafts restore and synchronize notes, concurrent quotes, and removals", async () => {
+  const key = draftKey("composer", "A", "node-a"), records = new Map();
+  const first = composer({ records }), second = composer({ records });
+  await Promise.all([first.loaded, second.loaded]);
+  const a = first.form._selectDraft(), b = second.form._selectDraft();
+  a.quotes.push(sampleQuote("first"));
+  first.form._refreshQuotes(a);
+  await a.writing;
+  first.quoteUI.emit("input", { target: { dataset: { id: "first" }, value: "Preserve my note" } });
+  b.quotes.push(sampleQuote("second"));
+  second.form._refreshQuotes(b);
+  await Promise.all([a.writing, b.writing]);
+  first.change(key);
+  await flush();
+  assert.deepEqual(Array.from(a.quotes, (q) => [q.id, q.note]), [["first", "Preserve my note"], ["second", ""]]);
+
+  const restored = composer({ records });
+  await restored.loaded;
+  assert.match(restored.quoteUI.innerHTML, /Preserve my note/);
+  assert.equal(restored.form._draftInfo("A", "node-a").any, true);
+  restored.quoteUI.emit("click", { target: { closest: () => ({ dataset: { qRemove: "first" } }) } });
+  await restored.form._selectDraft().writing;
+  assert.deepEqual(Array.from(records.get(key).quotes, (q) => q.id), ["second"]);
+});
+
+test("a quote pushed in place during submit requires another confirmation", async () => {
+  const sent = [], refresh = defer();
+  let delayed = false;
+  const { form, input, loaded, change, messages } = composer({
+    readDraft: () => delayed ? refresh.promise : null,
+    send: async (_, ready) => { sent.push(await ready); },
+  });
+  await loaded;
+  input.value = "review";
+  input.emit("input");
+  await form._selectDraft().writing;
+  delayed = true;
+  change(draftKey("composer", "A", "node-a"));
+  form.requestSubmit();
+  const draft = form._selectDraft();
+  draft.quotes.push(sampleQuote("during-submit"));
+  form._refreshQuotes(draft);
+  refresh.resolve(null);
+  await flush();
+  assert.deepEqual(sent, []);
+  assert.deepEqual(messages, ["草稿已更新，请确认后再发"]);
+  form.requestSubmit();
+  await flush();
+  assert.match(sent[0], /Quoted selection/);
 });

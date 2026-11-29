@@ -573,6 +573,11 @@
     });
     ev.onopen = () => $("#conn").className = "conn on";
     ev.onerror = async () => {
+      if (liveEv === ev) {
+        localShareStateReady = false;
+        missingSince.clear();
+        nextDraftPrune = Infinity;
+      }
       $("#conn").className = "conn off";
       try { await api("/api/session"); } catch {}
       // A restart can answer with an error status, which closes the stream
@@ -5731,7 +5736,11 @@
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     let result;
-    try { result = await api("/api/external"); } catch { return; }
+    try { result = await api("/api/external"); } catch {
+      localExtReady = false;
+      for (const key of missingSince.keys()) if (!draftMissingFromLists(key)) missingSince.delete(key);
+      return;
+    }
     ext = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
     localExtReady = true;
     renderExt();
@@ -6074,9 +6083,13 @@
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
     rememberShareTargets(all);
-    const sources = JSON.stringify([localState.ok, localExtReady, state.agents.map((a) => a.pane_id),
+    const sources = JSON.stringify([localState.ok, localShareStateReady, localExtReady, state.agents.map((a) => a.pane_id),
       state.shells.map((a) => a.pane_id), ext.map((e) => e.id), (state.machines || []).map((m) => [m.id, m.online])]);
-    if (sources !== draftSources) { draftSources = sources; scheduleDraftPrune(); }
+    if (sources !== draftSources) {
+      draftSources = sources;
+      for (const key of missingSince.keys()) if (!draftMissingFromLists(key)) missingSince.delete(key);
+      scheduleDraftPrune();
+    }
     const kindOf = (r) => r.bucket === "term" ? "term" : r.kind;
     const nOn = {};
     for (const r of all) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
@@ -9759,6 +9772,8 @@
     const prev = describeFeedback(previous), next = describeFeedback(nextId);
     if (!next) return;
     const from = feedbackDraft(prev), to = feedbackDraft(next);
+    await Promise.all([from?.loading, to?.loading]);
+    if (seq !== fileSeq || feedbackTarget !== previous) return;
     const moved = from?.quotes || [];
     if (moved.length) {
       to.quotes = to.quotes.concat(moved);
@@ -11412,6 +11427,7 @@
   const draftStorage = collieShareStorage;
   const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
   let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
+  // Keep text from preview builds through the first persisted-drafts release.
   async function migrateDraftText() {
     const session = await draftSession;
     if (session == null) return;
@@ -11427,7 +11443,8 @@
   }
   const legacyDrafts = migrateDraftText().catch((err) => console.warn("migrating local drafts:", err));
   let draftIndex = new Map(), draftNotice = 0;
-  let draftPruneTimer, draftSources = "";
+  let draftPruneTimer, draftSources = "", nextDraftPrune = Infinity;
+  const missingSince = new Map();
   const justSavedDrafts = new Set();
   function scheduleDraftPrune(key) {
     if (key) justSavedDrafts.add(key);
@@ -11439,8 +11456,15 @@
         await legacyDrafts;
         const protectedKeys = new Set(justSavedDrafts);
         justSavedDrafts.clear();
-        const removed = await draftStorage.pruneDrafts((key) =>
-          !protectedKeys.has(key) && !justSavedDrafts.has(key) && orphanedDraft(key));
+        const now = Date.now();
+        nextDraftPrune = Infinity;
+        const removed = await draftStorage.pruneDrafts((key) => {
+          const missing = !protectedKeys.has(key) && !justSavedDrafts.has(key) && draftMissingFromLists(key);
+          const due = draftStorage.orphanDeadline(missingSince, key, missing, now);
+          if (due > now) nextDraftPrune = Math.min(nextDraftPrune, due);
+          return due !== 0 && due <= now;
+        });
+        for (const key of removed) missingSince.delete(key);
         if (!removed.length) return;
         await syncDraftIndex();
         sharePicker.refresh();
@@ -11448,7 +11472,7 @@
       } catch (err) { console.warn("clearing expired drafts:", err); }
     }, 250);
   }
-  function orphanedDraft(key) {
+  function draftMissingFromLists(key) {
     const [form, id, node] = JSON.parse(key);
     if (!id || !["composer", "x-composer"].includes(form) || shareHostDown(node)) return false;
     if (node && !state.machines?.some((m) => m.id === node)) return false;
@@ -11467,7 +11491,7 @@
   }
   const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
   const snapshotDraft = (draft) => ({
-    text: draft.text, reply: draft.reply, files: draft.files.map((f) => ({
+    text: draft.text, reply: draft.reply, quotes: draft.quotes.map((q) => ({ ...q })), files: draft.files.map((f) => ({
       ...fileSnapshot(f), id: f.id, stamp: f.stamp, err: f.err, edits: f.edits, orig: f.orig && fileSnapshot(f.orig),
     })),
   });
@@ -11490,18 +11514,23 @@
     };
     const apply = (draft, record, resume) => {
       const filesChanged = draftFilesDiffer(draft.files, record.files);
-      const changed = draft.text !== record.text || !sameDraftReply(draft.reply, record.reply) || filesChanged;
+      const quotes = record.quotes || [], quotesChanged = draftStorage.draftQuotesDiffer(draft.quotes, quotes);
+      const changed = draft.text !== record.text || !sameDraftReply(draft.reply, record.reply) || filesChanged || quotesChanged;
       draft.text = record.text;
       draft.reply = record.reply;
+      if (quotesChanged) draft.quotes = quotes;
       if (filesChanged) fileBox?.restore(draft, record.files, resume);
       draft.baseline = snapshotDraft(draft);
       if (changed) draw(draft);
+      if (quotesChanged) drawFeedback();
     };
     const save = (draft) => {
       if (active === draft && input.value !== draft.text) draft.text = input.value;
       const before = draft.baseline, next = snapshotDraft(draft);
       const filesChanged = draftFilesDiffer(before.files, next.files);
-      if (draftsSignedOut || draft.revoked || (!filesChanged && before.text === next.text && before.reply === next.reply)) return draft.writing;
+      const quotesChanged = draftStorage.draftQuotesDiffer(before.quotes, next.quotes);
+      if (draftsSignedOut || draft.revoked ||
+          (!filesChanged && !quotesChanged && before.text === next.text && before.reply === next.reply)) return draft.writing;
       const version = ++draft.version, sessionPromise = draftSession;
       draft.baseline = next;
       draft.writing = draft.writing.then(async () => {
@@ -11509,13 +11538,13 @@
         if (session == null || draft.revoked) return;
         const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
         if (!record || draft.revoked) return;
-        if (record.text || record.reply || record.files.length) {
+        if (draftStorage.hasDraft(record)) {
           draftIndex.set(draft.key, draftStorage.draftMeta({ ...record, key: draft.key, at: Date.now() }));
         } else draftIndex.delete(draft.key);
         if (draft.version === version && !draft.pending) apply(draft, record, false);
         else if (draft.pending) draft.needsSync = true;
         notifyDraftChange(draft.key);
-        if (filesChanged && next.files.length || (!before.text && !before.reply && !before.files.length)) scheduleDraftPrune(draft.key);
+        if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
       }).catch((err) => console.warn("saving draft:", err));
       return draft.writing;
     };
@@ -11561,9 +11590,7 @@
       if (key == null) {
         for (const draft of drafts.values()) {
           draft.revoked = true;
-          draft.quotes = [];
           apply(draft, draftStorage.emptyDraft(), false);
-          draw(draft);
         }
         drafts.clear();
         active = null;
@@ -11574,10 +11601,11 @@
     });
     const quoteBox = fileQuotes.bindDraft(form, input, selectDraft, {
       name: () => describeFeedback(feedbackContext(form))?.name || "当前会话",
-      changed: drawFeedback, toast, open: (q) => openFile(q.path, false, { machine: q.machine, origin: feedbackContext(form) }),
+      changed: drawFeedback, save, toast, open: (q) => openFile(q.path, false, { machine: q.machine, origin: feedbackContext(form) }),
     });
     form._quoteDrafts = () => drafts.values();
     form._refreshQuotes = (draft, focus) => {
+      save(draft);
       if (draft !== active) return false;
       quoteBox.draw(active);
       if (focus) quoteBox.focus(focus);
@@ -11592,7 +11620,7 @@
       const key = keyOf(id, node), draft = drafts.get(key);
       const stored = draftIndex.get(key);
       const text = !!draft?.text.trim() || !!stored?.text;
-      return { text, any: text || !!draft?.reply || !!draft?.files.length || !!stored };
+      return { text, any: text || !!draft?.reply || !!draft?.files.length || !!draft?.quotes.length || !!stored };
     };
     form._appendShare = async (text, files, node) => {
       const draft = selectDraft();
@@ -11684,10 +11712,15 @@
       if (awaitingSubmit) return;
       const owner = selectDraft();
       if (owner.loading) {
-        const text = input.value, files = owner.files, reply = owner.reply, quotes = owner.quotes;
+        const before = snapshotDraft(owner), text = input.value;
         awaitingSubmit = true;
         try { while (owner.loading) await owner.loading; } finally { awaitingSubmit = false; }
-        if (text !== input.value || files !== owner.files || !sameDraftReply(reply, owner.reply) || quotes !== owner.quotes) return;
+        if (active !== owner || draftsSignedOut || owner.revoked) return;
+        if (text !== input.value || draftFilesDiffer(before.files, owner.files) ||
+            !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes)) {
+          toast("草稿已更新，请确认后再发");
+          return;
+        }
       }
       if (active !== owner || draftsSignedOut || owner.revoked) return;
       const text = input.value, files = owner.files, quotes = owner.quotes;
@@ -12172,6 +12205,8 @@
       signOutVersion++;
       draftNotice++;
       draftIndex.clear();
+      missingSince.clear();
+      nextDraftPrune = Infinity;
       knownShareTargets = [];
       $("#app").hidden = true;
       sharePicker.clear();
@@ -12183,7 +12218,7 @@
     const signing = signOutVersion;
     registerSW();
     draftStorage.prune().catch((err) => console.warn("clearing expired shares:", err));
-    legacyDrafts.then(syncDraftIndex).then(() => sharePicker.refresh());
+    legacyDrafts.then(syncDraftIndex).then(() => sharePicker.refresh()).catch((err) => console.warn("refreshing share drafts:", err));
     stripLarkJumpParams();
     const q = new URLSearchParams(location.search);
     const t = q.get("t"), code = q.get("pair");
@@ -12238,7 +12273,11 @@
     loadHistory();
     // The hub answers the list from its own copy, so this is cheap.
     let tick = 0;
-    extTimer = setInterval(() => { loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
+    extTimer = setInterval(() => {
+      loadExternal();
+      if (++tick % 3 === 0) loadHistory();
+      if (Date.now() >= nextDraftPrune) scheduleDraftPrune();
+    }, 3000);
     offerLocalApp();
     syncPush();
     setTimeout(saveSnap, 5000);

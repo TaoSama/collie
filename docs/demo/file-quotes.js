@@ -239,7 +239,7 @@
     });
   }
 
-  function bindDraft(form, input, active, { name, changed, open, toast }) {
+  function bindDraft(form, input, active, { name, changed, save, open, toast }) {
     const box = document.createElement("div");
     box.className = "qd";
     box.hidden = true;
@@ -272,8 +272,9 @@
       if (e.key === "Enter" && e.target.matches(".qd-note") && !e.isComposing && e.keyCode !== 229) e.preventDefault();
     });
     box.addEventListener("input", (e) => {
-      const q = active().quotes.find((q) => q.id === e.target.dataset.id);
-      if (q) q.note = e.target.value;
+      const owner = active();
+      const q = owner.quotes.find((q) => q.id === e.target.dataset.id);
+      if (q) { q.note = e.target.value; save(owner); }
     });
     box.addEventListener("click", (e) => {
       const owner = active(), btn = e.target.closest("button");
@@ -287,10 +288,12 @@
       if (id === undefined) return;
       const old = owner.quotes;
       owner.quotes = id ? old.filter((q) => q.id !== id) : [];
+      save(owner);
       draw(owner);
       changed();
       if (!id) toast(`已移除 ${old.length} 段引用`, "", { action: { label: "撤销", onClick: () => {
         owner.quotes = old.concat(owner.quotes);
+        save(owner);
         if (active() === owner) draw(owner);
         changed();
       } } });
