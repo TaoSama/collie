@@ -66,7 +66,7 @@
 <!-- ───────────── app ───────────── -->
 <div id="app" class="app" hidden>
 
-  <aside class="side">
+  <aside class="side" id="session-sidebar">
     <header class="side-head">
       <a class="brand" href="#/collie">
         <img src="/icon.svg" alt="">
@@ -132,6 +132,7 @@
     <!-- ── Collie: the super-agent conversation ── -->
     <section class="view" id="v-collie" hidden>
       <header class="d-head">
+        <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表"></button>
         <button type="button" class="icon-btn back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
           <div class="d-name">Collie <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
@@ -200,7 +201,7 @@
         </div>
       </search>
 
-      <div class="crew" id="crew"></div>
+      <div class="crew-strip"><div class="crew" id="crew"></div></div>
 
       <div class="viewer chatbg" tabindex="-1">
         <div class="thread" id="super-thread"></div>

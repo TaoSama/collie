@@ -487,6 +487,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .main { position: relative; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .view { display: flex; flex-direction: column; min-height: 0; flex: 1; padding-top: env(safe-area-inset-top); padding-right: env(safe-area-inset-right); }
 .d-head { display: flex; flex: none; align-items: center; gap: 12px; padding: 12px 16px; border-bottom: var(--bw) solid var(--line); min-height: 61px; }
+.sidebar-toggle { display: none; }
 .back { display: none; margin-left: -6px; }
 #detail .back, #v-ext .back { display: inline-grid; }
 .d-title { flex: 1; min-width: 0; }
@@ -1035,7 +1036,13 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .need:hover .go { color: var(--fg); }
 
 /* crew strip: active workers */
-.crew { display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; border-bottom: var(--bw) solid var(--line); scrollbar-width: none; }
+.crew-strip { position: relative; border-bottom: var(--bw) solid var(--line); }
+.crew-strip:has(.crew:empty) { display: none; }
+.crew-strip:has(.crew[data-more])::after {
+  content: ""; position: absolute; inset: 0 var(--chat-safe-right, 0px) 0 auto; width: 28px;
+  background: linear-gradient(to right, transparent, var(--bg)); pointer-events: none;
+}
+.crew { display: flex; gap: 8px; padding: 10px 16px; overflow-x: auto; scrollbar-width: none; }
 
 /* super-agent history search: zero footprint when closed, floating results */
 .super-search {
@@ -1129,7 +1136,6 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   .super-search, .ss-panel { animation: none; }
 }
 .crew::-webkit-scrollbar { display: none; }
-.crew:empty { display: none; }
 .chip {
   flex: none; display: inline-flex; align-items: center; gap: 8px; padding: 5px 12px 5px 10px;
   border: var(--bw) solid var(--line); border-radius: 999px; font-size: var(--fs-small); white-space: nowrap; text-decoration: none; background: var(--bg);
@@ -1661,7 +1667,7 @@ a.url:hover { text-decoration-color: currentColor; }
   .side-nav .sub, #launch-note { display: none; }
   .kinds { grid-template-columns: repeat(4, 1fr); }
   .side-nav .nav-item { padding-block: 6px; }
-  #v-collie .crew, #router-model { display: none; }
+  #v-collie .crew-strip, #router-model { display: none; }
   .d-head { min-height: 0; padding-block: 6px; }
   .composer textarea { max-height: calc(var(--vh) * .25); }
   .detail:has(#input:focus) .d-head, #v-collie:has(.composer textarea:focus) .d-head { display: none; }
@@ -2422,7 +2428,7 @@ select.picked { display: none; }
   #update-bar { top: calc(env(safe-area-inset-top) + 64px); }
   .auto-body { scroll-padding-bottom: 96px; }
   /* While typing, the strip of running workers gives its room to the chat. */
-  #v-collie:has(.composer textarea:focus) .crew { display: none; }
+  #v-collie:has(.composer textarea:focus) .crew-strip { display: none; }
 }
 @media (max-width: 400px) {
   /* The sidebar row and Collie's settings say where it runs; the context gauge stays. */
@@ -3136,6 +3142,58 @@ select.picked { display: none; }
 }
 @media (max-width: 760px) and (pointer: coarse), (max-height: 500px) and (pointer: coarse) {
   .hs-wrap, .hs-trigger { height: 40px; }
+}
+@media (760px < width <= 1000px) and (height > 500px) {
+  /* Reserve 500px for chat after the right cutout, independently of the
+     saved sidebar width on larger screens. */
+  .app, .app.has-file, .app.has-run {
+    --compact-side-w: clamp(220px, 29vw, 240px);
+    --compact-chat-min: 500px;
+    grid-template-columns: min(var(--compact-side-w), max(0px, 100% - var(--compact-chat-min) - env(safe-area-inset-right))) minmax(0, 1fr);
+  }
+  .side-grip { display: none; }
+  body.show-main:not(.reading-file) .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
+  body.show-main:not(.reading-file) .app.sidebar-collapsed > .side { display: none; }
+  .app.sidebar-collapsed .view:not(#v-collie, .reader-view) { padding-left: env(safe-area-inset-left); }
+  #v-collie .sidebar-toggle, .app.sidebar-collapsed .sidebar-toggle {
+    display: inline-grid; width: 44px; height: 44px;
+  }
+
+  /* The rows span the viewport while their content clears the cutout. */
+  #v-collie { --chat-safe-left: 0px; --chat-safe-right: env(safe-area-inset-right); padding-inline: 0; }
+  .app.sidebar-collapsed #v-collie { --chat-safe-left: env(safe-area-inset-left); }
+  #v-collie .d-head, #v-collie .ss-bar {
+    padding-inline: max(16px, var(--chat-safe-left)) max(16px, var(--chat-safe-right));
+  }
+  #v-collie .d-head { gap: 4px 8px; }
+  #v-collie .d-name { white-space: nowrap; }
+  #v-collie .d-meta { flex-wrap: wrap; gap: 0 8px; }
+  #v-collie .d-meta > .muted { max-width: 100%; }
+  #v-collie .d-meta .ctx-n { display: none; }
+  #v-collie .crew { margin-inline: var(--chat-safe-left) var(--chat-safe-right); }
+  #v-collie .viewer { padding-inline: var(--chat-safe-left) var(--chat-safe-right); }
+  #v-collie .composer {
+    padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--chat-safe-left));
+    padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--chat-safe-right));
+  }
+  #v-collie .ss-panel { inset-inline: max(14px, var(--chat-safe-left)) max(14px, var(--chat-safe-right)); }
+
+  #v-collie .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
+  #v-collie .hdr-slots {
+    position: relative; flex: 1 0 100%; max-width: 100%; order: 10; justify-content: flex-start;
+    padding-top: 4px; border-top: var(--bw) solid var(--line);
+  }
+  #v-collie .hs-wrap { position: static; flex: 1; }
+  #v-collie .hs-desktop { display: none; }
+  #v-collie .hs-trigger { width: 100%; min-height: 36px; padding: 0 4px; }
+  #v-collie .hs-mobile {
+    display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+    font-size: var(--fs-small); text-align: left;
+  }
+  #v-collie .hs-mobile-ico, #v-collie .hs-chev { flex: none; }
+  #v-collie .hs-mobile-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #v-collie .hs-chev { width: 14px; height: 14px; }
+  #v-collie .hs-panel { max-width: 100%; }
 }
 @media (max-width: 410px) {
   .hs-mobile { font-size: var(--fs-tiny); gap: 4px; }

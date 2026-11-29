@@ -973,6 +973,22 @@
   });
   $("#side-grip").addEventListener("dblclick", () => { store.set("sideW", 0); setSideW(0); fitTerm(); });
 
+  const sidebarToggle = $(".sidebar-toggle");
+  const appLayout = $("#app");
+  function setSidebarCollapsed(collapsed) {
+    appLayout.classList.toggle("sidebar-collapsed", collapsed);
+    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+    sidebarToggle.title = collapsed ? "展开会话列表" : "收起会话列表";
+    sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  }
+  sidebarToggle.innerHTML = ico("panel-left");
+  setSidebarCollapsed(store.get("sidebarCollapsed", false) === true);
+  sidebarToggle.addEventListener("click", () => {
+    const collapsed = !appLayout.classList.contains("sidebar-collapsed");
+    setSidebarCollapsed(collapsed);
+    store.set("sidebarCollapsed", collapsed);
+  });
+
   // ───────────────────────────── routing & scroll restoration
   // Track in-app history depth on history.state so the header back button pops
   // back to the exact caller view when available, and falls back inside Collie
@@ -1271,6 +1287,8 @@
     $("#v-ext").hidden = next !== "ext";
     $("#detail").hidden = next !== "pane";
     $("#v-file").hidden = next !== "file";
+    const head = $(".main > .view:not([hidden]) > .d-head");
+    if (head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
     renderSide();
     if (next === "collie") {
       superRead.reopen();
@@ -2730,11 +2748,19 @@
     renderSuperMain(opts);
     renderRun();
   }
+  const crewStrip = $("#crew");
+  function syncCrewOverflow() {
+    const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
+    crewStrip.toggleAttribute("data-more", clientWidth > 0 && scrollWidth - clientWidth - scrollLeft > 1);
+  }
+  crewStrip.addEventListener("scroll", syncCrewOverflow, { passive: true });
+  new ResizeObserver(syncCrewOverflow).observe(crewStrip);
+  document.fonts?.ready.then(syncCrewOverflow);
   function renderSuperMain(opts) {
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const restore = opts?.restore || null;
-    const box = $("#super-thread"), wk = $("#super-working"), crew = $("#crew");
+    const box = $("#super-thread"), wk = $("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
     const holdRestore = !forceBottom && (restore || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -2784,7 +2810,10 @@
       const pane = paneOf(w.name);
       return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(workerStatus(w))}" title="${esc(STATUS_LABEL[workerStatus(w)] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(KIND_LABEL[w.kind] || w.kind)}</span></a>`;
     }).join("");
-    if (crewHTML !== prevCrew) crew.innerHTML = crewHTML;
+    if (crewHTML !== prevCrew) {
+      crew.innerHTML = crewHTML;
+      syncCrewOverflow();
+    }
     renderTaskPanel();
     const banner = $("#receipt-banner");
     const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], esc);
