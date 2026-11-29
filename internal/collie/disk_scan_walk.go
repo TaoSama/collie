@@ -1,0 +1,444 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"io"
+	"io/fs"
+	"log"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	diskScanWorkers = 4
+	diskReadBatch   = 128
+	diskWorkerTick  = 150 * time.Millisecond
+)
+
+var diskCategories = [...]string{"personal", "cache", "appdata", "apps"}
+
+type diskScanScope struct {
+	dir    *os.File
+	dev    uint64
+	roots  map[string]bool
+	mounts diskScanMounts
+
+	mu     sync.Mutex
+	inodes map[uint64]struct{}
+}
+
+type diskJob struct {
+	path      string
+	category  int
+	homeChild bool
+}
+
+type diskUpdate struct {
+	worker int
+	job    diskJob
+	entry  diskEntry
+	counts diskReport
+	done   bool
+}
+
+func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(diskReport)) (diskReport, error) {
+	home = filepath.Clean(home)
+	report := diskReport{At: time.Now(), Home: home}
+	points, err := diskMountPoints()
+	if err != nil {
+		log.Printf("collie: read disk mount points: %v", err)
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return report, err
+	}
+	mounts := diskScanMounts{home: home, realHome: realHome, points: points}
+	mounts.homeMount = mounts.volume(home)
+
+	var st syscall.Statfs_t
+	if err := syscall.Statfs(home, &st); err != nil {
+		return report, err
+	}
+	block := uint64(st.Bsize)
+	report.Total = st.Blocks * block
+	report.Used = (st.Blocks - st.Bfree) * block
+	if st.Bavail > 0 {
+		report.Writable = uint64(st.Bavail) * block
+	}
+	progress(report)
+	if ctx.Err() != nil {
+		report.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+		return report, nil
+	}
+
+	root, err := os.OpenRoot(home)
+	if err != nil {
+		return report, err
+	}
+	defer closeDiskDir(root)
+	dir, err := root.Open(".")
+	if err != nil {
+		return report, err
+	}
+	defer closeDiskDir(dir)
+	var info unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &info); err != nil {
+		return report, err
+	}
+	scope := diskScanScope{
+		dir: dir, dev: uint64(info.Dev), mounts: mounts,
+		roots: make(map[string]bool, len(roots)), inodes: make(map[uint64]struct{}),
+	}
+	for _, root := range roots {
+		scope.roots[root.path] = true
+	}
+	return scope.scan(ctx, report, diskEntryForStat(home, &info), roots, progress), nil
+}
+
+func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
+	jobs := make(chan diskJob)
+	updates := make(chan diskUpdate, diskScanWorkers)
+	var workers sync.WaitGroup
+	workers.Go(func() {
+		defer close(jobs)
+		s.schedule(ctx, home.Path, roots, jobs, updates)
+	})
+	for worker := range diskScanWorkers {
+		workers.Go(func() {
+			for job := range jobs {
+				if ctx.Err() != nil {
+					return
+				}
+				walk := diskWalk{ctx: ctx, scope: s, job: job, next: time.Now().Add(diskWorkerTick)}
+				walk.sample = func() {
+					updates <- walk.update(worker, false)
+				}
+				walk.run()
+				updates <- walk.update(worker, true)
+			}
+		})
+	}
+	go func() {
+		workers.Wait()
+		close(updates)
+	}()
+
+	aggregate := diskAggregate{report: report}
+	if s.roots[home.Path] {
+		aggregate.personal.diskEntry = home
+	}
+	for i, category := range diskCategories {
+		aggregate.groups[i].Category = category
+	}
+	ticker := time.NewTicker(diskScanTick)
+	defer ticker.Stop()
+	ticks, canceled := ticker.C, ctx.Done()
+	firstDirectory := false
+	for {
+		select {
+		case update, ok := <-updates:
+			if !ok {
+				out := aggregate.snapshot(true)
+				out.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
+				return out
+			}
+			aggregate.accept(update)
+			if ticks != nil && !firstDirectory && update.entry.Dir && update.entry.Path != "" && update.entry.Bytes > 0 {
+				firstDirectory = true
+				progress(aggregate.snapshot(false))
+			}
+		case <-ticks:
+			progress(aggregate.snapshot(false))
+		case <-canceled:
+			ticker.Stop()
+			ticks, canceled = nil, nil
+		}
+	}
+}
+
+type diskWalk struct {
+	ctx     context.Context
+	scope   *diskScanScope
+	job     diskJob
+	rootDir *os.File
+	base    string
+	folder  *diskFolder
+	entry   diskEntry
+	counts  diskReport
+	next    time.Time
+	sample  func()
+}
+
+func (w *diskWalk) update(worker int, done bool) diskUpdate {
+	entry := w.entry
+	if w.folder != nil {
+		depth := 1
+		if done {
+			depth = diskMapDepth + 1
+		}
+		entry = w.folder.view(depth)
+	}
+	counts := w.counts
+	counts.Unreadable = slices.Clone(counts.Unreadable)
+	return diskUpdate{worker: worker, job: w.job, entry: entry, counts: counts, done: done}
+}
+
+func diskRelativePath(path, root string) (string, bool) {
+	if path == root {
+		return "", false
+	}
+	return strings.CutPrefix(path, strings.TrimSuffix(root, string(filepath.Separator))+string(filepath.Separator))
+}
+
+func (w *diskWalk) run() {
+	path := w.job.path
+	w.rootDir, w.base = w.scope.dir, w.scope.mounts.home
+	private := privateDiskPath(path)
+	if rel, inside := diskRelativePath(path, w.base); inside {
+		parent, name := filepath.Split(rel)
+		dir, err := openDiskParent(w.rootDir, strings.TrimSuffix(parent, string(filepath.Separator)), w.scope.dev)
+		if err != nil {
+			w.counts.skip(path, err, private)
+			return
+		}
+		if dir != w.rootDir {
+			defer closeDiskDir(dir)
+		}
+		w.visit(dir, name, path, private)
+		return
+	}
+	if w.job.homeChild {
+		return
+	}
+	var info unix.Stat_t
+	err := unix.Lstat(path, &info)
+	if err != nil || !diskIsDir(&info) || uint64(info.Dev) != w.scope.dev {
+		w.counts.skip(path, err, private)
+		return
+	}
+	anchor, err := os.OpenRoot(path)
+	if err != nil {
+		w.counts.skip(path, err, private)
+		return
+	}
+	defer closeDiskDir(anchor)
+	dir, err := anchor.Open(".")
+	if err != nil {
+		w.counts.skip(path, err, private)
+		return
+	}
+	defer closeDiskDir(dir)
+	w.base, w.rootDir = path, dir
+	w.scanDir(dir, path, private, &info)
+}
+
+func (w *diskWalk) visit(parent *os.File, name, path string, private bool) {
+	var info unix.Stat_t
+	if err := unix.Fstatat(int(parent.Fd()), name, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		w.counts.skip(path, err, private)
+		return
+	}
+	if uint64(info.Dev) != w.scope.dev {
+		return
+	}
+	if diskIsDir(&info) {
+		dir, err := openDiskChild(parent, name)
+		if err != nil {
+			w.counts.skip(path, err, private)
+			return
+		}
+		defer closeDiskDir(dir)
+		w.scanDir(dir, path, private, &info)
+	} else if w.job.homeChild && info.Mode&unix.S_IFMT == unix.S_IFREG {
+		w.entry = w.fileEntry(path, &info, private)
+	}
+}
+
+func (w *diskWalk) scanDir(dir *os.File, path string, private bool, info *unix.Stat_t) {
+	stat := diskEntryForStat(path, info)
+	w.folder = &diskFolder{diskEntry: stat, private: private}
+	depth := 0
+	if w.job.homeChild {
+		depth = 1
+	}
+	w.walk(dir, w.folder, depth, uint64(info.Ino))
+}
+
+func (w *diskWalk) walk(dir *os.File, folder *diskFolder, depth int, inode uint64) {
+	if !w.matchDir(dir, folder, inode) {
+		return
+	}
+	for w.ctx.Err() == nil {
+		// Refresh the anchoring once per batch. A descriptor for a directory
+		// moved out of the tree must not keep contributing under its old name.
+		if !w.verifyDir(folder, inode) {
+			return
+		}
+		names, readErr := dir.Readdirnames(diskReadBatch)
+		for _, name := range names {
+			if w.ctx.Err() != nil {
+				return
+			}
+			if time.Now().After(w.next) {
+				w.sample()
+				w.next = time.Now().Add(diskWorkerTick)
+			}
+			path := filepath.Join(folder.Path, name)
+			if w.scope.roots[path] || w.scope.mounts.contains(path) {
+				continue
+			}
+			private := folder.private || privateDiskPath(path)
+			var info unix.Stat_t
+			if err := unix.Fstatat(int(dir.Fd()), name, &info, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				w.counts.skip(path, err, private)
+				continue
+			}
+			if uint64(info.Dev) != w.scope.dev {
+				continue
+			}
+			var entry diskEntry
+			switch info.Mode & unix.S_IFMT {
+			case unix.S_IFDIR:
+				entry = w.walkChild(dir, name, path, folder, private, &info, depth)
+			case unix.S_IFREG:
+				entry = w.fileEntry(path, &info, private)
+			default:
+				continue
+			}
+			folder.collect(entry, private, depth)
+		}
+		if readErr != nil {
+			w.counts.skip(folder.Path, readErr, folder.private)
+			return
+		}
+	}
+}
+
+func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFolder, private bool, info *unix.Stat_t, depth int) diskEntry {
+	next := &diskFolder{diskEntry: diskEntryForStat(path, info), private: private}
+	dir, err := openDiskChild(parent, name)
+	if err != nil {
+		w.counts.skip(path, err, private)
+		return next.entry()
+	}
+	defer closeDiskDir(dir)
+	folder.active = next
+	w.walk(dir, next, depth+1, uint64(info.Ino))
+	folder.active = nil
+	return next.entry()
+}
+
+func (w *diskWalk) matchDir(dir *os.File, folder *diskFolder, inode uint64) bool {
+	var info unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &info); err != nil {
+		w.counts.skip(folder.Path, err, folder.private)
+		return false
+	}
+	return uint64(info.Dev) == w.scope.dev && info.Ino == inode
+}
+
+func (w *diskWalk) verifyDir(folder *diskFolder, inode uint64) bool {
+	rel, descendant := diskRelativePath(folder.Path, w.base)
+	if !descendant {
+		return folder.Path == w.base // Already matched the opened root itself.
+	}
+	dir, err := openDiskParent(w.rootDir, rel, w.scope.dev)
+	if err != nil {
+		w.counts.skip(folder.Path, err, folder.private)
+		return false
+	}
+	defer closeDiskDir(dir)
+	return w.matchDir(dir, folder, inode)
+}
+
+func (w *diskWalk) fileEntry(path string, info *unix.Stat_t, private bool) diskEntry {
+	if !private {
+		w.counts.Files++
+	}
+	if info.Nlink > 1 {
+		count, limit := w.scope.countDiskInode(info.Ino)
+		w.counts.InodeLimit = w.counts.InodeLimit || limit
+		if !count {
+			return diskEntry{}
+		}
+	}
+	entry := diskEntryForStat(path, info)
+	if private {
+		return diskEntry{Bytes: entry.Bytes}
+	}
+	return entry
+}
+
+func (s *diskScanScope) countDiskInode(inode uint64) (count, limit bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, seen := s.inodes[inode]; seen {
+		return false, false
+	}
+	if len(s.inodes) == diskInodeLimit {
+		return false, true
+	}
+	s.inodes[inode] = struct{}{}
+	return true, false
+}
+
+func (r *diskReport) skip(path string, err error, private bool) {
+	if err == nil || errors.Is(err, io.EOF) || errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	r.Skipped++
+	if !private && len(r.Unreadable) < diskErrorPaths {
+		r.Unreadable = append(r.Unreadable, path)
+	}
+}
+
+func diskIsDir(info *unix.Stat_t) bool {
+	return info.Mode&unix.S_IFMT == unix.S_IFDIR
+}
+
+func diskEntryForStat(path string, info *unix.Stat_t) diskEntry {
+	return diskEntry{Name: filepath.Base(path), Path: path, Bytes: uint64(info.Blocks) * 512, Modified: info.Mtim.Sec, Dir: diskIsDir(info)}
+}
+
+// Only names from ReadDir or the fixed root list reach this function.
+func openDiskChild(parent *os.File, name string) (*os.File, error) {
+	fd, err := unix.Openat(int(parent.Fd()), name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), name), nil
+}
+
+func openDiskParent(home *os.File, rel string, device uint64) (*os.File, error) {
+	parent := home
+	for part := range strings.SplitSeq(rel, string(filepath.Separator)) {
+		if part == "" {
+			continue
+		}
+		child, err := openDiskChild(parent, part)
+		if parent != home {
+			closeDiskDir(parent)
+		}
+		if err != nil {
+			return nil, err
+		}
+		var info unix.Stat_t
+		if err := unix.Fstat(int(child.Fd()), &info); err != nil || uint64(info.Dev) != device {
+			closeDiskDir(child)
+			if err != nil {
+				return nil, err
+			}
+			return nil, unix.EXDEV
+		}
+		parent = child
+	}
+	return parent, nil
+}

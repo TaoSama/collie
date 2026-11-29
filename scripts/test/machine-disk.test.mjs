@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = { window: {} };
 vm.runInNewContext(fs.readFileSync(new URL("../../web/machine-disk.js", import.meta.url), "utf8"), context);
-const { squarify, makeTree, topFolders } = context.window.collieMachineDisk;
+const { squarify, makeTree, topFolders, diskView, restoreDiskTrail } = context.window.collieMachineDisk;
 
 test("squarified cells fit landscape and portrait bounds and have proportional area", () => {
   const nodes = [1, 17, 90, 0, 48, 115, 6].map((bytes) => ({ bytes }));
@@ -91,4 +91,34 @@ test("tile categories refine scan groups and classify only named paths", () => {
   assert.deepEqual(kinds(appdata.children[0]), ["appdata", "other"]);
   assert.equal(appdata.category, "appdata");
   assert.equal(remainder.tileCategory, "other");
+});
+
+test("a scan keeps its last clickable report and exposes the live preview when available", () => {
+  const report = { total: 100, groups: [{ children: [{ dir: true, path: "/home/last" }] }] };
+  const progress = { total: 100, groups: [{ children: [{ dir: true, path: "/home/new" }] }] };
+  const summary = { total: 100, groups: [] };
+  const scan = { scanning: true, report, showPrevious: true };
+  assert.equal(diskView({ ...scan, progress: summary }).report, report);
+  assert.equal(Boolean(diskView({ ...scan, progress: summary }).canSwitch), false);
+  assert.equal(diskView({ ...scan, progress }).report, report);
+  assert.equal(diskView({ ...scan, progress }).canSwitch, true);
+  assert.equal(diskView({ ...scan, progress, showPrevious: false }).report, progress);
+  assert.equal(diskView({ scanning: true, progress }).report, progress);
+  assert.equal(diskView({ scanning: false, report }).report, report);
+});
+
+test("updating a directory preview follows stable paths and recovers the nearest available level", () => {
+  const entry = (path, children = []) => ({ name: path.split("/").at(-1), path, children, bytes: 4 });
+  const project = entry("/home/projects", [entry("/home/projects/item")]);
+  const sample = (children) => makeTree({ used: 40, groups: [{ category: "personal", bytes: 32, children }] });
+  const previous = sample([project]);
+  const trail = [previous, previous.children[0], previous.children[0].children[0]];
+  const selection = trail.at(-1).children[0];
+  const next = sample([entry("/home/new"), project]);
+  const restored = restoreDiskTrail(next, trail, selection);
+  assert.equal(restored.stack.at(-1), next.children[0].children[1]);
+  assert.equal(restored.selected, restored.stack.at(-1).children[0]);
+  const shorter = restoreDiskTrail(sample([entry("/home/new")]), trail, selection);
+  assert.equal(shorter.stack.length, 2);
+  assert.equal(shorter.selected, null);
 });

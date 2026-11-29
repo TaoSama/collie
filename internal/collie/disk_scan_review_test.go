@@ -7,9 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestDiskScanKeepsSensitiveDirectoryBytesAnonymous(t *testing.T) {
@@ -29,11 +30,11 @@ func TestDiskScanKeepsSensitiveDirectoryBytesAnonymous(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, name := range []string{file, dir} {
-			info, err := os.Stat(name)
-			if err != nil {
+			var info unix.Stat_t
+			if err := unix.Lstat(name, &info); err != nil {
 				t.Fatal(err)
 			}
-			protectedBytes += newDiskEntry(name, info).Bytes
+			protectedBytes += diskEntryForStat(name, &info).Bytes
 		}
 	}
 
@@ -72,20 +73,23 @@ func TestDiskScanKeepsSensitiveDirectoryBytesAnonymous(t *testing.T) {
 		t.Fatalf("anonymous buckets total %d, want at least %d", got, protectedBytes)
 	}
 
-	w := diskWalker{
-		report:     diskReport{Home: home},
-		categories: []diskGroup{{Category: "personal"}},
-		current: &diskFolder{diskEntry: diskEntry{Path: home}, active: &diskFolder{
-			private:   true,
-			diskEntry: diskEntry{Path: filepath.Join(home, ".ssh"), Bytes: 4096},
-			active:    &diskFolder{private: true, diskEntry: diskEntry{Path: "private-filename", Bytes: 8192}},
-		}},
+	private := &diskFolder{private: true, diskEntry: diskEntry{Path: filepath.Join(home, ".ssh"), Bytes: 4096},
+		active: &diskFolder{private: true, diskEntry: diskEntry{Path: "private-filename", Bytes: 8192}},
 	}
-	w.skip(filepath.Join(home, ".ssh/private-filename"), fs.ErrPermission, true)
-	progress := w.snapshot()
+	w := diskWalk{folder: private, job: diskJob{homeChild: true}}
+	w.counts.skip(filepath.Join(home, ".ssh/private-filename"), fs.ErrPermission, true)
+	update := w.update(0, false)
+	assertAnonymous(update.entry)
+	a := diskAggregate{groups: [len(diskCategories)]diskGroup{{Category: "personal"}}}
+	a.accept(update)
+	progress := a.snapshot(false)
 	assertAnonymous(progress)
-	if got := anonymous(progress.Groups[0].diskEntry); got != 12288 || progress.Skipped != 1 || len(progress.Unreadable) != 0 {
+	if progress.Groups[0].Bytes != 12288 || progress.Files != 0 || progress.Skipped != 1 || len(progress.Unreadable) != 0 {
 		t.Fatalf("unexpected active scan: %+v", progress)
+	}
+	a.accept(w.update(0, true))
+	if out := a.snapshot(true); out.Groups[0].Bytes != 12288 || anonymous(out.Groups[0].diskEntry) != 12288 {
+		t.Fatalf("unexpected final scan: %+v", out)
 	}
 }
 
@@ -109,27 +113,28 @@ func TestDiskScanSkipsKnownMountBeforeReading(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer closeDiskDir(root)
-	info, err := root.Stat(".")
+	dir, err := root.Open(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := diskWalker{
-		ctx: t.Context(), dev: uint64(info.Sys().(*syscall.Stat_t).Dev), next: time.Now().Add(time.Minute),
-		mounts:     diskScanMounts{home: home, realHome: realHome, points: map[string]bool{realHome: true, filepath.Join(realHome, "mount"): true}},
-		categories: []diskGroup{{Category: "personal"}, {Category: "cache"}},
-		report:     diskReport{Home: home},
+	defer closeDiskDir(dir)
+	var info unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &info); err != nil {
+		t.Fatal(err)
 	}
-	w.mounts.homeMount = w.mounts.volume(home)
-	w.scanRoot(root, diskRoot{home, "personal"})
-	w.scanRoot(root, diskRoot{filepath.Join(home, "mount"), "cache"})
+	mounts := diskScanMounts{home: home, realHome: realHome, points: map[string]bool{realHome: true, filepath.Join(realHome, "mount"): true}}
+	mounts.homeMount = mounts.volume(home)
+	roots := []diskRoot{{home, "personal"}, {filepath.Join(home, "mount"), "cache"}}
+	scope := diskScanScope{dir: dir, dev: uint64(info.Dev), mounts: mounts, roots: map[string]bool{home: true, roots[1].path: true}}
+	report := scope.scan(t.Context(), diskReport{At: time.Now(), Home: home}, diskEntryForStat(home, &info), roots, func(diskReport) {})
 	var named []string
-	for _, entry := range w.categories[0].Children {
+	for _, entry := range report.Groups[0].Children {
 		if entry.Path != "" {
 			named = append(named, entry.Name)
 		}
 	}
-	if w.report.Files != 1 || len(named) != 1 || named[0] != "normal" || w.categories[1].Bytes != 0 {
-		t.Fatalf("mount contributed scan entries: %+v", w.categories)
+	if report.Files != 1 || len(named) != 1 || named[0] != "normal" || len(report.Groups) != 1 {
+		t.Fatalf("mount contributed scan entries: %+v", report.Groups)
 	}
 }
 
@@ -152,16 +157,16 @@ func TestDiskScanDeadlinePrefersQueuedFinalSample(t *testing.T) {
 }
 
 func TestDiskScanBoundsHardLinkTable(t *testing.T) {
-	w := diskWalker{inodes: make(map[uint64]struct{})}
+	scope := diskScanScope{inodes: make(map[uint64]struct{})}
 	for i := uint64(0); i < diskInodeLimit; i++ {
-		if !w.countDiskInode(i) {
+		if count, limited := scope.countDiskInode(i); !count || limited {
 			t.Fatalf("new inode %d was skipped before the limit", i)
 		}
 	}
-	if w.countDiskInode(1) || w.report.InodeLimit {
+	if count, limited := scope.countDiskInode(1); count || limited {
 		t.Fatal("duplicate inode should be skipped without reaching the limit")
 	}
-	if w.countDiskInode(diskInodeLimit) || !w.report.InodeLimit || len(w.inodes) != diskInodeLimit {
+	if count, limited := scope.countDiskInode(diskInodeLimit); count || !limited || len(scope.inodes) != diskInodeLimit {
 		t.Fatal("new inode past the limit should stay uncounted and mark the sample partial")
 	}
 }
