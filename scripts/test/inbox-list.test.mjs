@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const code = readFileSync(new URL("../../web/inbox-list.js", import.meta.url), "utf8");
 
-function fixture() {
+function fixture({ sending, committing, drawing } = {}) {
   const timers = new Map(), notices = [], sent = [], listeners = new Map();
   const data = { convs: [{ id: "chat", ext: "wechat", last_at: "old", unread: 1, app_unread: 1 }] };
   let next = 0;
@@ -20,9 +20,12 @@ function fixture() {
     querySelector: () => null,
   }, {
     data: () => data,
-    api: async (_path, { body }) => { sent.push(body.if_current); },
-    commit: async (_, change) => { data.convs[0] = change(data.convs[0]); },
-    draw() {},
+    api: sending || (async (_path, { body }) => { sent.push(body.if_current); }),
+    commit: async (_, change) => {
+      if (committing) await committing;
+      data.convs[0] = change(data.convs[0]);
+    },
+    draw: drawing || (() => {}),
     toast: (_, _kind, opts) => {
       const notice = { action: opts?.action, closed: false };
       notices.push(notice);
@@ -78,3 +81,38 @@ for (const action of ["present", "read", "pointermove"]) {
     assert.equal(f.sent[0].unread, 2);
   });
 }
+
+test("opening applies the read acknowledgement while a stale list request finishes", async () => {
+  let finishList, didDraw;
+  const drawn = new Promise((resolve) => { didDraw = resolve; });
+  const f = fixture({
+    sending: async () => ({ conv: { id: "chat", last_at: "old", unread: 0 } }),
+    committing: new Promise((resolve) => { finishList = resolve; }),
+    drawing: didDraw,
+  });
+  const saving = f.list.seen("chat");
+  await drawn;
+  assert.equal(f.data.convs[0].unread, 1);
+  assert.equal(f.list.present(f.data).convs[0].unread, 0);
+  finishList();
+  await saving;
+  assert.equal(f.data.convs[0].unread, 0);
+});
+
+test("an older read acknowledgement preserves newly unread messages", async () => {
+  let confirmRead;
+  const f = fixture({ sending: () => new Promise((resolve) => { confirmRead = resolve; }) });
+  const saving = f.list.seen("chat");
+  // Some feeds update their unread count before repairing the last message preview.
+  f.data.convs[0] = { ...f.data.convs[0], unread: 2, app_unread: 2 };
+  confirmRead({ conv: { id: "chat", last_at: "old", unread: 0 } });
+  await saving;
+  assert.equal(f.list.present(f.data).convs[0].unread, 2);
+});
+
+test("a failed read acknowledgement leaves unread state available for retry", async () => {
+  const f = fixture({ sending: async () => { throw new Error("connection interrupted"); } });
+  await f.list.seen("chat");
+  assert.equal(f.list.present(f.data).convs[0].unread, 1);
+  assert.equal(f.notices.length, 1);
+});

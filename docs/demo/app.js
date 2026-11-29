@@ -3869,7 +3869,7 @@
   let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
   const inboxList = collieInboxList.bind($("#auto-body"), {
     data: () => autoData.inbox, api, toast,
-    draw: () => { if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox); },
+    draw: (fromPoll = false) => { if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, fromPoll); },
     commit: async (id, change) => {
       if (autoInflight.inbox) {
         try { await autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
@@ -3902,7 +3902,7 @@
     topicScroll: () => { inboxNeedTop = true; inboxNeedBottom = false; },
     topicChanged: (threadID, fromHistory) => {
       if (threadID && !inboxTopicContext) {
-        inboxParentScroll = captureInboxTopicFeed($("#inbox-detail .lark-topic-feed"));
+        inboxParentScroll = captureInboxMessagePosition($("#inbox-detail .lark-topic-feed"));
       }
       switchInboxTopic(threadID);
       inboxNeedTop = true;
@@ -3974,16 +3974,16 @@
       ...inboxLark.opts(),
     };
   }
-  function captureInboxTopicFeed(msgs) {
+  function captureInboxMessagePosition(msgs) {
     if (!msgs) return null;
     const scrollTop = msgs.scrollTop;
-    if (!scrollTop) return { scrollTop };
+    if (!scrollTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
     const edge = msgs.getBoundingClientRect().top;
     const anchor = [...msgs.children].find((row) => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
     return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
       : { scrollTop };
   }
-  function restoreInboxTopicFeed(msgs, place) {
+  function restoreInboxMessagePosition(msgs, place) {
     const anchor = place.anchorId && msgs.querySelector(`[data-msg-id="${CSS.escape(place.anchorId)}"]`);
     if (anchor) {
       msgs.scrollTop += anchor.getBoundingClientRect().top - msgs.getBoundingClientRect().top - place.offset;
@@ -4002,7 +4002,7 @@
       inboxParentScroll = null;
       inboxNeedTop = inboxNeedBottom = false;
       if (inboxUnread) inboxUnread.jump = false;
-      restoreInboxTopicFeed(msgs, returning);
+      restoreInboxMessagePosition(msgs, returning);
     } else if (unread) {
       inboxUnread.jump = false;
       inboxNeedTop = inboxNeedBottom = false;
@@ -4010,13 +4010,11 @@
     } else if (inboxNeedTop) {
       inboxNeedTop = false;
       msgs.scrollTop = 0;
-    } else if (topicFeed && previous.feed) {
-      restoreInboxTopicFeed(msgs, previous.feed);
-    } else if (inboxNeedBottom || previous.atBottom) {
+    } else if (inboxNeedBottom || (!topicFeed && previous.atBottom)) {
       inboxNeedBottom = false;
       msgs.scrollTop = msgs.scrollHeight;
-    } else {
-      msgs.scrollTop = previous.top;
+    } else if (previous.position) {
+      restoreInboxMessagePosition(msgs, previous.position);
     }
   }
   function syncConvJumps() {
@@ -4031,8 +4029,9 @@
       const hasUnread = inboxUnread && inboxUnread.conv === inboxCur && inboxUnread.count > 0 && anchor;
       if (!hasUnread) { up.hidden = true; }
       else {
-        const anchorTop = anchor.offsetTop - msgs.offsetTop;
-        up.hidden = anchorTop >= msgs.scrollTop + 12;
+        const box = msgs.getBoundingClientRect(), marker = anchor.getBoundingClientRect();
+        up.hidden = marker.bottom > box.top && marker.top < box.bottom;
+        up.classList.toggle("below", marker.top >= box.bottom);
       }
     }
   }
@@ -4049,7 +4048,7 @@
   }
   function openInboxConv(id, pushStep = true) {
     inboxList.cancelRead(id);
-    const prevConv = (autoData.inbox?.convs || []).find((x) => x.id === id);
+    const prevConv = inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id);
     const hadUnread = prevConv?.unread > 0 ? prevConv.unread : 0;
     const switching = id !== inboxCur;
     inboxCur = id;
@@ -4090,7 +4089,7 @@
       if (narrow() && history.state?.inboxTopic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
-    api("/api/inbox/conv", { body: { id, seen: true } }).catch(() => {});
+    inboxList.seen(id);
   }
   function refreshInboxAfterBlur(e) {
     const dock = e.target.closest(".conv-dock");
@@ -4317,7 +4316,7 @@
         redrawHooks(restore);
         return;
       }
-      drawAuto(r, restore, true);
+      drawAuto(tab === "inbox" ? autoData.inbox : r, restore, true);
       if (tab === "settings") api("/api/super/lark?fresh").then((l) => { autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {
@@ -4388,8 +4387,7 @@
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
         atBottom: msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48,
-        top: msgs?.scrollTop || 0,
-        feed: !dOpts.topicRoot && msgs?.classList.contains("lark-topic-feed") ? captureInboxTopicFeed(msgs) : null,
+        position: captureInboxMessagePosition(msgs),
       };
       if (redrawList) {
         // The list keeps its place while it shows the same channel, filter and query.
@@ -5417,7 +5415,7 @@
       const anchor = msgs?.querySelector("[data-unread-anchor]");
       if (msgs && anchor) {
         const targetTop = inboxUnreadTop(msgs, anchor);
-        msgs.scrollTo({ top: targetTop, behavior: "smooth" });
+        msgs.scrollTo({ top: targetTop, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
         const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
         if (firstMsg) { firstMsg.classList.add("flash"); setTimeout(() => firstMsg.classList.remove("flash"), 1600); }
         setTimeout(syncConvJumps, 360);
@@ -5427,7 +5425,10 @@
     if (b.hasAttribute("data-conv-jump-bottom")) {
       const msgs = $("#inbox-detail .conv-msgs");
       if (msgs) {
-        msgs.scrollTo({ top: b.classList.contains("lark-topic-latest") ? 0 : msgs.scrollHeight, behavior: "smooth" });
+        msgs.scrollTo({
+          top: b.classList.contains("lark-topic-latest") ? 0 : msgs.scrollHeight,
+          behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
+        });
         setTimeout(syncConvJumps, 360);
       }
       return;

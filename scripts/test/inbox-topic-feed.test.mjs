@@ -28,7 +28,7 @@ function mockTopicGroup() {
       at: new Date(Date.UTC(2026, 10, i < 10 ? 27 : 28, 8, i)).toISOString(),
       sender_name: "示例成员 " + (i % 3 + 1),
       sender: "example-" + i % 3,
-      ...(kind === "topic" ? { thread_id: "thread-" + i } : {}),
+      ...(kind === "topic" ? { thread_id: "thread-" + i, subscribed: i === 12, view: { title: "示例话题 " + i } } : {}),
       ...(["recalled", "system"].includes(kind) ? { view: { kind, nodes: [{ kind: "text", text }] } } : {}),
     };
   };
@@ -42,19 +42,37 @@ function mockTopicGroup() {
   const system = make(60, "system");
   system.view.nodes[0].text = "A".repeat(160);
   readMsgs.push(system);
-  const plainMsgs = Array.from({ length: 60 }, (_, i) => make(i, "plain"));
+  let plainMsgs = Array.from({ length: 60 }, (_, i) => make(i, "plain"));
+  window.advancePlainHistory = () => {
+    const older = Array.from({ length: 5 }, (_, i) => ({ ...make(i, "plain"), id: "older-" + i }));
+    plainMsgs = [...older, ...plainMsgs, make(70, "plain")];
+  };
   const seen = new Set();
+  const conversations = [conv, readGroup, plainGroup];
+  const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
   window.fetch = async (input, init) => {
     const url = new URL(input, location.href);
     if (url.pathname === "/api/inbox") {
-      return json({ convs: [conv, readGroup, plainGroup].map((c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread })) });
+      const snapshot = conversations.map(current);
+      if (window.holdNextInboxList) {
+        window.holdNextInboxList = false;
+        await new Promise((resolve) => { window.releaseInboxList = resolve; });
+      }
+      return json({ convs: snapshot });
     }
-    if (url.pathname === "/api/inbox/lark-action") return json({ msgs: [] });
+    if (url.pathname === "/api/inbox/lark-action") {
+      const { action } = JSON.parse(init.body);
+      if (action !== "topic") (window.topicActions ||= []).push(action);
+      return json({ msgs: [] });
+    }
     if (url.pathname === "/api/inbox/conv") {
       if (init?.method === "POST") {
-        seen.add(JSON.parse(init.body).id);
-        return json({});
+        const c = conversations.find((x) => x.id === JSON.parse(init.body).id);
+        seen.add(c.id);
+        if (c === conv) window.topicSeen = true;
+        if (c === plainGroup) window.plainSeen = true;
+        return json({ conv: current(c) });
       }
       const id = url.searchParams.get("id");
       if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
@@ -76,7 +94,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   try {
     const viewport = { width: 390, height: 844 };
-    const context = await browser.newContext({ viewport, isMobile: true, hasTouch: true, serviceWorkers: "block" });
+    const context = await browser.newContext({ viewport, isMobile: true, hasTouch: true, reducedMotion: "reduce", serviceWorkers: "block" });
     try {
       await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
@@ -97,13 +115,37 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       });
       const page = await context.newPage();
       await page.goto(origin + "/#/auto");
-      await page.getByText("示例话题群", { exact: true }).tap();
+      const closeConversation = () => page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
+      const holdList = async () => {
+        await page.evaluate(() => { window.releaseInboxList = null; window.holdNextInboxList = true; });
+        await page.waitForFunction(() => window.releaseInboxList);
+      };
+      const releaseList = () => page.evaluate(() => window.releaseInboxList());
+      const topicGroup = page.getByText("示例话题群", { exact: true });
+      await topicGroup.waitFor();
+      await holdList();
+      await topicGroup.tap();
       const feed = page.getByRole("list", { name: "话题列表" });
       await feed.locator("[data-unread-anchor]").waitFor({ state: "attached" });
       assert.ok(await feed.locator(".conv-day").count());
       assert.equal(await feed.locator(".conv-sys").textContent(), "示例系统消息");
       assert.equal(await feed.locator('[data-msg-id="recalled-15"] .conv-bubble').textContent(), "撤回了一条消息");
       const unreadY = await feed.evaluate((el) => el.querySelector("[data-unread-anchor]").getBoundingClientRect().top - el.getBoundingClientRect().top);
+
+      await page.waitForFunction(() => window.topicSeen);
+      await feed.evaluate((el) => { el.scrollTop = 0; });
+      await closeConversation();
+      await topicGroup.tap();
+      await feed.waitFor();
+      const reopenedTopic = await feed.evaluate((el) => ({
+        top: el.scrollTop, unread: !!el.querySelector("[data-unread-anchor]"),
+      }));
+      if (screenshots) await page.screenshot({
+        path: join(screenshots, "topic-reopen.png"),
+        style: ".demo-badge { visibility: hidden; }",
+      });
+      await releaseList();
+      assert.deepEqual(reopenedTopic, { top: 0, unread: false }, "a read topic feed should reopen at its latest card");
 
       for (const skin of ["linear", "codex", "kami", ""]) {
         for (const theme of ["dark", "light"]) {
@@ -155,8 +197,15 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await centerTopic("topic-12");
       const before = await position();
       assert.ok(before.top > 0);
-      await card.tap();
       const detail = page.getByRole("list", { name: "话题详情" });
+      await feed.locator('[data-msg-id="topic-12"] .lark-topic-content').tap();
+      await settle();
+      const openedByBody = await detail.isVisible();
+      if (screenshots) await page.screenshot({
+        path: join(screenshots, "topic-body-tap.png"),
+        style: ".demo-badge { visibility: hidden; }",
+      });
+      if (!openedByBody) await card.tap();
       await detail.waitFor();
       await page.evaluate(() => { window.delayTopicFeed = "larkx:example"; });
       await page.waitForFunction(() => window.releaseTopicFeed);
@@ -183,7 +232,6 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
 
       assert.ok(Math.abs(unreadY - 12) < 1, `initial unread anchor was ${unreadY}px from the top`);
 
-      const closeConversation = () => page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
       await closeConversation();
       await page.getByText("示例已读话题群", { exact: true }).tap();
       const readCard = feed.locator('[data-msg-id="topic-32"] h3 button');
@@ -213,12 +261,81 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth));
 
       await closeConversation();
+      await holdList();
       await page.getByText("示例普通群", { exact: true }).tap();
       const plainFeed = page.getByRole("list", { name: "最近消息" });
       await plainFeed.locator("[data-unread-anchor]").waitFor({ state: "attached" });
       const plainBottom = await plainFeed.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop);
       assert.ok(plainBottom < 1, `plain conversation is ${plainBottom}px from the bottom`);
-      await page.getByRole("button", { name: "20 条未读" }).waitFor();
+      const jump = page.getByRole("button", { name: "20 条未读" });
+      await jump.waitFor();
+      await jump.tap();
+      await page.waitForFunction(() => {
+        const el = document.querySelector(".conv-msgs");
+        const y = el.querySelector("[data-unread-anchor]").getBoundingClientRect().top - el.getBoundingClientRect().top;
+        return y >= 0 && y < 30;
+      });
+      await page.getByRole("button", { name: "跳到最新消息" }).tap();
+      const atLatest = () => plainFeed.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 1);
+      assert.ok(await atLatest());
+      await page.waitForFunction(() => window.plainSeen);
+      await closeConversation();
+      await page.getByText("示例普通群", { exact: true }).tap();
+      await plainFeed.waitFor();
+      await settle();
+      if (screenshots) await page.screenshot({
+        path: join(screenshots, "ordinary-reopen.png"),
+        style: ".demo-badge { visibility: hidden; }",
+      });
+      assert.equal(await plainFeed.locator("[data-unread-anchor]").count(), 0, "the acknowledged unread marker must not come back");
+      assert.ok(await atLatest());
+      assert.ok(openedByBody, "a tap on the topic preview opens its detail");
+      await releaseList();
+
+      const plainPosition = () => plainFeed.evaluate((el) => {
+        const first = el.querySelector('[data-msg-id="plain-32"]');
+        return first.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      });
+      await plainFeed.locator('[data-msg-id="plain-32"]').evaluate((el) => el.scrollIntoView({ block: "start" }));
+      const plainY = await plainPosition();
+      await page.evaluate(() => window.advancePlainHistory());
+      await plainFeed.locator('[data-msg-id="plain-70"]').waitFor({ state: "attached" });
+      assert.ok(Math.abs((await plainPosition()) - plainY) < 1, "history inserted above keeps the same message in view");
+
+      await closeConversation();
+      await page.getByText("示例话题群", { exact: true }).tap();
+      await page.getByRole("button", { name: "我订阅的" }).tap();
+      const subscribed = feed.locator('[data-msg-id="topic-12"]');
+      await subscribed.locator(".conv-ava").tap();
+      assert.equal(await detail.isVisible(), false);
+      await subscribed.getByRole("button", { name: "点赞" }).tap();
+      assert.equal(await detail.isVisible(), false);
+      await subscribed.getByRole("button", { name: "已订阅" }).tap();
+      assert.equal(await detail.isVisible(), false);
+      assert.deepEqual(await page.evaluate(() => window.topicActions), ["reaction", "subscribe"]);
+      await subscribed.getByRole("button", { name: "转发" }).tap();
+      await page.getByRole("dialog").getByRole("button", { name: "取消" }).tap();
+
+      const preview = subscribed.locator(".lark-topic-content");
+      const cdp = await context.newCDPSession(page);
+      const box = await preview.boundingBox();
+      const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
+      const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
+      await touch("touchStart", [point]);
+      await touch("touchMove", [{ ...point, x: point.x + 45 }]);
+      await touch("touchEnd", []);
+      assert.equal(await detail.isVisible(), false, "horizontal swipe must not open the topic");
+      await touch("touchStart", [point]);
+      await page.getByRole("dialog", { name: "消息操作" }).waitFor();
+      await touch("touchEnd", []);
+      assert.equal(await detail.isVisible(), false, "long press opens the menu without navigating");
+      await page.keyboard.press("Escape");
+      await preview.tap();
+      await detail.waitFor();
+      await page.getByRole("button", { name: "返回会话", exact: true }).tap();
+      await subscribed.getByRole("button", { name: "评论", exact: true }).tap();
+      await detail.waitFor();
+      assert.ok(await page.locator("[data-conv-input]").evaluate((el) => el === document.activeElement));
     } finally {
       await context.close();
     }

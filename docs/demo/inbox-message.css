@@ -377,6 +377,12 @@
 .lark-topic-feed > :is(.conv-msg, .conv-day, .conv-sys) { padding-block: 0; }
 .lark-topic-feed > .conv-sys { overflow-wrap: anywhere; }
 .lark-topic-card.flash { background: color-mix(in srgb, var(--info) 12%, var(--bg)); }
+.lark-topic-feed .lark-topic-body { cursor: pointer; }
+.lark-topic-feed .lark-topic-body .conv-ava { cursor: default; }
+.lark-topic-feed .lark-topic-card:has(.lark-topic-body:active):not(:has(.conv-ava:active, .lark-inbox-reaction:active)) {
+  background: var(--bg-2); transition: none;
+}
+.lark-topic-acts button:active { background: var(--bg-3); }
 .lark-topic-body { padding: 12px 14px; min-width: 0; overflow-wrap: anywhere; }
 .lark-topic-meta { display: flex; align-items: center; gap: 8px; margin-bottom: 7px; font-size: var(--fs-small); color: var(--t-meta); }
 .lark-topic-meta .conv-ava { background: var(--bg-3); flex: none; }

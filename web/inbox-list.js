@@ -8,7 +8,7 @@
   const asRead = (c) => ({ ...c, unread: 0, at_me: false });
 
   function bind(root, { data, api, draw, commit, toast }) {
-    const pins = new Map(), reads = new Map();
+    const pins = new Map(), reads = new Map(), confirmedReads = new Map();
     const conversation = (id) => data()?.convs.find((c) => c.id === id);
     function cancelRead(id) {
       const pending = reads.get(id);
@@ -28,11 +28,33 @@
     }
 
     function present(r) {
-      if (!r?.convs || (!pins.size && !reads.size)) return r;
+      if (!r?.convs || (!pins.size && !reads.size && !confirmedReads.size)) return r;
       return { ...r, convs: r.convs.map((c) => {
         if (pins.has(c.id)) c = { ...c, pinned: pins.get(c.id) };
+        const confirmed = confirmedReads.get(c.id);
+        if (confirmed) c = confirmed(c);
         return pendingRead(c) ? asRead(c) : c;
       }) };
+    }
+
+    async function seen(id) {
+      const before = conversation(id);
+      try {
+        const { conv } = await api("/api/inbox/conv", { body: { id, seen: true } });
+        if (!before?.unread || conv?.id !== id || conv.unread || conv.last_at !== before.last_at) return;
+        const pos = position(before);
+        const apply = (current) => samePosition(current, pos) ? asRead(current) : current;
+        // The list poll may still be in flight with the pre-read snapshot.
+        confirmedReads.set(id, apply);
+        draw(true);
+        try {
+          await commit(id, apply);
+        } finally {
+          if (confirmedReads.get(id) === apply) confirmedReads.delete(id);
+        }
+      } catch (err) {
+        toast(err.message, "attn");
+      }
     }
 
     async function pin(c, pinned, undo = true) {
@@ -140,7 +162,7 @@
       e.preventDefault();
     }, true);
 
-    return { present, act, cancelRead, tracking: () => !!touch?.row.isConnected };
+    return { present, act, cancelRead, seen, tracking: () => !!touch?.row.isConnected };
   }
 
   window.collieInboxList = { bind };
