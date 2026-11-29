@@ -76,7 +76,7 @@ type diskFolder struct {
 	other        diskEntry
 	omitted      int
 	active       *diskFolder
-	forks        []diskFork
+	forks        []*diskFork
 	private      bool
 	privateBytes uint64
 }
@@ -119,16 +119,23 @@ func (d *diskFolder) view(depth int) diskEntry {
 	if depth > 0 {
 		out.Children = slices.Clone(d.Children)
 	}
-	if d.active != nil {
-		curr := d.active.view(depth - 1)
-		if curr.Bytes > 0 {
-			out.Bytes += curr.Bytes
-			if d.active.private {
-				privateBytes += curr.Bytes
-			} else if depth > 0 {
-				out.Children = append(out.Children, curr)
-			}
+	include := func(curr diskEntry, private bool) {
+		if curr.Bytes == 0 {
+			return
 		}
+		out.Bytes += curr.Bytes
+		if private {
+			privateBytes += curr.Bytes
+		} else if depth > 0 {
+			out.Children = append(out.Children, curr)
+		}
+	}
+	if d.active != nil {
+		include(d.active.view(depth-1), d.active.private)
+	}
+	for _, fork := range d.forks {
+		curr, _ := fork.latest()
+		include(curr, fork.folder.private)
 	}
 	if depth > 0 && (d.omitted != 0 || privateBytes != 0) {
 		other := d.other

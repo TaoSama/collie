@@ -102,3 +102,66 @@ func TestDiskScanDarwinPathCheckAndDatalessDirectories(t *testing.T) {
 		t.Fatalf("listed a dataless directory: files=%d children=%+v", walk.counts.Files, folder.Children)
 	}
 }
+
+// Darwin checks anchoring without opening descriptors, so only forks and the
+// sequential chain compete for the few that are left.
+func TestDiskScanForkDegradesWhenOutOfDescriptors(t *testing.T) {
+	home := t.TempDir()
+	for i := range 32 {
+		dir := filepath.Join(home, fmt.Sprintf("branch-%02d", i))
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for j := range 200 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("file-%03d", j)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dir, err := os.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDiskDir(dir)
+	var info unix.Stat_t
+	if err := unix.Fstat(int(dir.Fd()), &info); err != nil {
+		t.Fatal(err)
+	}
+	probe, err := os.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lowest := uint64(probe.Fd())
+	closeDiskDir(probe)
+
+	var saved unix.Rlimit
+	if err := unix.Getrlimit(unix.RLIMIT_NOFILE, &saved); err != nil {
+		t.Fatal(err)
+	}
+	low := saved
+	low.Cur = lowest + 3
+	// The limit is process-wide, so this test must not run in parallel.
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &low); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &saved); err != nil {
+			t.Error(err)
+		}
+	})
+	folder := &diskFolder{diskEntry: diskEntryForStat(home, &info)}
+	scope := &diskScanScope{dev: uint64(info.Dev), slots: make(chan struct{}, 8)}
+	walk := diskWalk{ctx: t.Context(), base: home, rootDir: dir, bulk: diskCanReadBulk(dir), folder: folder,
+		scope: scope, next: time.Now(), sample: func() {}}
+	scope.slots <- struct{}{}
+	walk.walk(dir, folder, 0, info.Ino)
+	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if !scope.forkOff.Load() {
+		t.Skip("forks finished before descriptors ran out")
+	}
+	if walk.counts.Files != 32*200 || walk.counts.Skipped != 0 {
+		t.Fatalf("degraded walk counted %d files with %d skipped", walk.counts.Files, walk.counts.Skipped)
+	}
+}
