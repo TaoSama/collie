@@ -184,6 +184,16 @@ COLLIE_HOME/ext/<id>/
 
 此能力也允许 `channel.send` 携带 `reply_mode`。`quote`、`create_topic` 和 `comment` 用 `reply_to` 指定目标消息，`publish` 在话题群发布根帖。没指定模式时沿用原发送行为。
 
+带 `inbox_items` 能力的市场扩展在 hub 运行。安装后，`GET /api/inbox` 在 `channels` 里暴露启用状态和列表快照。扩展负责同步、保存事项及已处理状态，宿主负责渲染及用户操作。GitHub 渠道使用以下方法。
+
+| 方法 | 参数 | 应答 |
+| --- | --- | --- |
+| `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?` |
+| `connector.inbox.items.sync` | `{}` | 最新列表快照。同步失败时带错误和上一次成功结果 |
+| `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
+| `connector.inbox.items.mark` | `{id, login, done}` | 最新列表快照。只保存扩展本地状态 |
+| `connector.inbox.items.comment` | `{id, login, text}` | `{ok:true}`。只在用户确认时调用，结果不明时不重发 |
+
 ### 3.4 扩展调用 Collie 的方法和事件
 
 | 方法 / 事件 | 参数 | 应答 / 说明 |

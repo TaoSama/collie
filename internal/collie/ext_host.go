@@ -161,6 +161,9 @@ func (h *extHost) setting(id string) ExtSetting {
 
 func (h *extHost) settingLocked(id string) ExtSetting {
 	if x, ok := h.sets[id]; ok {
+		if m := h.cat[id]; m != nil && m.has(capInboxItems) {
+			return h.pinLocked(x)
+		}
 		return x
 	}
 	x := ExtSetting{ID: id}
@@ -180,8 +183,12 @@ func (h *extHost) routerDefaultLocked(id string) bool {
 
 // pinLocked: a local extension runs where it was found.
 func (h *extHost) pinLocked(x ExtSetting) ExtSetting {
-	if m := h.cat[x.ID]; m != nil && m.Local {
-		x.Machine, x.Chosen = m.LocalOn, true
+	if m := h.cat[x.ID]; m != nil {
+		if m.has(capInboxItems) {
+			x.Machine, x.Chosen = "", true
+		} else if m.Local {
+			x.Machine, x.Chosen = m.LocalOn, true
+		}
 	}
 	return x
 }
