@@ -3978,10 +3978,10 @@
       ...inboxLark.opts(),
     };
   }
-  function captureInboxMessagePosition(msgs, pinTop = true) {
+  function captureInboxMessagePosition(msgs) {
     if (!msgs) return null;
     const scrollTop = msgs.scrollTop;
-    if (!scrollTop && pinTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
+    if (!scrollTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
     const edge = msgs.getBoundingClientRect().top;
     const anchor = [...msgs.children].find((row) => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
     return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
@@ -5117,18 +5117,22 @@
     const history = inboxOlder, id = inboxCur;
     if (!history?.next || history.loading || !inboxDetail) return;
     history.loading = true;
+    history.paged = true;
+    history.pages = collieInboxHistory.merge(history.pages, inboxDetail.msgs || []);
     history.error = "";
     drawAuto(autoData.inbox, null, true);
     try {
       const page = await api("/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(history.next));
       if (inboxCur !== id || inboxOlder !== history) return;
       history.next = page.history?.next || "";
-      history.paged = true;
-      history.pages = collieInboxHistory.merge(page.msgs || [], inboxDetail.msgs || []);
+      history.pages = collieInboxHistory.merge(page.msgs || [], history.pages);
       inboxDetail = { ...inboxDetail, msgs: history.pages };
       resolveInboxUnread(inboxDetail);
     } catch (err) {
-      if (inboxOlder === history) history.error = err.message;
+      if (inboxOlder === history) {
+        history.error = err.message;
+        if (err.code === "history_cursor" || err.status === 409) history.next = "";
+      }
     } finally {
       history.loading = false;
       if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
@@ -5157,7 +5161,8 @@
         inboxOlder = d.history ? { ...d.history, pages: [] } : null;
       } else if (inboxOlder?.paged) {
         inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, inboxDetail?.msgs || []);
-        d = { ...d, msgs: collieInboxHistory.merge(inboxOlder.pages, d.msgs || []) };
+        inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, d.msgs || []);
+        d = { ...d, msgs: inboxOlder.pages };
       }
       inboxDetail = d;
       await inboxLark.refreshTopic();

@@ -52,10 +52,11 @@ function mockTopicGroup() {
     plainMsgs = [...older, ...plainMsgs, make(70, "plain")];
   };
   const pagedGroup = { ...plainGroup, id: "larkx:paged", chat: "paged", name: "示例分页群", unread: 33, app_unread: 33 };
-  const pagedMessages = Array.from({ length: 60 }, (_, i) => ({
+  const pagedMessages = Array.from({ length: 61 }, (_, i) => ({
     ...make(i, "plain"), inbox_position: { stream: "m", position: i, badge: i, badged: true },
   }));
-  let pagingRequests = 0;
+  let pagingRequests = 0, pagedOffset = 48;
+  window.slidePagedWindow = () => { pagedOffset++; };
   const seen = new Set();
   const conversations = [conv, readGroup, plainGroup, pagedGroup];
   const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
@@ -92,10 +93,12 @@ function mockTopicGroup() {
         if (url.searchParams.get("before") === "m:48") {
           if (++pagingRequests === 1) return new Response(JSON.stringify({ error: "示例网络中断" }), { status: 502 });
           await new Promise((resolve) => { window.releaseOlder = resolve; });
-          return json({ msgs: pagedMessages.slice(24, 48), history: {} });
+          return json({ msgs: pagedMessages.slice(24, 48), history: { next: "m:24" } });
         }
-        return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(48), history: {
-          next: "m:48", read: { stream: "m", position: 26, badge: 26, last_badge: 59 },
+        if (url.searchParams.get("before") === "m:24") return new Response(
+          JSON.stringify({ code: "history_cursor", error: "历史位置已失效，请重新打开会话" }), { status: 409 });
+        return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(pagedOffset, pagedOffset + 12), history: {
+          next: "m:" + pagedOffset, read: { stream: "m", position: 26, badge: 26, last_badge: 59 },
         } });
       }
       if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
@@ -339,6 +342,8 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await plainFeed.getByText("示例网络中断").waitFor();
       await plainFeed.getByRole("button", { name: "重试加载更早消息" }).tap();
       await plainFeed.getByRole("button", { name: "正在加载…" }).waitFor();
+      await page.evaluate(() => window.slidePagedWindow());
+      await plainFeed.getByText("示例消息 60", { exact: true }).waitFor({ state: "attached" });
       const anchorRow = plainFeed.locator('[data-msg-id="plain-50"]');
       await anchorRow.evaluate((row) => {
         row.scrollIntoView({ block: "start" });
@@ -351,10 +356,15 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.ok(await anchorRow.evaluate((row) => row === window.anchorRow && row.parentElement === window.messageScroller &&
         Math.abs(row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top - window.anchorOffset) < 1));
       assert.equal(await plainFeed.locator("[data-unread-anchor] + [data-msg-id]").getAttribute("data-msg-id"), "plain-27");
+      assert.equal(await plainFeed.locator('[data-msg-id="plain-48"]').count(), 1);
       if (screenshots) {
         await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "center" }));
         await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png"), style: ".demo-badge { visibility: hidden; }" });
       }
+      await older.tap();
+      await plainFeed.getByText("历史位置已失效，请重新打开会话").waitFor();
+      assert.equal(await older.count(), 0);
+      assert.equal(await anchorRow.count(), 1);
 
       await closeConversation();
       await page.getByText("示例话题群", { exact: true }).tap();

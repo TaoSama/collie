@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
+const historyModule = readFileSync(new URL("../../web/inbox-history.js", import.meta.url), "utf8");
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
 const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
 
@@ -12,6 +13,7 @@ function fixture(ids = ["one", "two"]) {
   let messages = null;
   const unreadButton = { classList: { toggle() {} } };
   const context = {
+    window: {},
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
@@ -38,6 +40,8 @@ function fixture(ids = ["one", "two"]) {
     currentDetail: (id, detail, top, bottom, fromPoll) => draws.push({ id, detail, top, bottom, fromPoll }),
   };
   const run = vm.runInNewContext([
+    historyModule,
+    "const { collieInboxHistory } = window;",
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",
     section("  function switchInboxTopic(", "  // 收件箱's channel"),
@@ -49,7 +53,7 @@ function fixture(ids = ["one", "two"]) {
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
@@ -250,4 +254,64 @@ test("returning to a read topic feed restores its anchor through a parent redraw
   const refreshed = messageList({ topic: true, anchorTop: 2560 });
   f.placeInboxMessages(refreshed, {}, { position: previous });
   assert.equal(refreshed.scrollTop, 2510);
+});
+
+test("pending and confirmed outbox records collapse into the same message after paging", async () => {
+  const f = fixture();
+  const at = (n) => new Date(n * 1000).toISOString();
+  const pending = { id: "out:example", ref: "example", at: at(50) };
+  const confirmed = { ...pending, source_id: "native-example" };
+  const native = { id: confirmed.source_id, at: at(50) };
+  f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, ""), msgs: [pending], history: { next: "m:48" } });
+  await f.loaded();
+  const previous = f.loadInboxOlder();
+  f.reads[1].resolve({ msgs: [], history: {} });
+  await previous;
+
+  let poll = f.loadConv();
+  f.reads[2].resolve({ ...f.detail(0, ""), msgs: [confirmed], history: {} });
+  await poll;
+  poll = f.loadConv();
+  f.reads[3].resolve({ ...f.detail(0, ""), msgs: [native], history: {} });
+  await poll;
+  assert.deepEqual(Array.from(f.history().pages), [confirmed]);
+});
+
+test("a pending history page keeps every recent window that rolls by", async () => {
+  const f = fixture();
+  const row = (i) => ({ id: "example-" + i, at: new Date(i * 1000).toISOString() });
+  const detail = (offset) => ({ ...f.detail(0, ""), msgs: Array.from({ length: 3 }, (_, i) => row(offset + i)),
+    history: { next: "m:" + offset } });
+  f.openInboxConv("one");
+  f.reads[0].resolve(detail(3));
+  await f.loaded();
+  const previous = f.loadInboxOlder();
+  assert.match(f.reads[1].path, /before=m%3A3/);
+  for (const [index, offset] of [[2, 4], [3, 5]]) {
+    const poll = f.loadConv();
+    f.reads[index].resolve(detail(offset));
+    await poll;
+  }
+  f.reads[1].resolve({ msgs: [row(1), row(2)], history: {} });
+  await previous;
+  assert.deepEqual(Array.from(f.history().pages, (m) => m.id), Array.from({ length: 7 }, (_, i) => "example-" + (i + 1)));
+});
+
+test("a retired cursor remains unavailable across a newer poll", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  const detail = { ...f.detail(0, ""), history: { next: "m:48" } };
+  f.reads[0].resolve(detail);
+  await f.loaded();
+  const previous = f.loadInboxOlder();
+  f.reads[1].reject(Object.assign(new Error("请重新打开会话"), { status: 409, code: "history_cursor" }));
+  await previous;
+  const poll = f.loadConv();
+  f.reads[2].resolve({ ...detail, history: { next: "m:49" } });
+  await poll;
+  await f.loadInboxOlder();
+  assert.equal(f.reads.length, 3);
+  assert.equal(f.history().next, "");
+  assert.equal(f.history().error, "请重新打开会话");
 });

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -20,19 +21,21 @@ import (
 )
 
 const (
-	capInboxRecent  = "inbox_recent"
-	inboxRecentWait = 8 * time.Second
-	inboxActionWait = 15 * time.Second
-	inboxMediaMost  = 20 << 20
+	capInboxRecent     = "inbox_recent"
+	inboxRecentWait    = 8 * time.Second
+	inboxActionWait    = 15 * time.Second
+	inboxMediaMost     = 20 << 20
+	inboxHistoryCursor = "history_cursor"
 )
 
 type inboxRecentResult struct {
-	msgs        []InboxMsg
-	unavailable bool
-	lark        *extproto.LarkInbox
-	history     *extproto.InboxHistory
-	connector   time.Duration
-	extension   time.Duration
+	msgs          []InboxMsg
+	unavailable   bool
+	cursorInvalid bool
+	lark          *extproto.LarkInbox
+	history       *extproto.InboxHistory
+	connector     time.Duration
+	extension     time.Duration
 }
 
 func (s *Server) inboxRecent(ctx context.Context, c *InboxConv, stored []InboxMsg, outs map[string]*OutboxItem) inboxRecentResult {
@@ -56,6 +59,11 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 	err := run.call(ctx, extproto.MInboxRecent, extproto.InboxRecentRequest{ChatID: c.Chat, Before: before}, &recent)
 	result.connector = time.Since(started)
 	if err != nil {
+		var connectorErr *extproto.Error
+		if before != "" && errors.As(err, &connectorErr) && connectorErr.Code == inboxHistoryCursor {
+			result.cursorInvalid = true
+			return result
+		}
 		log.Printf("ext %s: inbox history: %v", c.Ext, err)
 		result.unavailable = true
 		return result

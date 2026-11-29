@@ -83,10 +83,20 @@
   }
 
   function merge(older, recent) {
+    const rows = [...older, ...recent];
+    const outboxKey = (m) => m.ref ? "out:" + m.ref : m.id?.startsWith("out:") ? m.id : "";
+    const sourceAliases = new Map();
+    for (const m of rows) {
+      const key = outboxKey(m);
+      if (key && m.source_id) sourceAliases.set(m.source_id, key);
+    }
     const messages = new Map();
-    for (const m of [...older, ...recent]) {
-      const key = m.source_id || m.id;
-      if (key) messages.set(key, m);
+    for (const m of rows) {
+      const native = m.source_id || m.id;
+      const key = outboxKey(m) || sourceAliases.get(native) || native;
+      if (!key) continue;
+      // A raw history row may also be returned for this outbox message.
+      if (outboxKey(m) || !outboxKey(messages.get(key) || {})) messages.set(key, m);
     }
     return [...messages.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }
