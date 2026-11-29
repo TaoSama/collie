@@ -27,11 +27,11 @@ var webBuildOnce struct {
 var shellFiles = []string{
 	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
 	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
-	"/app.css", "/diagnostics.css", "/delivery-receipts.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
+	"/app.css", "/diagnostics.css", "/delivery-receipts.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css", "/share.css",
 	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/diagnostics.js", "/ext.js",
 	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-views.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
-	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/app.js",
+	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
 

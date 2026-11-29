@@ -14,7 +14,7 @@ function section(start, end) {
 const quoteSrc = [
   section("  // Markdown as one plain line, for quotes:", "  // A user message's attachments:"),
   section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Collie's"),
-  section("  const QUOTE_PREFIX_RE =", "  function bindComposer("),
+  section("  const QUOTE_PREFIX_RE =", "  const draftStorage ="),
   section("  // Quoting a message: rides along with what you send next", "  function receiptSession("),
 ].join("\n");
 
@@ -116,6 +116,7 @@ function createHarness() {
     const input = makeEl(inputId, { tag: "TEXTAREA" });
     const draft = { reply: null };
     form._selectDraft = () => draft;
+    form._saveDraft = () => {};
     return { form, box, who, text, cancel, input, draft };
   }
 

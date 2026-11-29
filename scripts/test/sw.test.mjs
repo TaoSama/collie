@@ -17,13 +17,15 @@ function loadSW({ windows = [], maxActions = 2, status = 200 } = {}) {
     self, Notification: self.Notification, location: { origin: "https://c.example" }, caches: {}, URL, console,
     fetch: async (url, init) => { fetched.push({ url, body: JSON.parse(init.body) }); return { ok: status === 200 }; },
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8"), ctx);
+  const context = vm.createContext(ctx);
+  context.importScripts = (path) => vm.runInContext(readFileSync(new URL("../../web" + path, import.meta.url), "utf8"), context);
+  vm.runInContext(readFileSync(new URL("../../web/sw.js", import.meta.url), "utf8"), context);
   const push = async (payload) => {
     let done;
     handlers.push({ data: { json: () => payload, text: () => JSON.stringify(payload) }, waitUntil: (p) => { done = p; } });
     await done;
   };
-  return { push, shown, fetched, opened, ctx };
+  return { push, shown, fetched, opened, ctx: context };
 }
 
 const dialog = { title: "Collie", body: "readme 需要你选：Yes / No", tag: "w1:p1", hash: "#/d/e7", answer: { id: "e7" }, choices: ["Yes", "No"] };

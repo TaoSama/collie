@@ -1,0 +1,90 @@
+/* System share target. The dialog inherits the app sheet and sidebar rows. */
+.sheet.share-sheet { height: min(680px, calc(var(--vh) - 64px)); }
+.sh-grab { display: none; }
+.sh-head { padding: 18px 12px 4px 20px; }
+.sh-x { width: 36px; height: 36px; }
+.sh-note { color: var(--t-desc); padding-right: 24px; }
+.sh-note b { color: var(--fg); font-weight: var(--fw-medium); }
+
+/* shared items: one row of small cards, scrolls sideways when long */
+.sh-items { display: flex; gap: 8px; padding: 12px 20px 14px; overflow-x: auto; scrollbar-width: none; flex: none; }
+.sh-items::-webkit-scrollbar { display: none; }
+.sh-it {
+  position: relative; flex: none; display: grid; grid-template-columns: 40px minmax(0, 1fr) 24px; align-items: center; gap: 10px;
+  width: 212px; padding: 8px 6px 8px 8px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); background: var(--bg-2);
+}
+.sh-it .th { width: 40px; height: 40px; border-radius: calc(8px * var(--round)); overflow: hidden; display: grid; place-items: center; background: var(--bg-3); color: var(--t-secondary); }
+.sh-it .th img { width: 100%; height: 100%; object-fit: cover; }
+.sh-it .th svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); }
+.sh-it .th.pdf { background: color-mix(in srgb, var(--danger) 10%, var(--bg)); color: var(--danger); font: var(--fw-strong) var(--fs-micro)/1 var(--sans); letter-spacing: var(--ls-caps); }
+.sh-it .th.link { background: color-mix(in srgb, var(--info) 10%, var(--bg)); color: var(--info); }
+.sh-item-label { min-width: 0; }
+.sh-it .nm { font-size: var(--fs-meta); color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-it .mt { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; }
+.sh-it button { width: 24px; height: 24px; border: 0; border-radius: calc(6px * var(--round)); background: none; color: var(--t-icon); font-size: calc(var(--fs-lead) - 1px); line-height: 1; cursor: pointer; align-self: start; }
+.sh-it button:hover { background: var(--bg-3); color: var(--fg); }
+.sh-it.bad { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); background: color-mix(in srgb, var(--danger) 5%, var(--bg)); }
+.sh-it.bad .mt { color: var(--danger); }
+.sh-it.bad .th { opacity: .55; }
+
+.sh-main { flex: 1; min-height: 0; display: flex; flex-direction: column; border-top: var(--bw) solid var(--line); }
+.sh-search { position: relative; display: block; margin: 12px 16px 4px; flex: none; }
+.sh-search svg { position: absolute; left: 11px; top: 50%; width: 15px; height: 15px; transform: translateY(-50%); fill: none; stroke: var(--t-icon); stroke-width: calc(1.8 * var(--stroke)); pointer-events: none; }
+.sh-search input { width: 100%; padding-left: 32px; border-radius: calc(10px * var(--round)); background: var(--bg-2); }
+.sh-list { flex: 1; min-height: 0; overflow: auto; padding: 0 8px 12px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.sh-list .group { margin-top: 12px; }
+.sh-list .group h2 { display: flex; align-items: center; gap: 6px; }
+.sh-list .proj h2 { font-size: var(--fs-proj); font-weight: var(--fw-medium); color: var(--t-proj); text-transform: none; letter-spacing: 0; }
+.sh-list .group h2 .gon { color: var(--t-meta); font-weight: var(--fw-normal); }
+.sh-list .item { cursor: pointer; border: 0; width: 100%; text-align: left; background: none; color: inherit; font: inherit; }
+.sh-list .item:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.sh-list .item:hover { background: var(--bg-3); }
+.sh-list .item[aria-pressed="true"] { background: var(--sel-bg); box-shadow: var(--sel-ring); }
+.sh-list .item .item-end { display: inline-flex; align-items: center; gap: 8px; }
+.sh-radio { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-2); display: grid; place-items: center; flex: none;  }
+.sh-radio svg { width: 12px; height: 12px; fill: none; stroke: var(--on-accent); stroke-width: 3; opacity: 0; }
+.sh-list .item[aria-pressed="true"] .sh-radio { background: var(--accent); border-color: var(--accent); }
+.sh-list .item[aria-pressed="true"] .sh-radio svg { opacity: 1; }
+.sh-tag { font: var(--fw-medium) var(--fs-tiny)/1 var(--sans); padding: 3px 6px; border-radius: 999px; white-space: nowrap; color: var(--t-secondary); background: var(--bg-3); }
+.sh-tag.draft { color: var(--info); background: color-mix(in srgb, var(--info) 11%, var(--bg)); }
+.sh-tag.same { color: var(--attn); background: var(--attn-soft); }
+.sh-list .item.same-name .sub { white-space: normal; overflow-wrap: anywhere; }
+.sh-list .item.off { cursor: not-allowed; }
+.sh-list .item.off .name, .sh-list .item.off .glyph { opacity: .5; }
+.sh-list .item.off .sub { color: var(--attn); font-family: var(--sans); }
+.sh-list .item.off:hover { background: none; }
+.sh-list .empty { padding: 36px 20px; text-align: center; color: var(--t-empty); font-size: var(--fs-meta); }
+.sh-list mark { background: color-mix(in srgb, var(--attn) var(--mark-mix, 22%), transparent); color: inherit; border-radius: 3px; }
+
+.sh-foot { flex: none; display: flex; align-items: center; gap: 12px; padding: 12px 16px calc(14px + env(safe-area-inset-bottom)) 20px; border-top: var(--bw) solid var(--line); background: var(--bg); }
+.sh-dest { flex: 1; min-width: 0; font-size: var(--fs-meta); color: var(--t-desc); line-height: 1.35; }
+.sh-dest b { display: block; color: var(--fg); font-weight: var(--fw-medium); font-size: var(--fs-body); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sh-dest .mono { font-family: var(--mono); font-size: var(--fs-small); color: var(--t-meta); display: block; overflow-wrap: anywhere; }
+.sh-dest .warn { color: var(--danger); }
+.sh-go { flex: none; min-width: 112px; }
+
+/* login gate keeps the shared items and resumes after sign-in */
+.sh-gate { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px 32px; text-align: center; border-top: var(--bw) solid var(--line); }
+.sh-gate svg { width: 28px; height: 28px; fill: none; stroke: var(--t-icon); stroke-width: calc(1.6 * var(--stroke)); }
+.sh-gate h4 { margin: 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); }
+.sh-gate p { margin: 0; color: var(--t-desc); font-size: var(--fs-meta); line-height: 1.55; max-width: 320px; }
+.sh-gate .btn { margin-top: 8px; min-width: 160px; }
+
+/* composer after merge: new chips get a brief ring so the merge is visible */
+.file.sh-new { animation: sh-ring 1.6s ease-out 1; }
+.cbox.sh-merged { border-color: var(--composer-focus); }
+@keyframes sh-ring { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--info) 55%, transparent); } 100% { box-shadow: 0 0 0 6px transparent; } }
+@keyframes sh-up { from { transform: translateY(24px); opacity: .4; } }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .sheet.share-sheet { height: calc(var(--vh) * .9); animation: sh-up .26s cubic-bezier(.32, .72, 0, 1); }
+  .sh-grab { display: block; width: 36px; height: 4px; border-radius: 999px; background: var(--line-2); margin: 8px auto 0; flex: none; }
+  .sh-head { padding-top: 8px; }
+  .sh-items { padding-inline: 16px; }
+  .sh-it { width: 196px; }
+  .sh-list .item { min-height: 56px; }
+  .sh-search input { font-size: var(--fs-lead); }
+  .sh-it button::after { content: ""; position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
+  .sh-go { height: 44px; padding: 0 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .sheet.share-sheet, .file.sh-new { animation: none; } }

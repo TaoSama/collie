@@ -350,6 +350,9 @@ function loadApp(expose, extra = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/chat-unread.js"), "utf8"), ctx, { filename: "web/chat-unread.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/html-selection.js"), "utf8"), ctx, { filename: "web/html-selection.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/file-quotes.js"), "utf8"), ctx, { filename: "web/file-quotes.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/share-storage.js"), "utf8"), ctx, { filename: "web/share-storage.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/share.js"), "utf8"), ctx, { filename: "web/share.js" });
+  ctx.collieShareStorage.draftRecords = async () => [];
   vm.runInContext(instrumented, ctx, { filename: "web/app.js" });
   return { ...ctx.__collieTest, ctx, warnings };
 }

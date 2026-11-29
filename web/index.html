@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="/workbench.css">
   <link rel="stylesheet" href="/icons.css">
   <link rel="stylesheet" href="/skins.css">
+  <link rel="stylesheet" href="/share.css">
   <script>
     // Apply this device's look before first paint (see 偏好设置 and applyLook).
     {
@@ -773,6 +774,36 @@
   <div class="ie-stage"><video autoplay playsinline muted></video></div>
 </dialog>
 
+<dialog class="sheet share-sheet" id="share-sheet" aria-labelledby="share-title">
+  <div class="sh-grab" aria-hidden="true"></div>
+  <header class="sheet-head sh-head">
+    <h3 id="share-title">放进会话草稿</h3>
+    <button type="button" class="icon-btn sh-x" data-share="cancel" aria-label="取消分享" title="取消分享" autofocus>
+      <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </header>
+  <p class="sheet-note sh-note" id="share-note"></p>
+  <div class="sh-items" id="share-items"></div>
+  <div class="sh-main" id="share-main">
+    <label class="sh-search">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg>
+      <input id="share-search" type="search" aria-label="搜索会话、项目或电脑" placeholder="搜索会话、项目或电脑" autocomplete="off">
+    </label>
+    <div class="sh-list" id="share-list" aria-label="会话"></div>
+  </div>
+  <div class="sh-gate" id="share-gate" hidden>
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
+    <h4>先登录 Collie</h4>
+    <p id="share-gate-note"></p>
+    <button type="button" class="btn primary" data-share="login">登录</button>
+    <button type="button" class="btn ghost small" data-share="cancel">不放了</button>
+  </div>
+  <footer class="sh-foot" id="share-foot">
+    <div class="sh-dest" id="share-dest" aria-live="polite"></div>
+    <button type="button" class="btn primary sh-go" id="share-go" data-share="go" disabled>放进草稿</button>
+  </footer>
+</dialog>
+
 <div class="toasts" id="toasts"></div>
 
 <script src="/vendor/xterm.js"></script>
@@ -800,6 +831,8 @@
 <script src="/highlight.js"></script>
 <script src="/html-selection.js"></script>
 <script src="/file-quotes.js"></script>
+<script src="/share-storage.js"></script>
+<script src="/share.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

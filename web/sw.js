@@ -6,6 +6,7 @@
    The page then offers a reload, as for any open page that sees a
    newer hub. API calls never go through here. */
 "use strict";
+importScripts("/share-storage.js");
 const BUILD = "__BUILD__";
 const SHELL = ["__SHELL__"];
 const PREFIX = "collie-shell-";
@@ -35,9 +36,32 @@ function shellKey(req) {
 }
 
 self.addEventListener("fetch", (e) => {
+  const req = e.request, u = new URL(req.url);
+  if (req.method === "POST" && req.mode === "navigate" && u.origin === location.origin && u.pathname === "/share") {
+    e.respondWith(receiveShare(req));
+    return;
+  }
   const key = shellKey(e.request);
   if (key) e.respondWith(fromShell(key, e.request));
 });
+
+async function receiveShare(req) {
+  const { shareItems, prune, putShare, LIFETIME } = collieShareStorage;
+  try {
+    const site = req.headers.get("Sec-Fetch-Site");
+    if (site === "cross-site" || site === "same-site") throw new Error("Cross-origin share navigation");
+    const form = await req.formData();
+    const items = shareItems(form);
+    if (!items.length) throw new Error("Empty share");
+    const id = crypto.randomUUID();
+    await prune();
+    await putShare(id, { expires: Date.now() + LIFETIME, items });
+    return Response.redirect(new URL("/#/share?id=" + id, location.origin), 303);
+  } catch (err) {
+    console.warn("receiving share:", err);
+    return Response.redirect(new URL("/#/share?error=1", location.origin), 303);
+  }
+}
 
 async function fromShell(key, req) {
   const c = await caches.open(CACHE);
