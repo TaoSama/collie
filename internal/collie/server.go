@@ -154,6 +154,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux := http.NewServeMux()
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
+	mux.HandleFunc("POST "+nodeLaunchAgentPath, s.launchAgent)
 	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.HandleFunc("GET "+nodePreviewPath+"/{ticket}", s.nodePreviewBytes)

@@ -64,10 +64,15 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 		case r.URL.Path == "/api/agents" && r.Method == "POST":
 			body, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 			var b struct {
-				Machine string `json:"machine"`
+				Machine    string `json:"machine"`
+				RequireCwd bool   `json:"require_cwd"`
 			}
 			json.Unmarshal(body, &b)
 			machine = b.Machine
+			// An older node would silently ignore require_cwd on /api/agents.
+			if b.RequireCwd {
+				path = nodeLaunchAgentPath
+			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 		case r.URL.Path == "/api/state":
 			machine = ""
@@ -92,6 +97,7 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 }
 
 var errMissingNodeRoute = errors.New("node does not serve this route")
+var errNodeLaunchUnsupported = errors.New("node does not support checked launches")
 
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path string, body []byte, legacy http.HandlerFunc) {
 	client, err := s.herdr.Client(machine)
@@ -116,6 +122,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if path == nodeLaunchAgentPath && resp.StatusCode == http.StatusNotFound {
+				return errNodeLaunchUnsupported
+			}
 			// Only a Go mux's route miss allows the legacy herdr path. A
 			// pane not found is JSON, and a lost response may hide a write.
 			const missing = "404 page not found\n"
@@ -160,6 +169,10 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, errNodeLaunchUnsupported) {
+				writeJSON(w, 502, map[string]any{"error": "这台电脑需要更新 Collie 才能核对启动目录（" + machine + "）"})
+				return
+			}
 			if errors.Is(err, errMissingNodeRoute) {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				legacy(w, r)

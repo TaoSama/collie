@@ -56,3 +56,21 @@ test("file preview keeps source lines across tables, fences, math and CRLF", () 
   assert.match(html, /<li data-source-line="18">item/);
   assert.doesNotMatch(md(src), /data-source-line/);
 });
+
+test("renders relative file links only in file previews", () => {
+  const render = createRenderer({
+    fileLinkAttrs: (_raw, escaped) => `href="#" data-path="${escaped}"`,
+    imagePattern: /\.png$/,
+    ...context.window.collieHighlight.createHighlighter(esc),
+  });
+  const src = '[sibling](other.md) [dot](./x.md) [parent](../a%20b.md#section) '
+    + '[absolute](/tmp/report.md) [site](https://example.com) [anchor](#section) [mail](mailto:hello@example.com)';
+  const preview = render(src, { relativeFiles: true });
+  assert.deepEqual([...preview.matchAll(/data-relative-file="([^"]+)"/g)].map(m => m[1]),
+    ["other.md", "./x.md", "../a b.md"]);
+  assert.match(preview, /data-path="\/tmp\/report.md"/);
+  assert.match(preview, /href="https:\/\/example.com" target="_blank"/);
+  assert.match(preview, /\[anchor\]\(#section\)/);
+  assert.match(preview, /\[mail\]\(mailto:hello@example.com\)/);
+  assert.doesNotMatch(render(src), /data-relative-file/);
+});

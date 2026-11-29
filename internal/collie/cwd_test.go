@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -108,6 +110,95 @@ func TestOrHome(t *testing.T) {
 	}
 	if v := withCwd(map[string]any{}, "/h/x", ""); v["cwd"] != "/h/x" || v["warning"] != nil {
 		t.Errorf("withCwd, no fallback = %v", v)
+	}
+}
+
+func TestLaunchAgentChecksExplicitDirectory(t *testing.T) {
+	f := newFakeHerdr(t)
+	s := newRouterTestSuper(t, f).s
+	repo := filepath.Join(s.home, "project")
+	denied := filepath.Join(s.home, "denied")
+	for _, dir := range []string{repo, denied} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(denied, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for i, tc := range []struct {
+		name, cwd, result string
+		status            int
+	}{
+		{"missing", "removed-worktree", "目录不存在", 400},
+		{"permission", denied, "没有权限进入目录", 400},
+		{"empty", "", s.home, 200},
+		{"present", "project", repo, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.name == "permission" && os.Geteuid() == 0 {
+				t.Skip("root can enter a directory without execute bits")
+			}
+			calls := f.count("workspace.create")
+			body, err := json.Marshal(map[string]any{
+				"kind": "claude", "name": tc.name, "cwd": tc.cwd, "require_cwd": true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			s.launchAgent(w, httptest.NewRequest("POST", "/api/agents", bytes.NewReader(body)))
+			if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.result) {
+				t.Fatalf("case %d: status = %d, body = %s", i, w.Code, w.Body)
+			}
+			if created := f.count("workspace.create") - calls; (tc.status == 200 && created != 1) || (tc.status != 200 && created != 0) {
+				t.Errorf("created %d workspaces", created)
+			}
+		})
+	}
+}
+
+func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
+	f := newFakeHerdr(t)
+	s := newRouterTestSuper(t, f).s
+	if err := os.Mkdir(filepath.Join(s.home, "project"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	node := &Server{home: t.TempDir(), node: true}
+	var paths []string
+	for _, tc := range []struct {
+		machine, want string
+		handler       http.Handler
+		status        int
+	}{
+		{"node", "目录不存在", node.NodeRoutes(), 400},
+		{"offline", "不在线", nil, 503},
+		{"older", "需要更新 Collie", http.NewServeMux(), 502},
+	} {
+		if tc.handler != nil {
+			s.herdr.attach(&Machine{ID: tc.machine, Online: true, client: &http.Client{
+				Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					paths = append(paths, r.URL.Path)
+					w := httptest.NewRecorder()
+					tc.handler.ServeHTTP(w, r)
+					return w.Result(), nil
+				}),
+			}})
+		}
+		req := httptest.NewRequest("POST", "/api/agents", strings.NewReader(
+			`{"kind":"claude","cwd":"project","require_cwd":true,"machine":"`+tc.machine+`"}`))
+		w := httptest.NewRecorder()
+		s.routed(s.launchAgent)(w, req)
+		if w.Code != tc.status || !strings.Contains(w.Body.String(), tc.want) {
+			t.Errorf("%s: status = %d, body = %s", tc.machine, w.Code, w.Body)
+		}
+	}
+	if len(paths) != 2 || paths[0] != nodeLaunchAgentPath || paths[1] != nodeLaunchAgentPath {
+		t.Errorf("forwarded paths = %v", paths)
+	}
+	if f.count("workspace.create") != 0 {
+		t.Fatal("started a workspace on the hub")
 	}
 }
 

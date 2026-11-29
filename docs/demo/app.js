@@ -3132,7 +3132,10 @@
     if (!modelInfo[key]) {
       const q = new URLSearchParams({ kind });
       if (machine) q.set("machine", machine);
-      modelInfo[key] = api("/api/models?" + q).catch(() => ({ models: [], efforts: ["low", "medium", "high", "xhigh", "max"] })).then(learnModels);
+      modelInfo[key] = api("/api/models?" + q).catch((error) => {
+        delete modelInfo[key];
+        return { error, models: [], efforts: ["low", "medium", "high", "xhigh", "max"] };
+      }).then(learnModels);
       // Another agent's list may name this one's models (a gateway's, a Claude alias's family).
       for (const [k] of AGENT_KINDS) modelsFor(k, machine);
     }
@@ -9322,7 +9325,7 @@
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
   }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
-  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false } = {}) {
+  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
     if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : "";
@@ -9330,9 +9333,13 @@
     // Shrinking only saves the network: from this computer the original is quicker.
     let res = isImage && !versionOnly ? await directFile(machine, q.replace("&as=thumb", "&as=image"), signal) : null;
     if (!res) {
-      const hub = isHTML && hubOf(machine || "");
-      if (isHTML && machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
-      const r = routeReq(q + (machine ? "&machine=" + encodeURIComponent(machine) : ""), undefined, isHTML ? hub || false : undefined);
+      const hub = (isHTML || sameMachine) && hubOf(machine || "");
+      if ((isHTML || sameMachine) && machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
+      const m = machine ? "machine=" + encodeURIComponent(machine) : "";
+      const r = sameMachine
+        ? routeReq("/api/file?" + m, undefined, hub || false)
+        : routeReq(q + (m ? "&" + m : ""), undefined, isHTML ? hub || false : undefined);
+      if (sameMachine) r.url += (m ? "&" : "") + q.slice("/api/file?".length);
       res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
     }
     if (versionOnly) {
@@ -9343,7 +9350,7 @@
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || "打不开这个文件"); }
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     // A computer on an older Collie doesn't know as=thumb: ask it for the original.
-    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal }); }
+    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine }); }
     if (isHTML && size > FILE_HTML_MAX) {
       await res.body?.cancel();
       throw new Error("HTML 文件超过 5 MB，无法预览");
@@ -9418,13 +9425,14 @@
   let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
   let fvCur = null, rvCur = null;
   const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
-  const wideFileHash = (path, machine, handoff = null) => {
+  const wideFileHash = (path, machine, handoff = null, sameMachine = false) => {
     const q = new URLSearchParams({ path });
-    if (machine || (machine === "" && (handoff || HTML_EXT.test(path)))) q.set("machine", machine);
+    if (machine || (machine === "" && (sameMachine || handoff || HTML_EXT.test(path)))) q.set("machine", machine);
     if (handoff) {
       q.set("from", handoff.from);
       q.set("feedback", handoff.target);
     }
+    if (sameMachine) q.set("same", "1");
     return "#/file?" + q.toString();
   };
   const baseFileName = (raw) => {
@@ -9568,8 +9576,9 @@
     frame.src = "html-viewer.html";
     body.replaceChildren(frame);
   }
-  async function openFile(path, fromHistory = false, { machine, origin } = {}) {
-    if (IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
+  async function openFile(path, fromHistory = false, { machine, origin, relative = false, scrollTop = 0 } = {}) {
+    const sameMachine = machine !== undefined;
+    if (!relative && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
     const body = $("#fv-body"), seq = ++fileSeq;
     quoteSelection.clear();
     fvCur = null;
@@ -9579,16 +9588,16 @@
     feedbackOrigin = context;
     loadTargetDefault();
     body.classList.remove("is-code");
-    const isHTML = HTML_EXT.test(path), initMachine = fileContextMachine();
-    syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine) });
+    const isHTML = HTML_EXT.test(path), initMachine = machine ?? fileContextMachine();
+    syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine) });
     $("#fv-name").textContent = path.split("/").pop();
     $("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    showFilePane(path, fromHistory);
-    const tries = machine != null ? [machine] : isHTML && initMachine != null ? [initMachine] : fileTries();
+    showFilePane(path, fromHistory, { machine, origin, relative });
+    const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : fileTries();
     let f = null;
     try {
-      f = await findFile(path, tries);
+      f = await findFile(path, tries, { sameMachine });
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
@@ -9601,7 +9610,7 @@
     $("#fv-path").textContent = where + f.path + " · " + fmtSize(f.size);
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size <= FILE_DL_MAX;
-    const wHref = feedbackFileLink(path, f.machine || "");
+    const wHref = feedbackFileLink(path, f.machine || "", sameMachine);
     fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (isHTML) {
       const cur = fvCur, { text, version } = await readQuoteFile(f);
@@ -9633,18 +9642,20 @@
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
-      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { sourceLines: true })}</div>${cut}`;
+      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { sourceLines: true, relativeFiles: true })}</div>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
       syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
     }
     bindQuoteRoot(cur, "fv");
-    body.scrollTop = body.scrollLeft = 0;
+    body.scrollTop = scrollTop;
+    body.scrollLeft = 0;
   }
   async function openWideFile(rawQuery, restore = null) {
     const q = new URLSearchParams(String(rawQuery || "").replace(/^\?/, ""));
     const path = (q.get("path") || "").trim();
     const machineHint = (q.get("machine") || "").trim(), isHTML = HTML_EXT.test(path);
+    const sameMachine = q.get("same") === "1";
     const body = $("#rv-body"), sc = $("#rv-scroller"), seq = ++wideSeq;
     quoteSelection.clear();
     rvCur = null;
@@ -9663,12 +9674,12 @@
     $("#rv-path").textContent = (machineHint ? machineName(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    const tries = q.has("machine") && (isHTML || wideFeedback.from) ? [machineHint] : [...new Set([machineHint, ...fileTries()])];
+    const tries = sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)) ? [machineHint] : [...new Set([machineHint, ...fileTries()])];
     let f = null;
     try {
       if (machineHint.includes("!")) await hubsLoaded;
       if (seq !== wideSeq || view !== "file") return;
-      f = await findFile(path, tries);
+      f = await findFile(path, tries, { sameMachine });
     } catch (e) {
       if (seq === wideSeq && view === "file") body.innerHTML = `<p class="fv-note">${esc(e.message)}</p>`;
       return;
@@ -9711,7 +9722,7 @@
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("rv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl });
-      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { sourceLines: true })}</article>${cut}`;
+      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { sourceLines: true, relativeFiles: true })}</article>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "rv-code-src", true);
       syncFileBar("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl });
@@ -9786,8 +9797,8 @@
     $("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine);
     fileQuotes.mark(cur, list);
   }
-  const feedbackFileLink = (path, machine) => wideFileHash(path, machine,
-    feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null);
+  const feedbackFileLink = (path, machine, sameMachine = false) => wideFileHash(path, machine,
+    feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null, sameMachine);
 
   function closeFeedbackMenu(focus = false) {
     quoteTargetMenu.hidden = true;
@@ -10792,8 +10803,23 @@
     }
     const a = e.target.closest("a.fpath");
     if (a) {
-      const path = a.dataset.path || "";
       e.preventDefault();
+      if (a.dataset.relativeFile) {
+        const wide = !!a.closest("#rv-body"), source = wide ? rvCur : fvCur;
+        if (!source) return;
+        const path = source.path.slice(0, source.path.lastIndexOf("/") + 1) + a.dataset.relativeFile;
+        if (wide) {
+          captureViewScroll();
+          location.hash = wideFileHash(path, source.machine, wideFeedback.from ? wideFeedback : null, true);
+        } else {
+          history.replaceState({ ...history.state, file: {
+            ...fileEntry, machine: source.machine, scrollTop: $("#fv-body").scrollTop,
+          } }, "");
+          openFile(path, false, { machine: source.machine, origin: feedbackOrigin, relative: true });
+        }
+        return;
+      }
+      const path = a.dataset.path || "";
       if (IMG_EXT.test(path)) {
         const { items, index } = collectGallery(a, { path });
         openLightbox(items, index);
@@ -10828,13 +10854,15 @@
   const setFileW = (w) => document.documentElement.style.setProperty("--file-w", Math.round(w) + "px");
   // The widest the panel may be.
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
-  let paneTimer, fileIdx = -1, fileShut = -1; // as runIdx and runShut
+  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative } = {}) {
     clearTimeout(paneTimer);
+    fileEntry = { path, machine, origin, relative };
     if (!fromHistory) {
-      if ($("#app").classList.contains("has-file") && history.state?.file) history.replaceState({ ...history.state, file: path }, "");
-      else layerStep({ file: path });
+      if (!relative && $("#app").classList.contains("has-file") && history.state?.file) {
+        history.replaceState({ ...history.state, file: fileEntry }, "");
+      } else layerStep({ file: fileEntry });
       fileIdx = navCur; fileShut = -1;
     }
     if (!roomFor("file", 360)) dismissRun();
@@ -10869,7 +10897,11 @@
     if (f && navCur === fileShut) { history.replaceState({ ...history.state, file: undefined }, ""); f = ""; }
     const open = $("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
-    if (!open) { fileIdx = navCur; openFile(f, true); }
+    if (typeof f === "string") f = { path: f };
+    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || (f.scrollTop != null && navCur !== fileIdx)) {
+      fileIdx = navCur;
+      openFile(f.path, true, f);
+    }
   }
   pane.addEventListener("click", (e) => { if (e.target.closest("[data-fv-close]")) dismissFile(); });
   document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
@@ -11870,61 +11902,59 @@
   const nameInput = $("#l-name");
   let nameTouched = false;
 
+  let launchModels, launchInfo, launchKey;
+  let pickMachine = "";
+  const launchKind = () => $("input[name=kind]:checked")?.value;
+
   function suggestName() {
     if (!nameTouched) nameInput.value = "";
     // A terminal needs only a computer and a folder.
-    const shell = $("input[name=kind]:checked")?.value === "shell";
+    const shell = launchKind() === "shell";
     $$("#launch .agent-only").forEach((f) => f.hidden = shell);
-    $("#launch-go").textContent = shell ? "打开" : "启动";
-    if (!shell) fillLaunchModels();
+    if (!$("#launch-go").disabled) $("#launch-go").textContent = shell ? "打开" : "启动";
+    if (!shell) refreshLaunchModels();
   }
-  // Model and effort for a new agent: "" leaves it to the agent's own settings
-  // on that computer (what it would run if started by hand).
-  let launchSeq = 0;
-  let launchWant = null; // the model and effort an alias just picked
-  async function fillLaunchModels() {
-    const seq = ++launchSeq, kind = $("input[name=kind]:checked")?.value;
-    const mSel = $("#l-model");
-    const keep = { model: mSel.value, effort: $("#l-effort").value, key: mSel._key };
-    const info = await modelsFor(kind, pickMachine);
-    if (seq !== launchSeq) return;
-    const want = launchWant;
-    launchWant = null;
-    const same = keep.key === kind + "@" + pickMachine;
-    mSel._key = kind + "@" + pickMachine;
-    const list = [...(info.models || [])];
-    const a = await aliasNamed(pickMachine, $("#l-alias").value);
-    if (seq !== launchSeq) return;
-    if (followAlias(mSel, a, info)) {
-      fillLaunchEfforts(info, want ? want.effort || "" : same ? keep.effort : "", aliasRuns(a));
-      return;
+  // Model and effort for a new agent: "" leaves it to that computer's settings.
+  function refreshLaunchModels(useAliasEffort = false) {
+    const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine;
+    const mSel = $("#l-model"), eSel = $("#l-effort"), aSel = $("#l-alias");
+    if (launchKey !== key) {
+      launchKey = key;
+      launchInfo = null;
+      for (const sel of [mSel, eSel, aSel]) {
+        sel._html = sel.innerHTML = "";
+        sel.value = "";
+      }
+      aSel.hidden = true;
+      followAlias(mSel, null);
+      mSel._html = mSel.innerHTML = '<option value="">默认模型</option>';
+      syncPick(mSel);
+      syncPick(aSel);
+      fillLaunchEfforts({}, "");
     }
-    const def = info.default ? modelName(info.default) : "";
-    mSel._html = mSel.innerHTML = `<option value="" data-short="默认模型" data-sub="${esc(info.default ? "现在是 " + info.default : "agent 自己的设置")}">默认${def ? "（" + esc(def) + "）" : ""}</option>` +
-      list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(modelName(m.id) !== m.id ? m.id : "")}">${esc(modelName(m.id))}</option>`).join("");
-    mSel.value = same && list.some((m) => m.id === keep.model) ? keep.model : "";
-    fillLaunchEfforts(info, want ? want.effort || "" : same ? keep.effort : "");
-    syncPick(mSel);
+    const ready = Promise.all([modelsFor(kind, machine), aliasesOn(machine)]).then(([info, aliases]) => {
+      if (launchModels !== ready || launchKind() !== kind || pickMachine !== machine) return;
+      launchInfo = info;
+      const list = aliasesOfKind(aliases, kind), a = list.find((x) => x.name === aSel.value);
+      aSel.innerHTML = aliasOpts(list, a?.name || "");
+      aSel.hidden = list.length === 0;
+      syncPick(aSel);
+      const effort = useAliasEffort ? a?.effort || "" : eSel.value;
+      if (followAlias(mSel, a, info)) {
+        fillLaunchEfforts(info, effort, aliasRuns(a));
+        return;
+      }
+      const model = mSel.value, def = info.default ? modelName(info.default) : "";
+      mSel._html = mSel.innerHTML = `<option value="" data-short="默认模型" data-sub="${esc(info.default ? "现在是 " + info.default : "agent 自己的设置")}">默认${def ? "（" + esc(def) + "）" : ""}</option>` +
+        (info.models || []).map((m) => `<option value="${esc(m.id)}" data-sub="${esc(modelName(m.id) !== m.id ? m.id : "")}">${esc(modelName(m.id))}</option>`).join("");
+      mSel.value = (info.models || []).some((m) => m.id === model) ? model : "";
+      fillLaunchEfforts(info, effort);
+      syncPick(mSel);
+    });
+    launchModels = ready;
+    return ready;
   }
-  async function fillLaunchAliases() {
-    const sel = $("#l-alias"), want = sel.value, machine = pickMachine;
-    const kind = $("input[name=kind]:checked")?.value;
-    const list = aliasesOfKind(await aliasesOn(machine), kind);
-    if (machine !== pickMachine || kind !== $("input[name=kind]:checked")?.value) return;
-    sel.innerHTML = aliasOpts(list, list.some((a) => a.name === want) ? want : "");
-    sel.hidden = list.length === 0;
-    syncPick(sel);
-    if (sel.value !== want) fillLaunchModels(); // another agent's alias no longer applies
-  }
-  $("#l-alias").addEventListener("change", async () => {
-    const a = (await aliasesOn(pickMachine)).find((x) => x.name === $("#l-alias").value);
-    if (!a) return fillLaunchModels();
-    const r = $(`input[name=kind][value="${aliasKind(a.kind)}"]`);
-    if (!r || r.disabled) return;
-    r.checked = true;
-    launchWant = { effort: a.effort || "" };
-    suggestName();
-  });
+  $("#l-alias").addEventListener("change", () => refreshLaunchModels(true));
   function fillLaunchEfforts(info, want, model = $("#l-model").value) {
     const eSel = $("#l-effort");
     const cur = (info.models || []).find((m) => m.id === model);
@@ -11936,11 +11966,10 @@
     eSel.hidden = effs.length === 0;
     syncPick(eSel);
   }
-  $("#l-model").addEventListener("change", async () => {
-    fillLaunchEfforts(await modelsFor($("input[name=kind]:checked").value, pickMachine), $("#l-effort").value);
+  $("#l-model").addEventListener("change", () => {
+    if (launchInfo) fillLaunchEfforts(launchInfo, $("#l-effort").value);
   });
-  let pickMachine = "";
-  const recentKey = () => "recentDirs" + (pickMachine ? ":" + pickMachine : "");
+  const recentKey = (machine = pickMachine) => "recentDirs" + (machine ? ":" + machine : "");
   // Other hubs' computers too: a session can be started there by hand.
   function renderMachinePick() {
     const ms = machineChoices(undefined, true);
@@ -11951,7 +11980,6 @@
     sel.value = pickMachine;
     syncPick(sel);
     markKinds();
-    fillLaunchAliases();
   }
   // Agents the chosen computer doesn't have can't be picked.
   function markKinds() {
@@ -11981,6 +12009,7 @@
     pickMachine = e.target.value;
     store.set("machine", pickMachine);
     renderMachinePick();
+    $("#dirs").innerHTML = "";
     resetDir();
     suggestName();
   });
@@ -11999,7 +12028,7 @@
     markKinds();
     if (prompt && $("input[name=kind]:checked")?.value === "shell") {
       const agent = $$("input[name=kind]").find((input) => input.value !== "shell" && !input.disabled);
-      if (agent) { agent.checked = true; fillLaunchAliases(); }
+      if (agent) agent.checked = true;
     }
     suggestName();
     browse(cwdInput.value);
@@ -12007,19 +12036,17 @@
     if (prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
   $("#new-btn").addEventListener("click", () => openLauncher());
-  $$("input[name=kind]").forEach((r) => r.addEventListener("change", () => {
-    fillLaunchAliases();
-    suggestName();
-  }));
+  $$("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
   nameInput.addEventListener("input", () => { nameTouched = true; });
   $("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) { cwdInput.value = d; browse(d); } });
 
-  let browseTimer;
+  let browseTimer, browseSeq = 0;
   async function browse(p) {
+    const seq = ++browseSeq;
     try {
       const r = await api("/api/dirs?path=" + encodeURIComponent(p) + (pickMachine ? "&machine=" + encodeURIComponent(pickMachine) : ""));
-      $("#dirs").innerHTML = r.dirs.map((d) => `<li data-d="${esc(d)}">${esc(d)}</li>`).join("");
-    } catch { $("#dirs").innerHTML = ""; }
+      if (seq === browseSeq && p === cwdInput.value) $("#dirs").innerHTML = r.dirs.map((d) => `<li data-d="${esc(d)}">${esc(d)}</li>`).join("");
+    } catch { if (seq === browseSeq) $("#dirs").innerHTML = ""; }
   }
   cwdInput.addEventListener("input", () => { clearTimeout(browseTimer); browseTimer = setTimeout(() => browse(cwdInput.value), 250); });
   $("#dirs").addEventListener("click", (e) => {
@@ -12037,23 +12064,39 @@
   $("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
-    const kind = $("input[name=kind]:checked").value;
-    const shell = kind === "shell";
-    const body = shell ? { kind, cwd: cwdInput.value.trim(), machine: pickMachine }
-      : { kind, name: nameInput.value.trim(), cwd: cwdInput.value.trim(), prompt: $("#l-prompt").value, machine: pickMachine,
-          model: $("#l-model").value, effort: $("#l-effort").value, alias: $("#l-alias").value };
+    const kind = launchKind(), machine = pickMachine, shell = kind === "shell";
+    const body = { kind, cwd: cwdInput.value.trim(), machine };
     const go = $("#launch-go");
+    if (go.disabled) return;
     go.disabled = true; go.textContent = shell ? "打开中…" : "启动中…";
     $("#launch-error").textContent = "";
     try {
+      if (!shell) {
+        const alias = $("#l-alias").value;
+        const model = $("#l-model").value, effort = $("#l-effort").value;
+        Object.assign(body, { require_cwd: !!body.cwd, name: nameInput.value.trim(), prompt: $("#l-prompt").value, model: "", effort: "", alias: "" });
+        if (alias || model || effort) {
+          const ready = launchInfo?.error ? refreshLaunchModels() : launchModels;
+          await ready;
+          if (!sheet.open || ready !== launchModels || machine !== pickMachine || kind !== launchKind()) return;
+          if (launchInfo.error) throw new Error("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message);
+          if (alias !== $("#l-alias").value || !alias && (model !== $("#l-model").value || effort !== $("#l-effort").value)) {
+            throw new Error("所选模型或档位在这台电脑上不可用，请重新选择");
+          }
+          Object.assign(body, { model: $("#l-model").value, effort: $("#l-effort").value, alias });
+        }
+      }
       const r = await api("/api/agents", { body });
       store.set("kind", body.kind);
-      store.set(recentKey(), [body.cwd, ...store.get(recentKey(), []).filter((d) => d !== body.cwd)].slice(0, 8));
+      if (body.cwd) {
+        const key = recentKey(machine);
+        store.set(key, [body.cwd, ...store.get(key, []).filter((d) => d !== body.cwd)].slice(0, 8));
+      }
       sheet.close();
       if (r.warning) toast(r.warning, "attn");
       location.hash = "#/p/" + encodeURIComponent(r.pane_id);
     } catch (err) { $("#launch-error").textContent = err.message; }
-    finally { go.disabled = false; go.textContent = shell ? "打开" : "启动"; }
+    finally { go.disabled = false; go.textContent = launchKind() === "shell" ? "打开" : "启动"; }
   });
 
   // ───────────────────────────── viewport (mobile keyboard)
