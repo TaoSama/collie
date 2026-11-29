@@ -577,13 +577,14 @@ type Choice struct {
 }
 
 type Approval struct {
-	Title    string   `json:"title"`
-	Question string   `json:"question"`
-	Choices  []Choice `json:"choices"`
-	Hint     string   `json:"hint,omitempty"`
-	Screen   string   `json:"screen"`
-	after    int      // lines of other text below the menu
-	cursors  int      // options marked with a selection cursor
+	Title    string        `json:"title"`
+	Question string        `json:"question"`
+	Choices  []Choice      `json:"choices"`
+	Hint     string        `json:"hint,omitempty"`
+	Screen   string        `json:"screen"`
+	Mark     *approvalMark `json:"mark,omitempty"`
+	after    int           // lines of other text below the menu
+	cursors  int           // options marked with a selection cursor
 	// idleBelow: the input box is under the menu, so the agent printed it.
 	idleBelow bool
 }
@@ -1030,6 +1031,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 				a, asking := visibleApproval(text)
 				lastAsk, lastAskSig = &a, ""
 				if asking {
+					a.Mark = classifyApproval(a)
 					lastAskSig = askSig(a)
 				}
 			}
@@ -1118,6 +1120,7 @@ func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"asking": false})
 		return
 	}
+	a.Mark = classifyApproval(a)
 	writeJSON(w, 200, map[string]any{"asking": true, "approval": a, "sig": askSig(a)})
 }
 

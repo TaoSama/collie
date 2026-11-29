@@ -2843,7 +2843,7 @@
         if (got?.a === undefined) return "";
         return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
         <span class="dot blocked"></span>
-        <span class="body"><div class="name">${esc(title(a))} 等你确认</div><div class="sub">${esc(isLocalRouter(a) ? "它停在一个对话框上，处理后才能继续" : (KIND_LABEL[a.kind] || a.kind) + " · " + tilde(a.cwd))}</div></span>
+        <span class="body"><div class="name">${esc(title(a))} 等你确认</div>${approvalMarkHTML()}<div class="sub">${esc(isLocalRouter(a) ? "它停在一个对话框上，处理后才能继续" : (KIND_LABEL[a.kind] || a.kind) + " · " + tilde(a.cwd))}</div></span>
         <span class="go">处理 →</span></a>`;
       }).join("");
       if (items) html += `<div class="needs">${items}</div>`;
@@ -3004,6 +3004,11 @@
     }
   }
   setInterval(() => { if (view === "collie" && state.agents.some((x) => x.status === "blocked")) renderSuper(); }, 4000);
+  function approvalMarkHTML(mark) {
+    const { label, tone } = mark || { label: "需要确认 · 类型不明", tone: "attn" };
+    return `<span class="approval-mark" data-tone="${esc(tone)}">${esc(label)}</span>`;
+  }
+
   function superAskHTML(a, agent, sig) {
     const { q, blocks } = readDialog(a.question);
     const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
@@ -3012,7 +3017,7 @@
     return `<div class="ask" data-pane="${esc(agent.pane_id)}" data-sig="${esc(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(title(agent))}</span><span>需要你确认</span><span class="spacer"></span>
         <a href="#/p/${encodeURIComponent(agent.pane_id)}">打开 →</a></div>
-      <div class="ask-q"><div class="q">${esc(q)}</div>${body ? `<div class="ctx">${body}</div>` : ""}</div>
+      <div class="ask-q"><div class="q">${esc(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button type="button" class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${esc(c.label)}">
           <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
         <div class="ask-keys"><button type="button" data-k="esc">Esc 取消</button></div>`
@@ -8898,7 +8903,7 @@
     return `<div class="ask" data-sig="${esc(sig || "")}">
       <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(who)}</span><span>需要你确认</span><span class="spacer"></span>
         <button data-raw>${showRaw ? "收起终端" : "查看终端"}</button></div>
-      <div class="ask-q"><div class="q">${esc(q)}</div>${body ? `<div class="ctx">${body}</div>` : ""}</div>
+      <div class="ask-q"><div class="q">${esc(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
       ${showRaw ? `<pre class="ask-raw">${esc(a.screen)}</pre>` : ""}
       ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${esc(c.label)}">
           <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
