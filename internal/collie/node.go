@@ -108,6 +108,7 @@ func runNode(args []string) {
 	}
 	bin = stableBin(bin, collieDir())
 	srv := &Server{herdr: newHerdr(*sock, host, home), home: home, node: true}
+	defer srv.previews.close()
 	srv.herdr.logged = srv.promptLogged
 	api := srv.NodeRoutes()
 
@@ -121,6 +122,7 @@ func runNode(args []string) {
 		start := time.Now()
 		err := nodeSession(ctx, cfg, *name, home, bin, *sock, api)
 		if errors.Is(err, errRevoked) {
+			srv.previews.close()
 			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：collie node --hub", cfg.Hub, "--code <新配对码>")
 			os.Exit(1)
 		}

@@ -157,12 +157,28 @@ func (s *Server) wbProxyURL(r *http.Request, host string) string {
 	if _, p, err := net.SplitHostPort(r.Host); err == nil {
 		port = ":" + p
 	}
-	return requestScheme(r) + "://" + host + "." + s.wbDomain + port
+	return s.requestScheme(r) + "://" + host + "." + s.wbDomain + port
 }
 
-func requestScheme(r *http.Request) string {
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+func (s *Server) requestScheme(r *http.Request) string {
+	if r.TLS != nil {
 		return "https"
+	}
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if p := net.ParseIP(ip); p != nil && p.IsLoopback() {
+		proto, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Proto"), ",")
+		switch {
+		case strings.EqualFold(strings.TrimSpace(proto), "https"):
+			return "https"
+		case strings.EqualFold(strings.TrimSpace(proto), "http"):
+			return "http"
+		}
+	}
+	for _, public := range s.publicURLs {
+		u, err := url.Parse(strings.TrimSpace(public))
+		if err == nil && strings.EqualFold(u.Host, r.Host) && (u.Scheme == "https" || u.Scheme == "http") {
+			return u.Scheme
+		}
 	}
 	return "http"
 }
@@ -204,7 +220,7 @@ func (s *Server) wbEnter(w http.ResponseWriter, r *http.Request) {
 	}
 	parent := r.Header.Get("Origin")
 	if parent == "" || parent == "null" {
-		parent = requestScheme(r) + "://" + r.Host
+		parent = s.requestScheme(r) + "://" + r.Host
 	}
 	t := s.wbGate.newTicket(wbTicket{host: jar.Host, device: device, to: u.RequestURI(), parent: parent})
 	writeJSON(w, 200, map[string]any{"url": s.wbProxyURL(r, jar.Host) + wbEnterPath + "?t=" + t})
@@ -249,7 +265,7 @@ func (s *Server) serveWBProxy(w http.ResponseWriter, r *http.Request, host strin
 		wbRefuse(w, 401, "登录已过期：回到 Collie 的工作台重新打开这个模块。")
 		return
 	}
-	secure := requestScheme(r) == "https"
+	secure := s.requestScheme(r) == "https"
 	if r.URL.Path == wbEnterPath {
 		old := ""
 		if c, err := r.Cookie(wbSessCookie); err == nil {

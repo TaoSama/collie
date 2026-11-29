@@ -26,17 +26,6 @@ func previewCall(h http.Handler, method, target, body string, headers map[string
 	return w
 }
 
-func trackPreviewStore(t *testing.T, s *previewStore) {
-	t.Helper()
-	t.Cleanup(func() {
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		for token := range s.leases {
-			s.remove(token)
-		}
-	})
-}
-
 func writePreviewFixture(t *testing.T, dir string) {
 	t.Helper()
 	put := func(rel, content string) {
@@ -57,10 +46,15 @@ func writePreviewFixture(t *testing.T, dir string) {
 	put("prototype/assets/data.json", `{"name":"report"}`)
 	put("prototype/plain.txt", "<html>would be markup</html>")
 	put("prototype/data.env", "private")
+	put("prototype/.private.txt", "hidden")
+	put("prototype/assets/.metadata/data.json", "hidden")
+	put("prototype/.settings/data.json", "hidden")
 	put("prototype/report 100%.html", "<p>escaped name</p>")
 	put("secret.txt", "outside")
 	for link, target := range map[string]string{
 		"inside.css":       "style.css",
+		"hidden.txt":       ".private.txt",
+		"hidden":           ".settings",
 		"absolute.txt":     filepath.Join(dir, "secret.txt"),
 		"relative.txt":     "../secret.txt",
 		"outside":          "..",
@@ -105,12 +99,12 @@ func TestScopedHTMLPreview(t *testing.T) {
 		t.Run("machine="+machine, func(t *testing.T) {
 			home := t.TempDir()
 			s := &Server{home: home, token: "test-token", web: web.FS}
-			trackPreviewStore(t, &s.previews)
+			t.Cleanup(s.previews.close)
 			if machine == "" {
 				writePreviewFixture(t, home)
 			} else {
 				node := &Server{home: t.TempDir(), node: true}
-				trackPreviewStore(t, &node.previews)
+				t.Cleanup(node.previews.close)
 				writePreviewFixture(t, node.home)
 				s.herdr, _ = remoteNode(t, nil, node.NodeRoutes(), false)
 			}
@@ -134,6 +128,10 @@ func TestScopedHTMLPreview(t *testing.T) {
 			escaped := requestPreview(t, h, "~/prototype/report 100%.html", machine, auth, http.StatusOK)
 			if !strings.HasSuffix(escaped.URL, "/report%20100%25.html") {
 				t.Fatalf("escaped path = %q", escaped.URL)
+			}
+			escapedGet := previewCall(h, http.MethodGet, escaped.URL, "", nil)
+			if escapedGet.Code != http.StatusOK || !strings.Contains(escapedGet.Body.String(), "escaped name") {
+				t.Fatalf("escaped entry GET: %d %s", escapedGet.Code, escapedGet.Body)
 			}
 			base := strings.TrimSuffix(out.URL, "report.html")
 			other := requestPreview(t, h, entry, machine, auth, http.StatusOK)
@@ -186,6 +184,7 @@ func TestScopedHTMLPreview(t *testing.T) {
 				"/secret.txt", "%2fsecret.txt", "assets%2Fmod.mjs", "assets%5cmod.mjs",
 				"C:%5csecret.txt", "report.html%00", "%252e%252e/secret.txt",
 				"absolute.txt", "relative.txt", "outside/secret.txt", "data.env", "missing.txt",
+				".private.txt", "%2eprivate.txt", ".settings/data.json", "assets/.metadata/data.json", "hidden.txt", "hidden/data.json",
 			} {
 				w := previewCall(h, http.MethodGet, base+bad, "", nil)
 				if w.Code != http.StatusNotFound || w.Header().Get("Location") != "" {
@@ -225,7 +224,7 @@ func TestScopedHTMLPreview(t *testing.T) {
 func TestNodePreviewRejectsUnscopedPaths(t *testing.T) {
 	node := &Server{home: t.TempDir(), node: true}
 	writePreviewFixture(t, node.home)
-	trackPreviewStore(t, &node.previews)
+	t.Cleanup(node.previews.close)
 	h := node.NodeRoutes()
 	entry := previewCall(h, http.MethodPost, nodePreviewPath, `{"path":"~/prototype/report.html"}`, nil)
 	var out previewResult
@@ -233,7 +232,7 @@ func TestNodePreviewRejectsUnscopedPaths(t *testing.T) {
 		t.Fatalf("node mint: %d %v", entry.Code, err)
 	}
 	for _, rel := range []string{"../secret.txt", "/secret.txt", `assets\mod.mjs`, "assets/%2fmod.mjs",
-		"%2e%2e/secret.txt", "style.css\x00", "relative.txt", "outside/secret.txt"} {
+		"%2e%2e/secret.txt", "style.css\x00", "relative.txt", "outside/secret.txt", ".settings/data.json", "hidden/data.json"} {
 		w := previewCall(h, http.MethodGet, nodePreviewPath+"/"+out.Token+"?file="+url.QueryEscape(rel), "", nil)
 		if w.Code != http.StatusNotFound {
 			t.Errorf("node path %q: %d", rel, w.Code)
@@ -245,7 +244,7 @@ func TestPreviewDirectoryStaysBoundAndLeaseLimitIsLimited(t *testing.T) {
 	home := t.TempDir()
 	writePreviewFixture(t, home)
 	s := &Server{home: home, token: "test-token", web: web.FS}
-	trackPreviewStore(t, &s.previews)
+	t.Cleanup(s.previews.close)
 	h := s.Routes()
 	auth := map[string]string{"Authorization": "Bearer test-token"}
 	first := requestPreview(t, h, "~/prototype/report.html", "", auth, http.StatusOK)
@@ -278,23 +277,9 @@ func TestPreviewDirectoryStaysBoundAndLeaseLimitIsLimited(t *testing.T) {
 	}
 }
 
-func TestPreviewOpaqueReaderBehindUIProxy(t *testing.T) {
-	s := &Server{home: t.TempDir(), token: "test-token", web: web.FS}
-	trackPreviewStore(t, &s.previews)
-	writePreviewFixture(t, s.home)
-	h := s.Routes()
-	out := requestPreview(t, h, "~/prototype/report.html", "", map[string]string{
-		"Authorization": "Bearer test-token", "Origin": "http://127.0.0.1:17788", "Sec-Fetch-Site": "same-origin",
-	}, http.StatusOK)
-	w := previewCall(h, http.MethodGet, out.URL, "", nil)
-	if csp := w.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "connect-src http://127.0.0.1:17788/preview/") {
-		t.Fatalf("proxy browser origin in CSP: %q", csp)
-	}
-}
-
 func TestPreviewNonHTMLIsNeverRenderedAsHTML(t *testing.T) {
 	s := &Server{home: t.TempDir(), token: "test-token", web: web.FS}
-	trackPreviewStore(t, &s.previews)
+	t.Cleanup(s.previews.close)
 	writePreviewFixture(t, s.home)
 	p := filepath.Join(s.home, "prototype", "plain.txt")
 	const contents = "<script>throw 0</script>"

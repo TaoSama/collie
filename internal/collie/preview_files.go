@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -22,11 +24,10 @@ const (
 )
 
 type previewScope struct {
-	root        *os.Root
-	machine     string
-	ticket      string
-	origin      string
-	assetOrigin string
+	root    *os.Root
+	machine string
+	ticket  string
+	origin  string
 }
 
 type previewLease struct {
@@ -38,12 +39,19 @@ type previewLease struct {
 type previewStore struct {
 	mu     sync.Mutex
 	leases map[string]previewLease
+	closed bool
 }
 
 func (s *previewStore) issue(scope previewScope) string {
 	token := randomToken()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		if scope.root != nil {
+			closePreviewRoot(scope.root)
+		}
+		return ""
+	}
 	if s.leases == nil {
 		s.leases = make(map[string]previewLease)
 	}
@@ -68,24 +76,38 @@ func (s *previewStore) issue(scope previewScope) string {
 	return token
 }
 
-// Holding the mutex until the file is open keeps eviction from closing the
-// root mid-open. The returned file has its own descriptor.
 func (s *previewStore) open(token, rel string, origin string) (previewScope, *os.File, int) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	lease, ok := s.leases[token]
 	if !ok || lease.origin != origin {
+		s.mu.Unlock()
 		return previewScope{}, nil, http.StatusNotFound
 	}
 	if !time.Now().Before(lease.expires) {
 		s.remove(token)
+		s.mu.Unlock()
 		return previewScope{}, nil, http.StatusNotFound
 	}
-	if lease.root == nil {
-		return lease.previewScope, nil, http.StatusOK
+	s.mu.Unlock()
+
+	scope, root := lease.previewScope, lease.root
+	scope.root = nil
+	if root == nil {
+		return scope, nil, http.StatusOK
 	}
-	file, status := openPreviewAsset(lease.root, rel)
-	return lease.previewScope, file, status
+	// os.Root supports concurrent closes. An eviction may make the lookup
+	// fail, while a file already opened has its own descriptor.
+	file, status := openPreviewAsset(root, rel)
+	return scope, file, status
+}
+
+func (s *previewStore) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	for token := range s.leases {
+		s.remove(token)
+	}
 }
 
 func (s *previewStore) remove(token string) {
@@ -114,7 +136,6 @@ var previewTypes = map[string]string{
 	".gif": "image/gif", ".webp": "image/webp", ".avif": "image/avif", ".bmp": "image/bmp", ".ico": "image/x-icon",
 	".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf", ".otf": "font/otf",
 	".mp3": "audio/mpeg", ".ogg": "audio/ogg", ".wav": "audio/wav", ".mp4": "video/mp4", ".webm": "video/webm",
-	".wasm": "application/wasm",
 }
 
 func previewType(rel string) string { return previewTypes[strings.ToLower(path.Ext(rel))] }
@@ -124,32 +145,89 @@ func previewType(rel string) string { return previewTypes[strings.ToLower(path.E
 var previewPathEscape = regexp.MustCompile(`(?i)%(?:00|25|2e|2f|3a|5c)`)
 
 func validPreviewPath(rel string) bool {
-	return rel != "." && fs.ValidPath(rel) && !strings.ContainsAny(rel, "\\:\x00") && !previewPathEscape.MatchString(rel)
+	return fs.ValidPath(rel) && !hasHiddenPreviewPath(rel) &&
+		!strings.ContainsAny(rel, "\\:\x00") && !previewPathEscape.MatchString(rel)
+}
+
+func hasHiddenPreviewPath(name string) bool {
+	for _, seg := range strings.Split(name, "/") {
+		if strings.HasPrefix(seg, ".") {
+			return true
+		}
+	}
+	return false
 }
 
 func openPreviewAsset(root *os.Root, rel string) (*os.File, int) {
 	if !validPreviewPath(rel) || previewType(rel) == "" {
 		return nil, http.StatusNotFound
 	}
-	// os.Root checks symlink containment during the open, including when
-	// components are renamed or replaced between the stat and the open.
-	info, err := root.Stat(rel)
-	if err != nil || !info.Mode().IsRegular() {
-		return nil, http.StatusNotFound
-	}
-	if info.Size() > fileHTMLMax {
-		return nil, http.StatusRequestEntityTooLarge
-	}
-	file, err := root.OpenFile(rel, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	file, err := openVisiblePreviewFile(root, rel)
 	if err != nil {
 		return nil, http.StatusNotFound
 	}
-	info, err = file.Stat()
+	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		closePreviewFile(file)
 		return nil, http.StatusNotFound
 	}
+	if info.Size() > fileHTMLMax {
+		closePreviewFile(file)
+		return nil, http.StatusRequestEntityTooLarge
+	}
 	return file, http.StatusOK
+}
+
+// Walk from the pinned root without following kernel symlinks. Resolve
+// relative links explicitly so a visible alias cannot hide a dot component.
+func openVisiblePreviewFile(root *os.Root, rel string) (*os.File, error) {
+	base, err := root.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer closePreviewFile(base)
+	const maxLinks = 16
+	for links := 0; links <= maxLinks; links++ {
+		dir, parent := base, "."
+		for tail := rel; ; {
+			name, rest, subdir := strings.Cut(tail, "/")
+			flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+			if subdir {
+				flags |= unix.O_DIRECTORY
+			}
+			fd, err := unix.Openat(int(dir.Fd()), name, flags, 0)
+			if err != nil {
+				var target [4096]byte
+				n, linkErr := unix.Readlinkat(int(dir.Fd()), name, target[:])
+				if dir != base {
+					closePreviewFile(dir)
+				}
+				if linkErr != nil || n == len(target) {
+					return nil, err
+				}
+				name := string(target[:n])
+				for _, part := range strings.Split(name, "/") {
+					if part != "." && part != ".." && strings.HasPrefix(part, ".") {
+						return nil, fs.ErrPermission
+					}
+				}
+				rel = path.Join(parent, name, rest)
+				if path.IsAbs(name) || !validPreviewPath(rel) {
+					return nil, fs.ErrPermission
+				}
+				break
+			}
+			if dir != base {
+				closePreviewFile(dir)
+			}
+			dir = os.NewFile(uintptr(fd), name)
+			if !subdir {
+				return dir, nil
+			}
+			parent, tail = path.Join(parent, name), rest
+		}
+	}
+	return nil, unix.ELOOP
 }
 
 func closePreviewFile(file *os.File) {
@@ -175,9 +253,33 @@ func (s *Server) openPreviewRoot(raw string) (*os.Root, previewResult, int) {
 	if !isHTMLPath(raw) || !isHTMLPath(p) || !validPreviewPath(rel) || strings.ContainsRune(p, 0) {
 		return nil, previewResult{}, http.StatusBadRequest
 	}
-	root, err := os.OpenRoot(path.Dir(p))
+	dir := path.Dir(p)
+	resolved, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return nil, previewResult{}, http.StatusNotFound
+	}
+	if hasHiddenPreviewPath(dir) || hasHiddenPreviewPath(resolved) {
+		return nil, previewResult{}, http.StatusNotImplemented
+	}
+	root, err := os.OpenRoot(resolved)
+	if err != nil {
+		return nil, previewResult{}, http.StatusNotFound
+	}
+	info, err := root.Stat(".")
+	if err != nil {
+		closePreviewRoot(root)
+		return nil, previewResult{}, http.StatusNotFound
+	}
+	// Compare the pinned directory with the shared roots to catch aliases
+	// such as /private/tmp, even if the configured home is itself a link.
+	for _, broad := range []string{"/", "/tmp", "/var/tmp", "/dev/shm", os.TempDir(), s.home, path.Dir(s.home)} {
+		if broad == "" {
+			continue
+		}
+		if shared, err := os.Stat(broad); err == nil && os.SameFile(info, shared) {
+			closePreviewRoot(root)
+			return nil, previewResult{}, http.StatusNotImplemented
+		}
 	}
 	f, status := openPreviewAsset(root, rel)
 	if status != http.StatusOK {
