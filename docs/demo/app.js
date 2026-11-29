@@ -39,7 +39,7 @@
   const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
   // An Enter or Escape that belongs to the input method, not the page.
   const composing = (e) => e.isComposing || e.keyCode === 229;
-  const { createRenderer, esc, unesc } = window.collieMarkdown;
+  const { createRenderer, esc, unesc, inboxLink } = window.collieMarkdown;
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
   // Start a one-shot animation class again, even if it is still on.
@@ -1203,6 +1203,7 @@
   });
 
   function route() {
+    if ($("#app").hidden) return;
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
@@ -1220,6 +1221,7 @@
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie") next = "collie";
     else if (h === "#/auto") next = "auto";
+    else if (inboxLink(h)) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
@@ -1257,6 +1259,7 @@
     if (view === "file" && next !== "file") $("#rv-body > .fv-html-sandbox")?.remove();
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
+    if (activeInboxLink && id !== current) endInboxLink();
     if (view === "auto" && next !== "auto") { clearInterval(autoTimer); inboxLark.close(); }
     if (view === "devices" && next !== "devices") {
       clearInterval(devTimer);
@@ -3991,6 +3994,7 @@
     api, esc, shortTime: collieExt.shortTime, toast, busy, ask, active: showGitHubInbox,
     redraw: () => { if (showGitHubInbox()) drawAuto(autoData.inbox); },
     refresh: async () => { await loadAuto(); },
+    leaveLink: leaveInboxLink,
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
@@ -4259,6 +4263,10 @@
     if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
   }
   function syncInboxConv() {
+    if (activeInboxLink) {
+      if (narrow()) inboxLark.syncTopic(history.state?.inboxTopic || "");
+      return;
+    }
     if (!narrow() || autoTab !== "inbox") return;
     const want = history.state?.inboxConv || "";
     if (!want && inboxCur) closeInboxConv(true);
@@ -4354,7 +4362,8 @@
   collieExt.init({ esc, when, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   bindTabs("#auto-tabs", "auto", "#auto-body", () => autoTab, (t) => {
     autoTab = t; store.set("autoTab", t);
-    if (current) { current = null; replaceHash("#/auto"); } // leaving a 接入 page for another tab
+    if (activeInboxLink) endInboxLink();
+    if (current) { current = null; replaceHash("#/auto"); } // leaving an automation subpage
   }, (saved) => openAuto(saved));
 
   // The follow-up line under 自动化 opens the open tasks (top of 记忆).
@@ -4393,9 +4402,59 @@
     return p;
   }
 
+  let activeInboxLink = null;
+
+  function endInboxLink() {
+    activeInboxLink = null;
+    githubInbox.endLink();
+    closeInboxConv(true);
+  }
+
+  function leaveInboxLink() {
+    if (!activeInboxLink) return;
+    activeInboxLink = null;
+    githubInbox.endLink();
+    current = null;
+    replaceHash("#/auto");
+  }
+
+  function openInboxLink(link) {
+    activeInboxLink = link;
+    autoTab = "inbox";
+    store.set("autoTab", autoTab);
+    inboxChannel = link.channel;
+    store.set("inboxChannel", inboxChannel);
+    inboxQuery = "";
+    inboxSubs = { ...inboxSubs, [inboxChannel]: "" };
+    const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
+    if (github) {
+      closeInboxConv(true);
+      githubInbox.openLink(link.id);
+    }
+    else {
+      inboxMode = "reply";
+      openInboxConv(conv, false);
+    }
+    if (!link.draft) return;
+    const seq = inboxDraftSeq;
+    api("/api/inbox/reminder?id=" + link.draft, { hub: false }).then((res) => {
+      if (activeInboxLink !== link) return;
+      if (res.href !== link.href || !res.draft) throw new Error("找不到这个收件箱链接对应的草稿");
+      if (github) githubInbox.prefillLink(res.draft);
+      else if (inboxCur === conv && inboxDraftSeq === seq && inboxMode === "reply" && !inboxInput) {
+        inboxInput = res.draft;
+        drawAuto(autoData.inbox);
+      }
+    }).catch((err) => {
+      if (activeInboxLink === link && err.message !== "unauthorized") toast(err.message, "attn");
+    });
+  }
+
   // all: the page was just opened, so the other tabs' data is fetched too.
   function openAuto(restore = null, all = false) {
     const body = $("#auto-body");
+    const link = inboxLink(current || "");
+    if (link && !activeInboxLink) openInboxLink(link);
     if (hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
     // The memory tab's nodes are kept while another tab is open: parsing
     // them again is the slowest part of a switch.
@@ -5626,7 +5685,10 @@
     if (row && !e.target.closest("a")) {
       const act = e.target.closest("[data-inbox-row-act]");
       if (act) inboxList.act(row.dataset.conv, act.dataset.inboxRowAct);
-      else openInboxConv(row.dataset.conv);
+      else {
+        leaveInboxLink();
+        openInboxConv(row.dataset.conv);
+      }
       return;
     }
     const b = e.target.closest("button");
@@ -5650,6 +5712,7 @@
       drawAuto(autoData.inbox); return;
     }
     if (b.dataset.inboxChannel != null) {
+      leaveInboxLink();
       inboxChannel = b.dataset.inboxChannel; store.set("inboxChannel", inboxChannel);
       // Clear stale detail if the open conversation does not belong to the new channel view (UX-07).
       if (inboxCur) {
@@ -5674,7 +5737,7 @@
       drawAuto(autoData.inbox); return;
     }
     if (inboxLark.click(b)) return;
-    if (b.hasAttribute("data-conv-close")) { closeInboxConv(); return; }
+    if (b.hasAttribute("data-conv-close")) { leaveInboxLink(); closeInboxConv(); return; }
     if (b.hasAttribute("data-inbox-older")) { loadInboxOlder(); return; }
     if (b.hasAttribute("data-conv-cfg")) { inboxCfgOpen = !inboxCfgOpen; drawAuto(autoData.inbox); return; }
     if (b.hasAttribute("data-conv-banner-close")) { inboxSentBanner = ""; drawAuto(autoData.inbox); return; }
@@ -12525,6 +12588,7 @@
     $("#app").hidden = false;
     setMode(mode);
     booted = false;
+    if (activeInboxLink) endInboxLink();
     view = undefined;
     // A phone opened straight into a session (a notification, a shared link)
     // gets the session list underneath, so the system back gesture lands

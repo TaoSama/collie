@@ -332,12 +332,18 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		To       string     `json:"to"`
 		Progress bool       `json:"progress"`
 		Files    []sendFile `json:"files"`
+		Inbox    string     `json:"inbox"`
+		Draft    string     `json:"draft"`
 	}
 	if !decode(w, r, &body) {
 		return
 	}
 	if strings.TrimSpace(body.Text) == "" {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
+		return
+	}
+	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
 	}
 	if body.To != "" {
@@ -391,7 +397,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "--file only goes to an extension conversation (ext:… thread or --to)"})
 		return
 	}
-	e, warn := s.sup.Reply(body.Thread, body.Text, body.Re, body.Options, body.Check)
+	var reminder *inboxReminder
+	if body.Inbox != "" {
+		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
+	}
+	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn

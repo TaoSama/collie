@@ -27,11 +27,47 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, ask }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, ask, leaveLink }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
     const seen = new Map();
+    let linked = null;
+
+    function openLink(target) {
+      linked = { target, selected: false, missing: false, edited: false, draft: "" };
+      picking = false;
+      select("");
+    }
+
+    function prefillLink(text) {
+      if (!linked) return;
+      linked.draft = text;
+      redraw();
+    }
+
+    function syncLink() {
+      if (!linked) return;
+      if (!linked.selected && data.on && !data.starting) {
+        const it = (data.items || []).find((it) => it.id === linked.target ||
+          (it.number && ref(it).toLowerCase() === linked.target.toLowerCase()));
+        if (it) {
+          repo = query = "";
+          sec = section(it);
+          select(it.id);
+          linked.selected = true;
+          picking = false;
+        } else if (data.at && !linked.missing) {
+          linked.missing = true;
+          toast("这条 GitHub 事项已不在收件箱", "attn");
+        }
+      }
+      if (linked.draft && current() && !current().done_at && mode === "comment") {
+        if (!linked.edited && !comment) comment = linked.draft;
+        linked.draft = "";
+        sig = "";
+      }
+    }
     const current = () => (data.items || []).find((it) => it.id === cur);
     const circle = (it) => `<span class="inbox-ava gh-ava">${it.kind === "ci" ? ico("play") : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user")}${collieExt.logo("github")}</span>`;
     const kind = (it) => {
@@ -137,7 +173,8 @@
       const repos = (data.items || []).map((it) => it.repo);
       if (repo && !repos.includes(repo)) repo = "";
       if (cur && (!data.on || !current() || section(current()) !== sec)) select("");
-      if (picking && data.at && data.on) {
+      syncLink();
+      if (!linked && picking && data.at && data.on) {
         picking = false;
         if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id);
       }
@@ -277,7 +314,8 @@
           await api(`${API}/comment`, { body: { id: it.id, login, text: note }, hub: false });
         } else {
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
-          const text = `【GitHub · ${ref(it)}】\n${note}\n\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
+          const href = `#/inbox/github/${encodeURIComponent(it.number ? ref(it) : it.id)}`;
+          const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
           await api("/api/super/say", { body: { text }, hub: false });
         }
         if (current()?.id === it.id) {
@@ -305,12 +343,16 @@
         root.querySelector("[data-gh-rows]").innerHTML = rowsHTML();
       }
       if (e.target.matches("[data-gh-input]")) {
-        if (mode === "comment") comment = e.target.value;
+        if (mode === "comment") {
+          if (linked) linked.edited = true;
+          comment = e.target.value;
+        }
         else task = e.target.value;
       }
     });
     root.addEventListener("change", (e) => {
       if (e.target.matches("[data-gh-repo]")) {
+        leaveLink();
         repo = e.target.value;
         select("");
         redraw();
@@ -319,6 +361,8 @@
     root.addEventListener("click", async (e) => {
       const b = e.target.closest("button");
       if (!b) return;
+      if (b.dataset.ghSec || b.dataset.ghItem || b.dataset.ghMode ||
+          ["back", "done", "undone", "send"].includes(b.dataset.gh)) leaveLink();
       if (b.dataset.ghSec) { sec = b.dataset.ghSec; select(""); redraw(); return; }
       if (b.dataset.ghItem) { select(b.dataset.ghItem); redraw(); return; }
       if (b.dataset.ghMode) { mode = b.dataset.ghMode; redraw(); root.querySelector("[data-gh-input]")?.focus(); return; }
@@ -346,7 +390,7 @@
         if (action === "send") await send(it, b);
       } catch (err) { toast(err.message, "attn"); }
     });
-    return { draw, current };
+    return { draw, current, openLink, prefillLink, endLink: () => { linked = null; } };
   }
 
   function connection(g, esc) {

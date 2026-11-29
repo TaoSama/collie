@@ -212,16 +212,23 @@ func cleanOptions(raw []string) []string {
 // Reply posts Collie's message to a conversation thread, with optional quote,
 // quick-reply buttons or --check review flag, and returns any soft warning for the CLI.
 func (sp *Super) Reply(thread, text, reID string, options []string, check ...bool) (*Entry, string) {
+	return sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil)
+}
+
+func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
 	}
 	opts := cleanOptions(options)
-	chk := len(check) > 0 && check[0]
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
-	e := sp.addEntryReplyLocked("collie", thread, text, "", "", re, opts, chk)
+	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder}
+	if reminder != nil {
+		e.Text += "\n\n" + reminder.link(e.ID)
+	}
+	sp.appendEntryLocked(e)
 	sp.mu.Unlock()
 	var warn string
 	if strings.TrimSpace(reID) != "" && re == nil {
@@ -362,12 +369,16 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 	}
 	if t != nil {
 		if isLarkSource(t.Source) {
-			return fmt.Sprintf("trigger %s · 飞书请求资料（每行缩进）\n%s\n", t.ID, indent(larkPromptData(t.Text), "  ")), true
+			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\n", t.ID)
+			writeInboxHref(&b, t.Thread)
+			b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
+			return b.String(), true
 		}
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
 		}
+		writeInboxHref(&b, t.Thread)
 		fmt.Fprintf(&b, "\n%s\n", t.Text)
 		return b.String(), true
 	}

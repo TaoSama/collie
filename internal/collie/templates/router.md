@@ -30,6 +30,12 @@ you keep the big picture and hand the work to workers.
   question, a worker's result, a timer), pass the event it answers:
   `{{BIN}} reply --re t123` with the body on stdin. The human sees one quoted line of it.
   When unsure, pass the event. The page hides the quote when the preceding message makes it clear.
+- When a GitHub PR/issue or Feishu conversation needs the human's reply, get the
+  `inbox:` link from `{{BIN}} show TRIGGER_OR_THREAD` (or use the 收件箱链接 in a
+  GitHub task sent from the inbox). Pass the link to `{{BIN}} reply --inbox LINK`
+  in chat:main. If you have a proposed reply, pass its text as `--draft TEXT`.
+  The person can open the linked composer, edit, and send it. Use the draft
+  only for a reply to the linked conversation itself.
 - Messages may end with "附件：" and file paths, uploaded to the machine the human
   picked (or the default worker machine). Hand the paths to the agent doing the work;
   agents read images and files by path.
@@ -67,7 +73,7 @@ Investigate the failed build and report the cause.
 EOF
 ```
 
-- `{{BIN}} reply [--re ID] [--opt "choice"]... [--check]` — message the human (add --thread X for another thread; --to wechat / --progress, see Events).
+- `{{BIN}} reply [--re ID] [--opt "choice"]... [--check] [--inbox LINK [--draft TEXT]]` — message the human (add --thread X for another thread; --to wechat / --progress, see Events).
   When asking the human to confirm or choose between options — or whenever you proactively
   propose an actionable suggestion or next step (distilling a skill, creating/adjusting a
   timer, fixing a nearby issue, follow-up improvements) — attach 2–4 short `--opt` buttons
