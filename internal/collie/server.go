@@ -51,6 +51,8 @@ type Server struct {
 	direct   directTokens // node only: tokens for a browser on this computer
 	previews previewStore
 
+	signupAvatars signupAvatarStore
+
 	wbDomain string  // hub only: modules kept by the hub open at <proxy host>.<wbDomain> (-wb-domain)
 	wbGate   *wbGate // hub only: the way into those modules
 

@@ -19,6 +19,7 @@
   const SHAPES = { free: null, original: 0, square: 1, "4:3": 4 / 3, "3:4": 3 / 4, "16:9": 16 / 9, "9:16": 9 / 16 };
   const TURNED_SHAPE = { "4:3": "3:4", "3:4": "4:3", "16:9": "9:16", "9:16": "16:9" };
   const CROP = { inset: 28, corner: 20, grab: 22, minimum: 64, dim: 0.6 };
+  const AVATAR_SIZE = 512, MAX_AVATAR = 2 << 20;
   const MAX_UPLOAD = 25 << 20; // what /api/uploads takes
   const SAVE_FAILED = "没存成：浏览器读不了这张图的像素", TOO_LARGE = "编辑后的图片太大了（最多 25 MB）";
   const WHOLE = { x: 0, y: 0, width: 1, height: 1 };
@@ -198,6 +199,7 @@
 
   let img = null, natural = { width: 0, height: 0 }, size = { width: 0, height: 0 };
   let edits = noEdits(), history = { past: [], future: [] };
+  let avatarCrop = false;
   let tool = "pen", ink = "red", lineWidth = 1, current = null, cropping = null, busy = false, finish = null, warn = () => {};
 
   const set = (sel, v) => { if (sel.value !== String(v)) { sel.value = String(v); sel.dispatchEvent(new Event("change", { bubbles: true })); } };
@@ -320,7 +322,10 @@
       case "redo": step(false); break;
       case "clear": change((ed) => ({ ...ed, marks: [] })); break;
       case "rotate": change(turnLeft); break;
-      case "reset": change(resetFrame); break;
+      case "reset": change((ed) => {
+        const frame = resetFrame(ed);
+        return avatarCrop ? reshape(frame, "square", natural) : frame;
+      }); break;
     }
   });
   widthSel.addEventListener("change", () => { lineWidth = +widthSel.value; });
@@ -339,7 +344,7 @@
   async function done() {
     if (!img || busy) return;
     const state = { edits, history };
-    if (isEmpty(edits)) { close({ blob: null, state }); return; }
+    if (!avatarCrop && isEmpty(edits)) { close({ blob: null, state }); return; }
     busy = true; sync();
     // cancelled meanwhile (and maybe another picture opened): this result is for no one
     const mine = finish;
@@ -347,27 +352,31 @@
       const out = cropRect(edits, natural), t = turnMatrix(edits, natural);
       if (out.width < 1 || out.height < 1) throw new Error(SAVE_FAILED);
       const c = document.createElement("canvas");
-      c.width = out.width; c.height = out.height;
+      c.width = avatarCrop ? AVATAR_SIZE : out.width;
+      c.height = avatarCrop ? AVATAR_SIZE : out.height;
       const ctx = c.getContext("2d");
       if (!ctx) throw new Error(SAVE_FAILED);
       // white under a transparent picture, so it does not go black as JPEG
       ctx.fillStyle = INKS.white;
-      ctx.fillRect(0, 0, out.width, out.height);
-      ctx.setTransform(t[0], t[1], t[2], t[3], t[4] - out.x, t[5] - out.y);
+      ctx.fillRect(0, 0, c.width, c.height);
+      const sx = c.width / out.width, sy = c.height / out.height;
+      ctx.setTransform(sx * t[0], sy * t[1], sx * t[2], sy * t[3], sx * (t[4] - out.x), sy * (t[5] - out.y));
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, natural.width, natural.height);
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       for (const m of edits.marks) strokeMark(ctx, m);
-      const png = await encode(c, "image/png");
+      const png = avatarCrop ? null : await encode(c, "image/png");
       // a big screenshot as PNG can pass what an upload takes: JPEG then
       const blob = png && png.size <= MAX_UPLOAD ? png : await encode(c, "image/jpeg", 0.9);
       if (!blob) throw new Error(SAVE_FAILED);
-      if (blob.size > MAX_UPLOAD) throw new Error(TOO_LARGE);
+      if (blob.size > (avatarCrop ? MAX_AVATAR : MAX_UPLOAD)) {
+        throw new Error(avatarCrop ? "头像不能超过 2 MiB" : TOO_LARGE);
+      }
       if (finish === mine) close({ blob, state });
     } catch (err) {
       if (finish !== mine) return;
       busy = false; sync();
-      warn(err.message === TOO_LARGE ? TOO_LARGE : SAVE_FAILED);
+      warn(avatarCrop ? "无法保存裁剪后的头像，请换一张图片" : err.message === TOO_LARGE ? TOO_LARGE : SAVE_FAILED);
     }
   }
   function close(result) {
@@ -378,12 +387,15 @@
     f(result);
   }
 
-  function open(src, state, onWarn) {
+  function open(src, state, onWarn, avatar = false) {
     warn = onWarn;
     close(null);
+    avatarCrop = avatar;
+    dlg.toggleAttribute("data-avatar-crop", avatar);
+    dlg.setAttribute("aria-label", avatar ? "裁剪头像" : "编辑图片");
     edits = state?.edits || noEdits();
     history = state?.history || { past: [], future: [] };
-    tool = "pen"; ink = "red"; lineWidth = 1; busy = false;
+    tool = avatar ? "crop" : "pen"; ink = "red"; lineWidth = 1; busy = false;
     set(widthSel, lineWidth);
     status.hidden = false;
     dlg.showModal();
@@ -395,6 +407,7 @@
     el.decode().then(() => {
       if (finish !== mine) return;
       img = el; natural = { width: el.naturalWidth, height: el.naturalHeight };
+      if (avatar) edits = reshape(edits, "square", natural);
       status.hidden = true;
       sync();
     }, () => {
@@ -405,5 +418,5 @@
     sync();
     return p;
   }
-  window.collieImageEditor = { open, isOpen: () => dlg.open };
+  window.collieImageEditor = { open, openAvatar: (src, onWarn) => open(src, null, onWarn, true), isOpen: () => dlg.open };
 })();

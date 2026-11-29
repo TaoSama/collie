@@ -98,6 +98,7 @@ COLLIE_HOME/ext/<id>/
 | --- | --- | --- |
 | `status` | `connector.status` | 必需 |
 | `login` | `connector.login.step`、`connector.logout` | 扫码登录 |
+| `signup_avatar` | `connector.login.step` | 扫码创建时传递临时头像地址 |
 | `archive` | `connector.archive.changes` | Collie 主动拉新消息（收到 `connector.changed` 后拉） |
 | `receive` | 扩展调用 `channel.receive` | 扩展主动推新消息 |
 | `managed_webhook` | `webhook.endpoint`、`connector.webhook.cleanup` | GitHub 扩展管理仓库 webhook |
@@ -194,6 +195,8 @@ COLLIE_HOME/ext/<id>/
 | `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
 | `connector.inbox.items.mark` | `{id, login, version?, done}` | 最新列表快照。只保存该版本的扩展本地状态 |
 | `connector.inbox.items.comment` | `{id, login, text}` | `{ok:true}`。只在用户确认时调用，结果不明时返回 `uncertain` |
+
+扩展声明 `signup_avatar` 后，登录首步可额外收到 `signup_avatar_url`。这是本次扫码的临时 HTTPS 图片地址。二维码应答的 `registration_ttl` 用秒表示剩余有效时间。扩展确认应用已创建时可返回 `registration_complete: true`，即使机器人仍在绑定，宿主也会立即撤销地址。取消登录和二维码过期同样撤销地址。
 
 ### 3.4 扩展调用 Collie 的方法和事件
 

@@ -8,17 +8,22 @@ const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, a
 const secretStep = (step, label, error = "") => ({ step: { kind: "secret", step, label, error } });
 const done = { step: { done: true } };
 
-function fixture(responses) {
+function fixture(responses, signupAvatar = null) {
   const requests = [], toasts = [], timers = [];
   let submitHandler, pending, draws = 0, reloads = 0;
   const context = {
-    autoData: { settings: {} },
+    autoData: { settings: {}, ext: { extensions: [
+      { manifest: { id: "demo", contributes: { connector: { capabilities: ["signup_avatar"] } } } },
+    ] } },
+    signupAvatar,
+    URL: { revokeObjectURL() {} },
+    collieExt: { usesSecretLogin: () => false },
     view: "auto",
     autoTab: "hooks",
     extLogin: null,
-    $: () => ({ addEventListener: (_event, handler) => { submitHandler = handler; } }),
-    api: async (path, { body }) => {
-      requests.push({ path, body: { ...body } });
+    $: (selector) => selector === "#auto-body" ? { addEventListener: (_event, handler) => { submitHandler = handler; } } : null,
+    api: async (path, { body, upload }) => {
+      requests.push(upload ? { path, upload } : { path, body: { ...body } });
       assert.ok(responses.length, "unexpected login request");
       const response = responses.shift();
       if (response instanceof Error) throw response;
@@ -32,7 +37,7 @@ function fixture(responses) {
   };
   const login = vm.runInNewContext([
     section('  $("#auto-body").addEventListener("submit"', "  // ───────────────────────────── extensions"),
-    section("  async function extLoginStep(", "  const inboxReplies"),
+    section("  function setSignupAvatar(", "  const inboxReplies"),
     "extLoginStep",
   ].join("\n"), context);
   context.extLoginStep = (...args) => { pending = login(...args); return pending; };
@@ -40,6 +45,7 @@ function fixture(responses) {
   return {
     requests, toasts, timers,
     get state() { return context.extLogin; },
+    get signupAvatar() { return context.signupAvatar; },
     get draws() { return draws; },
     get reloads() { return reloads; },
     start() {
@@ -168,4 +174,23 @@ test("login retries on not_ready regardless of the message", async () => {
   await other.start();
   assert.equal(other.state.error, "接入操作进行中");
   assert.deepEqual(other.timers, []);
+});
+
+test("uploaded signup avatars are sent only on the first step and cleared once the app is created", async () => {
+  const blob = new Blob(["fixture"]);
+  const f = fixture([
+    { qr: "fixture-qr", step: { kind: "qr", step: "scan", interval: 3 } },
+    { step: { kind: "qr", step: "scan", interval: 1, registration_complete: true } },
+    done,
+  ], { id: "demo", blob, preview: "blob:fixture" });
+  await f.start();
+  assert.deepEqual(f.requests, [{ path: "/api/ext/demo/login-avatar", upload: blob }]);
+  assert.equal(f.state.uploadedAvatar, true);
+  await f.tick(3000);
+  assert.deepEqual(f.requests[1], { path: "/api/ext/demo/login", body: { step: "scan" } });
+  assert.equal(f.state.registrationComplete, true);
+  assert.equal(f.state.uploadedAvatar, false);
+  assert.equal(f.signupAvatar, null);
+  await f.tick(1000);
+  assert.equal(f.state.done, true);
 });

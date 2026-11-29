@@ -32,6 +32,9 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/ext/settings", s.extSaveSettings)
 	api("POST /api/ext/{id}", s.extConfigure)
 	api("POST /api/ext/{id}/login", s.extLogin)
+	api("POST /api/ext/{id}/login-avatar", s.extLoginWithAvatar)
+	api("DELETE /api/ext/{id}/login-avatar/{step}", s.extCancelLoginAvatar)
+	mux.HandleFunc("GET "+signupAvatarPath+"{token}/avatar.jpg", s.serveSignupAvatar)
 	api("POST /api/ext/{id}/logout", s.extLogout)
 	api("POST /api/ext/{id}/bot-profile", s.extBotProfile)
 	api("GET /api/ext/{id}/icon", s.extIcon)
@@ -199,7 +202,20 @@ func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	run := s.ext.run(r.PathValue("id"))
+	s.extLoginStep(w, r, body.Step, body.Secret, "")
+}
+
+func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentStep, secret, avatarToken string) {
+	id := r.PathValue("id")
+	run := s.ext.run(id)
+	keepAvatar := false
+	if avatarToken != "" {
+		defer func() {
+			if !keepAvatar {
+				s.signupAvatars.removeToken(avatarToken)
+			}
+		}()
+	}
 	if run == nil || !run.running() {
 		writeJSON(w, 409, map[string]any{"error": "扩展还没在运行：先打开它，等状态变成运行中", "code": extproto.ErrNotRunning})
 		return
@@ -207,23 +223,42 @@ func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), extLoginWait)
 	defer cancel()
 	var step extproto.LoginStep
-	args := map[string]any{"contribution": run.man.Contributes.Connector.ID, "step": body.Step}
-	if body.Secret != "" {
-		args["secret"] = body.Secret
+	args := map[string]any{"contribution": run.man.Contributes.Connector.ID, "step": currentStep}
+	if secret != "" {
+		args["secret"] = secret
+	}
+	if avatarToken != "" {
+		args["signup_avatar_url"] = s.signupAvatarURL(avatarToken)
 	}
 	if err := run.call(ctx, extproto.MLoginStep, args, &step); err != nil {
 		body := map[string]any{"error": err.Error()}
 		var protocolErr *extproto.Error
 		if errors.As(err, &protocolErr) {
 			body["code"] = protocolErr.Code
+			if protocolErr.Code == extproto.ErrInvalidParams {
+				s.signupAvatars.removeStep(id, currentStep)
+			}
 		}
 		writeJSON(w, 502, body)
 		return
 	}
+	if step.Done || step.RegistrationComplete || step.Kind != "qr" {
+		s.signupAvatars.removeStep(id, currentStep)
+	}
 	res := map[string]any{"step": step}
 	if step.Kind == "qr" && step.URL != "" {
-		if png, err := qrcode.Encode(step.URL, qrcode.Medium, 320); err == nil {
-			res["qr"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+		png, err := qrcode.Encode(step.URL, qrcode.Medium, 320)
+		if err != nil {
+			writeJSON(w, 502, map[string]any{"error": "无法生成登录二维码"})
+			return
+		}
+		res["qr"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
+		if avatarToken != "" && !step.RegistrationComplete && step.Step != "" && !step.Done {
+			keepAvatar = s.signupAvatars.bind(avatarToken, id, step.Step, step.RegistrationTTL)
+			if !keepAvatar {
+				writeJSON(w, 409, map[string]any{"error": "头像链接已过期，请重新开始扫码"})
+				return
+			}
 		}
 	}
 	if step.Done {

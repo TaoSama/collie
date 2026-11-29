@@ -121,6 +121,9 @@ type LoginStep struct {
 	// Kind "secret": ask for a key to paste. Label names it; the next step
 	// call carries it as "secret".
 	Label string `json:"label,omitempty"`
+	// Signup avatar leases can end when the app is created, before binding finishes.
+	RegistrationComplete bool `json:"registration_complete,omitempty"`
+	RegistrationTTL      int  `json:"registration_ttl,omitempty"`
 }
 
 // Secrets is what connector.secrets.load answers and save takes: the
