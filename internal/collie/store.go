@@ -24,7 +24,9 @@ type Trigger struct {
 	Targets []string  `json:"targets,omitempty"`
 	// Deliveries records each target whose prompt may already be in its terminal.
 	Deliveries  map[string]deliveryAttempt `json:"deliveries,omitempty"`
-	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
+	Receipt     *deliveryReceipt           `json:"delivery_receipt,omitempty"`
+	Launch      *SpawnSpec                 `json:"receipt_launch,omitempty"` // retry an unsent initial brief by launching a new worker
+	LarkText    string                     `json:"lark_text,omitempty"`      // the request without the assembled prompt context
 	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
@@ -105,15 +107,19 @@ type workerBackgroundWait struct {
 
 // Entry is one line of the human-facing super-agent conversation.
 type Entry struct {
-	ID      string         `json:"id"`
-	Role    string         `json:"role"` // user | collie | event
-	Thread  string         `json:"thread"`
-	Text    string         `json:"text"`
-	At      time.Time      `json:"at"`
-	Ref     string         `json:"ref,omitempty"`
-	PaneID  string         `json:"pane_id,omitempty"` // the original terminal for a worker error
-	Failure *launchFailure `json:"launch_failure,omitempty"`
-	Tone    string         `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error
+	TriggerID string           `json:"trigger_id,omitempty"`
+	ClientID  string           `json:"client_id,omitempty"`
+	Removed   bool             `json:"removed,omitempty"`
+	Receipt   *deliveryReceipt `json:"receipt,omitempty"` // populated only in the chat view
+	ID        string           `json:"id"`
+	Role      string           `json:"role"` // user | collie | event
+	Thread    string           `json:"thread"`
+	Text      string           `json:"text"`
+	At        time.Time        `json:"at"`
+	Ref       string           `json:"ref,omitempty"`
+	PaneID    string           `json:"pane_id,omitempty"` // the original terminal for a worker error
+	Failure   *launchFailure   `json:"launch_failure,omitempty"`
+	Tone      string           `json:"tone,omitempty"` // event flavour: spawn | done | blocked | info | error
 	// What a reply is about, when Collie said (collie reply --re): copied at
 	// the time, so it still reads right after the original is trimmed away.
 	Re *Quote `json:"re,omitempty"`

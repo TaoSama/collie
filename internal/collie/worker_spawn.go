@@ -52,6 +52,10 @@ type SpawnSpec struct {
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
+	return sp.spawn(spec, "")
+}
+
+func (sp *Super) spawn(spec SpawnSpec, replaceEntry string) (*Worker, <-chan error, error) {
 	kind, cwd, task, thread, name, by, machine, model, effort := spec.Kind, spec.Cwd, spec.Task, spec.Thread, spec.Name, spec.By, spec.Machine, spec.Model, spec.Effort
 	subscribe, resume := spec.Subscribe, spec.Resume
 	m, err := sp.s.herdr.machine(machine)
@@ -131,13 +135,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
 	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback
-	sp.st.Workers[name] = w
-	if subscribe {
-		th := sp.threadLocked(thread)
-		if !slices.Contains(th.Subscribers, name) {
-			th.Subscribers = append(th.Subscribers, name)
-		}
-	}
 	where := ""
 	if !m.Local {
 		where = " @ " + m.Name
@@ -149,7 +146,42 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if fallback != "" {
 		where += "，目录不存在，在主目录"
 	}
-	sp.addEntryLocked("event", thread, fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120)), name, "spawn")
+	label := fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120))
+	bin := sp.machineBin(m)
+	var initial *Trigger
+	if thread == mainThread && spec.Conv == "" {
+		e := &Entry{Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn"}
+		if replaceEntry == "" {
+			e.ID = sp.st.nextID("e")
+		} else {
+			e.ID = replaceEntry
+			if old, _ := sp.entryLocked(replaceEntry); old != nil {
+				e.At = old.At
+			}
+		}
+		t, th := sp.prepareTriggerLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
+		if subscribe && !slices.Contains(th.Subscribers, name) {
+			th.Subscribers = append(th.Subscribers, name)
+		}
+		trackReceipt(e, t, name, m.ID)
+		t.Receipt.State = "launching"
+		spec.Kind, spec.Name, spec.Machine = kind, name, m.ID
+		t.Launch = &spec
+		if err := sp.commitReceiptLocked(t, th, e, w, replaceEntry != ""); err != nil {
+			sp.mu.Unlock()
+			return nil, nil, fmt.Errorf("save dispatch: %w", err)
+		}
+		initial = t
+	} else {
+		if subscribe {
+			th := sp.threadLocked(thread)
+			if !slices.Contains(th.Subscribers, name) {
+				th.Subscribers = append(th.Subscribers, name)
+			}
+		}
+		sp.addEntryLocked("event", thread, label, name, "spawn")
+	}
+	sp.st.Workers[name] = w
 	sp.mu.Unlock()
 
 	// The default alias, model and effort go with the default kind. The
@@ -203,7 +235,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		bin := sp.machineBin(m)
 		// codex's resume is a subcommand: it goes first, the flags after it.
 		args := append(resumeArgs(kinds[kind], resume), wargs...)
 		if kinds[kind] == "claude" && !spec.Restricted {
@@ -245,6 +276,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		w.PaneID, w.WorkspaceID = pane, ws
 		if failure != nil {
 			msg := sp.recordLaunchFailureLocked(w, failure, announce)
+			if initial != nil {
+				sp.failReceiptsLocked([]*Trigger{initial}, failure.Title, pane)
+			}
 			sp.mu.Unlock()
 			log.Printf("worker %s failed to start: %s", name, failure.Title)
 			if !tell(failure) {
@@ -257,12 +291,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		if blocked {
 			w.Status = "blocked"
 		}
+		if initial != nil {
+			initial.Receipt.State = ""
+		}
 		sp.changed()
 		sp.mu.Unlock()
 		tell(nil)
 		// The task brief is delivered like any other trigger, so it waits
 		// politely if the worker is stuck on a startup dialog.
-		if spec.Conv == "" {
+		if initial == nil && spec.Conv == "" {
 			sp.Ingest("system", thread, routerName, workerBrief(bin, w), "", name, name)
 		}
 	}()

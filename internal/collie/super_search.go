@@ -22,7 +22,7 @@ var (
 )
 
 func searchableEntry(e *Entry, thread string) bool {
-	if e == nil || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
+	if e == nil || e.Removed || e.ID == "" || (e.Role != "user" && e.Role != "collie") {
 		return false
 	}
 	if thread == mainThread {

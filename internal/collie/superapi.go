@@ -27,6 +27,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/read", s.superRead)
 	api("POST /api/super/read", s.superRead)
 	api("POST /api/super/say", s.superSay)
+	api("POST /api/super/receipts", s.superReceiptAction)
 	api("POST /api/super/reply", s.superReply)
 	api("POST /api/super/reply-files", s.stageReplyFile)
 	api("POST /api/super/dismiss", s.superDismiss)
@@ -100,9 +101,10 @@ type superView struct {
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
 	Pending []PendingItem `json:"pending"`
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
-	Pinned  []PinnedItem `json:"pinned"`
-	Workers []*Worker    `json:"workers"`
-	Queued  int          `json:"queued"`
+	Pinned          []PinnedItem      `json:"pinned"`
+	Workers         []*Worker         `json:"workers"`
+	OfflineReceipts []deliveryReceipt `json:"offline_receipts,omitempty"`
+	Queued          int               `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int    `json:"queued_router"`
 	Paused       bool   `json:"paused"`
@@ -169,7 +171,9 @@ func (s *Server) superState(ctx context.Context) superView {
 		es = es[len(es)-200:]
 		v.Earlier = true
 	}
-	v.Entries = append([]*Entry{}, es...)
+	machines := s.receiptMachines()
+	v.Entries = sp.receiptEntriesLocked(es, machines)
+	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
 	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {
@@ -207,13 +211,14 @@ func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Text    string  `json:"text"`
-		Machine string  `json:"machine"` // where to dispatch this time, "" = the default
-		Kind    string  `json:"kind"`
-		Model   string  `json:"model"`
-		Effort  string  `json:"effort"`
-		Alias   *string `json:"alias"` // absent: the default; "": none
-		Re      string  `json:"re"`    // a message of Collie's (or the human's own) this answers
+		Text     string  `json:"text"`
+		ClientID string  `json:"client_id"`
+		Machine  string  `json:"machine"` // where to dispatch this time, "" = the default
+		Kind     string  `json:"kind"`
+		Model    string  `json:"model"`
+		Effort   string  `json:"effort"`
+		Alias    *string `json:"alias"` // absent: the default; "": none
+		Re       string  `json:"re"`    // a message of Collie's (or the human's own) this answers
 	}
 	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
 		if strings.TrimSpace(body.Text) == "" {
@@ -269,7 +274,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	if len(hint) > 0 {
 		note = "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
-	e, t, err := sp.sayLocked(body.Text, body.Re, note)
+	e, t, err := sp.sayLocked(body.Text, body.Re, note, clip(body.ClientID, 80))
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -280,7 +285,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 
 // sayLocked is your message to Collie, answering its message reID if set;
 // note goes to Collie only.
-func (sp *Super) sayLocked(text, reID, note string) (*Entry, *Trigger, error) {
+func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
 	re := sp.sayQuoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re}
 	prompt := text
@@ -291,7 +296,9 @@ func (sp *Super) sayLocked(text, reID, note string) (*Entry, *Trigger, error) {
 		}
 		prompt = "[In reply to what " + said + " earlier: \"" + clip(re.Text, 300) + "\"]\n" + prompt
 	}
-	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt+note, "", "", e.ID)
+	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt+note, "", routerName, e.ID)
+	e.ClientID = clientID
+	trackReceipt(e, t, routerName, sp.routerOnLocked())
 	if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
 		return nil, nil, err
 	}
@@ -569,7 +576,14 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 	if body.Thread == "" {
 		body.Thread = wk.Thread
 	}
-	t, err := sp.ingestDurableLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
+	t, th := sp.prepareTriggerLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
+	var e *Entry
+	if body.Thread == mainThread {
+		e = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Ref: wk.Name, Tone: "send", At: t.At,
+			Text: fmt.Sprintf("发给 %s：%s", wk.Name, clip(firstLine(body.Text), 120))}
+		trackReceipt(e, t, wk.Name, wk.Machine)
+	}
+	err := sp.commitTriggerLocked(t, th, e, nil)
 	sp.mu.Unlock()
 	if err != nil {
 		queuedWriteError(w, err)
@@ -926,6 +940,10 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	for i, j := 0, len(es)-1; i < j; i, j = i+1, j-1 {
 		es[i], es[j] = es[j], es[i]
 	}
+	machines := s.receiptMachines()
+	sp.mu.Lock()
+	es = sp.receiptEntriesLocked(es, machines)
+	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"entries": es, "more": more})
 }
 
@@ -1093,7 +1111,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 
 func queuedWriteError(w http.ResponseWriter, err error) {
 	log.Printf("save queued event: %v", err)
-	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "could not save queued event"})
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "could not save queued event", "code": "queue_write_failed"})
 }
 
 func str(v any) string {

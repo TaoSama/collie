@@ -18,32 +18,53 @@ import (
 // moved, so a message that did go in is never sent twice. What stays
 // unconfirmed comes back as a "prompt_unconfirmed" error.
 func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
+	return h.prompt(ctx, target, text, "", nil)
+}
+
+func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt) error {
 	pane := target
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
 	}
 	before, screen, seen := h.lookPrompt(ctx, pane, "")
 	probe := promptProbe(text, screen)
+	if eventProbe != "" {
+		probe = eventProbe
+	}
 	before = before.with(screen, probe)
 	mark := h.logMark(ctx, pane)
 	err := h.submit(ctx, target, pane, text)
 	var he *HerdrError
-	if errors.As(err, &he) || !seen {
+	if receipt != nil && err == nil {
+		receipt.Submitted = receiptTime()
+	}
+	if errors.As(err, &he) || (!seen && receipt == nil) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
 	// A transport error (the node dropped mid-call) may still have typed it:
 	// it is only handed back for a retry when nothing of it shows.
 	resent := false
 	for tries := 1; ; tries++ {
-		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
+		v, now, observed := h.awaitPrompt(ctx, pane, probe, before, mark, receipt != nil && !seen)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
 		case v == promptIn:
+			if receipt != nil && observed {
+				receipt.Confirmed = receiptTime()
+			}
+			if receipt != nil && receipt.Submitted == nil && !observed {
+				return &HerdrError{Code: "prompt_unconfirmed", Message: promptUnknown.why()}
+			}
 			return nil
 		case v == promptUnknown && err == nil:
 			return nil // as herdr answered: no worse than before reading back
 		case more && v == promptTyped:
 			err = h.SendKeys(ctx, pane, "enter")
+			if receipt != nil && err == nil && receipt.Submitted == nil {
+				receipt.Submitted = receiptTime()
+			}
+		case receipt != nil:
+			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 		case v == promptMissing && err != nil:
 			return err
 		// agent.get already turns "idle" under a dialog into "blocked".
@@ -154,23 +175,27 @@ func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark)
 
 // awaitPrompt polls the pane for promptConfirmWait, returning as soon as its
 // log or its screen shows the message taken.
-func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark) (promptVerdict, promptLook) {
+func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark, noBaseline bool) (promptVerdict, promptLook, bool) {
 	v, last := promptUnknown, promptLook{}
 	for until := time.Now().Add(promptConfirmWait); ; {
 		if sleepCtx(ctx, promptPoll) != nil {
-			return v, last
+			return v, last, false
 		}
 		if mark.ok && h.inLog(ctx, pane, probe, &mark) {
-			return promptIn, last
+			return promptIn, last, true
 		}
 		if now, _, ok := h.lookPrompt(ctx, pane, probe); ok {
-			v, last = judgePrompt(before, now), now
-			if v == promptIn {
-				return v, last
+			if !noBaseline {
+				v, last = judgePrompt(before, now), now
+				if v == promptIn {
+					return v, last, now.seen > before.seen && !now.typed
+				}
+			} else if !now.typed && now.seen > 0 {
+				return promptIn, now, true
 			}
 		}
 		if time.Now().After(until) {
-			return v, last
+			return v, last, false
 		}
 	}
 }

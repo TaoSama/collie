@@ -104,8 +104,10 @@ test("a message being sent only clears explicit pending items it quotes", () => 
   const ids = () => Array.from(pending.activePending(), (item) => item.id);
   assert.deepEqual(ids(), ["check", "bound", "ordinary"]);
 
-  pending.pendingSays = [{ text: "普通聊天" }];
+  pending.pendingSays = [{ text: "普通聊天", pending: true }];
   assert.deepEqual(ids(), ["check", "bound"]);
-  pending.pendingSays.push({ re: { entry: "bound" } });
+  pending.pendingSays.push({ pending: true, re: { entry: "bound" } });
   assert.deepEqual(ids(), ["check"]);
+  pending.pendingSays[1].pending = false;
+  assert.deepEqual(ids(), ["check", "bound"]);
 });

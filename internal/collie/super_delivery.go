@@ -42,9 +42,23 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < 2*time.Minute) {
 		return // still launching
 	}
+	var undeliverable []*Trigger
 	for _, t := range list {
+		if t.Status != "queued" || t.Deliveries[target].Pane != "" {
+			continue
+		}
+		if t.Receipt != nil {
+			if w != nil {
+				if _, err := sp.s.herdr.machine(w.Machine); err != nil {
+					continue // retain the original destination while its computer is offline
+				}
+			}
+			undeliverable = append(undeliverable, t)
+			continue
+		}
 		t.Targets = replace(t.Targets, target, routerName)
 	}
+	sp.failReceiptsLocked(undeliverable, "原会话已退出", "")
 	sp.changed()
 }
 
@@ -171,14 +185,28 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if !ok {
 		return
 	}
-	err := h.Prompt(ctx, pane, sp.deliveryPrompt(target, list, lark, fresh, words))
+	text := sp.deliveryPrompt(target, list, lark, fresh, words)
+	var evidence deliveryReceipt
+	var probe string
+	for _, t := range list {
+		if t.Receipt != nil {
+			probe = "#" + list[0].ID + " · "
+			break
+		}
+	}
+	var err error
+	if probe == "" {
+		err = h.Prompt(ctx, pane, text)
+	} else {
+		err = h.prompt(ctx, pane, text, probe, &evidence)
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if err != nil {
 		var he *HerdrError
 		switch {
 		case errors.As(err, &he) && he.Code == "prompt_unconfirmed":
-			sp.finishDeliveryLocked(target, list, false, he.Message)
+			sp.finishDeliveryLocked(target, list, false, he.Message, evidence)
 		case ctx.Err() != nil && he == nil:
 			// Shutdown or a deadline can interrupt the read-back after submission.
 			// Keep the journal intact so the next tick can check the terminal.
@@ -191,7 +219,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		}
 		return
 	}
-	sp.finishDeliveryLocked(target, list, false, "")
+	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {
 		w.clearResume() // new words for it: they carry it on
 	}

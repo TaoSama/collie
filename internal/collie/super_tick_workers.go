@@ -70,11 +70,17 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				delete(sp.noAgent, w.Name)
 				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
 				w.Background = nil
+				var unsent []*Trigger
 				for _, t := range sp.st.Triggers {
 					if t.Status == "queued" && len(t.Deliveries) == 0 && len(t.Targets) == 1 && t.Targets[0] == w.Name {
-						t.Status = "ignored"
+						if t.Receipt != nil {
+							unsent = append(unsent, t)
+						} else {
+							t.Status = "ignored"
+						}
 					}
 				}
+				sp.failReceiptsLocked(unsent, "会话启动失败", a.Pane)
 				dead = append(dead, w)
 				sp.changed()
 			}

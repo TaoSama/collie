@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/vendor/katex/katex.min.css">
   <link rel="stylesheet" href="/app.css">
   <link rel="stylesheet" href="/diagnostics.css">
+  <link rel="stylesheet" href="/delivery-receipts.css">
   <link rel="stylesheet" href="/media.css">
   <link rel="stylesheet" href="/file-quotes.css">
   <link rel="stylesheet" href="/rich-text.css">
@@ -209,6 +210,7 @@
           <div class="pending-list" id="pending-list" hidden></div>
           <div class="pending-bar" id="pending-bar"></div>
         </div>
+        <div class="receipt-banner" id="receipt-banner" hidden></div>
         <div class="cbox">
           <div class="re-draft" id="re-draft" hidden><span class="re-who">Collie</span><span class="re-t"></span><button type="button" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="files" hidden></div>
@@ -502,6 +504,14 @@
   </aside>
 </div>
 
+<dialog class="sheet receipt-dialog" id="receipt-dialog" aria-labelledby="receipt-title">
+  <form method="dialog">
+    <div class="sheet-head"><h3 id="receipt-title"></h3><button type="submit" class="icon-btn" aria-label="关闭">×</button></div>
+    <div class="sheet-body"></div>
+    <div class="sheet-foot"></div>
+  </form>
+</dialog>
+
 <dialog class="sheet ask" id="ask" aria-labelledby="ask-title">
   <form method="dialog" id="ask-form">
     <header class="sheet-head">
@@ -783,6 +793,7 @@
 <script src="/rich-content.js"></script>
 <script src="/rich-text.js"></script>
 <script src="/chat-unread.js"></script>
+<script src="/delivery-receipts.js"></script>
 <script src="/inbox-message.js"></script>
 <script src="/inbox-lark.js"></script>
 <script src="/inbox-list.js"></script>

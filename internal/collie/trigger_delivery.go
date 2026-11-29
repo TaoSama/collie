@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -12,6 +13,11 @@ import (
 // The terminal cannot take part in the SQLite transaction. Record the pane
 // first so a restart in between can look for the event before acting on it.
 func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger) bool {
+	for _, t := range list {
+		if t.Receipt != nil && (t.Status != "queued" || !slices.Contains(t.Targets, target) || t.Deliveries[target].Pane != "") {
+			return false
+		}
+	}
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
 		if w.DraftTrigger != "" {
@@ -52,7 +58,7 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger) bool 
 	})
 }
 
-func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool, failure string) {
+func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool, failure string, evidence ...deliveryReceipt) {
 	if len(list) == 0 {
 		return
 	}
@@ -60,12 +66,12 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if failure != "" {
 		var ids []string
 		for _, t := range list {
-			if t.Source != taskFollowupSource {
+			if t.Receipt == nil && t.Source != taskFollowupSource {
 				ids = append(ids, "#"+t.ID)
 			}
 		}
 		if len(ids) == 0 {
-			log.Printf("task follow-up delivery %s: %s", list[0].ID, failure)
+			log.Printf("unconfirmed delivery %s: %s", list[0].ID, failure)
 		} else {
 			who := target
 			if target == routerName {
@@ -82,7 +88,27 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		worker = &next
 	}
 	if !sp.updateDeliveryStateLocked(list, notice, worker, func(t *Trigger) {
+		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
+		if !retry && t.Receipt != nil {
+			r := *t.Receipt
+			r.PaneID, r.Started, r.Finished = attempt.Pane, &attempt.At, receiptTime()
+			r.Machine = machineOf(attempt.Pane)
+			r.Reason = failure
+			switch {
+			case failure != "":
+				r.State = "unknown"
+			default:
+				r.State = "delivered"
+			}
+			if len(evidence) > 0 {
+				r.Submitted, r.Confirmed = evidence[0].Submitted, evidence[0].Confirmed
+			}
+			if r.Confirmed != nil && failure == "" && t.Source != "chat" {
+				r.State = "in_session"
+			}
+			t.Receipt = &r
+		}
 		if retry {
 			return
 		}
@@ -127,8 +153,7 @@ func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worke
 		return false
 	}
 	for i, t := range list {
-		t.Deliveries = updated[i].Deliveries
-		t.Targets, t.Status = updated[i].Targets, updated[i].Status
+		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
 	}
 	if worker != nil {
 		sp.st.Workers[worker.Name].DraftTrigger = worker.DraftTrigger
@@ -141,7 +166,7 @@ func (sp *Super) saveDeliveryLocked(list []Trigger, notice *Entry) error {
 	return sp.saveDeliveryStateLocked(list, notice, nil)
 }
 
-func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *Worker) error {
+func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *Worker, rows ...*Entry) error {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -157,6 +182,11 @@ func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *
 			return err
 		}
 		if err := writeEntry(tx, notice); err != nil {
+			return err
+		}
+	}
+	for _, row := range rows {
+		if err := writeEntry(tx, row); err != nil {
 			return err
 		}
 	}
@@ -216,7 +246,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		// A missing line could have scrolled off. Keep the uncertainty visible
 		// in the conversation and leave that target out of automatic delivery.
 		sp.mu.Lock()
-		sp.finishDeliveryLocked(dest.target, confirmed, false, "")
+		sp.finishDeliveryLocked(dest.target, confirmed, false, "", deliveryReceipt{Confirmed: receiptTime()})
 		sp.finishDeliveryLocked(dest.target, uncertain, false, "Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发")
 		sp.mu.Unlock()
 	}

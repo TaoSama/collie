@@ -102,6 +102,10 @@
   let seq = 100;
   const dismissed = new Set();
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
+  const delivered = (at, machine_name, pane_id, dispatched = false) => ({
+    state: dispatched ? "in_session" : "delivered", machine_name, pane_id,
+    received: at, started: at, submitted: at, confirmed: at, finished: at,
+  });
   const earlierEntries = [
     { id: "e62", role: "user", thread: "chat:main", text: "帮我查一下 shop-api 里优惠券接口 COUPON_SCOPE 校验报错的栈，看看是不是上周迁移改出来的。", at: ago(60 * 52) },
     { id: "e63", role: "collie", thread: "chat:main", text: "查到了：`coupon_validator.go` 在空购物车时跳过了 `COUPON_SCOPE` 默认值填充，导致老客户端传空串时返回 400。已经在 `~/code/shop-api/internal/coupons/validator.go` 补上兜底并加了单测。", at: ago(60 * 51.8) },
@@ -124,6 +128,13 @@
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
   ];
+  for (const e of entries) {
+    if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");
+    if (e.tone === "spawn") {
+      const worker = workers.find((w) => w.name === e.ref);
+      e.receipt = { ...delivered(e.at, worker.machine || "devbox", worker.pane_id, true), target: e.ref };
+    }
+  }
   const pinnedIds = [entries[1].id];
   const pendingSummary = (t) => String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")
     .replace(/\[([^\]\n]+)\]\([^)\n]+\)/g, "$1").split("\n")
@@ -427,10 +438,18 @@
 
   // ───────────────────────────── scripted replies
   let demoN = 0;
-  function collieSay(text, re) {
+  function collieSay(text, re, client_id) {
     const q = re && entries.find((e) => e.id === re);
-    const mine = entry("user", text, q ? { re: { entry: q.id, who: "Collie", text: q.text } } : {});
-    entries.push(mine); routerStatus = "working"; pushAll(); collieAnswer(text);
+    const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text } } : {}) });
+    mine.receipt = { state: "sending", received: mine.at };
+    entries.push(mine);
+    pushAll();
+    setTimeout(() => {
+      mine.receipt = delivered(mine.at, "macbook", "w1:p1");
+      routerStatus = "working";
+      pushAll();
+      collieAnswer(text);
+    }, 650);
     return mine.id;
   }
   async function collieAnswer(text) {
@@ -442,7 +461,9 @@
     workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: new Date().toISOString(), status: "working", run: ["gpt-6.1-sol", "medium"] });
     chats[pane] = [{ kind: "user", text: "[collie] " + text }, tool("Bash", "rg -n TODO --stats", "37 matches in 12 files")];
     lives[pane] = { status: "working", tail: "Reading the code", meta: "12s" };
-    entries.push(entry("event", `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name }));
+    const dispatch = entry("event", `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name });
+    dispatch.receipt = { ...delivered(dispatch.at, "devbox", pane, true), target: name };
+    entries.push(dispatch);
     routerStatus = "idle"; pushAll();
     await wait(5000);
     chats[pane].push({ kind: "assistant", text: "看完了，结论和改动已经写进报告。" });
@@ -900,7 +921,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(memory);
     }
-    if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re) });
+    if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id) });
     if (p === "/api/wb") {
       if (method === "POST") {
         wb.groups = body.groups;
