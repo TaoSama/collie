@@ -72,7 +72,9 @@ test("HTML reports use the Collie reader and isolate their scripts", { skip: !en
           const contentType = contentTypes[path.split(".").pop()];
           if (!/^(demo|img)\/[-\w./]+$/.test(path) || path.includes("..") || !contentType) return route.fulfill({ status: 404 });
           try {
-            const body = await readFile(new URL("../../docs/" + path, import.meta.url));
+            let body = await readFile(new URL("../../docs/" + path, import.meta.url));
+            if (path === "demo/demo.js") body = body.toString().replace("const machines = [", `const machines = [
+              { id: "launch-test", name: "launch-test", online: true, agents: ["claude"] },`);
             return route.fulfill({ contentType, body });
           } catch (error) {
             if (error.code !== "ENOENT") throw error;
@@ -90,6 +92,8 @@ test("HTML reports use the Collie reader and isolate their scripts", { skip: !en
         await link("~/code/shop-api/docs/perf-audit-v1.4.md").click();
         await page.locator("#fv-body .fv-md").waitFor();
         await closeFile(page);
+        await verifyRelativeFiles(page, mobile);
+        await verifyLauncherEdits(page, name, mobile);
         await link(htmlPath).click();
         const embedded = reportFrame(page, "#fv-body");
         await reportControls(embedded);
@@ -237,6 +241,129 @@ test("HTML reports use the Collie reader and isolate their scripts", { skip: !en
     await browser.close();
   }
 });
+
+async function verifyRelativeFiles(page, mobile) {
+  const report = "~/code/shop-api/docs/perf-audit-v1.4.md";
+  const sibling = "~/code/shop-api/docs/other.md";
+  const parent = "~/code/shop-api/top.md";
+  await page.evaluate(({ report, sibling, parent }) => {
+    const base = window.fetch;
+    const paragraph = "原报告中的段落。\n\n";
+    const files = {
+      [report]: paragraph.repeat(55) + "[同目录](./other.md)\n\n" + paragraph.repeat(55),
+      [sibling]: "# 同节点证据\n\n[上级](../top.md)",
+      [parent]: "# 上级文件",
+    };
+    window.relativePreviewReads = [];
+    window.fetch = (input, opts) => {
+      const url = new URL(input, location.href);
+      if (url.pathname !== "/api/file" || !url.searchParams.get("path")?.endsWith(".md")) return base(input, opts);
+      const path = url.searchParams.get("path"), machine = url.searchParams.get("machine") || "";
+      window.relativePreviewReads.push({ path, machine });
+      if (machine !== "macbook" || !files[path]) return Promise.resolve(new Response(null, { status: 404 }));
+      const blob = new Blob([files[path]]);
+      return Promise.resolve(new Response(blob, { headers: {
+        "X-File-Kind": "text", "X-File-Size": String(blob.size), "X-File-Path": encodeURIComponent(path),
+      } }));
+    };
+    window.restorePreviewFetch = () => { window.fetch = base; };
+  }, { report, sibling, parent });
+  try {
+    const open = () => page.locator(`a.fpath[data-path="${report}"]`).first().click();
+    const body = page.locator("#fv-body");
+    const same = body.getByRole("link", { name: "同目录" });
+    const scroll = () => body.evaluate(el => el.scrollTop);
+    const closed = () => page.locator("#file-view").waitFor({ state: "hidden" });
+    const close = () => page.locator("#file-view .fv-x").click();
+
+    await open();
+    await same.scrollIntoViewIfNeeded();
+    const originalScroll = await scroll();
+    assert.ok(originalScroll > 100);
+    await same.click();
+    await body.getByRole("link", { name: "上级" }).click();
+    await body.getByText("上级文件").waitFor();
+    const reads = await page.evaluate(() => window.relativePreviewReads);
+    assert.deepEqual(reads.filter(r => r.path !== report), [
+      { path: sibling, machine: "macbook" }, { path: parent, machine: "macbook" },
+    ]);
+    if (mobile) await page.locator("#file-view .fv-back").click();
+    else await page.goBack();
+    await body.getByText("同节点证据").waitFor();
+    await page.goBack();
+    await same.waitFor();
+    assert.equal(await scroll(), originalScroll);
+    await same.click();
+    await body.getByRole("link", { name: "上级" }).click();
+    await body.getByText("上级文件").waitFor();
+    await close();
+    await closed();
+
+    await open();
+    await same.click();
+    await body.getByText("同节点证据").waitFor();
+    await page.keyboard.press("Escape");
+    await closed();
+  } finally {
+    await page.evaluate(() => window.restorePreviewFetch());
+  }
+}
+
+async function verifyLauncherEdits(page, name, mobile) {
+  if (mobile) await page.evaluate(() => { location.hash = "#/"; });
+  await page.evaluate(() => {
+    const base = window.fetch;
+    let modelCalls = 0;
+    localStorage.setItem("collie.machine", JSON.stringify("launch-test"));
+    window.launchPosts = [];
+    window.fetch = (input, opts) => {
+      const url = new URL(input, location.href);
+      if (url.pathname === "/api/models" && url.searchParams.get("kind") === "claude" && url.searchParams.get("machine") === "launch-test") {
+        if (++modelCalls === 1) return Promise.resolve(Response.json({ error: "暂时无法核对模型" }, { status: 502 }));
+        return new Promise(resolve => {
+          window.releaseLaunchModels = () => resolve(Response.json({ models: [], efforts: ["high"] }));
+        });
+      }
+      if (url.pathname === "/api/agents") {
+        window.launchPosts.push(JSON.parse(opts.body));
+        return Promise.resolve(Response.json({ error: "目录不存在" }, { status: 400 }));
+      }
+      return base(input, opts);
+    };
+    window.restoreLauncherFetch = () => { window.fetch = base; };
+  });
+  try {
+    await page.locator("#new-btn").click();
+    const effort = page.locator("#l-effort");
+    await effort.locator('option[value="high"]').waitFor({ state: "attached" });
+    await effort.evaluate(el => {
+      el.value = "high";
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await page.locator("#launch-go").click();
+    await page.waitForFunction(() => !!window.releaseLaunchModels, null, { timeout: 5000 });
+    await page.locator("#l-cwd").fill("~/edited-during-check");
+    await page.evaluate(() => window.releaseLaunchModels());
+    await page.locator("#launch-error").filter({ hasText: "启动选项已更改，请确认后重新启动" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.launchPosts), []);
+    assert.equal(await page.locator("#l-cwd").inputValue(), "~/edited-during-check");
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.screenshot({ path: join(screenshots, `${name}-launcher-edited.png`), animations: "disabled" });
+    }
+
+    await page.locator('#launch label.kind-card').filter({ hasText: "终端" }).click();
+    await page.locator("#launch-go").click();
+    await page.locator("#launch-error").filter({ hasText: "目录不存在" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.launchPosts), [
+      { kind: "shell", cwd: "~/edited-during-check", machine: "launch-test", require_cwd: true },
+    ]);
+    await page.locator('#launch button[value="cancel"]').last().click();
+  } finally {
+    await page.evaluate(() => window.restoreLauncherFetch());
+    if (mobile) await page.evaluate(() => { location.hash = "#/collie"; });
+  }
+}
 
 function reportFrame(page, body) {
   return page.frameLocator(body + " > .fv-html-sandbox").frameLocator('iframe[sandbox="allow-scripts"]');

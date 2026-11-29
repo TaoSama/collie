@@ -61,16 +61,18 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 					r.URL.RawQuery = q.Encode()
 				}
 			}
-		case r.URL.Path == "/api/agents" && r.Method == "POST":
+		case (r.URL.Path == "/api/agents" || r.URL.Path == nodeLaunchAgentPath) && r.Method == "POST":
 			body, _ = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 			var b struct {
 				Machine    string `json:"machine"`
+				Cwd        string `json:"cwd"`
 				RequireCwd bool   `json:"require_cwd"`
 			}
 			json.Unmarshal(body, &b)
 			machine = b.Machine
 			// An older node would silently ignore require_cwd on /api/agents.
-			if b.RequireCwd {
+			path = "/api/agents"
+			if checkedLaunchDir(b.RequireCwd || r.URL.Path == nodeLaunchAgentPath, b.Cwd) {
 				path = nodeLaunchAgentPath
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
@@ -122,23 +124,26 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
-			if path == nodeLaunchAgentPath && resp.StatusCode == http.StatusNotFound {
-				return errNodeLaunchUnsupported
-			}
 			// Only a Go mux's route miss allows the legacy herdr path. A
 			// pane not found is JSON, and a lost response may hide a write.
 			const missing = "404 page not found\n"
-			if legacy != nil && resp.StatusCode == http.StatusNotFound &&
-				resp.Header.Get("Content-Type") == "text/plain; charset=utf-8" && resp.ContentLength == int64(len(missing)) {
-				b, err := io.ReadAll(resp.Body)
+			if (legacy != nil || path == nodeLaunchAgentPath) && resp.StatusCode == http.StatusNotFound &&
+				resp.Header.Get("Content-Type") == "text/plain; charset=utf-8" {
+				b, err := io.ReadAll(io.LimitReader(resp.Body, int64(len(missing)+1)))
 				if err != nil {
 					return err
 				}
 				if string(b) == missing {
+					resp.Body.Close()
+					if path == nodeLaunchAgentPath {
+						return errNodeLaunchUnsupported
+					}
 					return errMissingNodeRoute
 				}
-				resp.Body.Close()
-				resp.Body = io.NopCloser(bytes.NewReader(b))
+				resp.Body = struct {
+					io.Reader
+					io.Closer
+				}{io.MultiReader(bytes.NewReader(b), resp.Body), resp.Body}
 			}
 			if r.URL.Path == "/api/file" && resp.StatusCode == http.StatusOK && isHTMLFileRequest(r.URL.Query()) {
 				// Older nodes can still return a directly renderable document.

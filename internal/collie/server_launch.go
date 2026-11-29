@@ -64,17 +64,13 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "invalid model or effort"})
 		return
 	}
-	if body.Kind == "shell" {
-		s.openShell(w, r, body.Cwd, body.Label)
-		return
-	}
 	kind, ok := kinds[body.Kind]
-	if !ok {
+	if body.Kind != "shell" && !ok {
 		writeJSON(w, 400, map[string]any{"error": "unsupported agent kind"})
 		return
 	}
 	var cwd, fallback string
-	if body.RequireCwd && strings.TrimSpace(body.Cwd) != "" {
+	if checkedLaunchDir(body.RequireCwd || r.URL.Path == nodeLaunchAgentPath, body.Cwd) {
 		dir, err := launchDir(s.home, body.Cwd)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
@@ -84,6 +80,10 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 	} else {
 		dir, err := resolveDir(s.home, body.Cwd)
 		cwd, fallback = orHome(s.home, dir, err)
+	}
+	if body.Kind == "shell" {
+		s.openShell(w, r, cwd, body.Label, fallback)
+		return
 	}
 	if body.Name == "" {
 		body.Name = s.freeName(r.Context(), body.Kind)
@@ -141,9 +141,7 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 }
 
 // openShell opens a plain terminal: a herdr workspace in cwd, no agent.
-func (s *Server) openShell(w http.ResponseWriter, r *http.Request, dir, label string) {
-	cwd, err := resolveDir(s.home, dir)
-	cwd, fallback := orHome(s.home, cwd, err)
+func (s *Server) openShell(w http.ResponseWriter, r *http.Request, cwd, label, fallback string) {
 	if label == "" {
 		label = filepath.Base(cwd)
 		if cwd == s.home {

@@ -51,25 +51,39 @@ func resolveDir(home, p string) (string, error) {
 	return "", fmt.Errorf("directory not found: %s", dir)
 }
 
-// launchDir checks the directory on the machine that will start the agent.
+// launchDir checks the working directory on the computer opening the workspace.
 func launchDir(home, p string) (string, error) {
 	dir := expandIn(home, p)
-	info, err := os.Stat(dir)
-	if err == nil {
-		if !info.IsDir() {
-			return "", fmt.Errorf("这不是目录：%s", dir)
+	candidates := []string{dir}
+	if alt := rehome(dir, home); alt != "" {
+		candidates = append(candidates, alt)
+	}
+	for _, candidate := range candidates {
+		info, err := os.Stat(candidate)
+		if err == nil {
+			if !info.IsDir() {
+				return "", fmt.Errorf("这不是目录：%s", candidate)
+			}
+			err = unix.Access(candidate, unix.X_OK)
 		}
-		err = unix.Access(dir, unix.X_OK)
+		switch {
+		case err == nil:
+			return candidate, nil
+		case os.IsNotExist(err):
+			continue
+		case os.IsPermission(err):
+			return "", fmt.Errorf("没有权限进入目录：%s", candidate)
+		default:
+			return "", fmt.Errorf("无法检查目录：%w", err)
+		}
 	}
-	switch {
-	case os.IsNotExist(err):
-		return "", fmt.Errorf("目录不存在：%s", dir)
-	case os.IsPermission(err):
-		return "", fmt.Errorf("没有权限进入目录：%s", dir)
-	case err != nil:
-		return "", fmt.Errorf("无法检查目录：%w", err)
-	}
-	return dir, nil
+	return "", fmt.Errorf("目录不存在：%s", strings.Join(candidates, "，也未找到 "))
+}
+
+// checkedLaunchDir keeps blank and home launches compatible with older nodes.
+func checkedLaunchDir(require bool, dir string) bool {
+	dir = strings.TrimSpace(dir)
+	return require && dir != "" && dir != "~"
 }
 
 // orHome keeps a directory resolveDir couldn't find from stopping anything:
