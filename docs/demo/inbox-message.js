@@ -183,7 +183,7 @@
         return `<option value="${i}" disabled>${label}</option>`;
       }),
     ].join("");
-    const menu = `<select class="im-select im-overflow"${anyLive ? "" : " disabled"} aria-label="更多操作">${items}</select>`;
+    const menu = `<select class="im-select im-overflow"${anyLive ? confirmAttrs(n) : " disabled"} aria-label="更多操作">${items}</select>`;
     return anyLive ? menu : controlNote(menu);
   }
 

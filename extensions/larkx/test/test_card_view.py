@@ -69,6 +69,35 @@ class CardViewTest(unittest.TestCase):
         self.assertTrue(panel["expanded"])
         self.assertEqual(panel["children"][0]["text"], "- 一项\n- 另一项")
 
+    def test_callback_controls_preserve_confirmations(self):
+        action = {"method": 2, "url": "https://sample.feishu.cn/card/action"}
+        items = [
+            ({"tag": "button", "confirm": {"title": {"i18n_content": {"en_us": "Proceed?"}}}}, "Proceed?"),
+            ({"tag": "button", "confirm": {}}, "确认操作"),
+            ({"tag": "button"}, None),
+            ({"tag": "overflow", "confirm": {"title": "继续？"}, "options": [{"value": "open"}]}, "继续？"),
+            ({"tag": "date_picker", "confirm": {"title": "选这一天？"}}, "选这一天？"),
+            ({"tag": "picker_time", "confirm": {"text": {"i18nContent": {"zh-CN": "继续？"}}}}, "确认操作"),
+            ({"tag": "picker_datetime", "confirm": {"title": {"i18n_content": {"fr_fr": "Continuer ?"}}}}, "Continuer ?"),
+        ]
+        data = {"jsonCard": {"body": {"elements": [{**item, "action_id": "a"} for item, _ in items]}}, "actions": {"a": action}}
+        view, _ = message_view.describe(U, {"msg_type": message_view.CARD, "content_data": data})
+        self.assertEqual([n.get("confirm_title") for n in view["nodes"]], [expected for _, expected in items])
+        self.assertEqual(view["nodes"][3]["options"][0]["action"], "a")
+        self.assertEqual(view["nodes"][5]["confirm_text"], "继续？")
+
+        e = U.L.entities.RichTextElement
+        packed = e.DatePickerProperty(actionId="a")
+        packed.confirm.SetInParent()
+        tree = message_view.Tree(U, actions={"a": action})
+        [picker] = tree.rich_element({"tag": e.DATEPICKER, "property": packed.SerializeToString()}, [])
+        self.assertEqual((picker["action"], picker["confirm_title"]), ("a", "确认操作"))
+
+    def test_image_without_reference_uses_direct_key(self):
+        tree = message_view.Tree(U, attachments={"images": {"None": {"token": "img_unrelated"}}})
+        image = tree.card_image({"img_key": "img_expected"})
+        self.assertEqual(image["key"], "img_expected")
+
     def test_message_resource_errors_distinguish_permissions_and_expiry(self):
         from requests import HTTPError, Response
 
@@ -85,3 +114,9 @@ class CardViewTest(unittest.TestCase):
                     history.media("123", "456", "img_example")
                 self.assertEqual(err.exception.code, code)
                 source.message_resource_url.assert_called_with("456", "img_example", "123", host="https://example.org")
+
+        original = HTTPError("transport failure")
+        source.download.side_effect = original
+        with self.assertRaises(HTTPError) as err:
+            history.media("123", "456", "img_example")
+        self.assertIs(err.exception, original)

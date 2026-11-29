@@ -121,8 +121,8 @@ test("renders interactive card buttons, selects, pickers, forms, and calendar RS
         { text: "Mute 30m", value: "30" }, { text: "Mute 1h", value: "60" },
       ] },
       { kind: "select", placeholder: "选人", tone: "person", disabled: true },
-      { kind: "overflow", options: [{ text: "详情", url: "https://example.com/a" }, { text: "忽略", action: "act_ov", sig: "sig_ov", value: "ig" }] },
-      { kind: "date", action: "act_d", sig: "sig_d", value: "2026-11-30" },
+      { kind: "overflow", confirm_title: "确认菜单操作", options: [{ text: "详情", url: "https://example.com/a" }, { text: "忽略", action: "act_ov", sig: "sig_ov", value: "ig" }] },
+      { kind: "date", action: "act_d", sig: "sig_d", value: "2026-11-30", confirm_text: "确认日期" },
       { kind: "form", children: [
         { kind: "input", name: "reason", placeholder: "备注" },
         { kind: "button", text: "提交", name: "submit", action: "act_f", sig: "sig_f" },
@@ -133,8 +133,8 @@ test("renders interactive card buttons, selects, pickers, forms, and calendar RS
   assert.match(card, /data-im-act="card" data-im-id="act_1" data-im-sig="sig_1">Approve<\/button>/);
   assert.match(card, /<select class="im-select" data-im-act="card" data-im-id="act_sel" data-im-sig="sig_sel"/);
   assert.match(card, /title="选人组件请在飞书中使用"/);
-  assert.match(card, /class="im-select im-overflow".*data-url="https:\/\/example\.com\/a"/);
-  assert.match(card, /type="date" class="im-picker" value="2026-11-30"/);
+  assert.match(card, /class="im-select im-overflow" data-im-confirm-title="确认菜单操作".*data-url="https:\/\/example\.com\/a"/);
+  assert.match(card, /type="date" class="im-picker" value="2026-11-30".*data-im-confirm-title="确认操作" data-im-confirm-text="确认日期"/);
   assert.match(card, /<form class="im-form" data-im-form>.*name="reason".*type="submit"/);
 
   const calReplied = render({

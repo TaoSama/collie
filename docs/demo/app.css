@@ -23,6 +23,9 @@
   --ok: #13773a;
   --info: #1d4ed8;
   --on-info: #ffffff;
+  --card-turquoise: #10766e;
+  --card-indigo: #5755bb;
+  --card-purple: #7945a4;
   --toast-act: #6ea8fe;
   --logo-bg: #ffffff;
   --image-bg: #f6f6f4; /* stays light behind transparent images */
@@ -181,6 +184,9 @@
   --ok: #4ade80;
   --info: #6ea8fe;
   --on-info: #0b0b0c;
+  --card-turquoise: #63c7b9;
+  --card-indigo: #a5a6f4;
+  --card-purple: #c8a1ed;
   --toast-act: #1d4ed8;
   --logo-bg: #ececee;
   --c-cpu: #4ea1ff;

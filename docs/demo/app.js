@@ -5267,7 +5267,16 @@
     }
   }
   const inboxCardActions = new Set();
-  async function runInboxAction(el, { kind, actionId, sig, value = "", params = null }) {
+  async function confirmInboxAction(el) {
+    try {
+      const confirmed = await ask({ title: el.dataset.imConfirmTitle, text: el.dataset.imConfirmText });
+      return confirmed === true && el.isConnected;
+    } catch (err) {
+      toast(err.message, "attn");
+      return false;
+    }
+  }
+  async function runInboxAction(el, { kind, actionId, sig, value = "", params = null, applyValue }) {
     const card = el.closest(".im-card");
     const convId = card?.dataset.imConv || inboxCur;
     const msgId = card?.dataset.imMsg || "";
@@ -5282,8 +5291,7 @@
     }
     const priorView = inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
     try {
-      if (el.dataset.imConfirmTitle && !await ask({ title: el.dataset.imConfirmTitle, text: el.dataset.imConfirmText })) return;
-      if (!el.isConnected && el.dataset.imConfirmTitle) return;
+      if (el.dataset.imConfirmTitle && !await confirmInboxAction(el)) return;
       const body = { id: convId, message_id: msgId, kind, action_id: actionId, sig };
       if (value) body.value = value;
       if (params && Object.keys(params).length) body.params = params;
@@ -5301,7 +5309,11 @@
       const updated = inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
       const bubble = $(`#inbox-detail [data-msg-id="${CSS.escape(msgId)}"] .conv-bubble`);
       const currentCard = bubble?.querySelector(":scope > .im-card");
-      if (!currentCard || !updated || JSON.stringify(updated) === JSON.stringify(priorView)) return;
+      if (!updated || JSON.stringify(updated) === JSON.stringify(priorView)) {
+        if (el.isConnected) applyValue?.();
+        return;
+      }
+      if (!currentCard) return;
       // Keep the reaction strip and its pending controls when replacing the card.
       const focused = document.activeElement;
       const restoreFocus = currentCard.contains(focused);
@@ -5324,27 +5336,41 @@
       }
     }
   }
-  $("#auto-body").addEventListener("change", (e) => {
+  $("#auto-body").addEventListener("change", async (e) => {
     const ov = e.target.closest("select.im-overflow");
     if (ov) {
       const opt = ov.selectedOptions?.[0];
       ov.selectedIndex = 0;
-      if (!opt) return;
-      if (opt.dataset.url) { window.open(opt.dataset.url, "_blank", "noopener,noreferrer"); return; }
-      if (opt.dataset.imId && opt.dataset.imSig) {
-        runInboxAction(ov, { kind: "card", actionId: opt.dataset.imId, sig: opt.dataset.imSig, value: opt.dataset.imVal || "" });
+      syncPick(ov);
+      if (!opt || opt.disabled || ov.disabled) return;
+      if (opt.dataset.url) {
+        if (!ov.dataset.imConfirmTitle || await confirmInboxAction(ov)) window.open(opt.dataset.url, "_blank", "noopener,noreferrer");
+        return;
       }
-      return;
+      return runInboxAction(ov, { kind: "card", actionId: opt.dataset.imId, sig: opt.dataset.imSig, value: opt.dataset.imVal || "" });
     }
     const ctrl = e.target.closest("select[data-im-act], input[data-im-act]");
-    if (!ctrl || ctrl.closest("form[data-im-form]")) return;
-    const val = ctrl.type === "datetime-local" ? ctrl.value.replace("T", " ") : ctrl.value;
-    if (!val) return;
-    if (ctrl.dataset.imConfirmTitle && ctrl.tagName === "SELECT") {
-      ctrl.selectedIndex = [...ctrl.options].findIndex((opt) => opt.defaultSelected);
-      syncPick(ctrl);
+    if (!ctrl || ctrl.disabled || ctrl.closest("form[data-im-form]")) return;
+    const rawValue = ctrl.value;
+    const val = ctrl.type === "datetime-local" ? rawValue.replace("T", " ") : rawValue;
+    let applyValue;
+    if (ctrl.dataset.imConfirmTitle) {
+      if (ctrl.tagName === "SELECT") {
+        const chosen = ctrl.selectedIndex;
+        ctrl.selectedIndex = [...ctrl.options].findIndex((opt) => opt.defaultSelected);
+        syncPick(ctrl);
+        applyValue = () => {
+          [...ctrl.options].forEach((opt, i) => { opt.defaultSelected = i === chosen; });
+          ctrl.selectedIndex = chosen;
+          syncPick(ctrl);
+        };
+      } else {
+        ctrl.value = ctrl.defaultValue;
+        applyValue = () => { ctrl.defaultValue = ctrl.value = rawValue; };
+      }
     }
-    runInboxAction(ctrl, { kind: ctrl.dataset.imAct, actionId: ctrl.dataset.imId, sig: ctrl.dataset.imSig, value: val });
+    if (!val) return;
+    return runInboxAction(ctrl, { kind: ctrl.dataset.imAct, actionId: ctrl.dataset.imId, sig: ctrl.dataset.imSig, value: val, applyValue });
   });
   $("#auto-body").addEventListener("submit", (e) => {
     const form = e.target.closest("form[data-im-form]");

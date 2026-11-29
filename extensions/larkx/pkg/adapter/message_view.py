@@ -6,7 +6,7 @@ import re
 import forward_view
 import richtext
 from card_view import (CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_action_url, card_text,
-                       content, json_obj, link_of, media_key, node, obj, seq)
+                       confirmation, content, json_obj, link_of, media_key, node, obj, seq)
 
 log = logging.getLogger("larkx")
 POST, FILE, TEXT, IMAGE, SYSTEM, STICKER, CALENDAR, CARD, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 10, 12, 14, 16, 18
@@ -35,6 +35,12 @@ def preview_text(text):
     text = re.sub(r"<[^<>]*>", "", text)
     text = re.sub(r"(?m)^\s*[#>]+\s*|\*\*|__|`", "", text)
     return " ".join(text.split())[:500]
+
+
+def rich_confirmation(prop):
+    if not prop.HasField("confirm"):
+        return {}
+    return confirmation({"confirm": {"title": prop.confirm.title, "text": prop.confirm.text}})
 
 
 class Tree(CardTree):
@@ -182,7 +188,7 @@ class Tree(CardTree):
                 elif kind_t == "action":
                     action = target
             return [node("button", words(children), url=url, action=action, tone=tone,
-                         disabled=disabled or (not url and not action))]
+                         disabled=disabled or (not url and not action), **rich_confirmation(bp))]
         if tag == E.SELECTMENU:
             sp = prop(E.SelectMenuProperty)
             ph = sp.placeHolder or ("选择成员" if sp.type == 2 else "请选择")
@@ -192,7 +198,7 @@ class Tree(CardTree):
             action = target if kind_t == "action" else ""
             opts = [{"text": o.text or o.value, "value": o.value} for o in sp.options[:50]]
             return [node("select", placeholder=ph, value=sp.initialOption, action=action,
-                         options=opts, disabled=not action)]
+                         options=opts, disabled=not action, **rich_confirmation(sp))]
         if tag == E.OVERFLOWMENU:
             op = prop(E.OverflowMenuProperty)
             opts = []
@@ -210,7 +216,7 @@ class Tree(CardTree):
                     opts.append({k: v for k, v in dict(
                         text=o.text or o.value, value=o.value, url=ourl, action=oact,
                     ).items() if v})
-            return [node("overflow", options=opts)] if opts else []
+            return [node("overflow", options=opts, **rich_confirmation(op))] if opts else []
         if tag in (E.DATEPICKER, E.TIMEPICKER, E.DATETIMEPICKER):
             pkind, cls, init_field = {
                 E.DATEPICKER: ("date", E.DatePickerProperty, "initialDate"),
@@ -221,7 +227,7 @@ class Tree(CardTree):
             kind_t, target = self._action_target(dp.actionId)
             action = target if kind_t == "action" else ""
             return [node(pkind, placeholder=dp.placeHolder, value=getattr(dp, init_field, ""),
-                         action=action, disabled=not action)]
+                         action=action, disabled=not action, **rich_confirmation(dp))]
         if tag == E.PROGRESS_SELECT_OPTION:
             pp = prop(E.ProgressSelectOptionProperty)
             kind_t, target = self._action_target(pp.actionId)
