@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -61,7 +62,15 @@ func startLocalUI(ctx context.Context, addr, hub string, srv *Server, api http.H
 	mux := http.NewServeMux()
 	mux.Handle("/", proxy)
 	mux.Handle("/direct/", srv.directHandler(hub, local, api))
-	hs := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, previewPrefix) {
+			// The hub validates the unnormalized capability path.
+			proxy.ServeHTTP(w, r)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+	hs := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 	go func() {
 		<-ctx.Done()
 		sc, cancel := context.WithTimeout(context.Background(), 2*time.Second)

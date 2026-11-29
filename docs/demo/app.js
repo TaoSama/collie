@@ -8970,9 +8970,38 @@
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
+  async function fetchHTMLPreview(path, machine, signal) {
+    const hub = hubOf(machine || "");
+    if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
+    const r = routeReq("/api/file/preview", undefined, hub || false);
+    const res = await fetch(r.url, {
+      method: "POST", signal, redirect: "error",
+      headers: { "Content-Type": "application/json", ...(hub ? { Authorization: "Bearer " + hub.token } : {}) },
+      credentials: hub ? "omit" : "same-origin",
+      body: JSON.stringify({ path, machine: hub ? untag(machine, hub) : machine }),
+    });
+    const json = res.headers.get("Content-Type")?.startsWith("application/json");
+    // The original single-file viewer also works with hubs and nodes from
+    // before this endpoint existed. It cannot request local resources.
+    if ((!json && [404, 405].includes(res.status)) || res.status === 501) {
+      await res.body?.cancel();
+      return fetchFile(path, machine, { signal, singleHTML: true });
+    }
+    if (res.status === 404) return null;
+    const data = json ? await res.json() : {};
+    if (!res.ok) throw new Error(data.error || "打不开这个文件");
+    const previewPath = /^\/preview\/[a-f0-9]{48}\/[^/\\?#]+\.html?$/i;
+    if (typeof data.url !== "string" || !previewPath.test(data.url) || typeof data.path !== "string" ||
+        !Number.isInteger(data.size) || data.size < 0 || data.size > FILE_HTML_MAX) {
+      throw new Error("HTML 预览链接无效");
+    }
+    const previewURL = new URL(data.url, new URL(r.url, location.href)).href;
+    return { kind: "html", path: data.path, size: data.size, machine, previewURL };
+  }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
-  async function fetchFile(path, machine, { thumb = false, signal } = {}) {
+  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
+    if (isHTML && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : "";
     const q = `/api/file?path=${encodeURIComponent(path)}${as}`;
     // Shrinking only saves the network: from this computer the original is quicker.
@@ -9183,12 +9212,17 @@
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
     return lang;
   }
-  function renderHTMLFile(body, text) {
-    // The trusted, same-origin shell applies its CSP to the opaque srcdoc.
-    // Keep the report out of the application document and out of URL strings.
+  function renderHTMLFile(body, text, previewURL) {
     const frame = document.createElement("iframe");
     frame.className = "fv-html-sandbox";
     frame.title = "HTML 报告";
+    if (previewURL) {
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.src = previewURL;
+      body.replaceChildren(frame);
+      return;
+    }
+    // The demo and legacy reader can only view a self-contained report.
     frame.addEventListener("load", () => {
       if (frame.parentNode !== body) return;
       const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
@@ -9228,10 +9262,10 @@
     const wHref = wideFileHash(path, f.machine || "");
     fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (isHTML) {
-      const text = await f.blob.text();
+      const text = f.previewURL ? "" : await f.blob.text();
       if (seq !== fileSeq) return;
       syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: "在浏览器中打开" });
-      renderHTMLFile(body, text);
+      renderHTMLFile(body, text, f.previewURL);
       return;
     }
     if (f.kind === "image") {
@@ -9300,10 +9334,10 @@
     const canDl = f.size <= FILE_DL_MAX;
     rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
     if (isHTML) {
-      const text = await f.blob.text();
+      const text = f.previewURL ? "" : await f.blob.text();
       if (seq !== wideSeq || view !== "file") return;
       syncFileBar("rv", { langLabel: "HTML", downloadable: canDl });
-      renderHTMLFile(body, text);
+      renderHTMLFile(body, text, f.previewURL);
       return;
     }
     if (f.kind === "image") {

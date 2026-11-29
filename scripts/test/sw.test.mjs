@@ -91,3 +91,10 @@ test("a bad payload still shows something (Chrome wants every push shown)", asyn
   assert.equal(sw.shown[0].title, "Collie");
   assert.equal(sw.shown[0].renotify, false);
 });
+
+test("dynamic preview URLs stay out of the shell cache", () => {
+  const { ctx } = loadSW();
+  for (const mode of ["navigate", "cors", "no-cors"]) {
+    assert.equal(ctx.shellKey({method: "GET", url: "https://c.example/preview/token/report.html", mode}), null);
+  }
+});

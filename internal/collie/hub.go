@@ -678,6 +678,9 @@ func (s *Server) identity(r *http.Request) (master bool, d *Device) {
 // Sec-Fetch-Site comes from the browser itself and still holds when a proxy
 // in front drops the port from Host.
 func cookieAllowed(r *http.Request) bool {
+	if r.Header.Get("Origin") == "null" {
+		return false
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return true
@@ -686,7 +689,7 @@ func cookieAllowed(r *http.Request) bool {
 		return true
 	}
 	o := r.Header.Get("Origin")
-	if o == "" || o == "null" {
+	if o == "" {
 		return false
 	}
 	u, err := url.Parse(o)

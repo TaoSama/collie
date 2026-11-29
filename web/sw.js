@@ -10,6 +10,7 @@ const BUILD = "__BUILD__";
 const SHELL = ["__SHELL__"];
 const PREFIX = "collie-shell-";
 const CACHE = PREFIX + BUILD;
+const isPreview = (url) => url.pathname.startsWith("/preview/");
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE)
@@ -28,7 +29,7 @@ self.addEventListener("activate", (e) => {
 function shellKey(req) {
   if (req.method !== "GET") return null;
   const u = new URL(req.url);
-  if (u.origin !== location.origin) return null;
+  if (u.origin !== location.origin || isPreview(u)) return null;
   if (req.mode === "navigate") return u.pathname === "/" || u.pathname === "/index.html" ? "/" : null;
   return SHELL.includes(u.pathname) || u.pathname.startsWith("/vendor/") ? u.pathname : null;
 }
@@ -98,7 +99,10 @@ async function notificationClicked(d, action) {
 
 async function openPage(url) {
   const wins = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-  const w = wins.find((c) => c.frameType === "top-level" && new URL(c.url).origin === location.origin);
+  const w = wins.find((c) => {
+    const u = new URL(c.url);
+    return c.frameType === "top-level" && u.origin === location.origin && !isPreview(u);
+  });
   if (w) {
     w.postMessage({ type: "open", url });
     await w.focus();
