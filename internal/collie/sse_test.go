@@ -62,3 +62,27 @@ func TestSSESendChangedJSONWriteError(t *testing.T) {
 		t.Fatalf("failed write: sent=%v, err=%v, cached=%q", sent, err, last)
 	}
 }
+
+type failingSSEFlushRecorder struct {
+	*httptest.ResponseRecorder
+	err error
+}
+
+func (w *failingSSEFlushRecorder) FlushError() error { return w.err }
+
+func TestSSEPropagatesFlushError(t *testing.T) {
+	w := &failingSSEFlushRecorder{ResponseRecorder: httptest.NewRecorder()}
+	sse, ok := newSSE(w)
+	if !ok {
+		t.Fatal("response recorder does not support streaming")
+	}
+	w.err = errors.New("client disconnected during flush")
+	var last []byte
+	sent, err := sse.sendChangedJSON("state", "new value", &last)
+	if sent || !errors.Is(err, w.err) || last != nil {
+		t.Fatalf("failed flush: sent=%v, err=%v, cached=%q", sent, err, last)
+	}
+	if err := sse.comment(); !errors.Is(err, w.err) {
+		t.Fatalf("heartbeat flush error = %v, want %v", err, w.err)
+	}
+}

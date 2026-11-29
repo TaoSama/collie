@@ -937,7 +937,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 	// next keeps the connection alive and waits for the next round.
 	next := func() bool {
 		if time.Since(beat) > 15*time.Second {
-			sse.comment()
+			if err := sse.comment(); err != nil {
+				return false
+			}
 			beat = time.Now()
 		}
 		return pollAfter(r.Context().Done(), wake, pollRates{normal: 700 * time.Millisecond, quick: 100 * time.Millisecond}, &woke)

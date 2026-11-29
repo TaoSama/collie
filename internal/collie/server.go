@@ -346,12 +346,11 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 type sseWriter struct {
 	w http.ResponseWriter
-	f http.Flusher
+	f *http.ResponseController
 }
 
 func newSSE(w http.ResponseWriter) (*sseWriter, bool) {
-	f, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		http.Error(w, "streaming unsupported", 500)
 		return nil, false
 	}
@@ -360,16 +359,18 @@ func newSSE(w http.ResponseWriter) (*sseWriter, bool) {
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
 	w.WriteHeader(200)
-	f.Flush()
-	return &sseWriter{w, f}, true
+	controller := http.NewResponseController(w)
+	if err := controller.Flush(); err != nil {
+		return nil, false
+	}
+	return &sseWriter{w, controller}, true
 }
 
 func (s *sseWriter) send(event string, data []byte) error {
 	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, data); err != nil {
 		return err
 	}
-	s.f.Flush()
-	return nil
+	return s.f.Flush()
 }
 
 func (s *sseWriter) replayProgress(p transcriptProgress) {
@@ -398,4 +399,9 @@ func (s *sseWriter) sendChangedJSON(event string, value any, last *[]byte) (bool
 	return true, nil
 }
 
-func (s *sseWriter) comment() { fmt.Fprint(s.w, ": ping\n\n"); s.f.Flush() }
+func (s *sseWriter) comment() error {
+	if _, err := fmt.Fprint(s.w, ": ping\n\n"); err != nil {
+		return err
+	}
+	return s.f.Flush()
+}

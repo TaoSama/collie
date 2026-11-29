@@ -641,7 +641,9 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if time.Since(beat) > 15*time.Second {
-			sse.comment()
+			if err := sse.comment(); err != nil {
+				return
+			}
 			beat = time.Now()
 		}
 		select {
