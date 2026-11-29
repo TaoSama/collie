@@ -111,3 +111,94 @@ test("a message being sent only clears explicit pending items it quotes", () => 
   pending.pendingSays[1].pending = false;
   assert.deepEqual(ids(), ["check", "bound"]);
 });
+
+function taskLoader() {
+  let now = 60000;
+  const requests = [];
+  const panel = vm.createContext({
+    Date: { now: () => now },
+    TASK_REFRESH_MS: 10000,
+    view: "collie",
+    taskAuthenticated: false,
+    taskAt: 0,
+    taskFiles: null,
+    taskFollowup: {},
+    taskTimezone: "",
+    taskErr: "",
+    taskLoad: null,
+    taskPanel: { hidden: true },
+    taskBtn: { setAttribute() {}, classList: { toggle() {} } },
+    taskReminder: { open: false },
+    setInterval: () => {},
+    taskPanelHTML: () => panel.taskFiles?.[0] ?? panel.taskErr ?? "",
+    api: (path) => new Promise((resolve, reject) => requests.push({ path, resolve, reject })),
+  });
+  vm.runInContext(appSection("  function renderTaskPanel(", "  function editTaskReminder(") +
+    appSection("  function toggleTaskPanel(", "  taskBtn.addEventListener("), panel);
+  return { panel, requests, advance: (ms) => { now += ms; } };
+}
+
+test("task prefetch shares the first click and serves a fresh reopen without fetching", async () => {
+  const { panel, requests, advance } = taskLoader();
+  panel.prefetchTasks();
+  assert.equal(requests.length, 0);
+
+  panel.taskAuthenticated = true;
+  panel.prefetchTasks();
+  panel.toggleTaskPanel(true);
+  panel.toggleTaskPanel(false);
+  panel.toggleTaskPanel(true);
+  assert.deepEqual(requests.map(r => r.path), ["/api/super/memory?area=tasks"]);
+  advance(20000);
+  panel.renderTaskPanel();
+  assert.equal(requests.length, 1);
+
+  requests[0].resolve({ files: ["task A"] });
+  await panel.taskLoad;
+  panel.toggleTaskPanel(false);
+  panel.toggleTaskPanel(true);
+  assert.equal(panel.taskPanel.innerHTML, "task A");
+  assert.equal(requests.length, 1);
+
+  advance(10000);
+  panel.renderTaskPanel();
+  assert.equal(panel.taskPanel.innerHTML, "task A");
+  assert.equal(requests.length, 2);
+});
+
+test("task refresh after a reminder supersedes earlier data and sign-out clears it", async () => {
+  const { panel, requests } = taskLoader();
+  panel.taskAuthenticated = true;
+  panel.prefetchTasks();
+  const beforeWrite = panel.taskLoad;
+  const afterWrite = panel.loadTasks(true);
+  requests[1].resolve({ files: ["updated"], followup: { a: { version: 2 } }, timezone: "Asia/Shanghai" });
+  await afterWrite;
+  requests[0].resolve({ files: ["old"], followup: { a: { version: 1 } } });
+  await beforeWrite;
+  panel.toggleTaskPanel(true);
+  assert.equal(panel.taskPanel.innerHTML, "updated");
+  assert.equal(panel.taskFollowup.a.version, 2);
+
+  const pending = panel.loadTasks(true);
+  panel.resetTaskPanel();
+  requests[2].resolve({ files: ["after sign-out"] });
+  await pending;
+  assert.equal(panel.taskFiles, null);
+  assert.equal(panel.taskPanel.innerHTML, "");
+  assert.equal(panel.taskPanel.hidden, true);
+});
+
+test("opening after a failed task prefetch retries immediately", async () => {
+  const { panel, requests } = taskLoader();
+  panel.taskAuthenticated = true;
+  panel.prefetchTasks();
+  requests[0].reject(new Error("offline"));
+  await panel.taskLoad;
+  panel.toggleTaskPanel(true);
+  assert.equal(panel.taskPanel.innerHTML, "offline");
+  assert.equal(requests.length, 2);
+  requests[1].resolve({ files: ["online"] });
+  await panel.taskLoad;
+  assert.equal(panel.taskPanel.innerHTML, "online");
+});

@@ -419,6 +419,7 @@
 
   // ───────────────────────────── auth
   function showLogin() {
+    resetTaskPanel();
     dropSnap();
     $("#app").hidden = true;
     $("#login").hidden = false;
@@ -1291,6 +1292,7 @@
     if (head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
     renderSide();
     if (next === "collie") {
+      prefetchTasks();
       superRead.reopen();
       if (superRead.read) openSuperRead(saved);
       else {
@@ -2092,7 +2094,7 @@
   // memory/tasks/*.md, with the workers on each, floating beside the chat.
   // TASK_REFRESH_MS: how stale the task files may get while the panel is open.
   const TASK_REFRESH_MS = 10e3;
-  let taskFiles = null, taskAt = 0, taskErr = "", taskLoadSeq = 0;
+  let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
   // Use live decisions and workers before the file's newest entry.
@@ -2169,21 +2171,39 @@
     if (Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
   }
   setInterval(renderTaskPanel, TASK_REFRESH_MS);
-  async function loadTasks() {
-    taskAt = Date.now();
-    const seq = ++taskLoadSeq;
-    try {
-      const data = await api("/api/super/memory?area=tasks");
-      if (seq !== taskLoadSeq) return;
+  function prefetchTasks() {
+    if (taskAuthenticated && view === "collie" && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
+  }
+  function resetTaskPanel() {
+    taskAuthenticated = false;
+    taskLoad = taskFiles = null;
+    taskFollowup = {};
+    taskAt = 0;
+    taskTimezone = taskErr = "";
+    taskPanel.innerHTML = taskPanel._html = "";
+    taskReminderEdit = null;
+    if (taskReminder.open) taskReminder.close();
+    toggleTaskPanel(false);
+  }
+  function loadTasks(force = false) {
+    if (taskLoad && !force) return taskLoad;
+    // A reminder write needs a fresh read even if an older refresh is in flight.
+    const request = api("/api/super/memory?area=tasks").then((data) => {
+      if (taskLoad !== request) return;
       taskFiles = data.files || [];
       taskFollowup = data.followup || {};
       taskTimezone = data.timezone || "";
       taskErr = "";
-    } catch (err) {
-      if (seq !== taskLoadSeq) return;
-      taskErr = err.message;
-    }
-    renderTaskPanel();
+    }, (err) => {
+      if (taskLoad === request) taskErr = err.message;
+    }).then(() => {
+      if (taskLoad !== request) return;
+      taskLoad = null;
+      taskAt = Date.now();
+      renderTaskPanel();
+    });
+    taskLoad = request;
+    return request;
   }
   function editTaskReminder(path) {
     const f = taskFollowup[path];
@@ -2206,11 +2226,11 @@
     busy(submit);
     try {
       await api("/api/super/task/remind", { hub: false, body: { ...edit, local_at } });
-      await loadTasks();
+      await loadTasks(true);
       if (taskReminderEdit === edit) taskReminder.close();
     } catch (err) {
       if (err.status === 409) {
-        await loadTasks();
+        await loadTasks(true);
         if (taskReminderEdit === edit) taskReminder.close();
         toast("提醒时间已有更新，请按最新时间再改", "attn");
       } else if (taskReminderEdit === edit && taskReminder.open) {
@@ -2233,7 +2253,10 @@
     taskPanel.hidden = !open;
     taskBtn.setAttribute("aria-expanded", String(open));
     taskBtn.classList.toggle("on", open);
-    if (open) { taskAt = 0; renderTaskPanel(); }
+    if (open) {
+      if (taskErr) taskAt = 0;
+      renderTaskPanel();
+    }
   }
   taskBtn.addEventListener("click", () => toggleTaskPanel(taskPanel.hidden));
   taskPanel.addEventListener("click", (e) => {
@@ -12636,6 +12659,8 @@
     }
     scheduleDraftPrune();
     sharePicker.auth(ses.status === "fulfilled" || $("#login").hidden);
+    taskAuthenticated = ses.status === "fulfilled";
+    prefetchTasks();
     connect();
     loadExternal();
     fetchHeaderStatus();
