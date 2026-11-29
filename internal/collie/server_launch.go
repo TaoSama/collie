@@ -40,19 +40,22 @@ const maxNameLen = 32
 
 var nameRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
+const nodeLaunchAgentPath = "/api/agents/launch"
+
 // launchAgent opens a fresh herdr workspace in cwd and starts an agent in its
 // shell pane, optionally handing it a first task.
 func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Kind   string   `json:"kind"`
-		Name   string   `json:"name"`
-		Cwd    string   `json:"cwd"`
-		Prompt string   `json:"prompt"`
-		Label  string   `json:"label"`
-		Args   []string `json:"args"`
-		Model  string   `json:"model"`  // "" = the agent's own default
-		Effort string   `json:"effort"` // likewise
-		Alias  string   `json:"alias"`  // a launcher alias in this computer's shell to start through
+		Kind       string   `json:"kind"`
+		Name       string   `json:"name"`
+		Cwd        string   `json:"cwd"`
+		Prompt     string   `json:"prompt"`
+		Label      string   `json:"label"`
+		Args       []string `json:"args"`
+		Model      string   `json:"model"`  // "" = the agent's own default
+		Effort     string   `json:"effort"` // likewise
+		RequireCwd bool     `json:"require_cwd"`
+		Alias      string   `json:"alias"` // a launcher alias in this computer's shell to start through
 	}
 	if !decode(w, r, &body) {
 		return
@@ -70,6 +73,18 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "unsupported agent kind"})
 		return
 	}
+	var cwd, fallback string
+	if body.RequireCwd && strings.TrimSpace(body.Cwd) != "" {
+		dir, err := launchDir(s.home, body.Cwd)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		cwd = dir
+	} else {
+		dir, err := resolveDir(s.home, body.Cwd)
+		cwd, fallback = orHome(s.home, dir, err)
+	}
 	if body.Name == "" {
 		body.Name = s.freeName(r.Context(), body.Kind)
 	}
@@ -77,8 +92,6 @@ func (s *Server) launchAgent(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "name must be lowercase letters, digits, - or _ (max 32), starting with a letter; 'collie' is reserved"})
 		return
 	}
-	cwd, err := resolveDir(s.home, body.Cwd)
-	cwd, fallback := orHome(s.home, cwd, err)
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
 	label := body.Label

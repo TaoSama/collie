@@ -7,11 +7,14 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // homePrefixRe matches the home directory a path starts with on the usual
@@ -46,6 +49,27 @@ func resolveDir(home, p string) (string, error) {
 		return "", fmt.Errorf("directory not found: %s (nor %s)", dir, alt)
 	}
 	return "", fmt.Errorf("directory not found: %s", dir)
+}
+
+// launchDir checks the directory on the machine that will start the agent.
+func launchDir(home, p string) (string, error) {
+	dir := expandIn(home, p)
+	info, err := os.Stat(dir)
+	if err == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("这不是目录：%s", dir)
+		}
+		err = unix.Access(dir, unix.X_OK)
+	}
+	switch {
+	case os.IsNotExist(err):
+		return "", fmt.Errorf("目录不存在：%s", dir)
+	case os.IsPermission(err):
+		return "", fmt.Errorf("没有权限进入目录：%s", dir)
+	case err != nil:
+		return "", fmt.Errorf("无法检查目录：%w", err)
+	}
+	return dir, nil
 }
 
 // orHome keeps a directory resolveDir couldn't find from stopping anything:

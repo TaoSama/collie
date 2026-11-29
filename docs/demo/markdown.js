@@ -9,16 +9,16 @@
 
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
-    const previewCaches = [new Map(), new Map()], sessionCaches = [new Map(), new Map()];
+    const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false, sourceLines = false } = {}) {
+    function md(src, { session = false, rich = false, sourceLines = false, relativeFiles = false } = {}) {
       rich = rich && !externalContent ? window.collieRichContent : null;
-      if (sourceLines && !session) return mdRender(String(src || ""), false, rich, true);
-      const mdCache = (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
+      if (sourceLines && !session) return mdRender(String(src || ""), false, rich, relativeFiles, true);
+      const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const key = String(src || "");
       let out = mdCache.get(key);
       if (out === undefined) {
-        out = mdRender(key, session, rich);
+        out = mdRender(key, session, rich, relativeFiles);
         if (mdCache.size > 8000) mdCache.delete(mdCache.keys().next().value);
         mdCache.set(key, out);
       }
@@ -242,7 +242,7 @@
       }
       return result + text.slice(cursor);
     }
-    function mdRender(src, session, rich, sourceLines = false) {
+    function mdRender(src, session, rich, relativeFiles, sourceLines = false) {
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
       const attrs = (a, b = a) => sourceLines
@@ -397,6 +397,12 @@
             try { p = decodeURI(p); } catch {}
             const ep = esc(p);
             return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${label}</a>`);
+          })
+          .replace(/(?<!!)\[([^\]\n]+)\]\((?![\/#?]|~\/|[\w+.-]+:)([^()\s"#?]+)(?:#[^()\s"]*)?\)/g, (match, label, p) => {
+            if (!relativeFiles || externalContent) return match;
+            try { p = decodeURIComponent(unesc(p)); } catch { return match; }
+            if (p.startsWith("/") || p.startsWith("~/") || p.includes("\\") || /[\x00-\x1f]/.test(p)) return match;
+            return keep(`<a class="fpath" href="#" data-relative-file="${esc(p)}">${label}</a>`);
           })
           .replace(URL_RE, (m) => {
             const raw = unesc(m);
