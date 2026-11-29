@@ -3693,8 +3693,9 @@
   let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
   let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "";
-  let inboxUnread = null; // { conv, anchorId, count } captured when opening a chat with unread messages
+  let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
   let inboxNeedBottom = false, inboxNeedTop = false, inboxTopicContext = "";
+  let inboxParentScroll = null;
   const inboxTopicDrafts = new Map();
   function switchInboxTopic(threadID) {
     if (threadID === inboxTopicContext) return;
@@ -3736,6 +3737,9 @@
     replyMode: () => { inboxMode = "reply"; },
     topicScroll: () => { inboxNeedTop = true; inboxNeedBottom = false; },
     topicChanged: (threadID, fromHistory) => {
+      if (threadID && !inboxTopicContext) {
+        inboxParentScroll = captureInboxTopicFeed($("#inbox-detail .lark-topic-feed"));
+      }
       switchInboxTopic(threadID);
       inboxNeedTop = true;
       inboxNeedBottom = false;
@@ -3806,6 +3810,50 @@
       ...inboxLark.opts(),
     };
   }
+  function captureInboxTopicFeed(msgs) {
+    if (!msgs) return null;
+    const scrollTop = msgs.scrollTop;
+    if (!scrollTop) return { scrollTop };
+    const edge = msgs.getBoundingClientRect().top;
+    const anchor = [...msgs.children].find((row) => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
+    return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
+      : { scrollTop };
+  }
+  function restoreInboxTopicFeed(msgs, place) {
+    const anchor = place.anchorId && msgs.querySelector(`[data-msg-id="${CSS.escape(place.anchorId)}"]`);
+    if (anchor) {
+      msgs.scrollTop += anchor.getBoundingClientRect().top - msgs.getBoundingClientRect().top - place.offset;
+    } else {
+      msgs.scrollTop = place.scrollTop;
+    }
+  }
+  function inboxUnreadTop(msgs, anchor) {
+    return Math.max(0, anchor.offsetTop - msgs.offsetTop - 12);
+  }
+  function placeInboxMessages(msgs, opts, previous) {
+    const returning = !opts.topicRoot && inboxParentScroll;
+    const unread = !opts.topicRoot && inboxUnread?.jump && msgs.querySelector("[data-unread-anchor]");
+    if (returning) {
+      inboxParentScroll = null;
+      inboxNeedTop = inboxNeedBottom = false;
+      if (inboxUnread) inboxUnread.jump = false;
+      restoreInboxTopicFeed(msgs, returning);
+    } else if (unread) {
+      inboxUnread.jump = false;
+      inboxNeedTop = inboxNeedBottom = false;
+      msgs.scrollTop = inboxUnreadTop(msgs, unread);
+    } else if (inboxNeedTop) {
+      inboxNeedTop = false;
+      msgs.scrollTop = 0;
+    } else if (previous.feed && msgs.classList.contains("lark-topic-feed")) {
+      restoreInboxTopicFeed(msgs, previous.feed);
+    } else if (inboxNeedBottom || previous.atBottom) {
+      inboxNeedBottom = false;
+      msgs.scrollTop = msgs.scrollHeight;
+    } else {
+      msgs.scrollTop = previous.top;
+    }
+  }
   function syncConvJumps() {
     const msgs = $("#inbox-detail .conv-msgs");
     const up = $("#inbox-detail [data-conv-jump-unread]");
@@ -3853,10 +3901,11 @@
       inboxDraftSeq++;
       inboxInput = "";
       inboxDraft = null;
-      inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread } : null;
+      inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true } : null;
       inboxLark.reset(id);
       inboxTopicDrafts.clear();
       inboxTopicContext = "";
+      inboxParentScroll = null;
       inboxNeedTop = !!inboxDetail?.lark?.topic_mode;
       inboxNeedBottom = !inboxNeedTop;
       if (inboxMode === "ai" && prevConv && (prevConv.owner || prevConv.ext === "wechat" || prevConv.send_as === "bot")) {
@@ -3898,6 +3947,7 @@
     inboxLark.reset();
     inboxTopicDrafts.clear();
     inboxTopicContext = "";
+    inboxParentScroll = null;
     syncInboxChrome();
     if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
   }
@@ -4158,8 +4208,12 @@
       const sig = JSON.stringify([r, inboxChannel, inboxSubs, inboxQuery, inboxHelpOpen]);
       const dsig = JSON.stringify([inboxCur, inboxDetail, r?.trigger, dOpts]);
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
-      const atBottom = msgs && (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48);
-      const prevTop = msgs ? msgs.scrollTop : 0;
+      const previous = {
+        atBottom: msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48,
+        top: msgs?.scrollTop || 0,
+        feed: !dOpts.topicRoot && !lockDock && (sig !== body._sig || dsig !== body._dsig || body._inboxSearchSig != null) &&
+          msgs?.classList.contains("lark-topic-feed") ? captureInboxTopicFeed(msgs) : null,
+      };
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !inboxList.tracking()) {
         drawInboxSearchRows(r, true);
         body._inboxSearchSig = sig;
@@ -4204,15 +4258,7 @@
       body._conv = inboxCur;
       const m2 = body.querySelector(".conv-msgs");
       if (m2) {
-        if (inboxNeedTop) {
-          inboxNeedTop = false;
-          m2.scrollTop = 0;
-        } else if (inboxNeedBottom || (msgs && atBottom)) {
-          inboxNeedBottom = false;
-          m2.scrollTop = m2.scrollHeight;
-        } else if (msgs) {
-          m2.scrollTop = prevTop;
-        }
+        placeInboxMessages(m2, dOpts, previous);
         bindConvMsgs();
       }
       bindInboxComposer();
@@ -5197,7 +5243,7 @@
       const msgs = $("#inbox-detail .conv-msgs");
       const anchor = msgs?.querySelector("[data-unread-anchor]");
       if (msgs && anchor) {
-        const targetTop = Math.max(0, anchor.offsetTop - msgs.offsetTop - 12);
+        const targetTop = inboxUnreadTop(msgs, anchor);
         msgs.scrollTo({ top: targetTop, behavior: "smooth" });
         const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
         if (firstMsg) { firstMsg.classList.add("flash"); setTimeout(() => firstMsg.classList.remove("flash"), 1600); }
