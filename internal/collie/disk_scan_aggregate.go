@@ -36,13 +36,7 @@ func (a *diskAggregate) accept(update diskUpdate) {
 }
 
 func (a *diskAggregate) add(update diskUpdate) {
-	counts := update.counts
-	a.report.Files += counts.Files
-	a.report.Skipped += counts.Skipped
-	a.report.InodeLimit = a.report.InodeLimit || counts.InodeLimit
-	room := diskErrorPaths - len(a.report.Unreadable)
-	a.report.Unreadable = append(a.report.Unreadable, counts.Unreadable[:min(room, len(counts.Unreadable))]...)
-
+	a.report.merge(update.counts)
 	entry := update.entry
 	if update.job.homeChild {
 		a.personal.collect(entry, entry.Path == "", 0)
@@ -51,6 +45,14 @@ func (a *diskAggregate) add(update diskUpdate) {
 		group.Bytes += entry.Bytes
 		group.Children = append(group.Children, entry)
 	}
+}
+
+func (r *diskReport) merge(counts diskReport) {
+	r.Files += counts.Files
+	r.Skipped += counts.Skipped
+	r.InodeLimit = r.InodeLimit || counts.InodeLimit
+	room := diskErrorPaths - len(r.Unreadable)
+	r.Unreadable = append(r.Unreadable, counts.Unreadable[:min(room, len(counts.Unreadable))]...)
 }
 
 func (a diskAggregate) snapshot(final bool) diskReport {
