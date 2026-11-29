@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
@@ -82,12 +83,28 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	out, err := h.Call(ctx, id, method, params)
 	if err != nil {
-		code := 502
+		status := http.StatusBadGateway
 		if extproto.IsCode(err, extproto.ErrInvalidParams) {
-			code = 400
+			status = http.StatusBadRequest
 		}
-		writeJSON(w, code, map[string]string{"error": err.Error()})
+		if op == "comment" && inboxCommentUncertain(err) {
+			writeJSON(w, status, map[string]string{"code": extproto.ErrUncertain, "error": "评论结果不明，请先到 GitHub 核对是否已发布。"})
+			return
+		}
+		var rpcErr *extproto.Error
+		if errors.As(err, &rpcErr) {
+			writeJSON(w, status, map[string]string{"code": rpcErr.Code, "error": rpcErr.Message})
+		} else {
+			writeJSON(w, status, map[string]string{"error": err.Error()})
+		}
 		return
 	}
 	writeJSON(w, 200, out)
+}
+
+// A lost reply can leave a comment posted even though the request failed.
+func inboxCommentUncertain(err error) bool {
+	return extproto.IsCode(err, extproto.ErrUncertain) ||
+		extproto.IsCode(err, extproto.ErrTimeout) ||
+		extproto.IsCode(err, extproto.ErrClosed)
 }

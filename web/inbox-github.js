@@ -34,7 +34,10 @@
     const seen = new Map();
     const current = () => (data.items || []).find((it) => it.id === cur);
     const circle = (it) => `<span class="inbox-ava gh-ava">${it.kind === "ci" ? ico("play") : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user")}${collieExt.logo("github")}</span>`;
-    const kind = (it) => `<span class="gh-kind ${KIND[it.kind][1]}">${KIND[it.kind][0]}</span>`;
+    const kind = (it) => {
+      const [label, tone] = Object.hasOwn(KIND, it.kind) ? KIND[it.kind] : KIND.comment;
+      return `<span class="gh-kind ${tone}">${label}</span>`;
+    };
     const link = (url, body, cls = "") => typeof url === "string" && url.startsWith("https://") ? `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>` : "";
     const button = (action, label, icon, cls = "btn small", iconOnly = false) => `<button type="button" class="${cls}" data-gh="${action}" aria-label="${label}" title="${label}">${ico(icon)}${iconOnly ? "" : `<span>${label}</span>`}</button>`;
     const rowsForRepo = () => (data.items || []).filter((it) => !repo || it.repo === repo);
@@ -257,7 +260,7 @@
     }
 
     async function mark(it, login, done) {
-      await api(`${API}/mark`, { body: { id: it.id, login, done }, hub: false });
+      await api(`${API}/mark`, { body: { id: it.id, login, version: it.version, done }, hub: false });
       if (current()?.id === it.id) select("");
       await refresh();
       if (done) toast(`已标为已处理：${it.title}`, "", { ms: 5000, action: { label: "撤销", onClick: () => mark(it, login, false) } });
@@ -284,6 +287,15 @@
         toast(isComment ? "评论已发布到 GitHub" : "已带上下文发给 Collie");
         sig = "";
         redraw();
+      } catch (err) {
+        const unknown = err.code === "uncertain" || (!err.code && (err.name === "TypeError" || err.status >= 500));
+        if (!isComment || !unknown) throw err;
+        toast("评论结果不明，请先到 GitHub 核对是否已发布。", "attn", {
+          ms: 10000,
+          action: { label: "在 GitHub 核对", onClick: () => {
+            if (it.url?.startsWith("https://github.com/")) window.open(it.url, "_blank", "noopener,noreferrer");
+          } },
+        });
       } finally { busy(button, false); }
     }
 
