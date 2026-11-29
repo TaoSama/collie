@@ -26,11 +26,54 @@ var errDiskStalled = errors.New("disk read did not return")
 var (
 	// Paths where an abandoned walk is still blocked. Later scans skip them,
 	// so a prompt nobody answers holds at most one walker per path.
-	diskStalledPaths sync.Map
-	// Paths that have ever stalled in this process. Jobs containing one are
-	// scheduled last, so a repeated prompt holds back only their results.
-	diskStalledBefore sync.Map
+	diskStalledPaths diskPathSet
+	// Paths whose abandoned walk stalled before the deadline and has not
+	// returned yet. Jobs containing one are scheduled last, so a repeated
+	// prompt holds back only their results.
+	diskDeferredPaths diskPathSet
 )
+
+// diskPathSet counts registrations per path: walks from different scans
+// can block on the same directory, and the first to return must not clear
+// the path while another is still stuck.
+type diskPathSet struct {
+	mu     sync.Mutex
+	counts map[string]int
+}
+
+func (s *diskPathSet) add(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.counts == nil {
+		s.counts = make(map[string]int)
+	}
+	s.counts[path]++
+}
+
+func (s *diskPathSet) remove(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.counts[path]--; s.counts[path] <= 0 {
+		delete(s.counts, path)
+	}
+}
+
+func (s *diskPathSet) has(path string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.counts[path] > 0
+}
+
+func (s *diskPathSet) any(match func(string) bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for path := range s.counts {
+		if match(path) {
+			return true
+		}
+	}
+	return false
+}
 
 type diskWhere struct {
 	path    string
@@ -53,6 +96,7 @@ type diskTask struct {
 	holding   bool // whether the walker holds a slot
 	finished  bool
 	abandoned string // the registered stalled path
+	deferred  bool   // whether abandoned is also in diskDeferredPaths
 
 	// Forks only.
 	folder *diskFolder
@@ -75,7 +119,9 @@ func newDiskTask(parent context.Context, slots chan struct{}, path string, priva
 func (t *diskTask) publish(entry diskEntry, counts diskReport) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.entry, t.counts = entry, counts
+	if t.abandoned == "" { // Keep the totals the owner already took.
+		t.entry, t.counts = entry, counts
+	}
 }
 
 func (t *diskTask) latest() (diskEntry, diskReport) {
@@ -106,11 +152,12 @@ func (t *diskTask) abandonStalled(canceled bool) (diskEntry, diskReport, bool) {
 	}
 	where := t.where.Load()
 	t.abandoned = where.path
-	diskStalledPaths.Store(where.path, struct{}{})
+	diskStalledPaths.add(where.path)
 	t.cancel()
 	t.dropSlotLocked()
 	if !canceled {
-		diskStalledBefore.Store(where.path, struct{}{})
+		diskDeferredPaths.add(where.path)
+		t.deferred = true
 		t.counts.skip(where.path, errDiskStalled, where.private)
 	}
 	t.untrack()
@@ -127,7 +174,12 @@ func (t *diskTask) finish() {
 	defer t.mu.Unlock()
 	t.finished = true
 	if t.abandoned != "" {
-		diskStalledPaths.Delete(t.abandoned)
+		// The call returned, usually because the prompt was answered, so
+		// later scans can treat the path normally again.
+		diskStalledPaths.remove(t.abandoned)
+		if t.deferred {
+			diskDeferredPaths.remove(t.abandoned)
+		}
 	}
 	t.untrack()
 	t.cancel()
@@ -168,14 +220,20 @@ func (s *diskScanScope) watchOrphans(job *diskTask) {
 	ticker := time.NewTicker(diskWorkerTick)
 	defer ticker.Stop()
 	for range ticker.C {
-		forks := job.pending()
-		if len(forks) == 0 {
+		if s.abandonStalledForks(job) == 0 {
 			return
 		}
-		for _, fork := range forks {
-			fork.abandonStalled(s.canceled())
-		}
 	}
+}
+
+// abandonStalledForks checks every unfinished fork below job and returns how
+// many there were.
+func (s *diskScanScope) abandonStalledForks(job *diskTask) int {
+	forks := job.pending()
+	for _, fork := range forks {
+		fork.abandonStalled(s.canceled())
+	}
+	return len(forks)
 }
 
 func (s *diskScanScope) canceled() bool {
@@ -183,21 +241,16 @@ func (s *diskScanScope) canceled() bool {
 }
 
 func diskPathStalled(path string) bool {
-	_, stalled := diskStalledPaths.Load(path)
-	return stalled
+	return diskStalledPaths.has(path)
 }
 
-// diskPathStalledBefore reports whether path or a directory below it has
-// stalled a walk before.
-func diskPathStalledBefore(path string) bool {
-	found := false
-	diskStalledBefore.Range(func(key, _ any) bool {
-		stalled := key.(string)
+// diskPathDeferred reports whether path or a directory below it holds a
+// walk that stalled before the deadline and has not returned.
+func diskPathDeferred(path string) bool {
+	return diskDeferredPaths.any(func(stalled string) bool {
 		_, inside := diskRelativePath(stalled, path)
-		found = stalled == path || inside
-		return !found
+		return stalled == path || inside
 	})
-	return found
 }
 
 // runJob walks one job on its own goroutine and forwards its samples. Only
@@ -246,6 +299,9 @@ func (s *diskScanScope) runJob(ctx context.Context, worker int, job diskJob, upd
 			updates <- walk.update(worker, true)
 			return
 		case <-ticker.C:
+			// Joins check their own forks; this also covers forks below an
+			// abandoned fork, which nobody joins any more.
+			s.abandonStalledForks(task)
 			if entry, counts, ok := task.abandonStalled(s.canceled()); ok {
 				updates <- diskUpdate{worker: worker, job: job, entry: entry, counts: counts, done: true}
 				return

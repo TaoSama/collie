@@ -112,7 +112,6 @@ func TestDiskScanAbandonsBlockedJob(t *testing.T) {
 	if report := scan(); report.Files != 3 || len(report.Unreadable) != 0 {
 		t.Fatalf("after the prompt: files=%d unreadable=%v", report.Files, report.Unreadable)
 	}
-	diskStalledBefore.Delete(stuck)
 }
 
 func TestDiskScanRemembersTheDirectoryThatBlocked(t *testing.T) {
@@ -120,7 +119,6 @@ func TestDiskScanRemembersTheDirectoryThatBlocked(t *testing.T) {
 	writeDiskFixture(t, home, "Library/a/one", "Library/Group/two", "other/three")
 	release := blockDiskOpen(t, "Group")
 	group := filepath.Join(home, "Library", "Group")
-	t.Cleanup(func() { diskStalledBefore.Delete(group) })
 	report, err := scanDisk(t.Context(), home, []diskRoot{{home, "personal"}}, func(diskReport) {})
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +130,23 @@ func TestDiskScanRemembersTheDirectoryThatBlocked(t *testing.T) {
 	}
 	release()
 	waitDiskPathReleased(t, group)
+	if diskPathDeferred(filepath.Join(home, "Library")) {
+		t.Fatal("Library stays deferred after the open returned")
+	}
+}
+
+func TestDiskScanStalledPathsCountEachWalk(t *testing.T) {
+	var paths diskPathSet
+	paths.add("/home/x")
+	paths.add("/home/x")
+	paths.remove("/home/x")
+	if !paths.has("/home/x") {
+		t.Fatal("the first walk to return cleared a path another walk is stuck in")
+	}
+	paths.remove("/home/x")
+	if paths.has("/home/x") || paths.any(func(string) bool { return true }) {
+		t.Fatal("path stayed after every walk returned")
+	}
 }
 
 func TestDiskScanAbandonsBlockedFork(t *testing.T) {
@@ -165,7 +180,7 @@ func TestDiskScanAbandonsBlockedFork(t *testing.T) {
 	if walk.counts.Files < 1 || walk.counts.Files > 2 || !slices.Equal(walk.counts.Unreadable, []string{inner}) {
 		t.Fatalf("files=%d unreadable=%v", walk.counts.Files, walk.counts.Unreadable)
 	}
-	if !diskPathStalled(inner) || !diskPathStalledBefore(filepath.Join(home, "slow")) {
+	if !diskPathStalled(inner) || !diskPathDeferred(filepath.Join(home, "slow")) {
 		t.Fatal("blocked directory not remembered")
 	}
 	if len(scope.slots) != 1 {
@@ -173,10 +188,9 @@ func TestDiskScanAbandonsBlockedFork(t *testing.T) {
 	}
 	release()
 	waitDiskPathReleased(t, inner)
-	if len(scope.slots) != 1 {
+	if len(scope.slots) != 1 || diskPathDeferred(inner) {
 		t.Fatalf("%d slots held after the open returned", len(scope.slots))
 	}
-	diskStalledBefore.Delete(inner)
 }
 
 func TestDiskScanSchedulesStalledRootsLast(t *testing.T) {
@@ -200,11 +214,11 @@ func TestDiskScanSchedulesStalledRootsLast(t *testing.T) {
 	scope.mounts.homeMount = scope.mounts.volume(home)
 	stalled := []string{filepath.Join(home, "Pictures", "Photos Library"), cache}
 	for _, path := range stalled {
-		diskStalledBefore.Store(path, struct{}{})
+		diskDeferredPaths.add(path)
 	}
 	t.Cleanup(func() {
 		for _, path := range stalled {
-			diskStalledBefore.Delete(path)
+			diskDeferredPaths.remove(path)
 		}
 	})
 	jobs := make(chan diskJob)
@@ -232,20 +246,22 @@ func TestDiskScanWatchesForksOfAnAbandonedWalk(t *testing.T) {
 	fork.where.Store(&diskWhere{stuck, false})
 	fork.beat.Store(time.Now().Add(-time.Hour).UnixNano())
 	t.Cleanup(func() {
-		diskStalledPaths.Delete(stuck)
-		diskStalledBefore.Delete(stuck)
+		if diskStalledPaths.has(stuck) {
+			diskStalledPaths.remove(stuck)
+			diskDeferredPaths.remove(stuck)
+		}
 	})
 
 	// The job walker itself is stuck, so no join checks the fork.
 	(&diskScanScope{}).watchOrphans(job)
-	if len(slots) != 1 || !diskPathStalled(stuck) || !diskPathStalledBefore("/home/lib") {
+	if len(slots) != 1 || !diskPathStalled(stuck) || !diskPathDeferred("/home/lib") {
 		t.Fatalf("orphan fork: %d slots held, stalled=%v", len(slots), diskPathStalled(stuck))
 	}
 	if _, counts, ok := fork.abandonStalled(false); !ok || !slices.Equal(counts.Unreadable, []string{stuck}) {
 		t.Fatalf("abandoned fork reports %v, %v", ok, counts.Unreadable)
 	}
 	fork.finish()
-	if diskPathStalled(stuck) {
-		t.Fatal("finished fork stayed registered")
+	if diskPathStalled(stuck) || diskPathDeferred("/home/lib") {
+		t.Fatal("a fork that returned stayed registered")
 	}
 }
