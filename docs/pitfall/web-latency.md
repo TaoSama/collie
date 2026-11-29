@@ -14,7 +14,7 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，到香港 hub 真实往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。nginx 只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
 
-- **service worker**（`web/sw.js`）。缓存启动要的文件，页面和这些文件不再走网络。文件清单是 `server_web.go` 的 `shellFiles`，hub 发 `sw.js` 时写入清单和版本号（`webBuild`，涵盖清单里所有文件和 `sw.js`）。发新版后浏览器发现 `sw.js` 变了，装上新的缓存并删掉旧的。所以发版后第一次启动仍是旧代码，新的 service worker 接管后才换新。页面发现自己是旧代码时（`controllerchange`，或接口返回的 `X-Collie-Web` 变了），如果打开或回到前台后还没点过、没按过键，且输入框都是空的，就直接刷新；否则弹出「有新版本」。`/api/` 和 `/direct/` 永远不经过它。往 `index.html` 加启动必需的文件时同步改 `shellFiles`，`compress_test.go` 会检查两边一致。
+- **service worker**（`web/sw.js`）。缓存启动要的文件，页面和这些文件不再走网络。文件清单是 `server_web.go` 的 `shellFiles`，hub 发 `sw.js` 时写入清单和版本号（`webBuild`，涵盖清单里所有文件和 `sw.js`）。发新版后浏览器发现 `sw.js` 变了，装上新的缓存并删掉旧的。所以发版后第一次启动仍是旧代码，新的 service worker 接管后才换新。页面发现自己是旧代码时（`controllerchange`，或接口返回的 `X-Collie-Web` 变了），如果打开或回到前台后还没点过、没按过键，且输入框都是空的，就直接刷新；否则弹出「有新版本」。`/api/`、`/direct/` 和 `/preview/` 请求都交给网络。往 `index.html` 加启动必需的文件时同步改 `shellFiles`，`compress_test.go` 会检查两边一致。
 - **启动快照**（`app.js` 的 `saveSnap` / `loadSnap`）。页面切到后台、关闭时，以及启动 5 秒后，把侧栏、Collie 对话最近 80 条、外部会话和历史存到 localStorage 的 `collie.snap`。启动时先画快照，再并行请求 `session`、`super`、`state`、`hubs`，回来后补齐。其他 hub 的令牌不存，它们的会话等 `/api/hubs` 回来后才能点开。
 - **退出和失效**。点退出先清快照和 `collie-*` 缓存再刷新。任何 401（`showLogin`）都会清快照。设备被移除后，下次启动会先画出上次的快照，hub 拒绝后才回到登录页，这段时间约一次往返。
 - **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖 nginx 配置。事件流（SSE）不压缩，保证每条事件立刻送到。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
@@ -79,3 +79,9 @@ v2026.1125.39 线上结果（devbox 无头 Chrome，点击到内容画出，事�
 图片就在浏览器所在的电脑上时，走终端同样的本机直连：`/direct/api/file` 只开放 `as=image` 和 `as=thumb`（不能下载，也不能打开 HTML）。页面第一次要这台电脑的图片时还不知道能不能直连，先经 hub，同时在后台探测。`~/.collie/uploads/`、`~/.collie/images/` 下的文件名只在一台电脑上有，哪台先答就用哪台，不再等排在前面的电脑回 404。其他路径按顺序取，能直连的本机排在消息来源之后、hub 之前，也不用等别的电脑。Chrome 访问 `127.0.0.1` 要用户允许访问本地网络。看图片只在这个权限已经是 `granted` 时才去探测直连（权限是打开本机终端时问的），绝不为看图弹出提示：v2026.1125.31 看到本机图片就探测，弹出的提示让 ego 等自动化浏览器把页面交还给人，看起来像所有会话卡在骨架屏。没允许、查不到这个权限或不是 Chrome（Safari 拦截 https 页面访问 http）时，照旧经 hub。
 
 首次看到别人的图片受网络限制：浏览器到 hub 一次往返约 330ms，加上 hub 到那台电脑的往返和传输，到不了 20ms。
+
+## 多文件 HTML 预览
+
+预览令牌有效期 10 分钟，只能读取签发时选定电脑上的 HTML 所在目录。实际读取的 hub 或 node 持有该目录的打开句柄，并通过 `os.Root` 校验符号链接。长时间打开原型后，重新从 Collie 打开可续发令牌。
+
+`/preview/` 下每份 HTML 都由阅读器放入不透明源的 `srcdoc`，相对资源路径以阅读器的 URL 为基准。CSP 的 `sandbox` 保持源隔离，外层阅读器的 `frame-src` 限制原型从 iframe 内发起导航。越出令牌前缀的浏览器请求会直接被 CSP 拒绝，服务端只处理通过路径和令牌校验的请求。

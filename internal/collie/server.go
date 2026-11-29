@@ -38,12 +38,13 @@ type Server struct {
 
 	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
 
-	aliases aliasBook   // hub only: launcher aliases each computer has
-	sysmon  *sysMonitor // this computer's load and tokens; nil in tests
-	wakes   paneWake    // streams to nudge when input reaches a pane
-	screens screenMetaCache
-	resizer paneResizer  // temporary PTY resizes for narrow screen-mode viewers
-	direct  directTokens // node only: tokens for a browser on this computer
+	aliases  aliasBook   // hub only: launcher aliases each computer has
+	sysmon   *sysMonitor // this computer's load and tokens; nil in tests
+	wakes    paneWake    // streams to nudge when input reaches a pane
+	screens  screenMetaCache
+	resizer  paneResizer  // temporary PTY resizes for narrow screen-mode viewers
+	direct   directTokens // node only: tokens for a browser on this computer
+	previews previewStore
 
 	wbDomain string  // hub only: modules kept by the hub open at <proxy host>.<wbDomain> (-wb-domain)
 	wbGate   *wbGate // hub only: the way into those modules
@@ -67,6 +68,7 @@ func (s *Server) Routes() http.Handler {
 		writeJSON(w, 200, map[string]any{"ok": true})
 	})
 	api("GET /api/events", s.streamState)
+	api("POST "+previewMintPath, s.mintPreview)
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return s.auth(s.routed(h)) })
 	s.superRoutes(mux)
 	s.extRoutes(mux)
@@ -74,10 +76,15 @@ func (s *Server) Routes() http.Handler {
 	s.pushRoutes(mux)
 	s.hubRoutes(mux)
 	h := securityHeaders(compress(cors(mux)))
+	preview := securityHeaders(compress(http.HandlerFunc(s.servePreview)))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// A module's own host is its site, through the hub: none of Collie's routes.
 		if host, ok := s.wbProxyHost(r); ok && s.wbGate != nil {
 			s.serveWBProxy(w, r, host)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, previewPrefix) {
+			preview.ServeHTTP(w, r)
 			return
 		}
 		h.ServeHTTP(w, r)
@@ -143,6 +150,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	s.machineRoutes(mux, func(h http.HandlerFunc) http.Handler { return h })
 	mux.HandleFunc("POST /api/direct/token", s.mintDirect)
 	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
+	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
+	mux.HandleFunc("GET "+nodePreviewPath+"/{ticket}", s.nodePreviewBytes)
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	return mux

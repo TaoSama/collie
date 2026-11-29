@@ -13,6 +13,7 @@ const routes = section("  let hubsLoaded;", "  // Ids in a remote hub");
 const files = section("  const IMG_EXT =", "  // Images a message carries");
 const path = "~/report.html";
 const html = "<!doctype html><script>document.title = 'report'</script>";
+const previewPath = "/preview/" + "5".repeat(48) + "/report.html";
 const hub = { key: "remote", url: "https://remote.example", token: "test-token" };
 
 function viewer(options = {}) {
@@ -21,11 +22,12 @@ function viewer(options = {}) {
     view: "ext", extCur: "live", ext: [], hist: [], current: "pane", find: () => null,
     state: { machines: [{ id: "other", online: true }] },
     URLSearchParams, AbortController, URL, IMG_FIXED: /$^/,
-    findReport: () => documentReport(), machineName: String, fmtSize: String,
+    window: {}, location: { href: "https://local.example/" },
+    findReport: () => Response.json({ url: previewPath, path, size: Buffer.byteLength(html) }), machineName: String, fmtSize: String,
     esc: String, showFilePane() {}, directOfMachine: () => false, navigator: {},
     async fetch(url, init) {
       requests.push({ url: new URL(url, "https://local.example"), init });
-      return ctx.findReport(url);
+      return ctx.findReport(url, init);
     },
     $(selector) {
       if (!nodes.has(selector)) {
@@ -41,6 +43,7 @@ function viewer(options = {}) {
       createElement(tag) {
         assert.equal(tag, "iframe");
         return {
+          setAttribute(name, value) { this[name] = value; },
           addEventListener(type, listener) {
             assert.equal(type, "load");
             this.load = listener;
@@ -73,7 +76,7 @@ test("HTML selects the known session machine or owning hub", async () => {
   ]) {
     const { ctx, nodes, requests } = viewer({
       extCur, ext: [entry], hist: [entry],
-      findReport: () => new Response(null, { status: 404 }),
+      findReport: () => Response.json({error: "missing"}, { status: 404 }),
     });
     ctx.setHubs([hub]);
     assert.equal(ctx.fileContextMachine(), machine);
@@ -81,7 +84,9 @@ test("HTML selects the known session machine or owning hub", async () => {
     assert.equal(requests.length, 1, "a missing HTML report must not fall back to another machine");
     const [{ url, init }] = requests;
     assert.equal(url.host, machine ? "remote.example" : "local.example");
-    assert.equal(url.searchParams.get("machine") || "", machine === "node!remote" ? "node" : "");
+    assert.equal(url.pathname, "/api/file/preview");
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), { path, machine: machine === "node!remote" ? "node" : "" });
     assert.equal(init.headers.Authorization, machine ? "Bearer test-token" : undefined);
     assert.match(nodes.get("#fv-body").innerHTML, /没找到/);
     assert.equal(nodes.get("#fv-wide").hidden, true);
@@ -102,6 +107,8 @@ test("HTML preview links use the pane and preserve the local machine in the brow
   assert.equal(nodes.get("#fv-wide").title, "在浏览器中打开");
   assert.equal(nodes.get("#fv-copy-wrap").hidden, true);
   assert.equal(nodes.get("#fv-dl").hidden, false);
+  assert.equal(nodes.get("#fv-body").frame.src, "https://local.example" + previewPath);
+  assert.equal(nodes.get("#fv-body").frame.sandbox, "allow-scripts");
 });
 
 test("the HTML browser reader waits for the owning hub and looks up only that machine", async () => {
@@ -115,23 +122,29 @@ test("the HTML browser reader waits for the owning hub and looks up only that ma
   await loading;
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url.host, "remote.example");
-  assert.equal(requests[0].url.searchParams.get("machine"), "");
+  assert.equal(JSON.parse(requests[0].init.body).machine, "");
   assert.equal(requests[0].init.credentials, "omit");
-  assert.equal(nodes.get("#rv-body").frame.src, "html-viewer.html");
+  assert.equal(nodes.get("#rv-body").frame.src, "https://remote.example" + previewPath);
+  assert.equal(nodes.get("#rv-body").frame.sandbox, "allow-scripts");
 
   ctx.setHubs([]);
   await ctx.openWideFile(new URLSearchParams({ path, machine: "!remote" }).toString());
   assert.equal(requests.length, 1, "an unknown remote hub must not be treated as the local hub");
 
-  ctx.findReport = () => new Response(null, { status: 404 });
+  ctx.findReport = () => Response.json({error: "missing"}, { status: 404 });
   await ctx.openWideFile(new URLSearchParams({ path, machine: "" }).toString());
   assert.equal(requests.length, 2, "an explicitly local browser link does not try other machines");
   assert.equal(requests[1].url.host, "local.example");
   assert.match(nodes.get("#rv-body").innerHTML, /没找到/);
 });
 
-test("HTML fetch rejects the wrong kind, oversized files and incomplete bytes", async () => {
-  const { ctx } = viewer();
+test("legacy HTML fallback preserves the original bounded attachment reader", async () => {
+  const { ctx, requests } = viewer();
+  ctx.findReport = (url) => url === "/api/file/preview" ? new Response(null, { status: 405 }) : documentReport();
+  assert.equal(await (await ctx.fetchFile(path, "")).blob.text(), html);
+  assert.deepEqual(requests.map(({url}) => url.pathname), ["/api/file/preview", "/api/file"]);
+  ctx.window.__collieDemo = true;
+  ctx.findReport = () => documentReport();
   assert.equal(await (await ctx.fetchFile(path, "")).blob.text(), html);
   for (const [options, error] of [
     [{ kind: "text" }, /暂不支持/],
@@ -140,6 +153,14 @@ test("HTML fetch rejects the wrong kind, oversized files and incomplete bytes", 
   ]) {
     ctx.findReport = () => documentReport(options);
     await assert.rejects(ctx.fetchFile(path, ""), error);
+  }
+});
+
+test("the preview API cannot choose an executable or foreign frame URL", async () => {
+  const { ctx } = viewer();
+  for (const url of ["javascript:alert(1)", "https://other.example" + previewPath, "/api/state"]) {
+    ctx.findReport = () => Response.json({ url });
+    await assert.rejects(ctx.fetchFile(path, ""), /链接无效/);
   }
 });
 
