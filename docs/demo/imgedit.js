@@ -198,7 +198,7 @@
 
   let img = null, natural = { width: 0, height: 0 }, size = { width: 0, height: 0 };
   let edits = noEdits(), history = { past: [], future: [] };
-  let tool = "box", ink = "red", lineWidth = 1, current = null, cropping = null, busy = false, finish = null, warn = () => {};
+  let tool = "pen", ink = "red", lineWidth = 1, current = null, cropping = null, busy = false, finish = null, warn = () => {};
 
   const set = (sel, v) => { if (sel.value !== String(v)) { sel.value = String(v); sel.dispatchEvent(new Event("change", { bubbles: true })); } };
   function sync() {
@@ -383,7 +383,7 @@
     close(null);
     edits = state?.edits || noEdits();
     history = state?.history || { past: [], future: [] };
-    tool = "box"; ink = "red"; lineWidth = 1; busy = false;
+    tool = "pen"; ink = "red"; lineWidth = 1; busy = false;
     set(widthSel, lineWidth);
     status.hidden = false;
     dlg.showModal();
