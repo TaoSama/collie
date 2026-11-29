@@ -20,7 +20,7 @@ function eventTarget(props = {}) {
   };
 }
 
-function fixture({ topicMode = false, forwardError, message = topic } = {}) {
+function fixture({ topicMode = false, forwardError, recallError, message = topic } = {}) {
   let now = 1000, timer, focusCount = 0;
   const calls = [], toasts = [];
   const select = { value: "larkx:destination" };
@@ -38,7 +38,7 @@ function fixture({ topicMode = false, forwardError, message = topic } = {}) {
   const root = eventTarget({ querySelector: () => ({ focus: () => focusCount++ }) });
   const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null };
   const ctx = {
-    window, document, performance: { now: () => now },
+    window, document, TypeError, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
     collieInboxMessage: {
@@ -57,6 +57,7 @@ function fixture({ topicMode = false, forwardError, message = topic } = {}) {
     action: async (body) => {
       calls.push(body);
       if (body.action === "forward" && forwardError) throw forwardError;
+      if (body.action === "recall" && recallError) throw recallError;
       return { msgs: [topic] };
     },
     draw() {}, busy() {}, replyMode() {}, topicChanged() {},
@@ -160,6 +161,44 @@ test("forward closes the dialog on a structured uncertain result regardless of w
     assert.equal(f.calls[0].action, "forward");
     assert.equal(f.dialog.open, status !== "uncertain");
     assert.equal(f.toasts[0][0], err.message);
+  }
+});
+
+test("recall is hidden for other senders, sends awaiting readback, recalled rows and group announcements", () => {
+  const cases = [
+    { id: "123", mine: false, can_recall: true },
+    { id: "out:pending", mine: true, can_recall: true },
+    { id: "123", mine: true, can_recall: true, view: { kind: "recalled" } },
+    { id: "123", mine: true, text: "测试公告", view: { kind: "post", title: "测试公告" } },
+  ];
+  for (const message of cases) {
+    const f = fixture({ message });
+    f.root.dispatch("contextmenu", { target: f.msg });
+    assert.doesNotMatch(f.dialog.innerHTML || "", /data-lark-menu-action="recall"/, message.text || message.id);
+  }
+});
+
+test("recall confirms the native ID once and closes with a toast for uncertain results", async () => {
+  const uncertain = Object.assign(new Error("飞书未确认撤回"), { code: "uncertain" });
+  const message = { id: "out:sent", source_id: "123", text: "测试消息", mine: true, can_recall: true };
+  for (const [recallError, toast] of [
+    [undefined, null],
+    [uncertain, uncertain.message],
+    [new TypeError("Failed to fetch"), "撤回结果不确定，请到飞书确认"],
+  ]) {
+    const f = fixture({ message, recallError });
+    f.root.dispatch("contextmenu", { target: f.msg });
+    assert.match(f.dialog.innerHTML, /data-lark-menu-action="recall"/);
+    f.click(f.button({ larkMenuAction: "recall" }));
+    assert.match(f.dialog.innerHTML, /测试消息/);
+    assert.equal(f.calls.length, 0, "opening the confirmation must not write");
+    const confirm = f.button({}, ["data-lark-recall-confirm"]);
+    f.click(confirm);
+    f.click(confirm);
+    await nextTick();
+    assert.deepEqual(f.calls.map((body) => ({ ...body })), [{ id: "larkx:g", action: "recall", message_id: "123" }]);
+    assert.equal(f.dialog.open, false);
+    assert.deepEqual(f.toasts, toast ? [[toast, "attn"]] : []);
   }
 });
 

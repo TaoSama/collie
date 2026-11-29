@@ -80,7 +80,7 @@ class NativeInbox(unittest.TestCase):
             ]}
         raise AssertionError(method)
 
-    def recall_gateway(self, *, sender="12", chat="31", write_status=0, delete=True, failure=None):
+    def recall_gateway(self, *, sender="12", chat="31", write_status=0, delete=True, failure=None, fields=None):
         deleted = False
 
         def post(packet):
@@ -96,8 +96,8 @@ class NativeInbox(unittest.TestCase):
                 if not write_status:
                     deleted = delete
                 return self.U.P.Packet(cmd=9, status=write_status).SerializeToString()
-            raw = dict(self.raw_message("90", chat), fromId=sender, createTime=1700000000,
-                       status=self.U.L.entities.Message.DELETED if deleted else self.U.L.entities.Message.NORMAL)
+            raw = {**self.raw_message("90", chat), "fromId": sender, "createTime": 1700000000, **(fields or {})}
+            raw["status"] = self.U.L.entities.Message.DELETED if deleted else self.U.L.entities.Message.NORMAL
             payload = self.U.gateway.request_from_dict(response, {"messages": {"90": raw}}).SerializeToString()
             return self.U.P.Packet(cmd=8, payload=payload).SerializeToString()
 
@@ -111,6 +111,44 @@ class NativeInbox(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "只能撤回本人|找不到当前会话|尚未从飞书回读"):
                     self.inbox.recall(chat, mid)
                 self.assertLessEqual(len(self.posts), 1)
+
+    def test_recall_rejects_ineligible_message_returned_by_feishu(self):
+        entities = self.U.L.entities
+        message = entities.Message
+        disabled = message.DisabledAction
+        announcement = entities.PostContent(isGroupAnnouncement=True).SerializeToString()
+        for fields in (
+            dict(type=message.POST, content=announcement),
+            dict(type=message.POST, content=b"\xff"),
+            dict(type=message.POST, content=b""),
+            dict(isRemoved=True),
+            dict(isNoTraceRemoved=True),
+            dict(disabledAction={"actions": {disabled.ALL_ACTION: {"displayMode": disabled.DISABLE}}}),
+            dict(disabledAction={"actions": {disabled.RECALL: {"displayMode": disabled.INVISIBLE}}}),
+        ):
+            with self.subTest(fields=fields), self.recall_gateway(fields=fields):
+                self.posts.clear()
+                self.inbox.recall_requested.clear()
+                with self.assertRaisesRegex(ValueError, "这条飞书消息暂不可撤回"):
+                    self.action("recall")
+                self.assertEqual([p.DESCRIPTOR.name for p in self.posts], ["PullMessagesByIdsRequest"])
+
+    def test_only_confirmed_recall_updates_the_cached_topic_reply(self):
+        history = self.adapter.history
+        for mid in ("90", "91"):
+            history.saw_topic_reply("31", None, {"id": mid, "text": "话题回复 " + mid, "at": "2026-11-29T12:00:00Z"})
+        with patch.object(history, "_pull_raw", return_value=[]):
+            with self.recall_gateway(delete=False), patch.object(lark_inbox, "RECALL_READBACK_WAITS", (0,)):
+                with self.assertRaisesRegex(peer.Error, "撤回结果不确定"):
+                    self.action("recall")
+            self.assertEqual(history.recent("31")[0]["text"], "话题回复 90")
+            self.inbox.recall_requested.clear()
+            with self.recall_gateway():
+                self.action("recall")
+            recalled, other = history.recent("31")
+        self.assertEqual((recalled["id"], recalled["text"]), ("90", "撤回了一条消息"))
+        self.assertEqual(recalled["view"]["kind"], "recalled")
+        self.assertEqual((other["id"], other["text"]), ("91", "话题回复 91"))
 
     def test_recall_requires_readback_and_does_not_repeat_the_write(self):
         for delete in (True, False):

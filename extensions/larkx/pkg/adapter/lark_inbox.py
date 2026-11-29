@@ -87,12 +87,32 @@ def _matches_chat(raw, chat):
 
 
 def recallable(adapter, raw, owner):
-    message = adapter.U.L.entities.Message
-    return (bool(owner) and str(raw.get("fromId") or "") == owner
-            and raw.get("fromType") != message.BOT
-            and raw.get("type") in (message.TEXT, message.POST)
-            and raw.get("status", message.NORMAL) in (message.NORMAL, message.MODIFIED)
-            and bool(raw_id(raw.get("id"))))
+    from google.protobuf.message import DecodeError
+
+    entities = adapter.U.L.entities
+    message = entities.Message
+    if (not owner or str(raw.get("fromId") or "") != owner or raw.get("fromType") == message.BOT
+            or raw.get("type") not in (message.TEXT, message.POST)
+            or raw.get("status", message.NORMAL) not in (message.NORMAL, message.MODIFIED)
+            or not raw_id(raw.get("id")) or raw.get("isRemoved") or raw.get("isNoTraceRemoved")):
+        return False
+
+    disabled = message.DisabledAction
+    actions = (raw.get("disabledAction") or {}).get("actions") or {}
+    for key, action in actions.items():
+        if (str(key) in (str(disabled.ALL_ACTION), str(disabled.RECALL))
+                and action.get("displayMode") in (disabled.DISABLE, disabled.INVISIBLE)):
+            return False
+
+    if raw["type"] == message.TEXT:
+        return True
+    content = raw.get("content")
+    if not content:
+        return False
+    try:
+        return not entities.PostContent.FromString(content).isGroupAnnouncement
+    except (DecodeError, TypeError):
+        return False
 
 
 class Inbox:
@@ -342,12 +362,14 @@ class Inbox:
             already_requested = key in self.recall_requested
 
         write_may_have_arrived = already_requested
+        confirmed = False
         try:
             raw = self._recall_message(client, chat, mid)
             if not owner or str(raw.get("fromId") or "") != owner:
                 raise ValueError("只能撤回本人发送的飞书消息")
             deleted = adapter.U.L.entities.Message.DELETED
             if raw.get("status") == deleted:
+                confirmed = True
                 return {}
             if already_requested:
                 raise peer.Error("uncertain", UNCERTAIN_RECALL)
@@ -366,6 +388,7 @@ class Inbox:
                 if delay:
                     time.sleep(delay)
                 if self._recall_message(client, chat, mid).get("status") == deleted:
+                    confirmed = True
                     return {}
             raise peer.Error("uncertain", UNCERTAIN_RECALL)
         except Exception as err:
@@ -378,7 +401,7 @@ class Inbox:
                 if write_may_have_arrived:
                     self.recall_requested.add(key)
                 self.recall_pending.remove(key)
-            history.invalidate(chat)
+            history.invalidate(chat, recalled_id=mid if confirmed else "")
             self.invalidate(chat)
 
     def prepare_reply(self, req, chat, mid, mode):
