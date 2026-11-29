@@ -174,6 +174,8 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	fs := flag.NewFlagSet("reply", flag.ContinueOnError)
 	thread := fs.String("thread", mainThread, "thread to reply in")
 	re := fs.String("re", "", "the event (#t123) this answers, shown to the human as a quote")
+	inbox := fs.String("inbox", "", "attach an inbox link to a main chat reply")
+	draft := fs.String("draft", "", "prefill the linked inbox composer with this draft (requires --inbox)")
 	var opts flagList
 	fs.Var(&opts, "opt", "quick-reply choice button for the human (repeatable)")
 	check := fs.Bool("check", false, "mark as needing the human's review or action (without --opt)")
@@ -190,6 +192,12 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		return nil, err
 	}
 	body := map[string]any{"text": t, "thread": *thread, "re": *re}
+	if *inbox != "" || *draft != "" {
+		if err := validateInboxReminder(*inbox, *draft, *thread, *to, *progress, len(files)); err != nil {
+			return nil, err
+		}
+		body["inbox"], body["draft"] = *inbox, *draft
+	}
 	if len(opts) > 0 {
 		body["options"] = []string(opts)
 	}

@@ -1,0 +1,69 @@
+package collie
+
+import (
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestShowInboxLink(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	for _, tc := range []struct{ source, thread, href string }{
+		{"webhook:github", "github:owner/repo#42", "#/inbox/github/owner%2Frepo%2342"},
+		{larkSource, "ext:larkx:oc_1", "#/inbox/larkx/oc_1"},
+		{larkBotSource, "ext:lark-bot:oc_2", "#/inbox/lark-bot/oc_2"},
+		{"webhook:github", "github:owner/repo", ""},
+		{"ext:wechat", "ext:wechat:chat", ""},
+	} {
+		tr := sp.Ingest(tc.source, tc.thread, "", "inbox item", "", "", "")
+		for _, id := range []string{tr.ID, tr.Thread} {
+			got, ok := sp.Show(id, 0)
+			want := tc.href != ""
+			line := "inbox: " + tc.href
+			if !ok || strings.Contains(got, line) != want {
+				t.Errorf("show %s got %q, want inbox link %q", id, got, tc.href)
+			}
+		}
+	}
+}
+
+func TestInboxReminderDraftSurvivesWorkingSet(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	const href = "#/inbox/github/owner%2Frepo%2342"
+	const draft = "Thanks!\nI can review tomorrow."
+	body, err := parseReply([]string{"--inbox", href, "--draft", draft}, strings.NewReader("Please review this"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := call("POST", "/api/super/reply", body)
+	var res struct{ Entry string }
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &res) != nil || res.Entry == "" {
+		t.Fatalf("reply: %d %s", rec.Code, rec.Body)
+	}
+	entry, _ := sp.entryLocked(res.Entry)
+	if !strings.Contains(entry.Text, "]("+href+"?draft="+res.Entry+")") || strings.Contains(entry.Text, draft) {
+		t.Fatalf("unexpected reminder text %q", entry.Text)
+	}
+
+	sp.flush()
+	sp.st.Entries = nil // force a recall from SQLite
+	draftRec := httptest.NewRecorder()
+	sp.s.inboxReminderDraft(draftRec, httptest.NewRequest("GET", "/api/inbox/reminder?id="+res.Entry, nil))
+	var got inboxReminder
+	if draftRec.Code != 200 || json.Unmarshal(draftRec.Body.Bytes(), &got) != nil || got.Href != href || got.Draft != draft {
+		t.Fatalf("fetch draft: %d %s", draftRec.Code, draftRec.Body)
+	}
+
+	for _, args := range [][]string{
+		{"--draft", draft},
+		{"--inbox", href, "--thread", "ext:larkx:oc_1"},
+		{"--inbox", href, "--to", "larkx"},
+		{"--inbox", href + "?draft=e1"},
+		{"--inbox", "#/inbox/larkx/%FF"},
+	} {
+		if _, err := parseReply(args, strings.NewReader("Reminder"), false); err == nil {
+			t.Errorf("parseReply(%q) accepted invalid flags", args)
+		}
+	}
+}

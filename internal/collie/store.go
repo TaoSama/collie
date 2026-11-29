@@ -121,7 +121,8 @@ type Entry struct {
 	// Quick-reply choices Collie offered with its question; tapped to answer.
 	Options []string `json:"options,omitempty"`
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
-	Check bool `json:"check,omitempty"`
+	Check         bool           `json:"check,omitempty"`
+	InboxReminder *inboxReminder `json:"inbox_reminder,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
 	Ask       *DialogAsk       `json:"ask,omitempty"`
 	TriggerID string           `json:"trigger_id,omitempty"`

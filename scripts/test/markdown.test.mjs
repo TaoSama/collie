@@ -74,3 +74,18 @@ test("renders relative file links only in file previews", () => {
   assert.match(preview, /\[mail\]\(mailto:hello@example.com\)/);
   assert.doesNotMatch(render(src), /data-relative-file/);
 });
+
+test("renders validated inbox links in the current app tab", () => {
+  const { inboxLink } = context.window.collieMarkdown;
+  const href = "#/inbox/github/owner%2Frepo%23412?draft=e12";
+  assert.equal(inboxLink(href).id, "owner/repo#412");
+  assert.equal(inboxLink(href).draft, "e12");
+  assert.equal(md(`[打开草稿](${href})`), `<p><a href="${href}">打开草稿</a></p>`);
+  for (const invalid of [
+    "#/inbox/github/%FF", "#/inbox/larkx/%0D", "#/inbox/larkx/c?next=https://example.com",
+    "#/inbox/unknown/c", "#/inbox/github/%", "#/inbox/larkx/c&quot;onclick=x",
+  ]) {
+    assert.equal(inboxLink(invalid), null, invalid);
+    assert.doesNotMatch(md(`[打开草稿](${invalid})`), /href="#\/inbox/);
+  }
+});

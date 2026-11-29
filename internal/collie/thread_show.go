@@ -39,6 +39,7 @@ func (sp *Super) showThreadLocked(id string, before int64) (string, bool) {
 		subscribers = th.Subscribers
 	}
 	fmt.Fprintf(&b, "thread %s\nsubscribers: %s\n", id, strings.Join(subscribers, ", "))
+	writeInboxHref(&b, id)
 	if before > 0 {
 		fmt.Fprintf(&b, "triggers: %d in total; before #t%d:\n", total, before)
 	} else {

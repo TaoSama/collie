@@ -7,6 +7,18 @@
   const TABLE_NUMBER = /^[+−-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?[%％]?$/;
   const QUOTE_LINE = /^ {0,3}&gt;[ \t]?(.*)$/;
 
+  function inboxLink(href) {
+    const m = /^(#\/inbox\/(github|larkx|lark-bot)\/((?:[\w.~-]|%[0-9a-fA-F]{2})+))(?:\?draft=(e[0-9]+))?$/.exec(href);
+    if (!m) return null;
+    try {
+      const id = decodeURIComponent(m[3]);
+      return id.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(id) ? { href: m[1], channel: m[2], id, draft: m[4] } : null;
+    } catch (err) {
+      if (err instanceof URIError) return null;
+      throw err;
+    }
+  }
+
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
@@ -390,6 +402,8 @@
             return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc("查看大图 " + (p.split("/").pop() || "图片"))}"><img class="md-img" alt="${alt}"${thumbnailURL(p) ? ` src="${thumbnailURL(p)}"` : ""}></button>`);
           })
           .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, l, u) => keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`))
+          .replace(/(?<!!)\[([^\]\n]+)\]\((#\/inbox\/[^()\s]+)\)/g, (match, label, href) =>
+            !externalContent && inboxLink(href) ? keep(`<a href="${href}">${label}</a>`) : match)
           // [MergeStatus.tsx](file:///…/MergeStatus.tsx#L67-L84): the name, opening the file.
           .replace(/\[([^\]\n]+)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#]+)(?:#[^)\s"]*)?\)/g, (_, label, p) => {
             if (externalContent) return label;
@@ -519,5 +533,5 @@
     return md;
   }
 
-  window.collieMarkdown = { createRenderer, esc, unesc };
+  window.collieMarkdown = { createRenderer, esc, unesc, inboxLink };
 })();

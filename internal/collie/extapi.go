@@ -62,6 +62,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/inbox/reply", s.inboxReply)
 	api("POST /api/inbox/draft", s.inboxDraftStart)
 	api("GET /api/inbox/draft", s.inboxDraftGet)
+	api("GET /api/inbox/reminder", s.inboxReminderDraft)
 	api("GET /api/inbox/avatar", s.inboxAvatar)
 }
 
