@@ -77,15 +77,17 @@ test("delivery events wrap inside the main conversation on mobile", { skip: !end
       assert.equal(await bubble.locator(".re").count(), 1);
       assert.equal(await thread.locator(".event-delivery > .event-link").count(), 1);
       assert.equal(await thread.locator(".event-delivery > span:first-child").count(), 1);
-      const widths = await thread.evaluate((el) => {
+      const { widths, codeScrolls } = await thread.evaluate((el) => {
         const scroller = el.parentElement;
-        return [scroller, el, ...el.querySelectorAll(".event.has-receipt, .event-delivery")].map((node) => ({
+        const widths = [scroller, el, ...el.querySelectorAll(".event.has-receipt, .event-delivery")].map((node) => ({
           name: node.id || node.className, client: node.clientWidth, scroll: node.scrollWidth,
         }));
+        // SSE can swap message nodes between resolution of a locator and evaluation.
+        const code = el.querySelector('[data-id="e504"] pre');
+        return { widths, codeScrolls: code && code.scrollWidth > code.clientWidth };
       });
       for (const { name, client, scroll } of widths) assert.equal(scroll, client, name);
-      const code = thread.locator('[data-id="e504"] pre');
-      assert.ok(await code.evaluate((el) => el.scrollWidth > el.clientWidth), "code scrolls within its own block");
+      assert.ok(codeScrolls, "code scrolls within its own block");
     });
   }
 });

@@ -4,7 +4,7 @@
 
 单栏布局的条件是 `(max-width: 760px), (max-height: 500px) and (pointer: coarse)`：横着拿的手机宽 800 多，但只有 390 高，放两栏时对话区只剩一百来像素，键盘一弹就是 0。`narrow()` 和 `app.css` 里所有单栏规则用同一个查询，改一处要改全部。终端字号（`fitTerm`）只看宽度，不在此列。
 
-横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。
+横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 761–1000 CSS px、高至少 501 CSS px 的粗指针窗口使用可折叠侧栏，扣除右安全区后给主栏留 500 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。侧栏收起状态与桌面拖拽宽度分别保存。
 
 ## 键盘
 
@@ -32,3 +32,5 @@ PWA 没有浏览器的返回按钮，靠系统返回手势走 `history`。从通
 ## 测量
 
 演示站（`sh scripts/demo.sh`，`python3 -m http.server -d docs/demo`）就是真实前端，可以用 Playwright 的手机模拟（`isMobile`、`hasTouch`、iOS/Android UA）和 CDP `Emulation.setSafeAreaInsetsOverride` 模拟刘海。量的是点击区域（主要控件不小于 44px，视觉小的圆按钮用 `::after` 扩大热区）、小于 12px 的字、超出视口的元素和横向滚动。iOS 键盘只能把 `--vh` 改小来模拟，Playwright 缩小视口相当于 Android 的行为。
+
+本地构建演示站后，用 `COLLIE_TEST_CDP=http://127.0.0.1:9222 node --test scripts/test/foldable-layout.test.mjs` 跑折叠屏回归，端口使用实际的 Chrome CDP 端口。Playwright 安装在其他目录时，可用 `COLLIE_TEST_PLAYWRIGHT` 指定模块路径。回归覆盖 709/768/820 触屏、1024 平板和 900/1440 桌面，以及切页、键盘开关、侧栏标题和模拟安全区。

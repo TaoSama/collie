@@ -20,7 +20,7 @@ const quota = { id: "quota", label: "Claude 额度", icon_url: "icon.svg", state
   ],
 } };
 
-async function openDemo(context, { width, right = 0 }) {
+async function openDemo(context, { width, right = 0, savedSide }) {
   const demo = await readFile(new URL("demo.js", assets), "utf8");
   const fixture = demo
     .replace("return json({ slots: [] });", `return json({ slots: ${JSON.stringify([quota])} });`)
@@ -31,7 +31,7 @@ async function openDemo(context, { width, right = 0 }) {
       }
       const pinnedIds`);
   assert.notEqual(fixture, demo);
-  if (width === 768) await context.addInitScript(() => localStorage.setItem("collie.sideW", "313"));
+  if (savedSide) await context.addInitScript((side) => localStorage.setItem("collie.sideW", side), String(savedSide));
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -68,7 +68,9 @@ async function saveScreenshot(page, name) {
 
 const cases = [
   { name: "709-portrait", width: 709, height: 735, touch: true, side: 0 },
-  { name: "768-landscape", width: 768, height: 670, touch: true, side: 223, right: 36 },
+  { name: "768-landscape", width: 768, height: 670, touch: true, side: 223, right: 36, savedSide: 313 },
+  { name: "820-touch-tablet", width: 820, height: 1180, touch: true, side: 238 },
+  { name: "900-desktop", width: 900, height: 700, touch: false, side: 313, savedSide: 313 },
   { name: "1024-tablet", width: 1024, height: 768, touch: true, side: 268 },
   { name: "1440-desktop", width: 1440, height: 900, touch: false, side: 300 },
 ];
@@ -78,14 +80,14 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
   t.after(() => browser.close());
-  for (const { name, width, height, touch, side, right = 0 } of cases) {
+  for (const { name, width, height, touch, side, right = 0, savedSide } of cases) {
     await t.test(name, async (subtest) => {
       const context = await browser.newContext({
         viewport: { width, height }, isMobile: touch, hasTouch: touch, deviceScaleFactor: touch ? 2.625 : 1,
         serviceWorkers: "block", reducedMotion: "reduce", locale: "zh-CN", colorScheme: "light",
       });
       subtest.after(() => context.close());
-      const page = await openDemo(context, { width, right });
+      const page = await openDemo(context, { width, right, savedSide });
       const layout = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
         const meta = document.querySelector("#v-collie .d-meta");
@@ -104,8 +106,9 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
       assert.ok(layout.shellFits);
       assert.ok(layout.rightEdges.every((edge) => Math.abs(edge - width) < 1));
       const toggle = page.locator(".sidebar-toggle");
-      assert.equal(await toggle.isVisible(), width === 768);
-      if (width <= 768) {
+      const compact = touch && width > 760 && width <= 1000;
+      assert.equal(await toggle.isVisible(), compact);
+      if (width <= 760 || compact) {
         assert.ok(layout.slotTop >= layout.titleBottom, "quota uses its own row");
         assert.ok(layout.quotaFits, "the quota summary is fully visible");
         assert.ok(layout.metaFits, "metadata fits its own line boxes");
@@ -113,10 +116,31 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
         assert.ok(layout.slotTop < layout.titleBottom, "tablet and desktop keep the inline quota");
       }
       await saveScreenshot(page, "after-" + name);
+      if (width === 900) {
+        const grip = await page.locator(".side-grip").boundingBox();
+        assert.ok(grip);
+        await page.mouse.move(grip.x + grip.width / 2, grip.y + 320);
+        await page.mouse.down();
+        await page.mouse.move(grip.x + 32, grip.y + 320, { steps: 4 });
+        await page.mouse.up();
+        assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("collie.sideW")) > 313));
+      }
       if (width !== 768) return;
 
       assert.ok(layout.chat >= 500, `safe chat width: ${layout.chat}`);
       assert.ok(layout.composerContentRight <= width - right);
+      const owned = page.locator('.side .item[href="#/p/w6%3Ap1%40macbook"]');
+      await owned.waitFor();
+      const row = await owned.evaluate((el) => {
+        const title = el.querySelector(".nm"), badge = el.querySelector(".by-collie");
+        return {
+          titleWidth: title.clientWidth, fontSize: parseFloat(getComputedStyle(title).fontSize),
+          titleFits: title.scrollHeight <= title.clientHeight,
+          badgeBelow: badge.getBoundingClientRect().top >= title.getBoundingClientRect().bottom,
+        };
+      });
+      assert.ok(row.titleWidth >= 8 * row.fontSize);
+      assert.ok(row.titleFits && row.badgeBelow, "ownership badge does not clip the title");
       const crew = page.locator("#crew");
       await page.locator("#crew[data-more]").waitFor();
       const cdp = await context.newCDPSession(page);
@@ -166,11 +190,51 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
       await page.setViewportSize({ width, height });
       await toggle.waitFor();
       assert.equal(await page.locator(".side").isVisible(), false);
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", {
+        insets: { left: 24, leftMax: 24, right, rightMax: right },
+      });
 
-      await page.goto(origin + "/#/auto");
-      await page.locator("#v-auto .sidebar-toggle").waitFor();
-      await toggle.tap();
-      await page.locator(".side").waitFor();
+      const routes = [
+        ["auto", "#/auto", "#v-auto .d-head", ".auto-body"],
+        ["devices", "#/devices", "#v-devices .d-head", ".auto-body"],
+        ["pane", "#/p/w6%3Ap1%40macbook", "#detail .d-head", ".viewer"],
+        ["reader", "#/file?path=perf-audit-v1.4.md", "#v-file .rv-head-inner", ".rv-scroller"],
+      ];
+      for (const [name, hash, selector, surface] of routes) {
+        await page.goto(origin + "/" + hash);
+        const head = page.locator(selector);
+        const routeToggle = head.locator(".sidebar-toggle");
+        await routeToggle.waitFor();
+        await routeToggle.press("Enter");
+        await page.locator(".side").waitFor();
+        assert.equal(await routeToggle.getAttribute("aria-expanded"), "true");
+        assert.ok(await routeToggle.evaluate((el) => document.activeElement === el));
+        if (name === "pane") {
+          const title = owned.locator(".nm");
+          assert.ok(await title.evaluate((el) => el.scrollHeight <= el.clientHeight), "selected row still shows its title");
+        }
+        await saveScreenshot(page, "after-768-" + name + "-expanded");
+        await routeToggle.press("Enter");
+        await page.locator(".side").waitFor({ state: "hidden" });
+        assert.ok(await routeToggle.evaluate((el) => document.activeElement === el));
+        const bounds = await head.evaluate((el, surface) => {
+          const view = el.closest(".view");
+          const body = view.querySelector(surface);
+          return {
+            headRight: el.getBoundingClientRect().right,
+            headPadding: parseFloat(getComputedStyle(el).paddingRight),
+            headLeftPadding: parseFloat(getComputedStyle(el).paddingLeft),
+            bodyRight: body.getBoundingClientRect().right,
+            bodyPadding: parseFloat(getComputedStyle(body).paddingRight),
+          };
+        }, surface);
+        assert.equal(bounds.headRight, width);
+        assert.equal(bounds.bodyRight, width);
+        assert.ok(bounds.headPadding >= right && bounds.bodyPadding >= right && bounds.headLeftPadding >= 24,
+          name + " safe areas: " + JSON.stringify(bounds));
+        await saveScreenshot(page, "after-768-" + name + "-collapsed");
+      }
+      await toggle.press("Enter");
       await page.locator("#nav-collie").tap();
       await page.locator("#v-collie .sidebar-toggle").waitFor();
       assert.equal(await toggle.getAttribute("aria-expanded"), "true");
