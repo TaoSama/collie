@@ -342,6 +342,8 @@ func (s *Server) mintRemotePreview(ctx context.Context, req previewRequest) (pre
 	return out, http.StatusOK
 }
 
+var nodeFileReadTiming = regexp.MustCompile(`^file_read;dur=[0-9]+(\.[0-9]+)?$`)
+
 func (s *Server) readRemotePreview(ctx context.Context, scope previewScope, rel string, timings http.Header) ([]byte, int) {
 	client, err := s.previewNodeClient(scope.machine)
 	if err != nil {
@@ -360,7 +362,10 @@ func (s *Server) readRemotePreview(ctx context.Context, scope previewScope, rel 
 	switch resp.StatusCode {
 	case http.StatusOK:
 		for _, timing := range resp.Header.Values("Server-Timing") {
-			timings.Add("Server-Timing", timing)
+			if nodeFileReadTiming.MatchString(timing) {
+				timings.Add("Server-Timing", timing)
+				break
+			}
 		}
 		return readPreviewBytes(resp.Body)
 	case http.StatusNotFound, http.StatusRequestEntityTooLarge:
