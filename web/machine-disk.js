@@ -180,9 +180,10 @@
       if (hasMap) {
         const free = { name: "可用", category: "free", bytes: total - used };
         const entries = [...root.children, free].filter((node) => node.bytes > 0);
-        const partial = report.timed_out || report.skipped;
+        const partial = report.timed_out || report.skipped || report.inode_limit;
         const notes = [
           report.timed_out ? "达到 20 秒扫描上限，大小为已扫描的下限。" : "",
+          report.inode_limit ? "硬链接数量超过统计上限，部分文件的占用未计入。" : "",
           report.skipped ? `有 ${report.skipped} 项无法读取${report.unreadable?.length ? "，包括 " + report.unreadable.map((path) => esc(shownPath(path))).join("、") : ""}。` : "",
         ].filter(Boolean).join(" ");
         contents = `<p class="disk-lead"><strong>${size(used)}</strong><span> 已用，共 ${size(total)}，还剩 </span><strong>${size(free.bytes)}</strong></p>

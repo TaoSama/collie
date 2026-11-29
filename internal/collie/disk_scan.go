@@ -2,6 +2,7 @@ package collie
 
 import (
 	"cmp"
+	"container/heap"
 	"context"
 	"errors"
 	"io"
@@ -23,6 +24,7 @@ const (
 	diskErrorPaths  = 16
 	diskMapDepth    = 8
 	diskMapEntries  = 1800
+	diskInodeLimit  = 1 << 18
 )
 
 type diskEntry struct {
@@ -48,6 +50,7 @@ type diskReport struct {
 	Writable   uint64      `json:"writable"`
 	Files      int         `json:"files"`
 	TimedOut   bool        `json:"timed_out,omitempty"`
+	InodeLimit bool        `json:"inode_limit,omitempty"`
 	Skipped    int         `json:"skipped,omitempty"`
 	Unreadable []string    `json:"unreadable,omitempty"`
 	Groups     []diskGroup `json:"groups"`
@@ -74,9 +77,11 @@ func diskRoots(home string) []diskRoot {
 
 type diskFolder struct {
 	diskEntry
-	other   diskEntry
-	omitted int
-	active  *diskFolder
+	other        diskEntry
+	omitted      int
+	active       *diskFolder
+	private      bool
+	privateBytes uint64
 }
 
 func (d *diskFolder) add(entry diskEntry) {
@@ -109,6 +114,11 @@ func (d *diskFolder) entry() diskEntry {
 func (d *diskFolder) view(depth int) diskEntry {
 	out := d.diskEntry
 	out.Children = nil
+	privateBytes := d.privateBytes
+	if d.private {
+		out = diskEntry{Bytes: d.Bytes}
+		depth = 0
+	}
 	if depth > 0 {
 		out.Children = slices.Clone(d.Children)
 	}
@@ -116,14 +126,21 @@ func (d *diskFolder) view(depth int) diskEntry {
 		curr := d.active.view(depth - 1)
 		if curr.Bytes > 0 {
 			out.Bytes += curr.Bytes
-			if depth > 0 {
+			if d.active.private {
+				privateBytes += curr.Bytes
+			} else if depth > 0 {
 				out.Children = append(out.Children, curr)
 			}
 		}
 	}
-	if depth > 0 && d.omitted != 0 {
+	if depth > 0 && (d.omitted != 0 || privateBytes != 0) {
 		other := d.other
-		other.Name = "其他 " + strconv.Itoa(d.omitted) + " 项"
+		if privateBytes != 0 {
+			other.Bytes += privateBytes
+			other.Name = "其他"
+		} else {
+			other.Name = "其他 " + strconv.Itoa(d.omitted) + " 项"
+		}
 		out.Children = append(out.Children, other)
 	}
 	slices.SortFunc(out.Children, compareDiskEntries)
@@ -144,8 +161,9 @@ type diskWalker struct {
 	current    *diskFolder
 	category   int
 	dev        uint64
-	inodes     map[uint64]bool
+	inodes     map[uint64]struct{}
 	roots      map[string]bool
+	mounts     diskScanMounts
 	progress   func(diskReport)
 	next       time.Time
 }
@@ -153,8 +171,19 @@ type diskWalker struct {
 func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(diskReport)) (diskReport, error) {
 	w := diskWalker{
 		ctx: ctx, report: diskReport{At: time.Now(), Home: home},
-		inodes: make(map[uint64]bool), roots: make(map[string]bool), progress: progress,
+		inodes: make(map[uint64]struct{}), roots: make(map[string]bool), progress: progress,
 	}
+	points, err := diskMountPoints()
+	if err != nil {
+		log.Printf("collie: read disk mount points: %v", err)
+	}
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return w.report, err
+	}
+	w.mounts = diskScanMounts{home: home, realHome: realHome, points: points}
+	w.mounts.homeMount = w.mounts.volume(home)
+
 	var st syscall.Statfs_t
 	if err := syscall.Statfs(home, &st); err != nil {
 		return w.report, err
@@ -197,6 +226,9 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (w *diskWalker) scanRoot(home *os.Root, spec diskRoot) {
+	if w.mounts.volume(spec.path) != w.mounts.homeMount {
+		return
+	}
 	rel, inside := strings.CutPrefix(spec.path, filepath.Clean(w.report.Home)+string(filepath.Separator))
 	if spec.path == w.report.Home {
 		rel, inside = ".", true
@@ -210,7 +242,7 @@ func (w *diskWalker) scanRoot(home *os.Root, spec diskRoot) {
 	}
 	if err != nil {
 		if !errors.Is(err, fs.ErrNotExist) {
-			w.skip(spec.path, err)
+			w.skip(spec.path, err, false)
 		}
 		return
 	}
@@ -221,7 +253,7 @@ func (w *diskWalker) scanRoot(home *os.Root, spec diskRoot) {
 	if !inside {
 		root, err = os.OpenRoot(spec.path)
 		if err != nil {
-			w.skip(spec.path, err)
+			w.skip(spec.path, err, false)
 			return
 		}
 		defer closeDiskDir(root)
@@ -254,27 +286,31 @@ func newDiskEntry(path string, info fs.FileInfo) diskEntry {
 func (w *diskWalker) walk(root *os.Root, rel string, folder *diskFolder, depth int) {
 	dir, err := root.Open(rel)
 	if err != nil {
-		w.skip(folder.Path, err)
+		w.skip(folder.Path, err, folder.private)
 		return
 	}
 	defer closeDiskDir(dir)
 	for w.ctx.Err() == nil {
-		items, readErr := dir.ReadDir(128)
-		for _, item := range items {
+		// Readdirnames does not stat entries with unknown directory types.
+		names, readErr := dir.Readdirnames(128)
+		for _, name := range names {
 			if w.ctx.Err() != nil {
 				return
 			}
 			if time.Now().After(w.next) {
 				w.publish()
 			}
-			path := filepath.Join(folder.Path, item.Name())
-			if w.roots[path] || item.Type()&fs.ModeSymlink != 0 {
+			path := filepath.Join(folder.Path, name)
+			// Avoid stat on nested mounts: a stale remote mount can block it
+			// before its device number is available.
+			if w.roots[path] || w.mounts.contains(path) {
 				continue
 			}
-			child := filepath.Join(rel, item.Name())
+			private := folder.private || privateDiskPath(path)
+			child := filepath.Join(rel, name)
 			info, err := root.Lstat(child)
 			if err != nil {
-				w.skip(path, err)
+				w.skip(path, err, private)
 				continue
 			}
 			st := info.Sys().(*syscall.Stat_t)
@@ -283,42 +319,57 @@ func (w *diskWalker) walk(root *os.Root, rel string, folder *diskFolder, depth i
 			}
 			entry := newDiskEntry(path, info)
 			if entry.Dir {
-				next := &diskFolder{diskEntry: entry}
+				next := &diskFolder{diskEntry: entry, private: private}
 				folder.active = next
 				w.walk(root, child, next, depth+1)
 				entry = next.entry()
 				folder.active = nil
 			} else {
-				w.report.Files++
-				if st.Nlink > 1 {
-					if w.inodes[st.Ino] {
-						continue
-					}
-					w.inodes[st.Ino] = true
+				if !private {
+					w.report.Files++
+				}
+				if st.Nlink > 1 && !w.countDiskInode(st.Ino) {
+					continue
 				}
 			}
-			if depth >= diskMapDepth {
+			switch {
+			case folder.private || depth >= diskMapDepth:
 				folder.Bytes += entry.Bytes
-			} else {
+			case private:
+				folder.Bytes += entry.Bytes
+				folder.privateBytes += entry.Bytes
+			default:
 				folder.add(entry)
 			}
 		}
 		if readErr != nil {
 			if !errors.Is(readErr, io.EOF) {
-				w.skip(folder.Path, readErr)
+				w.skip(folder.Path, readErr, folder.private)
 			}
 			return
 		}
 	}
 }
 
-func (w *diskWalker) skip(path string, err error) {
+func (w *diskWalker) countDiskInode(inode uint64) bool {
+	if _, seen := w.inodes[inode]; seen {
+		return false
+	}
+	if len(w.inodes) == diskInodeLimit {
+		w.report.InodeLimit = true
+		return false
+	}
+	w.inodes[inode] = struct{}{}
+	return true
+}
+
+func (w *diskWalker) skip(path string, err error, private bool) {
 	// Files that disappear during a live scan have no remaining disk usage.
 	if errors.Is(err, fs.ErrNotExist) {
 		return
 	}
 	w.report.Skipped++
-	if len(w.report.Unreadable) < diskErrorPaths {
+	if !private && len(w.report.Unreadable) < diskErrorPaths {
 		w.report.Unreadable = append(w.report.Unreadable, path)
 	}
 }
@@ -353,15 +404,32 @@ func (w *diskWalker) snapshot() diskReport {
 	return out
 }
 
+type diskBranch struct {
+	dst      *diskEntry
+	children []diskEntry
+}
+
+type diskBranches []diskBranch
+
+func (h diskBranches) Len() int { return len(h) }
+func (h diskBranches) Less(i, j int) bool {
+	return compareDiskEntries(*h[i].dst, *h[j].dst) < 0
+}
+func (h diskBranches) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *diskBranches) Push(v any)   { *h = append(*h, v.(diskBranch)) }
+func (h *diskBranches) Pop() any {
+	n := len(*h) - 1
+	v := (*h)[n]
+	(*h)[n] = diskBranch{}
+	*h = (*h)[:n]
+	return v
+}
+
 func limitDiskEntries(groups []diskGroup) {
-	type branch struct {
-		dst      *diskEntry
-		children []diskEntry
-	}
-	var pending []branch
+	var pending diskBranches
 	queue := func(dst *diskEntry) {
 		if len(dst.Children) != 0 {
-			pending = append(pending, branch{dst, dst.Children})
+			heap.Push(&pending, diskBranch{dst, dst.Children})
 			dst.Children = nil
 		}
 	}
@@ -372,10 +440,7 @@ func limitDiskEntries(groups []diskGroup) {
 	// keeps all of its siblings or stays a leaf with its measured total.
 	left := diskMapEntries
 	for left > 0 && len(pending) > 0 {
-		slices.SortFunc(pending, func(a, b branch) int { return compareDiskEntries(*b.dst, *a.dst) })
-		n := len(pending) - 1
-		next := pending[n]
-		pending = pending[:n]
+		next := heap.Pop(&pending).(diskBranch)
 		if len(next.children) > left {
 			continue
 		}
@@ -389,6 +454,10 @@ func limitDiskEntries(groups []diskGroup) {
 
 func closeDiskDir(dir io.Closer) {
 	if err := dir.Close(); err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
 		log.Printf("collie: close disk scan directory: %v", err)
 	}
 }

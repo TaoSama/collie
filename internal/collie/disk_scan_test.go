@@ -101,12 +101,27 @@ func TestDiskScanDeadline(t *testing.T) {
 }
 
 func TestDiskScanNodeStreamsAndKeepsLatest(t *testing.T) {
-	srv := (&Server{home: t.TempDir(), node: true}).NodeRoutes()
+	home := t.TempDir()
+	dir := filepath.Join(home, ".credentials")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sensitive-file"), []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := (&Server{home: home, node: true}).NodeRoutes()
+	assertRedacted := func(body []byte) {
+		t.Helper()
+		if bytes.Contains(body, []byte(".credentials")) || bytes.Contains(body, []byte("sensitive-file")) {
+			t.Fatal("disk response includes a credential path")
+		}
+	}
 	response := httptest.NewRecorder()
 	srv.ServeHTTP(response, httptest.NewRequest(http.MethodPost, diskScanPath, nil))
 	if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "application/x-ndjson" {
 		t.Fatalf("unexpected response: %d %s", response.Code, response.Body.String())
 	}
+	assertRedacted(response.Body.Bytes())
 	var final diskReport
 	lines := bufio.NewScanner(response.Body)
 	lines.Buffer(make([]byte, 4096), 1<<20)
@@ -123,6 +138,7 @@ func TestDiskScanNodeStreamsAndKeepsLatest(t *testing.T) {
 	}
 	cached := httptest.NewRecorder()
 	srv.ServeHTTP(cached, httptest.NewRequest(http.MethodGet, diskScanPath, nil))
+	assertRedacted(cached.Body.Bytes())
 	var result struct{ Report diskReport }
 	if err := json.Unmarshal(cached.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)

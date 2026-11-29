@@ -14,6 +14,11 @@ import (
 
 const diskScanPath = "/api/disk-scan"
 
+type diskScanResult struct {
+	report diskReport
+	err    error
+}
+
 type diskScanState struct {
 	running atomic.Bool
 	last    atomic.Pointer[diskReport]
@@ -37,11 +42,10 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), diskScanLimit)
 	defer cancel()
 	progress := make(chan diskReport, 1)
-	type finished struct {
-		report diskReport
-		err    error
-	}
-	done := make(chan finished, 1)
+	done := make(chan diskScanResult, 1)
+	last := diskReport{At: time.Now(), Home: s.home}
+	// Keep one walker per machine even if a syscall on the home filesystem
+	// is still returning after the request deadline.
 	go func() {
 		report, err := scanDisk(ctx, s.home, diskRoots(s.home), func(p diskReport) {
 			select {
@@ -50,7 +54,7 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 			}
 		})
 		s.diskScan.running.Store(false)
-		done <- finished{report, err}
+		done <- diskScanResult{report, err}
 	}()
 
 	w.Header().Set("Content-Type", "application/x-ndjson")
@@ -69,10 +73,14 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 		}
 		return true
 	}
-	last := diskReport{At: time.Now(), Home: s.home}
-	finish := func(p diskReport) {
-		retainDiskReport(&s.diskScan.last, &p)
-		send(p)
+	complete := func(result diskScanResult) {
+		if result.err != nil {
+			log.Printf("collie: scan disk: %v", result.err)
+			send(map[string]string{"error": "无法读取这台电脑的磁盘容量"})
+			return
+		}
+		retainDiskReport(&s.diskScan.last, &result.report)
+		send(result.report)
 	}
 	for {
 		select {
@@ -81,27 +89,32 @@ func (s *Server) startDiskScan(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case result := <-done:
-			if result.err != nil {
-				log.Printf("collie: scan disk: %v", result.err)
-				send(map[string]string{"error": "无法读取这台电脑的磁盘容量"})
-			} else {
-				finish(result.report)
-			}
+			complete(result)
 			return
 		case <-ctx.Done():
 			if r.Context().Err() == nil {
-				// A stalled filesystem call must not extend the scan request.
-				select {
-				case last = <-progress:
-				default:
-				}
-				last.Elapsed = diskScanLimit.Milliseconds()
-				last.TimedOut = true
-				finish(last)
+				complete(diskResultAtDeadline(done, progress, last))
 			}
 			return
 		}
 	}
+}
+
+// Prefer a final sample already queued when the deadline fires. A blocked
+// filesystem call must not extend the request while we wait for a result.
+func diskResultAtDeadline(done <-chan diskScanResult, progress <-chan diskReport, last diskReport) diskScanResult {
+	select {
+	case result := <-done:
+		return result
+	default:
+	}
+	select {
+	case last = <-progress:
+	default:
+	}
+	last.Elapsed = diskScanLimit.Milliseconds()
+	last.TimedOut = true
+	return diskScanResult{report: last}
 }
 
 func retainDiskReport(slot *atomic.Pointer[diskReport], report *diskReport) {
