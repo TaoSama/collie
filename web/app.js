@@ -167,7 +167,7 @@
     if (!r.hub) noteBuild(res.headers.get("X-Collie-Web"));
     let data = {};
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
-      data = await readTranscriptFrames(res.body, opts.progress);
+      data = await readProgressFrames(res.body, opts.progress, opts.incomplete);
     } else {
       try { data = await res.json(); } catch {}
     }
@@ -178,13 +178,13 @@
     if (!res.ok) throw Object.assign(new Error(data.error || res.statusText), { status: res.status, code: data.code });
     return r.hub ? tagIds(data, r.hub.key) : data;
   }
-  async function readTranscriptFrames(body, progress) {
+  async function readProgressFrames(body, progress, incomplete = "会话记录没有读完，请重试") {
     const reader = body.pipeThrough(new TextDecoderStream()).getReader();
     let pending = "";
     try {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) throw new Error("会话记录没有读完，请重试");
+        if (done) throw new Error(incomplete);
         const lines = (pending + value).split("\n");
         pending = lines.pop();
         for (const line of lines) {
@@ -7032,6 +7032,7 @@
       ${m.online ? metricsHTML(m) : ""}
       ${open ? detailsHTML(m, latest) : ""}
       <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${esc(shown.join(" · "))}">${shown.map((v) => `<span>${esc(v)}</span>`).join("")}</span>
+        <button type="button" class="mc-diag" data-machine-detail="${esc(m.id)}">${ico("list-checks")}自检</button>
         <button type="button" class="mc-tg" data-mc="${esc(m.id)}" aria-expanded="${open}">${open ? "收起" : "详情"}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
     </section>`;
   }
@@ -7043,10 +7044,89 @@
     return machineList(r).map((m) => machineCard(m, r.latest)).join("");
   }
 
+  // The same detail shell hosts the disk and diagnostics tabs.
+  let machineDetail = null;
+  const diagnosticStates = new Map();
+  function machineDetailHTML(r) {
+    const m = machineList(r).find((m) => m.id === machineDetail?.id);
+    if (!m) return "";
+    const st = sysm.get(m.id), sys = st?.r?.system || {}, sample = st?.samples.at(-1);
+    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && bytesText(sample.mem_total) + " 内存"].filter(Boolean).join(" · ");
+    const tab = machineDetail.tab, ds = diagnosticStates.get(m.id);
+    const tabs = [["disk", "磁盘"], ["diag", "自检"]].map(([key, label]) =>
+      `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
+    return `<section id="mx" class="mx ${m.online ? "" : "off"}">
+      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${ico("chevron-left")}全部电脑</button></div>
+      <header class="mx-head"><span class="mc-ic">${ico("laptop")}</span><div class="mx-t">
+        <div class="mx-n"><b>${esc(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
+        <p class="mx-sub">${esc(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
+      <div id="mx-body" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
+        ? `<section class="mc ${m.online ? "" : "off"}">${m.online ? metricsHTML(m) : ""}${detailsHTML(m, r.latest)}</section>`
+        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds.oldVersion === m.version && ds.old }, { esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
+  }
+
+  const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
+  async function openMachineDetail(id) {
+    machineDetail = { id, tab: "diag", scrollTop: $("#devices-body").scrollTop };
+    $("#devices-body").scrollTop = 0;
+    let ds = diagnosticStates.get(id);
+    if (!ds) {
+      ds = { open: new Set(), partial: [], loading: true };
+      diagnosticStates.set(id, ds);
+    } else if (ds.run || ds.loading) {
+      drawFleetUp();
+      return;
+    } else {
+      ds.loading = true;
+      ds.report = null;
+    }
+    drawFleetUp();
+    try { ds.report = await api(diagnosticsURL(id)); }
+    catch (err) { toast(err.message, "attn"); }
+    finally { ds.loading = false; drawFleetUp(); }
+  }
+
+  function expandDiagnostic(id, force = false) {
+    const { open } = diagnosticStates.get(machineDetail.id);
+    const row = $(`[data-diag-check="${id}"]`);
+    if (!row || row.disabled) return;
+    const expanded = force || !open.has(id);
+    if (expanded) open.add(id);
+    else open.delete(id);
+    row.setAttribute("aria-expanded", expanded);
+    $(`#dg-${id}`).hidden = !expanded;
+    if (force) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+  }
+
+  async function runMachineDiagnostics() {
+    const id = machineDetail.id, ds = diagnosticStates.get(id);
+    if (ds.run || ds.loading) return;
+    const m = machineList(lastDevices).find((m) => m.id === id);
+    if (!m?.online) return;
+    ds.run = new AbortController();
+    ds.partial = [];
+    const { signal } = ds.run;
+    drawFleetUp();
+    try {
+      ds.report = await api(diagnosticsURL(id), {
+        method: "POST", signal, incomplete: "自检没有测完，请重试",
+        progress(c) { ds.partial.push(c); drawFleetUp(); },
+      });
+      ds.old = false;
+    } catch (err) {
+      if (err.code === "old_node") { ds.old = true; ds.oldVersion = m.version; }
+      else if (err.code === "offline") await loadDevices();
+      else if (!signal.aborted) toast(err.message, "attn");
+    } finally {
+      ds.run = null;
+      drawFleetUp();
+    }
+  }
+
   // What each tab shows, from /api/devices (the hubs tab needs none: other
   // hubs are this browser's own list).
   const DEV_VIEW = {
-    machines: (r) => `${versionBar(r)}${fleetUpBar(r)}<div class="mc-list" id="dev-machines">${machineCards(r)}</div>`,
+    machines: (r) => machineDetailHTML(r) || `${versionBar(r)}${fleetUpBar(r)}<div class="mc-list" id="dev-machines">${machineCards(r)}</div>`,
     connect: (r) => devPairing(r) + devHubs() + devBrowsers(r),
   };
   function devBrowsers(r) {
@@ -7179,7 +7259,29 @@
     if (!b) return;
     try {
       if (b.dataset.copy) { await copy(b.dataset.copy); toast("已复制"); }
-      else if (b.dataset.mc !== undefined) {
+      else if (b.dataset.machineDetail !== undefined) await openMachineDetail(b.dataset.machineDetail);
+      else if (b.dataset.machineBack !== undefined) {
+        const top = machineDetail.scrollTop;
+        machineDetail = null;
+        drawFleetUp();
+        $("#devices-body").scrollTop = top;
+      } else if (b.dataset.machineTab) { machineDetail.tab = b.dataset.machineTab; drawFleetUp(); }
+      else if (b.dataset.diagCheck) expandDiagnostic(b.dataset.diagCheck);
+      else if (b.dataset.diagAct) {
+        const ds = diagnosticStates.get(machineDetail.id);
+        switch (b.dataset.diagAct) {
+          case "run": await runMachineDiagnostics(); break;
+          case "stop": ds.run.abort(); break;
+          case "copy": {
+            const m = machineList(lastDevices).find((m) => m.id === machineDetail.id);
+            await copy(collieDiagnostics.copyReport(m.name, ds.report)); toast("已复制自检结果");
+            break;
+          }
+          case "command": await copy(collieDiagnostics.verifyCommand); toast("已复制核对命令"); break;
+          case "proxy": expandDiagnostic("proxy", true); break;
+          case "disk": machineDetail.tab = "disk"; drawFleetUp(); $("#devices-body").scrollTop = 0; break;
+        }
+      } else if (b.dataset.mc !== undefined) {
         const id = b.dataset.mc;
         if (!mcOpen.delete(id)) mcOpen.add(id);
         if (lastDevices) $("#dev-machines").innerHTML = machineCards(lastDevices);

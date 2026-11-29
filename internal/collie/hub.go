@@ -420,6 +420,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/qr", s.qr)
 	api("GET /api/devices", s.listDevices)
 	api("GET /api/version", s.getVersion)
+	api("GET "+diagnosticsPath, s.getDiagnostics)
+	api("POST "+diagnosticsPath, s.runDiagnostics)
 	api("GET /api/history", s.listHistory)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("GET /api/marks", s.listMarks)
@@ -530,11 +532,12 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	}
 	type view struct {
 		Device
-		Online  bool     `json:"online"`
-		Current bool     `json:"current"`
-		Home    string   `json:"home,omitempty"`
-		Version string   `json:"version,omitempty"`
-		Agents  []string `json:"agents"`
+		Online      bool     `json:"online"`
+		Current     bool     `json:"current"`
+		Home        string   `json:"home,omitempty"`
+		Version     string   `json:"version,omitempty"`
+		Agents      []string `json:"agents"`
+		Diagnostics bool     `json:"diagnostics"`
 	}
 	_, me := s.identity(r)
 	out := []view{}
@@ -543,6 +546,7 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 		v.Hash = ""
 		if m, ok := machines[d.ID]; ok && d.Kind == "machine" {
 			v.Online, v.Home, v.Version, v.Agents = m.Online, m.Home, m.Version, m.Agents
+			v.Diagnostics = m.diagnostics
 		}
 		v.Current = me != nil && me.ID == d.ID
 		out = append(out, v)
@@ -565,6 +569,9 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 	}
 	if d.Kind == "machine" {
 		s.herdr.detach(d.ID, nil)
+		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k=?", diagnosticReportKey(*d)); err != nil {
+			log.Printf("diagnostics: delete retired report: %v", err)
+		}
 	}
 	if s.wbGate != nil {
 		s.wbGate.revokeDevice(d.Hash)
@@ -614,9 +621,10 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	m := &Machine{
 		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
 		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
-		conn: &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
-		ext:  streamDialer(open, nodeStreamExt),
-		snap: &listSnap{},
+		conn:        &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
+		ext:         streamDialer(open, nodeStreamExt),
+		snap:        &listSnap{},
+		diagnostics: r.Header.Get(nodeDiagnosticsHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,

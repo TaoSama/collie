@@ -27,9 +27,9 @@ var webBuildOnce struct {
 var shellFiles = []string{
 	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
 	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
-	"/app.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
+	"/app.css", "/diagnostics.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/workbench.css", "/icons.css", "/skins.css",
 	"/vendor/xterm.js", "/vendor/katex/katex.min.js",
-	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/ext.js",
+	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/machines.js", "/diagnostics.js", "/ext.js",
 	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-views.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
 	"/inbox-message.js", "/inbox-lark.js", "/inbox-list.js", "/highlight.js", "/chat-unread.js", "/html-selection.js", "/file-quotes.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",

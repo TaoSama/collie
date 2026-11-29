@@ -20,7 +20,8 @@ type Machine struct {
 	Name string `json:"name"`
 	OS   string `json:"os,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
-	Version string `json:"version,omitempty"`
+	Version     string `json:"version,omitempty"`
+	diagnostics bool
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string  `json:"agents"`
 	Home   string    `json:"home,omitempty"`

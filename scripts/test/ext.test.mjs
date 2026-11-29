@@ -404,7 +404,7 @@ test("inbox search keeps a tagged link in the query on the current hub", async (
       return new Response(JSON.stringify({ matches: [] }));
     },
   });
-  vm.runInContext(app.slice(app.indexOf("  let hubs ="), app.indexOf("  async function readTranscriptFrames")), context);
+  vm.runInContext(app.slice(app.indexOf("  let hubs ="), app.indexOf("  async function readProgressFrames")), context);
   vm.runInContext(app.slice(app.indexOf("  async function refreshInboxSearch("), app.indexOf("  function setInboxQuery(")), context);
   await vm.runInContext(`
     hubs = [{ key: "other-hub", url: "https://other.invalid", token: "test-token" }];

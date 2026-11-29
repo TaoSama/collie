@@ -35,6 +35,44 @@
     };
   }
 
+  function demoDiagnostics(machine, broken = false) {
+    const mac = machine !== "";
+    const check = (id, state, value, evidence, sub, extra) => ({ id, state, value, evidence, sub, ...extra });
+    const service = (id, domain, ms) => check(id, broken ? "bad" : "ok", broken ? "经代理 10 s 超时" : `经代理 ${ms} ms`, [
+      ["请求", `HEAD https://${domain}`], ["路径", "经代理 127.0.0.1:7890"], ["结果", broken ? "连接代理超时" : `HTTP 200，用时 ${ms} ms`],
+      ...(broken ? [["直连对照", "HTTP 200，用时 247 ms"]] : []),
+    ], domain, broken ? { cause: "proxy-connect" } : {});
+    return { at: ago(broken ? 12 : 0), ms: broken ? 10123 : 1520, checks: [
+      check("heartbeat", "ok", mac ? "38 ms" : "本机", [["方式", mac ? "Collie 隧道往返" : "Hub 在这台电脑上运行"]]),
+      service("claude-api", "api.anthropic.com", 182), service("codex-api", "api.openai.com", 211),
+      service("agy-api", "cloudcode-pa.googleapis.com", 254),
+      check("proxy", broken ? "bad" : "ok", broken ? "端口无响应" : "端口可达", [
+        ["来源", "HTTPS_PROXY / https_proxy、NO_PROXY / no_proxy"], ["地址", "127.0.0.1:7890"], ["端口", broken ? "TCP 连接失败" : "TCP 可连接"],
+      ], "Collie 进程的代理环境"),
+      check("claude", "ok", "2.1.306", [["路径", "~/.local/bin/claude"], ["请求", "claude --version"]]),
+      check("codex", "ok", "0.167.0", [["路径", "/opt/homebrew/bin/codex"], ["请求", "codex --version"]]),
+      mac ? check("agy", "skip", "没装", [["结果", "找不到命令"]], "找不到命令") : check("agy", "ok", "1.5.16", [["路径", "~/.local/bin/agy"]]),
+      check("version", broken ? "warn" : "ok", broken ? "可更新" : "已是最新", [["当前版本", broken ? "v0.2.40" : "v0.2.41"], ["最新发布", "v0.2.41"]], broken ? "这台 v0.2.40 · 最新 v0.2.41" : "这台 v0.2.41 · 最新 v0.2.41"),
+      check("disk", broken ? "warn" : "ok", broken ? "86%" : "47%", [["卷", broken ? "/System/Volumes/Data 396 / 460 GB" : "/System/Volumes/Data 216 / 460 GB"]], "", { free: (broken ? 64 : 244) * 2 ** 30 }),
+      check("memory", "ok", "62%", [["已用", "30.1 / 48.0 GB"]], "", { free: 17.9 * 2 ** 30 }),
+    ] };
+  }
+  const diagnosticReports = new Map([["macbook", demoDiagnostics("macbook", true)], ["studio", demoDiagnostics("studio")]]);
+  function streamDemoDiagnostics(machine, signal) {
+    const report = demoDiagnostics(machine), encoder = new TextEncoder();
+    let cursor = 0;
+    const stream = new ReadableStream({
+      async pull(controller) {
+        await wait(125);
+        if (signal?.aborted) { controller.error(signal.reason); return; }
+        const progress = report.checks[cursor++];
+        controller.enqueue(encoder.encode(JSON.stringify(progress ? { progress } : report) + "\n"));
+        if (!progress) { diagnosticReports.set(machine, report); controller.close(); }
+      },
+    });
+    return new Response(stream, { headers: { "Content-Type": "application/x-ndjson" } });
+  }
+
   // ───────────────────────────── the scene
   const machines = [
     { id: "", name: "devbox", os: "linux/amd64", home: "/home/alex", local: true, online: true, agents: ["claude", "codex", "agy"] },
@@ -977,11 +1015,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ error: "找不到这个文件" }, 404);
     }
     if (p === "/api/dirs") return json({ dirs: ["~/code/shop-api", "~/code/shop-web", "~/code/notes"] });
+    if (p === "/api/diagnostics") {
+      const machine = q.get("machine");
+      if (method === "GET") return json(diagnosticReports.get(machine) || null);
+      if (machine === "studio") return json({ code: "offline", error: "电脑离线，现在测不了" }, 409);
+      return streamDemoDiagnostics(machine, init.signal);
+    }
     if (p === "/api/sysmon") return json(demoSysmon(q.get("machine") || "", Number(q.get("since") || 0)));
     if (p === "/api/devices") return json({
       devices: [
-        { id: "macbook", kind: "machine", name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
-        { id: "studio", kind: "machine", name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
+        { id: "macbook", kind: "machine", diagnostics: true, name: "macbook", os: "darwin/arm64", online: true, home: "/Users/alex", version: "v0.2.41", agents: ["claude", "codex"], created_at: ago(60 * 24 * 3), last_seen: ago(0) },
+        { id: "studio", kind: "machine", diagnostics: true, name: "studio", os: "darwin/arm64", online: false, home: "/Users/alex", version: "v0.2.41", agents: ["claude"], created_at: ago(60 * 24 * 9), last_seen: ago(60 * 26) },
         { id: "iphone", kind: "browser", name: "iPhone · Safari", current: false, created_at: ago(60 * 24 * 3), last_seen: ago(12) },
         { id: "chrome", kind: "browser", name: "Mac · Chrome", current: true, created_at: ago(60 * 24 * 2), last_seen: ago(0) },
       ],

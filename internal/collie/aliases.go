@@ -116,7 +116,7 @@ func accountShell() string {
 // binInShell finds name as the user's terminal would: their login shell,
 // interactive (PATH from rc files, fnm/nvm shims), real files only. `command
 // -v` answers with the alias when one shadows the program (alias codex=…).
-func binInShell(ctx context.Context, home, name string) string {
+func binInShell(ctx context.Context, home, name string) (string, error) {
 	sh := loginShell()
 	if sh == "" {
 		sh = "/bin/bash"
@@ -127,14 +127,14 @@ func binInShell(ctx context.Context, home, name string) string {
 	}
 	out, err := runShell(ctx, home, sh, lookup+"; printf '\\003collie-aliases\\003'")
 	if err != nil {
-		return ""
+		return "", err
 	}
 	for _, l := range strings.Split(string(out), "\n") {
 		if l = strings.TrimSpace(strings.TrimSuffix(l, aliasEnd)); filepath.IsAbs(l) && isFile(l) {
-			return l
+			return l, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // aliasShell picks the shell whose rc file holds the aliases: zsh when that

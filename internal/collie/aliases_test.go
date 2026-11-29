@@ -249,10 +249,10 @@ func TestAliasViewsMergeAndStale(t *testing.T) {
 		return rep
 	}
 	s.aliases.put("", mk("ccf", "ccx"), nil)
-	s.aliases.put("sample-linux", mk("ccf", "ccd"), nil)
-	s.aliases.put("sample-linux", aliasReport{}, errors.New("timeout")) // keeps the last list
+	s.aliases.put("sample-node", mk("ccf", "ccd"), nil)
+	s.aliases.put("sample-node", aliasReport{}, errors.New("timeout")) // keeps the last list
 	s.aliases.put("mac", aliasReport{Shell: "bash", RC: "~/.bashrc", Aliases: []LauncherAlias{{Name: "ccf", Kind: "claude", Model: "other"}}}, nil)
-	machines := []Machine{{ID: "", Name: "hub", Local: true}, {ID: "sample-linux", Name: "sample-linux", Online: true}, {ID: "mac", Name: "mac"}, {ID: "new", Name: "new", Online: true}}
+	machines := []Machine{{ID: "", Name: "hub", Local: true}, {ID: "sample-node", Name: "sample-node", Online: true}, {ID: "mac", Name: "mac"}, {ID: "new", Name: "new", Online: true}}
 	b, _ := json.Marshal(s.aliasViews(machines))
 	var v struct {
 		Machines []aliasMachineView `json:"machines"`
@@ -267,7 +267,7 @@ func TestAliasViewsMergeAndStale(t *testing.T) {
 		t.Fatalf("aliases: %s", b)
 	}
 	ccf := v.Aliases[0]
-	if ccf.Model != "ccf-model" || ccf.RC != "~/.zshrc" || !reflect.DeepEqual(ccf.Machines, []string{"", "sample-linux", "mac"}) {
+	if ccf.Model != "ccf-model" || ccf.RC != "~/.zshrc" || !reflect.DeepEqual(ccf.Machines, []string{"", "sample-node", "mac"}) {
 		t.Errorf("ccf: %+v", ccf)
 	}
 }
@@ -394,28 +394,28 @@ func TestAliasArgsKeepsPositionals(t *testing.T) {
 func TestAliasOnUsesListedAlias(t *testing.T) {
 	s := &Server{home: t.TempDir(), herdr: newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "hub", t.TempDir())}
 	rep := aliasReport{RC: "~/.zshrc", Aliases: []LauncherAlias{{Name: "ccf", Kind: "claude"}}}
-	s.aliases.put("sample-linux", rep, nil) // sample-linux is offline: any read would fail
-	if a, err := s.aliasOn(context.Background(), "sample-linux", "ccf", "claude"); err != nil || a.Name != "ccf" {
+	s.aliases.put("sample-node", rep, nil) // sample-node is offline: any read would fail
+	if a, err := s.aliasOn(context.Background(), "sample-node", "ccf", "claude"); err != nil || a.Name != "ccf" {
 		t.Fatalf("listed alias not used: %v %v", a, err)
 	}
-	if snap, _ := s.aliases.get("sample-linux"); snap.err != "" {
+	if snap, _ := s.aliases.get("sample-node"); snap.err != "" {
 		t.Errorf("read again for a listed alias: %s", snap.err)
 	}
-	if _, err := s.aliasOn(context.Background(), "sample-linux", "ccx", "claude"); err == nil {
+	if _, err := s.aliasOn(context.Background(), "sample-node", "ccx", "claude"); err == nil {
 		t.Fatal("missing alias found")
 	}
-	snap, _ := s.aliases.get("sample-linux")
+	snap, _ := s.aliases.get("sample-node")
 	if snap.err == "" || len(snap.rep.Aliases) != 1 {
 		t.Fatalf("failed read not recorded or list lost: %+v", snap)
 	}
-	s.aliases.put("sample-linux", rep, nil)
-	s.aliases.put("sample-linux", aliasReport{}, errors.New("offline"))
-	snap, _ = s.aliases.get("sample-linux")
+	s.aliases.put("sample-node", rep, nil)
+	s.aliases.put("sample-node", aliasReport{}, errors.New("offline"))
+	snap, _ = s.aliases.get("sample-node")
 	tried := snap.tried
-	if _, err := s.aliasOn(context.Background(), "sample-linux", "ccx", "claude"); err == nil {
+	if _, err := s.aliasOn(context.Background(), "sample-node", "ccx", "claude"); err == nil {
 		t.Fatal("missing alias found")
 	}
-	if snap, _ := s.aliases.get("sample-linux"); !snap.tried.Equal(tried) {
+	if snap, _ := s.aliases.get("sample-node"); !snap.tried.Equal(tried) {
 		t.Error("read again right after a failed read")
 	}
 }
@@ -433,7 +433,7 @@ func TestNodeJSONStatusError(t *testing.T) {
 }
 
 // The program is only on the PATH the rc file sets, and an alias of the same
-// name shadows it there (Linux host: alias codex='command codex --no-alt-screen').
+// name shadows it there (for example, alias codex='command codex --no-alt-screen').
 func TestBinInShellSeesThroughAlias(t *testing.T) {
 	sh := path.Base(loginShell())
 	if sh != "bash" && sh != "zsh" {
@@ -456,10 +456,10 @@ func TestBinInShellSeesThroughAlias(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := binInShell(context.Background(), home, "fakeagent"); got != prog {
+	if got, err := binInShell(context.Background(), home, "fakeagent"); err != nil || got != prog {
 		t.Fatalf("got %q, want %q", got, prog)
 	}
-	if got := binInShell(context.Background(), home, "no-such-agent-xyz"); got != "" {
+	if got, err := binInShell(context.Background(), home, "no-such-agent-xyz"); err != nil || got != "" {
 		t.Fatalf("missing program: %q", got)
 	}
 }
