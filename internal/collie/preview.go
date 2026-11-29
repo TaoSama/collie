@@ -38,6 +38,12 @@ type previewRequest struct {
 	Machine string `json:"machine,omitempty"`
 }
 
+func isPreviewText(rel string) bool {
+	kind := previewType(rel)
+	return strings.HasPrefix(kind, "text/") || strings.HasPrefix(kind, "application/json") ||
+		strings.HasPrefix(kind, "application/javascript") || strings.HasPrefix(kind, "image/svg+xml")
+}
+
 func validPreviewToken(token string) bool {
 	return len(token) == previewTokenChars && strings.Trim(token, "0123456789abcdef") == ""
 }
@@ -73,6 +79,7 @@ func previewError(w http.ResponseWriter, status int) {
 }
 
 func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	w.Header().Set("Cache-Control", "private, no-store")
 	origin := s.previewOrigin(r)
 	if r.Header.Get("Origin") == "null" || origin == "" {
@@ -96,7 +103,9 @@ func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 	} else {
 		out, status = s.mintRemotePreview(r.Context(), req)
 		scope.ticket = out.Token
+		fileTiming(w.Header(), "preview_relay", started)
 	}
+	fileTiming(w.Header(), "preview_mint", started)
 	if status != http.StatusOK {
 		previewError(w, status)
 		return
@@ -136,12 +145,15 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
+	started := time.Now()
 	var body []byte
 	if f == nil {
-		body, status = s.readRemotePreview(r.Context(), scope, rel)
+		body, status = s.readRemotePreview(r.Context(), scope, rel, h)
+		fileTiming(h, "preview_relay", started)
 	} else {
 		defer closePreviewFile(f)
 		body, status = readPreviewBytes(f)
+		fileTiming(h, "file_read", started)
 	}
 	if status != http.StatusOK {
 		http.Error(w, http.StatusText(status), status)
@@ -254,6 +266,7 @@ func (s *Server) nodeMintPreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) nodePreviewBytes(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	token, rel := r.PathValue("ticket"), r.URL.Query().Get("file")
 	if !validPreviewToken(token) {
 		http.NotFound(w, r)
@@ -270,8 +283,13 @@ func (s *Server) nodePreviewBytes(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	setFileAttachmentHeaders(w.Header(), "attachment")
-	w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+	h := w.Header()
+	setFileAttachmentHeaders(h, "attachment")
+	if isPreviewText(rel) {
+		h.Set("X-File-Kind", "text")
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	fileTiming(h, "file_read", started)
 	if r.Method == http.MethodGet {
 		writePreviewBytes(w, body)
 	}
@@ -324,7 +342,7 @@ func (s *Server) mintRemotePreview(ctx context.Context, req previewRequest) (pre
 	return out, http.StatusOK
 }
 
-func (s *Server) readRemotePreview(ctx context.Context, scope previewScope, rel string) ([]byte, int) {
+func (s *Server) readRemotePreview(ctx context.Context, scope previewScope, rel string, timings http.Header) ([]byte, int) {
 	client, err := s.previewNodeClient(scope.machine)
 	if err != nil {
 		return nil, http.StatusServiceUnavailable
@@ -341,6 +359,9 @@ func (s *Server) readRemotePreview(ctx context.Context, scope previewScope, rel 
 	defer closePreviewBody(resp.Body)
 	switch resp.StatusCode {
 	case http.StatusOK:
+		for _, timing := range resp.Header.Values("Server-Timing") {
+			timings.Add("Server-Timing", timing)
+		}
 		return readPreviewBytes(resp.Body)
 	case http.StatusNotFound, http.StatusRequestEntityTooLarge:
 		return nil, resp.StatusCode

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -11,6 +12,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // readFile lets the web app show or download a file an agent mentions (a report
@@ -91,7 +93,12 @@ func attachmentDisposition(p string) string {
 	return `attachment; filename="` + fallback + `"; filename*=UTF-8''` + url.PathEscape(name)
 }
 
+func fileTiming(h http.Header, name string, since time.Time) {
+	h.Add("Server-Timing", fmt.Sprintf("%s;dur=%.2f", name, time.Since(since).Seconds()*1000))
+}
+
 func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
+	started := time.Now()
 	q := r.URL.Query()
 	rawPath := q.Get("path")
 	as := q.Get("as")
@@ -163,7 +170,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-File-Kind", "html")
 		h.Set("X-File-Version", filePreviewVersion(b))
 		h.Set("X-File-Size", strconv.Itoa(len(b)))
+		h.Set("Content-Length", strconv.Itoa(len(b)))
 		h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+		fileTiming(h, "file_read", started)
 		if r.Method != http.MethodHead {
 			w.Write(b)
 		}
@@ -200,9 +209,11 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-File-Kind", kind)
 	if kind == "text" {
 		h.Set("X-File-Version", filePreviewVersion(b))
+		h.Set("Content-Length", strconv.Itoa(len(b)))
 	}
 	h.Set("X-File-Size", strconv.FormatInt(fi.Size(), 10))
 	h.Set("X-File-Path", url.PathEscape(s.tilde(p)))
+	fileTiming(h, "file_read", started)
 	if r.Method != http.MethodHead {
 		w.Write(b)
 	}
