@@ -139,22 +139,23 @@ func pickChoice(a Approval, want string) (Choice, bool) {
 func trustDialogDir(a Approval) string {
 	lines := strings.Split(a.Question, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		var prompt string
-		switch strings.TrimSpace(lines[i]) {
-		case "Folder access":
-			prompt = "Trust this folder?"
-		case "Accessing workspace:":
-			prompt = "Quick safety check:"
-			if strings.Contains(a.Question, "Do you trust the contents of this project?") {
-				prompt = "Do you trust the contents of this project?"
-			}
-		default:
+		heading := strings.TrimSpace(lines[i])
+		if heading != "Folder access" && heading != "Accessing workspace:" {
 			continue
 		}
 		body := strings.TrimSpace(strings.Join(lines[i+1:], "\n"))
 		dir, question, ok := strings.Cut(body, "\n")
-		if !ok || !strings.HasPrefix(strings.TrimSpace(question), prompt) {
-			return "" // also excludes a different Git root receiving trust
+		if !ok {
+			return ""
+		}
+		question = strings.TrimSpace(question)
+		if heading == "Folder access" {
+			if !strings.HasPrefix(question, "Trust this folder?") {
+				return "" // also excludes a different Git root receiving trust
+			}
+		} else if !strings.HasPrefix(question, "Quick safety check:") &&
+			!strings.HasPrefix(question, "Do you trust the contents of this project?") {
+			return ""
 		}
 		return strings.TrimSpace(dir)
 	}

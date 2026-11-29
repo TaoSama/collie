@@ -84,9 +84,9 @@ type Worker struct {
 	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
 	DraftTrigger string `json:"draft_trigger,omitempty"`
-	// cwdFallback says the asked-for directory wasn't there, so it started in
-	// home; spawn's answer passes it on. Not kept.
-	cwdFallback string
+	// CwdFallback records why the worker started in home, including after a restart.
+	CwdFallback        string `json:"cwd_fallback,omitempty"`
+	dialogReadFailures int
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
 	ResumeAt time.Time `json:"resume_at,omitempty"`

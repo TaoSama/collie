@@ -83,6 +83,70 @@ func TestWorkerAutoTrustRechecksRemoteDialog(t *testing.T) {
 	}
 }
 
+func TestWorkerDialogReopensWithoutAnotherRouterEvent(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	sp.st.Settings.Paused = true
+	sp.tick(t.Context())
+	entry := sp.lastAskLocked(worker.PaneID)
+	p := f.panes[worker.PaneID]
+	p.screen, p.status = "", "idle"
+	sp.tick(t.Context())
+	if entry == nil || entry.Ask.Done == nil {
+		t.Fatal("the decision did not settle when the menu cleared")
+	}
+	p.screen, p.status = testDialog, "blocked"
+	sp.tick(t.Context())
+	if sp.lastAskLocked(worker.PaneID) != entry || entry.Ask.Done != nil ||
+		len(sp.st.Triggers) != 1 || len(sp.notifyBuf) != 1 {
+		t.Fatalf("redraw should reopen without a new event: entries=%v triggers=%v notices=%v",
+			sp.st.Entries, sp.st.Triggers, sp.notifyBuf)
+	}
+}
+
+func TestWorkerDialogRetriesFailedReads(t *testing.T) {
+	for _, recoverRead := range []bool{true, false} {
+		sp, f, worker, _ := decisionTestSuper(t)
+		pane := f.panes[worker.PaneID]
+		worker.Cwd = "/workspaces/project"
+		delete(f.panes, worker.PaneID)
+		for range workerDialogReadAttempts - 1 {
+			sp.workerSettled(t.Context(), worker, true)
+		}
+		if len(sp.st.Entries) != 0 || len(sp.st.Triggers) != 0 || len(sp.notifyBuf) != 0 {
+			t.Fatal("transient read errors should be quiet")
+		}
+		if recoverRead {
+			f.panes[worker.PaneID] = pane
+			pane.screen = readDialogFixture(t, "claude-folder-trust")
+			sp.workerSettled(t.Context(), worker, true)
+			if !slices.Equal(pane.sentKeys, []string{"down", "enter"}) || len(sp.st.Entries) != 0 ||
+				len(sp.st.Triggers) != 0 || len(sp.notifyBuf) != 0 {
+				t.Fatalf("recovered trust should be silent: keys=%v entries=%v triggers=%v", pane.sentKeys, sp.st.Entries, sp.st.Triggers)
+			}
+		} else {
+			for range 2 {
+				sp.workerSettled(t.Context(), worker, true)
+			}
+			if entry := sp.lastAskLocked(worker.PaneID); entry == nil || len(entry.Ask.Choices) != 0 ||
+				len(sp.st.Entries) != 1 || len(sp.st.Triggers) != 1 || len(sp.notifyBuf) != 1 {
+				t.Fatalf("exhausted retries should surface once: entries=%v triggers=%v", sp.st.Entries, sp.st.Triggers)
+			}
+		}
+	}
+}
+
+func TestTrustAttemptsClearWhenNonWorkerPanesMoveOn(t *testing.T) {
+	sp, f, worker, _ := decisionTestSuper(t)
+	sp.st.Settings.Paused = true
+	router := f.add("w2", routerLabel, routerName, "claude", sp.routerDir())
+	dream := f.add("w3", dreamLabel, dreamName, "claude", sp.routerDir())
+	sp.lastTrust = map[string]string{router: "router", dream: "dream", worker.PaneID: "worker", "closed:p1": "closed"}
+	sp.tick(t.Context())
+	if len(sp.lastTrust) != 1 || sp.lastTrust[worker.PaneID] != "worker" {
+		t.Fatalf("only the still-blocked pane should retain its signature: %v", sp.lastTrust)
+	}
+}
+
 const codexHooksReview = `Hooks need review
  1 hook is new or changed.
  Hooks can run outside the sandbox after you trust them.

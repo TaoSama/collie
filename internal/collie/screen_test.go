@@ -183,6 +183,9 @@ func TestScreenAsksQuoted(t *testing.T) {
 	if !screenAsks(agyTrust) {
 		t.Error("agy's trust dialog not seen")
 	}
+	if dir := trustDialogDir(parseApproval(agyTrust)); dir != "/data00/home/u/agent-workspace" {
+		t.Fatalf("agy trust directory = %q", dir)
+	}
 }
 
 // Claude's AskUserQuestion box: descriptions under the options, and the last
@@ -230,6 +233,9 @@ func TestCodexFolderAccessApproval(t *testing.T) {
 		t.Fatal("codex folder access dialog not seen as a question")
 	}
 	a := parseApproval(codexFolder)
+	if dir := trustDialogDir(a); dir != "/Users/bytedance/agent-workspace/huanyu1w1/collie" {
+		t.Fatalf("Codex trust directory = %q", dir)
+	}
 	if len(a.Choices) != 2 || !a.Choices[0].Current || a.Choices[0].Text != "1" {
 		t.Fatalf("choices: %+v", a.Choices)
 	}

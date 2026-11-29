@@ -100,8 +100,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			// Start may already have recorded "blocked". The next dialog can
 			// also replace this one without changing herdr's status.
 			fin = append(fin, workerTickResult{w: w, blocked: true})
-		} else {
-			delete(sp.lastTrust, a.Pane)
+		}
+		if a.Status != "blocked" || w.PaneID != a.Pane {
+			w.dialogReadFailures = 0
 		}
 		if a.Status != prev || w.PaneID != a.Pane {
 			if prev == "blocked" {

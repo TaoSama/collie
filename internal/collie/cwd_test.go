@@ -122,8 +122,16 @@ func TestSpawnMissingDirFallsBackToHome(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if w.Cwd != sp.s.home || !strings.Contains(w.cwdFallback, "/Users/collie-nobody/nope") {
-		t.Errorf("cwd = %q, fallback = %q; want home %s and a reason", w.Cwd, w.cwdFallback, sp.s.home)
+	if w.Cwd != sp.s.home || !strings.Contains(w.CwdFallback, "/Users/collie-nobody/nope") {
+		t.Errorf("cwd = %q, fallback = %q; want home %s and a reason", w.Cwd, w.CwdFallback, sp.s.home)
+	}
+	sp.flush()
+	persisted, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored := persisted.Workers[w.Name]; restored == nil || restored.CwdFallback != w.CwdFallback {
+		t.Fatalf("directory fallback was lost on reload: %+v", restored)
 	}
 	if ev := chatEvents(sp); !strings.Contains(ev, "目录不存在") {
 		t.Errorf("chat = %q, want the fallback said", ev)

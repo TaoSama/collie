@@ -129,6 +129,19 @@ func (sp *Super) tick(parent context.Context) {
 	deliveries := map[string][]*Trigger{}
 
 	sp.mu.Lock()
+	if len(sp.lastTrust) != 0 {
+		blocked := map[string]bool{}
+		for _, a := range list {
+			if a.AgentStatus == "blocked" {
+				blocked[a.PaneID] = true
+			}
+		}
+		for pane := range sp.lastTrust {
+			if answered[machineOf(pane)] && !blocked[pane] {
+				delete(sp.lastTrust, pane)
+			}
+		}
+	}
 	paused := sp.st.Settings.Paused
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
