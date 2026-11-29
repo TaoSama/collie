@@ -606,6 +606,57 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       status: { state: "ok", account: "你的微信", account_id: "o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", detail: { "绑定人": "o9cq80…8h9i@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
       description: "把常用网页和 Collie 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } }] };
+  const ghManifest = { manifest_version: 1, id: "github", name: "GitHub", version: "0.1.0",
+    icon_url: "ext-icons/github.svg", runtime: { command: "bin/github" },
+    description: "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态。",
+    contributes: { connector: { id: "github", capabilities: ["status", "inbox_items"] } },
+    market: { repo: "TaoSama/collie-extensions" } };
+  const ghExt = { manifest: ghManifest, setting: { id: "github", enabled: true, machine: "" },
+    proc: { state: "running" }, status: { state: "ok", account: "you" } };
+  extData.extensions.push(ghExt);
+  const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false } };
+  const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
+    id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
+    url: `https://github.com/${repo}/${type === "PullRequest" ? "pull" : "issues"}/${number}`,
+    at: ago(mins), version: ago(mins), needs_me: ["review", "ci", "assign", "mention"].includes(kind), unread: mins < 70,
+  });
+  const ghItems = [
+    ghItem("example/shop-api", 412, "orders: 用游标分页替换 offset", "alice", "review", "alice 请你 review · 你是 internal/orders 的 CODEOWNER", 30),
+    ghItem("example/shop-web", 88, "release: v1.4 发布说明", "GitHub Actions", "ci", "你开的 PR，CI 在 main 合并前失败", 52),
+    ghItem("example/shop-web", 91, "Safari 下结算页「提交订单」按钮点不动", "carol", "assign", "carol 把这个 Issue 指派给你", 65, "Issue"),
+    ghItem("example/shop-api", 405, "迁移脚本的回滚顺序", "dave", "mention", "dave 在评论里 @ 了你", 160, "Issue"),
+    ghItem("example/shop-web", 93, "deps: bump vite from 7.1.4 to 7.2.0", "dependabot", "pr", "你关注的仓库有新 PR", 45),
+    ghItem("example/shop-api", 398, "orders: user_id + created_at 复合索引", "bob", "merged", "你开的 PR 已合并", 1500),
+    { ...ghItem("example/shop-web", 86, "inbox: 手机端左滑置顶", "lin", "review", "lin 请你 Review", 4400), done_at: ago(4300) },
+  ];
+  const ghDetail = (it) => {
+    const pr = it.type === "PullRequest", ci = it.kind === "ci";
+    return {
+      why: it.why, state: it.kind === "merged" ? "merged" : "open", url: it.url,
+      ...(pr ? { branch: ci ? "release/v1.4 → main" : "alice/cursor-pagination → main", diff: ci ? "+64 −3 · 2 个文件" : "+142 −38 · 6 个文件",
+        checks: [
+          { name: "unit", tone: "ok", text: "通过" }, { name: "lint", tone: "ok", text: "通过" },
+          ci ? { name: "e2e-linux", tone: "bad", text: "失败", log: "✗ home › dark mode › snapshot\n✗ checkout › summary › snapshot\n41 passed, 3 failed (6m40s)" } : { name: "e2e-linux", tone: "ok", text: "通过" },
+          { name: ci ? "deploy-preview" : "build", tone: ci ? "skip" : "ok", text: ci ? "已跳过" : "通过" },
+        ],
+        reviewers: ci ? [] : [{ name: "你", state: "待你 review", tone: "attn" }, { name: "bob", state: "已批准", tone: "ok" }],
+      } : { labels: it.kind === "assign" ? ["bug", "safari", "p1"] : [] }),
+      activity: [
+        { actor: it.actor, text: it.why, at: it.at },
+        ...(!ci && pr ? [
+          { actor: "bob", text: "批准了：游标里带上 id 兜底这点很好", at: ago(35) },
+          { actor: "alice", text: "按 bob 的意见补了同一秒排序的测试", at: ago(30) },
+        ] : ci ? [{ actor: "GitHub Actions", text: "e2e-linux 截图对比失败", at: it.at }] : []),
+        ...(it.comments || []),
+      ],
+    };
+  };
+  const ghView = () => {
+    const repos = gh.settings.repos.split(/[\s,]+/).filter(Boolean);
+    const items = ghItems.filter((it) => !repos.length || repos.includes(it.repo) || repos.includes(it.repo.split("/")[0] + "/*"))
+      .map((it) => ({ ...it, needs_me: it.needs_me && gh.settings[it.kind] }));
+    return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
+  };
   const inboxConvs = [
     { id: "wechat:o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", ext: "wechat", chat: "o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", label: "微信", name: "微信ClawBot", kind: "dm", last_at: ago(6), preview: "你: 好的，谢谢", on: true, owner: true, send_as: "bot", send_media: "all", no_footer: true, handler: "collie" },
     { id: "larkx:oc_5", ext: "larkx", chat: "oc_5", label: "飞书", name: "发布值班群", kind: "group", last_at: ago(2), preview: "陈敏: 好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。", unread: 11, at_me: true, on: false, send_as: "self", send_media: "none", handler: "agent" },
@@ -796,6 +847,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         v.setting.config = { conversation_name: name };
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;
       }
+      if (v?.manifest.id === "github" && body.config) Object.assign(gh.settings, body.config);
       return json({ setting: v?.setting, view: v });
     }
     if (/^\/api\/ext\/[^/]+\/login$/.test(p)) return json({ step: { done: true } });
@@ -805,7 +857,18 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const tag = (++seq).toString(16).padStart(6, "0");
       return json({ path: `/home/alex/.collie/uploads/20261127/${tag}-${name}`, name, size });
     }
-    if (p === "/api/inbox") return json({ convs: inboxConvs.map((c) => ({ send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c })), trigger: extData.trigger || "/ai", read_back: {} });
+    if (p === "/api/inbox") return json({ convs: inboxConvs.map((c) => ({ send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c })), trigger: extData.trigger || "/ai", read_back: {}, channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
+    if (p.startsWith("/api/inbox/channel/github/")) {
+      if (p.endsWith("/sync")) { gh.at = ago(0); return json(ghView()); }
+      const it = ghItems.find((item) => item.id === body.id && body.login === gh.login);
+      if (!it) return json({ error: "找不到这条 GitHub 事项" }, 404);
+      if (p.endsWith("/detail")) return json(ghDetail(it));
+      if (p.endsWith("/mark")) { it.done_at = body.done ? ago(0) : undefined; return json(ghView()); }
+      if (p.endsWith("/comment")) {
+        (it.comments ||= []).push({ actor: gh.login, text: body.text, at: ago(0) });
+        return json({ ok: true });
+      }
+    }
     if (p === "/api/inbox/search") {
       const query = (q.get("q") || "").trim().toLowerCase();
       const matches = query ? inboxConvs.filter((c) =>

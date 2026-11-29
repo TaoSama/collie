@@ -3125,6 +3125,7 @@ select.picked { display: none; }
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
 .demo-badge:hover { opacity: 1; }
+body:has(.gh-card .conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }

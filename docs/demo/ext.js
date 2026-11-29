@@ -188,13 +188,13 @@
     const m = v.manifest, st = stateOf(v), ms = r?.machines || [], on = v.setting.enabled;
     const ask = m.defaults?.machine === "ask" && !v.setting.chosen;
     const primary = st.key === "off" ? (needsLogin(m) ? `<button class="btn primary" data-ext-login>${esc(loginWord(m))}</button>` : `<button class="btn primary" data-ext-enable>开启</button>`)
-      : st.login && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(m))}</button>` : "";
+      : st.login && needsLogin(m) && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(m))}</button>` : "";
     const convs = (inbox?.convs || []).filter((c) => c.ext === m.id);
     // Where it runs sits on the state's line, what that means under it.
-    const machine = declarative(m) ? "" : m.local
+    const machine = declarative(m) ? "" : m.contributes?.connector?.capabilities?.includes("inbox_items") ? `<span class="ext-field">运行在<b>hub</b></span>` : m.local
       ? `<span class="ext-field">运行在<b>${esc(machineName(ms, m.local_on))}</b></span>`
       : `<label class="ext-field">运行在<select data-ext-machine data-pick="compact" data-title="在哪台电脑上运行">${machineOptions(ms, v.setting.machine || "", ask)}</select></label>`;
-    const machineNote = declarative(m) ? "" : `<small class="muted ext-field-note">${m.local ? "本地扩展，只在装了它的那台电脑上运行" : `${ask ? "它只能在一台电脑上运行，先选好再开启。" : ""}换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。`}</small>`;
+    const machineNote = declarative(m) || m.contributes?.connector?.capabilities?.includes("inbox_items") ? "" : `<small class="muted ext-field-note">${m.local ? "本地扩展，只在装了它的那台电脑上运行" : `${ask ? "它只能在一台电脑上运行，先选好再开启。" : ""}换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。`}</small>`;
     // The buttons that stop or remove it, each with what it does beside it.
     const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${label}</button><small class="muted">${note}</small>`;
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${m.market ? "市场" : m.local ? "本地" : "内置"}</span>`, extIcon(m, st, true))}
@@ -203,6 +203,7 @@
         ${machineNote}
         ${loginPanel(m, qr)}
       </div></div>
+      ${m.id === "github" ? collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v)}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>会话</b></div><div class="text">${convs.length} 个会话${convs.filter((c) => c.on).length ? `，${convs.filter((c) => c.on).length} 个${AI_HANDLED_LABEL}` : ""}，在收件箱里打开要处理的</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
@@ -380,7 +381,8 @@
     const item = (key, lead, label, n, tone, on) => `<button type="button" class="inbox-ch${on ? " on" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}</span>${n ? `<span class="inbox-ch-n${tone}">${unreadText(n)}</span>` : ""}</button>`;
     const ai = listed(r).filter((c) => c.on).length;
     return `<nav class="inbox-chs" aria-label="渠道">
-        ${p.chs.map((ch) => item(ch.id, logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), ch.convs.some(atMe) ? " attn" : "", !p.on && p.ch?.id === ch.id)).join("")}
+        ${p.chs.map((ch) => item(ch.id, logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
+        ${r?.channels?.github ? item("github", logo("github") || ico("git-branch"), r.channels.github.label, r.channels.github.view?.count, " attn", p.github) : ""}
         <span class="inbox-chs-sep" aria-hidden="true"></span>
         ${item(AI_ON, ico("bot"), AI_HANDLED_LABEL, ai, " plain", p.on)}
         <button type="button" class="inbox-help-btn${helpOpen ? " on" : ""}" data-inbox-help aria-expanded="${!!helpOpen}" title="收件箱使用说明">${ico("help-circle")}<span>说明</span></button>
@@ -429,17 +431,21 @@
     return `<li class="empty-row">${p.sub === "pinned" ? "还没有置顶会话" : p.sub ? "都读过了" : "没有会话"}</li>`;
   }
 
+  const inboxIntro = (r) => `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`;
+  const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="收起说明">${ico("x")}</button></div>`;
+
   function inboxHTML(r, cur, detail, channel, sub, opts = {}) {
     const convs = listed(r);
     const query = String(opts.query || "");
     const helpOpen = !!opts.helpOpen;
-    const introText = `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`;
-    if (!convs.length) return `<p class="panel-intro">${introText}</p><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div>`;
+    const introText = inboxIntro(r);
+    if (!convs.length && !r?.channels?.github) return `<p class="panel-intro">${introText}</p><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div>`;
     const p = inboxPlace(r, channel, sub);
+    if (!convs.length && !p.on) return `<div class="inbox-split">${channelsHTML(p, r, helpOpen)}<div class="inbox-col"><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div></div></div>`;
     const shown = inboxShown(r, channel, sub, query, opts.matches);
     const unreadHere = shown.some((c) => c.unread > 0);
     const readAll = `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
-    const helpBar = helpOpen ? `<div class="inbox-help-bar"><p>${introText}</p><button type="button" class="icon-btn" data-inbox-help aria-label="收起说明">${ico("x")}</button></div>` : "";
+    const helpBar = helpOpen ? inboxHelp(r) : "";
     const chLabel = p.on ? AI_HANDLED_LABEL : p.ch?.label || "";
     const search = `<div class="inbox-search">
         ${ico("search")}
@@ -696,11 +702,15 @@
   function learn(r) {
     for (const v of r?.extensions || []) { labels[v.manifest.id] = v.manifest.label || v.manifest.name; icons[v.manifest.id] = v.manifest.icon_url || ""; }
     for (const c of r?.convs || []) labels[c.ext] = c.label;
+    for (const [id, ch] of Object.entries(r?.channels || {})) {
+      labels[id] = ch.label;
+      if (ch.icon_url) icons[id] = ch.icon_url;
+    }
   }
   const label = (source) => source?.startsWith("ext:") ? labels[source.slice(4)] || source.slice(4) : "";
   // A small logo beside an extension's name, once its list has been read.
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
   const known = () => Object.keys(icons).length > 0;
 
-  window.collieExt = { init, hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
+  window.collieExt = { init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
 })();

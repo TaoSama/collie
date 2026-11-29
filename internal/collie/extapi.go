@@ -48,6 +48,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("GET /api/super/ext-pkg/{id}/{version}/{path...}", s.extPackageFile)
 	api("POST /api/ext/{id}/do", s.extDo)
 	api("GET /api/inbox", s.inboxList)
+	api("POST /api/inbox/channel/{ext}/{op}", s.inboxItemChannel)
 	api("GET /api/inbox/search", s.inboxSearch)
 	api("GET /api/inbox/conv", s.inboxConv)
 	api("GET /api/inbox/lark-thread", s.inboxLarkThread)
@@ -271,7 +272,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, 200, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack})
+	writeJSON(w, 200, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "channels": s.ext.inboxItemChannels(r.Context())})
 }
 
 // hiddenInInbox: folded in the chat app, or caught by a rule switched on.

@@ -3869,6 +3869,12 @@
       if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
     },
   });
+  const showGitHubInbox = () => view === "auto" && autoTab === "inbox" && inboxChannel === "github" && !!autoData.inbox?.channels?.github;
+  const githubInbox = collieGitHubInbox.bind($("#auto-body"), {
+    api, esc, shortTime: collieExt.shortTime, toast, busy, ask, active: showGitHubInbox,
+    redraw: () => { if (showGitHubInbox()) drawAuto(autoData.inbox); },
+    refresh: async () => { await loadAuto(); },
+  });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
   collieInboxLark.init(esc);
@@ -3943,7 +3949,7 @@
     inboxFileBox.draw();
   }
   function syncInboxChrome() {
-    $("#v-auto")?.classList.toggle("inbox-detail-open", view === "auto" && autoTab === "inbox" && !!inboxCur);
+    $("#v-auto")?.classList.toggle("inbox-detail-open", view === "auto" && autoTab === "inbox" && !!(showGitHubInbox() ? githubInbox.current() : inboxCur));
   }
   function inboxDetailOpts() {
     const u = inboxUnread && inboxUnread.conv === inboxCur ? inboxUnread : null;
@@ -4294,7 +4300,7 @@
       });
       if (tab === "inbox") {
         if (inboxCur) requests.push(loadConv());
-        if (!inboxSearchTimer && !inboxSearchRequest) refreshInboxSearch();
+        if (!showGitHubInbox() && !inboxSearchTimer && !inboxSearchRequest) refreshInboxSearch();
       }
       const [r] = await Promise.all(requests);
       if (!stillOpen()) return;
@@ -4344,6 +4350,12 @@
         (focusedLink ? row?.querySelector(`a[href="${CSS.escape(focusedLink)}"]`) : row?.querySelector("button"))?.focus({ preventScroll: true });
       }
     } else if (tab === "inbox") {
+      if (showGitHubInbox() && r?.channels?.github) {
+        body._sig = body._dsig = "";
+        githubInbox.draw(r.channels.github, collieExt.githubChannels(r, inboxHelpOpen), fromPoll);
+        syncInboxChrome();
+        return;
+      }
       r = inboxList.present(r);
       syncInboxChrome();
       // Do not clobber active typing in the search bar or bottom composer on background poll.
@@ -5368,7 +5380,7 @@
       // Clear stale detail if the open conversation does not belong to the new channel view (UX-07).
       if (inboxCur) {
         const shownNow = collieExt.inboxShown(inboxList.present(autoData.inbox), inboxChannel, inboxSubs[inboxChannel], inboxQuery, inboxSearchMatches);
-        if (!shownNow.some((c) => c.id === inboxCur)) { inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxLark.reset(); }
+        if (showGitHubInbox() || !shownNow.some((c) => c.id === inboxCur)) { inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxLark.reset(); }
       }
       syncInboxChrome();
       drawAuto(autoData.inbox); return;
