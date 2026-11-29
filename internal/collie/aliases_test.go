@@ -456,10 +456,10 @@ func TestBinInShellSeesThroughAlias(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := binInShell(context.Background(), home, "fakeagent"); got != prog {
+	if got, err := binInShell(context.Background(), home, "fakeagent"); err != nil || got != prog {
 		t.Fatalf("got %q, want %q", got, prog)
 	}
-	if got := binInShell(context.Background(), home, "no-such-agent-xyz"); got != "" {
+	if got, err := binInShell(context.Background(), home, "no-such-agent-xyz"); err != nil || got != "" {
 		t.Fatalf("missing program: %q", got)
 	}
 }

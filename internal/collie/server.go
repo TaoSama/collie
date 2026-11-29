@@ -37,6 +37,7 @@ type Server struct {
 	headless headlessManager // exited CLI sessions running a native headless turn
 
 	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
+	diagnosticRuns sync.Map // machine ID → active self-check
 
 	aliases  aliasBook   // hub only: launcher aliases each computer has
 	sysmon   *sysMonitor // this computer's load and tokens; nil in tests
@@ -154,6 +155,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("GET "+nodePreviewPath+"/{ticket}", s.nodePreviewBytes)
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
+	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	return mux
 }
 

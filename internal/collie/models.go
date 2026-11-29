@@ -329,6 +329,17 @@ func findBin(name, home string) string {
 	if v, ok := binCache.Load(name); ok {
 		return v.(string)
 	}
+	found, err := lookupBin(context.Background(), name, home)
+	if err != nil {
+		return ""
+	}
+	if found != "" {
+		binCache.Store(name, found)
+	}
+	return found
+}
+
+func lookupBin(ctx context.Context, name, home string) (string, error) {
 	found := ""
 	if p, err := exec.LookPath(name); err == nil {
 		found = p
@@ -344,10 +355,7 @@ func findBin(name, home string) string {
 		}
 	}
 	if found == "" {
-		found = binInShell(context.Background(), home, name)
+		return binInShell(ctx, home, name)
 	}
-	if found != "" {
-		binCache.Store(name, found)
-	}
-	return found
+	return found, nil
 }
