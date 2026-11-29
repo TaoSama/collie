@@ -20,7 +20,7 @@ function eventTarget(props = {}) {
   };
 }
 
-function fixture({ topicMode = false, forwardError, recallError, message = topic } = {}) {
+function fixture({ topicMode = false, forwardError, recallError, message = topic, topicRows = [topic] } = {}) {
   let now = 1000, timer, focusCount = 0;
   const calls = [], toasts = [];
   const select = { value: "larkx:destination" };
@@ -58,7 +58,7 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
       calls.push(body);
       if (body.action === "forward" && forwardError) throw forwardError;
       if (body.action === "recall" && recallError) throw recallError;
-      return { msgs: [topic] };
+      return { msgs: topicRows };
     },
     draw() {}, busy() {}, replyMode() {}, topicChanged() {},
     topicBack: () => false,
@@ -237,7 +237,7 @@ test("confirming an AI draft retains the selected topic reply or publish payload
     const calls = [];
     const ctx = {
       inboxCur: "larkx:g", inboxDetail: { conv: { label: "飞书" } }, inboxDraft: { text: "AI 草稿" },
-      inboxInput: "", inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: "ai",
+      inboxInput: "", inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: "ai", activeInboxLink: null,
       inboxLark: { sendOpts: () => sendOpts, sent() {} },
       $: (sel) => sel.includes("draft-text") ? { value: "AI 草稿" } : { checked: true },
       selectInboxFiles: () => ({ files: [] }), inboxFileBox: null,
@@ -252,4 +252,28 @@ test("confirming an AI draft retains the selected topic reply or publish payload
       body: { id: "larkx:g", text: "AI 草稿", ai_footer: true, files: [], ...sendOpts },
     }]);
   }
+});
+
+
+test("a linked Feishu root outside recent history opens the native topic and sends to its root", async () => {
+  const native = { ...topic, id: "out:1", source_id: "root", root_id: "root", thread_id: "native-thread" };
+  for (const topicMode of [false, true]) {
+    const f = fixture({ topicMode, message: { id: "recent" }, topicRows: [native] });
+    assert.equal(await f.binding.openLinkedTopic("root", () => true), true);
+    assert.deepEqual({ ...f.calls[0] }, { id: "larkx:g", action: "topic", message_id: "root" });
+    assert.equal(f.binding.opts().topicRoot.thread_id, "native-thread");
+    assert.deepEqual({ ...f.binding.sendOpts() }, { reply_to: "out:1", reply_mode: "comment" });
+  }
+});
+
+test("a missing or superseded linked root leaves the topic composer closed", async () => {
+  const f = fixture({ topicRows: [{ ...topic, id: "other-root" }] });
+  assert.equal(await f.binding.openLinkedTopic("root", () => true), false);
+  assert.equal(f.binding.opts().topicRoot, null);
+  const g = fixture();
+  let active = true;
+  const opening = g.binding.openLinkedTopic("root", () => active);
+  active = false;
+  assert.equal(await opening, false);
+  assert.equal(g.binding.opts().topicRoot, null);
 });

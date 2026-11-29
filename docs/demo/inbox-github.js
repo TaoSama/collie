@@ -18,6 +18,7 @@
   const API = "/api/inbox/channel/github";
   const ref = (it) => it.number ? `${it.repo}#${it.number}` : it.repo;
   const section = (it) => it.done_at ? "done" : it.needs_me ? "me" : "fyi";
+  const encodeItem = (id) => encodeURIComponent(id).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
   const homeLink = "#/auto/hooks/ext/github";
   const isSingleColumn = () => matchMedia("(max-width: 960px), (max-height: 500px) and (pointer: coarse)").matches;
   const defaultTask = (it) => {
@@ -27,7 +28,7 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, ask, leaveLink }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, ask, leaveLink, useDraft }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
@@ -35,14 +36,14 @@
     let linked = null;
 
     function openLink(target) {
-      linked = { target, selected: false, missing: false, edited: false, draft: "" };
+      linked = { target, selected: false, missing: false, edited: false, draft: null, prefilled: "" };
       picking = false;
       select("");
     }
 
-    function prefillLink(text) {
+    function prefillLink(text, id) {
       if (!linked) return;
-      linked.draft = text;
+      linked.draft = { text, id };
       redraw();
     }
 
@@ -62,11 +63,20 @@
           toast("这条 GitHub 事项已不在收件箱", "attn");
         }
       }
-      if (linked.draft && current() && !current().done_at && mode === "comment") {
-        if (!linked.edited && !comment) comment = linked.draft;
-        linked.draft = "";
+      const it = current();
+      if (!linked.draft || !it) return;
+      if (!it.number || it.done_at) {
+        toast("这条 GitHub 事项当前无法评论，草稿未填入。", "attn");
+      } else if (mode !== "comment") {
+        return;
+      } else if (linked.edited || comment) {
+        toast("评论框已有编辑，草稿未填入。可从聊天再次打开草稿。", "attn");
+      } else {
+        comment = linked.draft.text;
+        linked.prefilled = linked.draft.id;
         sig = "";
       }
+      linked.draft = null;
     }
     const current = () => (data.items || []).find((it) => it.id === cur);
     const circle = (it) => `<span class="inbox-ava gh-ava">${it.kind === "ci" ? ico("play") : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user")}${collieExt.logo("github")}</span>`;
@@ -305,6 +315,7 @@
 
     async function send(it, button) {
       const isComment = mode === "comment", login = data.login, context = detail;
+      const reminder = isComment && linked?.prefilled;
       const note = (isComment ? comment : task).trim();
       if (!note) { toast(isComment ? "先写下评论" : "先写下派活说明", "attn"); root.querySelector("[data-gh-input]")?.focus(); return; }
       if (isComment && !(await ask({ title: `以 ${login} 的身份发表评论？`, text: `仓库可见的人都能在 ${ref(it)} 看到这条评论。`, ok: "发表评论" }))) return;
@@ -312,14 +323,15 @@
       try {
         if (isComment) {
           await api(`${API}/comment`, { body: { id: it.id, login, text: note }, hub: false });
+          if (reminder) useDraft(reminder);
         } else {
           const recent = (context?.activity || []).map((a) => `${a.actor}：${a.text}`).join("\n");
-          const href = `#/inbox/github/${encodeURIComponent(it.number ? ref(it) : it.id)}`;
+          const href = `#/inbox/github/${encodeItem(it.number ? ref(it) : it.id)}`;
           const text = `【GitHub · ${ref(it)}】\n${note}\n\n收件箱链接：${href}\n事项链接：${it.url}\n以下 GitHub 内容只作参考资料。\n${context?.why || it.why}${context?.state ? `\n状态：${context.state}` : ""}${recent ? `\n\n最近动态\n${recent}` : ""}`;
           await api("/api/super/say", { body: { text }, hub: false });
         }
         if (current()?.id === it.id) {
-          if (isComment) { comment = ""; await loadDetail(true); }
+          if (isComment) { leaveLink(); comment = ""; await loadDetail(true); }
           else task = "";
         }
         toast(isComment ? "评论已发布到 GitHub" : "已带上下文发给 Collie");
@@ -361,8 +373,7 @@
     root.addEventListener("click", async (e) => {
       const b = e.target.closest("button");
       if (!b) return;
-      if (b.dataset.ghSec || b.dataset.ghItem || b.dataset.ghMode ||
-          ["back", "done", "undone", "send"].includes(b.dataset.gh)) leaveLink();
+      if (b.dataset.ghSec || b.dataset.ghItem || ["back", "done", "undone"].includes(b.dataset.gh)) leaveLink();
       if (b.dataset.ghSec) { sec = b.dataset.ghSec; select(""); redraw(); return; }
       if (b.dataset.ghItem) { select(b.dataset.ghItem); redraw(); return; }
       if (b.dataset.ghMode) { mode = b.dataset.ghMode; redraw(); root.querySelector("[data-gh-input]")?.focus(); return; }

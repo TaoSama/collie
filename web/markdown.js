@@ -8,11 +8,11 @@
   const QUOTE_LINE = /^ {0,3}&gt;[ \t]?(.*)$/;
 
   function inboxLink(href) {
-    const m = /^(#\/inbox\/(github|larkx|lark-bot)\/((?:[\w.~-]|%[0-9a-fA-F]{2})+))(?:\?draft=(e[0-9]+))?$/.exec(href);
-    if (!m) return null;
+    const m = /^(#\/inbox\/(github|larkx|lark-bot)\/((?:[\w.~-]|%[0-9a-fA-F]{2})+)(?:\/([\w-]{1,128}))?)(?:\?draft=(e[0-9]+))?$/.exec(href);
+    if (!m || (m[4] && m[2] !== "larkx")) return null;
     try {
       const id = decodeURIComponent(m[3]);
-      return id.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(id) ? { href: m[1], channel: m[2], id, draft: m[4] } : null;
+      return id.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(id) ? { href: m[1], channel: m[2], id, topic: m[4] || "", draft: m[5] } : null;
     } catch (err) {
       if (err instanceof URIError) return null;
       throw err;

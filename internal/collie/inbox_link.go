@@ -12,19 +12,14 @@ import (
 
 const inboxLinkPrefix = "#/inbox/"
 
-var inboxLinkPattern = regexp.MustCompile(`^#/inbox/(github|larkx|lark-bot)/((?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+)$`)
+const inboxLinkID = `((?:[A-Za-z0-9_.~-]|%[0-9A-Fa-f]{2})+)`
+
+var inboxLinkPattern = regexp.MustCompile(`^#/inbox/(github|larkx|lark-bot)/` + inboxLinkID + `(?:/([^/]+))?$`)
 var githubThreadItem = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*$`)
 
 type inboxReminder struct {
 	Href  string `json:"href"`
 	Draft string `json:"draft,omitempty"`
-}
-
-func (r inboxReminder) link(entry string) string {
-	if r.Draft != "" {
-		return "[打开收件箱草稿](" + r.Href + "?draft=" + entry + ")"
-	}
-	return "[打开收件箱](" + r.Href + ")"
 }
 
 func validateInboxReminder(href, draft, thread, to string, progress bool, files int) error {
@@ -35,8 +30,8 @@ func validateInboxReminder(href, draft, thread, to string, progress bool, files 
 		return fmt.Errorf("--inbox only attaches to a main chat reply")
 	}
 	match := inboxLinkPattern.FindStringSubmatch(href)
-	if match == nil {
-		return fmt.Errorf("--inbox requires a #/inbox/<channel>/<id> link")
+	if match == nil || (match[3] != "" && (match[1] != larkxID || !larkInboxID.MatchString(match[3]))) {
+		return fmt.Errorf("--inbox requires a #/inbox/<channel>/<id> [/<topic-root>] link")
 	}
 	id, err := url.PathUnescape(match[2])
 	if err != nil || !utf8.ValidString(id) || strings.TrimSpace(id) == "" || strings.ContainsFunc(id, unicode.IsControl) {
@@ -47,10 +42,14 @@ func validateInboxReminder(href, draft, thread, to string, progress bool, files 
 
 func writeInboxHref(b *strings.Builder, thread string) {
 	ext, conv, ok := channelOf(thread)
-	var id string
+	var id, topic string
 	switch {
 	case ok && (ext == larkxID || ext == larkBotID):
 		id = strings.TrimPrefix(conv, ext+":")
+		topic = topicOf(thread)
+		if topic != "" && (ext != larkxID || !larkInboxID.MatchString(topic)) {
+			return
+		}
 	case strings.HasPrefix(thread, "github:"):
 		ext, id = "github", strings.TrimPrefix(thread, "github:")
 		if !githubThreadItem.MatchString(id) {
@@ -58,7 +57,11 @@ func writeInboxHref(b *strings.Builder, thread string) {
 		}
 	}
 	if id != "" {
-		fmt.Fprintf(b, "inbox: %s%s/%s\n", inboxLinkPrefix, ext, strings.ReplaceAll(url.QueryEscape(id), "+", "%20"))
+		href := inboxLinkPrefix + ext + "/" + strings.ReplaceAll(url.QueryEscape(id), "+", "%20")
+		if topic != "" {
+			href += "/" + topic
+		}
+		fmt.Fprintf(b, "inbox: %s\n", href)
 	}
 }
 

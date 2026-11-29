@@ -3995,6 +3995,7 @@
     redraw: () => { if (showGitHubInbox()) drawAuto(autoData.inbox); },
     refresh: async () => { await loadAuto(); },
     leaveLink: leaveInboxLink,
+    useDraft: markInboxReminderUsed,
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
@@ -4029,6 +4030,10 @@
       if (threadID && !fromHistory && narrow()) layerStep({ inboxTopic: threadID });
     },
     topicBack: (threadID) => {
+      if (activeInboxLink?.topic && threadID === activeInboxLink.topicThread) {
+        leaveInboxLink();
+        return false;
+      }
       if (!threadID || !narrow() || history.state?.inboxTopic !== threadID || navCur <= 0) return false;
       history.back();
       return true;
@@ -4092,6 +4097,8 @@
       composerMode: inboxMode,
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via },
       inputText: inboxInput,
+      linkedTopicStatus: activeInboxLink?.topic && !inboxTopicContext
+        ? activeInboxLink.topicError || "正在打开飞书话题…" : "",
       sentBanner: inboxSentBanner,
       ...inboxLark.opts(),
     };
@@ -4225,12 +4232,12 @@
     const legacySeen = prevConv && prevConv.ext !== "larkx";
     if (legacySeen) inboxList.seen(id);
     drawAuto(autoData.inbox);
-    loadConv().then(() => {
+    return loadConv().then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
       resolveInboxUnread(inboxDetail, true);
       if (!legacySeen && inboxDetail && !inboxDetail.history_unavailable &&
           (!inboxDetail.history?.read || !inboxDetail.conv.read_source)) inboxList.seen(id);
-      if (narrow() && history.state?.inboxTopic) inboxLark.syncTopic(history.state.inboxTopic);
+      if (narrow() && history.state?.inboxTopic && !activeInboxLink?.topic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
   }
@@ -4264,7 +4271,7 @@
   }
   function syncInboxConv() {
     if (activeInboxLink) {
-      if (narrow()) inboxLark.syncTopic(history.state?.inboxTopic || "");
+      if (narrow()) inboxLark.syncTopic(history.state?.inboxTopic || activeInboxLink.topicThread || "");
       return;
     }
     if (!narrow() || autoTab !== "inbox") return;
@@ -4418,7 +4425,13 @@
     replaceHash("#/auto");
   }
 
-  function openInboxLink(link) {
+  const usedInboxReminders = () => store.get("usedInboxReminders", []);
+  function markInboxReminderUsed(id) {
+    const used = usedInboxReminders();
+    if (!used.includes(id)) store.set("usedInboxReminders", [...used, id].slice(-300));
+  }
+
+  async function openInboxLink(link) {
     activeInboxLink = link;
     autoTab = "inbox";
     store.set("autoTab", autoTab);
@@ -4427,27 +4440,48 @@
     inboxQuery = "";
     inboxSubs = { ...inboxSubs, [inboxChannel]: "" };
     const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
+    const active = () => activeInboxLink === link;
     if (github) {
       closeInboxConv(true);
       githubInbox.openLink(link.id);
-    }
-    else {
+    } else {
+      if (link.topic) closeInboxConv(true);
       inboxMode = "reply";
-      openInboxConv(conv, false);
-    }
-    if (!link.draft) return;
-    const seq = inboxDraftSeq;
-    api("/api/inbox/reminder?id=" + link.draft, { hub: false }).then((res) => {
-      if (activeInboxLink !== link) return;
-      if (res.href !== link.href || !res.draft) throw new Error("找不到这个收件箱链接对应的草稿");
-      if (github) githubInbox.prefillLink(res.draft);
-      else if (inboxCur === conv && inboxDraftSeq === seq && inboxMode === "reply" && !inboxInput) {
-        inboxInput = res.draft;
-        drawAuto(autoData.inbox);
+      const loaded = openInboxConv(conv, false);
+      if (link.topic) {
+        try {
+          await loaded;
+          if (!active() || inboxCur !== conv) return;
+          if (!(await inboxLark.openLinkedTopic(link.topic, active))) throw new Error("找不到这个飞书话题");
+          if (!active()) return;
+          link.topicThread = inboxTopicContext;
+        } catch (err) {
+          if (active()) {
+            link.topicError = err.message;
+            drawAuto(autoData.inbox);
+          }
+          return;
+        }
       }
-    }).catch((err) => {
-      if (activeInboxLink === link && err.message !== "unauthorized") toast(err.message, "attn");
-    });
+    }
+    if (!link.draft || usedInboxReminders().includes(link.draft)) return;
+    const seq = inboxDraftSeq;
+    try {
+      const res = await api("/api/inbox/reminder?id=" + link.draft, { hub: false });
+      if (!active() || usedInboxReminders().includes(link.draft)) return;
+      if (res.href !== link.href || !res.draft) throw new Error("找不到这个收件箱链接对应的草稿");
+      if (github) githubInbox.prefillLink(res.draft, link.draft);
+      else if (inboxCur === conv && inboxTopicContext === (link.topicThread || "") &&
+          inboxDraftSeq === seq && inboxMode === "reply" && !inboxInput && !link.edited) {
+        inboxInput = res.draft;
+        link.prefilled = true;
+        drawAuto(autoData.inbox);
+      } else {
+        toast("回复框已变化，草稿未填入。可从聊天再次打开草稿。", "attn");
+      }
+    } catch (err) {
+      if (active() && err.message !== "unauthorized") toast(err.message, "attn");
+    }
   }
 
   // all: the page was just opened, so the other tabs' data is fetched too.
@@ -5489,6 +5523,9 @@
     if (inboxReplies.has(id)) return;
     const draft = inboxDraft, input = inboxInput, seq = inboxDraftSeq, topicContext = inboxTopicContext;
     const larkReply = inboxLark.sendOpts();
+    const linked = activeInboxLink;
+    if (linked?.topic && !linked.topicThread) return;
+    const reminder = !confirmDraft && linked?.prefilled && topicContext === (linked.topicThread || "") ? linked.draft : "";
     const ta = $(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");
     const raw = ta?.value ?? (confirmDraft ? draft?.text || "" : input);
     const text = raw.trim();
@@ -5511,6 +5548,7 @@
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
       const res = await api("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply } });
+      if (reminder) markInboxReminderUsed(reminder);
       inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {
         if (!files.includes(f)) return true;
@@ -5993,6 +6031,7 @@
     if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
     if (e.target.matches("[data-inbox-search]")) setInboxQuery(e.target.value);
     if (e.target.matches("[data-conv-input]")) {
+      if (activeInboxLink) activeInboxLink.edited = true;
       inboxInput = e.target.value;
       e.target.style.height = "auto";
       e.target.style.height = Math.min(112, e.target.scrollHeight) + "px";
@@ -10467,13 +10506,21 @@
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${esc(q.text)}"><span class="re-who">${esc(q.who)}</span>${esc(plainLine(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Collie's, in the chat or in a run beside it.
+  function inboxReminderHTML(entry) {
+    const reminder = entry.inbox_reminder;
+    if (!reminder || !inboxLink(reminder.href)) return "";
+    const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
+    const label = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
+    if (!inboxLink(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
+    return `<p><a href="${esc(href)}">${label}</a></p>`;
+  }
   function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${esc(fullTime(at))}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {

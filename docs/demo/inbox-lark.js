@@ -386,6 +386,26 @@
       redraw();
       if (comment) focusInput();
     }
+    async function openLinkedTopic(rootID, active) {
+      if (!isCurrent() || !getDetail().lark || !active()) return false;
+      const matches = (m) => isRoot(m) && rawID(m) === rootID;
+      const known = getDetail().msgs?.find(matches);
+      const res = await hooks.action({
+        id: convID, action: "topic", message_id: rootID,
+        ...(known && { thread_id: known.thread_id }),
+      });
+      if (!isCurrent() || !active()) return false;
+      const msgs = res.msgs || [];
+      const found = msgs.find(matches);
+      if (!found) return false;
+      topic = { root: found, msgs };
+      reply = null;
+      publish = false;
+      hooks.topicChanged(found.thread_id, true, found.id, "title");
+      hooks.replyMode();
+      redraw();
+      return true;
+    }
     async function write(b, msg, body) {
       if (!msg || !isCurrent()) return;
       const id = convID, key = `${id}:${body.message_id || msg.id}:${body.action}:${body.key || ""}`;
@@ -493,7 +513,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, interacting: () => dialog.open || !!down };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, quoteHTML, title, subscribeButton };

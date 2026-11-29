@@ -89,3 +89,14 @@ test("renders validated inbox links in the current app tab", () => {
     assert.doesNotMatch(md(`[打开草稿](${invalid})`), /href="#\/inbox/);
   }
 });
+
+test("Feishu topic links carry the root message in their own segment", () => {
+  const { inboxLink } = context.window.collieMarkdown;
+  const href = "#/inbox/larkx/oc_1/om_root?draft=e12";
+  assert.equal(inboxLink(href).topic, "om_root");
+  assert.equal(inboxLink(href).draft, "e12");
+  assert.equal(md(`[打开话题](${href})`), `<p><a href="${href}">打开话题</a></p>`);
+  assert.equal(inboxLink("#/inbox/github/item/om_root"), null);
+  assert.equal(inboxLink("#/inbox/lark-bot/oc_1/om_root"), null);
+  assert.equal(inboxLink("#/inbox/larkx/oc_1/om_root?extra=1"), null);
+});

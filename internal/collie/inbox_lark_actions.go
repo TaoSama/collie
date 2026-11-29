@@ -132,7 +132,8 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
 		var commentBoundary *extproto.InboxReadBoundary
 		for _, row := range msgs {
-			if row.CommentBoundary != nil && row.CommentBoundary.Stream == "r:"+req.ThreadID {
+			if row.CommentBoundary != nil && strings.HasPrefix(row.CommentBoundary.Stream, "r:") &&
+				(req.ThreadID == "" || row.CommentBoundary.Stream == "r:"+req.ThreadID) {
 				commentBoundary = row.CommentBoundary
 				break
 			}
@@ -157,7 +158,7 @@ func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
 	case "reaction":
 		return req.MessageID != "" && req.Active != nil && validLarkEmojiKey(req.Key) && req.Target == ""
 	case "topic":
-		return req.ThreadID != "" && req.Target == ""
+		return (req.ThreadID != "" || req.MessageID != "") && req.Target == ""
 	case "subscribe":
 		return req.ThreadID != "" && req.Active != nil && req.Target == ""
 	case "forward":
