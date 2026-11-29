@@ -42,7 +42,10 @@ function fixture(responses) {
     get state() { return context.extLogin; },
     get draws() { return draws; },
     get reloads() { return reloads; },
-    start: () => login("demo", ""),
+    start() {
+      context.extLogin = { id: "demo", until: Date.now() + 120_000 };
+      return login("demo", "");
+    },
     async submit(step, value) {
       const form = {
         hasAttribute: (name) => name === "data-ext-secret",
@@ -117,7 +120,7 @@ test("a single secret submission can complete login immediately", async () => {
 
 test("QR polling displays errors and resumes after a verification code", async () => {
   const f = fixture([
-    { qr: "fixture-qr", step: { kind: "qr", step: "scan", interval: 3, error: "请重新扫码" } },
+    { qr: "fixture-qr", step: { kind: "qr", step: "scan", url: "https://example.test/verify", interval: 3, error: "请重新扫码" } },
     secretStep("code", "手机验证码"),
     { step: { kind: "qr", step: "confirm" } },
     { step: { kind: "qr", step: "confirm", interval: 1 } },
@@ -125,6 +128,7 @@ test("QR polling displays errors and resumes after a verification code", async (
   ]);
   await f.start();
   assert.equal(f.state.img, "fixture-qr");
+  assert.equal(f.state.url, "https://example.test/verify");
   assert.equal(f.state.error, "请重新扫码");
   await f.tick(3000);
   assert.equal(f.state.step, "code");

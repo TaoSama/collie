@@ -101,6 +101,8 @@ type extProc struct {
 	home, id, key string
 	hdr           extStartHeader
 
+	statePush sync.Mutex // orders state snapshots as they go on the wire
+
 	mu       sync.Mutex
 	hub      *lineWriter         // nil while no hub is attached
 	inflight map[string]struct{} // program->hub request IDs awaiting hub's reply
@@ -201,10 +203,9 @@ func (ps *extProcs) attach(home string, h extStartHeader, hub *lineWriter) *extP
 		prog = p.prog
 	}
 	p.hub = hub
-	st := p.stateLocked()
 	p.mu.Unlock()
 	p.failInflight(prog, orphaned)
-	hub.frame(stateFrame(st))
+	p.sendState(hub)
 	return p
 }
 
@@ -286,10 +287,26 @@ func (p *extProc) stateLocked() extProcState {
 func (p *extProc) setState(state, errText string, pid int) {
 	p.mu.Lock()
 	p.state = extProcState{State: state, Error: errText, PID: pid, Since: time.Now().Format(time.RFC3339)}
-	st, hub := p.stateLocked(), p.hub
+	hub := p.hub
 	p.mu.Unlock()
-	if hub != nil {
-		hub.frame(stateFrame(st))
+	p.sendState(hub)
+}
+
+// Take the snapshot after acquiring the send lock so an attach or log push
+// cannot publish an older state after a newer transition.
+func (p *extProc) sendState(hub *lineWriter) {
+	if hub == nil {
+		return
+	}
+	p.statePush.Lock()
+	defer p.statePush.Unlock()
+	p.mu.Lock()
+	st, attached := p.stateLocked(), p.hub == hub
+	p.mu.Unlock()
+	if attached {
+		if err := hub.frame(stateFrame(st)); err != nil {
+			log.Printf("ext %s: unable to send process state", p.id)
+		}
 	}
 }
 
@@ -609,11 +626,9 @@ func (p *extProc) readStderr(r io.Reader) {
 func (p *extProc) pushLogs() {
 	p.mu.Lock()
 	p.logsSent = false
-	st, hub := p.stateLocked(), p.hub
+	hub := p.hub
 	p.mu.Unlock()
-	if hub != nil {
-		hub.frame(stateFrame(st))
-	}
+	p.sendState(hub)
 }
 
 // extCommand is how to start m on this computer.

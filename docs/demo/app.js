@@ -5201,7 +5201,7 @@
         if (st.done) { extLogin = null; toast("已登录"); }
         else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error };
         // Taken, the sign-in goes on (WeChat: the phone's number, then the scan is confirmed).
-        else { extLogin = { id, kind: st.kind, step: st.step, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
+        else { extLogin = { id, kind: st.kind, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
         await fetchAuto("ext").catch(() => {});
         drawAuto(autoData.settings);
       } else if (f.id === "ext-settings-form") {
@@ -5390,25 +5390,36 @@
     if (!extLogin?.waiting) return;
     const v = (autoData.ext?.extensions || []).find((x) => x.manifest.id === extLogin.id);
     if (!v || !v.setting.enabled) { extLogin = null; return; }
-    if (collieExt.stateOf(v).login) { const id = extLogin.id; extLogin = { id }; extLoginStep(id, ""); }
-    else if (collieExt.stateOf(v).ok) extLogin = null;
+    const state = collieExt.stateOf(v), { id, until, retrying } = extLogin;
+    if (state.ok) extLogin = null;
+    else if (state.key === "error") extLogin = { id, error: state.text };
+    else if (Date.now() >= until) extLogin = { id, error: "等待扩展启动超时，请检查扩展状态后重试" };
+    else if (state.login && !retrying) { extLogin = { id, until }; extLoginStep(id, ""); }
   }
   // A sign-in: wait for secret input or poll the QR code until done.
   async function extLoginStep(id, step) {
-    if (extLogin?.id !== id && step) return; // left or restarted meanwhile
+    const pending = extLogin;
+    if (pending?.id !== id) return;
     try {
       const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step } });
+      if (extLogin !== pending) return;
       const st = r.step || {};
-      extLogin = { id, kind: st.kind, label: st.label, step: st.step, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done };
+      extLogin = { id, kind: st.kind, label: st.label, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done };
       if (st.done) { toast("已登录"); setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500); }
-      else if (st.kind !== "secret") setTimeout(() => { if (extLogin?.id === id && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
+      else if (st.kind !== "secret" && st.step) {
+        const poll = extLogin;
+        setTimeout(() => { if (extLogin === poll && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
+      }
     } catch (err) {
+      if (extLogin !== pending) return;
       // The first step waits for the extension to be ready (a first start
       // downloads what it needs): keep showing "preparing" and ask again.
-      const tries = (extLogin?.tries || 0) + 1;
-      if (!step && tries < 12 && /timeout|超时|not_running|没在运行|还没在运行/i.test(err.message)) {
-        extLogin = { id, waiting: true, tries };
-        setTimeout(() => { if (extLogin?.id === id && extLogin.waiting) { extLogin = { id, tries }; extLoginStep(id, ""); } }, 5000);
+      const { until } = pending;
+      if (!step && Date.now() < until && /timeout|超时|not_running|没在运行|接入操作进行中/i.test(err.message)) {
+        const retry = extLogin = { id, until, waiting: true, retrying: true };
+        setTimeout(() => {
+          if (extLogin === retry) { extLogin = { id, until }; extLoginStep(id, ""); }
+        }, 5000);
       } else extLogin = { id, error: err.message };
     }
     if (view === "auto" && autoTab === "hooks") { await fetchAuto("ext").catch(() => {}); drawAuto(autoData.settings); }
@@ -5819,7 +5830,7 @@
     } else if (b.hasAttribute("data-ext-login")) {
       // Off: turn it on first; the sign-in starts by itself once it runs.
       if (!v?.setting.enabled && !(await turnOn())) return;
-      extLogin = { id, waiting: true };
+      extLogin = { id, waiting: true, until: Date.now() + 120_000 };
       resumeLogin();
       drawAuto(autoData.settings);
     } else if (b.hasAttribute("data-ext-logout")) {
