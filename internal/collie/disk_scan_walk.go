@@ -32,6 +32,7 @@ type diskScanScope struct {
 
 	mu     sync.Mutex
 	inodes map[uint64]struct{}
+	ctx    context.Context
 	// Each running walker holds a slot. Free slots take forked subdirectories.
 	slots   chan struct{}
 	forkOff atomic.Bool
@@ -106,7 +107,7 @@ func scanDisk(ctx context.Context, home string, roots []diskRoot, progress func(
 }
 
 func (s *diskScanScope) scan(ctx context.Context, report diskReport, home diskEntry, roots []diskRoot, progress func(diskReport)) diskReport {
-	s.slots = make(chan struct{}, diskScanSlots())
+	s.ctx, s.slots = ctx, make(chan struct{}, diskScanSlots())
 	jobs := make(chan diskJob)
 	updates := make(chan diskUpdate, diskScanWorkers)
 	var workers sync.WaitGroup
@@ -171,7 +172,6 @@ type diskWalk struct {
 	folder  *diskFolder
 	bulk    bool
 	task    *diskTask
-	holding bool // whether the walker holds a scope slot
 	entry   diskEntry
 	counts  diskReport
 	next    time.Time
@@ -354,6 +354,8 @@ func (w *diskWalk) walkChild(parent *os.File, name, path string, folder *diskFol
 		w.counts.skip(path, errDiskStalled, private)
 		return next.entry(), true
 	}
+	w.at(path, private)
+	defer w.at(folder.Path, folder.private)
 	dir, err := openDiskChild(parent, name)
 	if errors.Is(err, unix.EMFILE) {
 		// Out of descriptors: stop forking and finish this folder's forks

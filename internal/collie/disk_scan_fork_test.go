@@ -45,7 +45,7 @@ func TestDiskScanForkMatchesSequentialWalk(t *testing.T) {
 		}
 		if slots != nil {
 			slots <- struct{}{} // The walker's own slot.
-			walk.holding = true
+			_, walk.task = newDiskTask(t.Context(), slots, home, false)
 		}
 		walk.walk(dir, folder, 0, info.Ino)
 		if slots != nil && len(slots) != 1 {

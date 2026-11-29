@@ -4,35 +4,54 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
+var (
+	diskOpenHook  sync.Once
+	diskOpenMu    sync.Mutex
+	diskOpenGates = map[string]chan struct{}{}
+)
+
 // blockDiskOpen makes opening a directory with the given name hang until the
 // returned function is called, like an open waiting on a privacy prompt.
+// Abandoned walkers outlive the test, so the hook stays installed and only
+// the gates change.
 func blockDiskOpen(t *testing.T, name string) (release func()) {
 	t.Helper()
+	diskOpenHook.Do(func() {
+		open := diskOpenat
+		diskOpenat = func(dirfd int, path string, flags int, mode uint32) (int, error) {
+			diskOpenMu.Lock()
+			gate := diskOpenGates[path]
+			diskOpenMu.Unlock()
+			if gate != nil {
+				<-gate
+			}
+			return open(dirfd, path, flags, mode)
+		}
+	})
 	gate := make(chan struct{})
-	open, limit := diskOpenat, diskStallLimit
-	diskOpenat = func(dirfd int, path string, flags int, mode uint32) (int, error) {
-		if path == name {
-			<-gate
-		}
-		return open(dirfd, path, flags, mode)
-	}
-	diskStallLimit = 300 * time.Millisecond
-	released := false
+	diskOpenMu.Lock()
+	diskOpenGates[name] = gate
+	diskOpenMu.Unlock()
+	limit := diskStallLimit.Swap(int64(300 * time.Millisecond))
+	var once sync.Once
 	release = func() {
-		if !released {
-			released = true
+		once.Do(func() {
+			diskOpenMu.Lock()
+			delete(diskOpenGates, name)
+			diskOpenMu.Unlock()
 			close(gate)
-		}
+		})
 	}
 	t.Cleanup(func() {
 		release()
-		diskOpenat, diskStallLimit = open, limit
+		diskStallLimit.Store(limit)
 	})
 	return release
 }
@@ -93,6 +112,26 @@ func TestDiskScanAbandonsBlockedJob(t *testing.T) {
 	if report := scan(); report.Files != 3 || len(report.Unreadable) != 0 {
 		t.Fatalf("after the prompt: files=%d unreadable=%v", report.Files, report.Unreadable)
 	}
+	diskStalledBefore.Delete(stuck)
+}
+
+func TestDiskScanRemembersTheDirectoryThatBlocked(t *testing.T) {
+	home := t.TempDir()
+	writeDiskFixture(t, home, "Library/a/one", "Library/Group/two", "other/three")
+	release := blockDiskOpen(t, "Group")
+	group := filepath.Join(home, "Library", "Group")
+	t.Cleanup(func() { diskStalledBefore.Delete(group) })
+	report, err := scanDisk(t.Context(), home, []diskRoot{{home, "personal"}}, func(diskReport) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Whether the job or a fork blocked, only the directory it blocked on is
+	// reported and skipped next time, not the whole of Library.
+	if !slices.Equal(report.Unreadable, []string{group}) || !diskPathStalled(group) || diskPathStalled(filepath.Join(home, "Library")) {
+		t.Fatalf("unreadable=%v", report.Unreadable)
+	}
+	release()
+	waitDiskPathReleased(t, group)
 }
 
 func TestDiskScanAbandonsBlockedFork(t *testing.T) {
@@ -112,26 +151,101 @@ func TestDiskScanAbandonsBlockedFork(t *testing.T) {
 	scope := &diskScanScope{dev: uint64(info.Dev), slots: make(chan struct{}, 8)}
 	scope.slots <- struct{}{}
 	walk := diskWalk{ctx: t.Context(), base: home, rootDir: dir, bulk: diskCanReadBulk(dir), folder: folder,
-		scope: scope, holding: true, next: time.Now(), sample: func() {}}
+		scope: scope, next: time.Now(), sample: func() {}}
+	_, walk.task = newDiskTask(t.Context(), scope.slots, home, false)
 	start := time.Now()
 	walk.walk(dir, folder, 0, info.Ino)
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("walk waited %v on a blocked fork", elapsed)
 	}
-	slow := filepath.Join(home, "slow")
+	inner := filepath.Join(home, "slow", "inner")
 	// Both subdirectories fork onto free slots. The blocked one keeps what it
-	// counted before the open hung.
-	if walk.counts.Files < 1 || walk.counts.Files > 2 || !slices.Contains(walk.counts.Unreadable, slow) {
+	// counted before the open hung, and only the directory it hung on is
+	// reported and remembered.
+	if walk.counts.Files < 1 || walk.counts.Files > 2 || !slices.Equal(walk.counts.Unreadable, []string{inner}) {
 		t.Fatalf("files=%d unreadable=%v", walk.counts.Files, walk.counts.Unreadable)
 	}
-	if len(scope.slots) != 2 {
-		t.Fatalf("%d slots held: the walker and the blocked fork", len(scope.slots))
+	if !diskPathStalled(inner) || !diskPathStalledBefore(filepath.Join(home, "slow")) {
+		t.Fatal("blocked directory not remembered")
+	}
+	if len(scope.slots) != 1 {
+		t.Fatalf("%d slots held, want only the walker's: the blocked fork gives its slot back", len(scope.slots))
 	}
 	release()
-	waitDiskPathReleased(t, slow)
-	for deadline := time.Now().Add(5 * time.Second); len(scope.slots) != 1; time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(deadline) {
-			t.Fatal("blocked fork kept its slot after the open returned")
+	waitDiskPathReleased(t, inner)
+	if len(scope.slots) != 1 {
+		t.Fatalf("%d slots held after the open returned", len(scope.slots))
+	}
+	diskStalledBefore.Delete(inner)
+}
+
+func TestDiskScanSchedulesStalledRootsLast(t *testing.T) {
+	home := t.TempDir()
+	for _, name := range []string{"Pictures", "projects", "zeta"} {
+		if err := os.Mkdir(filepath.Join(home, name), 0o700); err != nil {
+			t.Fatal(err)
 		}
+	}
+	dir, err := os.Open(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDiskDir(dir)
+	cache := filepath.Join(home, ".cache")
+	roots := []diskRoot{{home, "personal"}, {cache, "cache"}, {filepath.Join(home, ".npm"), "cache"}}
+	scope := diskScanScope{dir: dir, roots: map[string]bool{}}
+	for _, root := range roots {
+		scope.roots[root.path] = true
+	}
+	scope.mounts.homeMount = scope.mounts.volume(home)
+	stalled := []string{filepath.Join(home, "Pictures", "Photos Library"), cache}
+	for _, path := range stalled {
+		diskStalledBefore.Store(path, struct{}{})
+	}
+	t.Cleanup(func() {
+		for _, path := range stalled {
+			diskStalledBefore.Delete(path)
+		}
+	})
+	jobs := make(chan diskJob)
+	go func() {
+		defer close(jobs)
+		scope.schedule(t.Context(), home, roots, jobs, make(chan diskUpdate, 1))
+	}()
+	var order []string
+	for job := range jobs {
+		order = append(order, filepath.Base(job.path))
+	}
+	if len(order) != 5 || !slices.Contains(order[3:], "Pictures") || !slices.Contains(order[3:], ".cache") {
+		t.Fatalf("stalled roots are not last: %v", order)
+	}
+}
+
+func TestDiskScanWatchesForksOfAnAbandonedWalk(t *testing.T) {
+	slots := make(chan struct{}, 2)
+	slots <- struct{}{}
+	_, job := newDiskTask(t.Context(), slots, "/home/lib", false)
+	slots <- struct{}{}
+	_, fork := newDiskTask(t.Context(), slots, "/home/lib/a", false)
+	job.track(fork)
+	stuck := "/home/lib/a/deep"
+	fork.where.Store(&diskWhere{stuck, false})
+	fork.beat.Store(time.Now().Add(-time.Hour).UnixNano())
+	t.Cleanup(func() {
+		diskStalledPaths.Delete(stuck)
+		diskStalledBefore.Delete(stuck)
+	})
+
+	// The job walker itself is stuck, so no join checks the fork.
+	(&diskScanScope{}).watchOrphans(job)
+	if len(slots) != 1 || !diskPathStalled(stuck) || !diskPathStalledBefore("/home/lib") {
+		t.Fatalf("orphan fork: %d slots held, stalled=%v", len(slots), diskPathStalled(stuck))
+	}
+	if _, counts, ok := fork.abandonStalled(false); !ok || !slices.Equal(counts.Unreadable, []string{stuck}) {
+		t.Fatalf("abandoned fork reports %v, %v", ok, counts.Unreadable)
+	}
+	fork.finish()
+	if diskPathStalled(stuck) {
+		t.Fatal("finished fork stayed registered")
 	}
 }
