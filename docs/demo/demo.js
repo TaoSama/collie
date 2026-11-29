@@ -1146,7 +1146,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const encode = (frame) => new TextEncoder().encode(JSON.stringify(frame) + "\n");
       return new Response(new ReadableStream({
         async start(controller) {
-          controller.enqueue(encode({ progress: { ...report, groups: report.groups.slice(0, 1), files: 34102 } }));
+          controller.enqueue(encode({ progress: { ...report, groups: report.groups.slice(0, 1).map(({ category, bytes }) => ({ category, bytes })), files: 34102 } }));
           await wait(900);
           diskReports.set(machine, report);
           controller.enqueue(encode({ report }));

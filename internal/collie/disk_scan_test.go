@@ -205,3 +205,26 @@ func TestDiskScanMapKeepsDirectoriesAlongsideLargeFiles(t *testing.T) {
 		t.Fatalf("missing directory candidates or measured bytes: %+v", view)
 	}
 }
+
+func TestDiskScanProgressDoesNotRepeatDirectoryTree(t *testing.T) {
+	report := diskReport{
+		At: time.Now(), Total: 800, Used: 400, Files: 1200, Skipped: 1,
+		Unreadable: []string{"/private/unreadable"},
+		Groups: []diskGroup{{Category: "personal", diskEntry: diskEntry{
+			Bytes: 380, Children: []diskEntry{{Name: "projects", Path: "/home/user/projects", Bytes: 380, Dir: true}},
+		}}},
+	}
+	preview := diskProgressSummary(report)
+	if preview.Total != report.Total || preview.Files != report.Files ||
+		preview.Groups[0].Bytes != report.Groups[0].Bytes || preview.Skipped != report.Skipped {
+		t.Fatalf("missing progress totals: %+v", preview)
+	}
+	wire, err := json.Marshal(diskScanFrame{Progress: preview})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(wire, []byte("/home/user/projects")) || bytes.Contains(wire, []byte("/private/unreadable")) ||
+		len(preview.Groups[0].Children) != 0 || len(report.Groups[0].Children) != 1 || len(report.Unreadable) != 1 {
+		t.Fatalf("progress includes paths or changed the final report: %s", wire)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -125,6 +126,9 @@ func (s *Server) relayDiskScan(w http.ResponseWriter, r *http.Request, machine *
 			sendDiskResult(r, send, *frame.Report, persist)
 			return
 		}
+		if frame.Progress != nil {
+			frame.Progress = diskProgressSummary(*frame.Progress)
+		}
 		if !sendDiskFrame(r, send, frame) || frame.Error != "" {
 			return
 		}
@@ -179,7 +183,7 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 	for {
 		select {
 		case last = <-progress:
-			if !sendDiskFrame(r, send, diskScanFrame{Progress: &last}) {
+			if !sendDiskFrame(r, send, diskScanFrame{Progress: diskProgressSummary(last)}) {
 				return
 			}
 		case result := <-done:
@@ -192,6 +196,17 @@ func (s *Server) streamDiskScan(w http.ResponseWriter, r *http.Request, persist 
 			return
 		}
 	}
+}
+
+// Each progress frame sends category totals. Repeating the directory tree
+// can delay delivery of the final report past the browser's scan deadline.
+func diskProgressSummary(report diskReport) *diskReport {
+	report.Groups = slices.Clone(report.Groups)
+	for i := range report.Groups {
+		report.Groups[i].Children = nil
+	}
+	report.Unreadable = nil
+	return &report
 }
 
 func sendDiskResult(r *http.Request, send func(any) error, report diskReport, persist func(diskReport) error) {
