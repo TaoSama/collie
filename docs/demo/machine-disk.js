@@ -3,7 +3,7 @@
 
   const categoryLabels = {
     personal: "你的文件", code: "代码与依赖", cache: "缓存与构建",
-    media: "媒体", documents: "文档", apps: "应用", appdata: "应用数据", other: "其他", free: "可用",
+    media: "媒体", documents: "文档", apps: "应用", appdata: "应用数据", other: "系统与其他", free: "可用",
   };
   const groupIcons = {
     personal: "folder", cache: "package", appdata: "database",
@@ -87,7 +87,7 @@
       ...group, name: categoryLabels[group.category],
     }, group.category, group.category));
     const missing = report.used - sum(children);
-    if (missing > 0) children.push({ name: "系统与其他", bytes: missing, category: "other", tileCategory: "other" });
+    if (missing > 0) children.push({ name: categoryLabels.other, bytes: missing, category: "other", tileCategory: "other" });
     return { name: "这块磁盘", bytes: sum(children), children };
   }
 
