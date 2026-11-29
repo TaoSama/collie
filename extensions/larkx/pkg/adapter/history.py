@@ -8,6 +8,7 @@ import time
 import actions
 from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, recallable, require_client
 import message_view
+from peer import Error
 
 RECENT_COUNT = 12
 RECENT_TTL = 30
@@ -298,5 +299,15 @@ class History:
         adapter = self.adapter
         auth, media = adapter.client.auth, adapter.U.media
         url = media.message_resource_url(mid, key, chat, host=auth.region.file_host)
-        buf, mime = media.download(auth, url, max_bytes=MEDIA_MOST)
+        from requests import HTTPError
+
+        try:
+            buf, mime = media.download(auth, url, max_bytes=MEDIA_MOST)
+        except HTTPError as exc:
+            status = exc.response.status_code
+            if status in (401, 403):
+                raise Error("media_forbidden", "当前飞书账号没有此资源的访问权限") from exc
+            if status in (404, 410):
+                raise Error("media_unavailable", "飞书资源已失效或已被移除") from exc
+            raise
         return {"mime": (mime or "application/octet-stream").split(";")[0], "data": base64.b64encode(buf).decode()}

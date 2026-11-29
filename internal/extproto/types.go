@@ -260,29 +260,38 @@ type MessageView struct {
 }
 
 type MessageNode struct {
-	Kind        string          `json:"kind"`
-	Text        string          `json:"text,omitempty"`
-	Tone        string          `json:"tone,omitempty"`
-	URL         string          `json:"url,omitempty"`
-	Key         string          `json:"key,omitempty"` // source-specific attachment key, converted to a hub URL
-	Action      string          `json:"action,omitempty"`
-	Sig         string          `json:"sig,omitempty"`
-	Value       string          `json:"value,omitempty"`
-	Placeholder string          `json:"placeholder,omitempty"`
-	Name        string          `json:"name,omitempty"`
-	Meta        string          `json:"meta,omitempty"`
-	UpdatedAt   string          `json:"updated_at,omitempty"`
-	Disabled    bool            `json:"disabled,omitempty"`
-	Options     []MessageOption `json:"options,omitempty"`
-	Children    []MessageNode   `json:"children,omitempty"`
+	Kind          string          `json:"kind"`
+	Text          string          `json:"text,omitempty"`
+	Tone          string          `json:"tone,omitempty"`
+	URL           string          `json:"url,omitempty"`
+	Key           string          `json:"key,omitempty"` // source-specific attachment key, converted to a hub URL
+	Action        string          `json:"action,omitempty"`
+	Sig           string          `json:"sig,omitempty"`
+	Value         string          `json:"value,omitempty"`
+	Placeholder   string          `json:"placeholder,omitempty"`
+	Name          string          `json:"name,omitempty"`
+	Meta          string          `json:"meta,omitempty"`
+	UpdatedAt     string          `json:"updated_at,omitempty"`
+	Disabled      bool            `json:"disabled,omitempty"`
+	Background    string          `json:"background,omitempty"`
+	Border        string          `json:"border,omitempty"`
+	Layout        string          `json:"layout,omitempty"`
+	Weight        int             `json:"weight,omitempty"`
+	Expanded      bool            `json:"expanded,omitempty"`
+	ExpandedTitle string          `json:"expanded_title,omitempty"`
+	ConfirmTitle  string          `json:"confirm_title,omitempty"`
+	ConfirmText   string          `json:"confirm_text,omitempty"`
+	Options       []MessageOption `json:"options,omitempty"`
+	Children      []MessageNode   `json:"children,omitempty"`
 }
 
 type MessageOption struct {
-	Text   string `json:"text"`
-	Value  string `json:"value,omitempty"`
-	URL    string `json:"url,omitempty"`
-	Action string `json:"action,omitempty"`
-	Sig    string `json:"sig,omitempty"`
+	Text     string `json:"text"`
+	Value    string `json:"value,omitempty"`
+	URL      string `json:"url,omitempty"`
+	Action   string `json:"action,omitempty"`
+	Sig      string `json:"sig,omitempty"`
+	Disabled bool   `json:"disabled,omitempty"`
 }
 
 type InboxRecentRequest struct {

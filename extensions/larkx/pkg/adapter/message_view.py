@@ -1,66 +1,21 @@
 """Feishu message content as a bounded tree of display elements, without HTML."""
 import datetime as dt
-import json
 import logging
 import re
-from itertools import groupby
 
 import forward_view
 import richtext
+from card_view import (CardTree, TEXT_MOST, VIEW_DEPTH, VIEW_NODES, allowed_action_url, card_text,
+                       content, json_obj, link_of, media_key, node, obj, seq)
 
 log = logging.getLogger("larkx")
 POST, FILE, TEXT, IMAGE, SYSTEM, STICKER, CALENDAR, CARD, SHARED_EVENT, GENERAL_EVENT = 2, 3, 4, 5, 6, 10, 12, 14, 16, 18
-VIEW_NODES = 320
-VIEW_DEPTH = 16
 BODY_MOST = 36000
-TEXT_MOST = 12000
-MEDIA_KEY = re.compile(r"[A-Za-z0-9_-]{1,256}")
 INLINE_KINDS = ("text", "emoji", "mention", "link", "code")
 CONTROL_KINDS = ("button", "select", "overflow", "date", "time", "datetime")
 CAL_STATUS = {1: "needs_action", 2: "accept", 3: "tentative", 4: "decline", 5: "removed"}
 LABELS = {POST: "富文本", FILE: "文件", IMAGE: "图片", SYSTEM: "系统消息", STICKER: "表情包", CARD: "卡片",
           CALENDAR: "日历", SHARED_EVENT: "日历", GENERAL_EVENT: "日历"}
-
-
-def obj(value):
-    return value if isinstance(value, dict) else {}
-
-
-def seq(value):
-    return value if isinstance(value, list) else []
-
-
-def content(value):
-    for _ in range(6):
-        if isinstance(value, str):
-            return value.strip()[:TEXT_MOST]
-        data = obj(value)
-        value = (data.get("content") or data.get("innerText") or data.get("inner_text") or data.get("text") or data.get("property")
-                 or data.get("zh_cn") or data.get("zh-CN") or data.get("en_us") or data.get("en-US"))
-        if value is None:
-            break
-    return ""
-
-
-def json_obj(value):
-    if isinstance(value, (str, bytes)) and len(value) <= 1 << 20:
-        try:
-            return obj(json.loads(value))
-        except (ValueError, RecursionError):
-            log.debug("message content is not a JSON object")
-    return obj(value)
-
-
-def media_key(value):
-    return value if isinstance(value, str) and MEDIA_KEY.fullmatch(value) else ""
-
-
-def node(kind, text="", children=None, url="", key="", tone="", action="", value="", placeholder="", name="",
-         disabled=False, options=None):
-    return {k: v for k, v in dict(
-        kind=kind, text=text, children=children, url=url, key=key, tone=tone,
-        action=action, value=value, placeholder=placeholder, name=name, disabled=disabled, options=options,
-    ).items() if v}
 
 
 def words(nodes):
@@ -82,24 +37,16 @@ def preview_text(text):
     return " ".join(text.split())[:500]
 
 
-def link_of(data):
-    multi = obj(data.get("multi_url") or data.get("multiUrl"))
-    for behavior in seq(data.get("behaviors")):
-        if obj(behavior).get("type") == "open_url":
-            multi = behavior
-            break
-    return content(data.get("url") or data.get("href") or multi.get("pc_url") or multi.get("url")
-                   or multi.get("default_url") or multi.get("defaultUrl"))
-
-
-class Tree:
-    def __init__(self, U, emojis=None, actions=None, sender_cannot_click=False):
+class Tree(CardTree):
+    def __init__(self, U, emojis=None, actions=None, attachments=None, sender_cannot_click=False):
         self.E = U.L.entities.RichTextElement
         self.left = VIEW_NODES
         self.characters = BODY_MOST
         self._emojis = emojis
         self._emoji_map = None
         self.actions = obj(actions)
+        self.images = obj(obj(attachments).get("images"))
+        self.users = obj(obj(attachments).get("atUsers"))
         self.sender_cannot_click = bool(sender_cannot_click)
 
     def _action_target(self, action_id):
@@ -112,7 +59,7 @@ class Tree:
         if method == 4:  # OPEN_URL
             ou = obj(act.get("openUrl"))
             return "url", content(ou.get("pcUrl") or ou.get("url") or act.get("url"))
-        if method in (1, 2) and act.get("url"):  # GET / POST callback
+        if method in (1, 2) and allowed_action_url(act.get("url")):  # GET / POST callback
             return "action", action_id
         return "", ""
 
@@ -148,119 +95,6 @@ class Tree:
         if start < len(text):
             parts.append(node("markdown", text[start:]))
         return parts
-
-    def card(self, values, depth=0):
-        out = []
-        for value in seq(values):
-            if self.left <= 0 or depth > VIEW_DEPTH:
-                break
-            self.left -= 1
-            n = obj(value)
-            tag = n.get("tag")
-            n = obj(n.get("property")) or n
-            text_obj = n.get("text")
-            text = content(n.get("content") or text_obj)
-            if tag == "markdown" and n.get("elements"):
-                # Packed markdown contains inline elements, with br separating lines.
-                for is_break, line in groupby(seq(n["elements"]), key=lambda elem: obj(elem).get("tag") == "br"):
-                    if not is_break:
-                        children = self.card(list(line), depth + 1)
-                        if children:
-                            out.append(node("paragraph", children=children))
-                continue
-            children = self.card(n.get("elements") or n.get("columns") or n.get("actions"), depth + 1)
-            if tag == "markdown" or tag == "lark_md":
-                out.extend(self.markdown(text))
-            elif tag in ("img", "image"):
-                out.append(node("image", content(n.get("alt")), key=media_key(n.get("img_key") or n.get("image_key"))))
-            elif tag in ("button", "overflow"):
-                if tag == "overflow":
-                    opts = []
-                    for o in seq(n.get("options"))[:20]:
-                        oo = obj(o)
-                        oaid = content(oo.get("option_action_id") or oo.get("action_id") or n.get("action_id") or n.get("element_id"))
-                        kind_t, target = self._action_target(oaid)
-                        ourl = link_of(oo) or (target if kind_t == "url" else "")
-                        oact = target if kind_t == "action" and not ourl else ""
-                        opts.append({k: v for k, v in dict(
-                            text=content(oo.get("text")) or content(oo.get("value")),
-                            value=content(oo.get("value")), url=ourl, action=oact,
-                        ).items() if v})
-                    out.append(node("overflow", options=opts))
-                else:
-                    disabled = bool(n.get("disabled")) or self.sender_cannot_click
-                    url = "" if disabled else link_of(n)
-                    aid = content(n.get("action_id") or n.get("element_id"))
-                    if not aid and not url:
-                        for b in seq(n.get("behaviors")):
-                            if obj(b).get("type") == "callback":
-                                aid = content(obj(b).get("action_id") or n.get("name"))
-                                break
-                    kind_t, target = ("", "") if disabled or url else self._action_target(aid)
-                    if kind_t == "url":
-                        url = target
-                    action = target if kind_t == "action" else ""
-                    fname = "submit" if n.get("form_action_type") == "submit" else ""
-                    out.append(node("button", text, url=url, action=action, name=fname, tone=content(n.get("type")),
-                                    disabled=disabled or (not url and not action)))
-            elif tag in ("select_static", "select_person"):
-                ph = content(n.get("placeholder")) or ("选择成员" if tag == "select_person" else "请选择")
-                if tag == "select_person":
-                    out.append(node("select", placeholder=ph, tone="person", disabled=True))
-                else:
-                    aid = content(n.get("action_id") or n.get("element_id"))
-                    kind_t, target = self._action_target(aid)
-                    action = target if kind_t == "action" and not n.get("disabled") else ""
-                    opts = [{"text": content(obj(o).get("text")) or content(obj(o).get("value")),
-                             "value": content(obj(o).get("value"))} for o in seq(n.get("options"))[:50]]
-                    out.append(node("select", placeholder=ph, value=content(n.get("initial_option")),
-                                    name=content(n.get("name")), action=action, options=opts,
-                                    disabled=bool(n.get("disabled")) or not action))
-            elif tag in ("date_picker", "picker_time", "picker_datetime"):
-                pkind = {"date_picker": "date", "picker_time": "time", "picker_datetime": "datetime"}[tag]
-                aid = content(n.get("action_id") or n.get("element_id"))
-                kind_t, target = self._action_target(aid)
-                action = target if kind_t == "action" and not n.get("disabled") else ""
-                init = content(n.get("initial_date") or n.get("initial_time") or n.get("initial_datetime"))
-                out.append(node(pkind, placeholder=content(n.get("placeholder")), value=init,
-                                name=content(n.get("name")), action=action, disabled=bool(n.get("disabled")) or not action))
-            elif tag == "input":
-                out.append(node("input", text=content(n.get("label")), placeholder=content(n.get("placeholder")),
-                                value=content(n.get("default_value")), name=content(n.get("name")),
-                                disabled=bool(n.get("disabled"))))
-            elif tag == "form":
-                out.append(node("form", name=content(n.get("name")), children=children))
-            elif tag in ("hr", "divider"):
-                out.append(node("rule"))
-            elif tag in ("column_set", "column", "action", "note"):
-                out.append(node({"column_set": "columns", "column": "group", "action": "actions", "note": "note"}[tag],
-                                children=children))
-            elif tag == "div":
-                if text:
-                    out.extend(self.card([obj(text_obj)], depth + 1) if obj(text_obj).get("tag") else [node("text", self.take(text))])
-                fields = seq(n.get("fields"))
-                if fields:
-                    out.append(node("fields", children=self.card_fields(fields, depth)))
-                if obj(n.get("extra")):
-                    out.extend(self.card([n["extra"]], depth + 1))
-                out.extend(children)
-            else:
-                if text:
-                    marks = seq(obj(n.get("textStyle")).get("attributes"))
-                    tone = " ".join(mark for mark in marks if mark in ("bold", "italic", "underline", "strike"))
-                    out.append(node("text", self.take(text), tone=tone))
-                out.extend(children)
-        return out
-
-    def card_fields(self, fields, depth):
-        result = []
-        for value in fields[:VIEW_NODES]:
-            field = obj(value)
-            text = field.get("text")
-            elements = self.card([text] if isinstance(text, dict) else [{"content": text}], depth + 1)
-            if elements:
-                result.append(node("field", children=elements, tone="short" if field.get("is_short") else ""))
-        return result
 
     def rich(self, data):
         elements = obj(obj(data.get("elements")).get("dictionary"))
@@ -542,13 +376,13 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
     kind, data = msg.get("msg_type"), obj(msg.get("content_data"))
     sender_locked = kind == CARD and data.get("extra") == 1 and bool(me) and str(msg.get("from_id") or "") == str(me)
     tree = Tree(U, emojis=emojis, actions=data.get("actions") if kind == CARD else None,
-                sender_cannot_click=sender_locked)
+                attachments=json_obj(data.get("jsonAttachment")), sender_cannot_click=sender_locked)
     if kind == CARD:
         card = localized_card(data)
         header, old_header = obj(card.get("header")), obj(data.get("cardHeader"))
         header = obj(header.get("property")) or header
-        title = content(header.get("title") or old_header.get("mainTitle") or old_header.get("title"))
-        subtitle = content(header.get("subtitle") or old_header.get("subtitle"))
+        title = card_text(header.get("title") or old_header.get("mainTitle") or old_header.get("title"))
+        subtitle = card_text(header.get("subtitle") or old_header.get("subtitle"))
         i18n = obj(card.get("i18n_elements"))
         new_body = obj(obj(card.get("newBody")).get("property"))
         elements = (new_body.get("elements") or obj(card.get("body")).get("elements") or card.get("elements")

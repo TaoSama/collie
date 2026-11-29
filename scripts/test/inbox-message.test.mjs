@@ -204,3 +204,27 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
   assert.doesNotMatch(html, /href="javascript:|<img src=x/);
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
+
+test("renders Card 2.0 panels and fallbacks without trusting style or action metadata", () => {
+  const html = render({
+    kind: "card", title: "日报", tone: "turquoise", nodes: [
+      { kind: "panel", background: "blue-50", border: "blue-200", children: [
+        { kind: "list", children: [{ kind: "item", text: "进度" }] },
+      ] },
+      { kind: "disclosure", text: "展开", expanded_title: "收起", expanded: true,
+        children: [{ kind: "text", text: "内容" }] },
+      { kind: "button", text: "有回调", action: "a", sig: "signed", confirm_title: '<确认>' },
+      { kind: "button", text: "缺回调", disabled: true },
+      { kind: "panel", background: 'red" onclick="run()' },
+      { kind: "image", url: "/api/inbox/media?id=a&key=b" },
+    ],
+  });
+  assert.match(html, /data-tone="turquoise"/);
+  assert.match(html, /data-im-background data-im-border .*--im-background:var\(--im-color-blue\)/);
+  assert.match(html, /<ul><li>进度<\/li><\/ul>/);
+  assert.match(html, /<details class="im-disclosure" open>\s*<summary>.*展开.*收起.*<\/summary>/);
+  assert.match(html, /data-im-confirm-title="&lt;确认&gt;"/);
+  assert.match(html, /disabled>缺回调<\/button><small>需在飞书中操作/);
+  assert.match(html, /<figcaption class="im-note" hidden>图片暂不可用/);
+  assert.doesNotMatch(html, /onclick=/);
+});

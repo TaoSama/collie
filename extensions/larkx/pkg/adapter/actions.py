@@ -2,26 +2,17 @@
 import json
 import logging
 import time
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
 import message_view
+from card_view import allowed_action_url
 
 log = logging.getLogger("larkx")
 
 ACTION_POST, ACTION_GET = 2, 1
 CAL_REPLY = {"accept": 1, "decline": 2, "tentative": 3}
 CAL_STATUS = {1: "needs_action", 2: "accept", 3: "tentative", 4: "decline", 5: "removed"}
-ALLOWED_ACTION_HOSTS = (".feishu.cn", ".larksuite.com", ".larkoffice.com")
 CARD_REFRESH_WAITS = (0.35, 0.65, 0.9)
-
-
-def allowed_action_url(raw):
-    try:
-        u = urlparse(raw or "")
-    except ValueError:
-        return False
-    host = (u.hostname or "").lower()
-    return u.scheme == "https" and any(host.endswith(s) for s in ALLOWED_ACTION_HOSTS)
 
 
 def primary_calendar_id(adapter):
@@ -243,11 +234,13 @@ def _trigger_card(adapter, chat_id, message_id, action_id, value, extra_params):
     }
     if method == ACTION_POST:
         resp = requests.post(url, headers=headers, cookies=auth.cookies,
-                             json={"common": common, "action": action_body}, timeout=12)
+                             json={"common": common, "action": action_body}, timeout=12, allow_redirects=False)
     else:
         qs = urlencode({**common, **action_body})
         sep = "&" if "?" in url else "?"
-        resp = requests.get(url + (sep + qs if qs else ""), headers=headers, cookies=auth.cookies, timeout=12)
+        resp = requests.get(url + (sep + qs if qs else ""), headers=headers, cookies=auth.cookies, timeout=12, allow_redirects=False)
+    if 300 <= resp.status_code < 400:
+        raise ValueError("需在飞书中操作")
     resp.raise_for_status()
 
     toast = ""
