@@ -22,14 +22,16 @@ import (
 // the page asks the hub. The browser never reaches the chat app's CDN.
 
 const (
-	avatarFresh   = 24 * time.Hour
-	avatarMost    = 1 << 20
-	avatarTimeout = 10 * time.Second
+	avatarFresh       = 24 * time.Hour
+	avatarMost        = 1 << 20
+	avatarTimeout     = 10 * time.Second
+	avatarShards      = 16
+	avatarClientCache = "private, max-age=300"
 )
 
 var (
 	avatarClient = &http.Client{Timeout: avatarTimeout}
-	avatarMu     sync.Mutex // one fetch at a time: a list asks for many at once
+	avatarMu     [avatarShards]sync.Mutex
 )
 
 func avatarDir() string { return filepath.Join(collieDir(), "cache", "avatars") }
@@ -62,15 +64,27 @@ func avatarURL(m *ExtManifest, raw string) (string, error) {
 	return u.String(), nil
 }
 
+func avatarBucket(key string) byte {
+	first := key[0]
+	if first >= 'a' {
+		return first - 'a' + 10
+	}
+	return first - '0'
+}
+
 // avatarFile is the picture on disk, fetched again once a day; an old copy
 // stands in when the fetch fails.
 func avatarFile(raw string) (string, error) {
-	path := filepath.Join(avatarDir(), avatarKey(raw))
+	key := avatarKey(raw)
+	path := filepath.Join(avatarDir(), key)
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
 		return path, nil
 	}
-	avatarMu.Lock()
-	defer avatarMu.Unlock()
+	// Deduplicate a URL and allow other pictures to load concurrently. Using
+	// hash shards also bounds how many cold CDN requests can run at once.
+	mu := &avatarMu[avatarBucket(key)]
+	mu.Lock()
+	defer mu.Unlock()
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
 		return path, nil // fetched while this one waited
 	}
@@ -139,7 +153,7 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-	w.Header().Set("Cache-Control", "private, max-age=86400")
+	cacheExtResponse(w.Header(), avatarClientCache)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	http.ServeFile(w, r, path)
 }
@@ -272,23 +286,16 @@ func (s *Server) extAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	b, typ, _ := s.ext.wechatAvatar()
+	b, typ, avatarURL := s.ext.wechatAvatar()
 	if len(b) == 0 {
 		http.NotFound(w, r)
 		return
 	}
 	hdr := w.Header()
-	hdr.Set("Content-Type", typ)
-	if r.URL.Query().Get("v") != "" {
-		hdr.Set("Cache-Control", "private, max-age=31536000, immutable")
-	} else {
-		hdr.Set("Cache-Control", "private, no-cache")
-	}
 	hdr.Set("X-Content-Type-Options", "nosniff")
 	hdr.Set("Content-Security-Policy", "default-src 'none'")
-	if _, err := w.Write(b); err != nil {
-		log.Printf("ext %s: avatar: %v", r.PathValue("id"), err)
-	}
+	_, version, _ := strings.Cut(avatarURL, "?v=")
+	serveExtAsset(w, r, typ, version, b)
 }
 
 func (s *Server) extSetAvatar(w http.ResponseWriter, r *http.Request) {

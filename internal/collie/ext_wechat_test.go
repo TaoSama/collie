@@ -285,7 +285,11 @@ func TestWeChatCustomAvatar(t *testing.T) {
 		t.Fatalf("replace jpeg avatar: %d %+v", w.Code, replaced)
 	}
 	checkAvatar(replaced.AvatarURL)
-	if w := do("GET", replaced.AvatarURL, nil); w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" {
+	if w := do("GET", uploaded.AvatarURL, nil); w.Code != 200 || w.Header().Get("Cache-Control") != privateRevalidate {
+		t.Fatalf("old avatar URL: %d %s", w.Code, w.Header().Get("Cache-Control"))
+	}
+	if w := do("GET", replaced.AvatarURL, nil); w.Code != 200 || w.Header().Get("Content-Type") != "image/jpeg" ||
+		w.Header().Get("Cache-Control") != privateImmutable || w.Header().Get("ETag") == "" {
 		t.Fatalf("GET replaced avatar: %d %s", w.Code, w.Header().Get("Content-Type"))
 	}
 

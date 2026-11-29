@@ -88,7 +88,7 @@ func (s *Server) extList(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Lock()
 	set := s.sup.st.Settings
 	s.sup.mu.Unlock()
-	writeJSON(w, 200, map[string]any{
+	writeExtView(w, r, map[string]any{
 		"extensions": s.ext.views(), "machines": ms,
 		"webhook_cleanup": s.ext.gitHubWebhookFailures(""),
 		"trigger":         set.ExtTrigger, "footer": set.ExtFooter,
@@ -100,7 +100,12 @@ func (s *Server) extHeaderStatus(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	fresh := q.Get("fresh") == "1" || (q.Has("fresh") && q.Get("fresh") == "")
 	slots := s.ext.headerStatuses(r.Context(), strings.TrimSpace(q.Get("model")), fresh)
-	writeJSON(w, 200, map[string]any{"slots": slots})
+	if q.Has("fresh") {
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, http.StatusOK, map[string]any{"slots": slots})
+		return
+	}
+	writeExtView(w, r, map[string]any{"slots": slots})
 }
 
 func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
@@ -282,7 +287,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeJSON(w, 200, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "channels": s.ext.inboxItemChannels(r.Context())})
+	writeExtView(w, r, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "channels": s.ext.inboxItemChannels(r.Context())})
 }
 
 // hiddenInInbox: folded in the chat app, or caught by a rule switched on.
