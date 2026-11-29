@@ -1,6 +1,9 @@
 package collie
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestStartupChatWindow(t *testing.T) {
 	entries := make([]*Entry, 40)
@@ -25,5 +28,19 @@ func TestStartupChatWindow(t *testing.T) {
 
 	if start := startupChatStart(entries[:10]); start != 0 {
 		t.Fatalf("short conversation: start = %d, want 0", start)
+	}
+}
+
+func TestStartupChatWindowLimitsLargeEntries(t *testing.T) {
+	entries := make([]*Entry, 6)
+	for i := range entries {
+		entries[i] = &Entry{Role: "user", Thread: mainThread, Text: strings.Repeat("x", 20<<10)}
+	}
+	if start := startupChatStart(entries); start != 3 {
+		t.Fatalf("large entries: start = %d, want 3", start)
+	}
+	entries[5].Text = strings.Repeat("x", 100<<10)
+	if start := startupChatStart(entries); start != 5 {
+		t.Fatalf("one oversized latest message: start = %d, want 5", start)
 	}
 }

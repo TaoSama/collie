@@ -470,7 +470,8 @@
   });
 
   // ───────────────────────────── live state
-  let state = { ok: false, agents: [], shells: [] };
+  const initialPaneState = { ok: false, agents: [], shells: [] };
+  let state = initialPaneState;
   let localState = state;     // this hub's own; state adds the other hubs'
   function tagState(s, h, online, routerPane) {
     const k = h.key;
@@ -890,9 +891,10 @@
     renderSessions();
 
     const online = machines.filter((m) => m.local ? state.ok : m.online).length;
-    $("#conn").className = "conn " + (online ? "on" : "off");
-    $("#herdr-status").textContent = !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${state.agents.length} 个 agent`;
-    if (!state.ok && state.error) $("#herdr-status").title = state.error;
+    const waiting = localState === initialPaneState;
+    $("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    $("#herdr-status").textContent = waiting ? "正在同步电脑…" : !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${state.agents.length} 个 agent`;
+    $("#herdr-status").title = !state.ok && state.error ? state.error : "";
     if (view !== "file") document.title = blocked.length ? `(${blocked.length}) Collie` : "Collie";
 
     const r = sup.router || {};
@@ -8826,7 +8828,7 @@
     }
   });
 
-  let streamOpenSeq = 0;
+  let streamOpenSeq = 0, termRetryButton = null;
   function openStream(restore = null) {
     const seq = ++streamOpenSeq, id = current;
     applyMode();
@@ -8837,7 +8839,19 @@
         loadTermScript().then(() => {
           if (streamOpenSeq === seq) openStream(restore);
         }).catch((err) => {
-          if (streamOpenSeq === seq) toast(err.message, "attn");
+          if (streamOpenSeq !== seq) return;
+          toast(err.message, "attn");
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "btn small";
+          retry.textContent = "重新加载终端";
+          retry.onclick = () => {
+            retry.remove();
+            termRetryButton = null;
+            if (streamOpenSeq === seq) openStream(restore);
+          };
+          $("#screen").append(retry);
+          termRetryButton = retry;
         });
         return;
       }
@@ -8871,6 +8885,8 @@
   }
   function closeStream() {
     streamOpenSeq++;
+    termRetryButton?.remove();
+    termRetryButton = null;
     if (typeof restoreScreenSize === "function") restoreScreenSize(false, true);
     stream?.close(); stream = null; setPaneRetry(false); term?.blur();
     resetEarlier($("#thread"), null);
@@ -12631,7 +12647,7 @@
   // Bump SNAP_VERSION when what saveSnap stores changes shape.
   const SNAP_KEY = "snap", SNAP_VERSION = 1, SNAP_ENTRIES = 80;
   function saveSnap() {
-    if (!booted || $("#app").hidden) return;
+    if (!booted || $("#app").hidden || localState === initialPaneState) return;
     const entries = sup.entries.slice(-SNAP_ENTRIES);
     store.set(SNAP_KEY, { v: SNAP_VERSION,
       sup: { ...sup, read: superRead.read, entries, earlier: sup.earlier || entries.length < sup.entries.length },

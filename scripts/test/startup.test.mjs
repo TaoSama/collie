@@ -111,3 +111,24 @@ test("the terminal script is shared across callers and can be retried after fail
   await retry;
   assert.equal(load(), retry);
 });
+
+test("an early page hide preserves the previous snapshot until devices are known", () => {
+  const start = app.indexOf("  const SNAP_KEY = ");
+  const finish = app.indexOf("  function loadSnap()", start);
+  assert.ok(start >= 0 && finish > start);
+  const writes = [];
+  const empty = { ok: false, agents: [], shells: [] };
+  const context = vm.createContext({
+    initialPaneState: empty, localState: empty, booted: true,
+    $: () => ({ hidden: false }), sup: { entries: [] }, superRead: { read: null },
+    remote: new Map(), ext: [], hist: [], marks: {}, autoData: {},
+    store: { set: (key, data) => writes.push({ key, data }) },
+  });
+  const save = vm.runInContext(app.slice(start, finish) + "\nsaveSnap;", context);
+  save();
+  assert.equal(writes.length, 0);
+  const cached = { ok: true, agents: [{ name: "last seen" }], shells: [] };
+  context.localState = cached;
+  save();
+  assert.equal(writes[0].data.local, cached);
+});
