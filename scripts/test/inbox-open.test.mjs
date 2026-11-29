@@ -9,7 +9,10 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
+  let messages = null;
+  const unreadButton = {};
   const context = {
+    CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
     autoTab: "inbox",
@@ -21,7 +24,13 @@ function fixture(ids = ["one", "two"]) {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
       return new Promise((resolve, reject) => reads.push({ path, resolve, reject }));
     },
-    $: () => ({ addEventListener() {} }),
+    $: (selector) => {
+      if (selector === "#inbox-detail .lark-topic-feed") return messages?.classList.contains("lark-topic-feed") ? messages : null;
+      if (selector === "#inbox-detail .conv-msgs") return messages;
+      if (selector === "#inbox-detail [data-conv-jump-unread]") return unreadButton;
+      if (selector === "#auto-body") return { addEventListener() {} };
+      return null;
+    },
     fetchAuto: async () => {},
     requestAnimationFrame: (fn) => frames.push(fn),
     narrow: () => false,
@@ -32,16 +41,23 @@ function fixture(ids = ["one", "two"]) {
   const run = vm.runInNewContext([
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",
+    section("  function switchInboxTopic(", "  // 收件箱's channel"),
+    "const topicHooks = {",
+    section("    topicChanged: (", "    topicBack:"),
+    "};",
+    section("  function captureInboxTopicFeed(", "  function bindConvMsgs("),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  let inboxLoading =", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxTopicFeed, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, seen, writes, frames, canceled };
+  return { ...run, convs, draws, detail, reads, seen, writes, frames, canceled, unreadButton,
+    showMessages: (element) => { messages = element; },
+  };
 }
 
 test("opening a conversation cancels its delayed inbox read", async () => {
@@ -171,4 +187,68 @@ test("forgetting an extension drops its selected detail and ignores a late reply
   assert.equal(f.draws.at(-1).id, "");
   f.openInboxConv("larkx:one");
   assert.equal(f.draws.at(-1).detail, null);
+});
+
+
+function messageList({ topic = false, top = 0, anchorTop = 2400 } = {}) {
+  const height = 4000, viewport = 600;
+  const scroller = {
+    scrollHeight: height,
+    clientHeight: viewport,
+    offsetTop: 0,
+    get scrollTop() { return top; },
+    set scrollTop(value) { top = Math.max(0, Math.min(value, height - viewport)); },
+    classList: { contains: (name) => topic && name === "lark-topic-feed" },
+    getBoundingClientRect: () => ({ top: 0 }),
+  };
+  const anchor = {
+    dataset: { msgId: "sample" },
+    offsetTop: anchorTop,
+    getBoundingClientRect: () => ({ top: anchorTop - top, bottom: anchorTop - top + 100 }),
+  };
+  scroller.children = [anchor];
+  scroller.querySelector = (selector) => selector === (topic ? '[data-msg-id="sample"]' : "[data-unread-anchor]") ? anchor : null;
+  return scroller;
+}
+
+test("opening an unread ordinary conversation shows the latest message and the unread jump button", async () => {
+  const f = fixture();
+  f.convs[0].unread = 1;
+  f.openInboxConv("one");
+  const loaded = f.loaded();
+  f.reads[0].resolve(f.detail(0, "history"));
+  await loaded;
+
+  const msgs = messageList();
+  f.showMessages(msgs);
+  f.placeInboxMessages(msgs, {}, { top: 0 });
+  f.syncConvJumps();
+  assert.equal(msgs.scrollTop, msgs.scrollHeight - msgs.clientHeight);
+  assert.equal(f.unreadButton.hidden, false);
+});
+
+test("returning to a read topic feed restores its anchor through a parent redraw", async () => {
+  const f = fixture();
+  f.openInboxConv("one");
+  const loaded = f.loaded();
+  f.reads[0].resolve(f.detail(0, "history", true));
+  await loaded;
+
+  f.showMessages(messageList({ topic: true, top: 2350 }));
+  f.topicChanged("thread", false);
+  const detail = messageList();
+  f.showMessages(detail);
+  f.placeInboxMessages(detail, { topicRoot: true }, { top: 2350 });
+  assert.equal(detail.scrollTop, 0);
+
+  f.topicChanged("", true);
+  const parent = messageList({ topic: true });
+  f.showMessages(parent);
+  f.placeInboxMessages(parent, {}, { atBottom: true, top: 0 });
+  assert.equal(parent.scrollTop, 2350);
+
+  const previous = f.captureInboxTopicFeed(parent);
+  const refreshed = messageList({ topic: true, anchorTop: 2560 });
+  f.placeInboxMessages(refreshed, {}, { feed: previous, top: parent.scrollTop });
+  assert.equal(refreshed.scrollTop, 2510);
 });

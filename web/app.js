@@ -3831,8 +3831,9 @@
     return Math.max(0, anchor.offsetTop - msgs.offsetTop - 12);
   }
   function placeInboxMessages(msgs, opts, previous) {
+    const topicFeed = msgs.classList.contains("lark-topic-feed");
     const returning = !opts.topicRoot && inboxParentScroll;
-    const unread = !opts.topicRoot && inboxUnread?.jump && msgs.querySelector("[data-unread-anchor]");
+    const unread = topicFeed && inboxUnread?.jump && msgs.querySelector("[data-unread-anchor]");
     if (returning) {
       inboxParentScroll = null;
       inboxNeedTop = inboxNeedBottom = false;
@@ -3845,7 +3846,7 @@
     } else if (inboxNeedTop) {
       inboxNeedTop = false;
       msgs.scrollTop = 0;
-    } else if (previous.feed && msgs.classList.contains("lark-topic-feed")) {
+    } else if (topicFeed && previous.feed) {
       restoreInboxTopicFeed(msgs, previous.feed);
     } else if (inboxNeedBottom || previous.atBottom) {
       inboxNeedBottom = false;
@@ -4207,18 +4208,20 @@
       const dOpts = inboxDetailOpts();
       const sig = JSON.stringify([r, inboxChannel, inboxSubs, inboxQuery, inboxHelpOpen]);
       const dsig = JSON.stringify([inboxCur, inboxDetail, r?.trigger, dOpts]);
-      const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
-      const previous = {
-        atBottom: msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48,
-        top: msgs?.scrollTop || 0,
-        feed: !dOpts.topicRoot && !lockDock && (sig !== body._sig || dsig !== body._dsig || body._inboxSearchSig != null) &&
-          msgs?.classList.contains("lark-topic-feed") ? captureInboxTopicFeed(msgs) : null,
-      };
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !inboxList.tracking()) {
         drawInboxSearchRows(r, true);
         body._inboxSearchSig = sig;
       }
-      if ((sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking()) {
+      const redrawList = (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking();
+      const detailToRedraw = !redrawList && dsig !== body._dsig && !lockDock && $("#inbox-detail");
+      if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
+      const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
+      const previousScroll = {
+        atBottom: msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48,
+        top: msgs?.scrollTop || 0,
+        feed: !dOpts.topicRoot && msgs?.classList.contains("lark-topic-feed") ? captureInboxTopicFeed(msgs) : null,
+      };
+      if (redrawList) {
         // The list keeps its place while it shows the same channel, filter and query.
         const place = JSON.stringify([inboxChannel, inboxSubs[inboxChannel], inboxQuery]);
         const listTop = body._place === place ? body.querySelector(".inbox-list")?.scrollTop || 0 : 0;
@@ -4243,22 +4246,22 @@
           const row = on.parentElement;
           if (row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, on.offsetLeft - row.offsetLeft - 8);
         }
-      } else if (dsig !== body._dsig && $("#inbox-detail") && !lockDock) {
+      } else {
         // Selecting a row only changes the selection and detail. Keep the list
         // nodes so opening a conversation does not reparse every other row.
         body.querySelector(".inbox-split")?.classList.toggle("has-cur", !!inboxCur);
-        const previous = body.querySelector(".inbox-row.sel");
-        if (previous?.dataset.conv !== inboxCur) {
-          previous?.classList.remove("sel");
+        const selected = body.querySelector(".inbox-row.sel");
+        if (selected?.dataset.conv !== inboxCur) {
+          selected?.classList.remove("sel");
           body.querySelector(`#inbox-rows [data-conv="${CSS.escape(inboxCur)}"]`)?.classList.add("sel");
         }
         body._dsig = dsig;
-        $("#inbox-detail").innerHTML = collieExt.detailHTML(inboxCur, inboxDetail, r?.trigger, dOpts);
-      } else { if (restore) restoreSimpleScroll(body, restore); return; }
+        detailToRedraw.innerHTML = collieExt.detailHTML(inboxCur, inboxDetail, r?.trigger, dOpts);
+      }
       body._conv = inboxCur;
       const m2 = body.querySelector(".conv-msgs");
       if (m2) {
-        placeInboxMessages(m2, dOpts, previous);
+        placeInboxMessages(m2, dOpts, previousScroll);
         bindConvMsgs();
       }
       bindInboxComposer();
