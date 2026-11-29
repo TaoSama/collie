@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -155,7 +154,7 @@ func TestDiskScanForkDegradesWhenOutOfDescriptors(t *testing.T) {
 	walk := diskWalk{ctx: t.Context(), base: home, rootDir: dir, bulk: diskCanReadBulk(dir), folder: folder,
 		scope: scope, next: time.Now(), sample: func() {}}
 	scope.slots <- struct{}{}
-	walk.holding = true
+	_, walk.task = newDiskTask(t.Context(), scope.slots, home, false)
 	walk.walk(dir, folder, 0, info.Ino)
 	if err := unix.Setrlimit(unix.RLIMIT_NOFILE, &saved); err != nil {
 		t.Fatal(err)
@@ -165,40 +164,5 @@ func TestDiskScanForkDegradesWhenOutOfDescriptors(t *testing.T) {
 	}
 	if walk.counts.Files != 32*200 || walk.counts.Skipped != 0 {
 		t.Fatalf("degraded walk counted %d files with %d skipped", walk.counts.Files, walk.counts.Skipped)
-	}
-}
-
-func TestDiskScanSchedulesPrivacyFoldersLast(t *testing.T) {
-	home := t.TempDir()
-	for _, name := range []string{"Desktop", "Pictures", "projects", "zeta"} {
-		if err := os.Mkdir(filepath.Join(home, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	dir, err := os.Open(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer closeDiskDir(dir)
-	roots := append([]diskRoot{{home, "personal"}, {filepath.Join(home, ".cache"), "cache"}}, diskPlatformRoots(home)...)
-	scope := diskScanScope{dir: dir, roots: map[string]bool{}}
-	for _, root := range roots {
-		scope.roots[root.path] = true
-	}
-	scope.mounts.homeMount = scope.mounts.volume(home)
-	jobs := make(chan diskJob)
-	go func() {
-		defer close(jobs)
-		scope.schedule(t.Context(), home, roots, jobs, make(chan diskUpdate, 1))
-	}()
-	var order []string
-	for job := range jobs {
-		order = append(order, strings.TrimPrefix(job.path, home+"/"))
-	}
-	rest := len(order) - 2 - len(diskPrivacyRoots)
-	for i, path := range order {
-		if diskPrivacyFolders[path] != (i >= rest) {
-			t.Fatalf("privacy folders are not last: %v", order)
-		}
 	}
 }

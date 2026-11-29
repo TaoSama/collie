@@ -14,8 +14,6 @@ func diskCanReadBulk(*os.File) bool { return false }
 
 func diskDataless(*unix.Stat_t) bool { return false }
 
-func diskPrivacyPath(_, _ string) bool { return false }
-
 func diskPlatformRoots(string) []diskRoot { return nil }
 
 func diskDirAtPath(_, _ *os.File, _ string) bool { return false }

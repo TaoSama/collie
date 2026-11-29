@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"log"
 	"os"
 	"slices"
@@ -41,7 +42,7 @@ func diskSlotsForLimit(limit uint64) int {
 // The helper gets its own root descriptor because an abandoned helper can
 // outlive the job that opened the root.
 func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, inode uint64) bool {
-	if w.scope.forkOff.Load() {
+	if w.scope.forkOff.Load() || w.ctx.Err() != nil || w.task == nil {
 		return false
 	}
 	select {
@@ -51,15 +52,19 @@ func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, ino
 	}
 	root, err := diskDupDir(w.rootDir)
 	if err != nil {
+		if errors.Is(err, unix.EMFILE) {
+			w.scope.forkOff.Store(true)
+		}
 		<-w.scope.slots
 		return false
 	}
-	ctx, task := newDiskTask(w.ctx, folder.Path)
+	ctx, task := newDiskTask(w.ctx, w.scope.slots, folder.Path, folder.private)
 	task.folder, task.done, task.entry = folder, make(chan diskReport, 1), folder.diskEntry
+	w.jobTask().track(task)
 	parent.forks = append(parent.forks, task)
 	helper := &diskWalk{
 		ctx: ctx, scope: w.scope, job: w.job, rootDir: root, base: w.base, bulk: w.bulk,
-		folder: folder, task: task, holding: true, next: time.Now().Add(diskWorkerTick),
+		folder: folder, task: task, next: time.Now().Add(diskWorkerTick),
 	}
 	helper.sample = func() { task.publish(helper.folder.entry(), helper.progress()) }
 	go func() {
@@ -71,6 +76,13 @@ func (w *diskWalk) fork(dir *os.File, parent, folder *diskFolder, depth int, ino
 		task.done <- helper.counts
 	}()
 	return true
+}
+
+func (w *diskWalk) jobTask() *diskTask {
+	if w.task.job != nil {
+		return w.task.job
+	}
+	return w.task
 }
 
 func diskDupDir(dir *os.File) (*os.File, error) {
@@ -85,26 +97,29 @@ func diskDupDir(dir *os.File) (*os.File, error) {
 // join collects the forked children of folder. The caller gives up its slot
 // while it waits, which keeps the number of running walkers bounded, and
 // keeps sampling so progress does not stall behind a large fork. A fork that
-// stops making progress keeps its partial totals and is marked unreadable.
+// stops making progress is abandoned with its partial totals.
 func (w *diskWalk) join(folder *diskFolder, depth int) {
 	if len(folder.forks) == 0 {
 		return
 	}
 	w.release()
 	for len(folder.forks) > 0 {
-		fork := folder.forks[0]
 		select {
-		case counts := <-fork.done:
+		case counts := <-folder.forks[0].done:
+			fork := folder.forks[0]
 			folder.forks = folder.forks[1:]
 			w.counts.merge(counts)
 			folder.collect(fork.folder.entry(), fork.folder.private, depth)
 		case <-time.After(time.Until(w.next)):
 			w.tick()
-			if entry, counts, ok := fork.abandonStalled(w.ctx, fork.folder.private); ok {
-				folder.forks = folder.forks[1:]
-				w.counts.merge(counts)
-				folder.collect(entry, fork.folder.private, depth)
-			}
+			folder.forks = slices.DeleteFunc(folder.forks, func(fork *diskTask) bool {
+				entry, counts, ok := fork.abandonStalled(w.scope.canceled())
+				if ok {
+					w.counts.merge(counts)
+					folder.collect(entry, fork.folder.private, depth)
+				}
+				return ok
+			})
 		}
 	}
 	w.acquire()
