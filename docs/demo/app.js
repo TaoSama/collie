@@ -508,7 +508,7 @@
     let r = remote.get(h.key);
     if (!r) { r = { state: tagState({}, h, false) }; remote.set(h.key, r); }
     r.es?.close();
-    const es = r.es = openES("/api/events", h);
+    const es = r.es = openES("/api/events?workers=summary", h);
     let gone;
     // Older hubs identify their Router by pane ID in the super snapshot.
     es.addEventListener("super", (e) => {
@@ -549,7 +549,7 @@
   let current = null;  // pane id when view === "pane"
 
   function connect() {
-    const ev = new EventSource("/api/events");
+    const ev = new EventSource("/api/events?workers=summary");
     ev.addEventListener("super", (e) => {
       const previous = superRead.read;
       const follow = view === "collie" && superAtBottom();
@@ -12831,7 +12831,7 @@
       if (view === "pane") renderHead();
       if (view === "collie") renderSuper();
     }).catch((err) => console.warn("loading startup device state:", err));
-    const [ses, su] = await Promise.allSettled([api("/api/session"), api(compactStartup ? "/api/super?startup=1" : "/api/super")]);
+    const [ses, su] = await Promise.allSettled([api("/api/session"), api("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""))]);
     if (signing !== signOutVersion) return;
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;

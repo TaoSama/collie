@@ -116,6 +116,39 @@ type superView struct {
 	Follow *followView `json:"follow,omitempty"`
 }
 
+// workerSummary is the worker data needed by the browser for status badges,
+// task and history links, and the session's model and alias.
+// Keep these fields in sync with the browser's sup.workers reads.
+type workerSummary struct {
+	Name      string     `json:"name"`
+	Kind      string     `json:"kind"`
+	Status    string     `json:"status"`
+	CreatedAt time.Time  `json:"created_at"`
+	Ended     bool       `json:"ended,omitempty"`
+	Session   string     `json:"session,omitempty"`
+	Alias     *string    `json:"alias,omitempty"`
+	Run       *[2]string `json:"run,omitempty"`
+}
+
+// wireView keeps the existing complete worker records for API clients and
+// omits task prompts and reports from the browser's snapshots and events.
+func (v superView) wireView(summary bool) any {
+	if !summary {
+		return v
+	}
+	workers := make([]workerSummary, 0, len(v.Workers))
+	for _, w := range v.Workers {
+		workers = append(workers, workerSummary{
+			Name: w.Name, Kind: w.Kind, Status: w.Status, CreatedAt: w.CreatedAt,
+			Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
+		})
+	}
+	return struct {
+		superView
+		Workers []workerSummary `json:"workers"`
+	}{superView: v, Workers: workers}
+}
+
 type followView struct {
 	Next     time.Time `json:"next"`
 	NextText string    `json:"next_text"` // what it will look at then
@@ -239,7 +272,9 @@ func startupChatStart(entries []*Entry) int {
 }
 
 func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.superStateWindow(r.Context(), r.URL.Query().Get("startup") == "1"))
+	query := r.URL.Query()
+	view := s.superStateWindow(r.Context(), query.Get("startup") == "1")
+	writeJSON(w, 200, view.wireView(query.Get("workers") == "summary"))
 }
 
 // ---------------------------------------------------------------- conversation
