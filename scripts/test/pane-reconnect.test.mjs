@@ -11,7 +11,7 @@ function section(from, to) {
 }
 const msg = (text) => ({ kind: "assistant", text });
 
-function fixture({ mode = "chat", random = 0.5, loadPage = async () => ({ messages: [msg("older")], earlier: 0, generation: "one" }) } = {}) {
+function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async () => ({ messages: [msg("older")], earlier: 0, generation: "one" }) } = {}) {
   const sources = [], timers = new Map(), shown = [], events = new EventTarget();
   const document = Object.assign(new EventTarget(), { hidden: false });
   const nodes = { "#pane-reconnect": { textContent: "" }, "#thread": {}, "#gone": { hidden: true } };
@@ -24,24 +24,26 @@ function fixture({ mode = "chat", random = 0.5, loadPage = async () => ({ messag
     }
   }
   const runtime = vm.runInNewContext([
-    "let stream = null, current = 'A', term = null, view = 'pane';",
+    "let stream = null, current = 'A', term = null, view = 'pane'; function ensureTerm() { term = { blur() {} }; }",
     section("  const PANE_RETRY_START_MS", "  function drawScreen("),
+    "function drawScreen(frame) { if (term) paintScreenFrame(frame); return frame; }",
     section("  function openChat(", "  // Threads on a"),
     section("  function applyPatch(", "  // What you sent shows"),
     section("  const earlierCursor =", "  // Any conversation scrolled"),
     "({ open: () => openStream(), replace: () => openStream(), load: () => loadEarlier($('#thread')), switchTo(id) { closeStream(); resetChat(); current = id; openStream(); } })",
   ].join("\n"), {
     $: (s) => nodes[s], document, addEventListener: events.addEventListener.bind(events),
-    window: { Terminal: class {} },
+    window: terminalLoad ? {} : { Terminal: class {} },
+    loadTermScript: () => terminalLoad,
     navigator: { onLine: true }, Math: Object.assign(Object.create(Math), { random: () => random }),
-    curMode: () => mode, applyMode() {}, ensureTerm() {}, primeThread() {}, keepThread() {},
+    curMode: () => mode, applyMode() {}, primeThread() {}, keepThread() {},
     withSending: (_, msgs) => msgs,
     directOf: () => null, probeDirect: async () => null,
     find: () => ({ machine: "test-computer" }),
     openES: (url) => new Source(url), paneURL: (id, part) => `/${id}/${part}`,
     wheelOut: { drop() {} }, wheelUp: { home() {}, forget() {} },
     drawThread: (msgs) => shown.push(Array.from(msgs, (m) => m.text)),
-    drawLog: (log) => shown.push(log), drawScreen: (f) => shown.push(f.text),
+    drawLog: (log) => shown.push(log), paintScreenFrame: (f) => shown.push(f.text),
     drawLive() {}, drawFallback: (log) => shown.push(log),
     resetChat() { nodes["#thread"]._msgs = null; shown.push([]); },
     scroller: () => nodes["#thread"], toast() {},
@@ -141,6 +143,20 @@ test("screen and log keep their frame through a disconnect and wake immediately 
     assert.deepEqual(f.shown, ["last terminal frame", "new terminal frame"]);
     assert.equal(f.nodes["#pane-reconnect"].textContent, "");
   }
+});
+
+test("screen receives frames before xterm loads and paints the latest buffered frame", async () => {
+  let finishLoading;
+  const terminalLoad = new Promise((resolve) => { finishLoading = resolve; });
+  const f = fixture({ mode: "screen", terminalLoad });
+  f.sources[0].emit("frame", { text: "first frame" });
+  f.sources[0].emit("frame", { text: "newest frame" });
+  assert.deepEqual(f.shown, []);
+  finishLoading();
+  await terminalLoad;
+  assert.deepEqual(f.shown, ["newest frame"]);
+  f.sources[0].emit("frame", { text: "live frame" });
+  assert.deepEqual(f.shown, ["newest frame", "live frame"]);
 });
 
 test("rapid A → B → A cancels retries and discards stale events even on the same pane", () => {

@@ -139,22 +139,32 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 			if resized {
 				lastSize = rsz
 			}
-			// Refresh pane dimensions/metadata on the first frame, after a
-			// resize lease ends, and while idle — never mid-scroll, where two
-			// extra RPCs add tail latency.
-			if sizeAt.IsZero() || (wasResized && !resized) || (!active && time.Since(sizeAt) > 3*time.Second) {
+			// The text, dimensions and metadata are independent reads. A slow
+			// herdr round trip should only delay the frame once.
+			hedge := time.Duration(0)
+			if active {
+				hedge = 6 * time.Millisecond
+			}
+			refreshMeta := sizeAt.IsZero() || (wasResized && !resized) || (!active && time.Since(sizeAt) > 3*time.Second)
+			var reads sync.WaitGroup
+			if refreshMeta {
 				if !resized {
-					if sz, e := s.herdr.PaneSize(ctx, id); e == nil {
-						lastSize = sz
-					}
+					reads.Go(func() {
+						if sz, e := s.herdr.PaneSize(ctx, id); e == nil {
+							lastSize = sz
+						}
+					})
 				}
-				if p, e := s.herdr.Pane(ctx, id); e == nil {
-					wheel = paneWheel(p)
-					kind = ""
-					if p.Agent != nil {
-						kind = *p.Agent
+				reads.Go(func() {
+					if p, e := s.herdr.Pane(ctx, id); e == nil {
+						wheel = paneWheel(p)
+						kind = deref(p.Agent)
 					}
-				}
+				})
+			}
+			res, err = s.herdr.ReadFast(ctx, id, "recent", "ansi", screenLines, hedge)
+			reads.Wait()
+			if refreshMeta {
 				sizeAt = time.Now()
 			}
 			wasResized = resized
@@ -170,11 +180,6 @@ func (s *Server) streamPane(w http.ResponseWriter, r *http.Request) {
 					}
 				}(r.Context())
 			}
-			hedge := time.Duration(0)
-			if active {
-				hedge = 6 * time.Millisecond
-			}
-			res, err = s.herdr.ReadFast(ctx, id, "recent", "ansi", screenLines, hedge)
 		}
 		cancel()
 		if err != nil {

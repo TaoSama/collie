@@ -17,9 +17,9 @@ const minGzipSize = 1024
 
 var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
-// compressible lists the text types the web app loads. Event streams are left
-// alone so each event reaches the browser as it is sent.
-func compressible(ct string, diskScan bool) bool {
+// compressible selects text responses and streams with potentially large
+// frames. The writer flushes compressed streams at every frame boundary.
+func compressible(ct string, diskScan, paneChat bool) bool {
 	t, _, _ := mime.ParseMediaType(ct)
 	switch t {
 	case "application/json", "application/manifest+json", "image/svg+xml",
@@ -28,6 +28,8 @@ func compressible(ct string, diskScan bool) bool {
 	case machineReportContentType:
 		// Disk scans flush each frame and can end with a large directory tree.
 		return diskScan
+	case "text/event-stream":
+		return paneChat
 	}
 	return false
 }
@@ -46,6 +48,7 @@ func compress(h http.Handler) http.Handler {
 		g := &gzipWriter{
 			ResponseWriter: w,
 			diskScan:       path == diskScanPath || path == nodeDiskScanPath,
+			paneChat:       strings.HasPrefix(path, "/api/panes/") && strings.HasSuffix(path, "/chat"),
 		}
 		defer g.close()
 		h.ServeHTTP(g, r)
@@ -57,6 +60,7 @@ type gzipWriter struct {
 	gz       *gzip.Writer
 	decided  bool
 	diskScan bool
+	paneChat bool
 }
 
 func (g *gzipWriter) WriteHeader(code int) {
@@ -66,9 +70,12 @@ func (g *gzipWriter) WriteHeader(code int) {
 		hd.Add("Vary", "Accept-Encoding")
 		n, err := strconv.Atoi(hd.Get("Content-Length"))
 		small := err == nil && n < minGzipSize
-		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" && compressible(hd.Get("Content-Type"), g.diskScan) {
+		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" && compressible(hd.Get("Content-Type"), g.diskScan, g.paneChat) {
 			hd.Del("Content-Length")
 			hd.Set("Content-Encoding", "gzip")
+			if g.paneChat {
+				hd.Set("Cache-Control", "no-cache, no-transform")
+			}
 			// A strong ETag names the plain bytes; the gzipped ones differ.
 			if et := hd.Get("ETag"); strings.HasPrefix(et, `"`) {
 				hd.Set("ETag", "W/"+et)

@@ -8834,31 +8834,39 @@
     applyMode();
     const m = curMode();
     if (m === "chat") return openChat(id, restore);
-    if (m === "screen") {
-      if (!window.Terminal) {
-        loadTermScript().then(() => {
-          if (streamOpenSeq === seq) openStream(restore);
-        }).catch((err) => {
-          if (streamOpenSeq !== seq) return;
-          toast(err.message, "attn");
-          const retry = document.createElement("button");
-          retry.type = "button";
-          retry.className = "btn small";
-          retry.textContent = "重新加载终端";
-          retry.onclick = () => {
-            retry.remove();
-            termRetryButton = null;
-            if (streamOpenSeq === seq) openStream(restore);
-          };
-          $("#screen").append(retry);
-          termRetryButton = retry;
-        });
-        return;
-      }
+    let pendingRestore = restore && !restore.atBottom ? restore : null;
+    let bufferedFrame;
+    const mountScreen = () => {
       ensureTerm();
       if (typeof scheduleScreenResize === "function") scheduleScreenResize(0, true);
+      if (bufferedFrame) {
+        paintScreenFrame(bufferedFrame, pendingRestore);
+        bufferedFrame = null;
+        pendingRestore = null;
+      }
+    };
+    if (m === "screen") {
+      if (window.Terminal) mountScreen();
+      else loadTermScript().then(() => {
+        if (streamOpenSeq === seq) mountScreen();
+      }).catch((err) => {
+        if (streamOpenSeq !== seq) return;
+        closeStream();
+        const retrySeq = streamOpenSeq;
+        toast(err.message, "attn");
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "btn small";
+        retry.textContent = "重新加载终端";
+        retry.onclick = () => {
+          retry.remove();
+          termRetryButton = null;
+          if (streamOpenSeq === retrySeq) openStream(restore);
+        };
+        $("#screen").append(retry);
+        termRetryButton = retry;
+      });
     }
-    let pendingRestore = restore && !restore.atBottom ? restore : null;
     const part = m === "screen" ? "stream?mode=screen&diff=1" : "stream?mode=" + m;
     openPaneStream(() => {
       const d = directOf(id);
@@ -8870,9 +8878,11 @@
       if (!direct) probeDirect(id).then((got) => { if (got) reopen(); });
       listen("frame", (e) => {
         const f = JSON.parse(e.data);
-        if (m === "screen") drawScreen(f, pendingRestore);
-        else drawLog(f.text, pendingRestore);
-        pendingRestore = null;
+        if (m === "screen") {
+          const frame = drawScreen(f, pendingRestore);
+          if (!term) bufferedFrame = frame;
+        } else drawLog(f.text, pendingRestore);
+        if (!bufferedFrame) pendingRestore = null;
         ready();
       });
       listen("hist", (e) => {
@@ -8910,7 +8920,9 @@
   function drawScreen(f, restore = null) {
     sseScreenLines = window.collieScreenCache.applyFramePatch(sseScreenLines, f);
     lastSseSeq = f.seq || 0;
-    paintScreenFrame({ ...f, lines: sseScreenLines }, restore);
+    const frame = { ...f, lines: sseScreenLines };
+    paintScreenFrame(frame, restore);
+    return frame;
   }
 
   function paintScreenFrame(f, restore = null) {
