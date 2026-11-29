@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
+const shareStorage = readFileSync(new URL("../../web/share-storage.js", import.meta.url), "utf8");
+const share = readFileSync(new URL("../../web/share.js", import.meta.url), "utf8");
+const draftKey = (form, pane, machine) => JSON.stringify([form, pane, machine]);
+
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
 function section(start, end) {
   const first = app.indexOf(start);
@@ -13,7 +17,7 @@ function section(start, end) {
 const source = [
   section("  function offerReload()", "  // ───────────────────────────── other hubs"),
   section("  function bindFiles(", "  // Images a Collie message"),
-  section("  function bindComposer(", '  bindComposer($("#composer")'),
+  section("  const draftStorage =", '  bindComposer($("#composer")'),
   section('  document.addEventListener("click", (ev) => {\n    const b = ev.target.closest("[data-act=ask-reply]");', "  // How long a turn took"),
 ].join("\n");
 
@@ -41,8 +45,11 @@ const flush = () => new Promise((resolve) => setImmediate(resolve));
 const file = (name) => ({ name, type: "text/plain", size: 2 });
 const uploaded = (name) => ({ ok: true, json: async () => ({ path: "/uploads/" + name }) });
 
-function composer({ send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name) } = {}) {
+function composer({
+  send = (_, ready) => ready, upload = async (_, { body }) => uploaded(body.name), storage = new Map(), attachments = new Map(),
+} = {}) {
   const form = element(), input = element(), box = element(), picker = element(), attach = element();
+  form.id = "composer";
   const document = {
     ...element(),
     createElement: () => ({ ...element(), contains: () => false }),
@@ -58,9 +65,14 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
   const photo = defer();
   const context = vm.createContext({
     form, input, document,
-    send,
     drawFeedback() {},
     describeFeedback: () => null, feedbackContext: () => "",
+    send, console,
+    store: {
+      get: (key) => storage.get(key),
+      set: (key, value) => storage.set(key, value),
+      del: (key) => storage.delete(key),
+    },
     $: (selector) => nodes.get(selector),
     $$: (selector) => selector === "textarea" ? [input] : selector === "form.composer" ? [form] : [],
     esc: (text) => String(text),
@@ -90,10 +102,14 @@ function composer({ send = (_, ready) => ready, upload = async (_, { body }) => 
     Object.assign(context, context.window);
   }
   context.fileQuotes = context.window.collieFileQuotes;
+  vm.runInContext(shareStorage + share, context);
+  context.collieShareStorage.draftRecords = async () => [...attachments].map(([key, files]) => ({ key, files }));
+  context.collieShareStorage.putDraftFiles = async (key, files) => files.length ? attachments.set(key, files) : attachments.delete(key);
   vm.runInContext(source + "\nbindComposer(form, input, send, machineOf, null, null, scope);", context);
   form._selectDraft?.();
   return {
     input, box, form,
+    loaded: vm.runInContext("loadDraftFiles", context),
     open(id, node) { pane = id; machine = node; form._selectDraft?.(); },
     add(f) { input.emit("paste", { clipboardData: { files: [f] } }); },
     camera() { attach.emit("click"); menu.camera(); return photo; },
@@ -268,4 +284,34 @@ test("attach menu stays open on sibling scroll and repositions across keyboard r
   // Scrolling an ancestor that contains the button still closes the menu.
   for (const cb of docListeners.get("scroll") || []) cb({ target: ancestor });
   assert.equal(pop.hidden, true);
+});
+
+
+test("a fresh composer restores persisted files and text for the matching session", async () => {
+  const key = draftKey("composer", "B", "node-b");
+  const storage = new Map([["draft." + key, { text: "draft B" }]]);
+  const attachments = new Map([[key, [{ file: file("prior.pdf"), name: "prior.pdf", size: 2, path: "/old/prior.pdf" }]]]);
+  const { input, box, loaded, open } = composer({ storage, attachments });
+  await loaded;
+  assert.equal(input.value, "");
+  open("B", "node-b");
+  assert.equal(input.value, "draft B");
+  assert.match(box.innerHTML, /prior\.pdf/);
+  assert.doesNotMatch(box.innerHTML, /busy/);
+});
+
+test("undoing a share keeps the original attachment and later typing", async () => {
+  const { input, box, form, add } = composer();
+  input.value = "before";
+  input.emit("input");
+  add(file("prior.pdf"));
+  const { undo } = form._appendShare("new link", [file("new.pdf")]);
+  assert.equal(input.value, "before\n\nnew link");
+  input.value += "\nafter";
+  input.emit("input");
+  assert.equal(await undo(), true);
+  await flush();
+  assert.equal(input.value, "before\nafter");
+  assert.match(box.innerHTML, /prior\.pdf/);
+  assert.doesNotMatch(box.innerHTML, /new\.pdf/);
 });

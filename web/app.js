@@ -403,6 +403,7 @@
     dropSnap();
     $("#app").hidden = true;
     $("#login").hidden = false;
+    sharePicker.auth(false);
     setTimeout(() => $("#login-token").focus(), 50);
   }
   async function login(token) {
@@ -436,6 +437,12 @@
     await fetch("/api/logout", { method: "POST" });
     $("#app").hidden = true; // nothing left for pagehide to save
     await dropSnap(true);
+    try {
+      for (const k of Object.keys(localStorage)) if (k.startsWith("collie.draft.")) localStorage.removeItem(k);
+    } catch (err) { console.warn("clearing draft text:", err); }
+    store.del("share-targets");
+    store.del("share-recent");
+    await draftStorage.clearDraftFiles().catch((err) => console.warn("clearing draft files:", err));
     location.reload();
   });
 
@@ -1156,6 +1163,9 @@
     let h = location.hash;
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
+    const sharing = collieShare.request(h);
+    void sharePicker.sync(h);
+    if (sharing) h = narrow() ? "#/" : "#/collie";
     let next = null, id = null;
     if (h.startsWith("#/d/")) { openDecision(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
@@ -1182,7 +1192,8 @@
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
-    if (next && next !== "file") store.set("last", h);
+    if (!sharing && next && next !== "file") store.set("last", h);
+    if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) store.set("share-recent", h);
     if (decidedAt && (decidedAt.view !== next || decidedAt.id !== id)) hideDecided();
     if (next === view && id === (next === "ext" ? extCur : current)) {
       syncFile();
@@ -3058,7 +3069,7 @@
       return;
     }
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
-    if (idea) { $("#super-input").value = idea; grow($("#super-input")); $("#super-input").focus(); }
+    if (idea) { $("#super-input").value = idea; $("#super-composer")._saveDraft(); grow($("#super-input")); $("#super-input").focus(); }
     // Answering a stuck agent from here.
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;
@@ -3487,12 +3498,14 @@
     const draft = superDraft();
     draft.reply = e ? { entry: e.id || e.entry || "", who: e.who || (e.role === "user" ? "你" : "Collie"), text: e.text } : null;
     drawReply(draft);
+    $("#super-composer")._saveDraft();
     if (e) focusComposerInput($("#super-input"));
   };
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
     const draft = $(formSel)._selectDraft();
     draft.reply = q ? { entry: q.entry || "", who: q.who || "对方", text: q.text } : null;
     drawDraftQuote($(boxSel), draft);
+    $(formSel)._saveDraft();
     if (q) focusComposerInput($(inputSel));
   };
   $("#re-draft button").addEventListener("click", () => setReply(null));
@@ -5979,9 +5992,9 @@
     ].filter((r) => !(r.archived && r.rank >= RANK.done));
   }
   // [{ key, label, on, title, rows }], in the order they are listed.
-  function sideGroups(rows) {
+  function sideGroups(rows, grouping = sideView) {
     const sortRows = (list) => list.sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || x.rank - y.rank || y.t - x.t);
-    if (sideView === "status") {
+    if (grouping === "status") {
       const pinned = rows.filter((r) => r.pinned && r.bucket !== "attn");
       const rest = rows.filter((r) => !r.pinned || r.bucket === "attn");
       return [
@@ -6033,6 +6046,7 @@
     const all = sideRows().filter((r) => !isCollieArchived(r));
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
+    rememberShareTargets(all);
     const kindOf = (r) => r.bucket === "term" ? "term" : r.kind;
     const nOn = {};
     for (const r of all) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
@@ -6083,6 +6097,7 @@
     if (views._html !== viewHTML) views.innerHTML = views._html = viewHTML;
     if (bar._html !== chipsHTML) bar.innerHTML = bar._html = chipsHTML;
     bar.hidden = !chipsHTML;
+    sharePicker.refresh();
   }
   // Look up the open session again in a moment (a few times at most).
   let extSoonT = null, extSoonN = 0;
@@ -11115,7 +11130,7 @@
       return file;
     }
   }
-  function bindFiles(form, selectDraft, visibleFiles, onDraw) {
+  function bindFiles(form, selectDraft, visibleFiles, onDraw, saveFiles = () => {}) {
     const box = $(".files", form), picker = $('input[type="file"]', form);
     const draw = () => {
       const files = visibleFiles();
@@ -11131,7 +11146,7 @@
       f.abort = null;
       ctl?.abort();
     };
-    const upload = (f) => {
+    const upload = (f, draft) => {
       f.err = "";
       f.path = "";
       // An edit starts a new upload for the same destination.
@@ -11151,26 +11166,36 @@
         if (!res.ok) throw new Error(d.error || res.statusText);
         if (typeof d.path !== "string" || !d.path) throw new Error("电脑没有返回附件路径");
         if (f.abort === ctl) { f.path = d.path; seedImage(d.path, file, machine); }
-      }).catch((err) => { if (f.abort !== ctl) return; f.err = err.message; toast(`${f.name}：${err.message}`, "attn"); }).finally(draw);
+      }).catch((err) => { if (f.abort !== ctl) return; f.err = err.message; toast(`${f.name}：${err.message}`, "attn"); }).finally(() => {
+        if (draft?.files.includes(f)) saveFiles(draft);
+        draw();
+      });
     };
     // ready: every file in a message uploaded, the failed ones tried once
     // more; a retry clicked meanwhile is waited for too. Removed files stop waiting.
-    const ready = async (files) => {
-      files.filter((f) => f.err).forEach(upload);
+    const ready = async (files, draft) => {
+      files.filter((f) => f.err).forEach((f) => upload(f, draft));
       do await Promise.all(files.map((f) => f.done));
       while (files.some((f) => f.abort && !f.path && !f.err));
     };
+    const thumbnail = (file) => file.type.startsWith("image/") ? URL.createObjectURL(file) : "";
+    const restore = (draft, saved) => {
+      draft.files = saved.map((f) => ({
+        ...f, machine: draft.machine, hub: draft.hub, thumb: thumbnail(f.file),
+        orig: f.orig ? { ...f.orig, thumb: thumbnail(f.orig.file) } : undefined,
+      }));
+      for (const f of draft.files) if (!f.path && !f.err) upload(f, draft);
+    };
     const add = (list, draft) => {
-      for (const file of list) {
-        const f = {
-          file, name: file.name || "粘贴的图片.png", size: file.size,
-          thumb: file.type.startsWith("image/") ? URL.createObjectURL(file) : "",
-          machine: draft.machine, hub: draft.hub,
-        };
-        draft.files.push(f);
-        upload(f);
-      }
+      const added = list.map((file) => ({
+        file, name: file.name || "粘贴的图片.png", size: file.size, thumb: thumbnail(file),
+        machine: draft.machine, hub: draft.hub,
+      }));
+      draft.files.push(...added);
+      for (const f of added) upload(f, draft);
+      const saved = saveFiles(draft);
       draw();
+      return { added, saved };
     };
     // "+" opens a menu: a photo taken now, pictures from the gallery, any file.
     const bindPicker = (i) => {
@@ -11226,13 +11251,14 @@
           const ext = r.blob.type === "image/jpeg" ? ".jpg" : ".png";
           const name = f.orig.name.replace(/\.[^./]*$/, "") + ext;
           Object.assign(f, { file: new File([r.blob], name, { type: r.blob.type }), name, size: r.blob.size, thumb: URL.createObjectURL(r.blob) });
-          upload(f);
+          upload(f, draft);
         } else {
           // all of it undone: the picture as it came
           const o = f.orig;
           Object.assign(f, { file: o.file, name: o.name, size: o.size, thumb: o.thumb });
-          if (o.path) { cancelUpload(f); Object.assign(f, { path: o.path, err: "", done: Promise.resolve() }); } else upload(f);
+          if (o.path) { cancelUpload(f); Object.assign(f, { path: o.path, err: "", done: Promise.resolve() }); } else upload(f, draft);
         }
+        saveFiles(draft);
         draw();
         return { url: f.thumb, alt: f.name };
       });
@@ -11251,11 +11277,12 @@
         return;
       }
       const again = files[e.target.closest("[data-retry]")?.dataset.retry];
-      if (again) { upload(again); draw(); return; }
+      if (again) { upload(again, draft); saveFiles(draft); draw(); return; }
       const i = e.target.closest("[data-rm]")?.dataset.rm;
       if (i == null) return;
       const [f] = files.splice(+i, 1);
       if (f) release(f);
+      saveFiles(draft);
       draw();
     });
     const ta = $("textarea", form);
@@ -11270,7 +11297,7 @@
       if (!e.dataTransfer?.files?.length) return;
       e.preventDefault(); add([...e.dataTransfer.files], selectDraft());
     });
-    return { draw, ready, release };
+    return { add, draw, ready, release, restore };
   }
   // Until its files are up, a message being sent shows them from the box's
   // own previews, under made-up paths only this page knows; forgetLocal
@@ -11293,9 +11320,9 @@
   }
   const forgetLocal = (ps) => ps.forEach((p) => { thumbs.delete(p); thumbMeta.delete(p); });
   const attachText = (text, paths) => (text.trim() ? text.trim() + "\n\n" : "") + "附件：\n" + paths.join("\n");
-  async function withFiles(fileBox, files, text) {
+  async function withFiles(fileBox, files, text, owner) {
     if (!files.length) return text;
-    await fileBox.ready(files);
+    await fileBox.ready(files, owner);
     if (files.some((f) => f.err)) throw new Error("有文件没传上去，点 ↻ 重传或移除后再发");
     return attachText(text, files.map((f) => f.path));
   }
@@ -11335,23 +11362,48 @@
       + (rest.length ? `<span class="att">${rest.map((p) => `<a ${fileLinkAttrs(p, esc(p), esc(p))}>📎 ${esc(name(p))}</a>`).join("")}</span>` : "");
   }
 
+  const draftStorage = collieShareStorage;
+  const savedDraftFiles = new Map();
+  const loadDraftFiles = draftStorage.draftRecords().then((records) => {
+    for (const { key, files } of records) savedDraftFiles.set(key, files);
+  }).catch((err) => console.warn("restoring draft files:", err));
+  const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
+
   function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
     const drafts = new Map();
+    const keyOf = (id, node) => draftStorage.draftKey(form.id, id, node);
+    const textKey = (key) => "draft." + key;
     let active;
-    const draftFor = form._draftFor = (scopeKey, node) => {
-      const key = JSON.stringify([scopeKey, node]);
+    const saveText = (draft) => {
+      if (draft.text || draft.reply) store.set(textKey(draft.key), { text: draft.text, reply: draft.reply });
+      else store.del(textKey(draft.key));
+    };
+    const saveFiles = (draft) => {
+      const files = draft.files.map((f) => ({
+        ...fileSnapshot(f), err: f.err, edits: f.edits, orig: f.orig && fileSnapshot(f.orig),
+      }));
+      if (files.length) savedDraftFiles.set(draft.key, files);
+      else if (!savedDraftFiles.delete(draft.key)) return;
+      return draftStorage.putDraftFiles(draft.key, files).catch((err) => console.warn("saving draft files:", err));
+    };
+    const draftFor = form._draftFor = (id, node) => {
+      const key = keyOf(id, node);
       if (!drafts.has(key)) {
-        drafts.set(key, {
-          key, machine: node, hub: hubOf(node), text: drafts.size ? "" : input.value,
-          files: [], quotes: [], restored: "", pending: 0, last: Promise.resolve(),
-        });
+        const saved = store.get(textKey(key), null);
+        const draft = {
+          key, machine: node, hub: hubOf(node), text: saved?.text ?? (active ? "" : input.value), reply: saved?.reply,
+          files: [], quotes: [], restored: "", pending: 0, last: Promise.resolve(), submits: 0,
+        };
+        drafts.set(key, draft);
+        const files = savedDraftFiles.get(key);
+        if (files) fileBox?.restore(draft, files);
       }
       return drafts.get(key);
     };
     const selectDraft = form._selectDraft = () => {
       const next = draftFor(scope(), machine?.() || "");
       if (active === next) return active;
-      if (active) active.text = input.value;
+      if (active && active.text !== input.value) { active.text = input.value; saveText(active); }
       active = next;
       input.value = active.text;
       grow(input);
@@ -11360,7 +11412,7 @@
       quoteBox.draw(active);
       return active;
     };
-    const fileBox = machine && bindFiles(form, selectDraft, () => active.files);
+    const fileBox = machine && bindFiles(form, selectDraft, () => active.files, null, saveFiles);
     const quoteBox = fileQuotes.bindDraft(form, input, selectDraft, {
       name: () => describeFeedback(feedbackContext(form))?.name || "当前会话",
       changed: drawFeedback, toast, open: (q) => openFile(q.path, false, { machine: q.machine, origin: feedbackContext(form) }),
@@ -11372,10 +11424,53 @@
       if (focus) quoteBox.focus(focus);
       return true;
     };
+    form._saveDraft = () => {
+      const draft = selectDraft();
+      draft.text = input.value;
+      saveText(draft);
+    };
+    form._draftInfo = (id, node) => {
+      const key = keyOf(id, node), draft = drafts.get(key);
+      const saved = draft ?? store.get(textKey(key), null);
+      const text = !!(draft && draft === active ? input.value : saved?.text || "").trim();
+      return { text, any: text || !!saved?.reply || !!(draft?.files ?? savedDraftFiles.get(key))?.length };
+    };
+    form._appendShare = (text, files) => {
+      const draft = selectDraft(), before = input.value, submits = draft.submits;
+      const suffix = text ? (before ? "\n\n" : "") + text : "";
+      const setText = (value) => {
+        draft.text = value;
+        if (active === draft) {
+          input.value = value;
+          grow(input);
+        }
+        saveText(draft);
+      };
+      if (suffix) setText(before + suffix);
+      const { added, saved } = fileBox.add(files, draft);
+      const undo = async () => {
+        if (draft.submits !== submits) return false;
+        const value = draft === active ? input.value : draft.text;
+        if (suffix) {
+          const at = collieShare.undoPosition(value, before.length, suffix);
+          if (at >= 0) setText(value.slice(0, at) + value.slice(at + suffix.length));
+        }
+        draft.files = draft.files.filter((f) => {
+          if (!added.includes(f)) return true;
+          fileBox.release(f);
+          return false;
+        });
+        const undone = saveFiles(draft);
+        fileBox.draw();
+        await undone;
+        return true;
+      };
+      return { saved, undo };
+    };
     form._hasDraft = () => [...drafts.values()].some((draft) =>
       (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
     if (slashOf) input._slashPrefetch = bindSlash(input, slashOf);
-    input.addEventListener("input", () => grow(input));
+    input.addEventListener("input", () => { form._saveDraft(); grow(input); });
     const hint = () => { input.enterKeyHint = touchMQ.matches ? "enter" : "send"; };
     hint(); touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
@@ -11388,9 +11483,13 @@
     // and for these files. Only the same draft can take a failed message back.
     const queue = (owner, text, files, restore, quotes = []) => {
       const message = fileQuotes.format(quotes, text);
-      const ready = owner.last.then(() => withFiles(fileBox, files, message));
+      const ready = owner.last.then(() => withFiles(fileBox, files, message, owner));
       const shown = withLocalFiles(message, files);
-      const deliver = async () => send(shown.text, ready, owner, files.length > 0);
+      const deliver = async () => {
+        const sent = send(shown.text, ready, owner, files.length > 0);
+        saveText(owner);
+        return sent;
+      };
       owner.pending++;
       owner.last = Promise.all([ready, deliver()]).then(() => {
         if (files.length) files.forEach(fileBox.release);
@@ -11403,6 +11502,8 @@
           owner.text = tail.trim() ? owner.restored + "\n" + tail : owner.restored;
           owner.files = files.concat(owner.files);
           owner.quotes = quotes.concat(owner.quotes);
+          saveText(owner);
+          if (files.length) saveFiles(owner);
           if (owner === active) {
             input.value = owner.text;
             grow(input);
@@ -11423,9 +11524,12 @@
       e.preventDefault();
       const owner = selectDraft(), text = input.value, files = owner.files, quotes = owner.quotes;
       if (!text.trim() && !files.length && !quotes.length) { onEmpty?.(); return; }
+      owner.submits++;
       input.value = owner.text = owner.restored = "";
       owner.files = [];
       owner.quotes = [];
+      saveText(owner);
+      if (files.length) saveFiles(owner);
       grow(input);
       fileBox?.draw();
       quoteBox.draw(owner);
@@ -11809,6 +11913,7 @@
       navTrail.set(1, navHash);
     }
     route();
+    renderSessions();
     booted = true;
   }
   // The installed app (index.html links the manifest; the demo doesn't).
@@ -11822,7 +11927,65 @@
     navigator.serviceWorker.register("/sw.js").catch((err) => console.warn("service worker:", err));
   }
 
+  // Offline hosts stop returning their panes. Keep their last known rows in
+  // the picker so a missing connection is visible and can explain itself.
+  let knownShareTargets = store.get("share-targets", []);
+  const shareHostDown = (id) => {
+    const m = (state.machines || []).find((x) => x.id === id);
+    return m ? m.online === false || (m.local && state.ok === false) : !id && state.ok === false;
+  };
+  function rememberShareTargets(rows) {
+    if ($("#app").hidden) return;
+    const external = new Map(ext.map((e) => [e.id, e]));
+    const eligible = rows.filter((r) => r.kind && r.src !== "hist" &&
+      (r.src === "pane" || external.get(r.id)?.can_send || shareHostDown(r.machine)));
+    const panes = new Map(state.agents.map((a) => [a.pane_id, a]));
+    const fresh = eligible.map(({ id, src, name, kind, machine, cwd, surface, bucket, human, rank, t }) =>
+      ({ id, src, name, kind, machine, cwd, surface, bucket, human, rank, t: Number(t) || 0,
+        worker: src === "pane" && isWorker(panes.get(id)?.name) }));
+    const offline = knownShareTargets.filter((r) => shareHostDown(r.machine) && !fresh.some((v) => v.id === r.id && v.src === r.src));
+    const combined = [...fresh, ...offline];
+    if (JSON.stringify(combined) !== JSON.stringify(knownShareTargets)) {
+      knownShareTargets = combined;
+      store.set("share-targets", combined);
+    }
+  }
+  const shareForm = (row) => $(row.src === "pane" ? "#composer" : "#x-composer");
+  const shareGroups = () => sideGroups(knownShareTargets, "all").map((g) => ({
+    ...g, rows: g.rows.map((r) => {
+      const computer = machineName(r.machine), kind = KIND_LABEL[r.kind] || r.kind;
+      const home = (state.machines || []).find((m) => m.id === r.machine)?.home;
+      const displayDir = home && r.cwd?.startsWith(home + "/") ? "~" + r.cwd.slice(home.length) : tilde(r.cwd);
+      return {
+        ...r, computer, kind, displayDir, project: g.label, offline: shareHostDown(r.machine),
+        href: "#/" + (r.src === "pane" ? "p/" : "x/") + encodeURIComponent(r.id),
+        glyph: sessionGlyph(r.kind, r.surface),
+        sub: [kind, computer, base(r.cwd)].join(" · "),
+        draft: shareForm(r)._draftInfo(r.id, r.machine),
+      };
+    }),
+  }));
+  const openShareTarget = (row, text, files) => {
+    replaceHash(row.href);
+    route();
+    if (row.src === "pane" && curMode() !== "chat") setMode("chat");
+    const form = shareForm(row), merged = form._appendShare(text, files);
+    const box = $(".cbox", form);
+    box.classList.add("sh-merged");
+    if (files.length) $$(".files .file", form).slice(-files.length).forEach((f) => f.classList.add("sh-new"));
+    setTimeout(() => box.classList.remove("sh-merged"), 1600);
+    return merged;
+  };
+  const sharePicker = collieShare.createPicker({
+    dialog: $("#share-sheet"), esc, ico, fmtSize, groups: shareGroups,
+    recent: () => store.get("share-recent", store.get("last", "")),
+    openTarget: openShareTarget, toast, leave: () => { replaceHash(narrow() ? "#/" : "#/collie"); route(); },
+  });
+
   async function boot() {
+    registerSW();
+    draftStorage.prune().catch((err) => console.warn("clearing expired shares:", err));
+    await loadDraftFiles;
     stripLarkJumpParams();
     const q = new URLSearchParams(location.search);
     const t = q.get("t"), code = q.get("pair");
@@ -11860,6 +12023,7 @@
       await hubsLoaded;
       showApp();
     }
+    sharePicker.auth(ses.status === "fulfilled" || $("#login").hidden);
     connect();
     loadExternal();
     fetchHeaderStatus();
@@ -11869,7 +12033,6 @@
     let tick = 0;
     extTimer = setInterval(() => { loadExternal(); if (++tick % 3 === 0) loadHistory(); }, 3000);
     offerLocalApp();
-    registerSW();
     syncPush();
     setTimeout(saveSnap, 5000);
   }
