@@ -1,0 +1,238 @@
+:root {
+  --disk-personal: #a6dbb3;
+  --disk-cache: #f6c78f;
+  --disk-appdata: #cdb9f2;
+  --disk-apps: #a9c8f5;
+  --disk-other: #c5cad3;
+  --disk-age-1: #e6eef7;
+  --disk-age-2: #bfd5ee;
+  --disk-age-3: #8db5e0;
+  --disk-age-4: #5d93d0;
+}
+:root[data-theme="dark"] {
+  --disk-personal: #1f5c35;
+  --disk-cache: #7a4411;
+  --disk-appdata: #4a3685;
+  --disk-apps: #234b82;
+  --disk-other: #404753;
+  --disk-age-1: #262b32;
+  --disk-age-2: #22405f;
+  --disk-age-3: #1f5187;
+  --disk-age-4: #1d62b0;
+}
+
+#devices-body:has(> .machine-detail) { padding-inline: max(16px, calc((100% - 1000px) / 2)); }
+.mc-disk[data-machine-disk] { width: 100%; border: 0; background: none; text-align: left; cursor: pointer; }
+.mc-disk[data-machine-disk]:hover { background: var(--bg-2); }
+.mc-disk-link { display: inline-flex; align-items: center; gap: 2px; color: var(--t-secondary); white-space: nowrap; font-size: var(--fs-small); }
+.mc-more .mc-disk-link { background: none; border: 0; padding: 0; cursor: pointer; color: var(--info); }
+.machine-detail-back { margin: -4px 0 10px; }
+.machine-detail .mc-h { align-items: center; padding: 0 0 16px; }
+.machine-detail .mc-sub { white-space: nowrap; }
+.machine-detail .mc-h .seg { margin-left: auto; }
+.machine-detail.off .mc-on { background: var(--bg-2); color: var(--t-meta); }
+
+.disk-card {
+  --disk-inset: 18px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(14px * var(--round));
+  background: var(--bg);
+  padding: 16px var(--disk-inset) 18px;
+}
+.disk-heading, .disk-heading h3, .disk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.disk-heading h3 { font-size: var(--fs-body); font-weight: var(--fw-strong); margin: 0; }
+.disk-heading h3 .ico { color: var(--t-icon); }
+.disk-actions { margin-left: auto; flex: none; }
+.disk-lead {
+  margin: 10px 0 0;
+  font-size: var(--fs-title);
+  letter-spacing: var(--ls-title);
+  font-weight: var(--fw-strong);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.disk-lead strong { font-weight: inherit; white-space: nowrap; }
+.disk-lead span { color: var(--t-meta); font-weight: var(--fw-normal); }
+.disk-meta, .disk-legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--t-meta);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+.disk-meta { margin-top: 6px; }
+.disk-meta button { border: 0; padding: 0; font: inherit; color: var(--attn); background: none; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.disk-capacity {
+  display: flex;
+  gap: 2px;
+  height: 10px;
+  margin-top: 14px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--bg-3);
+}
+.disk-capacity i, .disk-legend i { background: var(--disk-fill); }
+.disk-legend { gap: 4px 14px; margin-top: 10px; color: var(--t-secondary); }
+.disk-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.disk-legend i { width: 10px; height: 10px; border-radius: 3px; }
+.disk-legend i.disk-free { border: 1px dashed var(--line-2); }
+.disk-legend b { color: var(--t-meta); font-weight: var(--fw-normal); }
+.disk-card .disk-free { background: repeating-linear-gradient(135deg, transparent 0 5px, var(--line-2) 5px 6px); color: var(--t-meta); }
+.disk-card.stale :is(.disk-map, .disk-capacity) { filter: grayscale(.85); opacity: .6; }
+
+.disk-crumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-height: 24px;
+  margin: 18px 0 8px;
+  font-size: var(--fs-meta);
+}
+.disk-crumb button, .disk-crumb span { padding: 2px 6px; }
+.disk-crumb button {
+  background: none;
+  border: 0;
+  color: var(--info);
+  font: inherit;
+  cursor: pointer;
+  border-radius: calc(6px * var(--round));
+}
+.disk-crumb button:hover { background: var(--bg-2); }
+.disk-crumb span { font-weight: var(--fw-medium); }
+.disk-crumb .ico { width: 12px; height: 12px; color: var(--t-meta); flex: none; }
+.disk-map {
+  position: relative;
+  height: 440px;
+  border-radius: calc(10px * var(--round));
+  overflow: hidden;
+  background: var(--bg-2);
+}
+.disk-tile {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  overflow: hidden;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 3px;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bg) 70%, transparent);
+  text-align: left;
+  background: var(--disk-fill);
+  color: var(--fg);
+  font: var(--fw-medium) var(--fs-small)/1.3 var(--sans);
+}
+button.disk-tile { cursor: zoom-in; }
+button.disk-tile:hover { filter: brightness(1.07) saturate(1.05); }
+.disk-tile.big { padding: 9px 11px; font-size: var(--fs-meta); }
+.disk-tile.group {
+  padding: 0;
+  background: color-mix(in srgb, var(--disk-fill) 26%, var(--bg));
+}
+.disk-tile .disk-tile-heading {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 7px;
+}
+.disk-tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk-tile small { color: color-mix(in srgb, var(--fg) 75%, transparent); font: inherit; font-weight: var(--fw-normal); white-space: nowrap; }
+.disk-tile.selected { outline: 2px solid var(--info); outline-offset: -2px; }
+.disk-tile:focus-visible, .mc-disk[data-machine-disk]:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.disk-tile .disk-cold { position: absolute; right: 6px; bottom: 5px; width: 12px; height: 12px; }
+.disk-tile.disk-free { box-shadow: inset 0 0 0 1px var(--line-2); }
+@media (prefers-reduced-motion: no-preference) {
+  .disk-map.scanning .disk-tile:not(.disk-free) {
+    background-image: repeating-linear-gradient(135deg, transparent 0 10px, color-mix(in srgb, var(--bg) 25%, transparent) 10px 20px);
+    background-size: 28px 28px;
+    animation: disk-sampling 900ms linear infinite;
+  }
+  @keyframes disk-sampling { to { background-position: 28px 0; } }
+}
+.disk-selection { display: flex; align-items: center; min-height: 22px; gap: 8px; margin-top: 8px; color: var(--t-secondary); font-size: var(--fs-small); }
+.disk-selection .btn { flex: none; }
+.disk-selected { flex: 1; min-width: 0; display: flex; gap: 6px; align-items: baseline; white-space: nowrap; }
+.disk-selected b { color: var(--fg); font-weight: var(--fw-medium); overflow: hidden; text-overflow: ellipsis; }
+.disk-path { flex: 1; min-width: 0; color: var(--t-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk-note {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: calc(10px * var(--round));
+  background: var(--attn-soft);
+  color: var(--fg);
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+.disk-note > .ico { flex: none; color: var(--attn); }
+.disk-empty { display: grid; justify-items: center; gap: 10px; padding: 44px 6px 22px; text-align: center; }
+.disk-empty > span { width: 48px; height: 48px; border-radius: 50%; display: grid; place-items: center; background: var(--bg-2); color: var(--t-icon); }
+.disk-empty .ico { width: 22px; height: 22px; }
+.disk-empty h4 { margin: 4px 0 0; font-size: var(--fs-lead); font-weight: var(--fw-strong); }
+.disk-empty p { margin: 0; max-width: 440px; color: var(--t-secondary); font-size: var(--fs-meta); }
+.disk-empty .btn { margin-top: 8px; }
+.disk-empty .btn .ico { width: 15px; height: 15px; }
+
+.disk-top { margin-top: 16px; }
+.disk-top .card-h small { color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
+.disk-folder-row {
+  display: grid;
+  width: 100%;
+  grid-template-columns: 28px minmax(0, 1fr) 120px max-content;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 16px;
+  border: 0;
+  border-bottom: var(--bw) solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+  font-size: var(--fs-meta);
+  font-variant-numeric: tabular-nums;
+}
+.disk-folder-row:last-child { border-bottom: 0; }
+.disk-folder-row:hover { background: var(--bg-2); }
+.disk-folder-icon { display: grid; place-items: center; width: 28px; height: 28px; border-radius: calc(8px * var(--round)); background: color-mix(in srgb, var(--disk-fill) 45%, var(--bg)); }
+.disk-folder-label { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.disk-folder-name, .disk-folder-label small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.disk-folder-name { font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.disk-folder-label small, .disk-folder-label .disk-path { color: var(--t-meta); font-size: var(--fs-small); }
+.disk-folder-label .disk-path { flex: 0 0 100%; }
+.disk-folder-bar { height: 6px; border-radius: 999px; background: var(--bg-3); }
+.disk-folder-bar i { display: block; height: 100%; border-radius: inherit; background: var(--disk-fill); }
+.disk-folder-row > :last-child { min-width: 64px; text-align: right; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  #devices-body:has(> .machine-detail) { padding: 12px 12px 96px; }
+  .machine-detail .mc-h { flex-wrap: wrap; gap: 10px; padding-bottom: 12px; }
+  .machine-detail .mc-h .seg { position: relative; width: 100%; height: 40px; }
+  .machine-detail .mc-h .seg button { flex: 1; justify-content: center; height: 36px; }
+  .machine-detail .mc-h .seg button::after { content: ""; position: absolute; inset: -2px 0; }
+  .mc-disk[data-machine-disk], .mc-more .mc-disk-link, .machine-detail-back,
+  .disk-card .btn, .disk-meta button, .disk-crumb button { min-height: 44px; }
+  .mc-disk[data-machine-disk] { gap: 6px; }
+  .disk-card { --disk-inset: 14px; padding-top: 14px; }
+  .disk-lead { margin-top: 8px; font-size: var(--fs-lead); }
+  .disk-heading .disk-colors { display: none; }
+  .disk-crumb { flex-wrap: nowrap; margin: 14px -4px 6px; overflow: auto; white-space: nowrap; scrollbar-width: none; }
+  .disk-crumb button { min-width: 44px; }
+  .disk-map { height: 340px; }
+  .disk-selection { flex-wrap: wrap; }
+  .disk-selected { flex-basis: 100%; flex-wrap: wrap; }
+  .disk-selected .disk-path { flex-basis: 100%; }
+  .disk-folder-row { grid-template-columns: 28px minmax(0, 1fr) max-content; padding: 12px 14px; min-height: 44px; }
+  .disk-folder-bar { display: none; }
+}

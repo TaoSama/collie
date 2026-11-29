@@ -39,7 +39,8 @@ type Server struct {
 	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
 	diagnosticRuns sync.Map // machine ID → active self-check
 
-	aliases  aliasBook   // hub only: launcher aliases each computer has
+	aliases  aliasBook // hub only: launcher aliases each computer has
+	diskScan diskScanState
 	sysmon   *sysMonitor // this computer's load and tokens; nil in tests
 	wakes    paneWake    // streams to nudge when input reaches a pane
 	screens  screenMetaCache
@@ -121,6 +122,8 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/commands", wrap(s.listCommands))
 	mux.Handle("GET /api/aliases", wrap(s.getAliases))
 	mux.Handle("GET /api/sysmon", wrap(s.getSysmon))
+	mux.Handle("GET "+diskScanPath, wrap(s.getDiskScan))
+	mux.Handle("POST "+diskScanPath, wrap(s.startDiskScan))
 	mux.Handle("GET /api/sub-usage", wrap(s.getSubUsage))
 	mux.Handle("GET /api/sub-usage/inventory", wrap(s.getSubUsageInventory))
 	mux.Handle("GET /api/sub-usage/probe", wrap(s.getSubUsageProbe))
