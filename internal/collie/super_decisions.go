@@ -52,6 +52,7 @@ func (sp *Super) noteAnsweredLocked(w *Worker) {
 		sp.lastAnswer = map[string]time.Time{}
 	}
 	if w != nil {
+		w.dialogReadFailures = 0
 		if w.PaneID != "" {
 			sp.lastAnswer[w.PaneID] = time.Now()
 		}
