@@ -204,6 +204,9 @@ func fakeExtMain(args []string) int {
 		case extproto.MLoginStep:
 			var p struct{ Step, Secret string }
 			json.Unmarshal(raw, &p)
+			if p.Step == "busy" {
+				return nil, extproto.Errorf(extproto.ErrNotReady, "fixture is busy")
+			}
 			if p.Step == "" && mode == "actions" {
 				return extproto.LoginStep{Step: "k1", Kind: extproto.LoginSecret, Label: "API Key", Hint: "在服务的设置页复制"}, nil
 			}

@@ -193,7 +193,7 @@ func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	run := s.ext.run(r.PathValue("id"))
 	if run == nil || !run.running() {
-		writeJSON(w, 409, map[string]any{"error": "扩展还没在运行：先打开它，等状态变成运行中"})
+		writeJSON(w, 409, map[string]any{"error": "扩展还没在运行：先打开它，等状态变成运行中", "code": extproto.ErrNotRunning})
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), extLoginWait)
@@ -204,7 +204,12 @@ func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 		args["secret"] = body.Secret
 	}
 	if err := run.call(ctx, extproto.MLoginStep, args, &step); err != nil {
-		writeJSON(w, 502, map[string]any{"error": err.Error()})
+		body := map[string]any{"error": err.Error()}
+		var protocolErr *extproto.Error
+		if errors.As(err, &protocolErr) {
+			body["code"] = protocolErr.Code
+		}
+		writeJSON(w, 502, body)
 		return
 	}
 	res := map[string]any{"step": step}

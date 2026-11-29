@@ -417,3 +417,23 @@ test("inbox search keeps a tagged link in the query on the current hub", async (
   assert.equal(opts.headers.Authorization, undefined);
   assert.equal(vm.runInContext('routeReq("/api/panes/test%21other-hub").url', context), "https://other.invalid/api/panes/test");
 });
+
+test("lark-bot shows the selected login method", () => {
+  const view = {
+    manifest: { id: "lark-bot", label: "飞书机器人", runtime: { command: "fixture" },
+      contributes: { connector: { login: "qr" } } },
+    setting: { enabled: true, config: {} },
+    proc: { state: "running" }, status: { state: "not_signed_in" },
+  };
+  const tests = [
+    [{}, "登录飞书机器人", "二维码"],
+    [{ login_method: "manual" }, "填写密钥", "密钥输入框"],
+    [{ app_id: "cli_fixture" }, "填写密钥", "密钥输入框"],
+  ];
+  for (const [config, button, content] of tests) {
+    view.setting.config = config;
+    const render = (login) => ext.extPage(view, { machines: [] }, login, { convs: [] });
+    assert.ok(render(null).includes(`data-ext-login>${button}</button>`));
+    assert.ok(render({ id: "lark-bot", waiting: true }).includes(`会自动出现${content}`));
+  }
+});

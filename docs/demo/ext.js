@@ -61,7 +61,12 @@
   // off, ringed when it needs you.
   const TONE = { asleep: "off", blocked: "bad" };
   const extIcon = (m, st, big) => `<span class="ext-icon ${TONE[st?.dot] || ""}${m.icon_url ? " logo" : ""}${big ? " big" : ""}" aria-hidden="true">${m.icon_url ? `<img src="${esc(m.icon_url)}" alt="">` : esc((m.label || m.name || m.id).slice(0, 1))}</span>`;
-  const loginWord = (m) => m.contributes?.connector?.login === "secret" ? "填写密钥" : "登录" + (m.label || "");
+  function usesSecretLogin(v) {
+    const m = v.manifest, config = v.setting.config;
+    return m.contributes?.connector?.login === "secret" ||
+      (m.id === "lark-bot" && (config?.login_method === "manual" || !!config?.app_id?.trim()));
+  }
+  const loginWord = (v) => usesSecretLogin(v) ? "填写密钥" : "登录" + (v.manifest.label || "");
 
   // Until one is chosen, none is picked; drawn as every computer picker (machines.js).
   function machineOptions(ms, cur, pick) {
@@ -128,9 +133,10 @@
   }
 
   // The sign-in in progress: a QR code to scan, or a key to paste.
-  function loginPanel(m, qr) {
+  function loginPanel(v, qr) {
+    const m = v.manifest;
     if (!qr || qr.id !== m.id) return "";
-    if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>正在准备登录</b><p class="muted">扩展装好、启动后会自动出现${m.contributes?.connector?.login === "secret" ? "密钥输入框" : "二维码"}。第一次大约要 1–2 分钟。</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button></div>`;
+    if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>正在准备登录</b><p class="muted">扩展装好、启动后会自动出现${usesSecretLogin(v) ? "密钥输入框" : "二维码"}。第一次大约要 1–2 分钟。</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button></div>`;
     if (qr.error && !qr.kind) return `<div class="ext-login"><p class="ext-warn" role="alert">${esc(qr.error)}</p><button type="button" class="btn small ghost" data-ext-login-cancel>关闭</button></div>`;
     if (qr.kind === "secret") return `<form class="ext-login ext-secret" data-ext-secret="${esc(qr.step || "")}"><label>${esc(qr.label || "密钥")}<input type="password" name="secret" autocomplete="off" required><small>${esc(qr.hint || "")} 提交后由扩展自己保存，Collie 不显示也不记录。</small></label>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}<div class="form-actions"><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button><button class="btn primary small">提交</button></div></form>`;
     const open = !qr.done && /^https:\/\//i.test(qr.url || "") ? `<a class="btn small" href="${esc(qr.url)}" target="_blank" rel="noopener noreferrer">在此设备打开</a>` : "";
@@ -189,8 +195,8 @@
     }
     const m = v.manifest, st = stateOf(v), ms = r?.machines || [], on = v.setting.enabled;
     const ask = m.defaults?.machine === "ask" && !v.setting.chosen;
-    const primary = st.key === "off" ? (needsLogin(m) ? `<button class="btn primary" data-ext-login>${esc(loginWord(m))}</button>` : `<button class="btn primary" data-ext-enable>开启</button>`)
-      : st.login && needsLogin(m) && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(m))}</button>` : "";
+    const primary = st.key === "off" ? (needsLogin(m) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : `<button class="btn primary" data-ext-enable>开启</button>`)
+      : st.login && needsLogin(m) && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : "";
     const convs = (inbox?.convs || []).filter((c) => c.ext === m.id);
     // Where it runs sits on the state's line, what that means under it.
     const machine = declarative(m) ? "" : m.contributes?.connector?.capabilities?.includes("inbox_items") ? `<span class="ext-field">运行在<b>hub</b></span>` : m.local
@@ -203,7 +209,7 @@
       <div class="card ext-card" data-ext="${esc(m.id)}"><div class="form">
         <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
         ${machineNote}
-        ${loginPanel(m, qr)}
+        ${loginPanel(v, qr)}
       </div></div>
       ${m.id === "github" ? collieGitHubInbox.connection(inbox?.channels?.github, esc) : ""}
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v)}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}

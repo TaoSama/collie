@@ -146,6 +146,24 @@ func startExt(t *testing.T, h *extHost, id string) *extRun {
 	return r
 }
 
+func TestExtLoginReturnsRetryCodes(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	request := func(id string, status int, code string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPost, "/api/ext/"+id+"/login", strings.NewReader(`{"step":"busy"}`))
+		r.SetPathValue("id", id)
+		h.s.extLogin(w, r)
+		var result struct{ Code string }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != status || result.Code != code {
+			t.Fatalf("status=%d code=%q err=%v", w.Code, result.Code, err)
+		}
+	}
+	request("fake", http.StatusConflict, extproto.ErrNotRunning)
+	startExt(t, h, "fake")
+	request("fake", http.StatusBadGateway, extproto.ErrNotReady)
+}
+
 func login(t *testing.T, r *extRun) {
 	t.Helper()
 	ctx := context.Background()
