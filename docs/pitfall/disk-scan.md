@@ -25,6 +25,6 @@ launchd 拉起的 collie 第一次读到受 TCC 保护的目录（Desktop、Docu
 
 - 心跳判卡死：job 和 fork 各在自己的 goroutine 里跑，每处理一条和每次采样都发心跳。超过 `diskStallLimit`（10 秒）没进展就放弃这棵子树，已扫到的部分合计保留，扫描照常结束，并打一行 log。walker 会记下自己正在处理的目录，只把真正卡住的那个目录记为无法读取，记进 `diskStalledPaths`。系统调用返回之前，后续扫描都跳过这个目录，不会把整个 `~/Library` 跳掉。截止之后才放弃的（阈值 1 秒）不算无法读取。代码在 `internal/collie/disk_scan_stall.go`。
 - 放弃时把 walker 的槽位还给本次扫描，卡住的 walker 不占并发。
-- 只有真卡住过的目录才延后：所在的根在之后的扫描里排到最后。授权过、正常扫过的目录照常排序，不会因为延后导致每次 20 秒内都扫不到 Documents。这份记录只在内存里，node 重启后清空。
+- 只有当前还卡着的目录才延后：所在的根在之后的扫描里排到最后。被放弃的 walker 返回（通常是人点了授权）后就移除记录，按常规顺序扫，不会因为延后导致每次 20 秒内都扫不到 Documents。记录只在内存里。
 - iCloud Drive（`Library/Mobile Documents`）、`Library/CloudStorage`、`Library/Group Containers` 和照片容器在 Mac 上作为独立的根（`internal/collie/disk_scan_read_darwin.go`）。`Library/Containers` 本来就是独立的根。
 - 被放弃的 walker 可能活得比扫描还久，所以 job 和 fork 各自 dup 一份根目录描述符，不会用到扫描已经关掉的那份。

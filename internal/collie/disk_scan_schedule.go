@@ -32,7 +32,7 @@ func (s *diskScanScope) schedule(ctx context.Context, home string, roots []diskR
 	// answered, go last so they hold back only their own results.
 	var deferred []diskJob
 	dispatch := func(job diskJob) bool {
-		if diskPathStalledBefore(job.path) {
+		if diskPathDeferred(job.path) {
 			deferred = append(deferred, job)
 			return true
 		}
