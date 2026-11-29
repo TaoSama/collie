@@ -9,6 +9,19 @@
     set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
     del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
   };
+  const DRAFT_CHANGE = "compose-change";
+  const draftChannel = window.BroadcastChannel ? new BroadcastChannel("collie-drafts") : null;
+  function onDraftChange(listener) {
+    if (draftChannel) draftChannel.addEventListener("message", (e) => listener(e.data));
+    else addEventListener("storage", (e) => {
+      if (e.key === "collie." + DRAFT_CHANGE && e.newValue) listener(JSON.parse(e.newValue));
+    });
+  }
+  function notifyDraftChange(key, indexOnly = false) {
+    const change = { key, indexOnly };
+    if (draftChannel) draftChannel.postMessage(change);
+    else store.set(DRAFT_CHANGE, { ...change, id: draftStorage.newID() });
+  }
   // One column: phones, including a phone held sideways (too short for two).
   // The same queries guard the phone layout in app.css.
   const narrowMQ = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
@@ -134,7 +147,7 @@
   let hubsLoaded;
   let hubs = [];              // [{ key, name, url, token }], kept on this hub
   const remote = new Map();   // key -> { state, ext, hist, online, es }
-  const tagged = (v, k) => (v || "") + "!" + k;
+  const tagged = (v, k) => v?.endsWith("!" + k) ? v : (v || "") + "!" + k;
   const hubSuffix = (id) => id?.includes("!") ? id.slice(id.lastIndexOf("!")) : "";
   const hubMarks = (h) => ["!" + h.key, "%21" + h.key];
   const hubOf = (text) => hubs.find((h) => hubMarks(h).some((m) => text.includes(m))) || null;
@@ -436,6 +449,8 @@
   $("#logout").addEventListener("click", async () => {
     await dropPush();
     await fetch("/api/logout", { method: "POST" });
+    draftsSignedOut = true;
+    signOutVersion++;
     $("#app").hidden = true; // nothing left for pagehide to save
     await dropSnap(true);
     try {
@@ -5713,12 +5728,6 @@
   // ───────────────────────────── agents in other terminals (outside herdr)
   let ext = [], extTimer, extStream = null, extCur = null;
   let localExtReady = false, localShareStateReady = false, shareHubsReady = false;
-  const externalMachine = (id, session) => {
-    if (!session) return knownShareTargets.find((r) => r.src === "ext" && r.id === id)?.machine || hubSuffix(id);
-    const node = session.machine || "";
-    const suffix = hubSuffix(node);
-    return suffix ? draftStorage.untangleMachine(node) : session.hub ? tagged(node, session.hub) : node;
-  };
   async function loadExternal() {
     if (document.hidden && ext.length) return;
     let result;
@@ -5739,7 +5748,9 @@
       try {
         const d = await api(path, { hub: h });
         r[field + "Ready"] = true;
-        r[field] = (d.sessions || []).map((e) => ({ ...e, id: tagged(e.id, h.key), hub: h.key }));
+        r[field] = (d.sessions || []).map((e) => ({
+          ...tagIds(e, h.key), id: tagged(e.id, h.key), machine: tagged(e.machine, h.key), hub: h.key,
+        }));
       } catch {}
       return r[field] || [];
     }));
@@ -5808,6 +5819,10 @@
     const stillOpening = () => mine() && el._earlier === opening;
     el._msgs = null;
     el._restore = restore && !restore.atBottom ? restore : null;
+    if (hubSuffix(hid) && !hubOf(hid)) {
+      await hubsLoaded;
+      if (!stillOpening() || !hubOf(hid)) return;
+    }
     primeThread(el, "h:" + hid, hist.find((h) => h.id === hid)?.machine);
     if (!hist.some((h) => h.id === hid)) await loadHistory();
     if (!stillOpening()) return;
@@ -5973,22 +5988,20 @@
     // names threads, anyone can rename them).
     const workerSessions = new Set(sup.workers.map((w) => w.session).filter(Boolean));
     const collieRan = (h) => isRouterHistory(h) || workers.has(h.name) || workerSessions.has(h.session);
-    // Another hub's own computer has no machine id: it is that hub.
-    const machineOf = (x) => externalMachine(x.id, x);
     const rest = (r) => {
       // Marked unread, it waits under 完成未看 until opened.
       if (r.mark?.unread && r.rank >= ENDED_RANK) r.bucket = "done";
       return r;
     };
     const extRows = ext.filter((e) => !readOnlyHidden(e) && !workerSessions.has(e.session)).map((e) => {
-      const kind = shortKind(e.kind), machine = machineOf(e), key = markKey(machine, e.kind, e.session), m = marks[key];
+      const kind = shortKind(e.kind), machine = e.machine || "", key = markKey(machine, e.kind, e.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = isRowPinned(e.pinned, kind, "ext", e.surface, m);
       return rest({ id: e.id, src: "ext", html: extRow(e, key, m, pinned, archived), kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
         t: new Date(e.updated || e.started), human: +new Date(e.human_at || e.started), machine, cwd: e.cwd, key, mark: m, session: e.session || "", name: m?.title || extName(e), status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
     const histRows = hist.filter((h) => !collieRan(h)).map((h) => {
-      const kind = shortKind(h.kind), machine = machineOf(h), key = markKey(machine, h.kind, h.session), m = marks[key];
+      const kind = shortKind(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = isRowPinned(h.pinned, kind, "hist", "cli", m);
       return rest({ id: "h:" + h.id, src: "hist", html: histRow(h, key, m, pinned, archived), kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended), human: +new Date(h.human_at || h.ended), machine, cwd: h.cwd,
@@ -6061,6 +6074,9 @@
     readOnOpen(all);
     sideByRow = new Map(all.filter((r) => r.kind || r.term).map((r) => [r.id, r]));
     rememberShareTargets(all);
+    const sources = JSON.stringify([localState.ok, localExtReady, state.agents.map((a) => a.pane_id),
+      state.shells.map((a) => a.pane_id), ext.map((e) => e.id), (state.machines || []).map((m) => [m.id, m.online])]);
+    if (sources !== draftSources) { draftSources = sources; scheduleDraftPrune(); }
     const kindOf = (r) => r.bucket === "term" ? "term" : r.kind;
     const nOn = {};
     for (const r of all) nOn[r.machine] = (nOn[r.machine] || 0) + 1;
@@ -6295,10 +6311,10 @@
     }
   }, () => { // files go to the computer it runs on (through its hub, if another)
     const e = ext.find((x) => x.id === extCur);
-    return externalMachine(extCur, e);
+    return extDraftMachine(e, extCur);
   }, null, () => {
     const e = ext.find((x) => x.id === extCur);
-    return e ? slashCtx(externalMachine(extCur, e), e.kind, e.cwd, false) : null;
+    return e ? slashCtx(extDraftMachine(e), e.kind, e.cwd, false) : null;
   }, () => extCur, (d) => drawExtReply(d));
   function closeExt() {
     extStream?.close(); extStream = null;
@@ -9645,10 +9661,12 @@
   let feedbackOrigin = "", feedbackTarget = "", keepFeedbackFile = false, wideFeedback, closeFeedbackToast;
   const feedbackTab = [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(16).padStart(8, "0")).join("");
   const paneDraftMachine = (id = "") => {
-    const at = id.lastIndexOf("@"), hub = hubOf(id);
-    return at >= 0 ? id.slice(at + 1) : hub ? tagged("", hub.key) : "";
+    const at = id.lastIndexOf("@");
+    return at >= 0 ? id.slice(at + 1) : hubSuffix(id);
   };
-  const extDraftMachine = (e) => e?.hub ? tagged(e.machine || "", e.hub) : e?.machine || "";
+  const extDraftMachine = (e, id) => e
+    ? e.machine || hubSuffix(e.id)
+    : knownShareTargets.find((row) => row.src === "ext" && row.id === id)?.machine || hubSuffix(id);
   function feedbackContext(form) {
     if (form?.id === "run-composer") return "run:" + runOpen?.root;
     if (form?.id === "composer" || (!form && view === "pane")) return current ? "p:" + current : "collie";
@@ -11393,7 +11411,7 @@
 
   const draftStorage = collieShareStorage;
   const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
-  let draftSession = openDraftSession(), draftsSignedOut = false;
+  let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
   async function migrateDraftText() {
     const session = await draftSession;
     if (session == null) return;
@@ -11409,8 +11427,36 @@
   }
   const legacyDrafts = migrateDraftText().catch((err) => console.warn("migrating local drafts:", err));
   let draftIndex = new Map(), draftNotice = 0;
-  const DRAFT_CHANGE = "compose-change";
-  const notifyDraftChange = (key) => store.set(DRAFT_CHANGE, { key, id: draftStorage.newID() });
+  let draftPruneTimer, draftSources = "";
+  const justSavedDrafts = new Set();
+  function scheduleDraftPrune(key) {
+    if (key) justSavedDrafts.add(key);
+    if (draftPruneTimer || $("#app").hidden || !localShareStateReady) return;
+    draftPruneTimer = setTimeout(async () => {
+      draftPruneTimer = null;
+      if ($("#app").hidden) return;
+      try {
+        await legacyDrafts;
+        const protectedKeys = new Set(justSavedDrafts);
+        justSavedDrafts.clear();
+        const removed = await draftStorage.pruneDrafts((key) =>
+          !protectedKeys.has(key) && !justSavedDrafts.has(key) && orphanedDraft(key));
+        if (!removed.length) return;
+        await syncDraftIndex();
+        sharePicker.refresh();
+        notifyDraftChange("", true);
+      } catch (err) { console.warn("clearing expired drafts:", err); }
+    }, 250);
+  }
+  function orphanedDraft(key) {
+    const [form, id, node] = JSON.parse(key);
+    if (!id || !["composer", "x-composer"].includes(form) || shareHostDown(node)) return false;
+    if (node && !state.machines?.some((m) => m.id === node)) return false;
+    if (id === (form === "composer" ? current : extCur)) return false;
+    const hub = remote.get(hubSuffix(node).slice(1));
+    if (form === "composer") return !find(id) && (hubSuffix(node) ? !!hub?.online : localState.ok === true);
+    return !ext.some((e) => e.id === id) && (hubSuffix(node) ? !!hub?.extReady : localExtReady);
+  }
   const refreshDraftIndex = async () => {
     const notice = ++draftNotice;
     const entries = await draftStorage.draftIndex();
@@ -11469,6 +11515,7 @@
         if (draft.version === version && !draft.pending) apply(draft, record, false);
         else if (draft.pending) draft.needsSync = true;
         notifyDraftChange(draft.key);
+        if (filesChanged && next.files.length || (!before.text && !before.reply && !before.files.length)) scheduleDraftPrune(draft.key);
       }).catch((err) => console.warn("saving draft:", err));
       return draft.writing;
     };
@@ -11509,13 +11556,14 @@
       return active;
     };
     const fileBox = machine && bindFiles(form, selectDraft, () => active.files, null, save);
-    addEventListener("storage", (e) => {
-      if (e.key !== "collie." + DRAFT_CHANGE || !e.newValue) return;
-      const { key } = JSON.parse(e.newValue);
+    onDraftChange(({ key, indexOnly }) => {
+      if (indexOnly) return;
       if (key == null) {
         for (const draft of drafts.values()) {
           draft.revoked = true;
+          draft.quotes = [];
           apply(draft, draftStorage.emptyDraft(), false);
+          draw(draft);
         }
         drafts.clear();
         active = null;
@@ -11630,10 +11678,17 @@
       return owner.last;
     };
     form._sendText = (text) => queue(selectDraft(), text, [], false);
+    let awaitingSubmit = false;
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (awaitingSubmit) return;
       const owner = selectDraft();
-      if (owner.loading) await owner.loading;
+      if (owner.loading) {
+        const text = input.value, files = owner.files, reply = owner.reply, quotes = owner.quotes;
+        awaitingSubmit = true;
+        try { while (owner.loading) await owner.loading; } finally { awaitingSubmit = false; }
+        if (text !== input.value || files !== owner.files || !sameDraftReply(reply, owner.reply) || quotes !== owner.quotes) return;
+      }
       if (active !== owner || draftsSignedOut || owner.revoked) return;
       const text = input.value, files = owner.files, quotes = owner.quotes;
       if (!text.trim() && !files.length && !quotes.length) { onEmpty?.(); return; }
@@ -12111,10 +12166,10 @@
     openTarget: openShareTarget, toast, leave: () => { replaceHash(narrow() ? "#/" : "#/collie"); if (!$("#app").hidden) route(); },
   });
 
-  addEventListener("storage", (e) => {
-    if (e.key !== "collie." + DRAFT_CHANGE || !e.newValue) return;
-    if (JSON.parse(e.newValue).key == null) {
+  onDraftChange(({ key }) => {
+    if (key == null) {
       draftsSignedOut = true;
+      signOutVersion++;
       draftNotice++;
       draftIndex.clear();
       knownShareTargets = [];
@@ -12125,9 +12180,10 @@
   });
 
   async function boot() {
+    const signing = signOutVersion;
     registerSW();
     draftStorage.prune().catch((err) => console.warn("clearing expired shares:", err));
-    legacyDrafts.then(() => draftStorage.pruneDrafts()).then(syncDraftIndex).then(() => sharePicker.refresh()).catch((err) => console.warn("clearing expired drafts:", err));
+    legacyDrafts.then(syncDraftIndex).then(() => sharePicker.refresh());
     stripLarkJumpParams();
     const q = new URLSearchParams(location.search);
     const t = q.get("t"), code = q.get("pair");
@@ -12138,11 +12194,13 @@
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
-    const fromSnap = !t && !code && loadSnap();
+    if (signing !== signOutVersion) return;
+    const fromSnap = !draftsSignedOut && !t && !code && loadSnap();
     hubsLoaded = loadHubs();
     if (fromSnap) showApp();
     const launchRead = superRead.read, launchPlacement = readPlacement, launchJump = jumpSeq;
     const [ses, su, st] = await Promise.allSettled([api("/api/session"), api("/api/super"), api("/api/state")]);
+    if (signing !== signOutVersion) return;
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;
     if (su.status === "fulfilled") { sup = normSup(su.value); superRead.receive(sup.read); applyWorkbench(); }
@@ -12158,17 +12216,20 @@
       if (view === "pane") renderHead();
       // A session on another hub opened before that hub's address was known.
       hubsLoaded.then(() => {
+        if (signing !== signOutVersion) return;
         if (view === "pane" && hubOf(current || "")) { current = null; route(); }
         else if (view === "ext" && hubOf(extCur || "")) { extCur = null; route(); }
       });
     } else {
       await hubsLoaded;
+      if (signing !== signOutVersion) return;
       showApp();
     }
     if (ses.status === "fulfilled" && draftsSignedOut) {
       draftSession = openDraftSession();
       draftsSignedOut = false;
     }
+    scheduleDraftPrune();
     sharePicker.auth(ses.status === "fulfilled" || $("#login").hidden);
     connect();
     loadExternal();
