@@ -213,11 +213,23 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	return v
 }
 
-// Start with a recent contiguous window. Keep the latest chat message as
-// well if a run of worker events would otherwise fill the entire window.
+// Start with a recent contiguous window and cap large entry bodies. Keep
+// the latest chat message if a run of worker events would hide it entirely.
 func startupChatStart(entries []*Entry) int {
 	const startupEntries = 24
-	first := max(0, len(entries)-startupEntries)
+	const startupEntryBytes = 64 << 10
+	first, remaining := len(entries), startupEntryBytes
+	for i := len(entries) - 1; i >= max(0, len(entries)-startupEntries); i-- {
+		data, err := json.Marshal(entries[i])
+		if err != nil {
+			return i
+		}
+		if len(data) > remaining && first < len(entries) {
+			break
+		}
+		remaining -= len(data)
+		first = i
+	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		if isMainChatMessage(entries[i]) {
 			return min(first, i)
