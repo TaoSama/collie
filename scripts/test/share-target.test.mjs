@@ -188,3 +188,21 @@ test("draft cleanup protects active and oversized drafts and evicts oldest orpha
   assert.deepEqual(keys(remove([draft("large", at, 300)], () => false, at)), []);
   assert.deepEqual(keys(remove([draft("closed", old, 1), draft("active", old, 1)], (key) => key === "closed", at)), ["closed"]);
 });
+
+test("an online node omitted from one snapshot does not lose even an expired draft", () => {
+  const { orphanDeadline, expiredDrafts } = ctx.collieShareStorage;
+  const key = draftKey("composer", "w2:p3@node", "node");
+  const now = Date.now(), day = 86400_000, missingSince = new Map();
+  const index = [{ key, at: now - 15 * day, bytes: 1 }];
+  const sweep = (present, ready, clock) => expiredDrafts(index, (key) => {
+    const due = orphanDeadline(missingSince, key, ready && !present, clock);
+    return due !== 0 && due <= clock;
+  }, clock);
+  assert.equal(sweep(true, true, now).length, 0);
+  assert.equal(sweep(false, true, now + 1000).length, 0);
+  assert.equal(sweep(true, true, now + 2000).length, 0);
+  assert.equal(sweep(false, true, now + day + 3000).length, 0);
+  assert.equal(sweep(false, false, now + day * 2).length, 0);
+  assert.equal(sweep(false, true, now + day * 2 + 1000).length, 0);
+  assert.equal(sweep(false, true, now + day * 3 + 1000).length, 1);
+});
