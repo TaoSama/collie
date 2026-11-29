@@ -5415,7 +5415,7 @@
       // The first step waits for the extension to be ready (a first start
       // downloads what it needs): keep showing "preparing" and ask again.
       const { until } = pending;
-      if (!step && Date.now() < until && /timeout|超时|not_running|没在运行|接入操作进行中/i.test(err.message)) {
+      if (!step && Date.now() < until && ["not_ready", "not_running", "timeout"].includes(err.code)) {
         const retry = extLogin = { id, until, waiting: true, retrying: true };
         setTimeout(() => {
           if (extLogin === retry) { extLogin = { id, until }; extLoginStep(id, ""); }

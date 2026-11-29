@@ -156,3 +156,16 @@ test("a login request error is shown without reporting success", async () => {
   assert.deepEqual(f.toasts, []);
   assert.deepEqual(f.timers, []);
 });
+
+test("login retries on not_ready regardless of the message", async () => {
+  const f = fixture([Object.assign(new Error("connector is busy"), { code: "not_ready" }), secretStep("key", "密钥")]);
+  await f.start();
+  assert.equal(f.state.waiting, true);
+  await f.tick(5000);
+  assert.equal(f.state.kind, "secret");
+  assert.equal(f.requests.length, 2);
+  const other = fixture([new Error("接入操作进行中")]);
+  await other.start();
+  assert.equal(other.state.error, "接入操作进行中");
+  assert.deepEqual(other.timers, []);
+});

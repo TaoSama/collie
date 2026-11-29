@@ -305,7 +305,7 @@ func (p *extProc) sendState(hub *lineWriter) {
 	p.mu.Unlock()
 	if attached {
 		if err := hub.frame(stateFrame(st)); err != nil {
-			log.Printf("ext %s: unable to send process state", p.id)
+			log.Printf("ext %s: unable to send process state: %v", p.id, err)
 		}
 	}
 }
