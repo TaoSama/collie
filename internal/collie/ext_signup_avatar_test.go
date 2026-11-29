@@ -95,8 +95,12 @@ func TestSignupAvatarLoginLifecycle(t *testing.T) {
 		t.Fatalf("registration-complete URL remains public: %d", w.Code)
 	}
 
+	_, superseded := begin()
 	step, second := begin()
-	if second == path {
+	if w := call(http.MethodGet, superseded, nil, false); w.Code != 404 {
+		t.Fatalf("replaced avatar remains public: %d", w.Code)
+	}
+	if second == path || second == superseded {
 		t.Fatal("a subsequent registration reused the image URL")
 	}
 	cancel := upload + "/" + step.Step
