@@ -206,7 +206,7 @@ test("convHTML renders chronological order, unread anchor + jump controls, human
     composerMode: "reply",
   });
   assert.ok(html.indexOf("第一条旧消息") < html.indexOf("我本人直接回复") && html.indexOf("我本人直接回复") < html.indexOf("AI 确认回复"), "chronological order");
-  assert.match(html, /data-unread-anchor><span>以下是 2 条未读消息/);
+  assert.match(html, /data-unread-anchor><span>未读范围参考/);
   assert.match(html, /data-conv-jump-unread[^>]*>.*2 条未读/);
   assert.match(html, /data-conv-jump-bottom/);
   assert.match(html, /我直接回复/);
