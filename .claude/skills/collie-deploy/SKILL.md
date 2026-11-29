@@ -44,6 +44,7 @@ WT=/tmp/collie-deploy-$TARGET
 git clone -q . "$WT" && cd "$WT"
 git remote set-url origin "$(git -C "$OLDPWD" remote get-url origin)"   # release.sh 要把标签推到 GitHub
 git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main 可能落后于 TARGET
+# devbox 用下方带临时 ZDOTDIR 的命令替换这一行
 sh scripts/check.sh   # 约 100 秒
 
 # 版本号 vYYYY.MMDD.N：N 取当天已有标签的下一个
@@ -55,15 +56,29 @@ go version -m dist/collie-linux-amd64 | grep -E 'vcs\.(revision|modified)'
 ```
 
 - 全量测试约 100 秒，放后台跑，等它结束再看结果，不要挂在前台等超时。
+- devbox 直接跑 `sh scripts/check.sh` 会读到本机 zsh alias，可能卡在 `TestSpawnThroughAliasRunsItsModel`。检查时用临时空 `ZDOTDIR`，退出时自动清理目录并保留检查的退出码：
+
+  ```bash
+  (
+    tmp_zdot=$(mktemp -d) || exit 1
+    trap 'rmdir "$tmp_zdot"' EXIT
+    ZDOTDIR="$tmp_zdot" sh scripts/check.sh
+  )
+  ```
+
 - devbox 用 SSH 连 GitHub 会卡住不动（`git fetch`、`release.sh` 推标签都会卡）。在 devbox 上把 `origin` 换成 HTTPS 地址 `https://github.com/TaoSama/collie.git`，git 和 `gh` 命令前加上 `CLAUDE.local.md` 里 devbox 的 `https_proxy`。
 - `vcs.revision` 必须等于 `$TARGET`，`vcs.modified` 必须是 `false`，有一项不符或没有输出就停下。
 - 不要在主工作区构建，那里可能有别人未提交的改动。也不要用 worktree 构建，Go 会把提交记错：
   - 在 `.claude/worktrees/` 下的 worktree 里，Go 认不出 worktree 的 `.git` 文件，会往上找到主仓库，把主工作区的 HEAD 记成 `vcs.revision`；
   - 放在 `/tmp` 下的 worktree 则完全不记录提交。
 - 确认后运行 `sh scripts/release.sh "$V" --publish`。脚本核对当前提交、标签、四平台产物和校验和，再推送标签并把同一批产物上传到 Release（需要 `gh` 已登录）。
-- 建 Release 偶尔返回 HTTP 500，标签和 Release 已经建出来但资产没传全。用 `gh release view "$V" --repo TaoSama/collie --json assets -q '.assets[].name'` 对照 `dist/` 里的 `collie-*` 和 `checksums.txt`。缺了就不要补传或重建这个版本，node 可能已经看到它了，直接把 N 加一重新发布，后面都用新的 `$V`。
+- 资产上传遇到 HTTP 408、500 或停滞时，先停止仍在运行的发布命令。用 `gh release view "$V" --repo TaoSama/collie --json isDraft,assets --jq '{isDraft, assets: [.assets[].name]}'` 确认发布状态和四个平台的二进制及 `checksums.txt` 是否齐全。
+  - 确认 `isDraft: true` 后，用 `gh release delete "$V" --repo TaoSama/collie --yes` 删除未发布草稿，保留标签。
+  - 草稿清理后、确认没有 Release，或 Release 已发布但资产缺失时，顺延到下一个未用版本号（`.N` → `.(N+1)`）。用新 `$V` 执行 `--dry`，核对产物后再执行 `--publish`。已发布且资产齐全时，继续部署该版本。
 
 ## 2. 切换 hub
+
+严禁读取 hub 的 `journalctl` 日志（启动日志含主登录令牌，避免把令牌带入 agent 会话）。
 
 **SSH**：按 `CLAUDE.local.md` 用 `op read 'op://VPS/<条目>/<字段>'` 读出 `HUB_ITEM` 的主机、端口和私钥，字段名不确定时用 `op item get <条目> --vault VPS --format json | jq -r '.fields[].label'` 只看字段名。私钥只写到 `mktemp` 出来的临时文件并 `chmod 600`，用 `trap 'rm -f "$KEY"' EXIT` 保证用完即删。主机和端口放进当前 shell 的变量 `HOST`、`PORT`。
 
@@ -99,7 +114,7 @@ hub 'COLLIE_BINARY=/tmp/collie-linux-amd64 COLLIE_NO_HERDR=1 COLLIE_NO_OPEN=1 sh
 ```
 
 - 不带模式运行 `install.sh` 只安装二进制：先写到 `collie.new`，再 `mv` 到原位，替换是原子的，正在运行的 hub 不受影响。不要用 `install.sh hub`，它会重写 unit，然后先 `enable --now` 再 `restart`，hub 会重启两次。
-- 由 systemd 用户 unit 只重启一次。之后轮询 `/api/state` 直到返回 `ok: true`，`journalctl --user -u collie-hub -n 50` 里不应有报错。
+- 由 systemd 用户 unit 只重启一次。用 `hub 'systemctl --user is-active collie-hub && systemctl --user show collie-hub -p MainPID'` 确认返回 `active`，且新 MainPID 非零并与切换前不同。然后轮询 `/api/state` 直到 `ok: true`，用 `/api/version` 确认 `version` 为 `$V`，用 `/api/super` 确认 Router 的 `pane_id` 与切换前一致且 `alive: true`。
 - 重启期间所有 pane 会短暂显示 exited，随后恢复，这是正常现象。
 
 ## 3. 逐台升级 node
@@ -119,7 +134,7 @@ api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"
 
 - 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
-- 返回 400（源码编译的 `dev` 版本）或 502（连不上 GitHub）：到那台电脑上用 `CLAUDE.local.md` 里的安装命令升级（两个 `COLLIE_NO_*` 环境变量必须带上，需要代理的那台加上代理）。
+- node 自更新连接 GitHub 超时（可能返回 502）时，可让目标 node 的进程使用 `CLAUDE.local.md` 里的代理后重试。仍失败或返回 400（源码编译的 `dev` 版本）时，下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致。再用 `CLAUDE.local.md` 里的安装命令手动升级，带上 `COLLIE_BINARY`、`COLLIE_NO_HERDR=1` 和 `COLLIE_NO_OPEN=1`，按 `/api/state` 核对上线状态和版本。
 - 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`），因为旧版本没有 `reapInherited`。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`，父进程是 collie 的话就优雅重启 node：macOS 用 `launchctl kickstart -k gui/$(id -u)/com.collie.node`，Linux 用 `systemctl --user restart collie-node`，没有 systemd 的机器重跑安装命令。
 - devbox 掉线后重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
 
