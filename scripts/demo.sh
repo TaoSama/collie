@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 out=docs/demo
 rm -rf "$out" && mkdir -p "$out"
 cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/machines.js web/ext.js web/header_status.js web/workbench.js web/workbench-views.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/app.css web/skins.css web/icon.svg web/icon-512.png "$out/"
-cp web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/workbench.css web/icons.css "$out/"
+cp web/html-selection.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/workbench.css web/icons.css "$out/"
 cp scripts/demo/demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do
@@ -25,5 +25,8 @@ cat >> "$out/app.css" <<'CSS'
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
 .demo-badge:hover { opacity: 1; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
+}
 CSS
 echo "built $out"

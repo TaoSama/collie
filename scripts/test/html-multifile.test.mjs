@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { copyFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -170,6 +170,25 @@ test("the live Collie HTML reader loads a scoped multi-file prototype", { skip: 
         const modal = page.frameLocator("#fv-body > iframe[sandbox='allow-scripts']");
         const reportFrame = reader => reader.frameLocator("iframe[sandbox='allow-scripts']");
         await assertPrototype(reportFrame(modal));
+        const heading = reportFrame(modal).locator("h1");
+        await heading.evaluate((el) => {
+          const range = el.ownerDocument.createRange();
+          range.selectNodeContents(el);
+          const selection = el.ownerDocument.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+        });
+        const version = createHash("sha256").update(fixture).digest("hex").slice(0, 7);
+        const versionLabel = page.locator("#fv-path .fv-ver");
+        await versionLabel.waitFor();
+        assert.equal(await versionLabel.textContent(), version);
+        const selected = page.locator(".q-where");
+        await selected.waitFor();
+        assert.equal(await selected.textContent(), "第 5 行（按原文匹配）");
+        await page.getByRole("button", { name: "引用到输入框" }).click();
+        const quote = page.locator("#super-composer .qd-q");
+        await quote.waitFor({ state: "attached" });
+        assert.equal(await quote.textContent(), "Prototype");
         assert.equal(await page.locator("#fv-dl").isVisible(), true);
         assert.deepEqual(modalErrors, [], "no modal resource or script errors");
 

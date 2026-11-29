@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TaoSama/collie/web"
 )
 
 const (
@@ -215,17 +217,15 @@ func previewPolicy(prefix string) string {
 }
 
 func writePreviewReader(w http.ResponseWriter, body []byte) {
-	const start = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><title>HTML 报告</title><style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style></head><body><iframe sandbox="allow-scripts" title="HTML 报告" srcdoc="`
-	if _, err := io.WriteString(w, start); err != nil {
-		log.Printf("write preview reader: %v", err)
-		return
-	}
-	if _, err := io.WriteString(w, html.EscapeString(string(body))); err != nil {
-		log.Printf("write preview document: %v", err)
-		return
-	}
-	if _, err := io.WriteString(w, `"></iframe></body></html>`); err != nil {
-		log.Printf("finish preview reader: %v", err)
+	const start = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="icon" href="data:,"><title>HTML 报告</title><style>html,body,iframe{display:block;width:100%;height:100%;margin:0;border:0}</style></head><body><template data-version="`
+	const frame = `"><iframe sandbox="allow-scripts" title="HTML 报告" srcdoc="`
+	const bridge = `"></iframe></template><script>`
+	const end = `collieHTMLSelection.startScopedReader();</script></body></html>`
+	for _, part := range []string{start, filePreviewVersion(body), frame, html.EscapeString(string(body)), bridge, web.HTMLSelection, end} {
+		if _, err := io.WriteString(w, part); err != nil {
+			log.Printf("write preview reader: %v", err)
+			return
+		}
 	}
 }
 
