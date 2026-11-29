@@ -30,7 +30,7 @@
 }
 .event.has-receipt { grid-template-columns: 26px auto minmax(0, 1fr); align-items: start; padding-block: 5px; }
 .event.has-receipt > .dot { margin-top: 5px; }
-.event.has-receipt > .event-delivery { white-space: normal; overflow: visible; min-width: 0; }
+.event.has-receipt > .event-delivery { min-width: 0; overflow-wrap: anywhere; }
 .event-delivery > a { color: inherit; text-decoration: none; }
 .event-delivery > a:hover { color: var(--fg); }
 .event-delivery .wstate { margin-inline-start: 8px; }
