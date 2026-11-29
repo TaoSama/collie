@@ -73,8 +73,12 @@ function mockTopicGroup() {
     if (url.pathname === "/api/inbox/conv") {
       if (init?.method === "POST") {
         const c = conversations.find((x) => x.id === JSON.parse(init.body).id);
+        if (c === conv) {
+          window.topicSeenRequests = (window.topicSeenRequests || 0) + 1;
+          if (window.holdTopicSeen) await new Promise((resolve) => { window.releaseTopicSeen = resolve; });
+          window.topicSeen = true;
+        }
         seen.add(c.id);
-        if (c === conv) window.topicSeen = true;
         if (c === plainGroup) window.plainSeen = true;
         return json({ conv: current(c) });
       }
@@ -128,6 +132,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       const topicGroup = page.getByText("示例话题群", { exact: true });
       await topicGroup.waitFor();
       await holdList();
+      await page.evaluate(() => { window.holdTopicSeen = true; });
       await topicGroup.tap();
       const feed = page.getByRole("list", { name: "话题列表" });
       await feed.locator("[data-unread-anchor]").waitFor({ state: "attached" });
@@ -136,14 +141,18 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.equal(await feed.locator('[data-msg-id="recalled-15"] .conv-bubble').textContent(), "撤回了一条消息");
       const unreadY = await feed.evaluate((el) => el.querySelector("[data-unread-anchor]").getBoundingClientRect().top - el.getBoundingClientRect().top);
 
+      const reopenTopic = async () => {
+        await closeConversation();
+        await topicGroup.tap();
+        await feed.waitFor();
+        return feed.evaluate((el) => ({ top: el.scrollTop, unread: !!el.querySelector("[data-unread-anchor]") }));
+      };
+      await page.waitForFunction(() => window.releaseTopicSeen);
+      assert.deepEqual(await reopenTopic(), { top: 0, unread: false }, "reopening during the read write stays at the latest card");
+      assert.equal(await page.evaluate(() => window.topicSeenRequests), 1);
+      await page.evaluate(() => { window.holdTopicSeen = false; window.releaseTopicSeen(); });
       await page.waitForFunction(() => window.topicSeen);
-      await feed.evaluate((el) => { el.scrollTop = 0; });
-      await closeConversation();
-      await topicGroup.tap();
-      await feed.waitFor();
-      const reopenedTopic = await feed.evaluate((el) => ({
-        top: el.scrollTop, unread: !!el.querySelector("[data-unread-anchor]"),
-      }));
+      const reopenedTopic = await reopenTopic();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-reopen.png"),
         style: ".demo-badge { visibility: hidden; }",
@@ -336,7 +345,48 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.keyboard.press("Escape");
       await preview.tap();
       await detail.waitFor();
-      await page.getByRole("button", { name: "返回会话", exact: true }).tap();
+      const backToFeed = () => page.getByRole("button", { name: "返回会话", exact: true }).tap();
+      await backToFeed();
+
+      const title = subscribed.locator("h3 button");
+      const selectText = (locator) => locator.evaluate((el) => {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(range);
+      });
+      await selectText(page.locator(".conv-title-name"));
+      await title.click();
+      await detail.waitFor();
+      await backToFeed();
+      await selectText(preview);
+      await preview.dispatchEvent("click", { bubbles: true, detail: 1 });
+      assert.equal(await detail.isVisible(), false, "selection in the card prevents navigation from its body");
+      await title.dispatchEvent("click", { bubbles: true, detail: 1 });
+      await detail.waitFor();
+      await backToFeed();
+      await page.evaluate(() => window.getSelection().removeAllRanges());
+
+      const slowTap = async (target) => {
+        const box = await target.boundingBox();
+        await touch("touchStart", [{ x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) }]);
+        await page.waitForTimeout(550); // Exercise a touch held beyond the 470 ms menu threshold.
+        await touch("touchEnd", []);
+        await detail.waitFor();
+        await backToFeed();
+      };
+      await slowTap(title);
+
+      const body = subscribed.locator(".lark-topic-body");
+      await body.evaluate((el) => { el.removeAttribute("data-lark-message"); });
+      await slowTap(preview); // A card without a message menu still opens on release.
+      await body.press("Shift+F10");
+      await page.getByRole("dialog", { name: "消息操作" }).waitFor();
+      await page.keyboard.press("Escape");
+      await body.press("Enter");
+      await detail.waitFor();
+      await backToFeed();
       await subscribed.getByRole("button", { name: "评论", exact: true }).tap();
       await detail.waitFor();
       assert.ok(await page.locator("[data-conv-input]").evaluate((el) => el === document.activeElement));
