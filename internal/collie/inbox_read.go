@@ -113,7 +113,14 @@ func (st *extStore) appRead(ext string, counts map[string]extproto.ChatRead) {
 		if c == nil {
 			continue
 		}
-		changed := c.appRead(cr.Unread, cr.AtMe)
+		changed := c.observeInboxRead(cr.Boundary)
+		if cr.Boundary == nil {
+			changed = c.appRead(cr.Unread, cr.AtMe) || changed
+		} else if cr.AtMe != nil {
+			atMe := *cr.AtMe && c.Unread > 0
+			changed = changed || c.AtMe != atMe
+			c.AtMe = atMe
+		}
 		if cr.Avatar != "" && cr.Avatar != c.Avatar {
 			c.Avatar, changed = cr.Avatar, true
 		}

@@ -178,7 +178,7 @@ COLLIE_HOME/ext/<id>/
 
 `actions` 方式发消息时，`connector.send_action` 指定的动作参数为 `{chat, text, reply_to?}`，`request_id` 就是 Collie 的 `ref`。
 
-带 `inbox_recent` 能力的扩展提供 `connector.inbox.recent({chat_id}) → {messages}` 和 `connector.inbox.media({chat_id, message_id, key}) → {mime, data}`。前者返回最旧到最新的消息，不触发请求或改变已读状态。较新的扩展可在响应中附 `history:{next?,read?}`。再请求时原样传回 `before:history.next`，返回上一页和下一游标。空 `history` 表示已到历史开头，缺省表示扩展不支持分页。`read` 带来源的消息或话题位置和角标水位，行上的 `inbox_position` 与该水位比较。消息可带 `preview`（一行可读摘要）和 `view`（带类型的正文结构，见 `internal/extproto/types.go`），推送也可带这两项。消息可带 `sender_avatar`（发送人的头像，要求同 `chat_avatar`），hub 签名后经 `/api/inbox/avatar` 代取。附件的 `key` 来自对应消息，hub 生成仅登录用户可访问的签名地址。附件内容沿用 base64，最多 20 MB。
+带 `inbox_recent` 能力的扩展提供 `connector.inbox.recent({chat_id}) → {messages}` 和 `connector.inbox.media({chat_id, message_id, key}) → {mime, data}`。前者返回最旧到最新的消息，不触发请求或改变已读状态。较新的扩展可在响应中附 `history:{next?,read?}`。再请求时原样传回 `before:history.next`，返回上一页和下一游标。有 `history` 但无 `next` 表示已到历史开头，缺省 `history` 表示扩展不支持分页。`read` 带来源的消息或话题位置和角标水位，行上的 `inbox_position` 与该水位比较。话题评论的位置使用独立的 `r:<话题 ID>` 序列，根话题可附 `comment_boundary`。Hub 用签名位置保存 Collie 内的单调水位。消息可带 `preview`（一行可读摘要）和 `view`（带类型的正文结构，见 `internal/extproto/types.go`），推送也可带这两项。消息可带 `sender_avatar`（发送人的头像，要求同 `chat_avatar`），hub 签名后经 `/api/inbox/avatar` 代取。附件的 `key` 来自对应消息，hub 生成仅登录用户可访问的签名地址。附件内容沿用 base64，最多 20 MB。
 
 带 `lark_inbox` 能力时，`inbox.recent` 可返回 `lark`（话题群模式、表情资源和常用表情），消息可带表情聚合及话题元数据。Hub 调用 `connector.inbox.lark_action` 时传飞书的 `chat_id` 和动作所需的消息、话题或目标会话 ID。扩展校验消息和话题的归属。`topic` 返回 `{messages}`，`reaction`、`subscribe` 和 `forward` 成功返回 `{}`。表情和订阅用 `active` 指定期望状态。转发答复不明时不自动重发。 消息回读可用 `can_recall` 标记本人可尝试撤回的文字消息。`recall` 只接收会话 ID 和单条飞书消息 ID，扩展回读确认后返回 `{}`，结果不明时返回 `uncertain`。
 

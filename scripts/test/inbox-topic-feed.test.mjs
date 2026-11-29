@@ -37,10 +37,14 @@ function mockTopicGroup() {
     };
   };
   let msgs = Array.from({ length: 19 }, (_, i) => make(i, { 9: "system", 15: "recalled", 16: "plain" }[i]));
-  const readGroup = { ...conv, id: "larkx:read", chat: "read", name: "示例已读话题群", unread: 0 };
+  const topicSource = { stream: "t", account: "example-account", position: 59, badge: 59, last_badge: 59 };
+  const commentSource = { stream: "r:thread-32", account: "example-account", position: 0, badge: 1, last_badge: 2 };
+  const readGroup = { ...conv, id: "larkx:read", chat: "read", name: "示例已读话题群", unread: 0, read_source: topicSource };
+  window.commentWrites = [];
   const plainGroup = { ...conv, id: "larkx:plain", chat: "plain", name: "示例普通群", unread: 20 };
   let readMsgs = Array.from({ length: 60 }, (_, i) => ({
-    ...make(i),
+    ...make(i), subscribed: i % 2 === 0,
+    ...(i === 32 ? { unread_comments: true, comment_boundary: commentSource } : {}),
     text: "示例话题 " + i + " " + "不同长度的示例内容。".repeat((i % 5) * 6),
   }));
   const system = make(60, "system");
@@ -51,12 +55,14 @@ function mockTopicGroup() {
     const older = Array.from({ length: 5 }, (_, i) => ({ ...make(i, "plain"), id: "older-" + i }));
     plainMsgs = [...older, ...plainMsgs, make(70, "plain")];
   };
-  const pagedGroup = { ...plainGroup, id: "larkx:paged", chat: "paged", name: "示例分页群", unread: 33, app_unread: 33 };
+  const readSource = { stream: "m", account: "example-account", position: 26, badge: 26, last_badge: 59 };
+  const pagedGroup = { ...plainGroup, id: "larkx:paged", chat: "paged", name: "示例分页群", unread: 33, app_unread: 33, read_source: readSource };
+  window.progressWrites = [];
   const pagedMessages = Array.from({ length: 61 }, (_, i) => ({
-    ...make(i, "plain"), inbox_position: { stream: "m", position: i, badge: i, badged: true },
+    ...make(i, "plain"), inbox_position: { stream: "m", position: i, badge: i, badged: true, proof: "example-proof" },
   }));
   let pagingRequests = 0, pagedOffset = 48;
-  window.slidePagedWindow = () => { pagedOffset++; };
+  window.slidePagedWindow = () => { pagedOffset++; readSource.last_badge++; pagedGroup.app_unread++; pagedGroup.unread++; };
   const seen = new Set();
   const conversations = [conv, readGroup, plainGroup, pagedGroup];
   const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
@@ -71,8 +77,25 @@ function mockTopicGroup() {
       }
       return json({ convs: snapshot });
     }
+    if (url.pathname === "/api/inbox/read-through") {
+      const { position } = JSON.parse(init.body);
+      if (position.stream === commentSource.stream) {
+        window.commentWrites.push(position.badge);
+        readGroup.read_topics = { [position.stream]: position };
+        return json({ conv: current(readGroup) });
+      }
+      window.progressWrites.push(position.badge);
+      pagedGroup.read_through = position;
+      pagedGroup.unread = readSource.last_badge - position.badge;
+      return json({ conv: current(pagedGroup) });
+    }
     if (url.pathname === "/api/inbox/lark-action") {
-      const { action } = JSON.parse(init.body);
+      const { action, thread_id } = JSON.parse(init.body);
+      if (action === "topic" && thread_id === "thread-32") {
+        const root = readMsgs.find((m) => m.thread_id === thread_id);
+        return json({ msgs: [root, { ...make(63, "plain"), thread_id, root_id: root.id, text: "示例未读评论",
+          inbox_position: { stream: commentSource.stream, position: 1, badge: 2, badged: true, proof: "example-comment-proof" } }] });
+      }
       if (action !== "topic") (window.topicActions ||= []).push(action);
       return json({ msgs: [] });
     }
@@ -97,9 +120,8 @@ function mockTopicGroup() {
         }
         if (url.searchParams.get("before") === "m:24") return new Response(
           JSON.stringify({ code: "history_cursor", error: "历史位置已失效，请重新打开会话" }), { status: 409 });
-        return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(pagedOffset, pagedOffset + 12), history: {
-          next: "m:" + pagedOffset, read: { stream: "m", position: 26, badge: 26, last_badge: 59 },
-        } });
+        return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(pagedOffset, pagedOffset + 12), lark: { topic_mode: false },
+          history: { next: "m:" + pagedOffset, read: readSource } });
       }
       if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
       if (window.delayTopicFeed === id) {
@@ -108,7 +130,9 @@ function mockTopicGroup() {
         if (id === readGroup.id) readMsgs = [...readMsgs, make(61)];
         else msgs = [...msgs, make(19)];
       }
-      return json({ conv: id === readGroup.id ? readGroup : conv, msgs: id === readGroup.id ? readMsgs : msgs, lark: { topic_mode: true } });
+      return json(id === readGroup.id
+        ? { conv: readGroup, msgs: readMsgs, lark: { topic_mode: true }, history: { read: topicSource } }
+        : { conv, msgs, lark: { topic_mode: true } });
     }
     return demoFetch(input, init);
   };
@@ -243,6 +267,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.goBack();
       await feed.waitFor();
       assert.deepEqual(await position(), before);
+      assert.ok(await card.evaluate((el) => el === document.activeElement), "history back restores the opening title");
 
       await page.evaluate(() => window.releaseTopicFeed());
       await feed.locator('[data-msg-id="topic-19"]').waitFor({ state: "attached" });
@@ -272,6 +297,9 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.equal(await feed.locator("[data-unread-anchor]").count(), 0);
       await readCard.tap();
       await detail.waitFor();
+      await page.getByText("示例未读评论", { exact: true }).evaluate((el) => el.scrollIntoView({ block: "center" }));
+      await page.waitForFunction(() => window.commentWrites.length > 0);
+      assert.deepEqual(await page.evaluate(() => window.commentWrites), [2], "comment uses its own read stream");
       await page.evaluate(() => {
         window.releaseTopicFeed = null;
         window.delayTopicFeed = "larkx:read";
@@ -281,6 +309,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await feed.waitFor();
       await settle();
       const readBack = await position("topic-32");
+      assert.equal(await feed.getByText("有未读评论").count(), 0);
       assert.ok(Math.abs(readBack.top - readBefore.top) < 1, `read topic scrollTop: ${readBefore.top} → ${readBack.top}`);
       assert.ok(Math.abs(readBack.cardY - readBefore.cardY) < 1, `read topic y: ${readBefore.cardY} → ${readBack.cardY}`);
       await page.evaluate(() => window.releaseTopicFeed());
@@ -290,6 +319,17 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.ok(readRefreshed.top > readBefore.top);
       assert.ok(Math.abs(readRefreshed.cardY - readBefore.cardY) < 1);
       assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth));
+      await page.getByRole("button", { name: "我订阅的" }).tap();
+      await centerTopic("topic-26");
+      const subscribedPlace = await position("topic-26");
+      await page.getByRole("button", { name: "全部", exact: true }).tap();
+      assert.deepEqual(await position("topic-32"), readRefreshed);
+      await page.getByRole("button", { name: "我订阅的" }).tap();
+      assert.deepEqual(await position("topic-26"), subscribedPlace);
+      if (screenshots) await page.screenshot({
+        path: join(screenshots, "topic-subscribed-position-mobile.png"),
+        style: ".demo-badge { visibility: hidden; }",
+      });
 
       await closeConversation();
       await holdList();
@@ -361,6 +401,30 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "center" }));
         await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png"), style: ".demo-badge { visibility: hidden; }" });
       }
+      assert.deepEqual(await page.evaluate(() => window.progressWrites), [], "latest view cannot skip unread history");
+      await page.evaluate(() => {
+        Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "start" }));
+      await page.waitForTimeout(450);
+      assert.deepEqual(await page.evaluate(() => window.progressWrites), [], "background view cannot acknowledge messages");
+      await page.evaluate(() => {
+        delete document.visibilityState;
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForFunction(() => window.progressWrites.length > 0);
+      const visibleBadge = await page.evaluate(() => window.progressWrites[0]);
+      assert.ok(visibleBadge >= 27 && visibleBadge < 48, `acknowledged only visible history, got ${visibleBadge}`);
+      if (screenshots) await page.screenshot({
+        path: join(screenshots, "read-visible-progress-mobile.png"),
+        style: ".demo-badge { visibility: hidden; }",
+      });
+      const latest = plainFeed.locator('[data-msg-id="plain-59"] .conv-bubble');
+      await latest.evaluate((row) => row.scrollIntoView({ block: "end" }));
+      await latest.dispatchEvent("contextmenu");
+      await page.getByRole("dialog", { name: "消息操作" }).getByRole("button", { name: "读到这里" }).tap();
+      await page.waitForFunction(() => window.progressWrites.at(-1) === 59);
       await older.tap();
       await plainFeed.getByText("历史位置已失效，请重新打开会话").waitFor();
       assert.equal(await older.count(), 0);

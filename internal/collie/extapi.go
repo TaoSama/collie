@@ -57,6 +57,7 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/inbox/action", s.inboxAction)
 	api("POST /api/inbox/conv", s.inboxSetConv)
 	api("POST /api/inbox/read", s.inboxRead)
+	api("POST /api/inbox/read-through", s.inboxReadThrough)
 	api("POST /api/inbox/pin", s.inboxPin)
 	api("POST /api/inbox/reply", s.inboxReply)
 	api("POST /api/inbox/draft", s.inboxDraftStart)
@@ -329,6 +330,7 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 		}
 		for i := range page.msgs {
 			s.inboxMessageURLs(c.ID, &page.msgs[i])
+			s.signInboxRead(c, &page.msgs[i])
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": page.msgs, "history": page.history})
 		return
@@ -351,8 +353,14 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	}
 	recent := s.inboxRecent(r.Context(), &c, msgs, outs)
 	msgs = recent.msgs
+	if recent.history != nil && recent.history.Read != nil {
+		c = s.observeInboxRead(c, recent.history.Read)
+	}
 	for i := range msgs {
 		s.inboxMessageURLs(c.ID, &msgs[i])
+		if recent.history != nil {
+			s.signInboxRead(c, &msgs[i])
+		}
 	}
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": outs, "history_unavailable": recent.unavailable}
 	if recent.history != nil {

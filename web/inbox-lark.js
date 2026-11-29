@@ -62,10 +62,12 @@
       const preview = text === heading ? "" : text.startsWith(heading) ? text.slice(heading.length).trim() : text;
       body = esc(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview);
     }
+    const boundary = m.comment_boundary;
+    const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
       <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
         <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
-          <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${m.unread_comments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
+          <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${unreadComments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
         ${detail ? `<h3>${esc(heading)}</h3>` : `<h3><button type="button" data-lark-open-topic>${esc(heading)}</button></h3>`}
         ${body ? `<div class="lark-topic-content">${body}</div>` : ""}
         ${reactions(m, m.reactions?.filter((r) => r.key !== LIKE))}
@@ -78,7 +80,6 @@
       </div>
     </li>`;
   }
-
   function topicFeed(msgs, c, lark, reactions, clock, renderMessage, filter, unreadID, unreadCount, history = "", unreadExact = false) {
     const roots = msgs.filter(isRoot);
     const rootIDs = new Set(roots.map(rawID));
@@ -96,7 +97,6 @@
     return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
       <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}${history}</ul>`;
   }
-
   function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {
     const comments = commentsIn(msgs, root);
     return `<ul class="conv-msgs lark-topic-list" aria-label="话题详情">
@@ -151,7 +151,6 @@
       publish = false;
       ignoreClick = 0;
     }
-
     function show(kind, el = trigger) {
       if (!target || !el || !isCurrent()) return;
       const detail = kind === "forward-detail";
@@ -181,6 +180,7 @@
           ["forward", "forward", "转发"],
           ["create_topic", "file-text", "创建话题"],
           ["copy", "copy", "复制"],
+          ...(target.inbox_position?.proof ? [["read_through", "check-check", "读到这里"]] : []),
           ...(canRecall(target) ? [["recall", "undo-2", "撤回"]] : []),
         ].map(([action, icon, text]) => {
           const disabled = (action === "create_topic" && (d.conv.kind !== "group" || d.lark.topic_mode || target.thread_id)) ||
@@ -217,7 +217,6 @@
       fixed(dialog, el.getBoundingClientRect());
       dialog.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
     }
-
     function openMessage(el) {
       const msg = getMessage(el.closest("[data-msg-id]")?.dataset.msgId);
       if (!availableMessage(msg) || !getDetail()?.lark) return;
@@ -233,7 +232,7 @@
     const topicCardAt = (el) => !el.closest(".lark-topic-acts, .conv-ava, a, button:not(h3 button), input, select, textarea, [contenteditable], [role=button], [role=link]") &&
       el.closest(".lark-topic-feed .lark-topic-card");
     const selectionIn = (el) => { const s = window.getSelection(); return s && !s.isCollapsed && s.containsNode(el, true); };
-    const openCard = (card) => openTopic(getMessage(card.dataset.msgId), false);
+    const openCard = (card, opener) => openTopic(getMessage(card.dataset.msgId), false, false, opener);
     let topicTap;
     root.addEventListener("click", (e) => {
       const card = topicCardAt(e.target), title = e.target.closest("button");
@@ -267,7 +266,7 @@
       if (!el || e.target !== el) return;
       e.preventDefault();
       const card = e.key === "Enter" && topicCardAt(el);
-      if (card) openCard(card);
+      if (card) openCard(card, "body");
       else openMessage(el);
     });
     root.addEventListener("pointerdown", (e) => {
@@ -336,7 +335,6 @@
     document.addEventListener("error", (e) => {
       if (e.target.matches?.(".lark-inbox-emoji > img")) e.target.classList.add("failed");
     }, true);
-
     async function dispatchMenu(action) {
       if (!action || !target || !isCurrent()) return;
       if (action === "forward") { show("forward"); return; }
@@ -348,7 +346,8 @@
         if (!text) { hooks.toast("没有可以复制的文字", "attn"); return; }
         const ok = await hooks.copy(text);
         hooks.toast(ok ? "已复制" : "复制失败", ok ? "" : "attn");
-      } else if (action === "quote" && getDetail()?.lark?.topic_mode && !topic) {
+      } else if (action === "read_through") await hooks.readThrough(msg);
+      else if (action === "quote" && getDetail()?.lark?.topic_mode && !topic) {
         if (isRoot(msg)) await openTopic(msg, true);
       } else {
         reply = { message: msg, mode: action === "quote" && topic ? "comment" : action };
@@ -370,13 +369,13 @@
         .finally(() => { if (topicRequest === request) topicRequest = null; });
       return request.promise;
     }
-    async function openTopic(msg, comment, fromHistory = false) {
+    async function openTopic(msg, comment, fromHistory = false, opener = comment ? "comment" : "title") {
       if (!msg?.thread_id) return;
       if (topic?.root.thread_id !== msg.thread_id) {
         topic = { root: msg, msgs: commentsIn(getDetail().msgs || [], msg) };
         reply = null;
         publish = false;
-        hooks.topicChanged(msg.thread_id, fromHistory);
+        hooks.topicChanged(msg.thread_id, fromHistory, msg.id, opener);
       }
       if (comment) hooks.replyMode();
       const wanted = topic;
@@ -439,15 +438,16 @@
       const m = getDetail().msgs?.find((m) => isRoot(m) && m.thread_id === threadID);
       if (m) openTopic(m, false, true);
     }
-
     function click(b) {
       if (!isCurrent()) return false;
       const data = b.dataset;
       const msg = getMessage(b.closest("[data-msg-id]")?.dataset.msgId);
       if (data.larkFilter) {
-        filter = data.larkFilter;
-        hooks.topicScroll();
-        redraw();
+        if (filter !== data.larkFilter) {
+          hooks.topicScroll(filter, data.larkFilter);
+          filter = data.larkFilter;
+          redraw();
+        }
       } else if (Object.hasOwn(data, "larkBack")) {
         if (!hooks.topicBack(topic?.root.thread_id)) leaveTopic();
       } else if (Object.hasOwn(data, "larkPublish")) {

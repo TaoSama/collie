@@ -3854,7 +3854,8 @@
   let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "";
   let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
   let inboxNeedBottom = false, inboxNeedTop = false, inboxTopicContext = "";
-  let inboxParentScroll = null;
+  let inboxParentScroll = null, inboxTopicFocus = null, inboxFilterFocus = "";
+  const inboxFilterScrolls = new Map();
   const inboxTopicDrafts = new Map();
   function switchInboxTopic(threadID) {
     if (threadID === inboxTopicContext) return;
@@ -3868,18 +3869,53 @@
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
+  async function commitInboxConv(id, change) {
+    if (autoInflight.inbox) {
+      try { await autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
+    }
+    const r = autoData.inbox;
+    if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
+  }
   const inboxList = collieInboxList.bind($("#auto-body"), {
     data: () => autoData.inbox, api, toast,
     active: () => view === "auto" && autoTab === "inbox" ? inboxCur : "",
     draw: (fromPoll = false) => { if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, fromPoll); },
-    commit: async (id, change) => {
-      if (autoInflight.inbox) {
-        try { await autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
-      }
-      const r = autoData.inbox;
-      if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
-    },
+    commit: commitInboxConv,
   });
+  function inboxReadView() {
+    if (view !== "auto" || autoTab !== "inbox" || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable) return null;
+    const list = $("#inbox-detail .conv-msgs");
+    return list && inboxDetail ? { detail: inboxDetail, list } : null;
+  }
+  async function writeInboxRead(id, message) {
+    const { conv } = await api("/api/inbox/read-through", { body: { id, message_id: message.id, position: message.inbox_position } });
+    const apply = (current) => collieInboxReadProgress.apply(current, conv);
+    if (inboxDetail?.conv.id === id) inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
+    await commitInboxConv(id, apply);
+    if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+    return conv;
+  }
+  const inboxReadProgress = collieInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: toast });
+  const inboxCommentProgress = collieInboxReadProgress.bind({
+    current: () => {
+      const view = inboxReadView();
+      if (!view) return null;
+      const { topicRoot, topicMsgs } = inboxLark.opts();
+      const source = topicMsgs?.find((m) => m.id === (topicRoot?.source_id || topicRoot?.id))?.comment_boundary;
+      const conv = view.detail.conv;
+      if (!source || source.account !== conv.read_source?.account) return null;
+      return { list: view.list, detail: { conv: { id: conv.id, read_source: source, read_through: conv.read_topics?.[source.stream] }, msgs: topicMsgs } };
+    },
+    write: writeInboxRead, notify: toast,
+  });
+  function scheduleInboxReads() {
+    inboxReadProgress.schedule();
+    inboxCommentProgress.schedule();
+  }
+  function resetInboxReads() {
+    inboxReadProgress.reset();
+    inboxCommentProgress.reset();
+  }
   const showGitHubInbox = () => view === "auto" && autoTab === "inbox" && inboxChannel === "github" && !!autoData.inbox?.channels?.github;
   const githubInbox = collieGitHubInbox.bind($("#auto-body"), {
     api, esc, shortTime: collieExt.shortTime, toast, busy, ask, active: showGitHubInbox,
@@ -3901,10 +3937,17 @@
       if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
     },
     replyMode: () => { inboxMode = "reply"; },
-    topicScroll: () => { inboxNeedTop = true; inboxNeedBottom = false; },
-    topicChanged: (threadID, fromHistory) => {
+    topicScroll: (previous, next) => {
+      inboxFilterScrolls.set(previous, captureInboxMessagePosition($("#inbox-detail .lark-topic-feed")));
+      inboxParentScroll = inboxFilterScrolls.get(next) || null;
+      inboxFilterFocus = next;
+      inboxNeedTop = true;
+      inboxNeedBottom = false;
+    },
+    topicChanged: (threadID, fromHistory, rootID, opener) => {
       if (threadID && !inboxTopicContext) {
         inboxParentScroll = captureInboxMessagePosition($("#inbox-detail .lark-topic-feed"));
+        inboxTopicFocus = { id: rootID, opener };
       }
       switchInboxTopic(threadID);
       inboxNeedTop = true;
@@ -3917,6 +3960,7 @@
       return true;
     },
     busy, toast, copy: copyText,
+    readThrough: (message) => (message.inbox_position.stream.startsWith("r:") ? inboxCommentProgress : inboxReadProgress).through(message),
   });
   function inboxReferenceOnly() {
     return inboxMode === "ai" && inboxDetail?.conv?.send_media === "none";
@@ -4022,6 +4066,20 @@
       restoreInboxMessagePosition(msgs, previous.position);
     }
   }
+  function restoreInboxTopicFocus(msgs) {
+    if (!msgs.classList.contains("lark-topic-feed")) return;
+    if (inboxFilterFocus) {
+      $("#inbox-detail [data-lark-filter=" + inboxFilterFocus + "]")?.focus({ preventScroll: true });
+      inboxFilterFocus = "";
+      return;
+    }
+    if (!inboxTopicFocus) return;
+    const { id, opener } = inboxTopicFocus;
+    const card = id && msgs.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
+    const control = opener === "comment" ? "[data-lark-comment]" : opener === "body" ? ".lark-topic-body" : "h3 button";
+    (card?.querySelector(control) || $("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
+    inboxTopicFocus = null;
+  }
   function syncConvJumps() {
     const msgs = $("#inbox-detail .conv-msgs");
     const up = $("#inbox-detail [data-conv-jump-unread]");
@@ -4044,7 +4102,10 @@
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs || msgs._bound) return;
     msgs._bound = true;
-    msgs.addEventListener("scroll", syncConvJumps, { passive: true });
+    msgs.addEventListener("scroll", () => {
+      syncConvJumps();
+      scheduleInboxReads();
+    }, { passive: true });
     if (inboxNeedBottom) {
       inboxNeedBottom = false;
       msgs.scrollTop = msgs.scrollHeight;
@@ -4073,10 +4134,13 @@
       inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
         appUnread: prevConv.app_unread, base: prevConv.read_base } : null;
       inboxLark.reset(id);
+      resetInboxReads();
       inboxOlder = inboxDetail?.history ? { ...inboxDetail.history, pages: [] } : null;
       inboxTopicDrafts.clear();
       inboxTopicContext = "";
-      inboxParentScroll = null;
+      inboxParentScroll = inboxTopicFocus = null;
+      inboxFilterFocus = "";
+      inboxFilterScrolls.clear();
       inboxNeedTop = !!inboxDetail?.lark?.topic_mode;
       inboxNeedBottom = !inboxNeedTop;
       if (inboxMode === "ai" && prevConv && (prevConv.owner || prevConv.ext === "wechat" || prevConv.send_as === "bot")) {
@@ -4084,14 +4148,16 @@
       }
     }
     if (pushStep && narrow() && history.state?.inboxConv !== id) layerStep({ inboxConv: id });
+    const legacySeen = prevConv && prevConv.ext !== "larkx";
+    if (legacySeen) inboxList.seen(id);
     drawAuto(autoData.inbox);
     loadConv().then(() => {
       if (inboxCur !== id || view !== "auto" || autoTab !== "inbox") return;
       resolveInboxUnread(inboxDetail, true);
+      if (!legacySeen && inboxDetail && !inboxDetail.history && !inboxDetail.history_unavailable) inboxList.seen(id);
       if (narrow() && history.state?.inboxTopic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
-    inboxList.seen(id);
   }
   function refreshInboxAfterBlur(e) {
     const dock = e.target.closest(".conv-dock");
@@ -4111,10 +4177,13 @@
     inboxDraftSeq++;
     inboxCur = ""; inboxDetail = null; inboxCfgOpen = false; inboxSentBanner = ""; inboxDraft = null; inboxInput = "";
     inboxLark.reset();
+    resetInboxReads();
     inboxOlder = null;
     inboxTopicDrafts.clear();
     inboxTopicContext = "";
-    inboxParentScroll = null;
+    inboxParentScroll = inboxTopicFocus = null;
+    inboxFilterFocus = "";
+    inboxFilterScrolls.clear();
     syncInboxChrome();
     if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
   }
@@ -4320,7 +4389,10 @@
         return;
       }
       drawAuto(tab === "inbox" ? autoData.inbox : r, restore, true);
-      if (tab === "inbox") inboxList.retrySeen(inboxCur);
+      if (tab === "inbox") {
+        inboxList.retrySeen(inboxCur);
+        scheduleInboxReads();
+      }
       if (tab === "settings") api("/api/super/lark?fresh").then((l) => { autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {
@@ -4437,9 +4509,11 @@
       const m2 = body.querySelector(".conv-msgs");
       if (m2) {
         placeInboxMessages(m2, dOpts, previousScroll);
+        restoreInboxTopicFocus(m2);
         bindConvMsgs();
       }
       bindInboxComposer();
+      scheduleInboxReads();
       syncInboxDraftProgress();
       applyAfter();
     } else if (tab === "hooks") {

@@ -130,8 +130,16 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Action == "topic" {
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
+		var commentBoundary *extproto.InboxReadBoundary
+		for _, row := range msgs {
+			if row.CommentBoundary != nil && row.CommentBoundary.Stream == "r:"+req.ThreadID {
+				commentBoundary = row.CommentBoundary
+				break
+			}
+		}
 		for i := range msgs {
 			s.inboxMessageURLs(c.ID, &msgs[i])
+			s.signInboxPosition(c, &msgs[i], commentBoundary)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"msgs": msgs})
 		return

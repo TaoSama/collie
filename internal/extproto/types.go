@@ -307,6 +307,7 @@ type InboxHistory struct {
 // InboxReadBoundary is the source read watermark and badge counters in one chat stream.
 type InboxReadBoundary struct {
 	Stream    string `json:"stream"` // m: ordinary messages, t: topic roots
+	Account   string `json:"account,omitempty"`
 	Position  int64  `json:"position"`
 	Badge     int64  `json:"badge"`
 	LastBadge int64  `json:"last_badge"`
@@ -545,7 +546,8 @@ type ReadStates struct {
 }
 
 type ChatRead struct {
-	Unread int `json:"unread"`
+	Unread   int                `json:"unread"`
+	Boundary *InboxReadBoundary `json:"boundary,omitempty"`
 	// AtMe: an unread message there @-mentions the signed-in person or
 	// everyone, as the app keeps it (nil: not known).
 	AtMe *bool `json:"at_me,omitempty"`

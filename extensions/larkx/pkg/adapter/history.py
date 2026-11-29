@@ -36,22 +36,26 @@ def _raw_time_key(raw):
     return (ms, int(mid) if str(mid).isdigit() else 0)
 
 
-def read_boundary(info, stream):
-    keys = ("readThreadPosition", "readThreadPositionBadgeCount", "lastThreadPositionBadgeCount") if stream == "t" else (
-        "readPosition", "readPositionBadgeCount", "lastMessagePositionBadgeCount",
-    )
+def read_boundary(info, stream, account=""):
+    keys = ("readPosition", "readPositionBadgeCount", "lastMessagePositionBadgeCount")
+    if stream == "t":
+        keys = ("readThreadPosition", "readThreadPositionBadgeCount", "lastThreadPositionBadgeCount")
     if any(info.get(key) is None for key in keys):
         return None
     position, badge, latest = (int(info[key]) for key in keys)
     if position >= -1 and 0 <= badge <= latest:
-        return dict(stream=stream, position=position, badge=badge, last_badge=latest)
+        boundary = dict(stream=stream, position=position, badge=badge, last_badge=latest)
+        if account:
+            boundary["account"] = account
+        return boundary
     return None
 
 
 def inbox_position(stream, position, source):
-    if position is None or int(position) < 0 or source.get("badgeCount") is None:
+    key = "threadBadgeCount" if stream.startswith("r:") else "badgeCount"
+    if position is None or int(position) < 0 or source.get(key) is None:
         return None
-    return dict(stream=stream, position=int(position), badge=int(source["badgeCount"]), badged=bool(source.get("isBadged")))
+    return dict(stream=stream, position=int(position), badge=int(source[key]), badged=bool(source.get("isBadged")))
 
 
 def unread_comments(topic, root):
@@ -72,6 +76,8 @@ def _recalled_view():
 
 class History:
     message_at = staticmethod(message_at)
+    read_boundary = staticmethod(read_boundary)
+    inbox_position = staticmethod(inbox_position)
 
     def __init__(self, adapter, previews):
         self.adapter = adapter
@@ -164,7 +170,7 @@ class History:
                 "_subscribed": bool(setting.get("isFollowV2", setting.get("isFollow", False)))}
 
     @classmethod
-    def thread_rows(cls, chat, result):
+    def thread_rows(cls, chat, result, account=""):
         """Keep each root and its metadata while retaining the recent replies in the same window."""
         rows, by_root = {}, {}
         settings = result.get("settings") or {}
@@ -211,6 +217,7 @@ class History:
                 setting = settings.get(tid) or {}
                 raw = rows[mid] = cls.topic_root(rows[mid], tid, mid, topic, setting)
                 raw["_inbox_position"] = inbox_position("t", topic.get("position"), topic)
+                raw["_comment_boundary"] = read_boundary(topic, "r:" + tid, account)
                 raw["_unread_comments"] = unread_comments(topic, raw)
         for mid, raw in rows.items():
             root = raw.get("_root")
@@ -235,7 +242,7 @@ class History:
         earliest = int(info.get("threadStartPosition" if mode == "t" else "firstChatMessagePosition") or 0)
         start = max(0, earliest, last - RECENT_COUNT + 1)
         history = {"next": f"{mode}:{start}"} if start > max(0, earliest) else {}
-        if not before and (not topic_mode or mode == "t") and (boundary := read_boundary(info, mode)):
+        if not before and (not topic_mode or mode == "t") and (boundary := read_boundary(info, mode, self.adapter.me)):
             history["read"] = boundary
         if last < start:
             return [], {}
@@ -244,7 +251,7 @@ class History:
             result = client.api("thread.PullThreadsByPositionsRequest", {
                 "channelId": chat, "type": CHANNEL_CHAT, "positions": positions, "lastMessageCount": TOPIC_PREVIEW_REPLIES,
             }) or {}
-            rows = self.thread_rows(chat, result)
+            rows = self.thread_rows(chat, result, self.adapter.me)
             if not rows and not before:
                 # Retain the legacy preview when the topic positions have no rows.
                 # Its message cursor cannot page the advertised thread stream.
@@ -319,6 +326,8 @@ class History:
                 entry["inbox_position"] = raw["_inbox_position"]
             if raw.get("_unread_comments"):
                 entry["unread_comments"] = True
+            if raw.get("_comment_boundary"):
+                entry["comment_boundary"] = raw["_comment_boundary"]
             if entry["owner"] and recallable(adapter, raw, adapter.me):
                 entry["can_recall"] = True
             if sender and not is_system:
