@@ -313,6 +313,11 @@ class Inbox:
         if action == "recall":
             return self.recall(chat, mid)
         if action == "topic":
+            if not tid and mid:
+                raw = self.message(chat, mid)
+                tid = raw_id(raw.get("threadId"))
+                if not tid:
+                    raise ValueError("这条消息还没有可打开的话题")
             return {"messages": self._cached(("comments", chat, tid, mid), lambda: self.comments(chat, tid, mid))}
         if action == "reaction":
             self.message(chat, mid)

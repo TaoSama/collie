@@ -720,14 +720,14 @@
           <button type="button" class="conv-jump conv-jump-bottom${topicFeed ? " lark-topic-latest" : ""}" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico(topicFeed ? "arrow-up" : "arrow-down")}</button>
         </div>
       </div>
-      <div class="conv-dock" data-mode="${esc(mode)}">
+      ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">
         <div class="conv-modes${hasAI ? "" : " two"}" role="tablist" aria-label="回复或处理方式">
           <button type="button" role="tab" class="conv-mode${mode === "reply" ? " on" : ""}" aria-selected="${mode === "reply"}" data-conv-mode="reply" ${canSend ? "" : "disabled title=\"该扩展不支持直接发送\""}>${ico("send")}<span>${esc(replyTabLabel)}</span></button>
           ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>AI 帮回</span></button>` : ""}
           <button type="button" role="tab" class="conv-mode${mode === "collie" ? " on" : ""}" aria-selected="${mode === "collie"}" data-conv-mode="collie">${ico("bot")}<span>发给 Collie</span></button>
         </div>
         <div class="conv-dock-body">${dockBody}</div>
-      </div>
+      </div>`}
     </div>`;
   }
 

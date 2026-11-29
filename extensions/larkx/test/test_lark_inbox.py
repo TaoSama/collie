@@ -46,7 +46,8 @@ class NativeInbox(unittest.TestCase):
         if method == "messages.PullMessagesByIdsRequest":
             mid = params["messageIds"][0]
             return {"messages": {mid: {"id": mid, "chatId": "31" if mid in ("90", "96") else "32", "chatType": 2,
-                                       "type": 4, "rootId": "91" if mid == "90" else "0"}}}
+                                       "type": 4, "rootId": "91" if mid == "90" else "0",
+                                       "threadId": "92" if mid == "90" else "0"}}}
         if method == "thread.PullThreadsByIDsRequest":
             self.assertGreater(params["lastMessageCount"], 0, "Feishu rejects zero for this request")
             tid = params["threadIds"][0]
@@ -397,6 +398,15 @@ class NativeInbox(unittest.TestCase):
         self.assertTrue(rows[0]["subscribed"])
         self.assertEqual(rows[0]["comment_boundary"]["stream"], "r:92")
         self.assertEqual(rows[1]["inbox_position"], {"stream": "r:92", "position": 1, "badge": 2, "badged": True})
+
+    def test_topic_lookup_by_root_message(self):
+        rows = self.action("topic")["messages"]
+        self.assertEqual(rows[0]["root_id"], "90")
+        self.assertEqual(rows[0]["thread_id"], "92")
+        with self.assertRaisesRegex(ValueError, "不属于"):
+            self.action("topic", chat_id="32")
+        with self.assertRaisesRegex(ValueError, "没有可打开"):
+            self.action("topic", message_id="96")
 
     def test_explicit_send_modes_keep_legacy_thread_reply(self):
         self.adapter._remember("90", "91", "父消息")

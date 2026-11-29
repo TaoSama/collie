@@ -14,14 +14,15 @@ func TestShowInboxLink(t *testing.T) {
 		{larkSource, "ext:larkx:oc_1", "#/inbox/larkx/oc_1"},
 		{larkBotSource, "ext:lark-bot:oc_2", "#/inbox/lark-bot/oc_2"},
 		{"webhook:github", "github:owner/repo", ""},
+		{larkSource, "ext:larkx:oc_1#om_root", "#/inbox/larkx/oc_1/om_root"},
+		{larkBotSource, "ext:lark-bot:oc_2#om_root", ""},
 		{"ext:wechat", "ext:wechat:chat", ""},
 	} {
 		tr := sp.Ingest(tc.source, tc.thread, "", "inbox item", "", "", "")
 		for _, id := range []string{tr.ID, tr.Thread} {
 			got, ok := sp.Show(id, 0)
-			want := tc.href != ""
-			line := "inbox: " + tc.href
-			if !ok || strings.Contains(got, line) != want {
+			_, reported, hasLink := strings.Cut(got, "\ninbox: ")
+			if !ok || hasLink != (tc.href != "") || (hasLink && !strings.HasPrefix(reported, tc.href+"\n")) {
 				t.Errorf("show %s got %q, want inbox link %q", id, got, tc.href)
 			}
 		}
@@ -42,7 +43,7 @@ func TestInboxReminderDraftSurvivesWorkingSet(t *testing.T) {
 		t.Fatalf("reply: %d %s", rec.Code, rec.Body)
 	}
 	entry, _ := sp.entryLocked(res.Entry)
-	if !strings.Contains(entry.Text, "]("+href+"?draft="+res.Entry+")") || strings.Contains(entry.Text, draft) {
+	if entry.Text != "Please review this" || entry.InboxReminder == nil || entry.InboxReminder.Draft != draft {
 		t.Fatalf("unexpected reminder text %q", entry.Text)
 	}
 
@@ -61,6 +62,9 @@ func TestInboxReminderDraftSurvivesWorkingSet(t *testing.T) {
 		{"--inbox", href, "--to", "larkx"},
 		{"--inbox", href + "?draft=e1"},
 		{"--inbox", "#/inbox/larkx/%FF"},
+		{"--inbox", "#/inbox/github/item/om_root"},
+		{"--inbox", "#/inbox/lark-bot/oc_1/om_root"},
+		{"--inbox", "#/inbox/larkx/oc_1/om_root?x=1"},
 	} {
 		if _, err := parseReply(args, strings.NewReader("Reminder"), false); err == nil {
 			t.Errorf("parseReply(%q) accepted invalid flags", args)

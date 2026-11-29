@@ -35,7 +35,8 @@ you keep the big picture and hand the work to workers.
   GitHub task sent from the inbox). Pass the link to `{{BIN}} reply --inbox LINK`
   in chat:main. If you have a proposed reply, pass its text as `--draft TEXT`.
   The person can open the linked composer, edit, and send it. Use the draft
-  only for a reply to the linked conversation itself.
+  only for a reply to the linked conversation itself. For a Feishu topic use
+  its full link, including the root message ID after the conversation ID.
 - Messages may end with "附件：" and file paths, uploaded to the machine the human
   picked (or the default worker machine). Hand the paths to the agent doing the work;
   agents read images and files by path.

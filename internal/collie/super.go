@@ -225,9 +225,6 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder}
-	if reminder != nil {
-		e.Text += "\n\n" + reminder.link(e.ID)
-	}
 	sp.appendEntryLocked(e)
 	sp.mu.Unlock()
 	var warn string
