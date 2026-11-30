@@ -32,17 +32,19 @@ func (sp *Super) queueNotifyLocked(e *Entry) {
 // what needs you. One that needs you is a decision: it says whose it is and
 // what it needs (line), and links to it; the text stays on the page.
 type notice struct {
-	tone, text string
-	re         *Quote
-	options    []string
-	check      bool
-	decision   string // the entry that announced it
-	task       string // the worker it is about, or Collie
-	link       string // set when it goes out
-	summary    string // a --opt/--check message's first line
-	pane       string // a dialog's pane
-	sig        string // the dialog shown when the notice was made
-	remind     string // the daily reminder: the oldest thing it lists
+	tone, text      string
+	re              *Quote
+	options         []string
+	check           bool
+	decision        string // the entry that announced it
+	task            string // the worker it is about, or Collie
+	link            string // set when it goes out
+	summary         string // a --opt/--check message's first line
+	pane            string // a dialog's pane
+	sig             string // the dialog shown when the notice was made
+	remind          string // the daily reminder: the oldest thing it lists
+	channel         string // a disconnected inbox channel (browser push)
+	channelDetected time.Time
 }
 
 func (n notice) needsYou() bool {
@@ -159,6 +161,9 @@ func (sp *Super) sendNotifications() {
 	var notices []notice
 	var pushes []pushNote
 	for _, n := range sp.notifyBuf {
+		if n.channel != "" && sp.s != nil && sp.s.ext != nil && !sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected) {
+			continue
+		}
 		if n.decision != "" {
 			if !sp.decisionOpenLocked(n.decision) {
 				continue
@@ -168,7 +173,9 @@ func (sp *Super) sendNotifications() {
 		if p := noticeNote(n); p != nil {
 			pushes = append(pushes, *p)
 		}
-		notices = append(notices, n)
+		if n.channel == "" {
+			notices = append(notices, n)
+		}
 	}
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()

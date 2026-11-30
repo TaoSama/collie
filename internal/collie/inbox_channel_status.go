@@ -1,0 +1,188 @@
+package collie
+
+import (
+	"context"
+	"log"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+const (
+	inboxChannelCheck   = 15 * time.Second
+	inboxChannelSettle  = 2 * time.Minute
+	inboxChannelStartup = 5 * time.Minute // 接入 gives a newly started extension time to prepare.
+)
+
+const (
+	channelOff      = "off"
+	channelPending  = "pending"
+	channelHealthy  = "healthy"
+	channelLogin    = "login"
+	channelError    = "error"
+	channelNotified = "notified"
+)
+
+var inboxStatusChannels = [...]string{larkxID, wechatBuiltin}
+
+func inboxStatusChannel(id string) bool {
+	return id == larkxID || id == wechatBuiltin
+}
+
+// channelHealth is shared by the inbox, the extension view, and notifications.
+// The connection supplies health only after a fresh status reply.
+func channelHealth(enabled bool, proc *extProcState, status *extproto.Status, problem string, now time.Time) string {
+	switch {
+	case !enabled:
+		return channelOff
+	case problem != "" || (proc != nil && proc.State == extFailed):
+		return channelError
+	case proc == nil || proc.State != extRunning || status == nil || status.State == "":
+		return channelPending
+	case status.State == extproto.StateNotSignedIn:
+		return channelLogin
+	case status.SyncState == extproto.SyncDisconnected:
+		return channelError
+	case status.State == extproto.StateOK && status.SyncState == extproto.SyncPending:
+		return channelPending
+	case status.State == extproto.StateOK:
+		return channelHealthy
+	}
+	if since, err := time.Parse(time.RFC3339Nano, proc.Since); err == nil && now.Sub(since) < inboxChannelStartup {
+		return channelPending
+	}
+	return channelError
+}
+
+func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (string, time.Time) {
+	run := h.runs[id]
+	enabled := h.cat[id] != nil && h.settingLocked(id).Enabled
+	if run == nil || !enabled {
+		return channelHealth(enabled, nil, nil, "", now), time.Time{}
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	return channelHealth(true, &run.proc, &run.status, run.dialErr, now), run.channelHealthyAt
+}
+
+func (h *extHost) inboxChannelIssues() map[string]string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	issues := make(map[string]string)
+	now := time.Now()
+	for _, id := range inboxStatusChannels {
+		if state, _ := h.inboxChannelHealthLocked(id, now); state == channelLogin || state == channelError {
+			issues[id] = state
+		}
+	}
+	return issues
+}
+
+// A notice waiting behind the shared notification batch is stale once the
+// channel recovers or is explicitly disabled.
+func (h *extHost) inboxChannelStillDown(id string, detected time.Time) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, recovered := h.inboxChannelHealthLocked(id, time.Now())
+	return (state == channelLogin || state == channelError) && !recovered.After(detected) && !h.channelReset[id]
+}
+
+type channelOutage struct {
+	last         string
+	since        time.Time
+	lastRecovery time.Time
+}
+
+// observe returns the persisted state and whether to announce a new outage.
+func (o *channelOutage) observe(health string, now time.Time) (string, bool) {
+	switch health {
+	case channelOff, channelHealthy:
+		o.since = time.Time{}
+		return health, false
+	case channelPending:
+		o.since = time.Time{}
+	case channelLogin, channelError:
+		if o.last == channelHealthy {
+			if o.since.IsZero() {
+				o.since = now
+			}
+			if now.Sub(o.since) >= inboxChannelSettle {
+				return channelNotified, true
+			}
+		}
+	}
+	return o.last, false
+}
+
+func inboxOutageKey(id string) string { return "inbox_channel_outage:" + id }
+
+func (h *extHost) watchInboxChannels(ctx context.Context) {
+	states := make(map[string]*channelOutage)
+	for _, id := range inboxStatusChannels {
+		states[id] = &channelOutage{last: h.store.kv(inboxOutageKey(id))}
+	}
+	tick := time.NewTicker(inboxChannelCheck)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-tick.C:
+			for _, id := range inboxStatusChannels {
+				if state := h.observeInboxChannel(id, states[id], now); state != "" {
+					h.sp.queueInboxChannelNotice(id, state, now)
+				}
+			}
+		}
+	}
+}
+
+func (h *extHost) observeInboxChannel(id string, o *channelOutage, now time.Time) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	state, recovered := h.inboxChannelHealthLocked(id, now)
+	key := inboxOutageKey(id)
+	// An explicit disable may happen between observations.
+	if h.channelReset[id] {
+		o.last, o.since = channelOff, time.Time{}
+		delete(h.channelReset, id)
+	}
+	if recovered.After(o.lastRecovery) {
+		if o.last != channelHealthy {
+			if err := h.store.writeKV(key, channelHealthy); err != nil {
+				log.Printf("ext %s: save inbox channel recovery: %v", id, err)
+				return ""
+			}
+			o.last = channelHealthy
+		}
+		o.since, o.lastRecovery = time.Time{}, recovered
+	}
+	next, notify := o.observe(state, now)
+	if next != o.last {
+		if err := h.store.writeKV(key, next); err != nil {
+			log.Printf("ext %s: save inbox channel outage: %v", id, err)
+			return ""
+		}
+		o.last = next
+	}
+	if notify {
+		return state
+	}
+	return ""
+}
+
+func (sp *Super) queueInboxChannelNotice(id, state string, detected time.Time) {
+	name := "微信"
+	if id == larkxID {
+		name = "飞书"
+	}
+	text := name + "出错，消息已停止同步。点此查看接入。"
+	if state == channelLogin {
+		text = name + "未登录，消息已停止同步。点此重新登录。"
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.push.has() {
+		sp.notifyBuf = append(sp.notifyBuf, notice{channel: id, channelDetected: detected, tone: "blocked", text: text})
+	}
+}

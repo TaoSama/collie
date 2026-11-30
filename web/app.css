@@ -2509,6 +2509,8 @@ select.picked { display: none; }
 .inbox-ch > .src-logo { width: 18px; height: 18px; flex: none; border-radius: calc(5px * var(--round)); }
 .inbox-ch > svg { width: 17px; height: 17px; color: var(--t-icon); flex: none; }
 .inbox-ch-l { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inbox-ch-issue .inbox-ch-l { display: flex; align-items: center; flex-wrap: wrap; column-gap: 5px; overflow: visible; }
+.inbox-ch-issue .pill { flex: none; }
 .inbox-ch-n { flex: none; min-width: 20px; padding: 0 6px; border-radius: 999px; background: var(--info); color: var(--on-info); font-size: var(--fs-tiny); font-weight: var(--fw-strong); line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
 .inbox-ch-n.attn { background: var(--attn); color: var(--on-attn); }
 .inbox-ch-n.plain { background: var(--bg-3); color: var(--t-secondary); }
@@ -2649,6 +2651,11 @@ select.picked { display: none; }
 .conv-banner.info a { color: var(--info); font-weight: var(--fw-medium); text-decoration: none; margin-left: auto; white-space: nowrap; }
 .conv-banner.info a:hover { text-decoration: underline; }
 .conv-banner.warn { background: var(--attn-soft); color: var(--attn); }
+.inbox-channel-banner {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 8px; flex: none; border: 0; border-radius: calc(9px * var(--round));
+}
+.inbox-channel-banner a { color: inherit; text-decoration: underline; white-space: nowrap; }
 .conv-banner .icon-btn { width: 24px; height: 24px; flex: none; }
 .conv-banner .icon-btn > svg { width: 13px; height: 13px; }
 .inbox-ava > .src-logo { position: absolute; right: -3px; bottom: -3px; width: 16px; height: 16px; border-radius: 5px; box-shadow: 0 0 0 2px var(--bg); }
@@ -2849,6 +2856,7 @@ select.picked { display: none; }
   .inbox-chs { display: flex; gap: 4px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
   .inbox-chs::-webkit-scrollbar { display: none; }
   .inbox-ch { width: auto; flex: none; height: 34px; }
+  .inbox-ch-issue .inbox-ch-l { flex-wrap: nowrap; }
   .inbox-chs-sep { width: var(--bw); height: 20px; margin: 0 2px; flex: none; }
   .conv-back { display: inline-grid; }
   .conv-close { display: inline-flex; }

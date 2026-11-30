@@ -90,11 +90,17 @@ type Status struct {
 	AccountID string   `json:"account_id,omitempty"`
 	Guide     []string `json:"guide,omitempty"`
 	LastSync  string   `json:"last_sync,omitempty"`
+	SyncState string   `json:"sync_state,omitempty"` // incoming sync readiness, independent of login state
 	// Extensions may add their own fields: the host shows Detail as is.
 	Detail  map[string]any  `json:"detail,omitempty"`
 	Binding *ChannelBinding `json:"binding,omitempty"`
 	Bots    []BotStatus     `json:"bots,omitempty"`
 }
+
+const (
+	SyncPending      = "pending"
+	SyncDisconnected = "disconnected"
+)
 
 // BotStatus is one application managed by a multi_bot connector.
 type BotStatus struct {

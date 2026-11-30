@@ -249,6 +249,24 @@ class NativeInbox(unittest.TestCase):
             raw["threadId"] = metadata["thread"]
         return raw
 
+    def test_history_mentions_are_bound_to_the_signed_in_identity(self):
+        e = self.U.L.entities
+        raws = []
+        for mid, sender, target in (("90", "19", "12"), ("91", "19", "all"),
+                                    ("92", "19", "99"), ("93", "12", "12"), ("94", "19", None)):
+            raw = self.raw_message(mid, "31")
+            raw["fromId"] = sender
+            body = e.TextContent(text="@我 只是显示文字")
+            if target:
+                at = body.richText.elements.dictionary["at"]
+                at.tag = e.RichTextElement.AT
+                at.property = e.RichTextElement.AtProperty(userId=target, content="@同名").SerializeToString()
+                body.richText.elementIds.append("at")
+            raw["content"] = body.SerializeToString()
+            raws.append(raw)
+        found = self.adapter.history.render_rows("31", raws)
+        self.assertEqual({m["id"] for m in found if m.get("at_me")}, {"90", "91"})
+
     def action(self, action, **params):
         return self.inbox.action({"chat_id": "31", "action": action, "message_id": "90", **params})
 

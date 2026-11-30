@@ -159,6 +159,12 @@ func (x *extension) status() extproto.Status {
 			g.statusDetail(detail, health)
 			if h, ok := health.Snapshot(); ok {
 				st.LastSync = h.LastPollSucceededAt
+				switch h.Status {
+				case HealthDegraded:
+					st.SyncState = extproto.SyncDisconnected
+				case HealthStarting:
+					st.SyncState = extproto.SyncPending
+				}
 				if st.State == extproto.StateOK && h.Status == HealthStarting && h.LastPollSucceededAt == "" {
 					st.Error = msgStarting
 				}
