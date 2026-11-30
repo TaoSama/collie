@@ -396,6 +396,10 @@
     "tasks/v1.4-release.md": { status: "waiting", detail: "确认是否直接开 PR", next_at: later(60 * 18), version: 1 },
     "tasks/e2e-linux.md": { status: "review", detail: "核对 3 条截图差异", next_at: later(30), version: 1 },
   };
+  window.collieTop5Fixture?.seed({
+    agents, agent, entries, entry, pinnedIds, chats, approvals, memory, memFile, taskFollowup,
+    ago, later, dismissed, readThrough: (id) => { readID = id; },
+  });
   const settings = {
     bin: "collie", hook_key: "demo-key", router_dir: "~/.collie/router",
     policies: [{ source: "chat", action: "respond" }, { source: "github", action: "candidate" }, { source: "timer", action: "respond" }],
@@ -467,6 +471,7 @@
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
     }
   };
+  if (window.collieTop5Fixture) window.collieTop5Fixture.refresh = pushAll;
   const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) w.status = st; };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -477,9 +482,11 @@
     const mine = entry("user", text, { client_id, ...(q ? { re: { entry: q.id, who: "Collie", text: q.text } } : {}) });
     mine.receipt = { state: "sending", received: mine.at };
     entries.push(mine);
+    const workflowReply = window.collieTop5Fixture?.workflowReply?.(re, text);
     pushAll();
     setTimeout(() => {
       mine.receipt = delivered(mine.at, "macbook", "w1:p1");
+      if (workflowReply) { pushAll(); return; }
       routerStatus = "working";
       pushAll();
       collieAnswer(text);
@@ -1086,6 +1093,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target, enabled: true, next_run: later(60), owner: "you" });
       return json({ timers });
     }
+    if (p === "/api/super/decision" && window.collieTop5Fixture) {
+      const pane = q.get("pane"), id = q.get("id");
+      if (pane && agents.some((a) => a.pane_id === pane)) {
+        return json({ pane, kind: "dialog", status: approvals[pane] ? "open" : "done" });
+      }
+      const decision = [...earlierEntries, ...entries].find((e) => e.id === id && (e.options?.length || e.check));
+      if (decision) {
+        const open = computePending().some((e) => e.id === id);
+        return json({ id, kind: decision.check ? "check" : "options", status: open ? "open" : "done", options: decision.options || [] });
+      }
+    }
     if (p === "/api/super/decision" && q.get("id") === taskDecision.id) {
       const open = computePending().some((e) => e.id === taskDecision.id);
       return json({ id: taskDecision.id, kind: "options", status: open ? "open" : "done", options: taskDecision.options });
@@ -1205,6 +1223,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const blob = new Blob([text]);
         const headers = { "Content-Type": "application/octet-stream", "X-File-Kind": dl ? "download" : kind,
           "X-File-Size": String(blob.size), "X-File-Path": encodeURIComponent(path), ...dlHead(path.split("/").pop()) };
+        if (window.collieTop5Fixture && fp.includes("/docs/review/")) {
+          headers["X-File-Version"] = fp.endsWith("-v4.md") ? "c49d112" : "7be629a";
+        }
         if (method === "HEAD") {
           const version = await window.collieFileQuotes.version(blob);
           if (version) headers["X-File-Version"] = version;
@@ -1212,6 +1233,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }
         return new Response(blob, { headers });
       };
+      const draftFile = window.collieTop5Review?.files.get(fp);
+      if (window.collieTop5Fixture && typeof draftFile === "string") return textFile(draftFile, fp);
       if (/bench-pagination\.html$/i.test(fp)) {
         const html = await (await realFetch(new URL("bench-pagination.html", location.href))).text();
         const isHtml = !dl && q.get("as") === "html";
@@ -1333,7 +1356,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   try { if (window.Notification) Object.defineProperty(Notification, "permission", { get: () => "denied" }); Notification.requestPermission = async () => "denied"; } catch {}
 
   // ───────────────────────────── a quiet badge: this is a demo
-  if (!/[?&]clean\b/.test(location.search)) {
+  if (!window.collieTop5Fixture && !/[?&]clean\b/.test(location.search)) {
     addEventListener("DOMContentLoaded", () => {
       const b = document.createElement("a");
       b.href = "../"; b.className = "demo-badge"; b.textContent = "演示 · 数据是虚构的 · 返回主页";

@@ -99,6 +99,7 @@
   const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
   const { svg: ico, title: cardTitle } = collieIcons;
   const fileQuotes = window.collieFileQuotes;
+  const top5 = window.collieTop5Draft;
   // Where an event came from: an extension's logo, or a line icon (a webhook by default).
   const sourceMark = (s) => (s?.startsWith("ext:") && collieExt.logo(s.slice(4))) || ico(SOURCE_ICON[s] || "webhook");
   const collieStatus = (s) => COLLIE_STATUS[s] || "空闲";
@@ -1660,8 +1661,13 @@
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
     const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const total = pend.length + pinsOnly.length;
-    if (total < 2) pendingOpen = false;
+    const attention = top5?.scenario === 1 && window.collieTop5Attention;
+    const blocked = attention ? state.agents.filter((a) => a.status === "blocked").map((a) => ({
+      id: a.pane_id, title: title(a), machine: machineName(a.machine), kind: KIND_LABEL[a.kind] || a.kind,
+    })) : [];
+    const total = pend.length + pinsOnly.length + blocked.length;
+    const canExpand = total >= 2 || blocked.length > 0;
+    if (!canExpand) pendingOpen = false;
     if (!total) {
       wrap.hidden = true;
       wrap.classList.remove("open", "pin-only");
@@ -1672,18 +1678,20 @@
     }
     wrap.hidden = false;
     wrap.classList.toggle("open", pendingOpen);
-    wrap.classList.toggle("pin-only", pend.length === 0);
+    wrap.classList.toggle("pin-only", pend.length + blocked.length === 0);
     const P = pend.length, M = pinsAll.length;
     const lastPend = P ? pend[P - 1] : null, lastPin = M ? pinsAll[M - 1] : null;
-    const sum = lastPend ? lastPend.summary : pinDisplaySummary(lastPin);
-    const label = P && M ? (total === 1 ? "待你确认 · 已钉住" : `待你确认 (${P}) · 已钉住 (${M})`)
+    const sum = blocked.length ? [P && `主聊天 ${P}`, `卡住的会话 ${blocked.length}`].filter(Boolean).join(" · ")
+      : lastPend ? lastPend.summary : pinDisplaySummary(lastPin);
+    const label = blocked.length ? `需要你处理 (${P + blocked.length})`
+      : P && M ? (total === 1 ? "待你确认 · 已钉住" : `待你确认 (${P}) · 已钉住 (${M})`)
       : P ? (total === 1 ? "待你确认" : `待你确认 (${P})`)
       : (total === 1 ? "已钉住" : `已钉住 (${M})`);
     const barSig = `${total}:${P}:${M}:${lastPend?.id || ""}:${lastPin?.id || ""}:${sum}`;
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
-      const lead = P ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
-      if (total === 1) {
+      const lead = P || blocked.length ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
+      if (!canExpand) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
         const xBtn = lastPend
           ? `<button type="button" class="pending-x" data-dismiss="${esc(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
@@ -1700,10 +1708,11 @@
     } else {
       bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
     }
-    if (total >= 2 && pendingOpen) {
+    if (canExpand && pendingOpen) {
       const listSig = JSON.stringify([
         pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0]),
         pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
+        blocked,
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
@@ -1720,7 +1729,8 @@
           </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
         </div>`;
         });
-        listEl.innerHTML = [...pendRows, ...pinRows].join("");
+        const pendingRows = blocked.length ? attention.pendingMarkup({ pending: pend, blocked, esc, ico, pinIds, time: sepTime }) : pendRows.join("");
+        listEl.innerHTML = pendingRows + pinRows.join("");
       }
       listEl.hidden = false;
     } else {
@@ -2149,6 +2159,7 @@
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
     const pend = new Set(activePending().map((p) => p.task));
+    const draft = globalThis.collieTop5Draft;
     const tasks = (taskFiles || []).filter(isOpenTask).map((f) => {
       const t = window.collieTasks.parse(f.name, f.text), ws = taskWorkers(f.text).filter((w) => !w.ended);
       const followup = taskFollowup[f.name];
@@ -2164,7 +2175,7 @@
         <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${esc(f.name)}">${esc(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
         ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${esc(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}
-        ${taskFollowupHTML(followup)}</div>`;
+        ${taskFollowupHTML(followup)}${draft ? globalThis.collieTop5Review.taskExtras({ scenario: draft.scenario, task: t, esc }) : ""}</div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     return `<div class="tp-h">进行中的任务${taskFiles ? `<span class="count">${tasks.length}</span>` : ""}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join(" · ")}</span>` : ""}</div>
@@ -3927,7 +3938,11 @@
     if (unpin) { ev.preventDefault(); ev.stopPropagation(); togglePin(unpin.dataset.unpin, false); return; }
     if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
     const go = ev.target.closest("[data-goto-pending]");
-    if (go) { ev.preventDefault(); jumpToEntry(go.dataset.gotoPending); }
+    if (go && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      if (go.matches("a[data-top5-decision]")) { pendingOpen = false; renderPendingBar(); }
+      jumpToEntry(go.dataset.gotoPending);
+    }
   });
   document.addEventListener("click", (ev) => {
     if (pendingOpen && !ev.composedPath().includes($("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }
@@ -10082,7 +10097,9 @@
     const was = nearBottom(th);
     th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
     let html = "";
-    if (l.status === "working" && l.tail) {
+    if (top5?.scenario === 3 && current === top5.nativePane) {
+      html = window.collieTop5Attention.nativeMarkup({ esc, showRaw, approval: l.approval });
+    } else if (l.status === "working" && l.tail) {
       html = `<div class="live-working"><span class="dot working"></span><pre>${esc(l.tail)}</pre><span class="meta"></span></div>`;
     } else if (l.status === "blocked" && l.approval) {
       const v = find(current);
@@ -13444,7 +13461,7 @@
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
     if (signing !== signOutVersion) return;
-    const fromSnap = !draftsSignedOut && !t && !code && loadSnap();
+    const fromSnap = !globalThis.collieTop5Fixture && !draftsSignedOut && !t && !code && loadSnap();
     hubsLoaded = loadHubs();
     if (fromSnap) showApp();
     const launchRead = superRead.read, launchPlacement = readPlacement, launchJump = jumpSeq;
@@ -13536,6 +13553,19 @@
       } catch (err) { toast(err.message, "attn"); }
     };
     $("#local-app-x").onclick = () => { store.set("local-app-off", true); $("#local-app").hidden = true; };
+  }
+  if (top5) {
+    const scenario = top5.scenario;
+    window.collieTop5Attention.bind({
+      scenario,
+      onSettled: (status) => window.collieTop5Fixture.nativeSettled?.(status),
+      requestRender: () => { if (view === "pane" && current === top5.nativePane && lastLive) drawLive(lastLive); },
+    });
+    window.collieTop5Review.bind({ scenario, esc, openFile, toast, requestRender: () => loadTasks(true) });
+    if (scenario === 5) {
+      $("#super-thread").insertAdjacentHTML("afterend", window.collieTop5Recovery.chatMarkup({ esc, ico }));
+      window.collieTop5Recovery.bind({ esc, ico });
+    }
   }
   boot();
 })();

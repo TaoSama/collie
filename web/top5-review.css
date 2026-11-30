@@ -1,0 +1,144 @@
+.top5-review-actions .ico {
+  width: 13px;
+  height: 13px;
+}
+
+.top5-review-sheet .sheet-head {
+  gap: 12px;
+}
+
+.top5-review-separator {
+  color: var(--t-meta);
+}
+
+.top5-review-scroll {
+  padding: 8px 20px 14px;
+}
+
+.top5-review-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px 12px;
+  padding: 10px 12px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round));
+  background: var(--bg-2);
+  font-size: var(--fs-meta);
+}
+
+.top5-review-list {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+}
+
+.top5-review-list > li + li {
+  border-top: var(--bw) solid var(--line);
+}
+
+.top5-review-stage, .top5-review-artifact {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 10px 4px;
+  min-width: 0;
+}
+
+.top5-review-step, .top5-review-glyph {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: calc(7px * var(--round));
+  background: var(--bg-3);
+  color: var(--t-secondary);
+  font-size: var(--fs-small);
+}
+
+.top5-review-step .ico, .top5-review-glyph .ico {
+  width: 15px;
+  height: 15px;
+}
+
+.top5-review-body {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.top5-review-row-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 8px;
+  font-size: var(--fs-meta);
+  overflow-wrap: anywhere;
+}
+
+.top5-review-sheet code, .top5-review-meta, .top5-review-artifact-kind {
+  font-size: var(--fs-small);
+  color: var(--t-secondary);
+  overflow-wrap: anywhere;
+}
+
+.top5-review-obsolete {
+  color: var(--t-meta);
+}
+
+.top5-review-notice {
+  margin: 6px 0;
+  padding: 8px 10px;
+  border-radius: calc(8px * var(--round));
+  background: var(--bg-2);
+  color: var(--t-secondary);
+  font-size: var(--fs-meta);
+}
+
+.top5-review-simulate, .top5-review-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.top5-review-simulate:empty {
+  display: none;
+}
+
+.top5-review-artifact {
+  align-items: center;
+  width: 100%;
+  min-height: 54px;
+  border: 0;
+  border-radius: calc(8px * var(--round));
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.top5-review-artifact:hover, .top5-review-artifact:focus-visible {
+  background: var(--bg-2);
+}
+
+.top5-review-chevron {
+  width: 15px;
+  height: 15px;
+  color: var(--t-icon);
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .top5-review-scroll {
+    padding-inline: 16px;
+  }
+
+  .top5-review-stage {
+    gap: 8px;
+  }
+
+  .top5-review-footer .btn {
+    min-height: 44px;
+  }
+}
