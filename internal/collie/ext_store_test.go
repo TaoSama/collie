@@ -293,6 +293,7 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 	h.store.mu.Unlock()
 
 	w := &Worker{Name: "larkx-5edd68", Kind: "codex", Thread: thread, PaneID: pane, Conv: conv, Status: "done"}
+	w.ConvTrigger = sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask").ID
 
 	// 1. Missing transcript must notify Collie (chat:main) and never send to the external chat.
 	f.panes[pane].title = "codex | me"
@@ -308,10 +309,7 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 	}
 
 	// 2. Startup failure (failConvStart) must notify Collie (chat:main) and never send to the external chat.
-	trig := &Trigger{ID: "t1", Thread: thread, Status: "queued"}
-	sp.mu.Lock()
-	sp.st.Triggers = append(sp.st.Triggers, trig)
-	sp.mu.Unlock()
+	trig := sp.Ingest(larkSource, thread, "owner", "next request", "", w.Name, "next")
 	h.failConvStart(InboxConv{ID: conv, Ext: larkxID, Chat: "c_dm", Name: "杜俊达"}, trig, "hub 不跑 agent")
 	if outs := h.store.outs("conv = ?", conv); len(outs) != 0 {
 		t.Fatalf("failConvStart leaked %d message(s) to external chat: %+v", len(outs), outs)
@@ -376,6 +374,8 @@ func TestFastTurnBetweenTicksSettlesWorker(t *testing.T) {
 	w := &Worker{Name: "larkx-fast", Kind: "codex", Thread: thread, PaneID: pane, Conv: conv, Status: "idle", CreatedAt: time.Now()}
 	sp.mu.Lock()
 	sp.st.Workers[w.Name] = w
+	request := sp.ingestLocked(larkSource, thread, "owner", "request", "", w.Name, "ask")
+	request.Status, w.ConvTrigger = "delivered", request.ID
 	sp.mu.Unlock()
 
 	// Fast turn went idle -> working -> done between ticks: must settle and enqueue reply.

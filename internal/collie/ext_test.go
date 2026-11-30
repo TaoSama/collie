@@ -594,8 +594,8 @@ func TestLarkxFake(t *testing.T) {
 		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
 	})
 
-	h.store.update("larkx:c_dm", func(c *InboxConv) { c.On = true; c.AskMsg = "m1"; c.AskAt = time.Now() })
-	o, err := h.sendOut("ext:larkx:c_dm", "改到 **三点**", extproto.KindAnswer, runInfo{Agent: "Codex"}, "")
+	request := sp.Ingest(larkSource, "ext:larkx:c_inbox", "owner", "改时间", "", "worker", "8005")
+	o, err := h.sendOut(request.Thread, "改到 **三点**", extproto.KindAnswer, runInfo{Agent: "Codex"}, request.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,9 +612,12 @@ func TestLarkxFake(t *testing.T) {
 	var post struct {
 		Text, Footer string
 		ReplyTo      string `json:"reply_to"`
+		ReplyMode    string `json:"reply_mode"`
 	}
-	json.Unmarshal(b, &post)
-	if post.Text != "改到 **三点**" || !strings.HasPrefix(post.Footer, "🤖 AI 代答") || post.ReplyTo != "m1" {
+	if err := json.Unmarshal(b, &post); err != nil {
+		t.Fatal(err)
+	}
+	if post.Text != "改到 **三点**" || !strings.HasPrefix(post.Footer, "🤖 AI 代答") || post.ReplyTo != "8005" || post.ReplyMode != "quote" {
 		t.Fatalf("the post, its footer apart: %s", b)
 	}
 
