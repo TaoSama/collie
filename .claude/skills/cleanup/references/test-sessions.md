@@ -25,12 +25,12 @@ jq -c '(.agents // []) + (.shells // []) + (.sessions // []) | .[] |
    - **Claude**：Claude Desktop 用界面的归档操作，Claude Code CLI 没有原生归档。
 3. 在 Collie 侧按会话标记归档，再核对 Agent 和 Collie。可通过 `POST /api/sessions/<会话ID>@<机器>/archive` 同步原生状态，填 `kind` 和可选的 `surface`。本地 hub 的会话省略机器后缀。还需单独写入 `/api/marks`，设置 `collie_archived: true`，键为 `机器|Agent 简称|会话 ID`。用聚合列表中的机器和 Agent 值生成键。接口成功时也要读回原生状态，Claude Code 的响应可能只说明 Collie 完成归档。
 4. 遇到 Codex 的 `no rollout found`（rollout 已删但 `state_*.sqlite` 仍留行），确认无进程持锁后直接调 app-server 的 `thread/delete` 即可清掉孤立索引。Antigravity 原始数据库缺失或摘要删后回填时，按 [Antigravity 会话清理](agy-sessions.md) 先停相关 `agy` / `language_server` 进程，再清摘要、FTS、父子表、`jetbox_summaries_proto.pb`、缓存、注解和锁。确认原生记录和索引都不存在后，再移除对应的孤立 Collie 历史条目（`POST /api/history/<历史 ID>/delete`）。关闭窗格时 hub 可能异步生成历史，关完后再次按原生会话 ID 检查。
-5. 删除清单中已确认无人使用的测试目录。隔几分钟（必要时重启对应 Agent 进程 / 重连 App）后重新扫描原生索引、摘要缓存、Collie 历史、外部会话和窗格，按需展开线上侧栏历史复查，确认没有回填。验收证据目录可单独保留。
+5. 删除清单中已确认无人使用的测试目录。隔几分钟（必要时重启对应 Agent 进程 / 重连 App）后重新扫描原生索引、摘要缓存、Collie 历史、外部会话和窗格，按需展开线上侧栏历史复查，确认没有回填。验收证据放在操作者指定的证据目录，不随测试目录删除。
 
 ## Codex 会话被 App / 进程占用
 
 Codex 用 `~/.codex/thread-writer-locks/<会话ID>.lock` 的排他 `flock` 保护活跃会话。删不掉或删了又回来，常见原因有三个：
-- **连错了 app-server**：Linux 开发机 上远程 Codex App（经 `codex app-server proxy`）和连后台的 CLI 共用共享后台 `~/.codex/app-server-control/app-server-control.sock`，锁由它持有；另起一个独立 `codex app-server`（stdio）去调 `thread/archive` / `thread/delete` 会报 `already has an active writer`。
+- **连错了 app-server**：远程 Codex App（经 `codex app-server proxy`）和连后台的 CLI 共用共享后台 `~/.codex/app-server-control/app-server-control.sock`，锁由它持有；另起一个独立 `codex app-server`（stdio）去调 `thread/archive` / `thread/delete` 会报 `already has an active writer`。
 - **私有 app-server 持锁**：桌面版 Codex / ChatGPT.app（11-27 起 `ipc.sock` 失效，App 跑自己的私有 `app-server`）或未连共享后台的独立 `codex` CLI 占着锁；此时连共享后台也会报 `already has an active writer` / `already has a live local writer`。
 - **持锁时手删文件 / 改库**：直接删 `sessions/` 里的 rollout 或改 `state_*.sqlite`，持锁进程内存里的会话还在，会删不掉、留孤立记录或重新写回。
 
@@ -46,7 +46,7 @@ Codex 用 `~/.codex/thread-writer-locks/<会话ID>.lock` 的排他 `flock` 保�
    ps -ef | grep -E 'codex.*app-server' | grep -v grep || true
    ```
 2. **分情况释放并归档 / 删除**：
-   - **情况 A：持锁 PID 就是共享后台（`app-server-control.sock`，Linux 开发机 远程 Codex App 走这里），或当前无人持锁**：
+   - **情况 A：持锁 PID 就是共享后台（`app-server-control.sock`，远程 Codex App 使用此连接），或当前无人持锁**：
      直接连 `~/.codex/app-server-control/app-server-control.sock`（Unix WebSocket JSON-RPC）调 `thread/archive`（归档：移到 `archived_sessions/` 并置 `state_*.sqlite` `archived=1`）或 `thread/delete`（测试会话彻底删除：卸载活跃会话、释放并删 `.lock`、删 rollout、清 `state_*.sqlite` 和 `thread_history_*.sqlite`，`no rollout found` 也能清）。即使远程 Codex App 正打开并订阅着该会话，经共享后台调用也能直接卸载并生效：
      ```bash
      # METHOD 取 thread/archive 或 thread/delete

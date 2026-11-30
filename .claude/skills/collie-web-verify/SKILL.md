@@ -10,7 +10,7 @@ description: |
 
 线上是人每天在用的环境，验收要做到两点：结论有截图为证，测完不留痕迹，也不碰人的东西。
 
-主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `collie-deploy` 技能的变量 `URL`、`HUB_ITEM`、`HUB_ADDR`。命令用 bash 跑。
+主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `collie-deploy` 技能的变量 `URL`、`HUB_VAULT`、`HUB_ITEM`、`HUB_HOST`、`HUB_PORT`、`HUB_USER`、`HUB_ADDR`。命令用 bash 跑。
 
 ## 1. 连上 hub
 
@@ -43,7 +43,7 @@ awk -F'\t' 'NR == FNR { seen[$1]; next } !($1 in seen)' /tmp/collie-verify-devic
 
 ## 3. 实测与截图
 
-- 每个要验的点都截图，存到 `~/Workspaces/collie-evidence/<任务>/`，文件名写清是哪一项。手机布局用窄视口（宽度不超过 760px）另截一组。
+- 每个要验的点都截图，存到操作者指定的 `${EVIDENCE_DIR}`，文件名写清是哪一项。手机布局用窄视口（宽度不超过 760px）另截一组。
 - 只看结论需要的页面。能用只读接口确认的（版本、静态文件、`/api/state`）先用接口，浏览器只验接口看不出来的显示和交互。
 
 **测试数据**：
@@ -67,6 +67,6 @@ api "/api/devices/$DEV_ID/delete" POST   # 期望 {"ok":true}
 - **不能按名字删**。自动化浏览器和人的浏览器可能同名（比如都叫「Mac · Chrome」），按名字删曾经误删过人正在用的设备。
 - 删完再列一遍设备，和 `/tmp/collie-verify-devices.before` 一致才算干净。
 
-**清理本机**：关掉浏览器上下文，删掉 `/tmp/collie-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图保留到报告发出。
+**清理本机**：关掉浏览器上下文，删掉 `/tmp/collie-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图留在 `${EVIDENCE_DIR}`，不随本次清理删除。
 
 报告写：验了哪几项、每项结论和对应截图路径、删掉的 `DEV_ID`、关掉的测试会话和 workspace。
