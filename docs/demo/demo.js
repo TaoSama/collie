@@ -624,7 +624,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
-      read_back: { type: "boolean", title: "在 Collie 里读过的同步为飞书已读", description: "在收件箱里打开会话、点「全部已读」时，也在飞书里标为已读。会改你在飞书上的未读状态；话题群不同步。", default: false, "x-read-back": true },
+      read_back: { type: "boolean", title: "在 Collie 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。话题群的已读只记在 Collie。", default: false, "x-read-back": true },
       hide_muted: { type: "boolean", title: "免打扰的会话不显示", description: "关掉后照样显示，未读数是灰色，也不提醒。", default: true, "x-hide": "muted" },
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
       hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] } } } };

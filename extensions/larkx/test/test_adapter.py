@@ -334,14 +334,14 @@ class Normalize(unittest.TestCase):
         self.assertEqual(m["text"], "[卡片] 分析中", "a card shows its title, not its JSON")
         self.assertNotIn("chat_tags", m, "a plain group has no tags")
         f.chat_info = lambda chat: {"name": "[纸飞机][测试版] 预览画布调整尺寸后，缩略图仍显示调整前的比例 - [缺...",
-                                    "description": "https://meego.larkoffice.com/paper-plane/issue/detail/1001?tabKey=detail"}
+                                    "description": "https://meego.example/paper-plane/issue/detail/1001?panel=summary"}
         m = f.normalize({"msg_id": "5", "chat_id": "c_m", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["chat_tags"], ["meego-issue"], "a Meego group whose cut name lost its tag")
 
 
 class ChatTags(unittest.TestCase):
     def test_meego(self):
-        story = "https://meego.larkoffice.com/paper-plane/story/detail/1002?tabKey=detail"
+        story = "https://meego.example/paper-plane/story/detail/1002?panel=summary"
         for info, want in [
             ({"name": "纸飞机画布增加网格线 - [需求同步群]", "description": story}, ["meego-story"]),
             ({"name": "纸飞机画布增加网格线", "description": story}, ["meego-story"]),
@@ -349,7 +349,7 @@ class ChatTags(unittest.TestCase):
             ({"name": "[纸飞机][测试版][1003] 缩略图...", "description": " https://project.feishu.cn/space/issue/detail/42 "}, ["meego-issue"]),
             # A link someone wrote into a description among other words is not Meego's.
             ({"name": "纸飞机画布体验反馈", "description": "需求见 " + story}, []),
-            ({"name": "纸飞机演示反馈群", "description": "https://meego.larkoffice.com/paper-plane/issue/homepage"}, []),
+            ({"name": "纸飞机演示反馈群", "description": "https://meego.example/paper-plane/issue/homepage"}, []),
             ({"name": "示例读书群", "description": ""}, []),
         ]:
             self.assertEqual(lark.chat_tags(info), want, info["name"])
@@ -1110,7 +1110,8 @@ class Read(unittest.TestCase):
             calls.append(("messages.PutReadMessagesRequest", read))
             return U.P.Packet(payload=response(readPosition=read["maxPosition"]).SerializeToString()).SerializeToString()
 
-        f.client = types.SimpleNamespace(api=api, _gateway_post=post, auth=types.SimpleNamespace(user_id="123"))
+        f.client = types.SimpleNamespace(api=api, _gateway_post=post)
+        f.me = "123"
         return f, calls
 
     def test_unread_and_mark(self):
@@ -1135,14 +1136,10 @@ class Read(unittest.TestCase):
     def test_mark_read_through_uses_the_message_position_and_account(self):
         f, calls = self.feishu({})
         with self.assertRaisesRegex(ValueError, "账号已变更"):
-            f.mark_read_through("1", "456", "2", 17)
+            f.mark_read_through("1", "456", 17)
         self.assertEqual(calls, [])
-        f.mark_read_through("1", "123", "2", 17)
-        f.mark_read_through("1", "123", "out:fixture", 18)
-        self.assertEqual(calls, [
-            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 17, "messageIds": ["2"]}),
-            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 18}),
-        ])
+        f.mark_read_through("1", "123", 17)
+        self.assertEqual(calls, [("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 17})])
 
     def test_mark_read_requires_gateway_confirmation(self):
         f, _ = self.feishu({})
@@ -1159,14 +1156,14 @@ class Read(unittest.TestCase):
 
         f.client._gateway_post = post
         with self.assertRaisesRegex(ValueError, "没有确认已读位置 17"):
-            f.mark_read_through("1", "123", "2", 17)
+            f.mark_read_through("1", "123", 17)
         self.assertEqual(commands, [40, 64])
         observed_position = 17
-        f.mark_read_through("1", "123", "2", 17)
+        f.mark_read_through("1", "123", 17)
         self.assertEqual(commands, [40, 64, 40, 64])
         f.client._gateway_post = lambda packet: U.P.Packet(status=403).SerializeToString()
         with self.assertRaisesRegex(ValueError, "状态 403"):
-            f.mark_read_through("1", "123", "2", 17)
+            f.mark_read_through("1", "123", 17)
 
     def test_mark_read_skips_newer_unreads(self):
         f, calls = self.feishu({

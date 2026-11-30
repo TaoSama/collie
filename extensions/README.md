@@ -176,7 +176,7 @@ COLLIE_HOME/ext/<id>/
 | `channel.settings` | `{trigger, ignored?}` | `{}`。有 `working` 能力的扩展会收到当前的触发词（启动时一次，改了再发）。你本人发的、以触发词开头的消息一定会被接下，扩展可以不等 Collie 就先标出来；同一条消息只标一次。先标时要和 Collie 一样严：只标本人的、10 分钟内的新消息，`ignored` 为 true（来源策略不接这个扩展的请求）时一条也不标 |
 | `connector.read.state` | `{chats:[chat_id…]}` | `{chats:{chat_id:{unread, at_me?, avatar?, name?, tags?}}}`：每个会话在原应用里的未读数，读不到的不写；`at_me` 是这个会话里有没有 @ 你或 @所有人的未读消息（以原应用记的为准，不写就是不知道），`avatar` 同 `chat_avatar`，用来补上早就有的会话的头像；`name` 是会话现在的名字，Collie 用它更正以前存下的名字（比如旧版扩展起的「私聊（还不知道对方是谁）」），不写就不改；`tags` 同 `chat_tags`，不写就不改。Collie 启动 5 秒后问一次，之后每 30 秒问一次，每次最多 200 个会话。原应用的数为准：你在原应用里读过的会话，在 Collie 里也变成已读；你在 Collie 里读过、原应用还不知道的那部分，Collie 自己记着（`read_base`），之后新来的消息照常算未读 |
 | `connector.read.mark` | `{chats:[chat_id…], max_unread?:{chat_id: 上限}}` | `{marked:[…], failed?:{chat_id: 原因}}`：在原应用里把这些会话标为已读，读到最新一条。单条已读的撤销窗口结束后，扩展应跳过原应用未读数超出 `max_unread` 的会话。只在你开了 `x-read-back` 开关时调用 |
-| `connector.read.through` | `{chat, account, message_id, position}` | 飞书普通会话开启 `x-read-back` 后，按已签名的消息位置推进飞书中的已读进度。扩展核对当前登录账号和飞书返回的已读位置，成功时返回 `{}` |
+| `connector.read.through` | `{chat, account, position}` | 开启 `x-read-back` 后，按已签名的消息位置推进原应用的已读进度。扩展核对当前登录账号与回执，成功返回 `{}`，失败返回错误 |
 | `channel.interest` | `{chats:[chat_id…]}` | `{}`。哪些会话有启用中的定时任务或待发结果；有 `interest` 能力的扩展据此决定要不要提醒续期。Collie 每 30 秒发一次 |
 
 `kind`：`answer`（回复一条消息）、`progress`（处理中的进度）、`result`（定时任务或后台任务的结果）、`push`（你明确要求推送）。

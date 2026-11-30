@@ -570,7 +570,6 @@ type ReadThrough struct {
 	Contribution string `json:"contribution,omitempty"`
 	Chat         string `json:"chat"`
 	Account      string `json:"account"`
-	MessageID    string `json:"message_id"`
 	Position     int64  `json:"position"`
 }
 
