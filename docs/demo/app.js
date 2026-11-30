@@ -852,14 +852,14 @@
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${esc(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = esc(row.name), sub = row.sub }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = esc(row.name), sub = row.sub, end = itemEnd(row.dot, row.scheduled) }) {
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">Collie 派出</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${esc(href)}"` : 'type="button"'} title="${esc(row.name)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
       <span class="body"><div class="name">${name}</div><div class="sub">${esc(sub)}</div></span>
-      ${row.navRight ?? itemEnd(row.dot, row.scheduled)}</${tag}>`;
+      ${end}</${tag}>`;
   }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active }) {
     const acts = rowActsHTML(id, key, pinned, archived);
@@ -13407,18 +13407,12 @@
     setTimeout(() => box.classList.remove("sh-merged"), 1600);
     return merged;
   };
-  function shareRowHTML(row, { selected, unavailable, same, nameHTML, sub }) {
-    let presentation = row.presentation;
-    if (row.src === "collie") {
-      const nav = $("#nav-collie"), right = $(".nav-right", nav).cloneNode(true);
-      for (const child of right.children) child.removeAttribute("id");
-      presentation = { name: row.name, navIcon: $(".nav-ico", nav).outerHTML, navRight: right.outerHTML };
-      sub = $(".sub", nav).textContent;
-    } else if (!presentation) {
-      presentation = { name: row.name, owned: row.worker, glyph: sessionGlyph(shortKind(row.kind), row.surface) };
-    }
+  function shareRowHTML(row, { selected, unavailable, same, nameHTML, sub, end }) {
+    const presentation = row.src === "collie"
+      ? { name: row.name, navIcon: $("#nav-collie .nav-ico").outerHTML }
+      : row.presentation || { name: row.name, owned: row.worker, glyph: sessionGlyph(shortKind(row.kind), row.surface) };
     const attrs = ` data-share-target="${esc(row.href)}" aria-pressed="${selected}"${unavailable ? ' aria-disabled="true"' : ""}${same ? " data-same-name" : ""}`;
-    return sessionRowHTML(presentation, { attrs, active: selected, nameHTML, sub });
+    return sessionRowHTML(presentation, { attrs, active: selected, nameHTML, sub, end });
   }
   const sharePicker = collieShare.createPicker({
     dialog: $("#share-sheet"), esc, ico, fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: sessionGroupTitle,

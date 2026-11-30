@@ -404,7 +404,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .item .glyph { position: relative; }
 .item .glyph .cli-badge { position: absolute; right: 0; bottom: -1px; width: 11px; height: 11px; display: grid; place-items: center; border-radius: 3px; background: var(--fg); color: var(--bg); box-shadow: 0 0 0 1px var(--bg); }
 .item .glyph .cli-badge svg { width: 9px; height: 9px; stroke-width: 1.6; }
-.attn .item:not(.active) { background: var(--attn-soft); }
+.attn .item { background: var(--attn-soft); }
 .tag { font: var(--fw-medium) var(--fs-micro)/1 var(--sans); letter-spacing: var(--ls-caps); text-transform: uppercase; color: var(--t-meta); border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); padding: 3px 5px; }
 /* the view and kind filters, above the list as it scrolls */
 .side-tools { position: sticky; top: 0; z-index: 1; display: grid; gap: 8px; margin: 0 -8px; padding: 10px 8px 4px; background: var(--bg-2); }
@@ -2244,7 +2244,7 @@ select.picked { display: none; }
 @media (hover: hover) {
   .srow:hover > .item { background: var(--bg-3); padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
   .srow:hover > .item.active { background: var(--sel-bg); }
-  .attn .srow:hover > .item:not(.active) { background: var(--attn-soft); }
+  .attn .srow:hover > .item { background: var(--attn-soft); }
   .srow:hover > .row-acts { opacity: 1; pointer-events: auto; }
 }
 .srow:has(> .item.active) > .item,

@@ -14,6 +14,7 @@
     const $ = (id) => document.getElementById("share-" + id);
     const search = $("search"), list = $("list"), go = $("go"), dest = $("dest");
     const images = new Map();
+    const radio = '<span class="sh-radio" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>';
     const link = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>';
     let id, parcel, selected = "", authorized, loggingIn, timer, committing, blocked;
 
@@ -51,7 +52,10 @@
       const rowHTML = (row, same = false) => {
         const off = reason(row);
         const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.presentation?.sub ?? row.sub);
-        return renderRow(row, { selected: row === found, unavailable: !!off, same, nameHTML: highlight(row.name, q), sub });
+        const choices = (row.draft.text ? '<span class="sh-tag draft">草稿里有字</span>' : "")
+          + (same ? '<span class="sh-tag same">同名</span>' : "") + (off ? "" : radio);
+        const end = choices ? `<span class="item-end sh-choice">${choices}</span>` : "";
+        return renderRow(row, { selected: row === found, unavailable: !!off, same, nameHTML: highlight(row.name, q), sub, end });
       };
       const section = (group, rows, count, icon) => `<section class="group${group.project ? " proj" : ""}">
         <div class="group-label"${group.title ? ` title="${esc(group.title)}"` : ""}>${groupTitle(group, count, icon)}</div>

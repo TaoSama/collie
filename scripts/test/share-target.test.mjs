@@ -91,12 +91,12 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
   });
   const rows = [false, true].map((offline) => ({
     offline, name: "Sample", href: offline ? "#/p/off" : "#/p/on", computer: offline ? "away" : "here",
-    displayDir: "~/project", sub: "", draft: {},
+    displayDir: "~/project", sub: "", draft: { text: !offline },
   }));
   const subject = sandbox.collieShare.createPicker({
     dialog, esc: String, ico: () => "", fmtSize: String,
-    renderRow: (row, { selected, nameHTML, sub }) =>
-      `<button data-share-target="${row.href}" aria-pressed="${selected}">${nameHTML} ${sub}</button>`,
+    renderRow: (row, { selected, nameHTML, sub, end }) =>
+      `<button data-share-target="${row.href}" aria-pressed="${selected}">${nameHTML} ${sub}${end}</button>`,
     groupTitle: ({ label }) => `<h2>${label}</h2>`,
     groups: () => [{ rows: [{ href: "#/collie", name: "和 Collie 对话", sub: "Collie 主聊天", draft: {} }] }, { label: "Projects", rows }],
     recent: () => rows[0].href, defaultTarget: "#/collie",
@@ -126,6 +126,8 @@ test("the picker saves removals while signed out and consumes only remaining ite
   await p.auth(true);
   assert.match(p.el("share-list").innerHTML, /^<button[^>]*data-share-target="#\/collie" aria-pressed="true"/);
   assert.match(p.el("share-list").innerHTML, /Collie 主聊天[\s\S]*刚才打开/);
+  assert.match(p.el("share-list").innerHTML, /class="sh-tag draft">草稿里有字/);
+  assert.equal([...p.el("share-list").innerHTML.matchAll(/class="sh-radio" aria-hidden="true"/g)].length, 2);
   p.choose(p.rows[1]);
   assert.equal(p.el("share-go").disabled, true);
   assert.equal(p.el("share-dest").innerHTML, "away 离线");
