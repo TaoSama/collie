@@ -138,31 +138,33 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 // defaultWBConfig is a new workbench: shortcuts to Collie's own pages, so it
 // is useful before anything is pinned.
 func defaultWBConfig() wbConfig {
-	c := legacyDefaultWBConfig()
+	c := legacyDefaultWBConfig([4]string{})
 	c.Groups[1].Title = "工作"
 	c.Modules = c.Modules[1:]
 	return c
 }
 
 // Keep the previous defaults so migration never matches a customized layout.
-func legacyDefaultWBConfig() wbConfig {
+func legacyDefaultWBConfig(icons [4]string) wbConfig {
 	link := func(id, title, icon, target string) WBModule {
 		return WBModule{ID: id, Title: title, Icon: icon, Group: "collie", Kind: wbKindLink, URL: target, Share: wbShareOff}
 	}
 	return wbConfig{
 		Groups: []WBGroup{{ID: "fav", Title: "收藏"}, {ID: "collie", Title: "Collie"}},
 		Modules: []WBModule{
-			link("inbox", "收件箱", "", "auto:inbox"),
-			link("timers", "定时", "", "auto:timers"),
-			link("memory", "记忆", "", "auto:memory"),
-			link("machines", "电脑", "", "devices:machines"),
+			link("inbox", "收件箱", icons[0], "auto:inbox"),
+			link("timers", "定时", icons[1], "auto:timers"),
+			link("memory", "记忆", icons[2], "auto:memory"),
+			link("machines", "电脑", icons[3], "devices:machines"),
 		},
 	}
 }
 
 func (wb *workbench) migrateDefaultLayout() error {
-	old := legacyDefaultWBConfig()
-	if !slices.Equal(wb.cfg.Groups, old.Groups) || !slices.Equal(wb.cfg.Modules, old.Modules) {
+	old := legacyDefaultWBConfig([4]string{})
+	first := legacyDefaultWBConfig([4]string{"📥", "⏰", "🧠", "🖥"})
+	if !slices.Equal(wb.cfg.Groups, old.Groups) ||
+		!(slices.Equal(wb.cfg.Modules, old.Modules) || slices.Equal(wb.cfg.Modules, first.Modules)) {
 		return nil
 	}
 	next := defaultWBConfig()
