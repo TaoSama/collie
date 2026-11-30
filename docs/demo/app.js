@@ -11006,13 +11006,13 @@
   const IMG_FIXED = /\/\.collie\/(?:images|uploads)\//;
   const imgKey = (p) => "/__img?p=" + encodeURIComponent(p);
   const imgCache = () => (window.caches ? caches.open(IMG_CACHE) : Promise.reject(new Error("no Cache Storage")));
-  async function keptImage(p) {
+  async function keptImage(path, key) {
     try {
-      const res = await (await imgCache()).match(imgKey(p));
+      const res = await (await imgCache()).match(imgKey(key));
       if (!res) return null;
       const h = res.headers;
       return { blob: await res.blob(), size: +h.get("X-File-Size") || 0, machine: h.get("X-File-Machine") || "",
-        path: h.get("X-File-Path") || p, thumb: h.get("X-File-Thumb") === "1" };
+        path: h.get("X-File-Path") || path, thumb: h.get("X-File-Thumb") === "1" };
     } catch (err) { console.warn("kept image:", err); return null; }
   }
   async function keepImage(key, f) {
@@ -11050,11 +11050,12 @@
   async function loadThumb(img) {
     const { img: p, imgMachine: machine } = img.parentElement.dataset;
     const key = thumbKey(p, machine);
+    // File previews reuse thumbnails until a page reload revalidates the cached file.
     if (thumbs.get(key)) { img.src = thumbs.get(key); return; }
     if (p.startsWith(LOCAL_PATH)) return; // a file of a message being sent, not on any computer
     if (thumbs.has(key)) return; // on its way; it fills every copy when it lands
     thumbs.set(key, "");
-    const kept = await keptImage(key);
+    const kept = await keptImage(p, key);
     if (kept) showThumb(p, kept, machine);
     if (kept && IMG_FIXED.test(p)) return;
     try {

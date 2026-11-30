@@ -59,6 +59,22 @@
   // Parse one img tag as data. The renderer constructs all output attributes.
   const HTML_IMG = /^<img((?:\s+[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*)\s*\/?>/i;
   const IMG_ATTR = /\s+([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g;
+  function imageTagEnd(text, start, tokens) {
+    tokens.lastIndex = start;
+    let quote = "", token;
+    while ((token = tokens.exec(text))) {
+      const value = token[0];
+      if (value === "&lt;") return -1;
+      if (quote) {
+        if (value === quote) quote = "";
+      } else if (value === "&gt;") {
+        return tokens.lastIndex;
+      } else {
+        quote = value;
+      }
+    }
+    return -1;
+  }
   const imageSize = (name, value) => /^[1-9][0-9]{0,5}$/.test(value) ? ` ${name}="${value}"` : "";
 
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
@@ -325,6 +341,7 @@
         return `<button type="button" class="thumb md-thumb" data-img="${esc(path)}"${scope} data-img-alt="${alt}" aria-label="${alt || esc("查看大图 " + path.split("/").pop())}"><img class="md-img" alt="${alt}"${size}${url ? ` src="${url}"` : ""}></button>`;
       }
       function previewImage(raw, alt, size = "") {
+        raw = raw.trim();
         if (!raw || /[\\\x00-\x1f]/.test(raw)) return "";
         if (/^https?:\/\/[^\s<>"']+$/i.test(raw)) return remoteImage(raw, alt, size);
         const target = raw.split(/[?#]/, 1)[0];
@@ -332,14 +349,20 @@
         const path = relative ? fileImage.resolve(relative) : /^(?:\/(?!\/)|~\/)/.test(target) ? target : "";
         return path && imagePattern.test(path) ? localImage(path, alt, size) : "";
       }
+      const tagTokens = /&lt;|&gt;|&quot;|&#39;/g;
       const inline = (s) => {
         const stash = [];
+        let imageLabels;
         const keep = (h) => `\u0001${stash.push(h) - 1}\u0001`;
+        const linkLabel = (label) => imageLabels
+          ? label.replace(/\u0001(\d+)\u0001/g, (token, index) => imageLabels.get(+index) ?? token) : label;
         let scanned = "";
         for (let i = 0; i < s.length; ) {
           const ch = s[i];
           if (fileImage && !externalContent && ch === "&" && /^&lt;img(?=\s)/i.test(s.slice(i, i + 8))) {
-            const tag = HTML_IMG.exec(unesc(s.slice(i)));
+            // Stop at the next opening bracket even if this tag is malformed.
+            const end = imageTagEnd(s, i + "&lt;img".length, tagTokens);
+            const tag = end >= 0 && HTML_IMG.exec(unesc(s.slice(i, end)));
             if (tag) {
               const attrs = new Map();
               for (const [, name, double, single, plain] of tag[1].matchAll(IMG_ATTR)) {
@@ -347,10 +370,12 @@
                 if (!attrs.has(key)) attrs.set(key, double ?? single ?? plain ?? "");
               }
               const size = imageSize("width", attrs.get("width")) + imageSize("height", attrs.get("height"));
-              const image = previewImage(unesc(attrs.get("src") ?? ""), esc(unesc(attrs.get("alt") ?? "")), size);
+              const alt = esc(unesc(attrs.get("alt") ?? ""));
+              const image = previewImage(unesc(attrs.get("src") ?? ""), alt, size);
               if (image) {
+                (imageLabels ??= new Map()).set(stash.length, alt || "图片");
                 scanned += keep(image);
-                i += esc(tag[0]).length;
+                i = end;
                 continue;
               }
             }
@@ -477,22 +502,22 @@
             const image = previewImage(unesc(src), alt);
             return image ? keep(image) : match;
           })
-          .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, l, u) => keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`))
+          .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, l, u) => keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${linkLabel(l)}</a>`))
           .replace(/(?<!!)\[([^\]\n]+)\]\((#\/inbox\/[^()\s\u0001]+)\)/g, (match, label, href) =>
-            !externalContent && inboxLink(href) ? keep(`<a href="${href}">${label}</a>`) : match)
+            !externalContent && inboxLink(href) ? keep(`<a href="${href}">${linkLabel(label)}</a>`) : match)
           // [MergeStatus.tsx](file:///…/MergeStatus.tsx#L67-L84): the name, opening the file.
           .replace(/\[([^\]\n]+)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#\u0001]+)(?:#[^)\s"\u0001]*)?\)/g, (_, label, p) => {
             if (externalContent) return label;
             p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
             try { p = decodeURI(p); } catch {}
             const ep = esc(p);
-            return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${label}</a>`);
+            return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${linkLabel(label)}</a>`);
           })
           .replace(/(?<!!)\[([^\]\n]+)\]\((?![\/#?]|~\/|[\w+.-]+:)([^()\s"#?\u0001]+)(?:#[^()\s"\u0001]*)?\)/g, (match, label, p) => {
             if (!relativeFiles || externalContent) return match;
             p = relativeFileTarget(unesc(p));
             if (!p) return match;
-            return keep(`<a class="fpath" href="#" data-relative-file="${esc(p)}">${label}</a>`);
+            return keep(`<a class="fpath" href="#" data-relative-file="${esc(p)}">${linkLabel(label)}</a>`);
           });
         r = replaceBareLinks(r, keep)
           .replace(filePattern, (_, pre, p) => {
