@@ -12,9 +12,10 @@ function section(start, end) {
 }
 
 const quoteSrc = [
-  section("  // Markdown as one plain line, for quotes:", "  // A user message's attachments:"),
+  section("  // Markdown as one plain line, for quotes:", "  const draftStorage ="),
+  section("  const FILE_RE =", "\n"),
+  section("  const IMG_EXT =", "\n"),
   section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Collie's"),
-  section("  const QUOTE_PREFIX_RE =", "  const draftStorage ="),
   section("  // Quoting a message: rides along with what you send next", "  function receiptSession("),
 ].join("\n");
 
@@ -178,10 +179,7 @@ function createHarness() {
     },
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
-    esc: (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
     withImages: (s) => s,
-    linkUserFiles: (s) => s,
-    IMG_EXT: /\.(?:png|jpe?g|gif|webp|svg)$/i,
     thumbBtn: (p) => `[thumb:${p}]`,
     fileLinkAttrs: (p) => `data-path="${p}"`,
     chatEntries: () => entries,
@@ -196,6 +194,7 @@ function createHarness() {
     vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), ctx);
     Object.assign(ctx, ctx.window);
   }
+  Object.assign(ctx, ctx.window.collieMarkdown);
   ctx.fileQuotes = ctx.window.collieFileQuotes;
   vm.runInContext(
     quoteSrc + "\nglobalThis.exports = { withQuotePrefix, userText, clipQuote, setReply };",
@@ -337,4 +336,11 @@ test("agent quote prefix formats cleanly and userText renders it as a quote bloc
   assert.match(html, /^<div class="re"\s+title="[^"]+"><span class="re-who">Claude<\/span>第一行 加粗 /);
   assert.ok(html.endsWith("按这个改动实现"));
   assert.doesNotMatch(html, /&gt; 引用/);
+});
+
+test("user messages link bare web URLs while retaining plain text and file links", () => {
+  const { ctx } = createHarness();
+  const url = "https://example.test/docs/a.md?x=1&amp;y=2";
+  const html = ctx.exports.userText(`**见** (https://example.test/docs/a.md?x=1&y=2)。\n<b> /tmp/docs/a.md`);
+  assert.equal(html, `**见** (<a class="url" href="${url}" target="_blank" rel="noopener noreferrer" title="${url}">${url}</a>)。\n&lt;b&gt; <a data-path="/tmp/docs/a.md">/tmp/docs/a.md</a>`);
 });

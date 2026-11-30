@@ -1549,6 +1549,7 @@ a:is(.fpath, .url):hover > code.code-link, a:is(.fpath, .url):focus-visible > co
 .md-table:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent); outline-offset: 2px; border-radius: calc(6px * var(--round)); }
 
 a.url { color: var(--accent, inherit); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; word-break: break-all; }
+.msg.user a.url { color: inherit; text-decoration-color: currentColor; }
 a.url:hover { text-decoration-color: currentColor; }
 .field > label { display: block; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); margin-bottom: 8px; }
 .field small { display: block; margin-top: 6px; font-size: var(--fs-small); }
