@@ -1214,7 +1214,10 @@
     navTrail.set(navCur, navHash);
     const sharing = collieShare.request(h);
     void sharePicker.sync(h);
-    if (sharing) h = narrow() ? "#/" : "#/collie";
+    if (sharing) {
+      void loadTargetDefault().then(sharePicker.refresh);
+      h = narrow() ? "#/" : "#/collie";
+    }
     let next = null, id = null;
     if (h.startsWith("#/d/")) { openDecision(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
@@ -10531,8 +10534,12 @@
     if (form?.id === "x-composer" || (!form && view === "ext" && !$("#x-composer").hidden)) return "x:" + extCur;
     return "collie";
   }
+  const mainChatTarget = () => ({
+    id: "collie", name: "和 Collie 对话", sub: "Collie 主聊天", hash: "#/collie",
+    form: $("#super-composer"), scope: "", node: targetNow().machine || "",
+  });
   function describeFeedback(id) {
-    if (id === "collie") return { id, name: "和 Collie 对话", sub: "Collie 主聊天", hash: "#/collie", form: $("#super-composer"), scope: "", node: targetNow().machine || "" };
+    if (id === "collie") return mainChatTarget();
     const key = id.slice(id.indexOf(":") + 1);
     if (id.startsWith("run:")) {
       const run = runs.threads.get(key);
@@ -13102,11 +13109,16 @@
   const shareForm = (row) => $(row.src === "pane" ? "#composer" : "#x-composer");
   const shareTargetLive = (row) => row.src === "ext" ? ext.some((e) => e.id === row.id && e.can_send) : !!find(row.id);
   const shareGroups = () => {
+    const main = mainChatTarget();
+    const mainGroup = { rows: [{
+      src: "collie", name: main.name, href: main.hash, sub: main.sub, glyph: GLYPHS.collie,
+      draft: main.form._draftInfo(main.scope, main.node),
+    }] };
     const sendable = new Set(ext.filter((e) => e.can_send).map((e) => e.id));
     const panes = new Set([...state.agents, ...state.shells].map((a) => a.pane_id));
     const targets = knownShareTargets.filter((row) => shareHostDown(row.machine) ||
       (row.src === "ext" ? sendable : panes).has(row.id));
-    return sideGroups(targets, "all").map((g) => ({
+    const groups = sideGroups(targets, "all").map((g) => ({
       ...g, rows: g.rows.map((r) => {
         const computer = machineName(r.machine), kind = KIND_LABEL[r.kind] || r.kind;
         const home = (state.machines || []).find((m) => m.id === r.machine)?.home;
@@ -13120,13 +13132,16 @@
         };
       }),
     }));
+    return [mainGroup, ...groups];
   };
   const openShareTarget = async (row, text, files) => {
-    if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error("分享会话已变更");
+    if (row.src === "collie") await loadTargetDefault();
+    else if (shareHostDown(row.machine) || !shareTargetLive(row)) throw new Error("分享会话已变更");
     replaceHash(row.href);
     route();
     if (row.src === "pane" && curMode() !== "chat") setMode("chat");
-    const form = shareForm(row), merged = await form._appendShare(text, files, row.machine);
+    const { form, node } = row.src === "collie" ? mainChatTarget() : { form: shareForm(row), node: row.machine };
+    const merged = await form._appendShare(text, files, node);
     const box = $(".cbox", form);
     box.classList.add("sh-merged");
     if (files.length) $$(".files .file", form).slice(-files.length).forEach((f) => f.classList.add("sh-new"));
@@ -13135,6 +13150,7 @@
   };
   const sharePicker = collieShare.createPicker({
     dialog: $("#share-sheet"), esc, ico, fmtSize, groups: shareGroups,
+    defaultTarget: "#/collie",
     recent: () => store.get("share-recent", store.get("last", "")),
     openTarget: openShareTarget, toast, leave: () => { replaceHash(narrow() ? "#/" : "#/collie"); if (!$("#app").hidden) route(); },
   });
