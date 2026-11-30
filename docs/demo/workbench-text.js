@@ -1,9 +1,10 @@
 (() => {
   // Quoted paths can include spaces. Unquoted paths end at whitespace,
   // punctuation or an optional source line number. URLs have their own scheme.
-  const localPath = /(?<![\p{L}\p{N}_:/\\])(?:[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|~\/|\/(?!\/))[\p{L}\p{N}._~@%+=/\\-]+/gu;
-  const quotedPath = /`((?:[A-Za-z]:[\\/]|\\\\|~\/|\/(?!\/))[^\n`]+)`/gu;
-  const pathTokens = new RegExp(quotedPath.source + "|" + localPath.source, "gu");
+  const localPath = /(?<![A-Za-z0-9_.:/\\-])(?:[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|~\/|\.{1,2}[\\/]|\/(?!\/))[\p{L}\p{N}._~@%+=/\\-]+/gu;
+  const quotedPath = /`((?:[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/(?!\/))[^\n`]+)`/gu;
+  const remoteURL = /([A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s`<>"，。！？；、（）]+)/gu;
+  const pathTokens = new RegExp([quotedPath.source, remoteURL.source, localPath.source].join("|"), "gu");
   const clean = (value) => String(value ?? "")
     .replace(/^[ \t]*```[^\n]*$/gm, "")
     .replace(/\bfile:\/\/(?:localhost(?=\/))?\/(?=[A-Za-z]:\/)/gi, "")
@@ -18,6 +19,7 @@
     const text = clean(raw);
     let previous = 0, output = "";
     for (const match of text.matchAll(pathTokens)) {
+      if (match[2]) continue;
       const path = match[1] || match[0];
       output += encode(plain(text.slice(previous, match.index))) + renderPath(basename(path), path);
       previous = match.index + match[0].length;
@@ -31,12 +33,22 @@
     return letters.length <= max ? value : letters.slice(0, max - 1).join("").trimEnd() + "…";
   }
   const line = (raw, max = 160) => clamp(preview(raw).replace(/\s+/g, " ").trim(), max);
-  function title(raw, max = 56) {
+  function heading(raw) {
     const first = preview(raw).split("\n", 1)[0]?.trim() || "";
-    const heading = first.split(/：|:(?![\d/])/, 1)[0].trim();
-    return clamp(heading || first, max);
+    return first.split(/：|:(?![\d/])/, 1)[0].trim() || first;
+  }
+  const title = (raw, max = 56) => clamp(heading(raw), max);
+  function briefTitle(raw) {
+    const value = heading(raw);
+    const phrase = value.split(/[，,]/, 1)[0].trim() || value;
+    const max = 12;
+    const letters = Array.from(phrase);
+    if (letters.length <= max) return phrase;
+    const prefix = letters.slice(0, max - 1).join("");
+    const whole = (/[\w-]/.test(letters[max - 1]) ? prefix.replace(/[\w-]+$/, "") : prefix).trimEnd();
+    return whole ? whole + "…" : "";
   }
   const markup = (raw, esc) => paths(raw, esc, (name, path) => `<span class="wb-file-chip" title="${esc(path)}">${esc(name)}</span>`);
 
-  window.collieWorkbenchText = { preview, title, line, markup };
+  window.collieWorkbenchText = { preview, title, briefTitle, line, markup };
 })();

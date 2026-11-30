@@ -20,6 +20,17 @@
   const builtInLink = (m) => m.kind === "link" && Object.hasOwn(legacyLinks, m.id) && m.url === legacyLinks[m.id];
   const fixedInbox = (m) => m.id === "inbox" && m.title === "收件箱" && builtInLink(m);
 
+  function moduleReading(m, metric) {
+    const { label, kind } = metric;
+    const value = String(metric.value);
+    if (m.kind === "link" && m.url === "auto:timers") {
+      return value === "0" ? "今天没有定时" : `今天 ${value} 项定时`;
+    }
+    const completeCount = /^\d[\d,.]*\s*(?:个|条|项|件|次|处|台|盏|笔)\s*\p{L}/u.test(value);
+    return kind === "metric" && label && label !== m.title && !value.includes(label) && !completeCount
+      ? `${label} ${value}` : value;
+  }
+
   function shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share, links, states, canRead }) {
     const currentAttr = (selected) => selected ? ' aria-current="page"' : "";
     const action = (attr, label, name) =>
@@ -133,8 +144,7 @@
     function moduleStatus(m, settings, metric) {
       if (!settings) {
         if (metric?.value == null) return "";
-        const value = metric.kind === "metric" && metric.label ? `${metric.value} ${metric.label}` : metric.value;
-        return `<span class="wb-module-status" data-tone="${toneOf(metric.tone)}">${esc(value)}</span>`;
+        return `<span class="wb-module-status" data-tone="${toneOf(metric.tone)}">${esc(moduleReading(m, metric))}</span>`;
       }
       if (m.kind === "link") return "";
       const status = [];
