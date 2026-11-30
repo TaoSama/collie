@@ -15,6 +15,7 @@ from peer import Error
 
 RECENT_COUNT = 12
 RECENT_TTL = 30
+OLDER_PREVIEW_TTL = 65
 RECENT_CHATS = 16
 MEDIA_MOST = 20 << 20
 CHANNEL_CHAT = 1
@@ -92,6 +93,7 @@ class History:
         self.previews = previews
         self.lock = threading.Lock()
         self.cache = collections.OrderedDict()
+        self.older_previews = collections.OrderedDict()
         self.active = {}
         # Replies inside a topic (position < 0) live in the topic, not in the chat's
         # own positions: the ones pushed since this run, by chat, newest last.
@@ -110,6 +112,10 @@ class History:
                         replies[index] = (None, dict(entry, text=RECALLED_TEXT, preview=RECALLED_TEXT, view=_recalled_view()))
             self.cache.pop(chat, None)
             self.active.pop(chat, None)
+            if recalled_id:
+                for key in list(self.older_previews):
+                    if key[0] == chat:
+                        del self.older_previews[key]
 
     def invalidate_calendars(self):
         with self.lock:
@@ -126,8 +132,7 @@ class History:
         if not chat.isdigit():
             return [], None, False
         if before:
-            window, topic_mode, history = self._read(chat, before)
-            return (self._shown(window, history), history, topic_mode) if self is self.adapter.history else ([], None, False)
+            return self._older_page(chat, before)
         topic_mode, history = False, None
         with self.lock:
             cached = self.cache.get(chat)
@@ -152,6 +157,30 @@ class History:
                         del self.active[chat]
 
         return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
+
+    def _older_page(self, chat, before):
+        key = (chat, before)
+        with self.lock:
+            cached = self.older_previews.get(key)
+            if cached and cached[0] <= time.monotonic():
+                del self.older_previews[key]
+                cached = None
+        window, topic_mode, history = cached[1:] if cached else self._read(chat, before)
+        if self is not self.adapter.history:
+            return [], None, False
+        # Retry the preview renderer on the same window while metadata is being resolved.
+        response = dict(history)
+        messages = self._shown(window, response)
+        with self.lock:
+            if response.get("preview_pending"):
+                if not cached:
+                    self.older_previews[key] = (time.monotonic() + OLDER_PREVIEW_TTL, window, topic_mode, history)
+                    self.older_previews.move_to_end(key)
+                    while len(self.older_previews) > RECENT_CHATS:
+                        self.older_previews.popitem(last=False)
+            elif self.older_previews.get(key) is cached:
+                self.older_previews.pop(key, None)
+        return messages, response, topic_mode
 
     def topic_mode(self, chat):
         with self.lock:
