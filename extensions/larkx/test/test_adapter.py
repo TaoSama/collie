@@ -1104,7 +1104,13 @@ class Read(unittest.TestCase):
             if name == "messages.PullMessagesByIdsRequest":
                 return {"messages": {m: {"chatId": {"m1": "2", "m2": "9"}[m]} for m in data["messageIds"]}}
             return {}
-        f.client = types.SimpleNamespace(api=api)
+        def post(packet):
+            _, request, response = U.gateway.resolve_cmd("messages.PutReadMessagesRequest")
+            read = U.gateway.response_to_dict(request, packet.payload)
+            calls.append(("messages.PutReadMessagesRequest", read))
+            return U.P.Packet(payload=response(readPosition=read["maxPosition"]).SerializeToString()).SerializeToString()
+
+        f.client = types.SimpleNamespace(api=api, _gateway_post=post, auth=types.SimpleNamespace(user_id="123"))
         return f, calls
 
     def test_unread_and_mark(self):
@@ -1125,6 +1131,42 @@ class Read(unittest.TestCase):
         self.assertEqual(set(failed), {"2", "4"}, "a topic group, and a chat Feishu doesn't have")
         self.assertEqual([c for c in calls if c[0] == "messages.PutReadMessagesRequest"],
                          [("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 30})], "only the unread one, up to its last message")
+
+    def test_mark_read_through_uses_the_message_position_and_account(self):
+        f, calls = self.feishu({})
+        with self.assertRaisesRegex(ValueError, "账号已变更"):
+            f.mark_read_through("1", "456", "2", 17)
+        self.assertEqual(calls, [])
+        f.mark_read_through("1", "123", "2", 17)
+        f.mark_read_through("1", "123", "out:fixture", 18)
+        self.assertEqual(calls, [
+            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 17, "messageIds": ["2"]}),
+            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 18}),
+        ])
+
+    def test_mark_read_requires_gateway_confirmation(self):
+        f, _ = self.feishu({})
+        commands = []
+        _, _, response = U.gateway.resolve_cmd("chats.PullChatsByIdsRequest")
+        observed_position = 16
+
+        def post(packet):
+            commands.append(packet.cmd)
+            if packet.cmd == 40:
+                return U.P.Packet(cmd=1).SerializeToString()
+            payload = U.gateway.request_from_dict(response, {"chats": {"1": {"readPosition": observed_position}}})
+            return U.P.Packet(cmd=1, payload=payload.SerializeToString()).SerializeToString()
+
+        f.client._gateway_post = post
+        with self.assertRaisesRegex(ValueError, "没有确认已读位置 17"):
+            f.mark_read_through("1", "123", "2", 17)
+        self.assertEqual(commands, [40, 64])
+        observed_position = 17
+        f.mark_read_through("1", "123", "2", 17)
+        self.assertEqual(commands, [40, 64, 40, 64])
+        f.client._gateway_post = lambda packet: U.P.Packet(status=403).SerializeToString()
+        with self.assertRaisesRegex(ValueError, "状态 403"):
+            f.mark_read_through("1", "123", "2", 17)
 
     def test_mark_read_skips_newer_unreads(self):
         f, calls = self.feishu({

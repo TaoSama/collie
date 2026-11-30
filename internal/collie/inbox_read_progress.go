@@ -151,8 +151,7 @@ func (s *Server) signInboxPosition(c InboxConv, m *InboxMsg, source *extproto.In
 	m.InboxPosition = &copy
 }
 
-// inboxReadThrough is a Collie-only acknowledgement. Explicit "mark all"
-// still uses inboxRead and its configured extension read-back behavior.
+// inboxReadThrough acknowledges a signed position and optionally mirrors it to Feishu.
 func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		ID        string                 `json:"id"`
@@ -188,6 +187,12 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		log.Printf("inbox: persist read position: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能保存已读位置"})
 	default:
+		if pos.Stream == "m" && c.ReadSource.Stream == pos.Stream &&
+			c.ReadSource.Account != "" && pos.Position > c.ReadSource.Position {
+			if run := s.ext.readBackRun(c.Ext); run != nil {
+				go run.markReadThrough(c, body.MessageID, pos.Position)
+			}
+		}
 		writeJSON(w, http.StatusOK, map[string]any{"conv": s.convView(c)})
 	}
 }
