@@ -12,13 +12,6 @@
   const homePath = "#/wb";
   const inboxPath = "#/auto";
   const inboxLink = 'data-wb-link="auto:inbox"';
-  const legacyLinks = { inbox: "auto:inbox", timers: "auto:timers", memory: "auto:memory", machines: "devices:machines" };
-  const moduleGlyphs = {
-    "👣": "pin", "📍": "pin", "📚": "book-open", "📒": "book-open",
-    "🛜": "server", "🛰": "server", "🌐": "globe",
-  };
-  const builtInLink = (m) => m.kind === "link" && Object.hasOwn(legacyLinks, m.id) && m.url === legacyLinks[m.id];
-  const fixedInbox = (m) => m.id === "inbox" && m.title === "收件箱" && builtInLink(m);
 
   function moduleReading(m, metric) {
     const { label, kind } = metric;
@@ -40,7 +33,7 @@
     const chevron = `<span class="wb-chevron">${ico("chevron-right")}</span>`;
     const openAdd = `<button type="button" class="btn wb-add" data-wb-add-module>${ico("plus")}添加模块</button>`;
 
-    document.addEventListener?.("keydown", (e) => {
+    document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         const menu = $(".wb-mobile-tools[open]");
         if (menu && !$("dialog[open]")) { menu.open = false; menu.querySelector("summary").focus(); }
@@ -52,7 +45,7 @@
       e.preventDefault();
       button.click();
     });
-    document.addEventListener?.("click", (e) => {
+    document.addEventListener("click", (e) => {
       for (const menu of document.querySelectorAll(".wb-mobile-tools[open]")) {
         if (e.target.closest("summary") !== menu.querySelector("summary")) menu.open = false;
       }
@@ -63,36 +56,6 @@
       e.target.closest(".wb-group")?.classList.add("wb-group-touched");
     });
 
-    function moduleIcon(m) {
-      const mark = m.icon?.replaceAll("\uFE0F", "");
-      const artwork = icon(m);
-      if (artwork.startsWith("<") || !mark || !/\p{Extended_Pictographic}/u.test(mark)) return artwork;
-      return ico(moduleGlyphs[mark] || (m.kind === "web" ? "globe" : "layout-dashboard")) || artwork;
-    }
-
-    function domainGroups(cfg) {
-      // Project the original defaults into the domain navigation. Settings
-      // and search keep the saved groups and shortcuts exactly as configured.
-      const groups = arrange(cfg);
-      const legacy = groups.find((group) => group.id === "collie" && group.title === "Collie");
-      const projectLegacy = legacy?.modules.some(builtInLink);
-      for (const group of groups) group.modules = group.modules.filter((m) => !fixedInbox(m));
-      if (!projectLegacy) return groups;
-      const builtins = legacy.modules.filter(builtInLink);
-      const custom = legacy.modules.filter((m) => !builtInLink(m));
-      const work = groups.find((group) => group.title === "工作");
-      if (work) {
-        work.modules.push(...builtins);
-        work.legacyMetrics = legacy.id;
-      }
-      legacy.modules = custom;
-      legacy.noMetrics = true;
-      return groups.flatMap((group) => group === legacy ? [
-        ...(work ? [] : [{ id: legacy.id, title: "工作", modules: builtins, noAdd: true }]),
-        ...(custom.length ? [legacy] : []),
-      ] : [group]);
-    }
-
     function routeLink(target, title, glyph, selected, attrs = "", extra = "") {
       return `<a class="wb-item${selected ? " on" : ""}"${currentAttr(selected)} href="${target}" ${attrs}><span class="wb-ico">${ico(glyph)}</span><span>${title}</span>${extra}</a>`;
     }
@@ -100,8 +63,8 @@
     function navModule(m, cur, searchGroup) {
       return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(m.title)}"
           ${searchGroup ? `data-wb-search-result="${esc([m.title, searchGroup, moduleMeta(m)].join(" "))}"` : ""}>
-        <span class="wb-ico wb-module-icon">${moduleIcon(m)}</span><span>${esc(m.title)}</span>
-        ${m.snap_err ? '<span class="wb-dot" title="快照失败"></span>' : ""}
+        <span class="wb-ico wb-module-icon">${icon(m)}</span><span>${esc(m.title)}</span>
+        ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${m.snap_err ? "快照失败" : "给 Agent：" + share[m.share]}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
       </a>`;
     }
@@ -110,7 +73,7 @@
       return groups.map((group) => {
         const add = action(`data-wb-add-module data-wb-group-target="${esc(group.id)}"`, "添加到" + group.title, "plus");
         return `<section ${forSearch ? "data-wb-search-group" : ""}>
-          <div class="wb-group"><h2>${esc(group.title)}</h2>${forSearch || group.noAdd ? "" : add}</div>
+          <div class="wb-group"><h2>${esc(group.title)}</h2>${forSearch ? "" : add}</div>
           ${group.modules.map((m) => navModule(m, cur, forSearch ? group.title : "")).join("")}
         </section>`;
       }).join("");
@@ -131,7 +94,7 @@
         ${routeLink(modulesPath, "概览", "layout-dashboard", isOverview(cur))}
         ${routeLink(homePath, "今天", "sun", isToday(cur), "data-wb-home", `<span class="wb-nav-count" data-wb-today-count ${options.todayCount ? "" : "hidden"}>${options.todayCount || ""}</span>`)}
         ${routeLink(inboxPath, "收件箱", "inbox", false, inboxLink, count(options.inboxCount))}
-        ${moduleList(cfg ? domainGroups(cfg) : [], cur)}`;
+        ${moduleList(cfg ? arrange(cfg) : [], cur)}`;
     }
 
     function moduleMeta(m) {
@@ -140,11 +103,10 @@
       return "网页 · " + host(m.url);
     }
 
-    const toneOf = (tone) => ["warn", "bad", "accent"].includes(tone) ? tone : "";
     function moduleStatus(m, settings, metric) {
       if (!settings) {
         if (metric?.value == null) return "";
-        return `<span class="wb-module-status" data-tone="${toneOf(metric.tone)}">${esc(moduleReading(m, metric))}</span>`;
+        return `<span class="wb-module-status" data-tone="${esc(metric.tone || "")}">${esc(moduleReading(m, metric))}</span>`;
       }
       if (m.kind === "link") return "";
       const status = [];
@@ -158,7 +120,7 @@
 
     function groupHTML(group, settings, moduleMetrics) {
       const rows = group.modules.map((m) => {
-        const label = `<span class="wb-ico wb-module-icon">${moduleIcon(m)}</span>
+        const label = `<span class="wb-ico wb-module-icon">${icon(m)}</span>
           <span class="wb-module-copy"><span class="wb-module-title">${esc(m.title)}</span>
           ${settings ? `<span class="wb-module-meta">${esc(moduleMeta(m))}</span>` : ""}</span>
           ${moduleStatus(m, settings, moduleMetrics?.[m.id])}${chevron}`;
@@ -175,20 +137,13 @@
     const internalHref = (value) => typeof value === "string" && value.startsWith("#/") ? esc(value) : "";
     function readingHTML(metric, contents, plainTag) {
       const url = internalHref(metric.href);
-      const tone = `data-tone="${toneOf(metric.tone)}"`;
+      const tone = `data-tone="${esc(metric.tone || "")}"`;
       const shortcut = Object.hasOwn(links, metric.linkKey) ? ` data-wb-link="${esc(metric.linkKey)}"` : "";
       return url ? `<a ${tone} href="${url}"${shortcut}>${contents}</a>` : `<${plainTag} ${tone}>${contents}</${plainTag}>`;
     }
 
     function metricHTML(metric) {
       return readingHTML(metric, `<b>${esc(metric.value)}</b><span>${esc(metric.label)}</span>`, "div");
-    }
-
-    function groupReadings(group, metrics) {
-      if (group.noMetrics) return [];
-      const values = [group.id, group.legacyMetrics].flatMap((id) => Array.isArray(metrics?.[id]) ? metrics[id] : []);
-      return values.filter((reading) => typeof reading?.label === "string" &&
-        ((typeof reading.value === "string" && reading.value.trim()) || Number.isFinite(reading.value)));
     }
 
     function collieStatusHTML(state) {
@@ -208,7 +163,7 @@
       const date = `${now.getMonth() + 1} 月 ${now.getDate()} 日 · ${weekday}`;
       return `<header class="wb-page-heading"><p class="wb-date">${date}</p><h1>${title}</h1></header>
         ${groups.map((group) => {
-          const readings = groupReadings(group, options.metrics);
+          const readings = options.metrics?.[group.id] || [];
           const unavailable = group.modules.filter((m) => m.kind === "extension" && states[m.ext_view?.state]).length;
           const failed = group.modules.filter((m) => m.snap_err).length;
           const status = [
@@ -226,12 +181,12 @@
     }
 
     function pageHTML(cfg, cur, options = {}) {
+      const groups = arrange(cfg);
       if (cur === "_/settings") return `<div class="wb-page wb-manage">
         <header class="wb-page-heading"><div><h1>设置</h1><p>模块、分组和给 Agent 的数据</p></div>${openAdd}</header>
-        ${arrange(cfg).map((group) => groupHTML(group, true)).join("") || '<p class="wb-empty">还没有分组</p>'}
+        ${groups.map((group) => groupHTML(group, true)).join("") || '<p class="wb-empty">还没有分组</p>'}
         <div class="wb-foot"><button type="button" class="btn ghost" data-wb-newgroup>${ico("plus")}新建分组</button></div>
       </div>`;
-      const groups = domainGroups(cfg);
       if (cur !== "_/modules") return `<div class="wb-page wb-overview">${overviewHTML(groups, pages[cur], options)}</div>`;
       return `<div class="wb-page wb-overview wb-desktop-only">${overviewHTML(groups, "概览", options)}</div>
         <div class="wb-page wb-mobile-modules wb-mobile-only">
@@ -283,8 +238,7 @@
       view.classList.toggle("wb-settings", cur === "_/settings");
       view.classList.toggle("wb-overview-route", cur === "_/overview");
       $("#wb-nav").innerHTML = navHTML(cfg, cur, options);
-      $("#wb-side-foot").innerHTML = routeLink(settingsPath, "设置", "settings-2", cur === "_/settings") +
-        `<button type="button" class="wb-item" data-wb-switch ${cfg ? "" : "disabled"}><span class="wb-ico">⌘</span><span>快捷键</span></button>`;
+      $("#wb-side-foot").innerHTML = routeLink(settingsPath, "设置", "settings-2", cur === "_/settings");
       $("#wb-tabs").innerHTML = routeLink(homePath, "今天", "sun", isToday(cur), "data-wb-home") +
         routeLink(inboxPath, "收件箱", "inbox", false, inboxLink, count(options.inboxCount)) +
         routeLink(modulesPath, "模块", "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings") +

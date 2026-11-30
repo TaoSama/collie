@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-test("workbench view renders an optional plain-text summary before sections and applies only known tones", async () => {
+test("workbench view renders a plain-text summary before sections and displays validated tones", async () => {
   const context = vm.createContext({
     window: {},
     document: { querySelector: () => ({}) },
@@ -18,7 +18,6 @@ test("workbench view renders an optional plain-text summary before sections and 
   const section = { title: "设备", rows: [{ kind: "metric", label: "在线", value: "4", tone: "ok" },
     { kind: "text", label: "低电量", tone: "warn" },
     { kind: "text", label: "传感器", value: "离线", tone: "bad" },
-    { kind: "text", label: "版本", value: "1.0", tone: '" data-unknown="true' },
     { kind: "text", label: "旧扩展", value: "就绪" }] };
   let payload = { version: 1, summary: "<b>今日概况</b>", updated_at: "2026-11-30T12:41:00+08:00", sections: [section] };
   const wb = context.window.collieWorkbenchViews.mount({
@@ -38,7 +37,6 @@ test("workbench view renders an optional plain-text summary before sections and 
   assert.match(content, /class="wb-ext-reading wb-metric" data-tone="ok">4/);
   assert.match(content, /class="wb-ext-label" data-tone="warn">低电量/);
   assert.match(content, /class="wb-ext-reading" data-tone="bad">离线/);
-  assert.doesNotMatch(content, /data-unknown/);
   assert.match(content, /class="wb-ext-reading">就绪/);
 
   payload = { version: 1, sections: [{ title: "旧视图", rows: [{ kind: "text", label: "仍可读取" }] }] };

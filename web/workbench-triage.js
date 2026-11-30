@@ -27,10 +27,10 @@
     const worker = /worker|会话确认/.test(source || "");
     const sourceRole = worker ? "这是 worker 发起的确认。" : "这项确认正在等你处理。";
     const nextStep = choices.length ? `有 ${choices.length} 个选项，请在原决策里选择。` : "打开原决策核对内容后再确认。";
-    const judgment = item.judgment || sourceRole + nextStep;
-    const draft = item.draft || (choices.length
+    const judgment = sourceRole + nextStep;
+    const draft = choices.length
       ? `请帮我比较这 ${choices.length} 个选项，说明你的建议和依据，等我确认。`
-      : "请帮我核对这项待确认的内容，整理关键信息，等我确认。");
+      : "请帮我核对这项待确认的内容，整理关键信息，等我确认。";
     const quoteParts = [body ? formatText.markup(body, esc) : ""];
     if (quote?.text && quote.text.trim() !== body?.trim()) {
       quoteParts.push([formatText.markup(quote.who || "", esc), formatText.markup(quote.text, esc)].filter(Boolean).join("\n"));
@@ -38,8 +38,8 @@
     const original = quoteParts.filter(Boolean).join("\n\n");
     const options = choices.map((choice) => `<li>${formatText.markup(choice, esc)}</li>`).join("");
     const label = formatText.title(title) || "待确认";
-    const context = (item.context || []).map(({ label, text, meta }) => `<div class="wb-triage-fact">
-      <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}${meta ? `<small>${esc(meta)}</small>` : ""}</dd></div>`).join("");
+    const context = item.context.map(({ label, text }) => `<div class="wb-triage-fact">
+      <dt>${esc(label)}</dt><dd>${formatText.markup(text, esc)}</dd></div>`).join("");
     const action = (name, label) => `<button type="button" class="btn ghost" data-wb-triage-action="${name}" data-wb-item="${esc(id)}">${label}</button>`;
 
     return `<section class="wb-triage" tabindex="-1" aria-labelledby="wb-triage-title"><div class="wb-triage-content">
@@ -55,11 +55,11 @@
         </summary></details>
       </blockquote>` : ""}
       <section class="wb-triage-judgment">
-        <h3>${ico("sparkles")}Collie 的判断</h3><p>${formatText.markup(judgment, esc)}</p>
+        <h3>${ico("sparkles")}Collie 的判断</h3><p>${esc(judgment)}</p>
       </section>
       <div class="wb-triage-draft">
-        <label for="wb-triage-draft">${item.draft ? "草稿" : "交给 Collie 的草稿"}</label>
-        <textarea id="wb-triage-draft" rows="2" data-item="${esc(id)}">${esc(formatText.preview(draft))}</textarea>
+        <label for="wb-triage-draft">交给 Collie 的草稿</label>
+        <textarea id="wb-triage-draft" rows="2" data-item="${esc(id)}">${esc(draft)}</textarea>
       </div>
       ${url ? `<div class="wb-triage-actions" role="group" aria-label="待处理操作">
         <a class="btn primary" href="${url}">打开决策</a>

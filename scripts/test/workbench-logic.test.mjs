@@ -1,0 +1,160 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const hour = 60 * 60 * 1000;
+const day = 24 * hour;
+
+function loadWorkbench(files, globals = {}) {
+  const context = vm.createContext({ window: {}, ...globals });
+  for (const file of files) {
+    const source = new URL(`../../web/workbench-${file}.js`, import.meta.url);
+    vm.runInContext(readFileSync(source, "utf8"), context, { filename: source.pathname });
+  }
+  return context.window;
+}
+
+test("Today classifies pending decisions, reviews, timers and errors in time order", () => {
+  const { collieWorkbenchToday } = loadWorkbench(["text", "today"]);
+  const now = new Date(2026, 10, 30, 12);
+  const at = (hours) => new Date(now.getTime() + hours * hour).toISOString();
+  const snapshot = {
+    pending: [
+      { id: "gated", summary: "检查配置", at: at(-4), options: ["继续"] },
+      { id: "snoozed", summary: "最近部署", at: at(-4) },
+      { id: "due", summary: "确认提醒", at: at(-4) },
+      { id: "done", summary: "处理报告", at: at(-4) },
+    ],
+    entries: [
+      { id: "asked", ref: "worker", role: "event", text: "Worker 请求确认", at: at(-3), ask: { pane: "p1" } },
+      { id: "settled", role: "collie", text: "可以继续吗？", options: ["可以"], at: at(-2) },
+      { id: "answer", role: "user", at: at(-1), re: { entry: "settled" } },
+      { id: "err", role: "event", text: "部署失败", tone: "error", at: at(0) },
+      { id: "removed", role: "event", text: "已删除的错误", tone: "error", at: at(0), removed: true },
+    ],
+    workers: [{ name: "worker", status: "blocked" }],
+    triageReview: {
+      snoozed: { state: "snoozed", at: now.getTime() + hour },
+      due: { state: "snoozed", at: now.getTime() - 1 },
+      done: { state: "done", at: now.getTime() - 1.5 * hour },
+    },
+  };
+  const timers = [
+    { enabled: false, text: "已触发的定时", last_run: at(-2), next_run: at(1) },
+    { enabled: true, text: "定时检查：按 /data/config/check.md 处理", next_run: at(2) },
+  ];
+  const result = collieWorkbenchToday.agendaItems(snapshot, timers, now);
+  assert.equal(result.active, 3);
+  assert.deepEqual(Array.from(result.ordered, ({ kind, title }) => [kind, title]), [
+    ["need", "检查配置"],
+    ["need", "Worker 请求确认"],
+    ["done", "已触发的定时"],
+    ["done", "处理报告"],
+    ["done", "可以继续吗？"],
+    ["need", "确认提醒"],
+    ["alert", "部署失败"],
+    ["snoozed", "最近部署"],
+    ["event", "定时检查"],
+  ]);
+  const due = result.ordered.find((row) => row.id === "due");
+  assert.equal(due.href, "#/wb/_/item/due");
+  assert.equal(due.actionHref, "#/d/due");
+  assert.equal(result.pending.get("due").review, undefined);
+  assert.equal(result.pending.get("done").review.state, "done");
+  assert.equal(result.pending.get("snoozed").review.state, "snoozed");
+});
+
+test("snooze offers future times only", () => {
+  const { collieWorkbenchTools } = loadWorkbench(["tools"]);
+  const monday = new Date(2026, 10, 30, 18);
+  const options = (now) => Array.from(collieWorkbenchTools.snoozeOptions(now), (option) => Array.from(option));
+  assert.deepEqual(options(monday), [
+    ["一小时后", new Date(2026, 10, 30, 19).getTime()],
+    ["今晚", new Date(2026, 10, 30, 20).getTime()],
+    ["明早", new Date(2026, 11, 1, 9).getTime()],
+    ["周六", new Date(2026, 11, 5, 9).getTime()],
+  ]);
+  assert.deepEqual(options(new Date(2026, 10, 30, 20)).map(([label]) => label), [
+    "一小时后", "明早", "周六",
+  ]);
+});
+
+test("workbench readouts count visible unread conversations, today-only data and active tasks", () => {
+  const now = new Date(2026, 10, 30, 12).getTime();
+  const Clock = class extends Date { static now() { return now; } };
+  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], { Date: Clock });
+  const { project } = collieWorkbenchReadouts.mount({});
+  const modules = [
+    { id: "inbox", url: "auto:inbox" },
+    { id: "inbox-alias", url: "auto:inbox" },
+    { id: "timers", url: "auto:timers" },
+    { id: "events", url: "auto:events" },
+    { id: "devices", url: "devices:machines" },
+  ].map((m) => ({ ...m, kind: "link", group: "work" }));
+  const at = (delta) => new Date(now + delta).toISOString();
+  const projected = project({ groups: [{ id: "work" }], modules }, {
+    inbox: { convs: [{ unread: 2 }, { unread: 4 }, { unread: 0 }, { unread: 3, muted: true }, { unread: 4, hidden: true }] },
+    timers: [{ enabled: true, next_run: at(hour) }, { enabled: false, next_run: at(hour) }, { enabled: true, next_run: at(day) }],
+    entries: [
+      { role: "event", tone: "error", at: at(-hour) },
+      { role: "event", tone: "error", at: at(-day) },
+      { role: "event", tone: "error", at: at(-hour), removed: true },
+    ],
+    machines: [{ online: true }, { online: false }, {}],
+    workers: [{ status: "working" }, { status: "working", ended: true }, { status: "waiting" }, { status: "blocked" }],
+    pending: [{ id: "ready" }, { id: "due" }, { id: "waiting" }, { id: "done" }],
+    triageReview: {
+      due: { state: "snoozed", at: now },
+      waiting: { state: "snoozed", at: now + hour },
+      done: { state: "done", at: now - hour },
+    },
+    router: { context: 42 },
+  });
+  assert.equal(projected.inbox.unread, 2);
+  assert.equal(projected.collie.pending, 2);
+  assert.equal(projected.collie.running, 2);
+  assert.equal(projected.collie.context, 42);
+  assert.deepEqual(Array.from(projected.metrics.work, ({ label, value, tone }) => [label, value, tone]), [
+    ["未读会话", "2", undefined], ["今日定时", "1", undefined],
+    ["今日错误", "1", "bad"], ["电脑在线", "1/2", "warn"],
+  ]);
+  assert.equal(projected.moduleMetrics["inbox-alias"].value, "2");
+});
+
+test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
+  let now = new Date(2026, 10, 30, 12).getTime();
+  const Clock = class extends Date { static now() { return now; } };
+  const { collieWorkbenchTools } = loadWorkbench(["tools"], { Date: Clock });
+  const earlier = { state: "snoozed", at: now + hour };
+  let records = {
+    expired: { state: "done", at: now - 7 * day },
+    recent: { state: "done", at: now - 7 * day + 1 },
+    current: earlier,
+  };
+  const undo = [];
+  const tools = collieWorkbenchTools.mount({
+    $: () => ({ addEventListener() {} }),
+    storage: { read: () => records, write: (next) => { records = next; } },
+    item: (id) => ({ id }),
+    active: () => true,
+    goHome() {},
+    refresh() {},
+    toast: (_text, _tone, { action }) => undo.push(action.onClick),
+  });
+  const done = (id) => tools.handleReview({ dataset: { wbItem: id, wbTriageAction: "done" } });
+  await done("current");
+  assert.equal(records.expired, undefined);
+  assert.equal(records.recent.state, "done");
+  assert.equal(records.current.state, "done");
+  undo[0]();
+  assert.equal(records.current, earlier);
+  assert.equal(records.expired, undefined);
+
+  await done("new");
+  const staleUndo = undo.at(-1);
+  now += 1;
+  await done("new");
+  staleUndo();
+  assert.equal(records.new.at, now);
+});

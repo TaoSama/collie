@@ -23,22 +23,14 @@
     const title = titleLine(pending.summary || entry?.text) || "等待确认";
     const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
     const context = task ? [{ label: "任务", text: task }] : [];
-    if (Array.isArray(pending.context)) {
-      context.push(...pending.context.filter((fact) =>
-        typeof fact?.label === "string" && typeof fact.text === "string" &&
-        (fact.meta === undefined || typeof fact.meta === "string")
-      ));
-    }
     return {
-      id, title, at: pending.at, due: pending.due, kind: "need",
+      id, title, at: pending.at, kind: "need",
       source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
       tag: "待你确认",
       body: entry?.text?.trim() === title ? "" : entry?.text || "",
       quote,
       options: pending.options || entry?.ask?.choices || [],
-      judgment: typeof pending.judgment === "string" ? pending.judgment : "",
-      draft: typeof pending.draft === "string" ? pending.draft : "",
       context,
       href: "#/d/" + encodeURIComponent(id),
     };
@@ -173,10 +165,10 @@
         rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
           .filter((reading) => typeof reading?.label === "string" && (typeof reading.value === "string" || Number.isFinite(reading.value)))
           .map((reading) => ({
-            title: compact(reading.label, 26), value: compact(String(reading.value), 30), kind: reading.kind,
+            title: compact(reading.label, 26), value: compact(String(reading.value), 30),
             href: /^#\//.test(reading.href || "") ? reading.href : "",
             linkKey: Object.hasOwn(window.collieWorkbench.LINKS, reading.linkKey) ? reading.linkKey : "",
-            tone: ["warn", "alert", "error", "bad", "danger"].includes(reading.tone) ? "warn" : "",
+            tone: reading.tone,
           }))
           .filter((reading) => reading.title && reading.value),
       })).filter((group) => group.rows.length);
@@ -199,57 +191,20 @@
     function readingHTML(row) {
       const tag = row.href ? "a" : "span";
       return `<${tag} class="wb-agenda-reading"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${esc(row.title)}</span><span${row.tone ? ' class="wb-agenda-alert"' : ""}>${esc(row.value)}</span>
+        <span>${esc(row.title)}</span><span${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
 
-    const isSpend = (row) => row.kind === "metric" && /^(?:本月)?支出$/u.test(row.title);
-
-    function budgetPairs(rows) {
-      const rates = new Map();
-      for (const row of rows) {
-        if (row.kind !== "metric" || row.title !== "预算使用率" || !row.href.startsWith("#/wb/")) continue;
-        const percent = row.value.match(/^(\d+(?:\.\d+)?)\s*[%％]$/u);
-        const value = percent ? Number(percent[1]) : NaN;
-        if (Number.isFinite(value) && !rates.has(row.href)) {
-          rates.set(row.href, { row, value: Math.min(value, 100) });
-        }
-      }
-      const budgets = new Map(), renderedRates = new Set();
-      for (const row of rows) {
-        const rate = isSpend(row) && rates.get(row.href);
-        if (!rate || renderedRates.has(rate.row)) continue;
-        budgets.set(row, rate);
-        renderedRates.add(rate.row);
-      }
-      return { budgets, renderedRates };
-    }
-
-    function budgetHTML(spend, rate) {
-      return `<a class="wb-agenda-budget" href="${esc(spend.href)}">
-        <span>${esc(spend.title)}</span>
-        <strong>${esc(spend.value)}</strong>
-        <progress max="100" value="${rate.value}" aria-label="${esc(rate.row.title)}" aria-valuetext="${esc(rate.row.value)}"></progress>
-        <span>${esc(rate.row.title)} ${esc(rate.row.value)}</span>
-      </a>`;
-    }
-
     function glanceHTML(glance) {
-      return `<aside class="wb-agenda-glance" aria-label="一眼概览">${glance.map((group) => {
-        const { budgets, renderedRates } = budgetPairs(group.rows);
-        const readings = group.rows.map((row) => {
-          if (renderedRates.has(row)) return "";
-          const rate = budgets.get(row);
-          return rate ? budgetHTML(row, rate) : readingHTML(row);
-        }).join("");
-        return `<section><h2>${esc(group.title)}</h2>${readings}</section>`;
-      }).join("")}</aside>`;
+      return `<aside class="wb-agenda-glance" aria-label="一眼概览">${glance.map((group) =>
+        `<section><h2>${esc(group.title)}</h2>${group.rows.map(readingHTML).join("")}</section>`
+      ).join("")}</aside>`;
     }
 
     function mobileGlanceHTML(glance) {
       const collie = glance.find((group) => group.title === "Collie");
       const representatives = glance.filter((group) => group !== collie).map((group) =>
-        group.rows.find((row) => row.tone) || group.rows.find(isSpend) || group.rows[0]
+        group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
       ).slice(0, 3);
       const collieRows = ["待你确认", "正在运行", "上下文"].map((title) =>
         collie.rows.find((row) => row.title === title)
@@ -330,7 +285,7 @@
     }
 
     function updateMore() {
-      if (target) window.collieWorkbenchTriage.sync?.(target);
+      if (target) window.collieWorkbenchTriage.sync(target);
       const button = target?.querySelector("[data-wb-agenda-brief]");
       if (!button) return;
       const text = button.previousElementSibling;
@@ -476,5 +431,5 @@
     };
   }
 
-  window.collieWorkbenchToday = { mount };
+  window.collieWorkbenchToday = { mount, agendaItems };
 })();

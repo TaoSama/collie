@@ -16,6 +16,18 @@
 
 .skin-swatch.default { background: linear-gradient(135deg, #ffffff 50%, #111111 50%); }
 
+/* Apply each skin's light and dark palette to the workbench's custom roles. */
+:root[data-skin][data-theme] {
+  --wb-rail: var(--bg-2);
+  --wb-accent: var(--info);
+  --wb-accent-ink: var(--info);
+  --wb-timeline-accent: var(--attn);
+  --wb-timeline-ink: var(--attn);
+  --wb-triage-bg: var(--bg);
+  --wb-triage-accent: var(--ok);
+  --wb-triage-accent-ink: color-mix(in srgb, var(--ok) 80%, var(--fg));
+}
+
 /* ─── Codex: quiet gray with ink buttons, pill controls, a floating composer
    and soft user bubbles; color only for status. */
 :root[data-skin="codex"] {

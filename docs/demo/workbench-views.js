@@ -6,7 +6,6 @@
     incompatible: "此视图需要更新 Collie 后查看",
   };
   const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format;
-  const rowTones = new Set(["ok", "warn", "bad"]);
   const canvasWidth = 960;
 
   function mount({ api, esc, ico }) {
@@ -31,7 +30,7 @@
     }
 
     function rowHTML(row, ready) {
-      const tone = rowTones.has(row.tone) ? ` data-tone="${row.tone}"` : "";
+      const tone = row.tone ? ` data-tone="${esc(row.tone)}"` : "";
       const value = row.value ? `<span class="wb-ext-reading${row.kind === "metric" ? " wb-metric" : ""}"${tone}>${esc(row.value)}</span>` : "";
       const action = row.action ? `<button class="btn small" type="button" data-wb-action="${esc(row.action.id)}" ${ready && !row.action.disabled ? "" : "disabled"}>${esc(row.action.label)}</button>` : "";
       return `<div class="wb-ext-row">
