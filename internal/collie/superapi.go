@@ -189,7 +189,10 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
 	v.Router.RotateAt, v.Router.Handover = sp.rotateAtLocked(), sp.handover != nil
 	v.Router.Dreaming = sp.dream != nil
-	v.Router.Problem, v.Router.SwitchTo = sp.routerProblem, sp.routerSwitch
+	v.Router.Problem = sp.routerProblem
+	if sp.routerSwitch != nil {
+		v.Router.SwitchTo = sp.routerSwitch.Kind
+	}
 	st := sp.st.Settings
 	v.Router.Model, v.Router.Effort = st.RouterModel, st.RouterEffort
 	v.Router.Machine, v.Router.Alias = st.RouterMachine, st.RouterAlias

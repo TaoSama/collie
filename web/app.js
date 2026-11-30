@@ -244,7 +244,7 @@
     b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset.short || o.textContent)}</span>` : "";
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;
-    if (sel.title) b.title = sel.title;
+    b.title = sel.title;
   }
   function enhance(sel) {
     if (sel._pick || "native" in sel.dataset) return;
@@ -2830,21 +2830,10 @@
     renderSuperMain(opts);
     renderRun();
   }
-  function routerAgentChoices(r, onboarding = false) {
-    const machine = (state.machines || []).find((m) => (m.id || "") === (r.machine || ""));
-    return AGENT_KINDS.map(([kind, label]) => {
-      const current = kind === shortKind(r.kind);
-      const installed = Array.isArray(machine?.agents) ? machine.agents.includes(kind) : null;
-      const unavailable = machine?.online === false || installed === false;
-      const note = unavailable ? (machine?.online === false ? "电脑离线" : "未安装") : onboarding ? "启动" : current ? "当前" : installed ? "已安装" : "";
-      return `<button type="button"${onboarding ? ' class="btn"' : ""} data-router-agent="${kind}" ${unavailable || (current && !onboarding) || r.switch_to ? "disabled" : ""}>
-        <span class="router-agent-glyph">${GLYPHS[kind]}</span><span>${esc(AGENT_LABEL[kind] || label)}</span>${note ? `<small>${esc(note)}</small>` : ""}
-      </button>`;
-    }).join("");
-  }
   function routerRecoveryActions(problem = false) {
     return `<div class="router-recovery-actions">
       ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">重试启动</button>
+      <button type="button" class="btn small ghost" data-router-picker="recovery">换 Agent 重试</button>
       <button type="button" class="btn small ghost" data-act="router-open">查看终端</button>` : ""}
       <button type="button" class="btn small ghost" data-router-devices>检查设备</button>
       <button type="button" class="btn small ghost" data-router-settings>Agent 设置</button>
@@ -2853,7 +2842,7 @@
   function renderRouterOnboarding(r) {
     if (r.alive || r.problem) return "";
     return `<section class="router-onboarding" aria-label="选择 Agent 启动">
-      <div class="router-first-agents">${routerAgentChoices(r, true)}</div>
+      <button type="button" class="btn" data-router-picker="start">选择 Agent 启动</button>
       ${routerRecoveryActions()}
     </section>`;
   }
@@ -2885,14 +2874,8 @@
     const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
-    const kindButton = $("#router-kind"), kindMenu = $("#router-agent-menu");
-    const label = KIND_LABEL[r.kind] || r.kind || "";
-    if (kindButton._label !== label) {
-      kindButton._label = label;
-      kindButton.innerHTML = `${esc(label || "agent")}${PICK_CHEVRON}`;
-    }
-    const choices = routerAgentChoices(r);
-    if (kindMenu._html !== choices) kindMenu.innerHTML = kindMenu._html = choices;
+    $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
+    $('[data-router-picker="switch"]').disabled = !!r.switch_to;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
@@ -3394,7 +3377,7 @@
     return true;
   }
   // Options for an alias picker; want stays listed when that computer doesn't have it.
-  const aliasOpts = (list, want) => `<option value="">-</option>`
+  const aliasOpts = (list, want, emptyLabel = "-") => `<option value="">${esc(emptyLabel)}</option>`
     + (want && !list.some((a) => a.name === want) ? `<option value="${esc(want)}" data-sub="这台电脑上没读到" selected>${esc(want)}</option>` : "")
     + list.map((a) => `<option value="${esc(a.name)}" data-glyph="${esc(a.kind)}" data-sub="${esc(aliasSub(a) || KIND_LABEL[a.kind] || a.kind)}" ${a.name === want ? "selected" : ""}>${esc(a.name)}</option>`).join("");
   // ───────────────────────────── slash commands
@@ -5269,12 +5252,12 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who) {
+  async function fillModels(form, who, alias = form[who + "_alias"]?.value) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value, wantEff = effSel.dataset.value ?? effSel.value;
     const seq = modelSel._seq = (modelSel._seq || 0) + 1;
-    const [info, a] = await Promise.all([modelsFor(kindSel.value, machine), aliasNamed(machine, form[who + "_alias"]?.value)]);
+    const [info, a] = await Promise.all([modelsFor(kindSel.value, machine), aliasNamed(machine, alias)]);
     if (seq !== modelSel._seq) return; // filled again meanwhile
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
@@ -5289,13 +5272,15 @@
       syncPick(modelSel);
     }
     const fillEffort = () => {
-      const m = list.find((x) => x.id === (a ? aliasRuns(a) : modelSel.value));
-      const effs = effortsOf(info, m);
+      const id = a ? (aliasRuns(a) || info.default) : modelSel.value;
+      const m = list.find((x) => x.id === id);
+      const effs = a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id) ? [] : effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
+      syncPick(effSel);
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5399,13 +5384,22 @@
       || `<p class="muted alias-empty">没在任何电脑的 shell 配置里找到启动 claude、codex 或 agy 的 alias。</p>`);
   }
 
+  function agentKindOptions(value, machine) {
+    return AGENT_KINDS.map(([glyph, label]) => {
+      const kind = aliasKind(glyph);
+      const unavailable = machine?.online === false ? "电脑离线"
+        : Array.isArray(machine?.agents) && !machine.agents.includes(glyph) ? "未安装" : "";
+      return `<option value="${kind}" data-glyph="${glyph}" data-sub="${unavailable}" ${kind === aliasKind(value) ? "selected" : ""} ${unavailable ? "disabled" : ""}>${label}</option>`;
+    }).join("");
+  }
+
+  const launchPickers = (who, model, effort, alias) => `
+    <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
+    <label><span>模型<small class="muted" data-alias-model-note hidden> · 由 alias 指定</small></span><select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
+    <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
+
   function settingsHTML(r) {
     const s = r.settings;
-    const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
-    const modelPick = (who, model, effort, alias) => `
-          <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
-          <label>模型<select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
-          <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
     const many = (cur) => machineChoices(cur || "").length > 1;
     const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${machineOptions(machineChoices(cur || ""), cur || "")}</select>`;
     setTimeout(() => bindSettings($("#settings-form")));
@@ -5413,8 +5407,8 @@
       <section class="card set-sec">
         <header><h4>${ico("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${esc(tilde(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
         <div class="set-grid four">
-          <label>Agent<select name="router_kind" data-title="Collie 自己用的 agent">${kindOpts(s.router_kind)}</select></label>
-          ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
+          <label>Agent<select name="router_kind" data-title="Collie 自己用的 agent">${agentKindOptions(s.router_kind)}</select></label>
+          ${launchPickers("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
         ${many(s.router_machine) ? `<div class="set-grid three"><label>电脑${machinePick("router_machine", s.router_machine, "Collie 自己在哪台电脑上运行")}<small>hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去</small></label></div>` : ""}
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>更多启动参数</summary>
@@ -5425,8 +5419,8 @@
       <section class="card set-sec">
         <header><h4>${ico("send")}派活默认</h4><p>Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。</p></header>
         <div class="set-grid four">
-          <label>Agent<select name="worker_kind" data-title="派活默认用">${kindOpts(s.worker_kind)}</select></label>
-          ${modelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
+          <label>Agent<select name="worker_kind" data-title="派活默认用">${agentKindOptions(s.worker_kind)}</select></label>
+          ${launchPickers("worker", s.worker_model, s.worker_effort, s.worker_alias)}
         </div>
         <div class="set-grid three">
           ${many(s.worker_machine) ? `<label>电脑${machinePick("worker_machine", s.worker_machine, "派活默认在哪台电脑")}</label>` : ""}
@@ -13035,42 +13029,111 @@
     const opener = e.target.closest("[data-menu]");
     $$(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
     if (opener) { const m = $("#" + opener.dataset.menu); m.hidden = !m.hidden; }
-    $("#router-kind").setAttribute("aria-expanded", String(!$("#router-agent-menu").hidden));
   });
-  document.addEventListener("keydown", (e) => {
-    const menu = $("#router-agent-menu");
-    if (e.key !== "Escape" || menu.hidden) return;
-    menu.hidden = true;
-    $("#router-kind").setAttribute("aria-expanded", "false");
-    $("#router-kind").focus();
+
+  const routerPicker = $("#router-picker");
+  const routerPickerForm = $("#router-picker-form");
+  const routerPickerGo = $("#router-picker-go");
+  const ROUTER_INHERIT_ALIAS = ":current";
+  let routerPickerSubmitting = false;
+  let routerPickerOpener;
+  routerPicker.addEventListener("close", () => {
+    if (pickOpen?.closest("#router-picker")) closePick();
+    if (routerPickerOpener?.isConnected) routerPickerOpener.focus({ preventScroll: true });
   });
-  document.addEventListener("click", async (e) => {
+
+  async function openRouterPicker(opener) {
+    if (routerPicker.open || routerPickerSubmitting) return;
+    const mode = opener.dataset.routerPicker;
+    routerPickerOpener = mode === "switch" ? $('[data-menu="collie-menu"]') : opener;
+    const router = sup.router || {};
+    const machine = (state.machines || []).find((m) => (m.id || "") === (router.machine || ""));
+    const currentKind = aliasKind(shortKind(router.kind || "claude"));
+    const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
+    $("#router-picker-title").textContent = title;
+    $("#router-picker-note").textContent = router.alive
+      ? "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。"
+      : "Collie 会按所选选项启动，并读取已有的记忆。";
+    $("#router-picker-fields").innerHTML = `
+      <label>Agent<select name="router_kind" data-title="Collie 自己用的 Agent">${agentKindOptions(currentKind, machine)}</select></label>
+      ${launchPickers("router")}
+      <input type="hidden" name="router_machine" value="${esc(router.machine || "")}">`;
+    const form = routerPickerForm;
+    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort } = form.elements;
+    [kind, alias, model, effort].forEach(enhance);
+    routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
+    const error = $("#router-picker-error");
+    const showError = (message) => { error.textContent = message; error.hidden = !message; };
+    showError("");
+    routerPickerGo.disabled = true;
+    routerPicker.showModal();
+    let load = 0;
+    const refresh = async (key) => {
+      const request = ++load;
+      routerPickerGo.disabled = true;
+      [alias, model, effort].forEach((sel) => { sel.disabled = true; syncPick(sel); });
+      const all = await aliasesOn(router.machine);
+      if (request !== load || !routerPicker.open || !kind.isConnected) return;
+      const list = aliasesOfKind(all, kind.value);
+      const sameKind = kind.value === currentKind;
+      const currentAlias = sameKind ? router.alias || "" : "";
+      alias.innerHTML = (sameKind ? `<option value="${ROUTER_INHERIT_ALIAS}" data-sub="${esc(currentAlias || "当前未使用 alias")}">沿用当前</option>` : "")
+        + aliasOpts(list, list.some((a) => a.name === key) ? key : "", "不用 alias");
+      alias.value = key;
+      alias.disabled = kind.selectedOptions[0]?.disabled || false;
+      syncPick(alias);
+      const inherit = alias.value === ROUTER_INHERIT_ALIAS;
+      const chosen = inherit ? currentAlias : alias.value;
+      model.dataset.value = inherit ? router.model || "" : "";
+      effort.dataset.value = inherit ? router.effort || "" : list.find((a) => a.name === chosen)?.effort || "";
+      form.querySelector("[data-alias-model-note]").hidden = !chosen;
+      await fillModels(form, "router", chosen);
+      if (request === load && kind.isConnected) routerPickerGo.disabled = !kind.value || alias.disabled;
+    };
+    const update = (key) => {
+      showError("");
+      refresh(key).catch((err) => showError(err.message));
+    };
+    kind.addEventListener("change", () => update(kind.value === currentKind ? ROUTER_INHERIT_ALIAS : ""));
+    alias.addEventListener("change", () => update(alias.value));
+    await refresh(kind.value === currentKind ? ROUTER_INHERIT_ALIAS : "");
+  }
+
+  routerPickerForm.addEventListener("submit", async (e) => {
+    if (e.submitter?.value === "cancel") return;
+    e.preventDefault();
+    if (routerPickerGo.disabled || routerPickerSubmitting) return;
+    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort } = routerPickerForm.elements;
+    const body = {
+      kind: kind.value, machine: routerPickerForm.elements.router_machine.value, confirm: true,
+      model: model.disabled ? "" : model.value, effort: effort.disabled ? "" : effort.value,
+    };
+    if (alias.value !== ROUTER_INHERIT_ALIAS) body.alias = alias.value;
+    routerPickerSubmitting = true;
+    routerPickerGo.disabled = true;
+    try {
+      const result = await api("/api/super/router/switch-agent", { body });
+      routerPicker.close();
+      toast(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
+    } catch (err) {
+      const error = $("#router-picker-error");
+      error.hidden = false;
+      error.textContent = err.message;
+    } finally {
+      routerPickerSubmitting = false;
+      routerPickerGo.disabled = false;
+    }
+  });
+
+  document.addEventListener("click", (e) => {
     if (e.target.closest("[data-router-devices]")) location.hash = "#/devices";
     if (e.target.closest("[data-router-settings]")) {
       autoTab = "settings";
       store.set("autoTab", autoTab);
       location.hash = "#/auto";
     }
-    const choice = e.target.closest("[data-router-agent]");
-    if (!choice || choice.disabled) return;
-    const kind = choice.dataset.routerAgent;
-    const label = AGENT_LABEL[kind];
-    if (!label) return;
-    const r = sup.router || {};
-    const confirm = r.alive ? "交接并切换" : "启动";
-    if (!await ask({
-      title: r.alive ? `切换到 ${label}？` : `用 ${label} 启动 Collie？`,
-      text: r.alive
-        ? "当前会话先把要记住的事写入记忆，再用所选 Agent 开新会话。旧对话仍可翻看。新 Agent 使用默认模型。"
-        : "新的会话会读取这台 Collie 已有的记忆。",
-      ok: confirm,
-    })) return;
-    try {
-      const result = await api("/api/super/router/switch-agent", { body: { kind, confirm: true } });
-      toast(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
-    } catch (err) {
-      toast(err.message, "attn");
-    }
+    const opener = e.target.closest("[data-router-picker]");
+    if (opener && !opener.disabled) openRouterPicker(opener).catch((err) => toast(err.message, "attn"));
   });
 
   document.addEventListener("click", async (e) => {

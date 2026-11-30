@@ -3378,28 +3378,14 @@ select.picked { display: none; }
   .inbox-filter-rail .inbox-chip { height: 44px; gap: 4px; padding: 0 9px; font-size: var(--btn-fs); }
 }
 
-/* Chat Agent menu, onboarding and file history. */
-.d-name > .router-agent-wrap:first-child { flex: none; overflow: visible; }
-#router-kind { display: inline-flex; align-items: center; gap: 3px; background: transparent; }
-#router-kind:hover, #router-kind[aria-expanded="true"] { background: var(--bg-2); }
-#router-kind .pc { width: 13px; height: 13px; color: var(--t-icon); stroke-width: calc(1.75 * var(--stroke)); }
-#router-kind[aria-expanded="true"] .pc { transform: rotate(180deg); }
-#router-agent-menu { left: 0; right: auto; font: var(--fw-normal) var(--fs-body) / var(--lh-ui) var(--sans); }
-#router-agent-menu button { display: flex; align-items: center; gap: 8px; }
-#router-agent-menu small { margin-inline-start: auto; color: var(--t-meta); }
-.router-agent-glyph { display: inline-grid; place-items: center; }
-.router-agent-glyph svg { inline-size: 16px; block-size: 16px; }
-.router-onboarding { margin: 0 0 8px; }
+#router-picker .set-grid { padding: 0 20px 16px; }
+#router-picker .set-grid > label { display: grid; min-width: 0; gap: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
+#router-picker .sheet-body { display: grid; gap: 14px; }
+#router-picker .form-error { overflow-wrap: anywhere; }
+.router-onboarding { display: grid; justify-items: center; gap: 4px; margin: 0 0 8px; }
 .router-recovery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .router-onboarding .router-recovery-actions { justify-content: center; }
 .event.error .router-recovery-actions { margin-block-start: 4px; }
-.router-first-agents { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
-.router-first-agents button {
-  display: grid; grid-template-columns: auto max-content; align-content: center; gap: 2px 4px;
-  min-height: 44px; min-width: 0; padding-inline: 4px; font-size: var(--fs-small); line-height: 1.2;
-}
-.router-first-agents small { grid-column: 1 / -1; color: var(--t-meta); }
-.router-first-agents button:disabled { opacity: 0.55; }
 #file-view[data-file-parent] .fv-back { display: inline-grid; }
 .file-candidates { margin: 12px 0; }
 .file-candidates button { overflow-wrap: anywhere; }
