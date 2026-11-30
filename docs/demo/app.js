@@ -12166,11 +12166,18 @@
       composing = true;
       editor.classList.add("is-composing");
     });
-    input.addEventListener("compositionend", () => {
+    const endComposition = () => {
+      if (!composing) return;
       composing = false;
       schedule();
-    });
-    new ResizeObserver(schedule).observe(input);
+    };
+    input.addEventListener("compositionend", endComposition);
+    input.addEventListener("blur", endComposition);
+    new ResizeObserver(() => {
+      // ResizeObserver runs before paint, after this frame's animation callbacks.
+      cancelAnimationFrame(frame);
+      draw();
+    }).observe(input);
   }
 
   // Sizing a box from scratch (height auto, then measure) lays out the whole
