@@ -45,19 +45,22 @@ func TestWorkbenchDefaultLayout(t *testing.T) {
 
 func TestWorkbenchMigratesOnlySavedDefaultLayout(t *testing.T) {
 	cases := []struct {
-		name string
-		edit func(*wbConfig)
+		name  string
+		icons [4]string
+		edit  func(*wbConfig)
 	}{
 		{name: "previous defaults"},
+		{name: "first release defaults", icons: [4]string{"📥", "⏰", "🧠", "🖥"}},
 		{name: "renamed group", edit: func(c *wbConfig) { c.Groups[1].Title = "我的工作" }},
-		{name: "changed icon", edit: func(c *wbConfig) { c.Modules[0].Icon = "📥" }},
+		{name: "changed icon", edit: func(c *wbConfig) { c.Modules[0].Icon = "📨" }},
+		{name: "mixed defaults", edit: func(c *wbConfig) { c.Modules[0].Icon = "📥" }},
 		{name: "reordered modules", edit: func(c *wbConfig) { c.Modules[0], c.Modules[1] = c.Modules[1], c.Modules[0] }},
 		{name: "pinned module", edit: func(c *wbConfig) { c.Modules = append(c.Modules, webModule("books", "", wbShareOff)) }},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			wb := testWorkbench(t)
-			before := legacyDefaultWBConfig()
+			before := legacyDefaultWBConfig(tc.icons)
 			if tc.edit != nil {
 				tc.edit(&before)
 			}
