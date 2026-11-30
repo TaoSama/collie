@@ -187,10 +187,10 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 		log.Printf("inbox: persist read position: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能保存已读位置"})
 	default:
-		if pos.Stream == "m" && c.ReadSource.Stream == pos.Stream &&
+		if err == nil && pos.Stream == "m" && c.ReadSource.Stream == pos.Stream &&
 			c.ReadSource.Account != "" && pos.Position > c.ReadSource.Position {
 			if run := s.ext.readBackRun(c.Ext); run != nil {
-				go run.markReadThrough(c, body.MessageID, pos.Position)
+				go run.markReadThrough(c, pos.Position)
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"conv": s.convView(c)})

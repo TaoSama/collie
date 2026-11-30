@@ -94,7 +94,7 @@
       "read_back": {
         "type": "boolean",
         "title": "在 Collie 里读过的同步为飞书已读",
-        "description": "在收件箱里打开会话、点「全部已读」时，也在飞书里标为已读。会改你在飞书上的未读状态；话题群不同步。",
+        "description": "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。话题群的已读只记在 Collie。",
         "default": false,
         "x-read-back": true
       },

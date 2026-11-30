@@ -48,23 +48,23 @@ func TestInboxReadThroughMirrorsOnlyTheSignedPosition(t *testing.T) {
 	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
 		Stream: "m", Account: "456", Position: 17, LastPosition: &tail, Badge: 17, LastBadge: 20,
 	})
-	msg := InboxMsg{ID: "2", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
-		Stream: "m", Position: 18, Badge: 18, Badged: true,
-	}}}
-	sp.s.signInboxRead(conv, &msg)
-	payload, err := json.Marshal(map[string]any{"id": conv.ID, "message_id": msg.ID, "position": msg.InboxPosition})
-	if err != nil {
-		t.Fatal(err)
-	}
-	post := func() {
+	post := func(position int64) {
 		t.Helper()
+		msg := InboxMsg{ID: "2", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+			Stream: "m", Position: position, Badge: position, Badged: true,
+		}}}
+		sp.s.signInboxRead(conv, &msg)
+		payload, err := json.Marshal(map[string]any{"id": conv.ID, "message_id": msg.ID, "position": msg.InboxPosition})
+		if err != nil {
+			t.Fatal(err)
+		}
 		w := httptest.NewRecorder()
 		sp.s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(payload)))
 		if w.Code != http.StatusOK {
 			t.Fatalf("read-through: %d %s", w.Code, w.Body)
 		}
 	}
-	post()
+	post(18)
 	select {
 	case req := <-requests:
 		t.Fatalf("default read-back unexpectedly sent %+v", req)
@@ -73,14 +73,21 @@ func TestInboxReadThroughMirrorsOnlyTheSignedPosition(t *testing.T) {
 	host.mu.Lock()
 	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": true}}
 	host.mu.Unlock()
-	post()
+	post(19)
 	select {
 	case req := <-requests:
-		if want := (extproto.ReadThrough{Contribution: larkxID, Chat: "123", Account: "456", MessageID: "2", Position: 18}); req != want {
+		if want := (extproto.ReadThrough{Contribution: larkxID, Chat: "123", Account: "456", Position: 19}); req != want {
 			t.Fatalf("read-through sent %+v, want %+v", req, want)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("no request for the signed position")
+	}
+	post(19)
+	post(18)
+	select {
+	case req := <-requests:
+		t.Fatalf("unchanged read-through unexpectedly sent %+v", req)
+	case <-time.After(50 * time.Millisecond):
 	}
 }
 

@@ -172,7 +172,7 @@ func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int)
 	}
 }
 
-func (r *extRun) markReadThrough(c InboxConv, messageID string, position int64) {
+func (r *extRun) markReadThrough(c InboxConv, position int64) {
 	if !r.running() {
 		return
 	}
@@ -180,7 +180,6 @@ func (r *extRun) markReadThrough(c InboxConv, messageID string, position int64) 
 		Contribution: r.man.Contributes.Connector.ID,
 		Chat:         c.Chat,
 		Account:      c.ReadSource.Account,
-		MessageID:    messageID,
 		Position:     position,
 	}
 	if err := r.call(context.Background(), extproto.MReadThrough, in, nil); err != nil {

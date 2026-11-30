@@ -221,7 +221,6 @@ class Feishu:
         self.region = region
         self.on_save = on_save
         self._link_previews = None
-        self.me = ""
         self.self_chat = ""
         self.qr = None
         self.qr_status = QR_WAITING
@@ -245,11 +244,12 @@ class Feishu:
 
     # Signing in.
 
-    def _set_client(self, client):
+    def _set_client(self, client, account=""):
         with self._mu:
             if self._link_previews is not None:
                 self._link_previews.close()
             self.client = client
+            self.me = account
             self.names = _Names()
             self._emojis = None  # (expires, {emoji_key: (label, url)})
             self._link_previews = LinkPreviews(self, client)
@@ -265,8 +265,7 @@ class Feishu:
             if not network_failure(str(e)) and self.signed_out(auth):
                 raise Expired(str(e))
             raise Unreachable(short_reason(str(e)))
-        self._set_client(client)
-        self.me = str(auth.user_id)
+        self._set_client(client, str(auth.user_id))
         try:
             self.self_chat = str(self.client.create_chat(self.me) or "")
         except Exception as e:
@@ -305,7 +304,7 @@ class Feishu:
     def logout(self):
         self.stop()
         self._set_client(None)
-        self.me, self.self_chat, self._emojis, self._primary_cal = "", "", None, None
+        self.self_chat, self._emojis, self._primary_cal = "", None, None
 
     # Receiving.
 
@@ -595,19 +594,15 @@ class Feishu:
                     marked.append(chat)
         return marked, failed
 
-    def mark_read_through(self, chat, account, message_id, position):
-        client = lark_inbox.require_client(self)
-        if not account or account != str(client.auth.user_id):
-            raise ValueError("飞书登录账号已变更")
-        if not lark_inbox.raw_id(chat) or type(position) is not int or position < 0:
-            raise ValueError("飞书已读位置无效")
-        # Outbox rows use a Collie ID, but their signed position is still from Feishu.
-        self._write_read_position(client, chat, position, lark_inbox.raw_id(message_id))
+    def mark_read_through(self, chat, account, position):
+        with self._mu:
+            client = lark_inbox.require_client(self)
+            if not account or account != self.me:
+                raise ValueError("飞书登录账号已变更")
+        self._write_read_position(client, chat, position)
 
-    def _write_read_position(self, client, chat, position, message_id=""):
+    def _write_read_position(self, client, chat, position):
         params = {"chatId": chat, "maxPosition": position}
-        if message_id:
-            params["messageIds"] = [message_id]
         result = lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
         confirmed = result.get("readPosition")
         if confirmed is None or int(confirmed) < position:
@@ -615,6 +610,7 @@ class Feishu:
             confirmed = result.get("chats", {}).get(chat, {}).get("readPosition")
         if confirmed is None or int(confirmed) < position:
             raise ValueError("飞书没有确认已读位置 %d" % position)
+        self.history.invalidate(chat)
         self.native_inbox.invalidate(chat)
 
     def chat_info(self, chat):

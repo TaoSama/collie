@@ -1110,7 +1110,8 @@ class Read(unittest.TestCase):
             calls.append(("messages.PutReadMessagesRequest", read))
             return U.P.Packet(payload=response(readPosition=read["maxPosition"]).SerializeToString()).SerializeToString()
 
-        f.client = types.SimpleNamespace(api=api, _gateway_post=post, auth=types.SimpleNamespace(user_id="123"))
+        f.client = types.SimpleNamespace(api=api, _gateway_post=post)
+        f.me = "123"
         return f, calls
 
     def test_unread_and_mark(self):
@@ -1135,14 +1136,10 @@ class Read(unittest.TestCase):
     def test_mark_read_through_uses_the_message_position_and_account(self):
         f, calls = self.feishu({})
         with self.assertRaisesRegex(ValueError, "账号已变更"):
-            f.mark_read_through("1", "456", "2", 17)
+            f.mark_read_through("1", "456", 17)
         self.assertEqual(calls, [])
-        f.mark_read_through("1", "123", "2", 17)
-        f.mark_read_through("1", "123", "out:fixture", 18)
-        self.assertEqual(calls, [
-            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 17, "messageIds": ["2"]}),
-            ("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 18}),
-        ])
+        f.mark_read_through("1", "123", 17)
+        self.assertEqual(calls, [("messages.PutReadMessagesRequest", {"chatId": "1", "maxPosition": 17})])
 
     def test_mark_read_requires_gateway_confirmation(self):
         f, _ = self.feishu({})
@@ -1159,14 +1156,14 @@ class Read(unittest.TestCase):
 
         f.client._gateway_post = post
         with self.assertRaisesRegex(ValueError, "没有确认已读位置 17"):
-            f.mark_read_through("1", "123", "2", 17)
+            f.mark_read_through("1", "123", 17)
         self.assertEqual(commands, [40, 64])
         observed_position = 17
-        f.mark_read_through("1", "123", "2", 17)
+        f.mark_read_through("1", "123", 17)
         self.assertEqual(commands, [40, 64, 40, 64])
         f.client._gateway_post = lambda packet: U.P.Packet(status=403).SerializeToString()
         with self.assertRaisesRegex(ValueError, "状态 403"):
-            f.mark_read_through("1", "123", "2", 17)
+            f.mark_read_through("1", "123", 17)
 
     def test_mark_read_skips_newer_unreads(self):
         f, calls = self.feishu({
