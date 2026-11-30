@@ -2838,7 +2838,7 @@
       const unavailable = machine?.online === false || installed === false;
       const note = unavailable ? (machine?.online === false ? "电脑离线" : "未安装") : onboarding ? "启动" : current ? "当前" : installed ? "已安装" : "";
       return `<button type="button"${onboarding ? ' class="btn"' : ""} data-router-agent="${kind}" ${unavailable || (current && !onboarding) || r.switch_to ? "disabled" : ""}>
-        <span class="router-agent-glyph">${GLYPHS[kind]}</span><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ""}
+        <span class="router-agent-glyph">${GLYPHS[kind]}</span><span>${esc(AGENT_LABEL[kind] || label)}</span>${note ? `<small>${esc(note)}</small>` : ""}
       </button>`;
     }).join("");
   }
@@ -2942,7 +2942,8 @@
     let html = "", prevRole = "", recoveryShown = false;
     const read = superRead.read;
     let unreadDivider = false;
-    if (!sup.entries.length && !pendingSays.length) {
+    const emptyChat = !sup.entries.length && !pendingSays.length;
+    if (emptyChat) {
       html = `<div class="hello"><img src="/icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
         <p>把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。</p>
@@ -3104,7 +3105,7 @@
       }
       return;
     }
-    if ((atBottom && !jumping) || forceBottom) {
+    if (!emptyChat && ((atBottom && !jumping) || forceBottom)) {
       activeCollieRestore = null;
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
@@ -13053,7 +13054,7 @@
     const choice = e.target.closest("[data-router-agent]");
     if (!choice || choice.disabled) return;
     const kind = choice.dataset.routerAgent;
-    const label = AGENT_KINDS.find(([id]) => id === kind)?.[1];
+    const label = AGENT_LABEL[kind];
     if (!label) return;
     const r = sup.router || {};
     const confirm = r.alive ? "交接并切换" : "启动";
@@ -13331,11 +13332,12 @@
   // ───────────────────────────── viewport (mobile keyboard)
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
+  const hasCollieWelcome = (el) => !!el.querySelector(":scope > #super-thread > .hello");
   function setVH() {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX);
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !hasCollieWelcome(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
     root.setProperty("--vtop", (v ? Math.max(0, v.offsetTop) : 0) + "px");
@@ -13362,7 +13364,7 @@
       el._pinH = r.height;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
-      if (was > 0 && r.height > 0 && r.height < was && (el._atBottom || el.scrollHeight - el.scrollTop - was <= AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
+      if (was > 0 && r.height > 0 && r.height < was && !hasCollieWelcome(el) && (el._atBottom || el.scrollHeight - el.scrollTop - was <= AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
     }
   });
   $$(".viewer, #log, #screen").forEach((el) => {

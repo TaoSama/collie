@@ -924,7 +924,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   align-items: start; border-radius: calc(12px * var(--round)); padding: 8px;
   color: var(--attn); border-color: color-mix(in srgb, var(--attn) 30%, var(--line)); background: color-mix(in srgb, var(--attn) 6%, var(--bg));
 }
-.event.error > span:last-child { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-ui); }
+.event.error > :is(span, div):last-child { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-ui); }
 .event.error .dot { margin-top: 6px; }
 .event.error .when { margin-top: 1px; }
 .event .when { color: var(--t-meta); font-variant-numeric: tabular-nums; }
@@ -1145,7 +1145,8 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .chip .k { color: var(--t-meta); font-family: var(--mono); font-size: var(--fs-tiny); }
 
 /* empty state for Collie */
-.hello { margin: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
+#super-thread:has(> .hello:only-child) { justify-content: safe center; }
+.hello { flex: none; margin-inline: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
 .hello img { width: 64px; height: 64px; border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line); }
 .hello h3 { margin: 16px 0 6px; font-size: calc(var(--fs-lead) + 2px); letter-spacing: var(--ls-title); }
 .hello p { margin: 0 0 18px; color: var(--t-desc); line-height: calc(var(--lh-ui) + 0.2); }
