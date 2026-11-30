@@ -9,11 +9,12 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
-  const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [];
+  const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [];
   let messages = null;
   const unreadButton = { classList: { toggle() {} } };
   const context = {
     window: {},
+    onMerge: (...args) => merges.push(args),
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },
     view: "auto",
@@ -44,7 +45,9 @@ function fixture(ids = ["one", "two"]) {
   };
   const run = vm.runInNewContext([
     historyModule,
-    "const { collieInboxHistory } = window;",
+    `const { collieInboxHistory } = window;
+     const merge = collieInboxHistory.merge;
+     collieInboxHistory.merge = (...args) => { onMerge(...args); return merge(...args); };`,
     section("  const HISTORY_PREFETCH_MS", "  const olderPageURL"),
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",
@@ -62,7 +65,7 @@ function fixture(ids = ["one", "two"]) {
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, unreadButton,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, unreadButton,
     showMessages: (element) => { messages = element; },
   };
 }
@@ -331,14 +334,18 @@ test("a pending history page keeps every recent window that rolls by", async () 
   await f.loaded();
   const previous = f.loadInboxOlder();
   assert.match(f.reads[1].path, /before=m%3A3/);
+  const counts = [];
   for (const [index, offset] of [[2, 4], [3, 5]]) {
+    f.merges.length = 0;
     const poll = f.loadConv();
     f.reads[index].resolve(detail(offset));
     await poll;
+    counts.push(f.merges.length);
   }
   f.reads[1].resolve({ msgs: [row(1), row(2)], history: {} });
   await previous;
   assert.deepEqual(Array.from(f.history().pages, (m) => m.id), Array.from({ length: 7 }, (_, i) => "example-" + (i + 1)));
+  assert.deepEqual(counts, [2, 1]); // The second poll already shares the merged array.
 });
 
 test("a retired cursor remains unavailable across a newer poll", async () => {

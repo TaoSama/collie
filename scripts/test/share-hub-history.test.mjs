@@ -52,3 +52,36 @@ test("opening remote hub history routes both hub-local and node transcripts via 
     "https://other.example/api/transcript?kind=codex&session=b&cwd=%2Ffixture&machine=box&stream=1",
   ]);
 });
+
+test("share groups index live targets once and opening rechecks availability", async () => {
+  let externalReads = 0, paneReads = 0;
+  const ext = Array.from({ length: 500 }, (_, i) => ({
+    get id() { externalReads++; return "ext" + i; }, can_send: true,
+  }));
+  const knownShareTargets = ext.map((e) => ({ src: "ext", id: e.id }));
+  externalReads = 0;
+  const offline = { src: "ext", id: "offline", machine: "offline" };
+  knownShareTargets.push({ src: "ext", id: "missing" }, { src: "ext", id: "view-only" }, offline,
+    { src: "pane", id: "agent" }, { src: "pane", id: "shell" }, { src: "pane", id: "gone" });
+  const context = vm.createContext({
+    knownShareTargets, ext: [...ext, { id: "view-only", can_send: false }],
+    state: { machines: [], agents: [{ get pane_id() { paneReads++; return "agent"; } }],
+      shells: [{ get pane_id() { paneReads++; return "shell"; } }] },
+    shareHostDown: (id) => id === "offline",
+    sideGroups: (rows) => [{ rows }], machineName: () => "", KIND_LABEL: {}, tilde: () => "",
+    sessionGlyph: () => "", base: () => "", $: () => ({ _draftInfo() {} }),
+  });
+  const { shareGroups, openShareTarget } = vm.runInContext([
+    section("  const find = (id)", "  // What to call an agent"),
+    section("  const shareForm =", "  const sharePicker ="),
+    "({ shareGroups, openShareTarget })",
+  ].join("\n"), context);
+  const [group] = shareGroups();
+  assert.deepEqual(Array.from(group.rows, (r) => r.id), [
+    ...Array.from({ length: 500 }, (_, i) => "ext" + i), "offline", "agent", "shell",
+  ]);
+  assert.equal(group.rows[500].offline, true);
+  assert.deepEqual([externalReads, paneReads], [500, 2]);
+  ext[0].can_send = false;
+  await assert.rejects(openShareTarget(group.rows[0], "", []), /分享会话已变更/);
+});
