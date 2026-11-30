@@ -21,7 +21,7 @@ function fixture(tab) {
   const source = tab === "inbox" ? "inbox" : "triggers";
   const runtime = {
     $: () => body, view: "auto", autoTab: tab, autoData, autoErr, current: null,
-    inboxLink: () => null, hooksSub: () => "", memEditing: false,
+    inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
     syncInboxChrome() {}, markTab() {}, loadAuto: () => finishedLoading,
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
     collieExt: { known: () => false }, drawAuto: (r) => draws.push(r),

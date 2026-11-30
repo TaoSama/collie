@@ -93,6 +93,21 @@ type Status struct {
 	// Extensions may add their own fields: the host shows Detail as is.
 	Detail  map[string]any  `json:"detail,omitempty"`
 	Binding *ChannelBinding `json:"binding,omitempty"`
+	Bots    []BotStatus     `json:"bots,omitempty"`
+}
+
+// BotStatus is one application managed by a multi_bot connector.
+type BotStatus struct {
+	ID          string          `json:"id"`
+	State       string          `json:"state"`
+	Error       string          `json:"error,omitempty"`
+	Account     string          `json:"account,omitempty"`
+	AppID       string          `json:"app_id,omitempty"`
+	LoginMethod string          `json:"login_method,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	AvatarURL   string          `json:"avatar_url,omitempty"`
+	Detail      map[string]any  `json:"detail,omitempty"`
+	Binding     *ChannelBinding `json:"binding,omitempty"`
 }
 
 // ChannelBinding identifies one verified application and owner pairing.
@@ -373,8 +388,10 @@ type Send struct {
 	Kind      string `json:"kind"`
 	ReplyTo   string `json:"reply_to,omitempty"`
 	ReplyMode string `json:"reply_mode,omitempty"`
-	Images    []Blob `json:"images,omitempty"`
-	Files     []Blob `json:"files,omitempty"`
+	// ExpectedAccount selects text-only delivery from the verified larkx account.
+	ExpectedAccount string `json:"expected_account,omitempty"`
+	Images          []Blob `json:"images,omitempty"`
+	Files           []Blob `json:"files,omitempty"`
 	// Link is a download address for a file too big to send (result kind).
 	Link     string        `json:"link,omitempty"`
 	Decision *DecisionCard `json:"decision,omitempty"`

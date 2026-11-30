@@ -209,7 +209,7 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		return larkDelivery{}, false, 0, false
 	}
 	if t := list[0]; t.Source == larkBotSource {
-		if sp.s.ext.larkBindingSnapshot() == nil || !sp.larkBotTargetLocked(t, target) ||
+		if sp.s.ext.larkBindingForThread(t.Thread) == nil || !sp.larkBotTargetLocked(t, target) ||
 			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
 			return larkDelivery{}, false, 0, false
 		}

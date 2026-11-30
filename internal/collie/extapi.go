@@ -37,6 +37,10 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+signupAvatarPath+"{token}/avatar.jpg", s.serveSignupAvatar)
 	api("POST /api/ext/{id}/logout", s.extLogout)
 	api("POST /api/ext/{id}/bot-profile", s.extBotProfile)
+	api("POST /api/ext/{id}/bot-remove", s.extBotRemove)
+	api("GET /api/ext/{id}/bot-avatar/{bot}", s.extBotAvatar)
+	api("GET /api/ext/lark-bot/personal", s.larkBotPersonal)
+	api("POST /api/ext/lark-bot/personal", s.larkBotPersonal)
 	api("GET /api/ext/{id}/icon", s.extIcon)
 	api("GET /api/ext/{id}/avatar", s.extAvatar)
 	api("POST /api/ext/{id}/avatar", s.extSetAvatar)
@@ -210,17 +214,14 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 func (s *Server) extLogin(w http.ResponseWriter, r *http.Request) {
 	// Secret: a key you pasted (kind "secret"). It goes to the extension,
 	// which keeps it with connector.secrets; Collie never logs or stores it.
-	var body struct {
-		Step   string `json:"step"`
-		Secret string `json:"secret"`
-	}
+	var body extLoginInput
 	if !decode(w, r, &body) {
 		return
 	}
-	s.extLoginStep(w, r, body.Step, body.Secret, "")
+	s.extLoginStep(w, r, body, "")
 }
 
-func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentStep, secret, avatarToken string) {
+func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, input extLoginInput, avatarToken string) {
 	id := r.PathValue("id")
 	run := s.ext.run(id)
 	keepAvatar := false
@@ -235,12 +236,23 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentSte
 		writeJSON(w, 409, map[string]any{"error": "扩展还没在运行：先打开它，等状态变成运行中", "code": extproto.ErrNotRunning})
 		return
 	}
+	if !input.validFor(run.man) {
+		writeJSON(w, 400, map[string]any{"error": "无效的机器人设置"})
+		return
+	}
+	scope := signupAvatarScope(id, input.BotID)
 	ctx, cancel := context.WithTimeout(r.Context(), extLoginWait)
 	defer cancel()
 	var step extproto.LoginStep
-	args := map[string]any{"contribution": run.man.Contributes.Connector.ID, "step": currentStep}
-	if secret != "" {
-		args["secret"] = secret
+	args := map[string]any{"contribution": run.man.Contributes.Connector.ID, "step": input.Step}
+	if input.Secret != "" {
+		args["secret"] = input.Secret
+	}
+	if input.BotID != "" {
+		args["bot_id"] = input.BotID
+	}
+	if input.Config != nil {
+		args["config"] = input.Config
 	}
 	if avatarToken != "" {
 		args["signup_avatar_url"] = s.signupAvatarURL(avatarToken)
@@ -251,16 +263,16 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentSte
 		if errors.As(err, &protocolErr) {
 			body["code"] = protocolErr.Code
 			if protocolErr.Code == extproto.ErrInvalidParams {
-				s.signupAvatars.removeStep(id, currentStep)
+				s.signupAvatars.removeStep(scope, input.Step)
 			}
 		}
 		writeJSON(w, 502, body)
 		return
 	}
-	if currentStep == "" && (avatarToken == "" || step.Kind != "qr") {
-		s.signupAvatars.removeExtension(id)
+	if input.Step == "" && (avatarToken == "" || step.Kind != "qr") {
+		s.signupAvatars.removeExtension(scope)
 	} else if step.Done || step.RegistrationComplete || step.Kind != "qr" {
-		s.signupAvatars.removeStep(id, currentStep)
+		s.signupAvatars.removeStep(scope, input.Step)
 	}
 	res := map[string]any{"step": step}
 	if step.Kind == "qr" && step.URL != "" {
@@ -271,7 +283,7 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentSte
 		}
 		res["qr"] = "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)
 		if avatarToken != "" && !step.RegistrationComplete && step.Step != "" && !step.Done {
-			keepAvatar = s.signupAvatars.bind(avatarToken, id, step.Step, step.RegistrationTTL)
+			keepAvatar = s.signupAvatars.bind(avatarToken, scope, step.Step, step.RegistrationTTL)
 			if !keepAvatar {
 				writeJSON(w, 409, map[string]any{"error": "头像链接已过期，请重新开始扫码"})
 				return
@@ -279,7 +291,12 @@ func (s *Server) extLoginStep(w http.ResponseWriter, r *http.Request, currentSte
 		}
 	}
 	if step.Done {
-		go run.refreshStatus(context.Background())
+		if input.BotID != "" {
+			run.refreshStatus(ctx)
+			run.signalPull()
+		} else {
+			go run.refreshStatus(context.Background())
+		}
 	}
 	writeJSON(w, 200, res)
 }
@@ -290,11 +307,26 @@ func (s *Server) extLogout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 409, map[string]any{"error": "扩展没在运行"})
 		return
 	}
-	if err := run.call(r.Context(), extproto.MLogout, run.contribution(), nil); err != nil {
+	params := extBotTarget{Contribution: run.contribution()}
+	if r.ContentLength != 0 && !decode(w, r, &params) {
+		return
+	}
+	params.Contribution = run.contribution()
+	if !params.validFor(run.man) {
+		writeJSON(w, 400, map[string]any{"error": "无效的机器人"})
+		return
+	}
+	if err := run.call(r.Context(), extproto.MLogout, params, nil); err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return
 	}
-	go run.refreshStatus(context.Background())
+	if params.BotID != "" {
+		s.signupAvatars.removeExtension(signupAvatarScope(larkBotID, params.BotID))
+		run.refreshStatus(r.Context())
+		run.signalPull()
+	} else {
+		go run.refreshStatus(context.Background())
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -309,9 +341,10 @@ type convView struct {
 	Avatar string `json:"avatar,omitempty"`
 	// SendAs: "self" (sends as the signed-in human, e.g. Feishu), "bot" (sends
 	// only as the bound bot, e.g. WeChat), or "none" when sending is unsupported.
-	SendAs    string `json:"send_as,omitempty"`
-	SendMedia string `json:"send_media,omitempty"` // "all" | "none"
-	NoFooter  bool   `json:"no_footer,omitempty"`
+	SendAs       string `json:"send_as,omitempty"`
+	SendMedia    string `json:"send_media,omitempty"` // "all" | "none"
+	NoFooter     bool   `json:"no_footer,omitempty"`
+	PersonalSend bool   `json:"personal_send,omitempty"`
 }
 
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
@@ -321,7 +354,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	readBack := map[string]bool{} // extensions that mark what you read here read in the app too
 	for _, c := range convs {
 		sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
-		v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter}
+		v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
 		v.ReadTopics = nil // comment positions are scoped to an opened conversation
 		if m := s.ext.manifest(c.Ext); m != nil {
 			v.Label = extLabel(m)
@@ -524,7 +557,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 // convView is one conversation as the page gets it: its label and its picture through the hub.
 func (s *Server) convView(c InboxConv) convView {
 	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
-	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter}
+	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
 	if m := s.ext.manifest(c.Ext); m != nil {
 		v.Label = extLabel(m)
 	}

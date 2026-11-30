@@ -382,6 +382,10 @@ func (h *extHost) uninstall(ctx context.Context, id string, purge bool) error {
 	h.mu.Lock()
 	delete(h.cat, id)
 	delete(h.sets, id)
+	if id == larkBotID {
+		h.larkBotViews = nil
+		h.saveLarkBotViewsLocked()
+	}
 	h.saveSetsLocked()
 	h.mu.Unlock()
 	return os.RemoveAll(filepath.Join(marketPackagesDir(h.home), id))
