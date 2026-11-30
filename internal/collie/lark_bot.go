@@ -12,6 +12,7 @@ import (
 const (
 	larkBotID     = "lark-bot"
 	larkBotSource = extThreadPrefix + larkBotID
+	capMultiBot   = "multi_bot"
 )
 
 func isLarkExtension(id string) bool  { return id == larkxID || id == larkBotID }
@@ -31,21 +32,104 @@ func (in incomingMsg) addressedRequest(ext, word string) (string, bool) {
 	return request, triggered
 }
 
-func (r *extRun) larkBotBinding(ctx context.Context) (extproto.ChannelBinding, error) {
-	var st extproto.Status
+// botStatusForChat selects the application from the existing binding-prefixed
+// chat address. The single-bot protocol remains valid during rolling upgrades.
+func botStatusForChat(st extproto.Status, chat string) *extproto.BotStatus {
+	id, route, ok := strings.Cut(chat, "/")
+	if !ok || id == "" || route == "" {
+		return nil
+	}
+	for _, b := range st.Bots {
+		if b.Binding != nil && b.Binding.ID == id {
+			return &b
+		}
+	}
+	if st.Bots == nil && st.Binding != nil && st.Binding.ID == id {
+		return &extproto.BotStatus{State: st.State, Binding: st.Binding}
+	}
+	return nil
+}
+
+func verifiedBotBinding(b *extproto.BotStatus) *extproto.ChannelBinding {
+	if b == nil || b.State != extproto.StateOK || b.Binding == nil || b.Binding.ID == "" || b.Binding.Owner == "" {
+		return nil
+	}
+	return b.Binding
+}
+
+func (r *extRun) larkBotBinding(ctx context.Context, chat string) (extproto.ChannelBinding, error) {
 	if r.h.run(larkBotID) != r {
 		return extproto.ChannelBinding{}, extproto.Errorf(extproto.ErrNotRunning, "bot instance is no longer active")
 	}
+	now := time.Now()
+	var st extproto.Status
 	if err := r.call(ctx, extproto.MStatus, r.contribution(), &st); err != nil {
 		return extproto.ChannelBinding{}, err
 	}
-	r.mu.Lock()
-	r.status, r.statusAt = st, time.Now()
-	r.mu.Unlock()
-	if st.State != extproto.StateOK || st.Binding == nil || st.Binding.ID == "" || st.Binding.Owner == "" {
-		return extproto.ChannelBinding{}, extproto.Errorf(extproto.ErrNotSignedIn, "bot has no verified owner binding")
+	st = r.rememberStatus(st, now)
+	if chat == "" {
+		if st.Bots == nil {
+			if binding := verifiedBotBinding(&extproto.BotStatus{State: st.State, Binding: st.Binding}); binding != nil {
+				return *binding, nil
+			}
+		}
+		// Keep the default while it recovers. Only a removed or signed-out
+		// default lets a push go to the first verified bot instead.
+		var first *extproto.ChannelBinding
+		for _, bot := range st.Bots {
+			binding := verifiedBotBinding(&bot)
+			signedOut := bot.State == extproto.StateNotSignedIn && bot.Binding == nil && botBindingsKnown(st)
+			if bot.ID == "default" && !signedOut {
+				first = binding
+				break
+			}
+			if first == nil {
+				first = binding
+			}
+		}
+		if first != nil {
+			return *first, nil
+		}
+	} else if b := botStatusForChat(st, chat); b != nil {
+		if binding := verifiedBotBinding(b); binding != nil {
+			return *binding, nil
+		}
+	} else if botBindingsKnown(st) {
+		return extproto.ChannelBinding{}, extproto.Errorf(extproto.ErrCannotSend, "飞书机器人会话授权已变更")
 	}
-	return *st.Binding, nil
+	return extproto.ChannelBinding{}, extproto.Errorf(extproto.ErrNotReady, "飞书机器人尚未连接")
+}
+
+// botBindingsKnown distinguishes an authoritative list from transient startup
+// and from an older connector that only reports a binding while signed in.
+func botBindingsKnown(st extproto.Status) bool {
+	if st.Bots == nil {
+		return verifiedBotBinding(&extproto.BotStatus{State: st.State, Binding: st.Binding}) != nil
+	}
+	return st.State == extproto.StateOK || st.State == extproto.StateNotSignedIn || st.State == extproto.StateError
+}
+
+func (h *extHost) larkBotStatus() extproto.Status {
+	if r := h.run(larkBotID); r != nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.peer != nil {
+			return r.status
+		}
+	}
+	return extproto.Status{}
+}
+
+func (h *extHost) larkBindingForChat(chat string) *extproto.ChannelBinding {
+	return verifiedBotBinding(botStatusForChat(h.larkBotStatus(), chat))
+}
+
+func (h *extHost) larkBindingForThread(thread string) *extproto.ChannelBinding {
+	_, id, _ := channelOf(thread)
+	if c, ok := h.store.conv(id); ok && c.Ext == larkBotID {
+		return h.larkBindingForChat(c.Chat)
+	}
+	return nil
 }
 
 func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg) bool {
@@ -76,8 +160,10 @@ func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 		set.BindingEpoch != req.BindingEpoch || t.At.Before(set.EnabledAt) {
 		return d, false
 	}
-	if binding := h.larkBindingSnapshot(); binding != nil &&
-		(req.Sender != binding.Owner || !strings.HasPrefix(c.Chat, binding.ID+"/")) {
+	st := h.larkBotStatus()
+	bot := botStatusForChat(st, c.Chat)
+	if (bot != nil && bot.Binding.Owner != "" && bot.Binding.Owner != req.Sender) ||
+		(bot == nil && botBindingsKnown(st)) {
 		return d, false
 	}
 	if c.Kind == "dm" {
@@ -102,10 +188,17 @@ func (m *ExtManifest) hostCapabilities() []string {
 	if m.hasManagedWebhook() {
 		return []string{extproto.CapManagedWebhook}
 	}
-	if m.ID == larkBotID && m.has(capReceive) && m.has(capSend) && m.has(extproto.CapDecisionRespond) {
-		return []string{extproto.CapDecisionRespond}
+	if m.ID != larkBotID || !m.has(capReceive) || !m.has(capSend) {
+		return nil
 	}
-	return nil
+	var caps []string
+	if m.has(extproto.CapDecisionRespond) {
+		caps = append(caps, extproto.CapDecisionRespond)
+	}
+	if m.has(capMultiBot) {
+		caps = append(caps, capMultiBot)
+	}
+	return caps
 }
 
 // A queued automatic reply keeps the authorization of its original request.
@@ -136,17 +229,4 @@ func (h *extHost) currentLarkReply(o *OutboxItem, binding extproto.ChannelBindin
 	}
 	_, allowed := sp.larkDeliveryLocked(t)
 	return allowed
-}
-
-func (h *extHost) larkBindingSnapshot() *extproto.ChannelBinding {
-	r := h.run(larkBotID)
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.peer == nil || r.status.State != extproto.StateOK {
-		return nil
-	}
-	return r.status.Binding
 }

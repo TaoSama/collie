@@ -78,6 +78,9 @@ class Extension:
             return self.logout()
         if method == "channel.send":
             return self.send(params)
+        if method == "connector.bot_dm.verify":
+            return {"verified": self._backend().verify_bot_dm(params.get("account") or "",
+                                                            params.get("chat") or "", params.get("code") or "")}
         if method == "channel.interest":
             return {}
         if method == "channel.working":
@@ -148,7 +151,8 @@ class Extension:
                     st["error"] = "登录已失效，请重新扫码"
                 return st
             phase = {"up": "已连上", "down": "正在重连", "": "正在连接"}.get(self.link, self.link)
-            return {"state": "ok", "account": self.account, "detail": {"phase": phase}}
+            return {"state": "ok", "account": self.account, "account_id": self.backend.personal_account(),
+                    "detail": {"phase": phase}}
 
     def login_step(self, step):
         self.loaded.wait(LOAD_WAIT)
@@ -221,12 +225,18 @@ class Extension:
             raise peer.Error("uncertain", "这条上次发到一半，可能已经发出，不再重发")
         self._mark(ref, self.sent[ref])
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
+        expected = p.get("expected_account") or ""
         if footer and text.rstrip().endswith(footer):
             text = text.rstrip()[:-len(footer)].rstrip()
         lark = self.lark
         try:
-            args = (chat, text, footer, p.get("reply_to") or "")
-            mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
+            if expected:
+                if footer or p.get("reply_to") or p.get("reply_mode"):
+                    raise lark.NotSent("以本人身份只支持直接发送文字")
+                mid = backend.post_bot_dm_text(expected, chat, text)
+            else:
+                args = (chat, text, footer, p.get("reply_to") or "")
+                mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)
         except lark.NotSent as e:
             self._mark(ref, None)
             raise peer.Error("cannot_send", str(e))

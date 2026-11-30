@@ -193,22 +193,23 @@ type InboxMsg struct {
 
 // OutboxItem is one send to a conversation.
 type OutboxItem struct {
-	Ref       string           `json:"ref"`
-	Conv      string           `json:"conv"`
-	Kind      string           `json:"kind"`
-	Text      string           `json:"text"`
-	Footer    string           `json:"footer,omitempty"` // the end of Text
-	ReplyTo   string           `json:"reply_to,omitempty"`
-	ReplyMode string           `json:"reply_mode,omitempty"`
-	Trigger   string           `json:"trigger,omitempty"`
-	State     string           `json:"state"` // pending | sent | deferred | uncertain | failed | expired
-	MessageID string           `json:"message_id,omitempty"`
-	Reason    string           `json:"reason,omitempty"`
-	Tries     int              `json:"tries,omitempty"`
-	At        time.Time        `json:"at"`
-	DoneAt    time.Time        `json:"done_at,omitempty"`
-	Files     []OutFile        `json:"files,omitempty"`
-	Decision  *larkBotDecision `json:"decision,omitempty"`
+	Ref       string                `json:"ref"`
+	Conv      string                `json:"conv"`
+	Kind      string                `json:"kind"`
+	Text      string                `json:"text"`
+	Footer    string                `json:"footer,omitempty"` // the end of Text
+	ReplyTo   string                `json:"reply_to,omitempty"`
+	ReplyMode string                `json:"reply_mode,omitempty"`
+	Trigger   string                `json:"trigger,omitempty"`
+	State     string                `json:"state"` // pending | sent | deferred | uncertain | failed | expired
+	MessageID string                `json:"message_id,omitempty"`
+	Reason    string                `json:"reason,omitempty"`
+	Tries     int                   `json:"tries,omitempty"`
+	At        time.Time             `json:"at"`
+	DoneAt    time.Time             `json:"done_at,omitempty"`
+	Files     []OutFile             `json:"files,omitempty"`
+	Decision  *larkBotDecision      `json:"decision,omitempty"`
+	Personal  *larkBotPersonalRoute `json:"personal,omitempty"`
 }
 
 // OutFile is a picture or file a send carries, kept on the hub's disk.
@@ -224,9 +225,10 @@ type OutFile struct {
 const outPending = "pending"
 
 type extStore struct {
-	db    *sql.DB
-	mu    sync.Mutex
-	convs map[string]*InboxConv
+	db          *sql.DB
+	mu          sync.Mutex
+	convs       map[string]*InboxConv
+	botPersonal larkBotPersonalState
 }
 
 func newExtStore(db *sql.DB) *extStore {
@@ -490,6 +492,12 @@ func (st *extStore) outs(condition string, args ...any) []*OutboxItem {
 
 // pendingOutsFor selects one extension's pending sends by its literal prefix.
 func (st *extStore) pendingOutsFor(ext string) []*OutboxItem {
+	if ext == larkxID {
+		return st.outs(`state = ? AND (instr(conv, ?) = 1 OR json_type(data, '$.personal') = 'object')`, outPending, ext+":")
+	}
+	if ext == larkBotID {
+		return st.outs(`state = ? AND instr(conv, ?) = 1 AND json_type(data, '$.personal') IS NULL`, outPending, ext+":")
+	}
 	return st.outs(`state = ? AND instr(conv, ?) = 1`, outPending, ext+":")
 }
 

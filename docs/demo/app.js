@@ -1265,7 +1265,7 @@
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
     if (activeInboxLink && id !== current) endInboxLink();
-    if (view === "auto" && next !== "auto") { clearInterval(autoTimer); inboxLark.close(); }
+    if (view === "auto" && next !== "auto") { clearInterval(autoTimer); inboxLark.close(); closeBotWizard(); }
     if (view === "devices" && next !== "devices") {
       clearInterval(devTimer);
       machineDetail = null;
@@ -3975,6 +3975,8 @@
   let larkThreadOpen = null;
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
+  let botWizard = null;
+  const botPersonal = new Map();
   let signupAvatar = null;
   const inboxDetails = new Map();
   let inboxOlder = null;
@@ -4598,6 +4600,7 @@
     const link = inboxLink(current || "");
     if (link && !activeInboxLink) openInboxLink(link);
     if (hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
+    if (botWizard && !botSettingsOpen()) closeBotWizard();
     // The memory tab's nodes are kept while another tab is open: parsing
     // them again is the slowest part of a switch.
     if (body._memSig && !memEditing) memParked = { sig: body._memSig, nodes: [...body.childNodes] };
@@ -4643,7 +4646,8 @@
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
       resumeLogin();
-      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-ext-proxy]:focus")) return;
+      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-ext-proxy]:focus, #auto-body .lark-bot-runtime.dirty") ||
+          (botWizard && $("#imgedit[open]"))) return;
       drawAuto(autoData[sources[0]], rest);
     };
     if (tab === "hooks" && !sub && !autoData.markets && !autoInflight.markets) {
@@ -4811,10 +4815,19 @@
       // of their own (#/auto/hooks/…). A page with something typed in, or a
       // picker open, is left alone.
       const sub = hooksSub();
-      if (body.querySelector("input:focus, textarea:focus, select:focus")) { if (restore) restoreSimpleScroll(body, restore); return; }
       const newPage = body._sub !== sub;
-      const ext = autoData.ext, id = sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
+      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus") || botWizard && $("#imgedit[open]"))) { if (restore) restoreSimpleScroll(body, restore); return; }
+      const ext = autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
+      const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
+      const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
+      const bot = match && (v?.status?.bots?.find((b) => b.id === match[1]) || v?.status?.bots?.[0]);
+      const personalView = match && (ext?.extensions || []).find((entry) => entry.manifest.id === "larkx");
       const hState = {
+        botID: match?.[1] || "",
+        botWizard: match ? botWizard : null,
+        personal: bot ? { [bot.id]: botPersonal.get(bot.id)?.data } : null,
+        personalAvailable: !!(personalView?.setting.enabled && personalView.proc?.state === "running" && personalView.status?.state === "ok"
+          && personalView.status.account_id && personalView.manifest.contributes?.connector?.capabilities?.includes("bot_dm_text")),
         extLoading: !ext && !autoErr.ext,
         extErr: autoErr.ext || "",
         marketsLoading: !autoData.markets && !autoErr.markets,
@@ -4838,7 +4851,8 @@
         }
       } else {
         if (id && signupAvatar?.id === id) hState.signupAvatarPreview = signupAvatar.preview;
-        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview]
+        if (bot && (!narrow() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") refreshBotPersonal(bot.id);
+        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal]
           : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
           : sub === "markets" ? [autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
           : sub === "webhooks" ? [r || null, hState.settingsErr]
@@ -4846,11 +4860,15 @@
         const sig = JSON.stringify([sub, data]);
         if (sig === body._sig && !newPage) { if (restore) restoreSimpleScroll(body, restore); return; }
         body._sig = sig;
-        body.innerHTML = id ? collieExt.extPage((ext?.extensions || []).find((v) => v.manifest.id === id), ext, extLogin, autoData.inbox, hState)
+        const folds = match && !newPage ? new Set([...body.querySelectorAll("[data-bot-section][open]")].map((d) => d.dataset.botSection)) : null;
+        body.innerHTML = id ? collieExt.extPage(v, ext, extLogin, autoData.inbox, hState)
           : sub === "reply" ? collieExt.replyPage(ext, hState)
           : sub === "markets" ? collieExt.marketsHTML(autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr })
           : sub === "webhooks" ? collieExt.pageHead("Webhook 与来源策略") + (r ? hooksHTML(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${esc(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`)
           : collieExt.hooksList(ext, autoData.inbox, autoData.markets, hState);
+        if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
+        body.querySelector(".lark-bot-wizard")?.showModal();
+        if (match && newPage && narrow() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
       }
       body._sub = sub;
       if (newPage) { markProgrammaticScroll(); body.scrollTop = 0; requestAnimationFrame(() => { body.scrollTop = 0; }); } else if (restore) restoreSimpleScroll(body, restore);
@@ -5437,6 +5455,7 @@
         f.reset();
         f.classList.remove("dirty");
         toast("资料已保存，请到飞书开放平台提交发布");
+        if (data.has("bot_id")) await refreshExtAvatar(id);
       } catch (err) { toast(err.message, "attn"); }
       finally {
         busy(btn, false, "保存资料");
@@ -5445,7 +5464,19 @@
       return;
     }
     try {
-      if (f.id === "timer-form") {
+      if (f.hasAttribute("data-bot-wizard-form")) {
+        const v = (autoData.ext?.extensions || []).find((x) => x.manifest.id === "lark-bot");
+        if (botWizard && v?.setting.enabled && !extLogin) {
+          const config = { ...botWizard.config };
+          if (!botWizard.reconnect && config.login_method === "create") config.app_id = "";
+          extLogin = { id: "lark-bot", botID: botWizard.id, config, until: Date.now() + 120_000, waiting: true };
+          f.querySelector("button.primary").focus({ preventScroll: true });
+          drawAuto(autoData.settings);
+          extLoginStep("lark-bot", "");
+        }
+      } else if (f.hasAttribute("data-bot-personal-form")) {
+        await setBotPersonal(f.dataset.botPersonalForm, "begin", f.conversation.value, f.querySelector("button"));
+      } else if (f.id === "timer-form") {
         const r = timerSpec(f);
         if (r.err) { toast(r.err, "attn"); return; }
         await api("/api/super/timers", { body: { spec: r.spec, text: f.text.value, target: f.target.value, owner: "you", thread: f.channel?.value || "" } });
@@ -5461,15 +5492,26 @@
         drawAuto(autoData.settings);
       } else if (f.hasAttribute("data-ext-secret")) {
         const id = f.closest("[data-ext]").dataset.ext;
-        const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step: f.dataset.extSecret, secret: f.secret.value } });
-        f.secret.value = "";
-        const st = r.step || {};
-        if (st.done) { extLogin = null; toast("已登录"); }
-        else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error };
-        // Taken, the sign-in goes on (WeChat: the phone's number, then the scan is confirmed).
-        else { extLogin = { id, kind: st.kind, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
-        await fetchAuto("ext").catch(() => {});
-        drawAuto(autoData.settings);
+        if (extLogin?.id === id && extLogin.botID) {
+          const btn = f.querySelector("button:not([type=button])");
+          if (btn.disabled) return;
+          const secret = f.secret.value;
+          f.secret.value = "";
+          btn.focus({ preventScroll: true });
+          busy(btn);
+          try { await extLoginStep(id, f.dataset.extSecret, secret); }
+          finally { busy(btn, false); }
+        } else {
+          const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step: f.dataset.extSecret, secret: f.secret.value } });
+          f.secret.value = "";
+          const st = r.step || {};
+          if (st.done) { extLogin = null; toast("已登录"); }
+          else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error };
+          // Taken, the sign-in goes on (WeChat: the phone's number, then the scan is confirmed).
+          else { extLogin = { id, kind: st.kind, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
+          await fetchAuto("ext").catch(() => {});
+          drawAuto(autoData.settings);
+        }
       } else if (f.id === "ext-settings-form") {
         await api("/api/ext/settings", { body: { trigger: f.trigger.value, footer: f.footer.value } });
         toast("已保存");
@@ -5712,9 +5754,58 @@
   }
   // The 接入 page open: "" the list, ext/<id>, reply, markets or webhooks.
   const hooksSub = () => (current && current.startsWith("hooks/") ? current.slice(6) : "");
+  const botSettingsOpen = () => view === "auto" && autoTab === "hooks" && /^ext\/lark-bot(?:\/|$)/.test(hooksSub());
+  const botPersonalPath = "/api/ext/lark-bot/personal";
+  function refreshBotPersonal(id, fresh = false) {
+    const prev = botPersonal.get(id);
+    if (prev?.pending || !fresh && prev?.until > Date.now()) return;
+    const entry = { data: prev?.data, pending: true };
+    botPersonal.set(id, entry);
+    api(`${botPersonalPath}?bot_id=${encodeURIComponent(id)}`).then((result) => { entry.data = result; },
+      (err) => { entry.data = { error: err.message }; }).finally(() => {
+      entry.pending = false;
+      entry.until = Date.now() + 12_000;
+      if (botPersonal.get(id) === entry && botSettingsOpen()) drawAuto(autoData.settings);
+    });
+  }
+  async function setBotPersonal(id, action, conversation, button) {
+    const prev = botPersonal.get(id);
+    if (prev?.saving) return;
+    const entry = { data: prev?.data, pending: true, saving: true };
+    botPersonal.set(id, entry);
+    button.focus({ preventScroll: true });
+    busy(button);
+    try {
+      entry.data = await api(botPersonalPath, { body: { bot_id: id, action, conversation } });
+    } catch (err) { toast(err.message, "attn"); }
+    finally {
+      entry.pending = entry.saving = false;
+      entry.until = Date.now() + 12_000;
+      busy(button, false);
+      if (botSettingsOpen()) drawAuto(autoData.settings);
+    }
+  }
+  function closeBotWizard() {
+    if (!botWizard) return;
+    $("#auto-body .lark-bot-wizard")?.close();
+    if (extLogin?.botID === botWizard.id) {
+      if (extLogin.uploadedAvatar) revokeSignupAvatar(extLogin.id, extLogin.step, extLogin.botID);
+      extLogin = null;
+    }
+    if (signupAvatar?.id === "lark-bot") setSignupAvatar("lark-bot", null);
+    botWizard = null;
+  }
+  function toBotWizard(bot) {
+    closeBotWizard();
+    if (extLogin?.id === "lark-bot") extLogin = null;
+    botWizard = { id: bot?.id || [...crypto.getRandomValues(new Uint32Array(4))].map((n) => n.toString(16).padStart(8, "0")).join(""), reconnect: !!bot,
+      config: { login_method: collieLarkBotSettings.modeOf(bot), app_id: bot?.app_id || "",
+        signup_name: "", signup_avatar: "" } };
+    drawAuto(autoData.settings);
+  }
   // A sign-in asked for before the extension was up starts as soon as it waits for one.
   function resumeLogin() {
-    if (!extLogin?.waiting) return;
+    if (!extLogin?.waiting || extLogin.botID) return;
     const v = (autoData.ext?.extensions || []).find((x) => x.manifest.id === extLogin.id);
     if (!v || !v.setting.enabled) { extLogin = null; return; }
     const state = collieExt.stateOf(v), { id, until, retrying } = extLogin;
@@ -5735,31 +5826,56 @@
     field.querySelector("[data-signup-avatar-pick]").textContent = blob ? "更换" : "上传";
     field.querySelector("[data-signup-avatar-clear]").hidden = !blob;
   }
-  function revokeSignupAvatar(id, step) {
+  function revokeSignupAvatar(id, step, botID) {
     if (!step) return;
-    api(`/api/ext/${encodeURIComponent(id)}/login-avatar/${encodeURIComponent(step)}`, { method: "DELETE" })
+    const suffix = botID ? `?bot_id=${encodeURIComponent(botID)}` : "";
+    api(`/api/ext/${encodeURIComponent(id)}/login-avatar/${encodeURIComponent(step)}${suffix}`, { method: "DELETE" })
       .catch(() => console.warn("无法立即撤销扫码头像，链接将自动过期"));
   }
   // A sign-in: wait for secret input or poll the QR code until done.
-  async function extLoginStep(id, step) {
+  async function extLoginStep(id, step, secret) {
     const pending = extLogin;
     if (pending?.id !== id) return;
+    const { botID, config } = pending;
     try {
       const v = (autoData.ext?.extensions || []).find((item) => item.manifest.id === id);
-      const upload = !step && signupAvatar?.id === id && v && !collieExt.usesSecretLogin(v) &&
-        v.manifest.contributes?.connector?.capabilities?.includes("signup_avatar") ? signupAvatar.blob : null;
+      const scanCreate = botID ? config.login_method !== "manual" && !config.app_id : v && !collieExt.usesSecretLogin(v);
+      const picture = !step && scanCreate && signupAvatar?.id === id &&
+        v?.manifest.contributes?.connector?.capabilities?.includes("signup_avatar") ? signupAvatar.blob : null;
       const path = `/api/ext/${encodeURIComponent(id)}/login`;
-      const r = upload ? await api(path + "-avatar", { method: "POST", upload }) : await api(path, { body: { step } });
+      let upload = picture;
+      if (picture && botID) {
+        upload = new FormData();
+        upload.set("avatar", picture, "avatar.jpg");
+        upload.set("bot_id", botID);
+        for (const [key, value] of Object.entries(config)) upload.set(key, value);
+      }
+      const body = { step };
+      if (secret !== undefined) body.secret = secret;
+      if (botID) {
+        body.bot_id = botID;
+        if (!step) body.config = config;
+      }
+      const r = upload ? await api(path + "-avatar", { method: "POST", upload }) : await api(path, { body });
       const st = r.step || {};
       if (extLogin !== pending) {
-        if (upload && st.kind === "qr") revokeSignupAvatar(id, st.step);
+        if (upload && st.kind === "qr") revokeSignupAvatar(id, st.step, botID);
         return;
       }
       if ((st.registration_complete || st.done) && signupAvatar?.id === id) setSignupAvatar(id, null);
-      extLogin = { id, kind: st.kind, label: st.label, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done,
+      extLogin = { id, botID, config, kind: st.kind, label: st.label, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error, done: !!st.done,
         registrationComplete: !!st.registration_complete,
         uploadedAvatar: !st.registration_complete && !st.done && st.kind === "qr" && (!!upload || pending.uploadedAvatar) };
-      if (st.done) { toast("已登录"); setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500); }
+      if (st.done) {
+        toast("已登录");
+        if (botID) {
+          closeBotWizard();
+          await fetchAuto("ext").catch(() => {});
+          if (botSettingsOpen()) location.hash = collieLarkBotSettings.href(botID);
+        } else {
+          setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500);
+        }
+      }
       else if (st.kind !== "secret" && st.step) {
         const poll = extLogin;
         setTimeout(() => { if (extLogin === poll && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
@@ -5770,13 +5886,15 @@
       // downloads what it needs): keep showing "preparing" and ask again.
       const { until } = pending;
       if (!step && Date.now() < until && ["not_ready", "not_running", "timeout"].includes(err.code)) {
-        const retry = extLogin = { id, until, waiting: true, retrying: true };
+        const retry = extLogin = { id, botID, config, until, waiting: true, retrying: true };
         setTimeout(() => {
-          if (extLogin === retry) { extLogin = { id, until }; extLoginStep(id, ""); }
+          if (extLogin === retry) { extLogin = { id, botID, config, until }; extLoginStep(id, ""); }
         }, 5000);
+      } else if (botID && secret !== undefined) {
+        toast(err.message, "attn");
       } else {
-        if (pending.uploadedAvatar) revokeSignupAvatar(id, pending.step);
-        extLogin = { id, error: err.message };
+        if (pending.uploadedAvatar) revokeSignupAvatar(id, pending.step, botID);
+        extLogin = { id, botID, config, error: err.message };
       }
     }
     if (view === "auto" && autoTab === "hooks") { await fetchAuto("ext").catch(() => {}); drawAuto(autoData.settings); }
@@ -5784,6 +5902,7 @@
   const inboxReplies = new Set();
   async function sendInboxReply(button, confirmDraft) {
     const id = inboxCur, conv = inboxDetail?.conv;
+    const personal = !confirmDraft && button.hasAttribute("data-conv-send-personal");
     if (inboxReplies.has(id)) return;
     const draft = inboxDraft, input = inboxInput, seq = inboxDraftSeq, topicContext = inboxTopicContext;
     const larkReply = inboxLark.sendOpts();
@@ -5794,6 +5913,10 @@
     const raw = ta?.value ?? (confirmDraft ? draft?.text || "" : input);
     const text = raw.trim();
     const fileDraft = selectInboxFiles(), files = [...fileDraft.files], fileBox = inboxFileBox;
+    if (personal && files.length) {
+      toast("以本人身份只发文字。请移除附件，或选择「以机器人发送」。", "attn");
+      return;
+    }
     let sendFiles = confirmDraft && inboxReferenceOnly() ? [] : files;
     if (!text && !sendFiles.length) {
       toast(confirmDraft ? "回复内容不能为空" : "先输入回复内容或添加附件", "attn");
@@ -5811,7 +5934,7 @@
         if (!text && !sendFiles.length) { toast("回复内容和附件不能都为空", "attn"); return; }
       }
       const upFiles = sendFiles.map((f) => ({ path: f.path, name: f.name, mime: f.file?.type || "" }));
-      const res = await api("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply } });
+      const res = await api("/api/inbox/reply", { body: { id, text, ai_footer: withFooter, files: upFiles, ...larkReply, ...(personal ? { personal: true } : {}) } });
       if (reminder) markInboxReminderUsed(reminder);
       inboxDetails.delete(id);
       fileDraft.files = fileDraft.files.filter((f) => {
@@ -5834,8 +5957,8 @@
         inboxLoading = null;
       }
       const label = conv?.label || "原会话";
-      if (res.state === "deferred" || res.state === "uncertain") toast(res.reason || "已提交，稍后送达", "attn");
-      else if (conv?.send_as === "bot" || conv?.owner) toast(`已以机器人身份发送到${label}`);
+      if (res.state === "deferred" || res.state === "uncertain" || (personal && res.state === "pending")) toast(res.reason || "已提交，稍后送达", "attn");
+      else if (!personal && (conv?.send_as === "bot" || conv?.owner)) toast(`已以机器人身份发送到${label}`);
       else toast(confirmDraft ? `已发送到${label}` : `已以你本人身份发送到${label}`);
       await Promise.all([id === inboxCur && loadConv(), fetchAuto("inbox")]);
       if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox);
@@ -6174,18 +6297,55 @@
     const turnOn = async () => {
       if (v?.manifest.defaults?.machine === "ask" && !v.setting.chosen) { toast("先选它运行在哪台电脑", "attn"); return false; }
       if (v?.manifest.warning && !(await ask({ title: "开启" + v.manifest.name + "？", text: v.manifest.warning, ok: "开启" }))) return false;
-      await extConfigure(id, { enabled: true });
-      return true;
+      return extConfigure(id, { enabled: true });
     };
-    if (b.hasAttribute("data-ext-enable")) {
+    if (b.hasAttribute("data-bot-add") || b.hasAttribute("data-bot-reconnect")) {
+      if (v?.setting.enabled || await turnOn()) {
+        const bot = v?.status?.bots?.find((item) => item.id === b.dataset.botReconnect);
+        if (bot || b.hasAttribute("data-bot-add")) toBotWizard(bot);
+      }
+    } else if (b.dataset.botMethod && botWizard && !extLogin) {
+      botWizard.config.login_method = b.dataset.botMethod;
+      drawAuto(autoData.settings);
+    } else if (b.hasAttribute("data-bot-edit") && botWizard) {
+      extLogin = null;
+      drawAuto(autoData.settings);
+    } else if (b.dataset.botPersonal) {
+      if (b.dataset.botPersonal === "retry") refreshBotPersonal(b.dataset.botId, true);
+      else await setBotPersonal(b.dataset.botId, b.dataset.botPersonal, undefined, b);
+    } else if (b.dataset.botRemove) {
+      const bot = v?.status?.bots?.find((item) => item.id === b.dataset.botRemove);
+      if (!bot || !(await ask({ title: "移除机器人？", text: `将断开「${collieLarkBotSettings.nameOf(bot)}」并移除本地配置，已有会话保留为历史记录。`, ok: "移除机器人", warn: true }))) return;
+      busy(b);
+      try {
+        await api(`/api/ext/${encodeURIComponent(id)}/bot-remove`, { body: { bot_id: bot.id } });
+        botPersonal.delete(bot.id);
+        clearInboxDetails(id);
+        toast("已移除机器人");
+        await fetchAuto("ext");
+        if (botSettingsOpen() && location.hash === collieLarkBotSettings.href(bot.id)) location.hash = collieLarkBotSettings.href();
+        else if (botSettingsOpen()) drawAuto(autoData.settings);
+      } catch (err) { toast(err.message, "attn"); }
+      finally { busy(b, false); }
+    } else if (b.hasAttribute("data-ext-proxy-apply")) {
+      const input = card.querySelector("[data-ext-proxy-manual]"), section = input.closest(".lark-bot-runtime");
+      busy(b);
+      section.classList.remove("dirty");
+      if (!(await extConfigure(id, { proxy: input.value }, "已改网络代理"))) section.classList.add("dirty");
+      busy(b, false);
+    } else if (b.hasAttribute("data-ext-enable")) {
       if (await turnOn()) toast("已开启");
     } else if (b.hasAttribute("data-ext-disable")) {
       if (!(await ask({ title: "关闭" + (v?.manifest.name || "") + "？", text: "关闭只是暂停收发，数据和登录都还在，随时可以再开启。", ok: "关闭" }))) return;
       extLogin = null;
       extConfigure(id, { enabled: false }, "已关闭");
     } else if (b.hasAttribute("data-ext-login-cancel")) {
-      if (extLogin?.uploadedAvatar) revokeSignupAvatar(id, extLogin.step);
-      extLogin = null; drawAuto(autoData.settings);
+      if (botWizard && id === "lark-bot") closeBotWizard();
+      else {
+        if (extLogin?.uploadedAvatar) revokeSignupAvatar(id, extLogin.step);
+        extLogin = null;
+      }
+      drawAuto(autoData.settings);
     } else if (b.hasAttribute("data-ext-uninstall")) {
       const purge = await ask({ title: "卸载这个扩展？", text: "会停掉它、删掉它的设置和 hub 上的安装包。要连它在那台电脑上的数据和登录态一起删，在下面输入「删除数据」。", value: "", ok: "卸载", warn: true });
       if (purge === false || purge == null) return;
@@ -6208,12 +6368,16 @@
       resumeLogin();
       drawAuto(autoData.settings);
     } else if (b.hasAttribute("data-ext-logout")) {
-      if (!(await ask({ title: "退出登录？", text: "之后要重新扫码。", ok: "退出登录", warn: true }))) return;
+      const botID = b.dataset.botId;
+      if (!(await ask({ title: "退出登录？", text: botID ? "这只机器人将暂停收发，之后可重新连接。" : "之后要重新扫码。", ok: "退出登录", warn: true }))) return;
       busy(b);
-      api(`/api/ext/${encodeURIComponent(id)}/logout`, { body: {} }).then(() => {
-        forgetInboxExtension(id);
+      api(`/api/ext/${encodeURIComponent(id)}/logout`, { body: botID ? { bot_id: botID } : {} }).then(() => {
+        if (botID) {
+          botPersonal.delete(botID);
+          clearInboxDetails(id);
+        } else forgetInboxExtension(id);
         toast("已退出登录");
-      }).catch((err) => toast(err.message, "attn")).then(loadAuto);
+      }).catch((err) => toast(err.message, "attn")).then(loadAuto).finally(() => busy(b, false));
     } else if (b.hasAttribute("data-signup-avatar-pick")) {
       card.querySelector("[data-signup-avatar-input]")?.click();
     } else if (b.hasAttribute("data-signup-avatar-clear")) {
@@ -6298,6 +6462,15 @@
   $("#auto-body").addEventListener("input", (e) => {
     e.target.closest("[data-bot-profile]")?.classList.add("dirty");
     if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
+    if (botWizard && e.target.closest("[data-bot-wizard-form]")) {
+      const key = e.target.name || e.target.dataset.extConfig;
+      if (key && Object.hasOwn(botWizard.config, key)) botWizard.config[key] = e.target.value;
+    }
+    if (e.target.matches("[data-ext-proxy-manual]")) {
+      const dirty = e.target.value !== e.target.defaultValue, section = e.target.closest(".lark-bot-runtime");
+      section.classList.toggle("dirty", dirty);
+      section.querySelector("[data-ext-proxy-action]").hidden = !dirty;
+    }
     if (e.target.matches("[data-inbox-search]")) setInboxQuery(e.target.value);
     if (e.target.matches("[data-conv-input]")) {
       if (activeInboxLink) activeInboxLink.edited = true;
@@ -6309,10 +6482,16 @@
       inboxDraft.text = e.target.value;
     }
   });
+  $("#auto-body").addEventListener("cancel", (e) => {
+    if (!e.target.matches(".lark-bot-wizard")) return;
+    e.preventDefault();
+    closeBotWizard();
+    drawAuto(autoData.settings);
+  }, true);
   $("#auto-body").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.matches("[data-conv-input]")) {
       e.preventDefault();
-      $("#inbox-detail .conv-act-btn")?.click();
+      $("#inbox-detail .conv-act-btn.primary")?.click();
     }
   });
   $("#auto-body").addEventListener("change", async (e) => {
@@ -6323,7 +6502,10 @@
     const sel = e.target.closest("[data-ext-machine]");
     if (sel) { extConfigure(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, "已换电脑"); return; }
     const proxy = e.target.closest("[data-ext-proxy]");
-    if (proxy) { extConfigure(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, "已改网络代理"); return; }
+    if (proxy) {
+      if (!proxy.hasAttribute("data-ext-proxy-manual")) extConfigure(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, "已改网络代理");
+      return;
+    }
     const signup = e.target.closest("[data-signup-avatar-input]");
     if (signup) {
       const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;

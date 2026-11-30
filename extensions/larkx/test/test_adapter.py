@@ -164,6 +164,37 @@ class Post(unittest.TestCase):
         req.ParseFromString(pkt.payload)
         return pkt, req
 
+    def test_verified_bot_dm_uses_literal_text_and_bound_account(self):
+        f = self.feishu(answer("7010"))
+        f.client.auth = types.SimpleNamespace(user_id="987")
+        text = "**原样发送**"
+        self.assertEqual(f.post_bot_dm_text("feishu:987", "123", text), "7010")
+        _, req = self.sent(f)
+        self.assertEqual(req.type, lark.MSG_TEXT)
+        self.assertEqual(req.chatId, "123")
+        self.assertEqual(req.content.richText.innerText, text)
+        self.assertIn(req.cid, f.own_cids)
+        with self.assertRaises(lark.NotSent):
+            f.post_bot_dm_text("feishu:changed", "123", text)
+        self.assertEqual(len(f.client.sent), 1)
+
+    def test_bot_dm_proof_requires_a_private_robot_chat_and_the_account_sender(self):
+        f = self.feishu(answer())
+        f.client.auth = types.SimpleNamespace(user_id="987")
+        f.me = "987"
+        f.chat_info = lambda _: {"type": lark.CHAT_P2P}
+        f.chatters = lambda _: {"987": ("本人", "", False), "bot": ("机器人", "", True)}
+        row = {"chat_id": "123", "owner": True, "sender": "987", "text": "code"}
+        f.inbox_recent = lambda *_: {"messages": [row]}
+        self.assertTrue(f.verify_bot_dm("feishu:987", "123", "code"))
+        self.assertFalse(f.verify_bot_dm("feishu:wrong", "123", "code"))
+        self.assertFalse(f.verify_bot_dm("feishu:987", "321", "code"))
+        row["sender"] = "bot"
+        self.assertFalse(f.verify_bot_dm("feishu:987", "123", "code"))
+        row["sender"] = "987"
+        f.chat_info = lambda _: {"type": 2}
+        self.assertFalse(f.verify_bot_dm("feishu:987", "123", "code"))
+
     def test_post(self):
         f = self.feishu(answer("7001"))
         self.assertEqual(f.post("oc_1", "**好**", FOOTER), "7001")

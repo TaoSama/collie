@@ -65,6 +65,7 @@ type extHost struct {
 	runs          map[string]*extRun
 	ctx           context.Context
 	githubWebhook githubWebhookState
+	larkBotViews  map[string][]extproto.BotStatus // last list per runtime computer, only for display
 
 	avatarBytes []byte
 	avatarType  string
@@ -118,6 +119,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 	for _, x := range sets {
 		h.sets[x.ID] = x
 	}
+	h.loadLarkBotViews()
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	return h
@@ -496,13 +498,27 @@ func (r *extRun) refreshStatus(ctx context.Context) {
 	if !r.running() {
 		return
 	}
+	now := time.Now()
 	var st extproto.Status
 	if err := r.call(ctx, extproto.MStatus, r.contribution(), &st); err != nil {
 		st = extproto.Status{State: extproto.StateError, Error: err.Error()}
 	}
+	r.rememberStatus(st, now)
+}
+
+func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Status {
 	r.mu.Lock()
-	r.status, r.statusAt = st, time.Now()
+	if at.Before(r.statusAt) {
+		st := r.status
+		r.mu.Unlock()
+		return st
+	}
+	r.status, r.statusAt = st, at
 	r.mu.Unlock()
+	if r.man.ID == larkBotID && st.Bots != nil && st.State != extproto.ErrNotReady {
+		r.cacheLarkBotViews(st.Bots, at)
+	}
+	return st
 }
 
 // sendSettings: the trigger word, to an extension that marks requests.
@@ -744,6 +760,9 @@ func (h *extHost) view(id string) extView {
 		}
 		v.Problem = r.dialErr
 		r.mu.Unlock()
+	}
+	if id == larkBotID && v.Manifest != nil && v.Manifest.has(capMultiBot) {
+		h.projectLarkBotViews(&v)
 	}
 	return v
 }

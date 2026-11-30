@@ -99,6 +99,8 @@ COLLIE_HOME/ext/<id>/
 | `status` | `connector.status` | 必需 |
 | `login` | `connector.login.step`、`connector.logout` | 扫码登录 |
 | `signup_avatar` | `connector.login.step` | 扫码创建时传递临时头像地址 |
+| `multi_bot` | `connector.status`、`connector.login.step`、`connector.logout`、`connector.bot_profile.update`、`connector.bot.remove` | 在同一 lark-bot 进程中管理多个应用 |
+| `bot_dm_text` | `connector.bot_dm.verify`、`channel.send` | 已配对的 larkx 本人账号可向机器人私聊发文字 |
 | `archive` | `connector.archive.changes` | Collie 主动拉新消息（收到 `connector.changed` 后拉） |
 | `receive` | 扩展调用 `channel.receive` | 扩展主动推新消息 |
 | `managed_webhook` | `webhook.endpoint`、`connector.webhook.cleanup` | GitHub 扩展管理仓库 webhook |
@@ -384,6 +386,12 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 - 群请求仅投递到明确选定的非 Router node。node 在自己的 Collie 数据目录下创建会话专属工作目录。运行版本缺少该能力或目录创建失败时，专属助手停止启动。专属助手使用权限确认，部署者需为该 node 与 Agent 准备独立运行身份、凭证和数据权限。首期群回复支持文字。
 - `lark-bot` 启用时，`larkx` 群请求需由个人号适配器确认 `other_mention: false`，非本人发起还需 `human_sender: true`。真实的其他提及包括 @所有人，缺少结构化信息时请求留在收件箱。宿主可通过 `channel.settings.defer_group` 通知适配器等宿主确认接单后再点「在做了」。
 - 使用 `collie reply --thread <原线程> --re <trigger>` 回应机器人请求。宿主用原 Trigger 的平台消息 ID 填 `channel.send.reply_to`，专属助手自动带上本轮 Trigger。若引用的是同一线程的定时任务，宿主发出 `kind: "result"`，直接投递到原会话。
+
+### 多机器人与本人私聊
+
+宿主握手回传 `multi_bot` 后，lark-bot 的 `connector.status` 增加按接入顺序排列的 `bots`。每项包含 `id`、状态和可用的应用资料，已绑定项带 `binding`。首项 `default` 保留已有应用及绑定。添加或重连的首个登录请求用 `bot_id` 和 `config`，后续步骤继续传 `bot_id`。编辑资料、退出登录和移除也按该 ID 定位。收发、事件和卡片继续使用含 `binding` 前缀的原会话地址。机器人私聊可提供 `chat_avatar`，经宿主验证来源并代理图片。
+
+larkx 声明 `bot_dm_text` 后，宿主可以用两端私聊的同一条短期验证码验证映射。验证成功的本人发送使用 larkx 的私聊地址，在 `channel.send` 携带 `expected_account`，适配器校验账号并发送纯文本。群聊、自动回复和决策卡继续使用 lark-bot。
 
 ### 决策卡片
 
