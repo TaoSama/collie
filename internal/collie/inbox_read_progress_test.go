@@ -2,7 +2,9 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -10,6 +12,77 @@ import (
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
+
+func TestInboxReadThroughMirrorsOnlyTheSignedPosition(t *testing.T) {
+	sp, host, _ := newExtTestHub(t)
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capRead)
+	manifest.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	hubConn, connectorConn := net.Pipe()
+	t.Cleanup(func() { hubConn.Close(); connectorConn.Close() })
+	requests := make(chan extproto.ReadThrough, 2)
+	client := extproto.NewPeer(hubConn, hubConn, "h", nil, nil)
+	connector := extproto.NewPeer(connectorConn, connectorConn, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var req extproto.ReadThrough
+		if method != extproto.MReadThrough {
+			t.Errorf("unexpected connector method %s", method)
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		requests <- req
+		return struct{}{}, nil
+	}, nil)
+	go client.Serve(t.Context())
+	go connector.Serve(t.Context())
+	host.mu.Lock()
+	host.cat[larkxID] = manifest
+	host.runs[larkxID] = &extRun{h: host, man: manifest, peer: client, proc: extProcState{State: extRunning}}
+	host.mu.Unlock()
+
+	conv, _, err := host.fileIncoming(manifest, incomingMsg{Chat: "123", ID: "2", Text: "示例消息", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tail := int64(20)
+	conv = sp.s.observeInboxRead(conv, &extproto.InboxReadBoundary{
+		Stream: "m", Account: "456", Position: 17, LastPosition: &tail, Badge: 17, LastBadge: 20,
+	})
+	msg := InboxMsg{ID: "2", LarkMessage: extproto.LarkMessage{InboxPosition: &extproto.InboxPosition{
+		Stream: "m", Position: 18, Badge: 18, Badged: true,
+	}}}
+	sp.s.signInboxRead(conv, &msg)
+	payload, err := json.Marshal(map[string]any{"id": conv.ID, "message_id": msg.ID, "position": msg.InboxPosition})
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func() {
+		t.Helper()
+		w := httptest.NewRecorder()
+		sp.s.inboxReadThrough(w, httptest.NewRequest(http.MethodPost, "/api/inbox/read-through", bytes.NewReader(payload)))
+		if w.Code != http.StatusOK {
+			t.Fatalf("read-through: %d %s", w.Code, w.Body)
+		}
+	}
+	post()
+	select {
+	case req := <-requests:
+		t.Fatalf("default read-back unexpectedly sent %+v", req)
+	case <-time.After(50 * time.Millisecond):
+	}
+	host.mu.Lock()
+	host.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"read_back": true}}
+	host.mu.Unlock()
+	post()
+	select {
+	case req := <-requests:
+		if want := (extproto.ReadThrough{Contribution: larkxID, Chat: "123", Account: "456", MessageID: "2", Position: 18}); req != want {
+			t.Fatalf("read-through sent %+v, want %+v", req, want)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no request for the signed position")
+	}
+}
 
 func TestInboxReadThroughIsMonotonicAndAccountScoped(t *testing.T) {
 	sp, host, _ := newExtTestHub(t)

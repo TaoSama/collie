@@ -109,6 +109,10 @@ class Extension:
         if method == "connector.read.mark":
             marked, failed = self._backend().mark_read(params.get("chats") or [], params.get("max_unread") or {})
             return {"marked": marked, "failed": failed}
+        if method == "connector.read.through":
+            self._backend().mark_read_through(params.get("chat"), params.get("account"),
+                                              params.get("message_id"), params.get("position"))
+            return {}
         if method == "channel.settings":
             self.trigger, self.ignored = params.get("trigger") or "", bool(params.get("ignored"))
             self.defer_group = bool(params.get("defer_group"))

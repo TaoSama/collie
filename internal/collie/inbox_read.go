@@ -158,10 +158,33 @@ func (h *extHost) readConvs(ids []string) int {
 	return n
 }
 
-func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int) {
+func (h *extHost) readBackRun(ext string) *extRun {
 	m, r := h.manifest(ext), h.run(ext)
 	if m != nil && r != nil && m.readBack(h.setting(ext).Config) {
+		return r
+	}
+	return nil
+}
+
+func (h *extHost) readBack(ext string, chats []string, maxUnread map[string]int) {
+	if r := h.readBackRun(ext); r != nil {
 		go r.markRead(chats, maxUnread)
+	}
+}
+
+func (r *extRun) markReadThrough(c InboxConv, messageID string, position int64) {
+	if !r.running() {
+		return
+	}
+	in := extproto.ReadThrough{
+		Contribution: r.man.Contributes.Connector.ID,
+		Chat:         c.Chat,
+		Account:      c.ReadSource.Account,
+		MessageID:    messageID,
+		Position:     position,
+	}
+	if err := r.call(context.Background(), extproto.MReadThrough, in, nil); err != nil {
+		log.Printf("ext %s: mark read through position %d: %v", r.man.ID, position, err)
 	}
 }
 

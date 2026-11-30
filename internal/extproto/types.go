@@ -563,6 +563,17 @@ type ReadChats struct {
 	MaxUnread    map[string]int `json:"max_unread,omitempty"` // mark only: skip chats with more unread messages
 }
 
+// MReadThrough marks only the messages up to a verified position in a chat.
+const MReadThrough = "connector.read.through"
+
+type ReadThrough struct {
+	Contribution string `json:"contribution,omitempty"`
+	Chat         string `json:"chat"`
+	Account      string `json:"account"`
+	MessageID    string `json:"message_id"`
+	Position     int64  `json:"position"`
+}
+
 // ReadStates is connector.read.state's result: the chats it could read,
 // the rest left as they are.
 type ReadStates struct {

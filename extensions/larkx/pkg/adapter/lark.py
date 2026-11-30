@@ -585,17 +585,37 @@ class Feishu:
             elif unread_of(info) == 0:
                 marked.append(chat)
             else:
-                last = int(info.get("lastMessagePosition") or 0)
                 try:
-                    got = self.client.api("messages.PutReadMessagesRequest", {"chatId": chat, "maxPosition": last}) or {}
+                    if info.get("lastMessagePosition") is None:
+                        raise ValueError("飞书没有返回会话末尾位置")
+                    self._write_read_position(lark_inbox.require_client(self), chat, int(info["lastMessagePosition"]))
                 except Exception as e:
                     failed[chat] = str(e)[:200]
-                    continue
-                if int(got.get("readPosition", last)) < last:
-                    failed[chat] = "飞书没有接受（已读到 %s，最新 %d）" % (got.get("readPosition"), last)
                 else:
                     marked.append(chat)
         return marked, failed
+
+    def mark_read_through(self, chat, account, message_id, position):
+        client = lark_inbox.require_client(self)
+        if not account or account != str(client.auth.user_id):
+            raise ValueError("飞书登录账号已变更")
+        if not lark_inbox.raw_id(chat) or type(position) is not int or position < 0:
+            raise ValueError("飞书已读位置无效")
+        # Outbox rows use a Collie ID, but their signed position is still from Feishu.
+        self._write_read_position(client, chat, position, lark_inbox.raw_id(message_id))
+
+    def _write_read_position(self, client, chat, position, message_id=""):
+        params = {"chatId": chat, "maxPosition": position}
+        if message_id:
+            params["messageIds"] = [message_id]
+        result = lark_inbox._request(self, "messages.PutReadMessagesRequest", params, client=client)
+        confirmed = result.get("readPosition")
+        if confirmed is None or int(confirmed) < position:
+            result = lark_inbox._request(self, "chats.PullChatsByIdsRequest", {"chatIds": [chat]}, client=client)
+            confirmed = result.get("chats", {}).get(chat, {}).get("readPosition")
+        if confirmed is None or int(confirmed) < position:
+            raise ValueError("飞书没有确认已读位置 %d" % position)
+        self.native_inbox.invalidate(chat)
 
     def chat_info(self, chat):
         """The chat as the signed-in person sees it (name, isRemind…), kept an hour like names."""
