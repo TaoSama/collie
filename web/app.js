@@ -1294,6 +1294,7 @@
     }
     view = next; current = next === "ext" ? null : id;
     if (next === "pane" || next === "ext") lastSideRow = id || "";
+    if (next === "auto" && hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
     const nextKey = routeKeyFor(next, id);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
     const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
@@ -4071,6 +4072,7 @@
     if (inboxDetail?.conv.id === id) {
       inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
       refreshInboxUnread(inboxDetail);
+      resolveInboxUnread(inboxDetail);
     }
     await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
     if (view === "auto" && autoTab === "inbox") {
@@ -4254,7 +4256,7 @@
   }
   function placeInboxMessages(msgs, opts, previous) {
     const returning = !opts.topicRoot && inboxParentScroll;
-    const unread = inboxUnread?.jump && !opts.mentionJump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
+    const unread = inboxUnread?.jump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
     if (returning) {
       inboxParentScroll = null;
       inboxNeedTop = inboxNeedBottom = false;
@@ -4296,26 +4298,25 @@
     if (down) down.hidden = inboxBottomDistance(msgs) - inboxTailSize(msgs) <= 72;
     if (up) {
       const u = inboxUnread;
-      const mention = up.hasAttribute("data-conv-jump-mention") && u?.mentionId &&
-        msgs.querySelector(`[data-msg-id="${CSS.escape(u.mentionId)}"]`);
-      if (up.hasAttribute("data-conv-jump-mention")) {
-        up.hidden = false;
-        up.classList.toggle("below", !!mention && mention.getBoundingClientRect().top >= msgs.getBoundingClientRect().bottom);
+      const mention = up.hasAttribute("data-conv-jump-mention");
+      const anchor = mention
+        ? u?.mentionId && msgs.querySelector(`[data-msg-id="${CSS.escape(u.mentionId)}"]`)
+        : msgs.querySelector("[data-unread-anchor]");
+      if (!u || u.conv !== inboxCur || u.count <= 0 || !anchor) {
+        up.hidden = !(mention && u?.mentionMore);
+        up.classList.toggle("below", false);
         return;
       }
-      const anchor = msgs.querySelector("[data-unread-anchor]");
-      const hasUnread = inboxUnread && inboxUnread.conv === inboxCur && inboxUnread.count > 0 && anchor;
-      if (!hasUnread) { up.hidden = true; }
-      else {
-        const box = msgs.getBoundingClientRect(), marker = anchor.getBoundingClientRect();
-        up.hidden = marker.bottom > box.top && marker.top < box.bottom;
-        up.classList.toggle("below", marker.top >= box.bottom);
-      }
+      const box = msgs.getBoundingClientRect(), marker = anchor.getBoundingClientRect();
+      up.hidden = marker.bottom > box.top && marker.top < box.bottom;
+      up.classList.toggle("below", marker.top >= box.bottom);
     }
   }
   function bindConvMsgs() {
     const msgs = $("#inbox-detail .conv-msgs");
-    if (!msgs || msgs._bound) return;
+    if (!msgs) return;
+    requestAnimationFrame(syncConvJumps);
+    if (msgs._bound) return;
     msgs._bound = true;
     let historyIntentUntil = 0, towardLatest = false, touchY = 0;
     const trimHistoryTail = () => {
@@ -4352,7 +4353,6 @@
       inboxNeedBottom = false;
       msgs.scrollTop = msgs.scrollHeight;
     }
-    requestAnimationFrame(syncConvJumps);
   }
   function openInboxConv(id, pushStep = true) {
     inboxList.cancelRead(id);
@@ -4656,7 +4656,6 @@
     const body = $("#auto-body");
     const link = inboxLink(current || "");
     if (link && !activeInboxLink) openInboxLink(link);
-    if (hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
     if (botWizard && !botSettingsOpen()) closeBotWizard();
     // The memory tab's nodes are kept while another tab is open: parsing
     // them again is the slowest part of a switch.
@@ -5673,7 +5672,6 @@
     const { id, more } = collieInboxHistory.unreadMention(detail, u, inboxOlder?.next);
     u.mentionId = id || "";
     u.mentionMore = !!more;
-    if (u.mentionId || u.mentionMore) u.jump = false;
   }
   function refreshInboxUnread(detail) {
     const u = inboxUnread, source = detail.conv.read_source, through = detail.conv.read_through;

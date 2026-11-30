@@ -46,11 +46,10 @@ func TestInboxChannelOutageOncePerEpisode(t *testing.T) {
 	h.cat[id], h.runs[id], h.sets[id] = run.man, run, ExtSetting{ID: id, Enabled: true}
 	h.mu.Unlock()
 	service := withPush(t, sp)
-	o := &channelOutage{}
 	step := func(at time.Time, newStatus string, want string) {
 		t.Helper()
 		run.rememberStatus(extproto.Status{State: newStatus}, at)
-		if got := h.observeInboxChannel(id, o, at); got != want {
+		if got := h.observeInboxChannel(id, at); got != want {
 			t.Fatalf("%s at %v produced %q, want %q", newStatus, at.Sub(now), got, want)
 		} else if got != "" {
 			sp.queueInboxChannelNotice(id, got, at)
@@ -71,8 +70,12 @@ func TestInboxChannelOutageOncePerEpisode(t *testing.T) {
 	sp.sendNotifications()
 	first := service.waitPush(1)[0]
 	step(now.Add(delay+4*time.Second), extproto.StateError, "") // symptom changes, same outage
-	o = &channelOutage{last: h.store.kv(inboxOutageKey(id))}
+	h.mu.Lock()
+	delete(h.inboxOutages, id)
+	h.mu.Unlock()
+	run.mu.Lock()
 	run.channelHealthyAt = time.Time{} // new hub has no in-memory recovery
+	run.mu.Unlock()
 	step(now.Add(delay+5*time.Second), extproto.StateError, "")
 	run.rememberStatus(extproto.Status{State: extproto.StateOK}, now.Add(delay+6*time.Second))
 	step(now.Add(delay+7*time.Second), extproto.StateError, "") // recovery between watcher ticks
@@ -87,4 +90,44 @@ func TestInboxChannelOutageOncePerEpisode(t *testing.T) {
 			t.Fatalf("push = %+v", got)
 		}
 	}
+}
+
+func TestInboxChannelIssueWaitsForSettledStatus(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	now, id := time.Now(), larkxID
+	healthy := extproto.Status{State: extproto.StateOK}
+	bad := extproto.Status{State: extproto.StateOK, SyncState: extproto.SyncDisconnected}
+	run := &extRun{h: h, man: fakeManifest(id, "receive"), proc: extProcState{State: extRunning, Logs: []string{"ready"}}}
+	h.mu.Lock()
+	h.cat[id], h.runs[id], h.sets[id] = run.man, run, ExtSetting{ID: id, Enabled: true}
+	h.mu.Unlock()
+	sample := func(at time.Time, status extproto.Status, issue string) {
+		t.Helper()
+		run.rememberStatus(status, at)
+		h.observeInboxChannel(id, at)
+		if got := h.inboxChannelIssues(at)[id]; got != issue {
+			t.Fatalf("status %+v at %v: badge = %q, want %q", status, at.Sub(now), got, issue)
+		}
+	}
+	sample(now, healthy, "")
+	sample(now.Add(time.Second), bad, "")
+	sample(now.Add(2*time.Second), healthy, "")
+	start := now.Add(3 * time.Second)
+	sample(start, bad, "")
+	sample(start.Add(inboxChannelSettle-time.Millisecond), bad, "")
+	sample(start.Add(inboxChannelSettle), bad, channelError)
+	reconnect := start.Add(inboxChannelSettle + time.Second)
+	run.mu.Lock()
+	run.channelAttachedAt = reconnect
+	run.mu.Unlock()
+	if issue := h.inboxChannelIssues(reconnect)[id]; issue != "" {
+		t.Fatalf("reconnecting still showed %q", issue)
+	}
+	view := h.view(id)
+	if view.Proc.State != extRunning || len(view.Proc.Logs) != 1 || view.Status == nil || view.Status.State != extproto.StateOK {
+		t.Fatalf("connection page lost its prior status or logs: %+v", view)
+	}
+	h.observeInboxChannel(id, reconnect)
+	sample(reconnect.Add(time.Second), bad, "")
+	sample(reconnect.Add(2*time.Second), healthy, "")
 }

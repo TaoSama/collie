@@ -29,7 +29,7 @@ func inboxStatusChannel(id string) bool {
 	return id == larkxID || id == wechatBuiltin
 }
 
-// channelHealth is shared by the inbox, the extension view, and notifications.
+// channelHealth classifies a sample for the inbox and its outage notification.
 // The connection supplies health only after a fresh status reply.
 func channelHealth(enabled bool, proc *extProcState, status *extproto.Status, problem string, now time.Time) string {
 	switch {
@@ -62,16 +62,24 @@ func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (string, ti
 	}
 	run.mu.Lock()
 	defer run.mu.Unlock()
-	return channelHealth(true, &run.proc, &run.status, run.dialErr, now), run.channelHealthyAt
+	var status *extproto.Status
+	if !run.statusAt.Before(run.channelAttachedAt) {
+		status = &run.status
+	}
+	return channelHealth(true, &run.proc, status, run.dialErr, now), run.channelHealthyAt
 }
 
-func (h *extHost) inboxChannelIssues() map[string]string {
+func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	issues := make(map[string]string)
-	now := time.Now()
 	for _, id := range inboxStatusChannels {
-		if state, _ := h.inboxChannelHealthLocked(id, now); state == channelLogin || state == channelError {
+		outage := h.inboxOutages[id]
+		if outage == nil || !outage.settled(now) {
+			continue
+		}
+		state, recovered := h.inboxChannelHealthLocked(id, now)
+		if (state == channelLogin || state == channelError) && !recovered.After(outage.lastRecovery) {
 			issues[id] = state
 		}
 	}
@@ -84,13 +92,17 @@ func (h *extHost) inboxChannelStillDown(id string, detected time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	state, recovered := h.inboxChannelHealthLocked(id, time.Now())
-	return (state == channelLogin || state == channelError) && !recovered.After(detected) && !h.channelReset[id]
+	return (state == channelLogin || state == channelError) && !recovered.After(detected)
 }
 
 type channelOutage struct {
 	last         string
 	since        time.Time
 	lastRecovery time.Time
+}
+
+func (o *channelOutage) settled(now time.Time) bool {
+	return !o.since.IsZero() && now.Sub(o.since) >= inboxChannelSettle
 }
 
 // observe returns the persisted state and whether to announce a new outage.
@@ -102,13 +114,11 @@ func (o *channelOutage) observe(health string, now time.Time) (string, bool) {
 	case channelPending:
 		o.since = time.Time{}
 	case channelLogin, channelError:
-		if o.last == channelHealthy {
-			if o.since.IsZero() {
-				o.since = now
-			}
-			if now.Sub(o.since) >= inboxChannelSettle {
-				return channelNotified, true
-			}
+		if o.since.IsZero() {
+			o.since = now
+		}
+		if o.last == channelHealthy && o.settled(now) {
+			return channelNotified, true
 		}
 	}
 	return o.last, false
@@ -117,10 +127,6 @@ func (o *channelOutage) observe(health string, now time.Time) (string, bool) {
 func inboxOutageKey(id string) string { return "inbox_channel_outage:" + id }
 
 func (h *extHost) watchInboxChannels(ctx context.Context) {
-	states := make(map[string]*channelOutage)
-	for _, id := range inboxStatusChannels {
-		states[id] = &channelOutage{last: h.store.kv(inboxOutageKey(id))}
-	}
 	tick := time.NewTicker(inboxChannelCheck)
 	defer tick.Stop()
 	for {
@@ -129,7 +135,7 @@ func (h *extHost) watchInboxChannels(ctx context.Context) {
 			return
 		case now := <-tick.C:
 			for _, id := range inboxStatusChannels {
-				if state := h.observeInboxChannel(id, states[id], now); state != "" {
+				if state := h.observeInboxChannel(id, now); state != "" {
 					h.sp.queueInboxChannelNotice(id, state, now)
 				}
 			}
@@ -137,15 +143,23 @@ func (h *extHost) watchInboxChannels(ctx context.Context) {
 	}
 }
 
-func (h *extHost) observeInboxChannel(id string, o *channelOutage, now time.Time) string {
+func (h *extHost) observeInboxChannel(id string, now time.Time) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	state, recovered := h.inboxChannelHealthLocked(id, now)
 	key := inboxOutageKey(id)
-	// An explicit disable may happen between observations.
-	if h.channelReset[id] {
-		o.last, o.since = channelOff, time.Time{}
-		delete(h.channelReset, id)
+	o := h.inboxOutages[id]
+	if o == nil {
+		last, err := h.store.readKV(key)
+		if err != nil {
+			log.Printf("ext %s: read inbox channel outage: %v", id, err)
+			return ""
+		}
+		o = &channelOutage{last: last}
+		if h.inboxOutages == nil {
+			h.inboxOutages = make(map[string]*channelOutage)
+		}
+		h.inboxOutages[id] = o
 	}
 	if recovered.After(o.lastRecovery) {
 		if o.last != channelHealthy {
