@@ -82,7 +82,8 @@
   .sh-head { padding-top: 8px; }
   .sh-items { padding-inline: 16px; }
   .sh-it { width: 196px; }
-  .sh-list .item { min-height: 56px; }
+  .sh-list .group { margin-top: 8px; }
+  .sh-list .item { min-height: 56px; padding-block: var(--row-py); }
   .sh-search input { font-size: var(--fs-lead); }
   .sh-it button::after { content: ""; position: absolute; top: 0; right: 0; width: 44px; height: 44px; }
   .sh-go { height: 44px; padding: 0 18px; }
