@@ -9,12 +9,11 @@
     return at >= 0 && at === text.lastIndexOf(appended) ? at : -1;
   };
 
-  function createPicker({ dialog, esc, ico, fmtSize, groups, recent, defaultTarget, openTarget, leave, toast }) {
+  function createPicker({ dialog, esc, ico, fmtSize, groups, renderRow, groupTitle, recent, defaultTarget, openTarget, leave, toast }) {
     const storage = collieShareStorage;
     const $ = (id) => document.getElementById("share-" + id);
     const search = $("search"), list = $("list"), go = $("go"), dest = $("dest");
     const images = new Map();
-    const check = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
     const link = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1"/></svg>';
     let id, parcel, selected = "", authorized, loggingIn, timer, committing, blocked;
 
@@ -51,28 +50,29 @@
       const found = all.find((r) => r.href === selected);
       const rowHTML = (row, same = false) => {
         const off = reason(row);
-        const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.sub);
-        return `<button type="button" class="item${off ? " off" : ""}${same ? " same-name" : ""}" data-share-target="${esc(row.href)}" aria-pressed="${row === found}" ${off ? 'aria-disabled="true"' : ""} title="${esc([row.name, row.computer, row.cwd].filter(Boolean).join(" · "))}">
-          <span class="glyph">${row.glyph}</span><span class="body"><div class="name">${row.worker ? `<span class="nm">${highlight(row.name, q)}</span><span class="by-collie">Collie 派出</span>` : highlight(row.name, q)}</div><div class="sub">${esc(sub)}</div></span>
-          <span class="item-end">${row.draft.text ? '<span class="sh-tag draft">草稿里有字</span>' : ""}${same ? '<span class="sh-tag same">同名</span>' : ""}${off ? "" : `<span class="sh-radio">${check}</span>`}</span></button>`;
+        const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.presentation?.sub ?? row.sub);
+        return renderRow(row, { selected: row === found, unavailable: !!off, same, nameHTML: highlight(row.name, q), sub });
       };
-      const section = (label, icon, on, rows) => `<section class="group${icon === "folder-git-2" ? " proj" : ""}"><h2>${icon ? ico(icon, "gico") : ""}<span class="gname">${esc(label)}</span>${on ? `<span class="gon">${esc(on)}</span>` : ""}</h2><div class="list">${rows}</div></section>`;
+      const section = (group, rows, count, icon) => `<section class="group${group.project ? " proj" : ""}">
+        <div class="group-label"${group.title ? ` title="${esc(group.title)}"` : ""}>${groupTitle(group, count, icon)}</div>
+        <ul class="list${group.key === "attn" ? " attn" : ""}">${rows.map((row) => `<li>${row}</li>`).join("")}</ul>
+      </section>`;
       let html = "";
       if (q) {
         const hits = all.filter((r) => matching([r.name, r.kind, r.computer, r.cwd, r.project].join(" "), q));
         const counts = new Map();
         for (const r of hits) counts.set(r.name, (counts.get(r.name) || 0) + 1);
-        html = hits.length ? section(hits.length + " 个结果", "", "", hits.map((r) => rowHTML(r, counts.get(r.name) > 1)).join(""))
+        html = hits.length ? section({ label: hits.length + " 个结果" }, hits.map((r) => rowHTML(r, counts.get(r.name) > 1)))
           : `<p class="empty">没有叫「${esc(q)}」的会话。换个词，或按电脑、项目名找。</p>`;
       } else {
         const first = all.find((r) => r.href === defaultTarget);
         const recentHref = recent();
         const last = recentHref === defaultTarget ? null : all.find((r) => r.href === recentHref);
         if (first) html += rowHTML(first);
-        if (last) html += section("刚才打开", "clock", "", rowHTML(last));
+        if (last) html += section({ label: "刚才打开" }, [rowHTML(last)], "", ico("clock", "gico"));
         for (const g of sections) {
           const rows = g.rows.filter((r) => r !== first && r !== last);
-          if (rows.length) html += section(g.label, g.project ? "folder-git-2" : "", g.on, rows.map((r) => rowHTML(r)).join(""));
+          if (rows.length) html += section(g, rows.map((r) => rowHTML(r)), rows.length);
         }
         html ||= '<p class="empty">没有可放进草稿的会话。</p>';
       }
