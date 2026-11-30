@@ -30,9 +30,10 @@ type LarkForward struct {
 }
 
 type LarkForwardEntry struct {
-	SenderName   string `json:"sender_name,omitempty"`
-	SenderAvatar string `json:"sender_avatar,omitempty"` // source HTTPS URL, signed by the hub on output
-	Text         string `json:"text"`
+	SenderName   string       `json:"sender_name,omitempty"`
+	SenderAvatar string       `json:"sender_avatar,omitempty"` // source HTTPS URL, signed by the hub on output
+	Text         string       `json:"text"`
+	View         *MessageView `json:"view,omitempty"`
 }
 
 // InboxPosition identifies a row in the conversation's badge stream. Replies

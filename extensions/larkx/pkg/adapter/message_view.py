@@ -372,9 +372,9 @@ def _group_inline(nodes):
     return out
 
 
-def _has_emotion(E, rich):
+def _has_tag(rich, *tags):
     els = obj(obj(rich.get("elements")).get("dictionary"))
-    return any(obj(el).get("tag") in (E.EMOTION, "EMOTION") for el in els.values())
+    return any(obj(el).get("tag") in tags for el in els.values())
 
 
 def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
@@ -420,15 +420,17 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
             "[图片]" if kind == IMAGE else ("[文件] " + name).strip())
     if kind in (POST, TEXT):
         rich = obj(data.get("richText"))
-        has_em = _has_emotion(tree.E, rich)
-        if kind == TEXT and not force_post and not has_em and not any(rich.get(k) for k in ("imageIds", "markdownIds")):
+        has_em = _has_tag(rich, tree.E.EMOTION, "EMOTION")
+        has_at = kind == TEXT and _has_tag(rich, tree.E.AT, "AT")
+        if (kind == TEXT and not force_post and not (has_em or has_at)
+                and not any(rich.get(k) for k in ("imageIds", "markdownIds"))):
             return None, ""
         title = content(data.get("title"))
         nodes = tree.rich(rich)
         plain = content(data.get("text"))
         if not nodes and plain:
             nodes = [node("text", plain)]
-        summary = title or (richtext.to_text(U.L, rich, emojis=emojis) if has_em else content(rich)) or words(nodes) or plain
+        summary = title or (richtext.to_text(U.L, rich, emojis=emojis) if has_em or has_at else content(rich)) or words(nodes) or plain
         return dict(kind="post", title=title, nodes=nodes), preview_text(summary) or "[富文本]"
     raw = content(msg.get("content"))
     cleaned = re.sub(r",?\s*(key|imageKey|stickerId)=\S+", "", raw).strip()

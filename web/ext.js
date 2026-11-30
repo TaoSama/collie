@@ -615,7 +615,8 @@
       const name = bot ? c.name : ai ? "" : m.mine ? "你" : m.sender_name || "";
       const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
-      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id }) : (m.ref && !m.human) ? md(m.text) : esc(text);
+      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id })
+        : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? collieInboxMessage.plainText(text) : esc(text);
       return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
         ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
         <div class="conv-body">${head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : ""}
@@ -782,8 +783,8 @@
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}
         ${d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
         <div class="conv-jumps" aria-label="消息快速跳转">
-          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}</span></button>
-          <button type="button" class="conv-jump conv-jump-bottom${topicFeed ? " lark-topic-latest" : ""}" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico(topicFeed ? "arrow-up" : "arrow-down")}</button>
+          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} 条未读</span></button>
+          <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico("arrow-down")}</button>
         </div>
       </div>
       ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">

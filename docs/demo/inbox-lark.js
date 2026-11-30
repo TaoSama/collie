@@ -14,7 +14,7 @@
   const availableMessage = (m) => m?.id && (!m.id.startsWith("out:") || m.source_id) && !["system", "recalled"].includes(m.view?.kind);
   const canRecall = (m) => availableMessage(m) && m.mine && m.can_recall;
   const summary = (m) => collieInboxMessage.legacyPreview(m?.text).replace(/\s+/g, " ").trim();
-  const title = (m) => m?.view?.title || [...summary(m)].slice(0, 48).join("") || "话题";
+  const title = (m) => m?.view?.title || (m?.view?.forward ? m.view.subtitle : [...summary(m)].slice(0, 48).join("")) || "话题";
   const emojiCatalog = (lark) => new Map((lark?.emoji || []).map((e) => [e.key, e]));
   const emojiLabel = (e, key) => e?.label || EMOJI_FALLBACK[key] || key;
   const emojiIcon = (e, key) => {
@@ -53,10 +53,10 @@
     const like = m.reactions?.find((r) => r.key === LIKE);
     const heading = title(m);
     let body = "";
-    if (detail) {
+    if (detail || m.view?.forward) {
       const view = m.view?.kind === "post" ? { ...m.view, title: "" } : m.view;
       body = view && (view.kind !== "forward" || view.forward)
-        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id }) : esc(m.text);
+        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id, forwardHeading: heading }) : collieInboxMessage.plainText(m.text);
     } else {
       const text = summary(m);
       const preview = text === heading ? "" : text.startsWith(heading) ? text.slice(heading.length).trim() : text;
@@ -89,13 +89,13 @@
     const tabs = [["all", "全部"], ["subscribed", "我订阅的"]].map(([key, text]) =>
       `<button type="button" data-lark-filter="${key}" aria-pressed="${filter === key}">${text}</button>`).join("");
     const unread = msgs.find((m) => m.id === unreadID);
-    const cards = [...records].reverse().map((m, i, list) => {
+    const cards = records.map((m, i, list) => {
       const anchor = unread && unreadCount > 0 && (m === unread ||
         (isRoot(m) && (m.thread_id === unread.thread_id || rawID(m) === unread.root_id)));
       return isRoot(m) ? topicCard(m, c, lark, reactions, clock, false, anchor && (unreadExact ? "exact" : true)) : renderMessage(m, i, list, anchor);
     }).join("");
     return `<div class="lark-topic-tabs" aria-label="筛选话题">${tabs}</div>
-      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}${history}</ul>`;
+      <ul class="conv-msgs lark-topic-list lark-topic-feed" aria-label="话题列表">${history}${cards || `<li class="empty-row">${filter === "subscribed" ? "暂无订阅的话题" : "暂无话题"}</li>`}</ul>`;
   }
   function topicDetail(root, msgs, c, lark, reactions, clock, renderMessage) {
     const comments = commentsIn(msgs, root);

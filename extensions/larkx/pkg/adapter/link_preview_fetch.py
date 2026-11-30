@@ -35,21 +35,25 @@ class LinkPreviews:
     def enrich(self, pairs, *, include_fallback=False):
         found = collect_links(self._U, pairs)
         if not found:
-            return
+            return False
         with self._lock:
             if self._pool is None:
-                return
-            render_links(self._U, self.cache, found, include_fallback)
+                return False
             if self.client is None:
-                return
+                render_links(self._U, self.cache, found, include_fallback)
+                return False
             keys, work = set(), []
+            pending = False
             for msg, _, links, emb_eid, emb_url in found:
                 missing = []
                 for u, pid, eid, base in links:
                     key = _cache_key(u)
-                    if key in self._pending or self.cache.get(key) is not None:
-                        continue
                     if (emb_eid.get(eid) or emb_url.get(u) or {}).get("title"):
+                        continue
+                    if key in self._pending:
+                        pending = True
+                        continue
+                    if self.cache.get(key) is not None:
                         continue
                     has_lookup = base["supports_doc_api"] or pid or (
                         not msg.get("url_previews") and str(msg.get("msg_id") or "").isdigit())
@@ -59,10 +63,12 @@ class LinkPreviews:
                 if missing:
                     # The gateway can fill missing hang points without mutating the delivered message.
                     work.append((dict(msg), missing))
-            if not keys or len(keys | self._pending) > CACHE_MAX:
-                return
-            self._pending.update(keys)
-            self._pool.submit(self._fetch, work, keys)
+            render_links(self._U, self.cache, found, include_fallback)
+            if keys and len(keys | self._pending) <= CACHE_MAX:
+                self._pending.update(keys)
+                self._pool.submit(self._fetch, work, keys)
+                pending = True
+            return pending
 
     def _fetch(self, per_msg, keys):
         try:

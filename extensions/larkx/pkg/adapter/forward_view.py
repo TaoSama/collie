@@ -17,24 +17,28 @@ def _localized(names, locale):
 
 
 def _body(U, message, emojis):
+    import message_view
+
     kind = U.decoders.enum_to_int(message.get("type", 0))
     M = U.L.entities.Message
     if kind == M.MERGE_FORWARD:
-        return "[合并转发]"
-    summary, data = U.decoders.decode_message_content(kind, message.get("content") or b"")
+        return "[合并转发]", None
+    msg = message_view.decode(U, message)
+    summary, data = msg["content"], msg["content_data"]
+    view, _ = message_view.describe(U, msg, emojis=emojis) if kind in (M.POST, M.TEXT, M.IMAGE, M.STICKER) else (None, "")
     if kind in (M.POST, M.TEXT):
         body = richtext.to_text(U.L, data.get("richText") or {}, emojis=emojis) or data.get("text") or ""
         title = data.get("title") or ""
-        return "\n".join(t for t in (title, body) if t).strip() or summary
+        return "\n".join(t for t in (title, body) if t).strip() or summary, view
     if kind in (M.IMAGE, M.STICKER, M.MEDIA):
-        return {M.IMAGE: "[图片]", M.STICKER: "[表情包]", M.MEDIA: "[视频]"}[kind]
+        return {M.IMAGE: "[图片]", M.STICKER: "[表情包]", M.MEDIA: "[视频]"}[kind], view
     if kind == M.FILE:
-        return ("[文件] " + (data.get("name") or "")).rstrip()
+        return ("[文件] " + (data.get("name") or "")).rstrip(), None
     if kind == M.CARD:
         head = data.get("cardHeader") or {}
         title = head.get("title") or head.get("mainTitle") or data.get("cardDesc") or ""
-        return ("[卡片] " + title).rstrip()
-    return summary
+        return ("[卡片] " + title).rstrip(), None
+    return summary, None
 
 
 def render(U, data, emojis=None, locale="zh_CN"):
@@ -54,8 +58,11 @@ def render(U, data, emojis=None, locale="zh_CN"):
         anonymous = m.get("anonymousInfo") or {}
         owner = thread.get("ownerId") if root and str(m.get("id")) == root else ""
         sender = anonymous.get("anonymousChatterId") if anonymous.get("isAnonymous") else m.get("fromId") or owner
-        entries.append(dict(sender=raw_id(sender), anonymous=bool(anonymous.get("isAnonymous")),
-                            text=_body(U, m, emojis)[:ENTRY_TEXT_LIMIT]))
+        text, view = _body(U, m, emojis)
+        entry = dict(sender=raw_id(sender), anonymous=bool(anonymous.get("isAnonymous")), text=text[:ENTRY_TEXT_LIMIT])
+        if view and view.get("nodes"):
+            entry["view"] = view
+        entries.append(entry)
     title = thread.get("topic") or _localized(data.get("i18nThreadTitle"), locale)
     return dict(kind="forward", title=title, subtitle=group,
                 forward=dict(type="topic" if is_topic else "messages", count=len(messages), entries=entries))

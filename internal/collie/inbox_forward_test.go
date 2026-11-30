@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -23,7 +24,9 @@ func TestInboxForwardedEntriesSignAvatarsAndKeepStoredContent(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{
 		"kind":"forward","title":"周日返程","subtitle":"滑雪群",
 		"forward":{"type":"topic","count":2,"entries":[
-			{"sender":"`+authorID+`","sender_name":"小林","sender_avatar":"`+avatar+`","text":"首条\n正文"},
+			{"sender":"`+authorID+`","sender_name":"小林","sender_avatar":"`+avatar+`","text":"首条\n正文","view":{"kind":"post","nodes":[
+				{"kind":"group","children":[{"kind":"image","key":"img_v3_forward"},{"kind":"button","action":"action_1"}]}
+			]}},
 			{"sender":"`+authorID+`","sender_avatar":"`+sourceURL+`","text":"下一条"}
 		]}
 	}`), &view); err != nil {
@@ -56,6 +59,15 @@ func TestInboxForwardedEntriesSignAvatarsAndKeepStoredContent(t *testing.T) {
 		if got := f.Entries[1]; got.SenderName != "" || got.Text != "下一条" || got.SenderAvatar != "" {
 			t.Fatalf("second entry: %+v", got)
 		}
+		nodes := f.Entries[0].View.Nodes[0].Children
+		image, err := url.Parse(nodes[0].URL)
+		if err != nil || image.Path != "/api/inbox/media" || image.Query().Get("message") != src.ID ||
+			image.Query().Get("sig") != sp.s.inboxMediaSig(c.ID, src.ID, "img_v3_forward", "image") || nodes[0].Key != "" {
+			t.Fatalf("forwarded image: %+v", nodes[0])
+		}
+		if nodes[1].Sig != "" {
+			t.Fatalf("forwarded button should be read-only: %+v", nodes[1])
+		}
 	}
 	for range 2 {
 		live := src
@@ -77,5 +89,8 @@ func TestInboxForwardedEntriesSignAvatarsAndKeepStoredContent(t *testing.T) {
 	}
 	if view.Forward.Entries[0].SenderAvatar != avatar || view.Forward.Entries[1].SenderAvatar != sourceURL {
 		t.Fatalf("source avatars were changed: %+v", view.Forward.Entries)
+	}
+	if node := view.Forward.Entries[0].View.Nodes[0].Children[0]; node.Key != "img_v3_forward" || node.URL != "" {
+		t.Fatalf("source image was changed: %+v", node)
 	}
 }

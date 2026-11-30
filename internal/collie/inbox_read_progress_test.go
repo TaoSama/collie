@@ -153,3 +153,34 @@ func TestInboxReadSampleClockResetsAcrossConnectorProcesses(t *testing.T) {
 		t.Fatalf("accepted an older snapshot from the new process: %+v", c.ReadSource)
 	}
 }
+
+func TestInboxReadKeepsNativeTailAndBadgeInSync(t *testing.T) {
+	for _, stream := range []string{"m", "t"} {
+		t.Run(stream, func(t *testing.T) {
+			tail := int64(32)
+			c := InboxConv{Ext: larkxID, AtMe: true}
+			source := extproto.InboxReadBoundary{
+				Stream: stream, Account: "fixture-account", Position: 30, LastPosition: &tail,
+				Badge: 12, LastBadge: 17,
+			}
+			c.observeInboxRead(&source)
+			if c.AppUnread != 2 || c.Unread != 2 {
+				t.Fatalf("badge delta overstates the remaining positions: %+v", c)
+			}
+			c.advanceInboxRead(extproto.InboxPosition{Stream: stream, Position: 32, Badge: 12})
+			if c.Unread != 0 || c.ReadBase != 2 || c.AtMe {
+				t.Fatalf("the acknowledged tail retained stale unread badges: %+v", c)
+			}
+			newTail := int64(33)
+			source.LastPosition = &newTail
+			if !c.observeInboxRead(&source) || c.Unread != 1 {
+				t.Fatalf("a new native position failed to reappear as unread: %+v", c)
+			}
+			source.Position = newTail
+			c.observeInboxRead(&source)
+			if c.AppUnread != 0 || c.Unread != 0 {
+				t.Fatalf("the source reported that the tail was read: %+v", c)
+			}
+		})
+	}
+}

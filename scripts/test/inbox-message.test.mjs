@@ -7,7 +7,28 @@ const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></s
 for (const file of ["markdown.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
-const { render, legacyPreview, forwardView } = context.window.collieInboxMessage;
+const { render, plainText, legacyPreview, forwardView } = context.window.collieInboxMessage;
+
+test("links bare HTTP URLs in plain messages without interpreting Markdown or markup", () => {
+  const html = plainText('看 (https://example.com/route_(a)?x=1&y=2#step)。\n**原文** <img src=x> javascript:alert(1)');
+  assert.match(html, /\(<a class="url" href="https:\/\/example\.com\/route_\(a\)\?x=1&amp;y=2#step" target="_blank" rel="noopener noreferrer">https:\/\/example\.com\/route_\(a\)\?x=1&amp;y=2#step<\/a>\)。/);
+  assert.match(html, /\n\*\*原文\*\* &lt;img src=x&gt; javascript:alert\(1\)$/);
+  assert.equal(plainText("https://name:password@example.com/"), "https://name:password@example.com/");
+});
+
+test("renders mention prefixes once and links only non-code text outside existing links", () => {
+  const html = render({ kind: "post", nodes: [{ kind: "paragraph", children: [
+    { kind: "mention", text: "陈<明" }, { kind: "mention", text: "@张三" },
+    { kind: "text", text: " https://example.com/plain" },
+    { kind: "link", url: "https://example.com/target", children: [{ kind: "text", text: "https://example.com/label" }] },
+    { kind: "code", children: [{ kind: "text", text: "https://example.com/code" }] },
+  ] }] });
+  assert.match(html, /<span class="im-mention">@陈&lt;明<\/span><span class="im-mention">@张三<\/span>/);
+  assert.match(html, /href="https:\/\/example\.com\/plain"/);
+  assert.match(html, /href="https:\/\/example\.com\/target"[^>]*>https:\/\/example\.com\/label<\/a>/);
+  assert.match(html, /<code>https:\/\/example\.com\/code<\/code>/);
+  assert.equal([...html.matchAll(/<a /g)].length, 2);
+});
 
 test("renders a forwarded topic and its full entries with only hub-proxied source avatars", () => {
   const view = {
@@ -183,7 +204,7 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
           { kind: "text", text: "参考：" },
           {
             kind: "link",
-            url: "https://meego.larkoffice.com/paper-plane/issue/detail/1001",
+            url: "https://project.example/paper-plane/issue/detail/1001",
             text: "缩略图比例有误",
             tone: "meego-issue",
             name: "缺陷",
@@ -193,7 +214,7 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
       },
       {
         kind: "link-card",
-        url: "https://example.larkoffice.com/sheets/DemoSheetToken",
+        url: "https://docs.example/sheets/DemoSheetToken",
         text: "纸飞机展览筹备表",
         tone: "sheet",
         name: "电子表格",
@@ -210,10 +231,10 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
       },
     ],
   });
-  assert.match(html, /class="im-rich-link" href="https:\/\/meego\.larkoffice\.com\/paper-plane\/issue\/detail\/1001" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html, /class="im-rich-link" href="https:\/\/project\.example\/paper-plane\/issue\/detail\/1001" target="_blank" rel="noopener noreferrer"/);
   assert.match(html, /im-rich-link-kind">\[缺陷\]<\/span>/);
   assert.match(html, /im-link-tag inline" data-tone="attn">P1<\/span>/);
-  assert.match(html, /class="im-link-card" href="https:\/\/example.larkoffice.com\/sheets\/DemoSheetToken" target="_blank" rel="noopener noreferrer"/);
+  assert.match(html, /class="im-link-card" href="https:\/\/docs\.example\/sheets\/DemoSheetToken" target="_blank" rel="noopener noreferrer"/);
   assert.match(html, /data-accent="ok"/);
   assert.match(html, /纸飞机展览筹备表/);
   assert.match(html, /电子表格.*示例甲.*更新于/);

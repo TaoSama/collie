@@ -145,9 +145,14 @@ def unread_of(info):
     """A chat's unread count as Feishu's own list shows it: messages, or new topics in a topic group."""
     if info.get("chatMode") == CHAT_TOPICS:
         last, read = info.get("lastThreadPositionBadgeCount"), info.get("readThreadPositionBadgeCount")
+        tail, position = info.get("lastThreadPosition"), info.get("readThreadPosition")
     else:
         last, read = info.get("lastMessagePositionBadgeCount"), info.get("readPositionBadgeCount")
-    return max(0, int(last or 0) - int(read or 0))
+        tail, position = info.get("lastMessagePosition"), info.get("readPosition")
+    unread = max(0, int(last or 0) - int(read or 0))
+    if tail is not None and position is not None:
+        unread = min(unread, max(0, int(tail) - int(position)))
+    return unread
 
 
 def make_auth(U, region, saved, on_save):

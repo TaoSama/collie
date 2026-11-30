@@ -25,7 +25,7 @@ function mockTopicGroup() {
     }[kind];
     return {
       id: kind + "-" + i, text,
-      at: new Date(Date.UTC(2026, 10, i < 10 ? 27 : 28, 8, i)).toISOString(),
+      at: new Date(Date.UTC(2026, 10, i < 9 ? 27 : 28, 8, i)).toISOString(),
       sender_name: "示例成员 " + (i % 3 + 1),
       sender: "example-" + i % 3,
       ...(kind === "topic" ? {
@@ -37,6 +37,15 @@ function mockTopicGroup() {
     };
   };
   let msgs = Array.from({ length: 19 }, (_, i) => make(i, { 9: "system", 15: "recalled", 16: "plain" }[i]));
+  Object.assign(msgs[18], {
+    text: "[合并转发] 987654321: [富文本]",
+    view: { kind: "forward", title: "示例话题转发", forward: { type: "messages", count: 1, entries: [
+      { sender_name: "示例作者", text: "复现材料", view: { kind: "post", nodes: [
+        { kind: "text", text: "复现材料", tone: "bold" },
+        { kind: "image", url: "/api/inbox/media?id=example", text: "示例图片" },
+      ] } },
+    ] } },
+  });
   const topicSource = { stream: "t", account: "example-account", position: 59, badge: 59, last_badge: 59 };
   const commentSource = { stream: "r:thread-32", account: "example-account", position: 0, badge: 1, last_badge: 2 };
   const readGroup = { ...conv, id: "larkx:read", chat: "read", name: "示例已读话题群", unread: 0, read_source: topicSource };
@@ -55,14 +64,20 @@ function mockTopicGroup() {
     const older = Array.from({ length: 5 }, (_, i) => ({ ...make(i, "plain"), id: "older-" + i }));
     plainMsgs = [...older, ...plainMsgs, make(70, "plain")];
   };
-  const readSource = { stream: "m", account: "example-account", position: 26, badge: 26, last_badge: 59 };
+  const readSource = { stream: "m", account: "example-account", position: 26, last_position: 59, badge: 26, last_badge: 65 };
   const pagedGroup = { ...plainGroup, id: "larkx:paged", chat: "paged", name: "示例分页群", unread: 33, app_unread: 33, read_source: readSource };
   window.progressWrites = [];
   const pagedMessages = Array.from({ length: 61 }, (_, i) => ({
     ...make(i, "plain"), inbox_position: { stream: "m", position: i, badge: i, badged: true, proof: "example-proof" },
   }));
   let pagingRequests = 0, pagedOffset = 48;
-  window.slidePagedWindow = () => { pagedOffset++; readSource.last_badge++; pagedGroup.app_unread++; pagedGroup.unread++; };
+  window.slidePagedWindow = () => {
+    pagedOffset++;
+    readSource.last_position++;
+    readSource.last_badge++;
+    pagedGroup.app_unread++;
+    pagedGroup.unread++;
+  };
   const seen = new Set();
   const conversations = [conv, readGroup, plainGroup, pagedGroup];
   const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
@@ -86,7 +101,7 @@ function mockTopicGroup() {
       }
       window.progressWrites.push(position.badge);
       pagedGroup.read_through = position;
-      pagedGroup.unread = readSource.last_badge - position.badge;
+      pagedGroup.unread = Math.min(readSource.last_badge - position.badge, readSource.last_position - position.position);
       return json({ conv: current(pagedGroup) });
     }
     if (url.pathname === "/api/inbox/lark-action") {
@@ -115,8 +130,14 @@ function mockTopicGroup() {
       if (id === pagedGroup.id) {
         if (url.searchParams.get("before") === "m:48") {
           if (++pagingRequests === 1) return new Response(JSON.stringify({ error: "示例网络中断" }), { status: 502 });
-          await new Promise((resolve) => { window.releaseOlder = resolve; });
-          return json({ msgs: pagedMessages.slice(24, 48), history: { next: "m:24" } });
+          if (pagingRequests === 2) await new Promise((resolve) => { window.releaseOlder = resolve; });
+          const pending = pagingRequests === 2;
+          const docs = { kind: "post", nodes: [{
+            kind: "link-card", url: "https://example.feishu.cn/docx/example", tone: "docx", name: "飞书文档",
+            text: pending ? "飞书文档" : "历史记录 · 联调纪要",
+          }] };
+          const older = pagedMessages.slice(24, 48).map((m) => m.id === "plain-28" ? { ...m, view: docs } : m);
+          return json({ msgs: older, history: { next: "m:24", preview_pending: pending } });
         }
         if (url.searchParams.get("before") === "m:24") return new Response(
           JSON.stringify({ code: "history_cursor", error: "历史位置已失效，请重新打开会话" }), { status: 409 });
@@ -149,6 +170,10 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await context.route("**/*", async (route) => {
         const url = new URL(route.request().url());
         if (url.origin !== origin) return route.abort();
+        if (url.pathname === "/api/inbox/media") return route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><rect width="320" height="120" fill="#edf3fc"/><text x="20" y="66" font-size="18" fill="#164a98">示例图片</text></svg>',
+        });
         const path = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
         const contentType = contentTypes[path.split(".").pop()];
         if (!/^[-\w./]+$/.test(path) || path.includes("..") || !contentType) return route.fulfill({ status: 404 });
@@ -181,26 +206,60 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.ok(await feed.locator(".conv-day").count());
       assert.equal(await feed.locator(".conv-sys").textContent(), "示例系统消息");
       assert.equal(await feed.locator('[data-msg-id="recalled-15"] .conv-bubble').textContent(), "撤回了一条消息");
-      const unreadY = await feed.evaluate((el) => el.querySelector("[data-unread-anchor]").getBoundingClientRect().top - el.getBoundingClientRect().top);
+      const atFeedLatest = () => feed.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop < 1);
+      const atUnreadStart = () => feed.evaluate((el) => {
+        const marker = el.querySelector("[data-unread-anchor]");
+        return Math.abs(marker.getBoundingClientRect().top - el.getBoundingClientRect().top - 12) < 1;
+      });
+      assert.ok(await atUnreadStart(), "opening a topic group starts at the first unread topic");
+      const feedIDs = await feed.locator("[data-msg-id]").evaluateAll((rows) => rows.map((row) => row.dataset.msgId));
+      assert.equal(feedIDs[0], "topic-0");
+      assert.equal(feedIDs.at(-1), "topic-18");
 
       const reopenTopic = async () => {
         await closeConversation();
         await topicGroup.tap();
         await feed.waitFor();
-        return feed.evaluate((el) => ({ top: el.scrollTop, unread: !!el.querySelector("[data-unread-anchor]") }));
+        return { atLatest: await atFeedLatest(), unread: !!await feed.locator("[data-unread-anchor]").count() };
       };
       await page.waitForFunction(() => window.releaseTopicSeen);
-      assert.deepEqual(await reopenTopic(), { top: 0, unread: false }, "reopening during the read write stays at the latest card");
+      if (screenshots) await page.screenshot({ path: join(screenshots, "topic-unread-start-mobile.png") });
+      const unreadJump = page.getByRole("button", { name: "5 条未读" });
+      const latestJump = page.getByRole("button", { name: "跳到最新消息" });
+      await feed.evaluate((el) => { el.scrollTop = 0; });
+      await unreadJump.waitFor();
+      assert.ok(await unreadJump.evaluate((el) => el.classList.contains("below")), "arrow points down to unread");
+      if (screenshots) await page.screenshot({ path: join(screenshots, "topic-unread-down-mobile.png") });
+      await unreadJump.tap();
+      assert.ok(await atUnreadStart());
+      await latestJump.tap();
+      assert.ok(await atFeedLatest());
+      await unreadJump.waitFor();
+      assert.ok(await unreadJump.evaluate((el) => !el.classList.contains("below")), "arrow points up to unread");
+      if (screenshots) await page.screenshot({ path: join(screenshots, "topic-unread-up-mobile.png") });
+      await unreadJump.tap();
+      assert.ok(await atUnreadStart());
+      assert.deepEqual(await reopenTopic(), { atLatest: true, unread: false }, "reopening during the read write stays at the latest card");
       assert.equal(await page.evaluate(() => window.topicSeenRequests), 1);
       await page.evaluate(() => { window.holdTopicSeen = false; window.releaseTopicSeen(); });
       await page.waitForFunction(() => window.topicSeen);
       const reopenedTopic = await reopenTopic();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-reopen.png"),
-        style: ".demo-badge { visibility: hidden; }",
       });
       await releaseList();
-      assert.deepEqual(reopenedTopic, { top: 0, unread: false }, "a read topic feed should reopen at its latest card");
+      assert.deepEqual(reopenedTopic, { atLatest: true, unread: false }, "a read topic feed should reopen at its latest card");
+
+      const forward = feed.locator("[data-lark-forward-view]");
+      assert.match(await forward.textContent(), /示例作者.*复现材料/s);
+      assert.doesNotMatch(await feed.locator('[data-msg-id="topic-18"]').textContent(), /987654321|\[富文本\]/);
+      if (screenshots) await page.screenshot({ path: join(screenshots, "topic-forward-card.png") });
+      await forward.tap();
+      const forwarded = page.getByRole("dialog", { name: "合并转发详情" });
+      assert.match(await forwarded.locator("strong").textContent(), /复现材料/);
+      await page.waitForFunction(() => document.querySelector(".im-forward-dialog .im-image")?.naturalWidth > 0);
+      if (screenshots) await page.screenshot({ path: join(screenshots, "topic-forward-detail.png") });
+      await forwarded.getByRole("button", { name: "关闭详情" }).tap();
 
       for (const skin of ["linear", "codex", "kami", ""]) {
         for (const theme of ["dark", "light"]) {
@@ -229,8 +288,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         await page.screenshot({
           path: join(screenshots, "inbox-topic-fix-mobile.png"),
           animations: "disabled",
-          style: ".demo-badge { visibility: hidden; }",
-        });
+          });
       }
 
       const card = feed.locator('[data-msg-id="topic-12"] h3 button');
@@ -258,7 +316,6 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       const openedByBody = await detail.isVisible();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-body-tap.png"),
-        style: ".demo-badge { visibility: hidden; }",
       });
       if (!openedByBody) await card.tap();
       await detail.waitFor();
@@ -272,7 +329,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.evaluate(() => window.releaseTopicFeed());
       await feed.locator('[data-msg-id="topic-19"]').waitFor({ state: "attached" });
       const refreshed = await position();
-      assert.ok(refreshed.top > before.top);
+      assert.equal(refreshed.top, before.top);
       assert.ok(Math.abs(refreshed.cardY - before.cardY) < 1);
 
       await card.tap();
@@ -284,9 +341,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.getByText("示例话题群", { exact: true }).tap();
       await feed.waitFor();
       assert.equal(await feed.locator("[data-unread-anchor]").count(), 0);
-      assert.equal(await feed.evaluate((el) => el.scrollTop), 0);
-
-      assert.ok(Math.abs(unreadY - 12) < 1, `initial unread anchor was ${unreadY}px from the top`);
+      assert.ok(await atFeedLatest());
 
       await closeConversation();
       await page.getByText("示例已读话题群", { exact: true }).tap();
@@ -316,7 +371,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await feed.locator('[data-msg-id="topic-61"]').waitFor({ state: "attached" });
       await settle();
       const readRefreshed = await position("topic-32");
-      assert.ok(readRefreshed.top > readBefore.top);
+      assert.ok(Math.abs(readRefreshed.top - readBefore.top) < 1);
       assert.ok(Math.abs(readRefreshed.cardY - readBefore.cardY) < 1);
       assert.ok(await feed.evaluate((el) => el.scrollWidth <= el.clientWidth));
       await page.getByRole("button", { name: "我订阅的" }).tap();
@@ -328,7 +383,6 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.deepEqual(await position("topic-26"), subscribedPlace);
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-subscribed-position-mobile.png"),
-        style: ".demo-badge { visibility: hidden; }",
       });
 
       await closeConversation();
@@ -356,7 +410,6 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await settle();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "ordinary-reopen.png"),
-        style: ".demo-badge { visibility: hidden; }",
       });
       assert.equal(await plainFeed.locator("[data-unread-anchor]").count(), 0, "the acknowledged unread marker must not come back");
       assert.ok(await atLatest());
@@ -378,8 +431,11 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await plainFeed.getByText("示例消息 48", { exact: true }).waitFor();
       assert.equal(await plainFeed.locator("[data-unread-anchor]").count(), 0, "no guessed unread divider");
       const older = plainFeed.getByRole("button", { name: /加载更早/ });
-      await older.tap();
+      const viewportBox = await plainFeed.boundingBox();
+      await page.mouse.move(viewportBox.x + viewportBox.width / 2, viewportBox.y + viewportBox.height / 2);
+      await page.mouse.wheel(0, -2400);
       await plainFeed.getByText("示例网络中断").waitFor();
+      if (screenshots) await page.screenshot({ path: join(screenshots, "history-auto-load-retry-mobile.png") });
       await plainFeed.getByRole("button", { name: "重试加载更早消息" }).tap();
       await plainFeed.getByRole("button", { name: "正在加载…" }).waitFor();
       await page.evaluate(() => window.slidePagedWindow());
@@ -397,9 +453,16 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         Math.abs(row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top - window.anchorOffset) < 1));
       assert.equal(await plainFeed.locator("[data-unread-anchor] + [data-msg-id]").getAttribute("data-msg-id"), "plain-27");
       assert.equal(await plainFeed.locator('[data-msg-id="plain-48"]').count(), 1);
+      const doc = plainFeed.locator('[data-msg-id="plain-28"] .im-link-card');
+      await doc.getByText("历史记录 · 联调纪要").waitFor({ state: "attached" });
+      assert.ok(await anchorRow.evaluate((row) => row === window.anchorRow && Math.abs(
+        row.getBoundingClientRect().top - row.parentElement.getBoundingClientRect().top - window.anchorOffset) < 1),
+      "hydrating an older preview keeps the reading position");
       if (screenshots) {
+        await doc.evaluate((el) => el.scrollIntoView({ block: "center" }));
+        await page.screenshot({ path: join(screenshots, "history-doc-preview.png") });
         await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png"), style: ".demo-badge { visibility: hidden; }" });
+        await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png") });
       }
       assert.deepEqual(await page.evaluate(() => window.progressWrites), [], "latest view cannot skip unread history");
       await page.evaluate(() => {
@@ -424,7 +487,6 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         visibleBadge), "a visible-read receipt updates the existing list row immediately");
       if (screenshots) await page.screenshot({
         path: join(screenshots, "read-visible-progress-mobile.png"),
-        style: ".demo-badge { visibility: hidden; }",
       });
       const latest = plainFeed.locator('[data-msg-id="plain-59"] .conv-bubble');
       await latest.evaluate((row) => row.scrollIntoView({ block: "end" }));
@@ -436,7 +498,20 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.equal(await older.count(), 0);
       assert.equal(await anchorRow.count(), 1);
 
+      const larkBadge = page.locator('[data-inbox-channel="larkx"] .inbox-ch-n');
+      const unreadBadge = page.locator('[data-inbox-sub="unread"] .inbox-nav-n');
+      const pagedBadge = page.locator('[data-conv="larkx:paged"] .inbox-unread');
+      assert.equal(await larkBadge.textContent(), "1");
+      assert.equal(await unreadBadge.textContent(), "1");
+      assert.equal(await pagedBadge.textContent(), "1");
+      const tail = plainFeed.locator('[data-msg-id="plain-60"]');
+      await tail.evaluate((row) => row.scrollIntoView({ block: "end" }));
+      await page.waitForFunction(() => window.progressWrites.at(-1) === 60);
+      await larkBadge.waitFor({ state: "detached" });
+      assert.equal(await unreadBadge.textContent(), "0");
+      assert.equal(await pagedBadge.count(), 0);
       await closeConversation();
+      if (screenshots) await page.screenshot({ path: join(screenshots, "unread-cleared-list-mobile.png") });
       await page.getByText("示例话题群", { exact: true }).tap();
       await page.getByRole("button", { name: "我订阅的" }).tap();
       const subscribed = feed.locator('[data-msg-id="topic-12"]');

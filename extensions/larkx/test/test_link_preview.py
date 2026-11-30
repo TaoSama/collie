@@ -135,6 +135,25 @@ class LinkPreviewTest(unittest.TestCase):
         self.assertEqual(warm["preview_fallback"], recent[0]["preview"])
         self.assertIn(OTHER, warm["text"])
 
+    def test_older_page_advertises_pending_metadata_until_its_preview_is_ready(self):
+        raw = wire_message(URL, "200")
+        client = Client("历史文档标题", raw, blocked_url=URL)
+        sign_in(self.feishu, client, "1")
+        inbox = self.feishu.history
+        try:
+            messages, page, _ = inbox.page(CHAT, "m:1")
+            self.assertTrue(page["preview_pending"])
+            self.assertNotIn("历史文档标题", str(messages[0]["view"]))
+            self.assertTrue(client.started.wait(3))
+            self.assertTrue(inbox.page(CHAT, "m:1")[1]["preview_pending"])
+        finally:
+            client.release.set()
+        wait_for_previews(inbox)
+        messages, page, _ = inbox.page(CHAT, "m:1")
+        self.assertNotIn("preview_pending", page)
+        self.assertIn("历史文档标题", str(messages[0]["view"]))
+        self.assertEqual(client.lookups, [URL])
+
     def test_preview_misses_cool_down_across_history_polls(self):
         for response in ({}, OSError("gateway unavailable")):
             with self.subTest(response=response):

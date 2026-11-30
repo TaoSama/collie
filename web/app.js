@@ -4025,8 +4025,12 @@
     await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
     if (view === "auto" && autoTab === "inbox") {
       const listed = inboxList.present(autoData.inbox)?.convs?.find((c) => c.id === id);
-      if (listed) collieExt.syncInboxUnreadBadge($("#auto-body"), listed);
-      if (id === inboxCur) drawAuto(autoData.inbox, null, true, true);
+      const listChanged = listed && !listed.unread && !message.inbox_position.stream.startsWith("r:");
+      if (listChanged) drawAuto(autoData.inbox, null, true);
+      else {
+        if (listed) collieExt.syncInboxUnreadBadge($("#auto-body"), listed);
+        if (id === inboxCur) drawAuto(autoData.inbox, null, true, true);
+      }
     }
     return conv;
   }
@@ -4078,8 +4082,7 @@
       inboxFilterScrolls.set(previous, captureInboxMessagePosition($("#inbox-detail .lark-topic-feed")));
       inboxParentScroll = inboxFilterScrolls.get(next) || null;
       inboxFilterFocus = next;
-      inboxNeedTop = true;
-      inboxNeedBottom = false;
+      inboxNeedBottom = true;
     },
     topicChanged: (threadID, fromHistory, rootID, opener) => {
       if (threadID && !inboxTopicContext) {
@@ -4087,8 +4090,8 @@
         inboxTopicFocus = { id: rootID, opener };
       }
       switchInboxTopic(threadID);
-      inboxNeedTop = true;
-      inboxNeedBottom = false;
+      inboxNeedTop = !!threadID;
+      inboxNeedBottom = !threadID;
       if (threadID && !fromHistory && narrow()) layerStep({ inboxTopic: threadID });
     },
     topicBack: (threadID) => {
@@ -4166,10 +4169,10 @@
       ...inboxLark.opts(),
     };
   }
+  const inboxBottomDistance = (msgs) => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight;
   function captureInboxMessagePosition(msgs) {
     if (!msgs) return null;
     const scrollTop = msgs.scrollTop;
-    if (!scrollTop && msgs.classList.contains("lark-topic-feed")) return { scrollTop };
     const edge = msgs.getBoundingClientRect().top;
     const anchor = [...msgs.children].find((row) => row.dataset.msgId && row.getBoundingClientRect().bottom > edge);
     return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
@@ -4188,13 +4191,11 @@
     return Math.max(0, anchor.offsetTop - msgs.offsetTop - 12);
   }
   function placeInboxMessages(msgs, opts, previous) {
-    const topicFeed = msgs.classList.contains("lark-topic-feed");
     const returning = !opts.topicRoot && inboxParentScroll;
-    const unread = topicFeed && inboxUnread?.jump && msgs.querySelector("[data-unread-anchor]");
+    const unread = inboxUnread?.jump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
     if (returning) {
       inboxParentScroll = null;
       inboxNeedTop = inboxNeedBottom = false;
-      if (inboxUnread) inboxUnread.jump = false;
       restoreInboxMessagePosition(msgs, returning);
     } else if (unread) {
       inboxUnread.jump = false;
@@ -4203,9 +4204,9 @@
     } else if (inboxNeedTop) {
       inboxNeedTop = false;
       msgs.scrollTop = 0;
-    } else if (inboxNeedBottom || (!topicFeed && previous.atBottom)) {
+    } else if (inboxNeedBottom || previous.atBottom) {
       inboxNeedBottom = false;
-      if (msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight > 1) msgs.scrollTop = msgs.scrollHeight;
+      if (inboxBottomDistance(msgs) > 1) msgs.scrollTop = msgs.scrollHeight;
     } else if (previous.position) {
       restoreInboxMessagePosition(msgs, previous.position);
     }
@@ -4229,8 +4230,7 @@
     const up = $("#inbox-detail [data-conv-jump-unread]");
     const down = $("#inbox-detail [data-conv-jump-bottom]");
     if (!msgs) return;
-    const distBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight;
-    if (down) down.hidden = down.classList.contains("lark-topic-latest") ? msgs.scrollTop <= 72 : distBottom <= 72;
+    if (down) down.hidden = inboxBottomDistance(msgs) <= 72;
     if (up) {
       const anchor = msgs.querySelector("[data-unread-anchor]");
       const hasUnread = inboxUnread && inboxUnread.conv === inboxCur && inboxUnread.count > 0 && anchor;
@@ -4246,15 +4246,25 @@
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs || msgs._bound) return;
     msgs._bound = true;
-    let historyIntentUntil = 0;
-    for (const event of ["wheel", "touchmove", "keydown", "pointerdown"]) {
-      msgs.addEventListener(event, () => { historyIntentUntil = performance.now() + 1200; }, { passive: true });
-    }
+    let historyIntentUntil = 0, touchY = 0;
+    const historyIntent = (towardOlder) => {
+      historyIntentUntil = performance.now() + 1200;
+      if (towardOlder && msgs.scrollTop <= 1) maybeLoadInboxOlder(msgs);
+    };
+    msgs.addEventListener("wheel", (e) => historyIntent(e.deltaY < 0), { passive: true });
+    msgs.addEventListener("touchstart", (e) => { touchY = e.touches[0].clientY; }, { passive: true });
+    msgs.addEventListener("touchmove", (e) => {
+      const y = e.touches[0].clientY;
+      historyIntent(y > touchY);
+      touchY = y;
+    }, { passive: true });
+    msgs.addEventListener("pointerdown", () => historyIntent(false), { passive: true });
+    msgs.addEventListener("keydown", (e) => historyIntent(["Home", "PageUp", "ArrowUp"].includes(e.key)));
     msgs.addEventListener("scroll", () => {
       syncConvJumps();
       scheduleInboxReads();
       const now = performance.now();
-      if (now < historyIntentUntil && now >= programmaticScrollUntil) prefetchInboxOlder(msgs);
+      if (now < historyIntentUntil && now >= programmaticScrollUntil) maybeLoadInboxOlder(msgs);
     }, { passive: true });
     if (inboxNeedBottom) {
       inboxNeedBottom = false;
@@ -4293,8 +4303,8 @@
       inboxParentScroll = inboxTopicFocus = null;
       inboxFilterFocus = "";
       inboxFilterScrolls.clear();
-      inboxNeedTop = !!inboxDetail?.lark?.topic_mode;
-      inboxNeedBottom = !inboxNeedTop;
+      inboxNeedTop = false;
+      inboxNeedBottom = true;
       if (inboxMode === "ai" && prevConv && (prevConv.owner || prevConv.ext === "wechat" || prevConv.send_as === "bot")) {
         inboxMode = "reply";
       }
@@ -4714,7 +4724,7 @@
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
-        atBottom: msgs && msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight <= 48,
+        atBottom: msgs && inboxBottomDistance(msgs) <= 48,
         position: captureInboxMessagePosition(msgs),
       };
       if (redrawList) {
@@ -5371,7 +5381,7 @@
     </form>`;
   }
 
-  $("#auto-body").addEventListener("error", (e) => {
+  document.addEventListener("error", (e) => {
     if (!e.target.matches?.(".im-figure > .im-image")) return;
     e.target.hidden = true;
     e.target.nextElementSibling.hidden = false;
@@ -5503,10 +5513,14 @@
     u.jump = false;
   }
   const inboxHistoryURL = (id, before) => "/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(before);
-  function prefetchInboxOlder(list) {
+  function maybeLoadInboxOlder(list) {
     if (!inboxCur || !inboxOlder?.next || inboxOlder.loading || inboxOlder.error) return;
     const more = list.querySelector("[data-inbox-older]");
     if (!more) return;
+    if (list.scrollTop <= 1) {
+      loadInboxOlder();
+      return;
+    }
     const button = more.getBoundingClientRect(), viewport = list.getBoundingClientRect();
     if (button.bottom >= viewport.top - list.clientHeight && button.top <= viewport.bottom + list.clientHeight) {
       inboxOlderPrefetch.prime(inboxHistoryURL(inboxCur, inboxOlder.next));
@@ -5528,6 +5542,7 @@
       history.pages = collieInboxHistory.merge(page.msgs || [], history.pages);
       inboxDetail = { ...inboxDetail, msgs: history.pages };
       resolveInboxUnread(inboxDetail);
+      if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, page.msgs || []);
     } catch (err) {
       if (inboxOlder === history) {
         history.error = err.message;
@@ -5536,6 +5551,36 @@
     } finally {
       history.loading = false;
       if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+    }
+  }
+  async function refreshOlderPreviews(id, history, url, messages) {
+    const originals = new Map(messages.map((m) => [m.id, m]));
+    const active = () => inboxCur === id && inboxOlder === history && inboxDetail?.conv?.id === id;
+    for (const delay of [1000, 2000, 4000, 8000, 15000, 30000]) {
+      await sleep(delay);
+      if (!active()) return;
+      try {
+        const page = await api(url);
+        if (!active()) return;
+        const refreshed = new Map((page.msgs || []).filter((m) => m.view?.kind === "post").map((m) => [m.id, m.view]));
+        let changed = false;
+        history.pages = history.pages.map((m) => {
+          const fresh = refreshed.get(m.id);
+          if (originals.get(m.id) !== m || !fresh || JSON.stringify(m.view) === JSON.stringify(fresh)) return m;
+          const row = { ...m, view: fresh };
+          originals.set(m.id, row);
+          changed = true;
+          return row;
+        });
+        if (changed) {
+          inboxDetail = { ...inboxDetail, msgs: history.pages };
+          if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+        }
+        if (!page.history?.preview_pending) return;
+      } catch (err) {
+        if (err.code === "history_cursor" || err.status === 409) return;
+        console.debug("refreshing older link previews:", err.message);
+      }
     }
   }
   let inboxLoading = null;
@@ -5560,8 +5605,7 @@
       if (id !== inboxCur || inboxLoading !== request) return;
       if (d.conv?.id !== id) throw new Error("读取会话失败");
       if (!!inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
-        inboxNeedTop = !!d.lark?.topic_mode;
-        inboxNeedBottom = !inboxNeedTop;
+        inboxNeedBottom = true;
       }
       inboxDetails.delete(id);
       if (!d.history_unavailable) {
@@ -5756,10 +5800,7 @@
         if (topicContext === inboxTopicContext) {
           inboxLark.sent(larkReply);
           inboxUnread = null;
-          if (larkReply?.reply_mode === "publish") {
-            inboxNeedTop = true;
-            inboxNeedBottom = false;
-          } else inboxNeedBottom = true;
+          inboxNeedBottom = true;
         } else if (!confirmDraft && inboxTopicDrafts.get(topicContext)?.input === input) {
           inboxTopicDrafts.get(topicContext).input = "";
         }
@@ -5988,7 +6029,7 @@
       const msgs = $("#inbox-detail .conv-msgs");
       if (msgs) {
         msgs.scrollTo({
-          top: b.classList.contains("lark-topic-latest") ? 0 : msgs.scrollHeight,
+          top: msgs.scrollHeight,
           behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
         });
         setTimeout(syncConvJumps, 360);
