@@ -23,12 +23,14 @@ import (
 const upFrontBudget = 10 << 10
 
 type handover struct {
-	at      time.Time
-	kind    string
-	session string
-	pct     int
-	machine string // where the router runs, "" for the hub
-	worked  bool   // the router picked up the flush prompt
+	at         time.Time
+	kind       string
+	session    string
+	pct        int
+	machine    string // where the router runs, "" for the hub
+	worked     bool
+	switchKind string
+	completion uint64
 }
 
 func (sp *Super) handingOver() bool {
@@ -77,8 +79,11 @@ func (s *Server) claudeWindowFor(model string) int {
 func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, queued bool) {
 	a, alive := live[routerName]
 	sp.mu.Lock()
-	h := sp.handover
+	h, switchKind := sp.handover, sp.routerSwitch
 	if !alive || sp.dream != nil {
+		if !alive && switchKind != "" {
+			sp.cancelAgentSwitchLocked("原会话已离线或退出，请检查设备连接后再试。")
+		}
 		sp.routerUsage = ctxUsage{}
 		sp.mu.Unlock()
 		return
@@ -109,20 +114,30 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 	idle := a.Status == "idle" || a.Status == "done"
 	if h != nil {
 		sp.mu.Lock()
-		if a.Status == "working" {
+		if a.Status == "working" || (h.switchKind != "" && a.CompletionSeq > h.completion) {
 			h.worked = true
 		}
 		worked := h.worked
 		sp.mu.Unlock()
 		wait := time.Since(h.at)
-		if (worked && idle && wait > 5*time.Second) || (!worked && idle && wait > 90*time.Second) || wait > 5*time.Minute {
+		if h.switchKind != "" && (wait > 5*time.Minute || a.Session != h.session) {
+			sp.mu.Lock()
+			sp.cancelAgentSwitchLocked("没有等到原会话完成记忆交接，请查看终端后重试。")
+			sp.mu.Unlock()
+			return
+		}
+		autoExpired := h.switchKind == "" && ((!worked && idle && wait > 90*time.Second) || wait > 5*time.Minute)
+		if (worked && idle && wait > 5*time.Second) || autoExpired {
 			sp.finishHandover(ctx, h)
 		}
 		return
 	}
 	// Only between conversations: nothing queued, the last batch answered, and
 	// not right after a (re)start.
-	if at <= 0 || paused || !idle || queued || !asked.IsZero() || u.Pct() < at || time.Since(launched) < 5*time.Minute || a.Session == "" {
+	if paused || !idle || queued || !asked.IsZero() || a.Session == "" {
+		return
+	}
+	if switchKind == "" && (at <= 0 || u.Pct() < at || time.Since(launched) < 5*time.Minute) {
 		return
 	}
 	prompt := fmt.Sprintf(`[collie] Handover. Your context window is %d%% full, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
@@ -136,16 +151,28 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 		}
 		return ""
 	}())
+	if switchKind != "" {
+		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), "The human requested a different agent. Collie will start it", 1)
+	}
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
 	if err := sp.s.herdr.Prompt(ctx, sp.routerAgent(), prompt); err != nil {
 		log.Printf("handover prompt: %v", err)
+		if switchKind != "" {
+			sp.mu.Lock()
+			sp.cancelAgentSwitchLocked("无法把交接请求送到原会话，请查看终端后重试。")
+			sp.mu.Unlock()
+		}
 		return
 	}
 	sp.mu.Lock()
-	sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine}
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct()), "", "info")
+	sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine, switchKind: switchKind, completion: a.CompletionSeq}
+	msg := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
+	if switchKind != "" {
+		msg = "Collie 正在写入记忆，交接后切换到 " + agentNames[kinds[switchKind]]
+	}
+	sp.addEntryLocked("event", mainThread, msg, "", "info")
 	sp.mu.Unlock()
 }
 
@@ -155,6 +182,12 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 		Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
 	}
 	sp.s.rememberRouter(e)
+	if h.switchKind != "" {
+		sp.mu.Lock()
+		sp.selectAgentLocked(h.switchKind)
+		sp.routerSwitch = ""
+		sp.mu.Unlock()
+	}
 	if err := sp.RestartRouter(ctx); err != nil {
 		log.Printf("handover restart: %v", err)
 	}

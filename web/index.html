@@ -135,7 +135,10 @@
         <button type="button" class="icon-btn sidebar-toggle" aria-controls="session-sidebar" aria-expanded="true" aria-label="收起会话列表" title="收起会话列表"></button>
         <button type="button" class="icon-btn back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
         <div class="d-title">
-          <div class="d-name">Collie <span class="kind" id="router-kind"></span><span class="router-where" id="router-where" hidden></span></div>
+          <div class="d-name">Collie <span class="menu-wrap router-agent-wrap">
+            <button type="button" class="kind" id="router-kind" data-menu="router-agent-menu" aria-expanded="false" aria-controls="router-agent-menu" aria-label="切换 Collie 的 Agent"></button>
+            <span class="menu" id="router-agent-menu" hidden></span>
+          </span><span class="router-where" id="router-where" hidden></span></div>
           <div class="d-meta"><span class="status" id="router-status"></span><span class="muted" id="router-model"></span><span class="muted" id="router-queue"></span><span class="muted ctx" id="router-ctx"></span></div>
         </div>
         <div class="hdr-slots" id="collie-hdr-slots" data-hdr-slots hidden></div>
@@ -515,6 +518,7 @@
       </div>
     </header>
     <p class="muted mono" id="fv-path"></p>
+    <p class="fv-return muted" id="fv-return" hidden></p>
     <div class="fv-body" id="fv-body"></div>
     </div>
   </aside>

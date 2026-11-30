@@ -285,6 +285,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		if e.Role == "collie" {
 			sp.routerRetries = 0
+			sp.routerProblem = ""
 			sp.mu.Unlock()
 			return
 		}
@@ -339,12 +340,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 				return // same failure again; one notice is enough
 			}
 		}
+		sp.routerProblem = "Agent 的请求连续失败。可以检查登录、额度和网络，或换一个 Agent。"
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
 		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
+	sp.routerProblem = ""
 	sp.mu.Unlock()
 }
 

@@ -3376,3 +3376,31 @@ select.picked { display: none; }
   .inbox-filter-rail[data-overflow] > .inbox-filter-arrow { display: none; }
   .inbox-filter-rail .inbox-chip { height: 44px; gap: 4px; padding: 0 9px; font-size: var(--btn-fs); }
 }
+
+/* Collie agent picker and recovery use the existing menu, button and empty-state styles. */
+.d-name > .router-agent-wrap:first-child { flex: none; overflow: visible; }
+#router-kind { background: var(--bg); min-block-size: 24px; }
+#router-agent-menu { left: 0; right: auto; min-inline-size: 180px; }
+.router-agent-menu-title { display: block; padding: 8px 10px 4px; color: var(--t-meta); font-size: var(--fs-small); }
+#router-agent-menu button, .router-first-agents button { display: flex; align-items: center; gap: 8px; }
+#router-agent-menu small, .router-first-agents small { margin-inline-start: auto; color: var(--t-meta); }
+.router-agent-glyph { display: inline-grid; place-items: center; }
+.router-agent-glyph svg { inline-size: 16px; block-size: 16px; }
+.router-recovery { text-align: start; margin: 12px 0 16px; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); }
+.router-recovery.needs-recovery { border-inline-start: 3px solid var(--attn); }
+.router-recovery p, .hello .router-recovery p { margin: 4px 0 10px; color: var(--t-desc); }
+.router-recovery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.router-first-agents { margin-bottom: 8px; }
+.router-first-agents button:disabled { opacity: 0.55; }
+.fv-return { margin: 0; padding: 6px 16px; border-bottom: var(--bw) solid var(--line); font-size: var(--fs-small); }
+#file-view[data-file-parent] .fv-back { display: inline-grid; }
+.file-candidates { margin: 12px 0; }
+.file-candidates button { overflow-wrap: anywhere; }
+.file-candidates small { display: block; color: var(--t-meta); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .router-first-agents { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .router-first-agents button { flex-direction: column; gap: 2px; padding-inline: 4px; }
+  .router-first-agents small { margin-inline-start: 0; }
+  .hello:has(.router-first-agents) > img { width: 42px; height: 42px; }
+  .hello:has(.router-first-agents) > h3 { margin-top: 8px; }
+}

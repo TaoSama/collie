@@ -2829,6 +2829,35 @@
     renderSuperMain(opts);
     renderRun();
   }
+  function routerAgentChoices(r, includeCurrent = false) {
+    const machine = (state.machines || []).find((m) => (m.id || "") === (r.machine || ""));
+    return AGENT_KINDS.map(([kind, label]) => {
+      const current = kind === shortKind(r.kind);
+      const installed = Array.isArray(machine?.agents) ? machine.agents.includes(kind) : null;
+      const unavailable = machine?.online === false || installed === false;
+      const note = current ? "当前" : unavailable ? (machine?.online === false ? "电脑离线" : "未安装") : installed ? "已安装" : "";
+      return `<button type="button" data-router-agent="${kind}" ${unavailable || (current && !includeCurrent) || r.switch_to ? "disabled" : ""}>
+        <span class="router-agent-glyph">${GLYPHS[kind]}</span><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ""}
+      </button>`;
+    }).join("");
+  }
+  function renderRouterRecovery(r, empty = false) {
+    if (!empty && !r.problem) return "";
+    const label = AGENT_KINDS.find(([kind]) => kind === shortKind(r.kind))?.[1] || "Agent";
+    const place = machineName(r.machine || "");
+    const lead = r.problem || (r.alive ? `${label} 已启动，可以直接发消息。` : `Collie 会在 ${place} 用 ${label} 回复。先检查环境，或选一个已安装的 Agent 启动。`);
+    return `<section class="router-recovery${r.problem ? " needs-recovery" : ""}">
+      <strong>${r.problem ? "恢复 Collie" : "开始对话"}</strong>
+      <p>${esc(lead)}</p>
+      ${empty && !r.alive ? `<div class="ideas router-first-agents">${routerAgentChoices(r, true)}</div>` : ""}
+      <div class="router-recovery-actions">
+        ${r.problem ? `<button type="button" class="btn small" data-act="router-restart">重试启动</button>
+        <button type="button" class="btn small" data-act="router-open">查看终端</button>` : ""}
+        <a class="btn small ghost" href="#/devices">检查设备</a>
+        <a class="btn small ghost" href="#/auto" data-auto-tab="settings">Agent 设置</a>
+      </div>
+    </section>`;
+  }
   const crewStrip = $("#crew");
   function syncCrewOverflow() {
     const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
@@ -2853,7 +2882,11 @@
     const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
-    $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
+    const kindButton = $("#router-kind"), kindMenu = $("#router-agent-menu");
+    const label = AGENT_KINDS.find(([kind]) => kind === shortKind(r.kind))?.[1] || "Agent";
+    kindButton.textContent = label + " ⌄";
+    const choices = `<span class="router-agent-menu-title">Collie 的 Agent</span>${routerAgentChoices(r)}`;
+    if (kindMenu._html !== choices) kindMenu.innerHTML = kindMenu._html = choices;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
@@ -2865,7 +2898,7 @@
     }
     const st = $("#router-status");
     st.className = "status " + collieDot(r.status);
-    st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? "在收尾" : collieStatus(r.status))}`;
+    st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.switch_to ? "等待交接" : r.replied ? "在收尾" : collieStatus(r.status))}`;
     // While Collie is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
     const busy = r.replied ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
@@ -2907,7 +2940,7 @@
       html = `<div class="hello"><img src="/icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
         <p>把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。</p>
-        <div class="ideas">
+        ${renderRouterRecovery(r, true)}<div class="ideas">
           <button data-idea="看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。">并行检查三个项目的测试</button>
           <button data-idea="每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。">每天 9 点汇报进展</button>
           <button data-idea="以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。">把 GitHub 评论变成任务</button>
@@ -3008,6 +3041,7 @@
         }
       }
     }
+    if (r.problem && (sup.entries.length || pendingSays.length)) html += renderRouterRecovery(r);
     // Everything waiting on the human, in one place, answerable right here.
     const needs = state.agents.filter((a) => a.status === "blocked");
     if (needs.length) {
@@ -10027,7 +10061,7 @@
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${userText(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top, rich: true })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top, rich: true, relativeFiles: el.id === "thread" || el.id === "x-thread" })}</div>`;
         cut();
         i++;
       }
@@ -10243,13 +10277,17 @@
     const ext = String(p || "").split(".").pop().toLowerCase();
     return IMG_TYPE[ext] || "image/" + ext;
   };
-  function fileContextMachine() {
+  function fileContextSession() {
     let v;
     if (view === "pane") v = find(current);
     if (view === "ext") {
       const id = extCur || "";
       v = id.startsWith("h:") ? hist.find((h) => h.id === id.slice(2)) : ext.find((x) => x.id === id);
     }
+    return v;
+  }
+  function fileContextMachine() {
+    const v = fileContextSession();
     if (v) return v.machine || (v.hub ? "!" + v.hub : "");
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
@@ -10549,7 +10587,28 @@
     frame.src = "html-viewer.html";
     body.replaceChildren(frame);
   }
-  async function openFile(path, fromHistory = false, { machine, origin, relative = false, scrollTop = 0 } = {}) {
+  function nestedFileOptions(source, extra = {}) {
+    const scrollTop = $("#fv-body").scrollTop;
+    history.replaceState({ ...history.state, file: { ...fileEntry, scrollTop } }, "");
+    return { machine: source.machine, origin: feedbackOrigin, relative: true,
+      parent: $("#fv-name").textContent, ...extra };
+  }
+  async function locateWorkspaceFile(workspace, rel, machine) {
+    const q = new URLSearchParams({ workspace, rel, machine: machine || "" });
+    const result = await api("/api/file/candidates?" + q, { hub: hubOf(machine || "") || false });
+    return result.candidates || [];
+  }
+  function renderFileCandidates(body, rel, paths) {
+    const options = paths.map((p) => {
+      const repo = p.slice(0, -(rel.length + 1)).split("/").pop();
+      return `<button type="button" data-file-candidate="${esc(p)}" title="${esc(p)}">
+        <strong>${esc(repo)}</strong><small>${esc(rel)}</small>
+      </button>`;
+    }).join("");
+    body.innerHTML = `<p class="fv-note">在工作区找到 ${paths.length} 个 <code>${esc(rel)}</code>，选一个仓库打开。</p>
+      <div class="ideas file-candidates">${options}</div>`;
+  }
+  async function openFile(path, fromHistory = false, { machine, origin, relative = false, scrollTop = 0, workspace, rel, parent } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
     const body = $("#fv-body"), seq = ++fileSeq;
@@ -10566,11 +10625,23 @@
     $("#fv-name").textContent = path.split("/").pop();
     $("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    showFilePane(path, fromHistory, { machine, origin, relative });
+    showFilePane(path, fromHistory, { machine, origin, relative, workspace, rel, parent });
     const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : fileTries();
     let f = null;
     try {
       f = await findFile(path, tries, { sameMachine });
+      if (!f && workspace && rel) {
+        const candidates = await locateWorkspaceFile(workspace, rel, initMachine);
+        if (seq !== fileSeq) return;
+        if (candidates.length === 1) {
+          path = candidates[0];
+          f = await findFile(path, [initMachine || ""], { sameMachine: true });
+        } else if (candidates.length > 1) {
+          syncFileBar("fv", {});
+          renderFileCandidates(body, rel, candidates);
+          return;
+        }
+      }
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
@@ -11805,17 +11876,23 @@
     if (a) {
       e.preventDefault();
       if (a.dataset.relativeFile) {
-        const wide = !!a.closest("#rv-body"), source = wide ? rvCur : fvCur;
-        if (!source) return;
+        const wide = !!a.closest("#rv-body"), inline = !!a.closest("#fv-body");
+        const source = wide ? rvCur : inline ? fvCur : null;
+        if (!source) {
+          const cwd = fileContextSession()?.cwd;
+          if (cwd) openFile(relativeFilePath(cwd.replace(/\/$/, "") + "/.", a.dataset.relativeFile), false, {
+            machine: fileContextMachine(), relative: true, workspace: cwd,
+            rel: a.dataset.relativeFile.replace(/^\.\//, ""),
+          });
+          return;
+        }
         const path = relativeFilePath(source.path, a.dataset.relativeFile);
         if (wide) {
           captureViewScroll();
           location.hash = wideFileHash(path, source.machine, wideFeedback.from ? wideFeedback : null, true);
         } else {
-          history.replaceState({ ...history.state, file: {
-            ...fileEntry, machine: source.machine, scrollTop: $("#fv-body").scrollTop,
-          } }, "");
-          openFile(path, false, { machine: source.machine, origin: feedbackOrigin, relative: true });
+          const workspace = source.path.slice(0, source.path.lastIndexOf("/")) || "/";
+          openFile(path, false, nestedFileOptions(source, { workspace, rel: a.dataset.relativeFile.replace(/^\.\//, "") }));
         }
         return;
       }
@@ -11829,7 +11906,12 @@
         location.hash = wideFileHash(path, rvCur?.machine, wideFeedback.from ? wideFeedback : null);
         return;
       }
-      openFile(path, false, { origin: a.closest("#run-thread") && runOpen ? "run:" + runOpen.root : undefined });
+      if (a.closest("#fv-body") && fvCur) {
+        openFile(path, false, nestedFileOptions(fvCur));
+        return;
+      }
+      const run = a.closest("#run-thread") && runOpen;
+      openFile(path, false, { origin: run ? "run:" + runOpen.root : undefined, parent: run ? "任务对话" : undefined });
       return;
     }
     const wideImg = e.target.closest(".rv-img img[data-wide-img]");
@@ -11856,19 +11938,23 @@
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, origin, relative } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, workspace, rel, parent } = {}) {
     clearTimeout(paneTimer);
+    const from = $("#fv-return");
+    from.textContent = parent ? `返回 ${parent}` : "";
+    from.hidden = !parent;
+    pane.toggleAttribute("data-file-parent", !!parent);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
-    fileEntry = { path, machine, origin, relative, start };
+    fileEntry = { path, machine, origin, relative, workspace, rel, parent, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else layerStep({ file: fileEntry });
       fileIdx = navCur; fileShut = -1;
     }
-    if (!roomFor("file", 360)) dismissRun();
+    if (!roomFor("file", 360) && !origin?.startsWith("run:")) dismissRun();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
@@ -11917,6 +12003,8 @@
   pane.addEventListener("click", (e) => {
     const button = e.target.closest("[data-fv-close]");
     if (button) dismissFile(button.classList.contains("fv-back"));
+    const candidate = e.target.closest("[data-file-candidate]");
+    if (candidate && fileEntry) openFile(candidate.dataset.fileCandidate, false, nestedFileOptions(fileEntry));
   });
   document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
   let fileDragW = 0;
@@ -12932,6 +13020,40 @@
     const opener = e.target.closest("[data-menu]");
     $$(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
     if (opener) { const m = $("#" + opener.dataset.menu); m.hidden = !m.hidden; }
+    $("#router-kind").setAttribute("aria-expanded", String(!$("#router-agent-menu").hidden));
+  });
+  document.addEventListener("keydown", (e) => {
+    const menu = $("#router-agent-menu");
+    if (e.key !== "Escape" || menu.hidden) return;
+    menu.hidden = true;
+    $("#router-kind").setAttribute("aria-expanded", "false");
+    $("#router-kind").focus();
+  });
+  document.addEventListener("click", async (e) => {
+    if (e.target.closest(".router-recovery a[data-auto-tab]")) {
+      autoTab = "settings";
+      store.set("autoTab", autoTab);
+    }
+    const choice = e.target.closest("[data-router-agent]");
+    if (!choice || choice.disabled) return;
+    const kind = choice.dataset.routerAgent;
+    const label = AGENT_KINDS.find(([id]) => id === kind)?.[1];
+    if (!label) return;
+    const r = sup.router || {};
+    const confirm = r.alive ? "交接并切换" : "启动";
+    if (!await ask({
+      title: r.alive ? `切换到 ${label}？` : `用 ${label} 启动 Collie？`,
+      text: r.alive
+        ? "当前会话先把要记住的事写入记忆，再用所选 Agent 开新会话。旧对话仍可翻看。新 Agent 使用默认模型。"
+        : "新的会话会读取这台 Collie 已有的记忆。",
+      ok: confirm,
+    })) return;
+    try {
+      const result = await api("/api/super/router/switch-agent", { body: { kind, confirm: true } });
+      toast(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
+    } catch (err) {
+      toast(err.message, "attn");
+    }
   });
 
   document.addEventListener("click", async (e) => {

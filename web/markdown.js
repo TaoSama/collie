@@ -407,6 +407,10 @@
               if (cleanP && !externalContent) {
                 const ep = esc(cleanP);
                 scanned += keep(`<a ${fileLinkAttrs(cleanP, ep, "打开这个文件")}><code class="code-link"${chip}>${c}</code></a>`);
+              } else if (relativeFiles && !externalContent &&
+                  /^(?:\.\.?\/|[\w.\-]+\/)[\w.\-/]+\.[a-z][a-z0-9]*(?:(?:#L|:)\d+)?$/i.test(raw)) {
+                const rel = relativeFileTarget(raw.replace(/(?:#L|:)\d+$/i, ""));
+                scanned += keep(`<a class="fpath" href="#" data-relative-file="${esc(rel)}"><code class="code-link"${chip}>${c}</code></a>`);
               } else if (isPureHttpUrl(raw)) {
                 const eu = esc(raw);
                 scanned += keep(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}"><code class="code-link"${chip}>${c}</code></a>`);

@@ -40,6 +40,8 @@ type Super struct {
 	routerRetries   int       // turns in a row that ended on an API error, each retried
 	routerNudged    bool      // the watchdog interrupted this turn once already
 	routerFails     int       // Router launches in a row that failed, each retried by a later tick
+	routerSwitch    string
+	routerProblem   string
 	routerFailTold  bool      // the human heard about this run of failures
 	dreamFailAt     time.Time // the last dream that failed; the next waits a while
 	routerUsage     ctxUsage

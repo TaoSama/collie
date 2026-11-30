@@ -63,6 +63,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
+	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)
@@ -76,12 +77,14 @@ type routerView struct {
 	PaneID string `json:"pane_id,omitempty"`
 	Kind   string `json:"kind"`
 	// How full its context is (percent), and when it rotates to a fresh session.
-	Context  int  `json:"context,omitempty"`
-	Used     int  `json:"used,omitempty"`   // tokens in its window now
-	Window   int  `json:"window,omitempty"` // of how many
-	RotateAt int  `json:"rotate_at"`
-	Handover bool `json:"handover,omitempty"`
-	Dreaming bool `json:"dreaming,omitempty"`
+	Context  int    `json:"context,omitempty"`
+	Used     int    `json:"used,omitempty"`   // tokens in its window now
+	Window   int    `json:"window,omitempty"` // of how many
+	RotateAt int    `json:"rotate_at"`
+	Handover bool   `json:"handover,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+	SwitchTo string `json:"switch_to,omitempty"`
+	Dreaming bool   `json:"dreaming,omitempty"`
 	// It has already replied this turn, and is only wrapping up (memory…).
 	Replied bool `json:"replied,omitempty"`
 	// The model and effort it runs with ("" = the agent's own default), and
@@ -186,6 +189,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
 	v.Router.RotateAt, v.Router.Handover = sp.rotateAtLocked(), sp.handover != nil
 	v.Router.Dreaming = sp.dream != nil
+	v.Router.Problem, v.Router.SwitchTo = sp.routerProblem, sp.routerSwitch
 	st := sp.st.Settings
 	v.Router.Model, v.Router.Effort = st.RouterModel, st.RouterEffort
 	v.Router.Machine, v.Router.Alias = st.RouterMachine, st.RouterAlias
