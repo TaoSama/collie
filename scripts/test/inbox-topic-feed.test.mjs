@@ -193,6 +193,8 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         }
       });
       const page = await context.newPage();
+      const cdp = await context.newCDPSession(page);
+      const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
       await page.goto(origin + "/#/auto");
       const closeConversation = () => page.getByRole("button", { name: "返回会话列表", exact: true }).tap();
       const holdList = async () => {
@@ -446,6 +448,29 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await plainFeed.locator('[data-msg-id="plain-0"]').waitFor({ state: "attached" });
       assert.ok(Math.abs(await shortOffset() - originalOffset) < 1, "paging a short history preserves its message anchor");
       if (screenshots) await page.screenshot({ path: join(screenshots, "history-short-page-anchor-mobile.png") });
+      const tailSize = () => plainFeed.evaluate((el) => parseFloat(el.style.getPropertyValue("--inbox-history-tail")) || 0);
+      const initialTail = await tailSize();
+      assert.ok(initialTail > 0, "paging reserves space to keep the original anchor");
+      await latestJump.waitFor({ state: "hidden", timeout: 3000 });
+      const shortViewport = await plainFeed.boundingBox();
+      await page.mouse.move(shortViewport.x + shortViewport.width / 2, shortViewport.y + shortViewport.height / 2);
+      await page.mouse.wheel(0, -initialTail - 160);
+      await latestJump.waitFor({ timeout: 3000 });
+      assert.equal(await tailSize(), initialTail, "scrolling into older messages keeps the available space");
+      const x = shortViewport.x + shortViewport.width / 2;
+      const y = shortViewport.y + shortViewport.height * .8;
+      await touch("touchStart", [{ x, y }]);
+      for (let step = 1; step <= 8; step++) {
+        await touch("touchMove", [{ x, y: y - step * shortViewport.height * .075 }]);
+      }
+      await touch("touchEnd", []);
+      await page.waitForFunction(() => {
+        const list = document.querySelector(".conv-msgs");
+        return !list.style.getPropertyValue("--inbox-history-tail") &&
+          list.scrollHeight - list.clientHeight - list.scrollTop <= 1;
+      }, undefined, { timeout: 3000 });
+      await latestJump.waitFor({ state: "hidden", timeout: 3000 });
+      if (screenshots) await page.screenshot({ path: join(screenshots, "history-short-page-bottom-mobile.png") });
 
       await closeConversation();
       await page.getByText("示例分页群").tap();
@@ -548,10 +573,8 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.getByRole("dialog").getByRole("button", { name: "取消" }).tap();
 
       const preview = subscribed.locator(".lark-topic-content");
-      const cdp = await context.newCDPSession(page);
       const box = await preview.boundingBox();
       const point = { x: Math.round(box.x + box.width / 2), y: Math.round(box.y + box.height / 2) };
-      const touch = (type, touchPoints) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints });
       await touch("touchStart", [point]);
       await touch("touchMove", [{ ...point, x: point.x + 45 }]);
       await touch("touchEnd", []);
