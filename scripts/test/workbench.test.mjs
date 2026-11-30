@@ -291,7 +291,7 @@ test("workbench separates domain overview from module settings and keeps all con
   const nodes = {
     "#v-wb": makeEl("v-wb"), "#wb-name": makeEl("wb-name"), "#wb-meta": makeEl("wb-meta"),
     "#wb-acts": makeEl("wb-acts"), "#wb-nav": makeEl("wb-nav"), "#wb-main": makeEl("wb-main"),
-    "#wb-edit": makeEl("wb-edit"),
+    "#wb-edit": makeEl("wb-edit"), "#wb-side-foot": makeEl("wb-side-foot"),
   };
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {}, collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
@@ -319,6 +319,7 @@ test("workbench separates domain overview from module settings and keeps all con
   const nav = nodes["#wb-nav"].innerHTML;
   assert.match(nav, /<h2>收藏<\/h2>[\s\S]*网关[\s\S]*<h2>Collie<\/h2>[\s\S]*收件箱/);
   assert.match(nav, /class="wb-dot err" title="快照失败"/);
+  assert.match(nodes["#wb-side-foot"].innerHTML, /设置[\s\S]*<button[^>]*data-wb-switch[^>]*>[\s\S]*data-ico="command"[\s\S]*快捷键/);
 
   await wb.open("_/modules");
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);

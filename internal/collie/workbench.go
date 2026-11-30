@@ -128,6 +128,8 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 		if err := json.Unmarshal([]byte(raw), &wb.cfg); err != nil {
 			log.Printf("workbench: parse: %v", err)
 			wb.cfg = defaultWBConfig()
+		} else if err := wb.migrateDefaultLayout(); err != nil {
+			log.Printf("workbench: migrate default layout: %v", err)
 		}
 	}
 	return wb
@@ -136,6 +138,14 @@ func newWorkbench(db *sql.DB, home, routerDir string) *workbench {
 // defaultWBConfig is a new workbench: shortcuts to Collie's own pages, so it
 // is useful before anything is pinned.
 func defaultWBConfig() wbConfig {
+	c := legacyDefaultWBConfig()
+	c.Groups[1].Title = "工作"
+	c.Modules = c.Modules[1:]
+	return c
+}
+
+// Keep the previous defaults so migration never matches a customized layout.
+func legacyDefaultWBConfig() wbConfig {
 	link := func(id, title, icon, target string) WBModule {
 		return WBModule{ID: id, Title: title, Icon: icon, Group: "collie", Kind: wbKindLink, URL: target, Share: wbShareOff}
 	}
@@ -148,6 +158,23 @@ func defaultWBConfig() wbConfig {
 			link("machines", "电脑", "", "devices:machines"),
 		},
 	}
+}
+
+func (wb *workbench) migrateDefaultLayout() error {
+	old := legacyDefaultWBConfig()
+	if !slices.Equal(wb.cfg.Groups, old.Groups) || !slices.Equal(wb.cfg.Modules, old.Modules) {
+		return nil
+	}
+	next := defaultWBConfig()
+	b, err := json.Marshal(next)
+	if err != nil {
+		return err
+	}
+	if _, err := wb.db.Exec(`UPDATE kv SET v=? WHERE k=?`, string(b), wbKV); err != nil {
+		return err
+	}
+	wb.cfg = next
+	return nil
 }
 
 func (wb *workbench) config() wbConfig {
