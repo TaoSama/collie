@@ -67,6 +67,6 @@ api "/api/devices/$DEV_ID/delete" POST   # 期望 {"ok":true}
 - **不能按名字删**。自动化浏览器和人的浏览器可能同名（比如都叫「Mac · Chrome」），按名字删曾经误删过人正在用的设备。
 - 删完再列一遍设备，和 `/tmp/collie-verify-devices.before` 一致才算干净。
 
-**清理本机**：关掉浏览器上下文，删掉 `/tmp/collie-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图保留到报告发出。
+**清理本机**：关掉浏览器上下文，删掉 `/tmp/collie-verify-devices.*` 和私钥临时文件，关掉 SSH 主连接。截图留在 `~/Workspaces/collie-research/<任务>/`，不随本次清理删除。
 
 报告写：验了哪几项、每项结论和对应截图路径、删掉的 `DEV_ID`、关掉的测试会话和 workspace。
