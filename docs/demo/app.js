@@ -3983,7 +3983,7 @@
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
   let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
   let botWizard = null;
-  const botPersonal = new Map();
+  const botPersonal = new Map(), botAgents = new Map();
   let signupAvatar = null;
   const inboxDetails = new Map();
   let inboxOlder = null;
@@ -4654,7 +4654,7 @@
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
       resumeLogin();
-      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-ext-proxy]:focus, #auto-body .lark-bot-runtime.dirty") ||
+      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-bot-agent].dirty, #auto-body [data-ext-proxy]:focus, #auto-body .lark-bot-runtime.dirty") ||
           (botWizard && $("#imgedit[open]"))) return;
       drawAuto(autoData[sources[0]], rest);
     };
@@ -4824,7 +4824,7 @@
       // picker open, is left alone.
       const sub = hooksSub();
       const newPage = body._sub !== sub;
-      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus") || botWizard && $("#imgedit[open]"))) { if (restore) restoreSimpleScroll(body, restore); return; }
+      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || botWizard && $("#imgedit[open]"))) { if (restore) restoreSimpleScroll(body, restore); return; }
       const ext = autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
       const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
       const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
@@ -4834,6 +4834,7 @@
         botID: match?.[1] || "",
         botWizard: match ? botWizard : null,
         personal: bot ? { [bot.id]: botPersonal.get(bot.id)?.data } : null,
+        botAgentHTML: bot ? () => botAgentHTML(bot, v) : null,
         personalAvailable: !!(personalView?.setting.enabled && personalView.proc?.state === "running" && personalView.status?.state === "ok"
           && personalView.status.account_id && personalView.manifest.contributes?.connector?.capabilities?.includes("bot_dm_text")),
         extLoading: !ext && !autoErr.ext,
@@ -4860,7 +4861,8 @@
       } else {
         if (id && signupAvatar?.id === id) hState.signupAvatarPreview = signupAvatar.preview;
         if (bot && (!narrow() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") refreshBotPersonal(bot.id);
-        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal]
+        if (bot?.binding?.id && (!narrow() || match[1]) && bot.state === "ok") refreshBotAgent(bot);
+        const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && botAgents.get(bot.id)?.data]
           : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
           : sub === "markets" ? [autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
           : sub === "webhooks" ? [r || null, hState.settingsErr]
@@ -4876,6 +4878,8 @@
           : collieExt.hooksList(ext, autoData.inbox, autoData.markets, hState);
         if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
         body.querySelector(".lark-bot-wizard")?.showModal();
+        const agentForm = body.querySelector("[data-bot-agent]");
+        if (agentForm) bindAgentSettings(agentForm, "worker");
         if (match && newPage && narrow() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
       }
       body._sub = sub;
@@ -5326,18 +5330,20 @@
   function bindSettings(form) {
     if (!form || form._bound) return;
     form._bound = true;
-    for (const who of ["router", "worker"]) {
-      fillModels(form, who);
-      fillAliases(form, who);
-      form[who + "_kind"].addEventListener("change", () => {
-        form[who + "_model"].value = ""; form[who + "_effort"].value = "";
-        fillAliases(form, who);
-        fillModels(form, who);
-      });
-      form[who + "_alias"].addEventListener("change", () => { pickAlias(form, who); showRouterArgs(form); });
-      form[who + "_machine"]?.addEventListener("change", () => { fillModels(form, who); fillAliases(form, who); });
-    }
+    for (const who of ["router", "worker"]) bindAgentSettings(form, who);
     renderAliasList();
+  }
+  function bindAgentSettings(form, who) {
+    fillModels(form, who);
+    fillAliases(form, who);
+    form[who + "_kind"].addEventListener("change", () => {
+      const model = form[who + "_model"], effort = form[who + "_effort"];
+      model.dataset.value = effort.dataset.value = "";
+      fillAliases(form, who);
+      fillModels(form, who);
+    });
+    form[who + "_alias"].addEventListener("change", () => { pickAlias(form, who); showRouterArgs(form); });
+    form[who + "_machine"]?.addEventListener("change", () => { fillModels(form, who); fillAliases(form, who); });
   }
   // Every alias found, by the rc file it came from.
   async function renderAliasList(fresh) {
@@ -5361,21 +5367,43 @@
       || `<p class="muted alias-empty">没在任何电脑的 shell 配置里找到启动 claude、codex 或 agy 的 alias。</p>`);
   }
 
+  const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
+  const modelPick = (who, model, effort, alias) => `
+        <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
+        <label>模型<select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
+        <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
+  const many = (cur) => machineChoices(cur || "").length > 1;
+  const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${machineOptions(machineChoices(cur || ""), cur || "")}</select>`;
+  function agentKindHTML(who, kind, title) {
+    return `<label>Agent<select name="${who}_kind" data-title="${title}">${kindOpts(kind)}</select></label>`;
+  }
+  function workerAgentFields(s, { showMachine = many(s.worker_machine), machineTitle = "派活默认在哪台电脑" } = {}) {
+    return `<div class="set-grid four">
+        ${agentKindHTML("worker", s.worker_kind, "Agent")}
+        ${modelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
+      </div>
+      <div class="set-grid three">
+        ${showMachine ? `<label>电脑${machinePick("worker_machine", s.worker_machine, machineTitle)}</label>` : ""}
+        <label class="${showMachine ? "span2" : "span3"}">目录<input name="worker_cwd" class="mono" value="${esc(tilde(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+      </div>`;
+  }
+  function workerAgentValues(f, cur) {
+    return {
+      worker_kind: f.worker_kind.value, worker_alias: f.worker_alias.value,
+      worker_model: f.worker_model.value === "__custom" ? "" : f.worker_model.value,
+      worker_effort: f.worker_effort.value, worker_cwd: f.worker_cwd.value,
+      worker_machine: f.worker_machine ? f.worker_machine.value : (cur.worker_machine || ""),
+    };
+  }
+
   function settingsHTML(r) {
     const s = r.settings;
-    const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
-    const modelPick = (who, model, effort, alias) => `
-          <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
-          <label>模型<select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
-          <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
-    const many = (cur) => machineChoices(cur || "").length > 1;
-    const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${machineOptions(machineChoices(cur || ""), cur || "")}</select>`;
     setTimeout(() => bindSettings($("#settings-form")));
     return `<form class="settings" id="settings-form">
       <section class="card set-sec">
         <header><h4>${ico("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${esc(tilde(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
         <div class="set-grid four">
-          <label>Agent<select name="router_kind" data-title="Collie 自己用的 agent">${kindOpts(s.router_kind)}</select></label>
+          ${agentKindHTML("router", s.router_kind, "Collie 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
         ${many(s.router_machine) ? `<div class="set-grid three"><label>电脑${machinePick("router_machine", s.router_machine, "Collie 自己在哪台电脑上运行")}<small>hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去</small></label></div>` : ""}
@@ -5386,14 +5414,7 @@
 
       <section class="card set-sec">
         <header><h4>${ico("send")}派活默认</h4><p>Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。</p></header>
-        <div class="set-grid four">
-          <label>Agent<select name="worker_kind" data-title="派活默认用">${kindOpts(s.worker_kind)}</select></label>
-          ${modelPick("worker", s.worker_model, s.worker_effort, s.worker_alias)}
-        </div>
-        <div class="set-grid three">
-          ${many(s.worker_machine) ? `<label>电脑${machinePick("worker_machine", s.worker_machine, "派活默认在哪台电脑")}</label>` : ""}
-          <label class="${many(s.worker_machine) ? "span2" : "span3"}">目录<input name="worker_cwd" class="mono" value="${esc(tilde(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
-        </div>
+        ${workerAgentFields(s)}
       </section>
 
       <section class="card set-sec">
@@ -5482,6 +5503,8 @@
           drawAuto(autoData.settings);
           extLoginStep("lark-bot", "");
         }
+      } else if (f.hasAttribute("data-bot-agent")) {
+        await saveBotAgent(f);
       } else if (f.hasAttribute("data-bot-personal-form")) {
         await setBotPersonal(f.dataset.botPersonalForm, "begin", f.conversation.value, f.querySelector("button"));
       } else if (f.id === "timer-form") {
@@ -5538,10 +5561,8 @@
           router_kind: f.router_kind.value, router_args: f.router_alias.value ? [] : f.router_args.value.split(/\s+/).filter(Boolean),
           router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
           router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
-          router_alias: f.router_alias.value, worker_alias: f.worker_alias.value,
-          worker_kind: f.worker_kind.value, worker_cwd: f.worker_cwd.value,
-          worker_model: f.worker_model.value === "__custom" ? "" : f.worker_model.value, worker_effort: f.worker_effort.value,
-          worker_machine: f.worker_machine ? f.worker_machine.value : (cur.worker_machine || ""),
+          router_alias: f.router_alias.value,
+          ...workerAgentValues(f, cur),
           reply_chars: +f.reply_chars.value, stall_minutes: +f.stall_minutes.value,
           rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
           notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
@@ -5763,6 +5784,68 @@
   // The 接入 page open: "" the list, ext/<id>, reply, markets or webhooks.
   const hooksSub = () => (current && current.startsWith("hooks/") ? current.slice(6) : "");
   const botSettingsOpen = () => view === "auto" && autoTab === "hooks" && /^ext\/lark-bot(?:\/|$)/.test(hooksSub());
+  const botAgentPath = "/api/ext/lark-bot/agent";
+  function refreshBotAgent(bot) {
+    const id = bot.id, binding = bot.binding.id;
+    if (botAgents.get(id)?.binding === binding) return;
+    const entry = { binding };
+    botAgents.set(id, entry);
+    api(`${botAgentPath}?bot_id=${encodeURIComponent(id)}`).then((data) => {
+      entry.data = data;
+    }, (err) => {
+      entry.data = { error: err.message };
+    }).finally(() => {
+      if (botSettingsOpen() && botAgents.get(id) === entry) drawAuto(autoData.settings);
+    });
+  }
+  function botAgentHTML(bot, view) {
+    const entry = botAgents.get(bot.id);
+    const data = entry?.binding === bot.binding?.id ? entry?.data : null;
+    const head = '<header><h4>专属 Agent</h4><p>启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。</p></header>';
+    if (!view.setting.enabled || view.proc?.state !== "running" || !bot.binding?.id || bot.state !== "ok") {
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">连接机器人后可配置。</p></section>`;
+    }
+    if (!data || data.error) {
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${esc(data?.error || "正在读取配置…")}</p>
+        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${esc(bot.id)}">重试</button></div>` : ""}</section>`;
+    }
+    return `<form class="set-sec lark-bot-agent" data-bot-agent="${esc(bot.id)}" data-binding="${esc(data.binding)}">
+      ${head}
+      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>为此机器人配置专属 Agent</label>
+      ${workerAgentFields(data, { showMachine: true, machineTitle: "Agent 在哪台电脑上运行" })}
+      <p class="ext-desc">目录和 Alias 用于本人私聊。群聊在与 Collie 不同的电脑上用独立目录和受限模式启动。</p>
+      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>提示 Agent 只访问工作目录
+        <small>这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。</small></span></label>
+      <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${esc(data.instructions || "")}</textarea></label>
+      <div class="form-actions"><button class="btn primary small">保存</button></div>
+    </form>`;
+  }
+  async function saveBotAgent(form) {
+    const button = form.querySelector('button[type="submit"], .form-actions button');
+    if (button.hasAttribute("aria-busy")) return;
+    const id = form.dataset.botAgent, entry = botAgents.get(id);
+    const body = {
+      ...workerAgentValues(form, entry?.data || {}),
+      bot_id: id, binding: form.dataset.binding, enabled: form.enabled.checked,
+      limit_to_cwd: form.limit_to_cwd.checked, instructions: form.instructions.value,
+    };
+    let editedWhileSaving = false;
+    const markEdited = () => { editedWhileSaving = true; };
+    form.addEventListener("input", markEdited);
+    busy(button, true, "保存中…");
+    try {
+      const data = await api(botAgentPath, { body });
+      if (entry && botAgents.get(id) === entry) entry.data = data;
+      if (!editedWhileSaving) {
+        form.classList.remove("dirty");
+        if (form.isConnected && botSettingsOpen()) drawAuto(autoData.settings);
+      }
+      toast("已保存专属 Agent 配置");
+    } finally {
+      form.removeEventListener("input", markEdited);
+      busy(button, false, "保存");
+    }
+  }
   const botPersonalPath = "/api/ext/lark-bot/personal";
   function refreshBotPersonal(id, fresh = false) {
     const prev = botPersonal.get(id);
@@ -6467,8 +6550,14 @@
 
   // A setting changed and not yet saved: the save button says so, and the
   // page is not redrawn under it.
+  $("#auto-body").addEventListener("click", (e) => {
+    const retry = e.target.closest("[data-bot-agent-retry]");
+    if (!retry) return;
+    botAgents.delete(retry.dataset.botAgentRetry);
+    drawAuto(autoData.settings);
+  });
   $("#auto-body").addEventListener("input", (e) => {
-    e.target.closest("[data-bot-profile]")?.classList.add("dirty");
+    e.target.closest("[data-bot-profile], [data-bot-agent]")?.classList.add("dirty");
     if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
     if (botWizard && e.target.closest("[data-bot-wizard-form]")) {
       const key = e.target.name || e.target.dataset.extConfig;

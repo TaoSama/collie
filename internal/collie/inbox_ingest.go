@@ -48,8 +48,14 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 	if deferToBot {
 		triggered = false
 	}
-	if c.Ext == larkBotID && !h.larkBotRequestAllowed(c, in) {
-		triggered = false
+	dedicated := c.Handler == handlerAgent
+	if c.Ext == larkBotID {
+		set := h.setting(larkBotID)
+		route := h.larkBotRoute(c, set)
+		dedicated = route.agent
+		if !h.larkBotRequestAllowed(c, in, set, route) {
+			triggered = false
+		}
 	}
 	if c.Handler == handlerAgent && triggered && reqAlias != "" {
 		if w, _ := splitFirstWord(request); w == aliasWord {
@@ -133,7 +139,7 @@ func (h *extHost) fileIncoming(m *ExtManifest, in incomingMsg) (InboxConv, *Trig
 				t.LarkText = larkText
 			}
 			t.Alias = reqAlias
-			h.prepareConvDeliveryLocked(c, topic, t)
+			h.prepareConvDeliveryLocked(c, topic, t, dedicated)
 			if err := sp.persistTriggerLocked(tx, t, th); err != nil {
 				return InboxConv{}, nil, fmt.Errorf("save message trigger: %w", err)
 			}

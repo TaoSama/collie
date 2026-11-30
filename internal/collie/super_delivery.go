@@ -209,9 +209,16 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		return larkDelivery{}, false, 0, false
 	}
 	if t := list[0]; t.Source == larkBotSource {
-		if sp.s.ext.larkBindingForThread(t.Thread) == nil || !sp.larkBotTargetLocked(t, target) ||
+		profile, accepted := sp.larkBotTargetProfileLocked(t, target)
+		if !accepted || sp.s.ext.larkBindingForThread(t.Thread) == nil ||
 			(t.WaitForConvWorker && sp.st.Workers[target].PaneID != pane) {
 			return larkDelivery{}, false, 0, false
+		}
+		if profile.Enabled {
+			lark.instructions = profile.Instructions
+			if profile.LimitToCwd {
+				lark.cwd = sp.st.Workers[target].Cwd
+			}
 		}
 	}
 	if !sp.beginDeliveryLocked(target, pane, list) {

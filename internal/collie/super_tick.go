@@ -174,11 +174,14 @@ func (sp *Super) tick(parent context.Context) {
 			sp.changed()
 			continue
 		}
+		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
+			sp.syncLarkBotRouteLocked(t)
+		}
 		if _, ok := sp.larkDeliveryLocked(t); !ok {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
-		if t.Source == larkBotSource && sp.s.ext.larkBindingForThread(t.Thread) == nil {
+		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) == nil {
 			continue // reconnect first so queued requests can be rechecked against the owner
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {

@@ -47,9 +47,9 @@ func TestWorkerTitleSettingsSaveAndLoad(t *testing.T) {
 	for _, tc := range cases {
 		res := call("POST", "/api/super/settings", map[string]any{
 			"settings": Settings{
-				RouterKind:  "claude",
-				WorkerKind:  "claude",
-				WorkerTitle: tc.in,
+				RouterKind:          "claude",
+				WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude"},
+				WorkerTitle:         tc.in,
 			},
 		})
 		if res.Code != 200 {

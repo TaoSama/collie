@@ -80,6 +80,7 @@ type Worker struct {
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.
 	Conv             string `json:"conv,omitempty"`
+	BotAgentLaunch   string `json:"bot_agent_launch,omitempty"`
 	ConvTrigger      string `json:"conv_trigger,omitempty"`
 	Restricted       bool   `json:"restricted,omitempty"`
 	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
@@ -174,23 +175,34 @@ type Policy struct {
 	Allow  []string `json:"allow,omitempty"`
 }
 
-type Settings struct {
-	RouterKind string   `json:"router_kind"`
-	RouterArgs []string `json:"router_args,omitempty"`
-	// RouterMachine: the computer Collie itself runs on, "" for the hub.
-	RouterMachine string `json:"router_machine,omitempty"`
-	// Model and thinking effort, "" for the agent's own default.
-	RouterModel   string `json:"router_model,omitempty"`
-	RouterEffort  string `json:"router_effort,omitempty"`
+// WorkerAgentSettings holds the launch options shared by worker settings and bot profiles.
+type WorkerAgentSettings struct {
 	WorkerModel   string `json:"worker_model,omitempty"`
 	WorkerEffort  string `json:"worker_effort,omitempty"`
 	WorkerKind    string `json:"worker_kind"`
 	WorkerCwd     string `json:"worker_cwd"`
 	WorkerMachine string `json:"worker_machine"`
+	WorkerAlias   string `json:"worker_alias,omitempty"`
+}
+
+func (s *WorkerAgentSettings) aliasOwnsModel() {
+	if s.WorkerAlias != "" {
+		s.WorkerModel = ""
+	}
+}
+
+type Settings struct {
+	WorkerAgentSettings
+	RouterKind string   `json:"router_kind"`
+	RouterArgs []string `json:"router_args,omitempty"`
+	// RouterMachine: the computer Collie itself runs on, "" for the hub.
+	RouterMachine string `json:"router_machine,omitempty"`
+	// Model and thinking effort, "" for the agent's own default.
+	RouterModel  string `json:"router_model,omitempty"`
+	RouterEffort string `json:"router_effort,omitempty"`
 	// A launcher alias in the shell of the computer it runs on, "" for the
 	// agent's own command: it brings the alias's endpoint, keys and model.
 	RouterAlias   string `json:"router_alias,omitempty"`
-	WorkerAlias   string `json:"worker_alias,omitempty"`
 	NotifyWebhook string `json:"notify_webhook,omitempty"`
 	// Also send them from the hub's lark-cli (its bot, to whoever is logged in).
 	NotifyLark   bool   `json:"notify_lark,omitempty"`
@@ -261,7 +273,7 @@ func defaultState() *State {
 			{Source: "webhook:*", Action: "candidate"},
 		},
 		Settings: Settings{
-			RouterKind: "claude", WorkerKind: "claude", WorkerCwd: "~",
+			RouterKind: "claude", WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerCwd: "~"},
 			NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
 			WorkerTitle: workerTitleTopic,
 		},

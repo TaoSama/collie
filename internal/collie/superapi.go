@@ -1361,9 +1361,7 @@ func (ns *Settings) aliasesOwnModels() {
 	if ns.RouterAlias != "" {
 		ns.RouterArgs, ns.RouterModel = nil, ""
 	}
-	if ns.WorkerAlias != "" {
-		ns.WorkerModel = ""
-	}
+	ns.WorkerAgentSettings.aliasOwnsModel()
 }
 
 // modelNameRe: model ids and effort names go onto a command line as one argument.

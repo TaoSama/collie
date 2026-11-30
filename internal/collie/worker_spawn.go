@@ -46,11 +46,12 @@ type SpawnSpec struct {
 	Kind, Cwd, Task, Thread, Name, By, Machine, Model, Effort string
 	// Alias launches it through one of the computer's shell aliases: nil for
 	// the default worker alias (which goes with the default kind), "" for none.
-	Alias      *string
-	Subscribe  bool
-	Resume     string
-	Conv       string // extension conversation whose first request is already queued
-	Restricted bool
+	Alias          *string
+	Subscribe      bool
+	Resume         string
+	Conv           string // extension conversation whose first request is already queued
+	Restricted     bool
+	BotAgentLaunch string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -68,6 +69,20 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
 		if err != nil {
 			return nil, nil, launchError("configuration", fmt.Errorf("prepare restricted worker directory: %w", err))
+		}
+	} else if spec.BotAgentLaunch != "" {
+		if m.Local {
+			dir, err = launchDir(m.Home, cwd)
+		} else {
+			dir, err = sp.s.remoteDir(m, cwd)
+		}
+		if err != nil {
+			if _, offline := sp.s.herdr.machine(machine); offline != nil {
+				return nil, nil, offline
+			}
+		}
+		if err != nil || dir != expandIn(m.Home, cwd) {
+			return nil, nil, launchError("configuration", fmt.Errorf("无法在 %s 上使用指定的工作目录 %q", m.Name, cwd))
 		}
 	} else {
 		if cwd == "" {
@@ -132,6 +147,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
+	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback
 	where := ""
 	if !m.Local {
@@ -185,7 +201,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	} else if spec.Alias != nil {
 		aliasName = *spec.Alias
 	}
-	if def && aliasName == sp.st.Settings.WorkerAlias {
+	if spec.BotAgentLaunch == "" && def && aliasName == sp.st.Settings.WorkerAlias {
 		if model == "" {
 			model = sp.st.Settings.WorkerModel
 		}
@@ -229,8 +245,17 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			// Reporting back is part of the job; don't make it a permission prompt.
 			args = append(args, "--allowedTools", strings.Join(collieAllow(bin), ","))
 		}
-		alias := sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
-		pane, ws, err := sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
+		var alias *LauncherAlias
+		var pane, ws string
+		var err error
+		if spec.BotAgentLaunch != "" && aliasName != "" {
+			alias, err = sp.s.aliasOn(ctx, m.ID, aliasName, kinds[kind])
+		} else {
+			alias = sp.launchAlias(ctx, m.ID, aliasName, kinds[kind], name)
+		}
+		if err == nil {
+			pane, ws, err = sp.s.startAgentAs(ctx, m.ID, kinds[kind], name, dir, name, alias, args)
+		}
 		if pane != "" {
 			sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
 		}

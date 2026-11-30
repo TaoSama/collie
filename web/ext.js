@@ -607,7 +607,7 @@
     const seg = (name, val, optsList) => `<div class="seg">${optsList.map(([v, l]) => `<button type="button" data-conv-set="${name}" data-v="${v}" class="${String(val) === String(v) ? "on" : ""}">${l}</button>`).join("")}</div>`;
     const href = c.worker ? workerHref(c.worker) : "";
     const worker = c.worker ? (href ? `<a href="${esc(href)}">${esc(c.worker)} →</a>` : esc(c.worker)) : "";
-    const subParts = [chName, kindName, c.on ? (c.handler === "agent" ? (c.worker || "专属 agent") : "Collie 处理") : ""].filter(Boolean);
+    const subParts = [chName, kindName, c.on ? (c.bot_agent || c.handler === "agent" ? (c.worker || "专属 agent") : "Collie 处理") : ""].filter(Boolean);
 
     const RUN_GAP = 5 * 60e3;
     const who = (m) => (!m.human && (m.ref || m.bot)) ? "ai" : m.mine ? "me" : m.sender || m.sender_name || "";
@@ -807,7 +807,7 @@
             <button type="button" class="switch" role="switch" aria-checked="${!!c.allow_dangerous}" aria-label="允许危险操作" aria-describedby="conv-danger-desc" data-conv-danger></button></div>
             <p class="ext-warn" id="conv-danger-desc">关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。</p>`
             : `<p class="ext-warn">任何人都能唤起时，专属 agent 在隔离目录里工作，但那不是沙箱：只对信任的群打开。</p>`) : ""}`}
-          <div class="conv-rule"><span class="tm-lab">交给</span>${seg("handler", c.handler, [["collie", "Collie"], ["agent", "专属 agent"]])}${c.handler === "agent" ? `<span class="muted">${worker || "第一次唤起时启动"}</span>` : ""}</div>` : ""}
+          <div class="conv-rule"><span class="tm-lab">交给</span>${c.bot_agent ? '<b>机器人专属 Agent</b>' : seg("handler", c.handler, [["collie", "Collie"], ["agent", "专属 agent"]])}${c.bot_agent || c.handler === "agent" ? `<span class="muted">${worker || "第一次唤起时启动"}</span>` : ""}</div>` : ""}
       </div>` : ""}
       ${outAlert}${sentBanner}
       <div class="conv-stage">

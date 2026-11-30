@@ -65,6 +65,7 @@ type extHost struct {
 	runs          map[string]*extRun
 	ctx           context.Context
 	githubWebhook githubWebhookState
+	botAgents     map[string]larkBotAgentSettings
 	larkBotViews  map[string][]extproto.BotStatus // last list per runtime computer, only for display
 
 	avatarBytes []byte
@@ -120,6 +121,7 @@ func newExtHost(s *Server, sp *Super, home string) *extHost {
 		h.sets[x.ID] = x
 	}
 	h.loadLarkBotViews()
+	h.loadBotAgents()
 	h.loadGitHubWebhook()
 	h.loadWechatAvatarLocked()
 	return h
