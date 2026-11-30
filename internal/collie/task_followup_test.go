@@ -40,7 +40,7 @@ func TestTaskFollowupMilestonesAndTwoUnproductiveChecks(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	now := time.Now()
 	task := changeTask(t, sp, now, TaskUpdate{Action: "start"})
-	if !task.NextAt.Equal(now.Add(2 * time.Hour)) {
+	if !task.NextAt.Equal(now.Add(15 * time.Minute)) {
 		t.Fatalf("first check = %v", task.NextAt)
 	}
 	if got := taskTick(sp, task.NextAt.Add(-time.Millisecond), nil); got.Review != "" {

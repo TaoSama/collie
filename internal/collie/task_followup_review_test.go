@@ -5,6 +5,108 @@ import (
 	"time"
 )
 
+func TestTaskFollowupOrdinaryIntervalsAndReset(t *testing.T) {
+	for _, reset := range []TaskUpdate{
+		{Action: "progress", Detail: "new test result"},
+		{Action: "review", Activity: true},
+	} {
+		t.Run(reset.Action, func(t *testing.T) {
+			sp, db, _ := newPendingTestEnv(t)
+			now := time.Now()
+			task := changeTask(t, sp, now, TaskUpdate{Action: "start"})
+			for i, minutes := range []int{15, 15, 30, 30, 60, 60} {
+				if !task.NextAt.Equal(now.Add(time.Duration(minutes) * time.Minute)) {
+					t.Fatalf("check %d scheduled at %v, want %d minutes after %v", i+1, task.NextAt, minutes, now)
+				}
+				now = task.NextAt
+				pending := taskTick(sp, now, nil)
+				if pending.ReviewKind != "due" {
+					t.Fatalf("check %d did not run: %+v", i+1, pending)
+				}
+				task = changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
+				sp.st = restoreTasks(t, db)
+			}
+			now = now.Add(time.Minute)
+			task = changeTask(t, sp, now, reset)
+			if !task.NextAt.Equal(now.Add(15*time.Minute)) || task.Missed != 0 {
+				t.Fatalf("%s did not reset the schedule and missed reviews: %+v", reset.Action, task)
+			}
+			if reset.Action == "progress" {
+				duplicate := changeTask(t, sp, now.Add(time.Minute), reset)
+				if duplicate.Version != task.Version || !duplicate.NextAt.Equal(task.NextAt) {
+					t.Fatalf("duplicate progress changed the version or next check: first=%+v duplicate=%+v", task, duplicate)
+				}
+			}
+			now = task.NextAt
+			pending := taskTick(sp, now, nil)
+			task = changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
+			if !task.NextAt.Equal(now.Add(15 * time.Minute)) {
+				t.Fatalf("second check after %s did not keep the 15-minute interval: %+v", reset.Action, task)
+			}
+		})
+	}
+}
+
+func TestTaskFollowupReassignmentRestartsOrdinaryIntervals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		due    bool
+	}{
+		{name: "between reviews", action: "review"},
+		{name: "due review", action: "review", due: true},
+		{name: "progress with repeated evidence", action: "progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, _ := newPendingTestEnv(t)
+			now := time.Now()
+			for _, name := range []string{"original", "replacement"} {
+				sp.st.Workers[name] = &Worker{Name: name, CreatedAt: now}
+			}
+			changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: "original"})
+			const detail = "test passed"
+			task := changeTask(t, sp, now, TaskUpdate{Action: "progress", Detail: detail})
+			for range 4 {
+				now = task.NextAt
+				pending := taskTick(sp, now, nil)
+				task = changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
+			}
+			same := changeTask(t, sp, now.Add(time.Minute), TaskUpdate{Action: "review", Worker: "original"})
+			if !same.NextAt.Equal(now.Add(time.Hour)) || same.ReviewStep != task.ReviewStep {
+				t.Fatalf("same worker changed the hourly schedule: %+v", same)
+			}
+			now = now.Add(2 * time.Minute)
+			if tc.due {
+				now = same.NextAt
+				same = taskTick(sp, now, nil)
+			}
+			task = changeTask(t, sp, now, TaskUpdate{Action: tc.action, Worker: "replacement", Detail: detail, Version: same.Version})
+			if task.Worker != "replacement" || task.ReviewStep != 0 || task.Missed != 0 || !task.NextAt.Equal(now.Add(15*time.Minute)) {
+				t.Fatalf("new worker did not restart the schedule: %+v", task)
+			}
+		})
+	}
+}
+
+func TestTaskFollowupOfflineRecheckKeepsItsInterval(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	now := time.Now()
+	w := &Worker{Name: "verify", Machine: "node", Status: "working", CreatedAt: now}
+	sp.st.Workers[w.Name] = w
+	sp.unanswered = map[string]time.Time{w.Machine: now}
+	changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: w.Name})
+
+	now = now.Add(15 * time.Minute)
+	pending := taskTick(sp, now, map[string]bool{"": true})
+	if pending.ReviewKind != "offline" {
+		t.Fatalf("first offline check: %+v", pending)
+	}
+	task := changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
+	if !task.NextAt.Equal(now.Add(2*time.Hour)) || task.Missed != 0 {
+		t.Fatalf("offline recheck changed the existing schedule or stall count: %+v", task)
+	}
+}
+
 func TestTaskFollowupOutageDoesNotDisturbActiveReview(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	now := time.Now()
@@ -144,7 +246,7 @@ func TestTaskFollowupResumesAfterNativeDialogAnswer(t *testing.T) {
 		sp.mu.Unlock()
 		answer := now.Add(time.Second)
 		after := taskTick(sp, answer, map[string]bool{"": true})
-		interval := 2 * time.Hour
+		interval := 15 * time.Minute
 		if long {
 			interval = time.Hour
 		}

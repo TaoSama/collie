@@ -10,10 +10,13 @@ import (
 
 const (
 	taskFollowupSource = "task-followup"
-	taskDefaultReview  = 2 * time.Hour
+	taskFirstReview    = 15 * time.Minute
+	taskMiddleReview   = 30 * time.Minute
+	taskSteadyReview   = time.Hour
 	taskFirstLongCheck = 30 * time.Minute
 	taskLongReview     = time.Hour
 	taskOfflineReview  = 15 * time.Minute
+	taskOfflineRecheck = 2 * time.Hour
 	taskReviewRetry    = 15 * time.Minute
 )
 
@@ -45,6 +48,7 @@ type TaskFollowup struct {
 	Version        uint64    `json:"version"`
 	OfflineAt      time.Time `json:"offline_at,omitempty"`
 	Missed         int       `json:"missed_reviews,omitempty"`
+	ReviewStep     int       `json:"review_step,omitempty"`
 	Review         string    `json:"review,omitempty"`
 	ReviewKind     string    `json:"review_kind,omitempty"`
 	ReviewAt       time.Time `json:"review_at,omitempty"`
@@ -189,7 +193,7 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 		if current.Version != 0 {
 			return nil, errTaskConflict
 		}
-		next.Long, next.NextAt = update.Long, now.Add(taskDefaultReview)
+		next.Long, next.NextAt = update.Long, now.Add(taskFirstReview)
 		if next.Long {
 			next.NextAt = now.Add(taskFirstLongCheck)
 		}
