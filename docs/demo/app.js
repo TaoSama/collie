@@ -3936,7 +3936,7 @@
     if (ev.key === "Escape" && pendingOpen && !document.querySelector("dialog[open]")) { pendingOpen = false; renderPendingBar(); }
   });
 
-  bindComposerLinkPreview($("#super-input"));
+  $$(".composer-editor textarea").forEach(bindComposerLinkPreview);
   bindComposer($("#super-composer"), $("#super-input"), async (draft, ready, owner, hasFiles) => {
     const re = owner.reply;
     owner.reply = null;
@@ -12134,33 +12134,43 @@
   function bindComposerLinkPreview(input) {
     const editor = input.parentElement;
     const preview = $(".composer-link-preview", editor);
-    const syncScroll = () => {
-      if (preview.hidden) return;
-      preview.style.width = input.clientWidth + "px";
-      preview.scrollTop = input.scrollTop;
-      preview.scrollLeft = input.scrollLeft;
-    };
-    let previous;
-    input._drawLinkPreview = () => {
+    const maxPreviewLength = 20_000;
+    let frame = 0, previous, width, composing = false;
+    const draw = () => {
+      frame = 0;
+      if (composing) return;
       if (input.value !== previous) {
         previous = input.value;
         let hasLink = false;
-        const html = replaceBareURLs(esc(previous), (url) => {
+        const html = previous.length <= maxPreviewLength ? replaceBareURLs(esc(previous), (url) => {
           hasLink = true;
           return `<span>${esc(url)}</span>`;
-        });
+        }) : "";
         preview.hidden = !hasLink;
-        if (hasLink) preview.innerHTML = html + (previous.endsWith("\n") ? "\u200b" : "");
+        preview.innerHTML = hasLink ? html + (previous.endsWith("\n") ? "\u200b" : "") : "";
       }
-      syncScroll();
-    };
-    input.addEventListener("scroll", syncScroll);
-    input.addEventListener("compositionstart", () => editor.classList.add("is-composing"));
-    input.addEventListener("compositionend", () => {
       editor.classList.remove("is-composing");
-      input._drawLinkPreview();
+      if (preview.hidden) return;
+      if (input.clientWidth !== width) {
+        width = input.clientWidth;
+        preview.style.width = width + "px";
+      }
+      preview.scrollTop = input.scrollTop;
+      preview.scrollLeft = input.scrollLeft;
+    };
+    const schedule = input._drawLinkPreview = () => {
+      if (!composing && !frame) frame = requestAnimationFrame(draw);
+    };
+    input.addEventListener("scroll", schedule);
+    input.addEventListener("compositionstart", () => {
+      composing = true;
+      editor.classList.add("is-composing");
     });
-    new ResizeObserver(syncScroll).observe(input);
+    input.addEventListener("compositionend", () => {
+      composing = false;
+      schedule();
+    });
+    new ResizeObserver(schedule).observe(input);
   }
 
   // Sizing a box from scratch (height auto, then measure) lays out the whole

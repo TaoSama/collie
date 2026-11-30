@@ -302,7 +302,10 @@
         <div class="cbox">
           <div class="re-draft" id="x-re-draft" hidden><span class="re-who"></span><span class="re-t"></span><button type="button" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="files" hidden></div>
-          <textarea id="x-input" rows="1" placeholder="发消息给它，它会在原来的窗口里接着做…"></textarea>
+          <div class="composer-editor">
+            <div class="composer-link-preview" aria-hidden="true" hidden></div>
+            <textarea id="x-input" rows="1" placeholder="发消息给它，它会在原来的窗口里接着做…"></textarea>
+          </div>
           <div class="cbar">
             <button type="button" class="icon-btn attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <div class="chips" id="x-chips" hidden>
@@ -397,7 +400,10 @@
         <div class="cbox">
           <div class="re-draft" id="pane-re-draft" hidden><span class="re-who"></span><span class="re-t"></span><button type="button" title="取消引用" aria-label="取消引用">×</button></div>
           <div class="files" hidden></div>
-          <textarea id="input" rows="1" placeholder="给 agent 发消息…"></textarea>
+          <div class="composer-editor">
+            <div class="composer-link-preview" aria-hidden="true" hidden></div>
+            <textarea id="input" rows="1" placeholder="给 agent 发消息…"></textarea>
+          </div>
           <div class="cbar">
             <button type="button" class="icon-btn attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
             <button type="button" class="icon-btn kbd-toggle" id="kbd-toggle" title="按键">
@@ -469,7 +475,10 @@
       <div class="cbox">
         <div class="re-draft" id="run-re-draft" hidden><span class="re-who"></span><span class="re-t"></span><button type="button" title="取消引用" aria-label="取消引用">×</button></div>
         <div class="files" hidden></div>
-        <textarea id="run-input" rows="1" placeholder="回复…"></textarea>
+        <div class="composer-editor">
+          <div class="composer-link-preview" aria-hidden="true" hidden></div>
+          <textarea id="run-input" rows="1" placeholder="回复…"></textarea>
+        </div>
         <div class="cbar">
           <button type="button" class="icon-btn attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
           <span class="spacer"></span>
