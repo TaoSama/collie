@@ -35,13 +35,14 @@ func (sp *Super) closeWorkspace(ctx context.Context, ws string) bool {
 }
 
 func (sp *Super) retireBotAgentLocked(w *Worker) {
-	if w.WorkspaceID != "" {
-		w.BotAgentRetiring = true
-		if th := sp.st.Threads[w.Thread]; th != nil {
-			th.Subscribers = remove(th.Subscribers, w.Name)
-		}
-		sp.changed()
+	w.BotAgentRetiring = w.WorkspaceID != ""
+	if !w.BotAgentRetiring {
+		w.Ended, w.Status = true, "gone"
 	}
+	if th := sp.st.Threads[w.Thread]; th != nil {
+		th.Subscribers = remove(th.Subscribers, w.Name)
+	}
+	sp.changed()
 }
 
 // Retired workers accept no more requests. An in-flight turn keeps its pane

@@ -257,6 +257,9 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		}
 		spec.Cwd = dir
 	}
+	if spec.Restricted && spec.Machine == h.sp.routerOn() {
+		return // the next tick rechecks the group route
+	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started

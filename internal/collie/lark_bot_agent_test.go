@@ -281,6 +281,19 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 	}
 }
 
+func TestLarkBotAgentRetiresWorkerWithoutWorkspace(t *testing.T) {
+	f := newBotTestFixture(t)
+	w := &Worker{Name: "old", Thread: "test", Status: "idle"}
+	th := &Thread{Subscribers: []string{w.Name, "other"}}
+	f.sp.mu.Lock()
+	defer f.sp.mu.Unlock()
+	f.sp.st.Threads[w.Thread] = th
+	f.sp.retireBotAgentLocked(w)
+	if !w.Ended || w.Status != "gone" || w.BotAgentRetiring || !slices.Equal(th.Subscribers, []string{"other"}) {
+		t.Fatalf("worker still active after retirement: %+v, subscribers=%v", w, th.Subscribers)
+	}
+}
+
 func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	f := newBotTestFixture(t)
 	multiBotAgents(t, f)
@@ -308,7 +321,14 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "restricted", Sender: botOwner, Text: "hello", Addressed: true})
 	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
-	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set))
+	route := f.h.larkBotRoute(group, f.run.set)
+	f.sp.routerLaunched = &routerLaunch{Machine: machine.ID}
+	f.h.startConvWorker(group, "", Worker{}, request, route)
+	if request.Status != "queued" || f.terminal.count("workspace.create") != 0 {
+		t.Fatalf("Router moved onto the group computer before launch: status=%s", request.Status)
+	}
+	f.sp.routerLaunched = nil
+	f.h.startConvWorker(group, "", Worker{}, request, route)
 	worker := f.sp.convWorkerLocked(group, "")
 	if worker == nil || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
 		t.Fatalf("group inherited private startup settings: %+v", worker)
