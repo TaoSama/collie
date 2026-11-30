@@ -198,7 +198,7 @@
         const next = await api("/api/wb");
         if (mine === seq) {
           cfg = next;
-          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg);
+          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg, cur === "");
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();

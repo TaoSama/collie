@@ -122,6 +122,53 @@ test("workbench readouts count visible unread conversations, today-only data and
   assert.equal(projected.moduleMetrics["inbox-alias"].value, "2");
 });
 
+test("workbench shows extension readiness while home feeds are still loading", async () => {
+  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], {
+    AbortController, setInterval: () => 1, clearInterval() {},
+  });
+  const calls = [];
+  const feed = { records: { text: "地点记录 0 条 · 轨迹 0 个", empty: true } };
+  const extensions = { "smart-home": { text: "原生视图已就绪" } };
+  let finishFeed;
+  const pendingFeed = new Promise((resolve) => { finishFeed = resolve; });
+  const { project, open, close } = collieWorkbenchReadouts.mount({
+    async api(path) {
+      calls.push(path);
+      if (path === "/api/wb/home-summaries?source=extension") return { summaries: extensions };
+      if (path === "/api/wb/home-summaries?source=feed") return pendingFeed;
+      return {
+        state: "ready",
+        view: {
+          summary: "设备均在线",
+          sections: [{ rows: [{ kind: "metric", label: "在线", value: "5" }] }],
+        },
+      };
+    },
+  });
+  const cfg = {
+    groups: [{ id: "life" }],
+    modules: [
+      { id: "records", group: "life", kind: "web", summary: "本周 3 处" },
+      { id: "smart-home", group: "life", kind: "web" },
+      { id: "home", group: "life", kind: "extension", ext_view: { state: "ready", capabilities: ["render"] } },
+      { id: "private", group: "life", kind: "extension", sensitive: true, ext_view: { state: "ready", capabilities: ["render"] } },
+    ],
+  };
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, {});
+  open(cfg);
+  assert.deepEqual(calls, ["/api/wb/home/render"]);
+  open(cfg, true);
+  await new Promise(setImmediate);
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, extensions);
+  finishFeed({ summaries: feed });
+  await new Promise(setImmediate);
+  const result = project(cfg);
+  assert.deepEqual({ ...result.moduleSummaries }, { ...feed, ...extensions });
+  assert.deepEqual(Array.from(result.metrics.life, ({ label, value }) => [label, value]), [["在线", "5"]]);
+  close();
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, {});
+});
+
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
   let now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };

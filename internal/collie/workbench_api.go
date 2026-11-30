@@ -10,6 +10,7 @@ import (
 func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.wbOnly(h))) }
 	api("GET /api/wb", s.wbGet)
+	api("GET /api/wb/home-summaries", s.wbHomeSummaries)
 	api("POST /api/wb", s.wbSave)
 	api("GET /api/wb/{id}/render", s.wbRender)
 	api("POST /api/wb/{id}/prepare", s.wbPrepare)
