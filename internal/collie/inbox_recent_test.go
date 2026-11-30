@@ -141,6 +141,49 @@ func TestInboxHistoryShowsRecalledMessage(t *testing.T) {
 	}
 }
 
+func TestUpdateMsgViewSkipsUnchangedRecall(t *testing.T) {
+	db, err := openDB(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	st := &extStore{db: db}
+	msg := InboxMsg{Conv: "larkx:chat", ID: "msg", At: time.Now(), Text: "原消息"}
+	if _, err := putInboxMsg(db, msg); err != nil {
+		t.Fatal(err)
+	}
+	changes := func() int {
+		t.Helper()
+		var n int
+		if err := db.QueryRow("SELECT total_changes()").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	const recalled = "撤回了一条消息"
+	for _, tc := range []struct {
+		title  string
+		writes int
+	}{
+		{"", 1},
+		{"", 0},
+		{"更新后的视图", 1},
+	} {
+		before := changes()
+		view := &extproto.MessageView{Kind: "recalled", Title: tc.title}
+		if err := st.updateMsgViewLocked(msg.Conv, msg.ID, recalled, view); err != nil {
+			t.Fatal(err)
+		}
+		got := st.msgs(msg.Conv, time.Time{})
+		if len(got) != 1 || got[0].Text != recalled || got[0].View == nil || got[0].View.Kind != view.Kind || got[0].View.Title != tc.title {
+			t.Fatalf("stored messages = %+v", got)
+		}
+		if writes := changes() - before; writes != tc.writes {
+			t.Errorf("view %q: SQLite changes = %d, want %d", tc.title, writes, tc.writes)
+		}
+	}
+}
+
 func TestInboxConversationProjectsMessageURLs(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	const conv, avatar, imageKey = "fake:c1", "https://example.test/avatar.png", "image-key"

@@ -5572,7 +5572,8 @@
         inboxOlderPrefetch.cancel();
         inboxOlder = d.history ? { ...d.history, pages: [] } : null;
       } else if (inboxOlder?.paged) {
-        inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, inboxDetail?.msgs || []);
+        const shown = inboxDetail?.msgs;
+        if (inboxOlder.pages !== shown) inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, shown || []);
         inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, d.msgs || []);
         d = { ...d, msgs: inboxOlder.pages };
       }
@@ -13029,7 +13030,10 @@
   const shareForm = (row) => $(row.src === "pane" ? "#composer" : "#x-composer");
   const shareTargetLive = (row) => row.src === "ext" ? ext.some((e) => e.id === row.id && e.can_send) : !!find(row.id);
   const shareGroups = () => {
-    const targets = knownShareTargets.filter((row) => shareHostDown(row.machine) || shareTargetLive(row));
+    const sendable = new Set(ext.filter((e) => e.can_send).map((e) => e.id));
+    const panes = new Set([...state.agents, ...state.shells].map((a) => a.pane_id));
+    const targets = knownShareTargets.filter((row) => shareHostDown(row.machine) ||
+      (row.src === "ext" ? sendable : panes).has(row.id));
     return sideGroups(targets, "all").map((g) => ({
       ...g, rows: g.rows.map((r) => {
         const computer = machineName(r.machine), kind = KIND_LABEL[r.kind] || r.kind;

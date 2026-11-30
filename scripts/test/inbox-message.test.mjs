@@ -59,6 +59,22 @@ test("renders nested card content and contextual controls", () => {
   assert.match(html, /<button[^>]+disabled[^>]*>通过<\/button>/);
 });
 
+test("renders the leaf of eight nested disclosures once, including inside a form", () => {
+  let renders = 0;
+  const leaf = { kind: "text", get text() { renders++; return "leaf"; } };
+  let node = { kind: "form", text: "form label", children: [leaf] };
+  for (let i = 0; i < 8; i++) {
+    node = { kind: "disclosure", text: "closed &", expanded_title: "open <", expanded: true, children: [node] };
+  }
+  const html = render({ kind: "card", nodes: [node] });
+  assert.equal((html.match(/<details class="im-disclosure" open>/g) || []).length, 8);
+  assert.match(html, /<summary><span class="im-collapsed-title">closed &amp;<\/span><span class="im-expanded-title">open &lt;<\/span>/);
+  assert.match(html, /<form class="im-form" data-im-form>leaf<\/form>/);
+  assert.doesNotMatch(html, /form label/);
+  // The form itself must also traverse its children only once.
+  assert.equal(renders, 1);
+});
+
 test("treats HTML, URLs and images in third-party content as untrusted", () => {
   const html = render({
     kind: "card", title: '<script>alert("title")</script>', url: "javascript:alert(1)",

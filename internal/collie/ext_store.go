@@ -400,6 +400,9 @@ func (st *extStore) updateMsgViewLocked(conv, id, text string, view *extproto.Me
 	if err != nil {
 		return err
 	}
+	if string(b) == raw {
+		return nil
+	}
 	_, err = st.db.Exec(`UPDATE ext_msgs SET data = ? WHERE conv = ? AND id = ?`, string(b), conv, id)
 	return err
 }

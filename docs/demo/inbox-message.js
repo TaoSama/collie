@@ -201,7 +201,8 @@
     if (!Array.isArray(values) || depth > 20) return "";
     return values.slice(0, 400).map((n) => {
       if (!n || typeof n.kind !== "string") return "";
-      const text = esc(n.text), inner = text + nodes(n.children, depth + 1);
+      const text = esc(n.text), children = nodes(n.children, depth + 1);
+      const inner = text + children;
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
         const attrs = n.kind === "group" || n.kind === "columns" ? panelAttrs(n) : "";
@@ -232,7 +233,7 @@
             ? `<span class="im-collapsed-title">${title}</span><span class="im-expanded-title">${esc(n.expanded_title)}</span>`
             : `<span>${title}</span>`;
           return `<details class="im-disclosure"${panelAttrs(n)}${n.expanded ? " open" : ""}>
-            <summary>${labels}${icon}</summary><div class="im-disclosure-body">${nodes(n.children, depth + 1)}</div></details>`;
+            <summary>${labels}${icon}</summary><div class="im-disclosure-body">${children}</div></details>`;
         }
         case "panel": {
           const url = httpURL(n.url), act = actionAttrs(n);
@@ -267,7 +268,7 @@
           const lab = text ? `<span>${text}</span>` : "";
           return `<label class="im-field-input">${lab}<input type="text" class="im-input"${nameAttr} value="${val}" placeholder="${ph}"${n.disabled ? " disabled" : ""}></label>`;
         }
-        case "form": return `<form class="im-form" data-im-form>${nodes(n.children, depth + 1)}</form>`;
+        case "form": return `<form class="im-form" data-im-form>${children}</form>`;
         case "image":
         case "file": return media(n);
         default: return inner;
