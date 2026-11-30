@@ -1,10 +1,6 @@
-// The workbench (工作台): pages the human pins, grouped in a navigation of
-// its own. A web page is embedded when its site allows it, else it is a card
-// that opens a new tab; a shortcut opens one of Collie's own pages. Each
-// module says what it gives agents: nothing, a read on demand, or a daily
-// snapshot the dream turns into memory (workbench.go).
+// Workbench module configuration and operations. The shell, agenda and
+// extension views render separately from the saved module settings.
 (() => {
-  // Shortcut targets → [view, tab, label]; the hub keeps the same list (wbLinks).
   const LINKS = {
     "auto:inbox": ["auto", "inbox", "自动化 · 收件箱"],
     "auto:events": ["auto", "events", "自动化 · 事件"],
@@ -37,7 +33,6 @@
   // line icons so built-in shortcuts match the rest of the interface.
   const LEGACY_LINK_EMOJI = { "auto:inbox": "📥", "auto:timers": "⏰", "auto:memory": "🧠", "devices:machines": "🖥" };
 
-  // arrange lists the groups in order, each with its modules in order.
   function arrange(cfg) {
     const groups = (cfg.groups || []).map((g) => ({ ...g, modules: [] }));
     const byId = new Map(groups.map((g) => [g.id, g]));
@@ -45,8 +40,6 @@
     return groups;
   }
 
-  // freeId makes an id for a new module or group from a URL's host or a
-  // title, unused among taken.
   function freeId(seed, taken, fallback = "m") {
     let base = "";
     try { base = new URL(seed).hostname.split(".")[0]; } catch { base = String(seed || ""); }
@@ -57,7 +50,6 @@
     return id;
   }
 
-  // shift moves module id one place within its group (dir -1 or 1).
   function shift(cfg, id, dir) {
     const mods = cfg.modules, i = mods.findIndex((m) => m.id === id);
     if (i < 0) return cfg;
@@ -76,12 +68,11 @@
     const goHome = app.goHome || ((replace) => { if (replace) location.replace("#/wb"); else location.hash = "#/wb"; });
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
-    let cfg = null, cur = "", seq = 0, frame = null, coldView;
+    let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
     const { pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
-    const switcher = $("#wb-switcher"), extensions = $("#wb-extensions");
+    const switcher = $("#wb-switcher");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
-
     async function load() {
       cfg = await api("/api/wb");
       return cfg;
@@ -96,11 +87,17 @@
     }
     const href = (m) => (m.kind === "link" ? "#/" + (LINKS[m.url]?.[0] || "collie") : "#/wb/" + encodeURIComponent(m.id));
     const linkAttr = (m) => (m.kind === "link" ? ` data-wb-link="${esc(m.url)}"` : "");
-
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
+    const snapshot = app.agenda || (() => ({}));
+    const agenda = window.collieWorkbenchToday.mount({ api, esc, ico, snapshot, arrange, href, linkAttr });
+    const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
+    const onAgenda = () => !cur || !!detailID();
+    function updateShell(m) {
+      $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
+      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount() });
+    }
 
-    // A module kept by the hub opens through a ticket (workbench_proxy.go):
-    // the frame, or a new tab, gets its address when it opens.
+    // The hub issues an enter ticket for each iframe or tab it signs in.
     async function enterURL(m) { return (await api("/api/wb/enter", { body: { id: m.id } })).url; }
     async function openTab(m) {
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
@@ -121,9 +118,14 @@
 
     function render(prefetched = null) {
       const page = pages[cur], m = mod(cur);
-      if (!page && (!m || m.kind === "link")) { goHome(true); return; }
-      layout.update(cfg, cur, m);
+      if (!onAgenda() && !page && (!m || m.kind === "link")) { goHome(true); return; }
+      updateShell(m);
       const main = $("#wb-main");
+      if (onAgenda()) {
+        if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
+        agenda.show(main, cfg, detailID());
+        return;
+      }
       const key = m ? JSON.stringify(m) : cur + ":" + JSON.stringify(cfg);
       if (main._key === key) return;
       unmountView();
@@ -136,8 +138,8 @@
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
       }
     }
-
     function unmountView() {
+      agenda.hide();
       frame?.close();
       frame = null;
       views.hideExtension();
@@ -145,16 +147,16 @@
 
     async function open(id) {
       if (switcher.open) switcher.close();
-      if (extensions.open) extensions.close();
+      add.close();
       cur = id || "";
       const mine = ++seq;
       coldView?.controller.abort();
       coldView = null;
       let prefetched;
-      if (cfg && (pages[cur] || mod(cur))) render();
+      if (cfg && (onAgenda() || pages[cur] || mod(cur))) render();
       else {
         unmountView();
-        layout.update(cfg, cur, null);
+        updateShell(null);
         $("#wb-main")._key = "";
         $("#wb-main").innerHTML = '<p class="panel-intro">正在加载工作台…</p>';
         // Extension routes carry a distinct ID, so the view can load while
@@ -181,16 +183,20 @@
       coldView?.controller.abort();
       coldView = null;
       if (switcher.open) switcher.close();
-      if (extensions.open) extensions.close();
+      add.close();
       unmountView();
       const main = $("#wb-main");
-      main.innerHTML = ""; main._key = ""; // let an embedded page go
+      main.innerHTML = ""; main._key = "";
     }
 
     async function save(next, purge = [], redraw = true) {
-      cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
-      $("#wb-main")._key = "";
-      if (redraw) render();
+      if (saving) throw new Error("工作台正在保存，请稍后再试");
+      saving = true;
+      try {
+        cfg = await api("/api/wb", { body: { groups: next.groups, modules: next.modules, purge } });
+        $("#wb-main")._key = "";
+        if (redraw) render();
+      } finally { saving = false; }
     }
     const clone = () => ({
       groups: cfg.groups.map((g) => ({ ...g })),
@@ -198,34 +204,14 @@
         m.kind === "extension" ? { ...m, title: title_override || "", icon: "" } : m),
     });
 
-    function extensionPicker() {
-      const candidates = (cfg.extensions || []).filter((v) => !mod(v.route_id));
-      $("#wb-extension-list").innerHTML = candidates.length && cfg.groups.length
-        ? candidates.map((v) => `<button type="button" class="wb-item wb-extension-choice" data-wb-pin="${esc(v.key)}">
-            <span class="wb-ico">${esc(v.icon) || ico("layout-dashboard")}</span><span>${esc(v.title)}
-            <small class="muted">${esc([v.name, v.machine, v.state === "offline" ? "离线" : ""].filter(Boolean).join(" · "))}</small></span></button>`).join("")
-        : `<p class="muted">${cfg.groups.length ? "暂无可添加的视图。可以在「接入」启用支持工作台的扩展。" : "请先新建分组。"}</p>`;
-      extensions.showModal();
-    }
+    const add = window.collieWorkbenchAdd.mount({
+      $, esc, ico, links: LINKS, config: () => cfg, clone, save, freeId, href, toast,
+      editWeb: (group, resume) => editModule(null, group, resume),
+    });
 
-    async function pinExtension(key, button) {
-      const v = cfg.extensions.find((v) => v.key === key);
-      if (!v || button.disabled) return;
-      const next = clone();
-      const group = next.groups.find((g) => g.id === v.group || g.title === v.group) || next.groups[0];
-      button.disabled = true;
-      try {
-        next.modules.push({ id: v.route_id, extension: v.key, kind: "extension", group: group.id, share: "off" });
-        await save(next);
-        extensions.close();
-        location.hash = href({ id: v.route_id });
-      } finally { button.disabled = false; }
-    }
-
-    // ── the module sheet: add or edit one module
     const dlg = $("#wb-edit");
-    let editing = null; // the module being edited, or null for a new one
-    let probeSeq = 0, embedTouched = false;
+    let editing = null;
+    let probeSeq = 0, embedTouched = false, submitting = false;
     function field(name) { return dlg.querySelector(`[name="${name}"]`); }
     function setSeg(name, v) { dlg.querySelectorAll(`[data-seg="${name}"] button`).forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
     const segVal = (name) => dlg.querySelector(`[data-seg="${name}"] button.on`)?.dataset.v;
@@ -246,11 +232,18 @@
       $("#wb-keep-every").hidden = share !== "keep";
       $("#wb-hub-f").hidden = !web || !cfg?.proxy;
     }
-    function editModule(m) {
+    function editModule(m, group = "", resume = false) {
+      if (resume && !editing) {
+        field("group").value = group;
+        field("group").dispatchEvent(new Event("change", { bubbles: true }));
+        dlg.showModal();
+        return;
+      }
       editing = m || null;
       probeSeq++;
       embedTouched = false;
-      $("#wb-edit-title").textContent = m ? "设置 · " + m.title : "添加网页";
+      $("#wb-edit-title").textContent = m ? "设置 · " + m.title : "添加模块";
+      $("#wb-web-source-tabs").hidden = !!m;
       field("title").value = m?.kind === "extension" ? m.title_override || "" : m?.title || "";
       field("title").placeholder = m?.ext_view?.title || "";
       field("icon").value = isLegacyLinkIcon(m) ? "" : (m?.icon || "");
@@ -268,8 +261,8 @@
       $("#wb-logout-row").hidden = !m?.cookies;
       $("#wb-cookies").textContent = m?.cookies || 0;
       field("every").value = m?.every || "";
-      field("group").innerHTML = cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.title)}</option>`).join("");
-      field("group").value = m?.group || cfg.groups[0]?.id || "";
+      field("group").innerHTML = (m ? "" : '<option value="">默认分组</option>') + cfg.groups.map((g) => `<option value="${esc(g.id)}">${esc(g.title)}</option>`).join("");
+      field("group").value = m?.group || group;
       field("group").dispatchEvent(new Event("change", { bubbles: true })); // the picker shows it
       setSeg("embed", m?.embed || "tab");
       setSeg("share", m?.share || "off");
@@ -297,11 +290,13 @@
       finally { if (mine === probeSeq) busy(btn, false); }
     }
     async function submit() {
+      if (submitting) return;
       const saveBtn = dlg.querySelector('button[value="save"]');
+      submitting = true;
       busy(saveBtn, true);
       try {
         const next = clone();
-        const v = { title: field("title").value.trim(), icon: field("icon").value.trim(), group: field("group").value };
+        const v = { title: field("title").value.trim(), icon: field("icon").value.trim(), group: field("group").value || next.groups[0]?.id || "" };
         let id = editing?.id;
         if (!editing || editing.kind === "web") {
           Object.assign(v, {
@@ -339,7 +334,7 @@
         }
         dlg.close();
         if (added) location.hash = "#/wb/" + encodeURIComponent(id);
-      } finally { busy(saveBtn, false); }
+      } finally { submitting = false; busy(saveBtn, false); }
     }
 
     async function remove() {
@@ -353,7 +348,6 @@
       dlg.close();
       if (removingCurrent) goHome(false, true);
     }
-
     async function groupMenu(gid) {
       const g = cfg.groups.find((x) => x.id === gid);
       const name = await ask({ title: "分组名（清空则删除这个空分组）", value: g.title, ok: "保存" });
@@ -383,7 +377,12 @@
           if (opened !== seq) return;
           const confirmed = await views.confirm("发送摘要给 Collie？", r.text, "发送摘要");
           if (opened !== seq) return;
-          if (!confirmed) { $("#wb-acts [data-wb-send]")?.focus(); return; }
+          if (!confirmed) {
+            const menu = $("#v-wb .wb-mobile-tools");
+            if (menu?.getClientRects().length) menu.querySelector("summary").focus();
+            else $("#v-wb [data-wb-send]")?.focus();
+            return;
+          }
         }
         await api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${r.text}` } });
         toast("已发给 Collie");
@@ -403,7 +402,8 @@
         switcher.showModal();
         return;
       }
-      if (e.target.closest("[data-wb-extensions]")) { extensionPicker(); return; }
+      const addModule = e.target.closest("[data-wb-add-module]");
+      if (addModule) { add.open(addModule.dataset.wbGroupTarget); return; }
       const action = e.target.closest("[data-wb-action]");
       if (action) { views.action(action); return; }
       if (switcher.open && e.target.closest("a")) switcher.close();
@@ -414,11 +414,11 @@
         goHome(false, home.hasAttribute("data-wb-module-back"));
         return;
       }
-      const t = e.target.closest("[data-wb-link],[data-wb-add],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open]");
-      if (!t) return;
+      const t = e.target.closest("[data-wb-link],[data-wb-exit],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open]");
+      if (!t || (t.hasAttribute("data-wb-exit") && (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey))) return;
       e.preventDefault();
       if (t.dataset.wbLink) openLink(LINKS[t.dataset.wbLink]);
-      else if (t.hasAttribute("data-wb-add")) editModule(null);
+      else if (t.hasAttribute("data-wb-exit")) app.exit();
       else if (t.dataset.wbEdit) editModule(mod(t.dataset.wbEdit));
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
@@ -434,13 +434,33 @@
       if (e.target === switcher) switcher.close();
       else handleClick(e);
     });
-    extensions.addEventListener("click", (e) => {
-      if (e.target === extensions) { extensions.close(); return; }
-      const button = e.target.closest("[data-wb-pin]");
-      if (button) guard(pinExtension)(button.dataset.wbPin, button);
+    switcher.addEventListener("input", (e) => {
+      if (e.target.id !== "wb-module-query") return;
+      const query = e.target.value.trim().toLocaleLowerCase();
+      const results = [...switcher.querySelectorAll("[data-wb-search-result]")];
+      for (const result of results) result.hidden = !result.dataset.wbSearchResult.toLocaleLowerCase().includes(query);
+      for (const group of switcher.querySelectorAll("[data-wb-search-group]")) {
+        group.hidden = !group.querySelector("[data-wb-search-result]:not([hidden])");
+      }
+      switcher.querySelector("[data-wb-search-empty]").hidden = results.some((result) => !result.hidden);
     });
+    switcher.addEventListener("keydown", (e) => {
+      if (e.target.id !== "wb-module-query" || e.isComposing || e.keyCode === 229 || !["Enter", "ArrowDown"].includes(e.key)) return;
+      e.preventDefault();
+      const first = switcher.querySelector("[data-wb-search-result]:not([hidden])");
+      if (e.key === "Enter") first?.click();
+      else first?.focus();
+    });
+    dlg.addEventListener("cancel", (e) => { if (submitting) e.preventDefault(); });
     dlg.addEventListener("click", (e) => {
+      if (submitting) return;
       if (e.target.closest("[data-wb-cancel]")) { dlg.close("cancel"); return; }
+      const source = e.target.closest("[data-wb-web-source]");
+      if (source && !editing) {
+        dlg.close();
+        add.open(field("group").value, source.dataset.wbWebSource);
+        return;
+      }
       const b = e.target.closest("[data-seg] button");
       if (b) {
         if (b.parentElement.dataset.seg === "embed") embedTouched = true;
@@ -456,7 +476,6 @@
       else if (e.target === dlg) dlg.close();
     });
     field("url").addEventListener("change", () => { embedTouched = false; probe(); });
-    // Through the hub any page can be embedded: its frame headers are Collie's.
     field("hub-login").addEventListener("change", (e) => { embedTouched = true; if (e.target.checked) setSeg("embed", "iframe"); });
     dlg.querySelector("form").addEventListener("submit", (e) => {
       if (e.submitter && e.submitter.value !== "save") return;
@@ -470,7 +489,11 @@
       views.clearCache();
     }
 
-    return { open, close, reset, current: () => cur };
+    function refreshAgenda() {
+      layout.updateTodayCount(agenda.pendingCount());
+      if (onAgenda()) agenda.refresh();
+    }
+    return { open, close, reset, current: () => cur, refreshAgenda };
   }
 
   window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };

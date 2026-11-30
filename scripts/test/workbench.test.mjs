@@ -56,7 +56,8 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     open: false,
     classList: { toggle() {} },
     addEventListener(type, fn) { listeners.set(`${id}:${type}`, fn); },
-    querySelector() { return makeEl(); },
+    removeEventListener() {},
+    querySelector(selector) { return id === "wb-main" ? null : makeEl(); },
     querySelectorAll() { return []; },
   });
   const nodes = {
@@ -69,12 +70,12 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     "#wb-edit": makeEl("wb-edit"),
   };
   const mctx = {
-    window: {},
-    URL,
+    window: { addEventListener() {}, removeEventListener() {} },
+    URL, AbortController, setInterval: () => 0, clearInterval() {},
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -92,7 +93,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   });
 
   await wb.open("books");
-  assert.match(nodes["#wb-name"].innerHTML, /class="wb-crumb"[^>]*data-wb-home/);
+  assert.match(nodes["#wb-name"].innerHTML, /class="wb-crumb[^"]*"[^>]*data-wb-home/);
   assert.match(nodes["#wb-nav"].innerHTML, /href="#\/wb"[^>]*data-wb-home/);
 
   const onClick = listeners.get("v-wb:click");
@@ -269,20 +270,21 @@ test("returning from a workbench module pops its parent route or replaces the de
   assert.equal(h6.location.hash, "#/");
 });
 
-test("mobile workbench switcher has grouped navigation and a 44px touch target", () => {
+test("workbench keeps mobile navigation, the grouped search and the add-module source picker", () => {
   const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
-  const css = readFileSync(new URL("../../web/workbench.css", import.meta.url), "utf8");
-  assert.match(html, /class="icon-btn wb-switch"[^>]*data-wb-switch/);
+  const shell = readFileSync(new URL("../../web/workbench-shell.js", import.meta.url), "utf8");
+  assert.match(html, /id="wb-tabs"/);
   assert.match(html, /id="wb-switcher"[\s\S]*?id="wb-mobile-nav"/);
-  assert.match(css, /#v-wb\.wb-on-page \.wb-switch\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
+  assert.match(shell, /data-wb-search-group/);
+  assert.match(html, /data-wb-add-source="web"[\s\S]*data-wb-add-source="extension"[\s\S]*data-wb-add-source="link"/);
 });
 
-test("workbench overview keeps module editing, add-web and status visible in the grouped list", async () => {
+test("workbench separates domain overview from module settings and keeps all configured modules", async () => {
   const makeEl = (id = "") => ({
     id, innerHTML: "", textContent: "", hidden: false, open: false, disabled: false,
     classList: { toggle() {} },
-    addEventListener() {},
-    querySelector() { return makeEl(); },
+    addEventListener() {}, removeEventListener() {},
+    querySelector(selector) { return selector?.startsWith("[name=") || selector === "form" ? makeEl() : null; },
     querySelectorAll() { return []; },
   });
   const nodes = {
@@ -291,12 +293,12 @@ test("workbench overview keeps module editing, add-web and status visible in the
     "#wb-edit": makeEl("wb-edit"),
   };
   const mctx = {
-    window: { collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
-    URL,
+    window: { addEventListener() {}, removeEventListener() {}, collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
+    URL, AbortController, setInterval: () => 0, clearInterval() {},
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const wb = mctx.window.collieWorkbench.mount({
@@ -310,25 +312,21 @@ test("workbench overview keeps module editing, add-web and status visible in the
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
   });
   await wb.open("");
-  assert.match(nodes["#wb-main"].innerHTML, /<h1>今天<\/h1>/);
+  assert.match(nodes["#wb-main"].innerHTML, /wb-agenda-timeline/);
   assert.match(nodes["#wb-main"].innerHTML, /快照失败/);
+
   await wb.open("_/modules");
+  assert.match(nodes["#wb-main"].innerHTML, /wb-glance-stats/);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
 
-  // Single add-web button in header; none in nav or footer.
-  const addCount = (nodes["#wb-acts"].innerHTML.match(/data-wb-add/g) || []).length
-    + (nodes["#wb-nav"].innerHTML.match(/data-wb-add/g) || []).length
-    + (nodes["#wb-main"].innerHTML.match(/data-wb-add/g) || []).length;
-  assert.equal(addCount, 1);
-  assert.match(nodes["#wb-acts"].innerHTML, /class="btn small ghost"[^>]*data-wb-add/);
-
-  // Both web and link modules expose direct edit buttons on overview.
-  assert.match(nodes["#wb-main"].innerHTML, /data-wb-edit="gw"/);
-  assert.match(nodes["#wb-main"].innerHTML, /data-wb-edit="inbox"/);
-
-  // Built-in shortcut uses Lucide icon instead of legacy emoji; share/error in separate tag row.
-  assert.match(nodes["#wb-main"].innerHTML, /data-ico="inbox"/);
-  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /📥/);
-  assert.match(nodes["#wb-main"].innerHTML, /wb-module-status.*沉淀.*快照失败/);
+  await wb.open("_/settings");
+  const settings = nodes["#wb-main"].innerHTML;
+  assert.equal((settings.match(/data-wb-add-module/g) || []).length, 1);
+  assert.match(settings, /data-wb-edit="gw"/);
+  assert.match(settings, /data-wb-edit="inbox"/);
+  assert.match(settings, /data-ico="inbox"/);
+  assert.doesNotMatch(settings, /📥/);
+  assert.match(settings, /wb-module-status.*沉淀.*快照失败/);
 });
 
 test("wb-edit close and cancel buttons have type=button and error banner is outside sheet-body", () => {
@@ -474,7 +472,7 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
   const viewCtx = {
     window: {}, document: { querySelector: () => ({}) }, AbortController,
     setInterval: (fn) => { poll = fn; },
-    Intl: { NumberFormat: class extends Intl.NumberFormat {
+    Intl: { DateTimeFormat: Intl.DateTimeFormat, NumberFormat: class extends Intl.NumberFormat {
       constructor(...args) { super(...args); constructions++; }
     } },
   };

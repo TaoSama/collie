@@ -25,6 +25,8 @@
   <link rel="stylesheet" href="inbox-github.css">
   <link rel="stylesheet" href="workbench.css">
   <link rel="stylesheet" href="workbench-view.css">
+  <link rel="stylesheet" href="workbench-today.css">
+  <link rel="stylesheet" href="workbench-triage.css">
   <link rel="stylesheet" href="icons.css">
   <link rel="stylesheet" href="skins.css">
   <link rel="stylesheet" href="share.css">
@@ -274,15 +276,13 @@
     <!-- ── workbench: pinned pages and Collie's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
       <aside class="wb-sidebar">
-        <div class="wb-brand"><span>工作台</span><a href="#/collie" title="回到 Collie">Collie</a></div>
+        <div class="wb-brand"><span class="wb-mark" aria-hidden="true">工</span><span>工作台</span><a href="#/collie" title="回到 Collie">Collie</a></div>
         <nav class="wb-nav" id="wb-nav" aria-label="工作台"></nav>
         <nav class="wb-side-foot" id="wb-side-foot" aria-label="工作台设置"></nav>
       </aside>
       <header class="d-head wb-head">
-        <button type="button" class="icon-btn back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back aria-label="返回工作台" title="返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
-        <button type="button" class="icon-btn wb-switch" data-wb-switch aria-label="切换工作台模块" title="切换模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9l4-4 4 4m-8 6 4 4 4-4"/></svg></button>
-        <div class="d-title"><div class="d-name" id="wb-name">工作台</div><div class="d-meta"><span class="muted" id="wb-meta"></span></div></div>
+        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back aria-label="返回模块" title="返回模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
+        <div class="wb-path"><div id="wb-name">工作台</div><div id="wb-meta"></div></div>
         <div class="wb-acts" id="wb-acts"></div>
       </header>
       <div class="wb-main" id="wb-main"></div>
@@ -556,9 +556,19 @@
   </form>
 </dialog>
 <dialog class="sheet wb-picker" id="wb-extensions" aria-labelledby="wb-extension-title">
-  <form method="dialog"><div class="sheet-head"><h3 id="wb-extension-title">从扩展添加</h3>
-    <button class="btn small ghost" value="close">关闭</button></div>
-    <div class="sheet-body" id="wb-extension-list"></div>
+  <form method="dialog">
+    <div class="sheet-head"><h3 id="wb-extension-title">添加模块</h3>
+      <button class="btn small ghost" value="close">关闭</button>
+    </div>
+    <div class="sheet-body">
+      <div class="seg" role="group" aria-label="模块来源">
+        <button type="button" data-wb-add-source="web">网页</button>
+        <button type="button" data-wb-add-source="extension">扩展视图</button>
+        <button type="button" data-wb-add-source="link">Collie 页面</button>
+      </div>
+      <div id="wb-extension-list"></div>
+      <div class="field"><label for="wb-add-group">分组</label><select id="wb-add-group"></select></div>
+    </div>
   </form>
 </dialog>
 <dialog class="sheet" id="wb-confirm" aria-labelledby="wb-confirm-title" aria-describedby="wb-confirm-detail">
@@ -572,10 +582,17 @@
 <dialog class="sheet" id="wb-edit" aria-labelledby="wb-edit-title">
   <form method="dialog">
     <header class="sheet-head">
-      <h3 id="wb-edit-title">添加网页</h3>
+      <h3 id="wb-edit-title">添加模块</h3>
       <button type="button" class="icon-btn" data-wb-cancel title="关闭" aria-label="关闭"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </header>
     <div class="sheet-body">
+      <div class="field" id="wb-web-source-tabs" hidden>
+        <div class="seg" role="group" aria-label="模块来源">
+          <button type="button" class="on" aria-pressed="true">网页</button>
+          <button type="button" data-wb-web-source="extension" aria-pressed="false">扩展视图</button>
+          <button type="button" data-wb-web-source="link" aria-pressed="false">Collie 页面</button>
+        </div>
+      </div>
       <div class="field wb-web">
         <label for="wb-url">网址</label>
         <div class="wb-url-row"><input id="wb-url" name="url" type="url" placeholder="https://example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="btn small" id="wb-probe">检测</button></div>
@@ -876,6 +893,9 @@
 <script src="screencache.js"></script>
 <script src="workbench-views.js"></script>
 <script src="workbench-shell.js"></script>
+<script src="workbench-triage.js"></script>
+<script src="workbench-today.js"></script>
+<script src="workbench-add.js"></script>
 <script src="workbench.js"></script>
 <script src="markdown.js"></script>
 <script src="rich-content.js"></script>

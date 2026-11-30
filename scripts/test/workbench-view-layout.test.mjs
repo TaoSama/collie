@@ -20,20 +20,21 @@ test("workbench view renders an optional plain-text summary before sections and 
     { kind: "text", label: "传感器", value: "离线", tone: "bad" },
     { kind: "text", label: "版本", value: "1.0", tone: '" data-unknown="true' },
     { kind: "text", label: "旧扩展", value: "就绪" }] };
-  let payload = { version: 1, summary: "<b>今日概况</b>", sections: [section] };
+  let payload = { version: 1, summary: "<b>今日概况</b>", updated_at: "2026-11-30T12:41:00+08:00", sections: [section] };
   const wb = context.window.collieWorkbenchViews.mount({
     esc: context.window.collieMarkdown.esc,
     async api() { return { state: "ready", view: payload }; },
   });
   const render = async () => {
-    wb.showExtension({ id: "fixture", title: "家庭" }, main);
+    wb.showExtension({ id: "fixture", title: "家庭", ext_view: { name: "Home Assistant", machine: "macmini" } }, main);
     await new Promise(setImmediate);
     wb.hideExtension();
     return main.innerHTML;
   };
 
   const content = await render();
-  assert.match(content, /<h1 class="wb-ext-title">家庭<\/h1>\s*<p class="wb-ext-summary">&lt;b&gt;今日概况&lt;\/b&gt;<\/p>[\s\S]*<h2>设备<\/h2>/);
+  assert.match(content, /<h1 class="wb-ext-title">家庭<\/h1>[\s\S]*Home Assistant · 运行在 macmini · 数据时间 <time datetime="2026-11-30T12:41:00\+08:00"/);
+  assert.match(content, /<\/time>[\s\S]*<p class="wb-ext-summary">&lt;b&gt;今日概况&lt;\/b&gt;<\/p>[\s\S]*<h2>设备<\/h2>/);
   assert.match(content, /class="wb-ext-reading wb-metric" data-tone="ok">4/);
   assert.match(content, /class="wb-ext-label" data-tone="warn">低电量/);
   assert.match(content, /class="wb-ext-reading" data-tone="bad">离线/);
