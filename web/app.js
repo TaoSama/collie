@@ -244,7 +244,7 @@
     b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset.short || o.textContent)}</span>` : "";
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;
-    b.title = sel.title;
+    if (sel.title) b.title = sel.title;
   }
   function enhance(sel) {
     if (sel._pick || "native" in sel.dataset) return;
@@ -5252,7 +5252,7 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who, alias = form[who + "_alias"]?.value) {
+  async function fillModels(form, who, { alias = form[who + "_alias"]?.value, launchDialog = false } = {}) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value, wantEff = effSel.dataset.value ?? effSel.value;
@@ -5264,6 +5264,7 @@
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!followAlias(modelSel, a, info)) {
+      if (launchDialog) modelSel._pick?.removeAttribute("title");
       const html = `<option value="" data-sub="${esc(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
         + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("")
         + `<option value="__custom" data-sub="输入列表里没有的模型名">其他…</option>`;
@@ -5272,15 +5273,16 @@
       syncPick(modelSel);
     }
     const fillEffort = () => {
-      const id = a ? (aliasRuns(a) || info.default) : modelSel.value;
+      const id = a ? aliasRuns(a) || (launchDialog ? info.default : "") : modelSel.value;
       const m = list.find((x) => x.id === id);
-      const effs = a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id) ? [] : effortsOf(info, m);
+      const pinnedEffort = launchDialog && a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id);
+      const effs = pinnedEffort ? [] : effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
-      syncPick(effSel);
+      if (launchDialog) syncPick(effSel);
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5389,13 +5391,13 @@
       const kind = aliasKind(glyph);
       const unavailable = machine?.online === false ? "电脑离线"
         : Array.isArray(machine?.agents) && !machine.agents.includes(glyph) ? "未安装" : "";
-      return `<option value="${kind}" data-glyph="${glyph}" data-sub="${unavailable}" ${kind === aliasKind(value) ? "selected" : ""} ${unavailable ? "disabled" : ""}>${label}</option>`;
+      return `<option value="${kind}" data-glyph="${glyph}" data-sub="${unavailable}" ${kind === value ? "selected" : ""} ${unavailable ? "disabled" : ""}>${label}</option>`;
     }).join("");
   }
 
-  const launchPickers = (who, model, effort, alias) => `
+  const launchPickers = (who, model, effort, alias, launchDialog = false) => `
     <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
-    <label><span>模型<small class="muted" data-alias-model-note hidden> · 由 alias 指定</small></span><select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
+    <label>${launchDialog ? '<span>模型<small class="muted" data-alias-model-note hidden> · 由 alias 指定</small></span>' : "模型"}<select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
     <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
 
   function settingsHTML(r) {
@@ -13056,10 +13058,14 @@
       : "Collie 会按所选选项启动，并读取已有的记忆。";
     $("#router-picker-fields").innerHTML = `
       <label>Agent<select name="router_kind" data-title="Collie 自己用的 Agent">${agentKindOptions(currentKind, machine)}</select></label>
-      ${launchPickers("router")}
+      ${launchPickers("router", "", "", "", true)}
       <input type="hidden" name="router_machine" value="${esc(router.machine || "")}">`;
     const form = routerPickerForm;
     const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort } = form.elements;
+    if (kind.selectedOptions[0]?.disabled) {
+      const first = [...kind.options].find((option) => !option.disabled);
+      if (first) kind.value = first.value;
+    }
     [kind, alias, model, effort].forEach(enhance);
     routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
     const error = $("#router-picker-error");
@@ -13074,9 +13080,9 @@
       [alias, model, effort].forEach((sel) => { sel.disabled = true; syncPick(sel); });
       const all = await aliasesOn(router.machine);
       if (request !== load || !routerPicker.open || !kind.isConnected) return;
-      const list = aliasesOfKind(all, kind.value);
       const sameKind = kind.value === currentKind;
       const currentAlias = sameKind ? router.alias || "" : "";
+      const list = aliasesOfKind(all, kind.value).filter((a) => a.name !== currentAlias);
       alias.innerHTML = (sameKind ? `<option value="${ROUTER_INHERIT_ALIAS}" data-sub="${esc(currentAlias || "当前未使用 alias")}">沿用当前</option>` : "")
         + aliasOpts(list, list.some((a) => a.name === key) ? key : "", "不用 alias");
       alias.value = key;
@@ -13087,7 +13093,7 @@
       model.dataset.value = inherit ? router.model || "" : "";
       effort.dataset.value = inherit ? router.effort || "" : list.find((a) => a.name === chosen)?.effort || "";
       form.querySelector("[data-alias-model-note]").hidden = !chosen;
-      await fillModels(form, "router", chosen);
+      await fillModels(form, "router", { alias: chosen, launchDialog: true });
       if (request === load && kind.isConnected) routerPickerGo.disabled = !kind.value || alias.disabled;
     };
     const update = (key) => {
