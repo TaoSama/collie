@@ -212,6 +212,18 @@ class Fake:
         with open(os.path.join(os.environ.get("COLLIE_EXTENSION_DATA", "."), "fake-reactions.jsonl"), "a") as f:
             f.write(json.dumps({"message_id": message_id, "key": key}) + "\n")
 
+    def personal_account(self):
+        return f"feishu:{ME}" if self.signed_in else ""
+
+    def verify_bot_dm(self, account, chat, code):
+        return account == self.personal_account() and any(
+            row.get("owner") is True and row.get("text") == code for row in self.recent(chat))
+
+    def post_bot_dm_text(self, account, chat, text):
+        if account != self.personal_account():
+            raise lark.NotSent("飞书本人账号已变更")
+        return self.post(chat, text)
+
     def post(self, chat, markdown, footer="", reply_to="", reply_mode=""):
         if chat == "c_refuse":
             raise lark.NotSent("飞书拒收（status 1）")

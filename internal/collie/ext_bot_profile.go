@@ -47,11 +47,16 @@ func (s *Server) extBotProfile(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
+	target := extBotTarget{Contribution: run.contribution(), BotID: r.PostFormValue("bot_id")}
+	if !target.validFor(run.man) {
+		writeJSON(w, 400, map[string]string{"error": "无效的机器人"})
+		return
+	}
 	params := struct {
-		extproto.Contribution
+		extBotTarget
 		Name   string `json:"name"`
 		Avatar []byte `json:"avatar,omitempty"`
-	}{run.contribution(), name, avatar}
+	}{target, name, avatar}
 	if err := run.call(ctx, "connector.bot_profile.update", params, nil); err != nil {
 		code := http.StatusBadGateway
 		message := err.Error()
@@ -64,6 +69,9 @@ func (s *Server) extBotProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, code, map[string]string{"error": message})
 		return
+	}
+	if target.BotID != "" {
+		run.refreshStatus(ctx)
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -102,6 +102,11 @@ func (m *ExtManifest) wechatConversationName(cfg map[string]any) string {
 // Conversation names use the current setting even for messages received
 // before it was added.
 func (h *extHost) displayConversation(c InboxConv) InboxConv {
+	if c.Ext == larkBotID && c.Kind == "dm" {
+		if bot := botStatusForChat(h.larkBotStatus(), c.Chat); bot != nil && bot.Name != "" {
+			c.Name = bot.Name
+		}
+	}
 	if c.Ext == "wechat" {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -145,7 +150,10 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		if at.IsZero() {
 			return extproto.Errorf(extproto.ErrInvalidParams, "a bot message needs its original timestamp")
 		}
-		binding, err := r.larkBotBinding(ctx)
+		binding, err := r.larkBotBinding(ctx, m.ChatID)
+		if extproto.IsCode(err, extproto.ErrCannotSend) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -164,6 +172,9 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 		SenderName: m.SenderName, Owner: m.Owner != nil && *m.Owner, Mention: m.Mention, Topic: m.Thread, Text: m.Text, Quote: m.Quote, At: at, Live: true, Updated: m.Updated,
 		BindingEpoch: bindingEpoch, Addressed: m.Addressed, OtherMention: m.OtherMention, HumanSender: m.HumanSender,
 		Unsupported: m.Unsupported, Preview: m.Preview, View: m.View}
+	if r.man.ID == larkBotID && h.acceptLarkBotPersonalChallenge(in) {
+		return nil
+	}
 	for _, b := range append(append([]extproto.Blob(nil), m.Images...), m.Files...) {
 		p, err := saveBlob(b)
 		if err != nil {

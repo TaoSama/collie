@@ -25,7 +25,7 @@ type larkBotDecision struct {
 
 func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
 	r := h.run(larkBotID)
-	if r == nil || len(r.man.hostCapabilities()) == 0 {
+	if r == nil || !slices.Contains(r.man.hostCapabilities(), extproto.CapDecisionRespond) {
 		return nil
 	}
 	sp := h.sp
@@ -89,7 +89,7 @@ func (sp *Super) currentLarkDecisionLocked(d *Decision, t *Trigger, thread strin
 }
 
 func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any, error) {
-	if len(r.man.hostCapabilities()) == 0 {
+	if !slices.Contains(r.man.hostCapabilities(), extproto.CapDecisionRespond) {
 		return nil, extproto.Errorf(extproto.ErrUnknownMethod, extproto.MDecisionRespond)
 	}
 	var req extproto.DecisionResponse
@@ -97,7 +97,10 @@ func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any,
 		req.Chat == "" || req.MessageID == "" || req.Ticket == "" || req.Option < 1 {
 		return nil, extproto.Errorf(extproto.ErrInvalidParams, "invalid decision response")
 	}
-	binding, err := r.larkBotBinding(ctx)
+	binding, err := r.larkBotBinding(ctx, req.Chat)
+	if extproto.IsCode(err, extproto.ErrCannotSend) {
+		return extproto.DecisionReceipt{State: "expired"}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -197,7 +200,7 @@ func (card *larkBotDecision) resolved(d *Decision) (extproto.DecisionReceipt, bo
 }
 
 func (h *extHost) prepareLarkCard(r *extRun, o *OutboxItem) error {
-	if len(r.man.hostCapabilities()) == 0 || !time.Now().Before(o.Decision.Card.ExpiresAt) {
+	if !slices.Contains(r.man.hostCapabilities(), extproto.CapDecisionRespond) || !time.Now().Before(o.Decision.Card.ExpiresAt) {
 		return fmt.Errorf("飞书确认卡已过期")
 	}
 	h.sp.mu.Lock()

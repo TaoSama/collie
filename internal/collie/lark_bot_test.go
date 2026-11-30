@@ -26,7 +26,9 @@ type botTestFixture struct {
 	bot, account *extproto.Peer
 	run          *extRun
 	binding      atomic.Pointer[extproto.ChannelBinding]
+	status       atomic.Pointer[extproto.Status]
 	sends        chan extproto.Send
+	personalCode atomic.Pointer[string]
 }
 
 func newBotTestFixture(t *testing.T) *botTestFixture {
@@ -58,7 +60,17 @@ func newBotTestFixture(t *testing.T) *botTestFixture {
 	respond := func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case extproto.MStatus:
+			if st := f.status.Load(); st != nil {
+				return *st, nil
+			}
 			return extproto.Status{State: extproto.StateOK, Binding: f.binding.Load()}, nil
+		case "connector.bot_dm.verify":
+			var p struct{ Account, Chat, Code string }
+			if err := json.Unmarshal(raw, &p); err != nil {
+				return nil, err
+			}
+			code := f.personalCode.Load()
+			return map[string]bool{"verified": p.Account == personalTestAccount && p.Chat == personalTestChat && code != nil && p.Code == *code}, nil
 		case extproto.MChannelSend:
 			var s extproto.Send
 			if err := json.Unmarshal(raw, &s); err != nil {

@@ -8,6 +8,7 @@ import (
 	_ "image/png"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -102,7 +103,19 @@ func (s *signupAvatarStore) removeStep(ext, step string) {
 func (s *signupAvatarStore) removeExtension(ext string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.removeBoundLocked(ext, "", "")
+	for token, e := range s.byToken {
+		if e.ext == ext || strings.HasPrefix(e.ext, ext+"/") {
+			e.timer.Stop()
+			delete(s.byToken, token)
+		}
+	}
+}
+
+func signupAvatarScope(ext, bot string) string {
+	if bot == "" {
+		return ext
+	}
+	return ext + "/" + bot
 }
 
 func (s *signupAvatarStore) removeBoundLocked(ext, step, keep string) {
@@ -156,14 +169,42 @@ func (s *Server) extLoginWithAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]string{"error": "Collie hub 未配置公网 HTTPS 地址（--url），飞书无法读取上传的头像。可以在高级选项填写 HTTPS 图片链接。"})
 		return
 	}
-	b, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBotAvatarBytes))
-	if err != nil {
-		var limit *http.MaxBytesError
-		if errors.As(err, &limit) {
-			writeJSON(w, 413, map[string]string{"error": "头像不能超过 2 MiB"})
-		} else {
-			writeJSON(w, 400, map[string]string{"error": "读取头像失败"})
+	var in extLoginInput
+	var reader io.Reader = http.MaxBytesReader(w, r.Body, maxBotAvatarBytes)
+	if kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); kind == "multipart/form-data" {
+		const maxForm = maxBotAvatarBytes + (16 << 10)
+		r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+		if err := r.ParseMultipartForm(maxForm); err != nil {
+			writeJSON(w, 400, map[string]string{"error": "无法读取头像或机器人设置"})
+			return
 		}
+		in.BotID = r.PostFormValue("bot_id")
+		in.Config = &botLoginConfig{AppID: r.PostFormValue("app_id"), LoginMethod: r.PostFormValue("login_method"),
+			SignupName: r.PostFormValue("signup_name"), SignupAvatar: r.PostFormValue("signup_avatar")}
+		if !in.validFor(m) {
+			writeJSON(w, 400, map[string]string{"error": "无效的机器人设置"})
+			return
+		}
+		file, _, err := r.FormFile("avatar")
+		if err != nil {
+			writeJSON(w, 400, map[string]string{"error": "请先选择头像"})
+			return
+		}
+		defer func() {
+			if err := file.Close(); err != nil {
+				log.Printf("ext: close uploaded signup avatar: %v", err)
+			}
+		}()
+		reader = io.LimitReader(file, maxBotAvatarBytes+1)
+	}
+	b, err := io.ReadAll(reader)
+	var limit *http.MaxBytesError
+	if len(b) > maxBotAvatarBytes || errors.As(err, &limit) {
+		writeJSON(w, 413, map[string]string{"error": "头像不能超过 2 MiB"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": "读取头像失败"})
 		return
 	}
 	img, err := croppedSignupAvatar(b)
@@ -175,7 +216,7 @@ func (s *Server) extLoginWithAvatar(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 429, map[string]string{"error": "正在处理的扫码头像过多，请取消旧二维码或稍后重试"})
 		return
 	}
-	s.extLoginStep(w, r, "", "", token)
+	s.extLoginStep(w, r, in, token)
 }
 
 func croppedSignupAvatar(b []byte) ([]byte, error) {
@@ -197,7 +238,12 @@ func croppedSignupAvatar(b []byte) ([]byte, error) {
 }
 
 func (s *Server) extCancelLoginAvatar(w http.ResponseWriter, r *http.Request) {
-	s.signupAvatars.removeStep(r.PathValue("id"), r.PathValue("step"))
+	id, bot := r.PathValue("id"), r.URL.Query().Get("bot_id")
+	if target := (extBotTarget{BotID: bot}); !target.validFor(s.ext.manifest(id)) {
+		writeJSON(w, 400, map[string]string{"error": "无效的机器人"})
+		return
+	}
+	s.signupAvatars.removeStep(signupAvatarScope(id, bot), r.PathValue("step"))
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 

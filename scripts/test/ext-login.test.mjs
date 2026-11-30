@@ -21,6 +21,7 @@ function fixture(responses, signupAvatar = null) {
     view: "auto",
     autoTab: "hooks",
     extLogin: null,
+    busy() {},
     $: (selector) => selector === "#auto-body" ? { addEventListener: (_event, handler) => { submitHandler = handler; } } : null,
     api: async (path, { body, upload }) => {
       requests.push(upload ? { path, upload } : { path, body: { ...body } });
@@ -58,6 +59,7 @@ function fixture(responses, signupAvatar = null) {
         closest: () => ({ dataset: { ext: "demo" } }),
         dataset: { extSecret: step },
         secret: { value },
+        querySelector: () => ({ focus() {} }),
       };
       await submitHandler({ target: form, preventDefault() {} });
       assert.equal(form.secret.value, "");
