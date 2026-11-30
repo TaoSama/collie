@@ -13111,7 +13111,7 @@
   const shareGroups = () => {
     const main = mainChatTarget();
     const mainGroup = { rows: [{
-      src: "collie", name: main.name, href: main.hash, sub: "", glyph: GLYPHS.collie,
+      src: "collie", name: main.name, href: main.hash, sub: main.sub, glyph: GLYPHS.collie,
       draft: main.form._draftInfo(main.scope, main.node),
     }] };
     const sendable = new Set(ext.filter((e) => e.can_send).map((e) => e.id));

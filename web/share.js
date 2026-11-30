@@ -49,7 +49,6 @@
       if (!dialog.open || !parcel || !authorized) return;
       const sections = groups(), all = sections.flatMap((g) => g.rows), q = search.value.trim();
       const found = all.find((r) => r.href === selected);
-      const last = all.find((r) => r.href === recent());
       const rowHTML = (row, same = false) => {
         const off = reason(row);
         const sub = off || (same ? [row.kind, row.computer, row.displayDir].filter(Boolean).join(" · ") : row.sub);
@@ -66,13 +65,14 @@
         html = hits.length ? section(hits.length + " 个结果", "", "", hits.map((r) => rowHTML(r, counts.get(r.name) > 1)).join(""))
           : `<p class="empty">没有叫「${esc(q)}」的会话。换个词，或按电脑、项目名找。</p>`;
       } else {
+        const first = all.find((r) => r.href === defaultTarget);
+        const recentHref = recent();
+        const last = recentHref === defaultTarget ? null : all.find((r) => r.href === recentHref);
+        if (first) html += rowHTML(first);
         if (last) html += section("刚才打开", "clock", "", rowHTML(last));
         for (const g of sections) {
-          const rows = g.rows.filter((r) => r !== last);
-          if (rows.length) {
-            const entries = rows.map((r) => rowHTML(r)).join("");
-            html += g.label ? section(g.label, g.project ? "folder-git-2" : "", g.on, entries) : entries;
-          }
+          const rows = g.rows.filter((r) => r !== first && r !== last);
+          if (rows.length) html += section(g.label, g.project ? "folder-git-2" : "", g.on, rows.map((r) => rowHTML(r)).join(""));
         }
         html ||= '<p class="empty">没有可放进草稿的会话。</p>';
       }
