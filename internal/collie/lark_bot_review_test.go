@@ -141,3 +141,51 @@ func TestLarkBotSettledTurnDoesNotReuseAnchor(t *testing.T) {
 		t.Fatal("completed turn retained its durable anchor")
 	}
 }
+
+func TestLarkxWorkerOnlySendsAnchoredAnswers(t *testing.T) {
+	for _, tt := range []struct{ name, kind, topic, mode string }{
+		{name: "direct message", kind: "dm", mode: "quote"},
+		{name: "group", kind: chatGroup},
+		{name: "group topic", kind: chatGroup, topic: "topic"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newBotTestFixture(t)
+			node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/panes/pane/last":
+					writeJSON(w, http.StatusOK, map[string]string{"text": "worker answer"})
+				case "/api/titles":
+					writeJSON(w, http.StatusOK, map[string]any{"sessions": map[string]paneSession{"pane": {Ran: &[2]string{"claude", ""}}}})
+				default:
+					http.NotFound(w, r)
+				}
+			})
+			f.sp.s.herdr, _ = remoteNode(t, f.terminal, node, true)
+			botReceive(t, f.account, extproto.Message{ChatID: "chat", ChatKind: tt.kind, ID: "ask"})
+			conv, _ := f.h.store.conv(convID(larkxID, "chat"))
+			thread := conv.threadOf(tt.topic)
+			w := &Worker{Name: "worker", Thread: thread, PaneID: "pane@mac", Conv: conv.convKey(tt.topic)}
+			f.sp.st.Workers[w.Name] = w
+			request := f.sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask")
+			f.sp.mu.Lock()
+			started := f.sp.beginDeliveryLocked(w.Name, w.PaneID, []*Trigger{request})
+			f.sp.mu.Unlock()
+			if !started || w.ConvTrigger != request.ID {
+				t.Fatal("request was not bound to the worker")
+			}
+			f.sp.workerSettled(t.Context(), w, false)
+			select {
+			case sent := <-f.sends:
+				if sent.Chat != "chat" || sent.ReplyTo != "ask" || sent.ReplyMode != tt.mode || !strings.HasPrefix(sent.Text, "worker answer") {
+					t.Fatalf("wrong reply: %+v", sent)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("no channel.send for the request")
+			}
+			f.sp.workerSettled(t.Context(), w, false)
+			if outs := f.h.store.outs("conv = ?", conv.ID); w.ConvTrigger != "" || len(outs) != 1 {
+				t.Fatalf("unrelated turn sent an answer or kept the anchor: %+v, %q", outs, w.ConvTrigger)
+			}
+		})
+	}
+}
