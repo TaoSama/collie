@@ -218,7 +218,7 @@ class CardTree:
                 out.append(node("link", self.take(text), url=link_of(n)))
             elif tag == "at":
                 users = obj(self.users.get(str(n.get("userID") or n.get("user_id"))))
-                out.append(node("mention", self.take(text or content(users.get("name")) or "@")))
+                out.append(node("mention", self.take(text or content(users.get("content")) or content(users.get("name")) or "@")))
             elif tag == "collapsible_panel":
                 head = property_of(obj(n.get("header")))
                 out.append(node("disclosure", self.take(card_text(head.get("title"))),

@@ -842,6 +842,7 @@
   function learn(r) {
     for (const v of r?.extensions || []) { labels[v.manifest.id] = v.manifest.label || v.manifest.name; icons[v.manifest.id] = v.manifest.icon_url || ""; }
     for (const c of r?.convs || []) labels[c.ext] = c.label;
+    Object.assign(icons, r?.icon_urls);
     for (const [id, ch] of Object.entries(r?.channels || {})) {
       labels[id] = ch.label;
       if (ch.icon_url) icons[id] = ch.icon_url;

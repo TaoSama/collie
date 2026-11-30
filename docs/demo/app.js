@@ -4243,7 +4243,7 @@
     const { id, opener } = inboxTopicFocus;
     const card = id && msgs.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
     const control = opener === "comment" ? "[data-lark-comment]" : opener === "body" ? ".lark-topic-body" : "h3 button";
-    (card?.querySelector(control) || $("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
+    (card?.querySelector(control) || card?.querySelector(".lark-topic-body") || $("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
     inboxTopicFocus = null;
   }
   function syncConvJumps() {
@@ -13277,6 +13277,7 @@
     for (const [k, st] of v.remote || []) remote.set(k, { state: st });
     setLocalState(v.local);
     ext = v.ext || []; hist = v.hist || []; marks = v.marks || {}; autoData = v.auto || {};
+    collieExt.learn(autoData.inbox);
     return true;
   }
   async function dropSnap(all) {
