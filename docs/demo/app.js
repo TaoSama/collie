@@ -4004,6 +4004,7 @@
     const r = autoData.inbox;
     if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
   }
+  const inboxFilters = collieInboxFilters.bind($("#auto-body"), narrow);
   const inboxList = collieInboxList.bind($("#auto-body"), {
     data: () => autoData.inbox, api, toast,
     active: () => view === "auto" && autoTab === "inbox" ? inboxCur : "",
@@ -4718,6 +4719,7 @@
       if (showGitHubInbox() && r?.channels?.github) {
         body._sig = body._dsig = "";
         githubInbox.draw(r.channels.github, collieExt.githubChannels(r, inboxHelpOpen), fromPoll);
+        inboxFilters.mount();
         syncInboxChrome();
         return;
       }
@@ -4738,7 +4740,7 @@
         drawInboxSearchRows(r, true);
         body._inboxSearchSig = sig;
       }
-      const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking();
+      const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking() && !inboxFilters.dragging();
       const detailToRedraw = dsig !== body._dsig && !lockDock && $("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
@@ -4758,7 +4760,9 @@
         const listHTML = collieExt.inboxHTML(r, inboxCur, inboxDetail, inboxChannel, inboxSubs[inboxChannel], {
           query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen, detailOpts: dOpts,
         });
+        const filterPosition = inboxFilters.capture();
         if (!collieInboxHistory.patchList(body, listHTML)) body._dsig = dsig;
+        inboxFilters.mount(filterPosition);
         const list = body.querySelector(".inbox-list");
         if (list) list.scrollTop = listTop;
         if (focusedRow) {
@@ -4769,7 +4773,7 @@
             || (next && findRow(next.dataset.conv)?.querySelector(".inbox-open")) || body.querySelector(".inbox-chip.on, .inbox-ch.on");
           target?.focus({ preventScroll: true });
         }
-        for (const on of body.querySelectorAll(".inbox-chs .on, .inbox-chips .on")) {
+        for (const on of body.querySelectorAll(".inbox-chs .on")) {
           const row = on.parentElement;
           if (row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, on.offsetLeft - row.offsetLeft - 8);
         }
@@ -6249,9 +6253,9 @@
     const filtersHTML = syncFilters && collieExt.inboxFiltersHTML(collieExt.inboxPlace(r, inboxChannel, sub));
     const filters = filtersHTML && $("#auto-body .inbox-chips");
     if (filters) {
-      const left = filters.scrollLeft;
+      const position = inboxFilters.capture();
       filters.outerHTML = filtersHTML;
-      $("#auto-body .inbox-chips").scrollLeft = left;
+      inboxFilters.mount(position);
     }
   }
   async function refreshInboxSearch() {
