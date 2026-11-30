@@ -24,7 +24,7 @@ function fixture(tab) {
     inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
     syncInboxChrome() {}, markTab() {}, loadAuto: () => finishedLoading,
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
-    collieExt: { known: () => false }, drawAuto: (r) => draws.push(r),
+    drawAuto: (r) => draws.push(r),
     fetchAuto() { icons++; return finishedIcons; },
     autoTimer: null, clearInterval() {}, setInterval() {},
   };
@@ -57,4 +57,26 @@ test("an error arriving during extension logo hydration blocks redraw", async ()
   f.pendingIcon();
   await Promise.resolve();
   assert.deepEqual(f.draws, []);
+});
+
+test("events load the full extension list when the inbox already has channel logos", async () => {
+  const f = fixture("events");
+  f.autoData.inbox = { icon_urls: { larkx: "/api/ext/larkx/icon" } };
+  f.open();
+  f.autoData.triggers = { triggers: [] };
+  f.pendingLoad();
+  await Promise.resolve();
+  assert.equal(f.icons(), 1);
+  f.pendingIcon();
+  await Promise.resolve();
+  assert.deepEqual(f.draws, [f.autoData.triggers]);
+});
+
+test("inbox logos from its response need no extension list request", async () => {
+  const f = fixture("inbox");
+  f.open();
+  f.autoData.inbox = { icon_urls: { larkx: "/api/ext/larkx/icon" } };
+  f.pendingLoad();
+  await Promise.resolve();
+  assert.equal(f.icons(), 0);
 });

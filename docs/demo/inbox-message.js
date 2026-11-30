@@ -353,7 +353,7 @@
     return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || "原作者")}</b></span></span>` : "";
   }
 
-  function forwardView(view, detail = false, outerTitle = "") {
+  function forwardView(view, detail = false) {
     const { type, count, entries } = view.forward;
     const topic = type === "topic", records = type === "messages";
     const items = entries || [];
@@ -368,7 +368,7 @@
     const total = Math.max(count || 0, items.length);
     const amount = `${total} 条内容`;
     const origin = topic ? forwardOrigin(first) : "";
-    const heading = title && title !== outerTitle ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
+    const heading = title ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? "话题详情" : records ? "合并转发记录" : "合并转发详情"}</h2>
         <button type="button" class="icon-btn" data-lark-forward-close aria-label="关闭详情">${window.collieIcons.svg("x")}</button></header>
@@ -386,7 +386,7 @@
   }
 
   function render(view, ctx = {}) {
-    if (view.kind === "forward" && view.forward) return forwardView(view, false, ctx.forwardHeading);
+    if (view.kind === "forward" && view.forward) return forwardView(view, false);
     const body = nodes(view.nodes, 0, view.kind === "post");
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;

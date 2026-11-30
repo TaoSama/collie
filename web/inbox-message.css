@@ -461,7 +461,7 @@
 .lark-topic-card h3 button { color: inherit; font: inherit; text-align: left; padding: 0; white-space: normal; }
 .lark-topic-card h3 button:hover { color: var(--info); }
 .lark-topic-content { font-size: var(--fs-body); }
-.lark-topic-body:not(.im-rich) .lark-topic-content { white-space: pre-wrap; }
+.lark-topic-card h3 + .lark-topic-content { color: var(--t-secondary); }
 .lark-topic-acts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; padding: 4px; border-top: var(--bw) solid var(--line); }
 .lark-topic-acts button {
   display: inline-flex; align-items: center; justify-content: center; gap: 5px;
