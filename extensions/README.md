@@ -315,6 +315,7 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 ## 7. 权限、凭证与安全
 
 - **环境变量**：只传 `PATH HOME USER LANG LC_ALL TZ TMPDIR`、代理变量（`http_proxy https_proxy no_proxy` 及大写）和证书变量（`SSL_CERT_FILE SSL_CERT_DIR`），外加 `COLLIE_EXTENSION_ID`、`COLLIE_EXTENSION_DIR`、`COLLIE_EXTENSION_DATA`。**不传 `COLLIE_TOKEN`、`HERDR_*`**：扩展拿不到 Collie 的令牌，也碰不到 herdr。
+- **网络代理**：代理变量默认沿用所在电脑上 Collie 的设置。「接入」里每个扩展可单独设「网络代理」：填 `direct` 时不传任何代理变量；填 `http://主机:端口`（也支持 `https`、`socks5`）时，四个代理变量都设为它，`no_proxy`/`NO_PROXY` 只留 `localhost,127.0.0.1,::1`。改了会重启扩展。这是 Collie 的设置，扩展不用在 `configuration` 里再做一份。
 - **网络**：`permissions.network` 只在界面上展示，Collie 不做出网限制，也不做沙箱。Collie 运行内置目录里的扩展，以及你自己放进本地目录的扩展（第 9 节）；后者 Collie 不校验内容，接入页会写明。
 - **凭证**：登录态只能通过 `connector.secrets.*` 存取，落在扩展所在电脑的 `secrets.json`（0600），不上传 hub。
 - **日志**：不写 token、cookie、消息正文、手机号；错误只写类别。

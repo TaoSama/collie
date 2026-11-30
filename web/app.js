@@ -4640,7 +4640,7 @@
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
       resumeLogin();
-      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty")) return;
+      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-ext-proxy]:focus")) return;
       drawAuto(autoData[sources[0]], rest);
     };
     if (tab === "hooks" && !sub && !autoData.markets && !autoInflight.markets) {
@@ -6319,6 +6319,8 @@
     }
     const sel = e.target.closest("[data-ext-machine]");
     if (sel) { extConfigure(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, "已换电脑"); return; }
+    const proxy = e.target.closest("[data-ext-proxy]");
+    if (proxy) { extConfigure(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, "已改网络代理"); return; }
     const signup = e.target.closest("[data-signup-avatar-input]");
     if (signup) {
       const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;

@@ -13,11 +13,13 @@ LarkAgentX 锁 commit、一行不改，适配层（`extensions/larkx/pkg/`）只
 
 ## 下载包不要拉整个仓库
 
-codeload 的 tar 包是整个仓库（几十 MB），Linux 开发机 走 configured proxy 代理时 5 分钟都下不完。清单改为逐个文件锁定：`source.base`（锁 commit 的 raw 地址）+ `source.files`（路径 → sha256），只列运行需要的文件。算 sha256 时排序要用 `LC_ALL=C sort`，否则中文 locale 下顺序和 Go 的字节序不同。
+codeload 的 tar 包是整个仓库（几十 MB），代理出口吞吐低时下载容易超时。清单改为逐个文件锁定：`source.base`（锁 commit 的 raw 地址）+ `source.files`（路径 → sha256），只列运行需要的文件。算 sha256 时排序要用 `LC_ALL=C sort`，否则中文 locale 下顺序和 Go 的字节序不同。
 
 ## 扩展拿不到 Collie 的环境变量
 
 扩展进程只继承白名单（`extEnvKeep`），所以测试或开发要传给它的变量（比如 `COLLIE_LARKX_FAKE=1`）得写进 `COLLIE_EXT_PASS_ENV`。
+
+代理变量也是继承来的，node 为了连 hub 配的代理和 `NO_PROXY` 会原样落到扩展上。例如，飞书域名在 node 的 `NO_PROXY` 中时，larkx 也会直连，直连出口不稳就可能频繁出现 `Read timed out`。某个扩展需要别的出口时，在「接入」里给它单独设「网络代理」（`ext_proxy.go`），不要为它去改 node 的代理。这项设置由 hub 下发，扩展所在的 node 也要升级到支持它的版本，旧 node 会忽略它。
 
 ## 会话的专属 agent 不能落到 hub
 
