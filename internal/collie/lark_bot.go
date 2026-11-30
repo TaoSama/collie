@@ -132,18 +132,18 @@ func (h *extHost) larkBindingForThread(thread string) *extproto.ChannelBinding {
 	return nil
 }
 
-func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg) bool {
+func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg, set ExtSetting, route larkBotRoute) bool {
 	if !in.Owner || in.Sender == "" || !c.On || in.ChatKind != c.Kind {
 		return false
 	}
-	set := h.setting(larkBotID)
 	return set.Enabled && in.BindingEpoch == set.BindingEpoch &&
 		!in.At.Before(set.EnabledAt) && !in.At.Before(c.BotOpenedAt) &&
-		(c.Kind == "dm" || h.sp.larkBotGroupWorkerLocked(c, set))
+		(c.Kind == "dm" || h.sp.larkBotGroupWorkerLocked(c, set, route))
 }
 
-func (sp *Super) larkBotGroupWorkerLocked(c InboxConv, set ExtSetting) bool {
-	return c.Kind == chatGroup && c.Handler == handlerAgent && set.Chosen && set.Machine != "" && set.Machine != sp.routerOnLocked()
+func (sp *Super) larkBotGroupWorkerLocked(c InboxConv, set ExtSetting, route larkBotRoute) bool {
+	return c.Kind == chatGroup && route.agent && (route.profile.Enabled || set.Chosen && route.machine != "") &&
+		route.machine != sp.routerOnLocked()
 }
 
 func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -170,18 +170,34 @@ func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 		d.mode = larkOwner
 		return d, true
 	}
-	return d, sp.larkBotGroupWorkerLocked(c, set) && t.WaitForConvWorker
+	if verifiedBotBinding(bot) == nil && !botBindingsKnown(st) {
+		return d, t.WaitForConvWorker // a group request waits for the connector to restore its binding
+	}
+	return d, sp.larkBotGroupWorkerLocked(c, set, h.larkBotRoute(c, set)) && t.WaitForConvWorker
 }
 
 func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {
-	if !t.WaitForConvWorker {
-		return target == routerName
-	}
+	_, ok := sp.larkBotTargetProfileLocked(t, target)
+	return ok
+}
+
+func (sp *Super) larkBotTargetProfileLocked(t *Trigger, target string) (larkBotAgentSettings, bool) {
+	h := sp.s.ext
 	_, id, _ := channelOf(t.Thread)
-	c, ok := sp.s.ext.store.conv(id)
+	c, ok := h.store.conv(id)
+	if !ok {
+		return larkBotAgentSettings{}, false
+	}
+	route := h.larkBotRoute(c, h.setting(larkBotID))
+	if route.agent != t.WaitForConvWorker {
+		return larkBotAgentSettings{}, false
+	}
+	if !route.agent {
+		return larkBotAgentSettings{}, target == routerName
+	}
 	w := sp.st.Workers[target]
-	return ok && w != nil && w.Conv == c.convKey(topicOf(t.Thread)) &&
-		w.Thread == t.Thread && w.Machine == sp.s.ext.convMachine(larkBotID) && (c.Kind != chatGroup || w.hasRestrictedLaunch())
+	return route.profile, w != nil && !w.Ended && w.Conv == c.convKey(topicOf(t.Thread)) &&
+		w.Thread == t.Thread && route.matches(w, c)
 }
 
 func (m *ExtManifest) hostCapabilities() []string {

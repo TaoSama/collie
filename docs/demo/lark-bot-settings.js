@@ -40,7 +40,7 @@
     const title = pageHead(esc(v.manifest.name), `<span class="muted">${esc(v.manifest.version)} · ${v.manifest.market ? "市场" : v.manifest.local ? "本地" : "内置"}</span>`, extIcon(v.manifest, st, true));
     return `<div class="lark-bot-page${openDetail ? " detail-open" : ""}" data-ext="lark-bot">
       <div class="lark-bot-head">${title}<button type="button" class="btn primary" data-bot-add>${ico("plus")} 新增机器人</button></div>
-      <div class="lark-bot-layout">${menu}${selected ? detail(selected, v, chatsOf(selected, convs), state.personal?.[selected.id], { ...ui, avatar, pill }) : ""}</div>
+      <div class="lark-bot-layout">${menu}${selected ? detail(selected, v, chatsOf(selected, convs), state.personal?.[selected.id], { ...ui, avatar, pill, botAgentHTML: state.botAgentHTML }) : ""}</div>
       <div class="lark-bot-shared">${settings}${actionsHTML(v)}</div>${state.botWizard ? wizard(v, state.botWizard, qr, state, ui) : ""}</div>`;
   }
 
@@ -57,6 +57,7 @@
       <header class="lark-bot-detail-head"><a class="btn ghost lark-bot-back" href="${path}">${ico("chevron-left")} 机器人列表</a>
         <div class="card-h">${avatar(bot)}<div><b>${esc(nameOf(bot))}</b>${detailLine(bot)}</div>${pill(bot)}</div>
       </header>
+      ${ui.botAgentHTML?.() || ""}
       <div class="form lark-bot-bio"><strong>机器人资料</strong><p class="ext-desc">${profileHelp}</p>
         ${bot.error ? `<p class="ext-warn">${esc(bot.error)}</p>` : ""}
         <div class="lark-bot-actions">

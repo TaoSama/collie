@@ -71,12 +71,12 @@ func TestAliasDropsModel(t *testing.T) {
 		t.Errorf("no alias: %q", last())
 	}
 
-	ns := Settings{RouterAlias: "ccx", RouterModel: "fable", RouterArgs: []string{"--x"}, WorkerAlias: "ccf", WorkerModel: "opus", WorkerEffort: "high"}
+	ns := Settings{RouterAlias: "ccx", RouterModel: "fable", RouterArgs: []string{"--x"}, WorkerAgentSettings: WorkerAgentSettings{WorkerAlias: "ccf", WorkerModel: "opus", WorkerEffort: "high"}}
 	ns.aliasesOwnModels()
 	if ns.RouterModel != "" || ns.RouterArgs != nil || ns.WorkerModel != "" || ns.WorkerEffort != "high" {
 		t.Errorf("saved with an alias: %+v", ns)
 	}
-	ns = Settings{RouterModel: "fable", WorkerModel: "opus"}
+	ns = Settings{RouterModel: "fable", WorkerAgentSettings: WorkerAgentSettings{WorkerModel: "opus"}}
 	if ns.aliasesOwnModels(); ns.RouterModel != "fable" || ns.WorkerModel != "opus" {
 		t.Errorf("no alias: %+v", ns)
 	}

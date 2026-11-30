@@ -78,7 +78,7 @@ func (h *extHost) resolveConvAlias(m *ExtManifest, in incomingMsg) (alias, word,
 	return a.Name, word, rest
 }
 
-func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigger) {
+func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigger, dedicated bool) {
 	// A chat message only becomes a trigger once it passed the extension's
 	// rules (your trigger word, or the bot's own chat): it is a request, not
 	// a maybe. A rule you set for the source in 来源策略 still wins.
@@ -88,7 +88,7 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 	if t.Status == "ignored" {
 		return
 	}
-	if c.Handler != handlerAgent {
+	if !dedicated {
 		if c.Ext == larkBotID {
 			t.Targets = []string{routerName}
 		}
@@ -154,8 +154,11 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		return false
 	}
 	w := sp.convWorkerLocked(c, topic)
-	sameAlias := w != nil && workerMatchesAlias(w, t.Alias)
-	if w != nil && !w.Ended && sameAlias && (c.Ext != larkBotID || (w.Machine == h.convMachine(c.Ext) && (c.Kind != chatGroup || w.hasRestrictedLaunch()))) {
+	var botRoute larkBotRoute
+	if c.Ext == larkBotID {
+		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
+	}
+	if w != nil && !w.Ended && workerMatchesAlias(w, t.Alias) && (c.Ext != larkBotID || botRoute.matches(w, c)) {
 		if _, present := live[w.Name]; present {
 			t.Targets = []string{w.Name}
 			return true
@@ -173,13 +176,13 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			if w != nil {
 				previous = *w
 			}
-			go h.startConvWorker(c, topic, previous, t)
+			go h.startConvWorker(c, topic, previous, t, botRoute)
 		}
 	}
 	return false
 }
 
-func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *Trigger) {
+func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *Trigger, botRoute larkBotRoute) {
 	key := conv.convKey(topic)
 	defer h.starting.Delete(key)
 	spec := SpawnSpec{
@@ -191,23 +194,29 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	}
 	sameAlias := old.Name != "" && workerMatchesAlias(&old, t.Alias)
 	if conv.Ext == larkBotID {
-		spec.Machine = h.convMachine(conv.Ext)
-		sameAlias = sameAlias && spec.Machine == old.Machine
+		spec.Machine = botRoute.machine
 		spec.Restricted = conv.Kind == chatGroup
-		if spec.Restricted {
-			sameAlias = sameAlias && old.hasRestrictedLaunch()
+		sameAlias = sameAlias && botRoute.matches(&old, conv)
+		if p := botRoute.profile; p.Enabled {
+			spec.BotAgentLaunch = botRoute.launchKey(spec.Restricted)
+			spec.Kind, spec.Cwd = p.WorkerKind, p.WorkerCwd
+			spec.Model, spec.Effort = p.WorkerModel, p.WorkerEffort
+			spec.Alias = &p.WorkerAlias
 		}
 	}
 	if sameAlias && old.Session != "" {
-		spec.Resume, spec.Machine, spec.Kind, spec.Alias = old.Session, old.Machine, old.Kind, old.Alias
+		spec.Resume = old.Session
+		if spec.BotAgentLaunch == "" {
+			spec.Machine, spec.Kind, spec.Alias = old.Machine, old.Kind, old.Alias
+		}
 	}
-	if spec.Machine == "" {
+	if spec.Machine == "" && spec.BotAgentLaunch == "" {
 		spec.Machine = h.convMachine(conv.Ext)
 	}
 	if spec.Machine == "" && old.Machine != "" && conv.Ext != larkBotID {
 		spec.Machine = old.Machine
 	}
-	if spec.Machine == "" {
+	if spec.Machine == "" && spec.BotAgentLaunch == "" {
 		h.failConvStart(conv, t, "这个扩展运行在 hub 上，hub 不跑 agent。请在「接入」里把扩展改到一台电脑上")
 		return
 	}
@@ -231,7 +240,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		return
 	}
 	spec.Task = task
-	if conv.Anyone && !spec.Restricted {
+	if conv.Anyone && !spec.Restricted && spec.BotAgentLaunch == "" {
 		dir := filepath.Join(h.home, "ext-sandbox", safeDirName(conv.ID))
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			log.Printf("ext: sandbox: %v", err)
