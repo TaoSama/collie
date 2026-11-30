@@ -43,6 +43,7 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
     clearTimeout: () => { timer = null; },
     collieInboxMessage: {
       legacyPreview: (s) => String(s || ""),
+      plainText: (s) => String(s || ""),
       forwardView: (view, detail) => detail ? view.title : "",
     },
   };
@@ -222,6 +223,8 @@ test("the topic feed orders roots chronologically and marks the unread card", ()
   const html = f.lark.topicFeed([older, topic, unreadComment], f.detail.conv, f.detail.lark, f.lark.reactionRenderer(f.detail.lark),
     () => "", () => "", "all", unreadComment.id, 1, '<li class="conv-history"></li>');
   assert.match(html, /data-msg-id="root" data-unread-anchor/);
+  assert.match(html, /class="lark-topic-content">发布说明<\/div>/);
+  assert.doesNotMatch(html, /<h3>/);
   assert.ok(html.indexOf('class="conv-history"') < html.indexOf('data-msg-id="old-root"'));
   assert.ok(html.indexOf('data-msg-id="old-root"') < html.indexOf('data-msg-id="root"'));
   assert.doesNotMatch(html, /conv-unread-line|以下是|data-lark-reaction="THUMBSUP"/);

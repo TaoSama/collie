@@ -14,6 +14,10 @@ import (
 func TestInboxDirectReplyFakeFeishuAndWeChat(t *testing.T) {
 	sp, h, dir := newExtTestHub(t)
 	h.cat["fakew"].Contributes.Channel.NoFooter = true
+	icons := map[string]string{"fake": "/api/ext/fake/icon?v=1", "fakew": "/api/ext/fakew/icon?v=2"}
+	for id, icon := range icons {
+		h.cat[id].IconURL = icon
+	}
 
 	// Enable and sign in both fake Feishu (self) and fake WeChat (owner/bot).
 	for _, id := range []string{"fake", "fakew"} {
@@ -48,14 +52,20 @@ func TestInboxDirectReplyFakeFeishuAndWeChat(t *testing.T) {
 		return ok1 && ok2
 	})
 
-	// GET /api/inbox reports honest send_as / no_footer capabilities.
+	// GET /api/inbox includes the channels' icons and send capabilities.
 	listRec := httptest.NewRecorder()
 	sp.s.inboxList(listRec, httptest.NewRequest("GET", "/api/inbox", nil))
 	var listRes struct {
-		Convs []convView `json:"convs"`
+		Convs    []convView        `json:"convs"`
+		IconURLs map[string]string `json:"icon_urls"`
 	}
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listRes); err != nil {
 		t.Fatal(err)
+	}
+	for id, want := range icons {
+		if got := listRes.IconURLs[id]; got != want {
+			t.Errorf("inbox icon for %s = %q, want %q", id, got, want)
+		}
 	}
 	byID := map[string]convView{}
 	for _, c := range listRes.Convs {

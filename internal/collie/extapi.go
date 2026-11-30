@@ -351,6 +351,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	convs := s.ext.store.list(r.URL.Query().Get("ext"))
 	out := make([]convView, 0, len(convs))
 	hides := map[string][]string{}
+	iconURLs := map[string]string{}
 	readBack := map[string]bool{} // extensions that mark what you read here read in the app too
 	for _, c := range convs {
 		sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
@@ -359,6 +360,9 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 		if m := s.ext.manifest(c.Ext); m != nil {
 			v.Label = extLabel(m)
 			if _, ok := hides[c.Ext]; !ok {
+				if m.IconURL != "" {
+					iconURLs[c.Ext] = m.IconURL
+				}
 				cfg := s.ext.setting(c.Ext).Config
 				hides[c.Ext] = m.hides(cfg)
 				if m.readBack(cfg) {
@@ -372,7 +376,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeExtView(w, r, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "channels": s.ext.inboxItemChannels(r.Context())})
+	writeExtView(w, r, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "icon_urls": iconURLs, "channels": s.ext.inboxItemChannels(r.Context())})
 }
 
 // hiddenInInbox: folded in the chat app, or caught by a rule switched on.

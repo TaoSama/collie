@@ -48,6 +48,15 @@ class CardViewTest(unittest.TestCase):
         self.assertTrue(unsupported["disabled"])
         self.assertNotIn("action", unsupported)
 
+    def test_packed_card_mention_uses_attachment_content(self):
+        data = {"jsonCard": {"body": {"elements": [
+            {"tag": "markdown", "property": {"elements": [
+                {"tag": "at", "property": {"userID": "123"}},
+            ]}},
+        ]}}, "jsonAttachment": {"atUsers": {"123": {"userId": "123", "content": "示例用户"}}}}
+        view, _ = message_view.describe(U, {"msg_type": message_view.CARD, "content_data": data})
+        self.assertEqual(view["nodes"][0]["children"], [message_view.node("mention", "示例用户")])
+
     def test_card_json_v2_uses_web_links_and_image_keys(self):
         data = {"jsonCard": {"schema": "2.0", "body": {"elements": [
             {"tag": "button", "text": {"content": "查看"},
