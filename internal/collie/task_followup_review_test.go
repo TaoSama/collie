@@ -47,6 +47,47 @@ func TestTaskFollowupOrdinaryIntervalsAndReset(t *testing.T) {
 	}
 }
 
+func TestTaskFollowupReassignmentRestartsOrdinaryIntervals(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action string
+		due    bool
+	}{
+		{name: "between reviews", action: "review"},
+		{name: "due review", action: "review", due: true},
+		{name: "progress with repeated evidence", action: "progress"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, _ := newPendingTestEnv(t)
+			now := time.Now()
+			for _, name := range []string{"original", "replacement"} {
+				sp.st.Workers[name] = &Worker{Name: name, CreatedAt: now}
+			}
+			changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: "original"})
+			const detail = "test passed"
+			task := changeTask(t, sp, now, TaskUpdate{Action: "progress", Detail: detail})
+			for range 4 {
+				now = task.NextAt
+				pending := taskTick(sp, now, nil)
+				task = changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
+			}
+			same := changeTask(t, sp, now.Add(time.Minute), TaskUpdate{Action: "review", Worker: "original"})
+			if !same.NextAt.Equal(now.Add(time.Hour)) || same.ReviewStep != task.ReviewStep {
+				t.Fatalf("same worker changed the hourly schedule: %+v", same)
+			}
+			now = now.Add(2 * time.Minute)
+			if tc.due {
+				now = same.NextAt
+				same = taskTick(sp, now, nil)
+			}
+			task = changeTask(t, sp, now, TaskUpdate{Action: tc.action, Worker: "replacement", Detail: detail, Version: same.Version})
+			if task.Worker != "replacement" || task.ReviewStep != 0 || task.Missed != 0 || !task.NextAt.Equal(now.Add(15*time.Minute)) {
+				t.Fatalf("new worker did not restart the schedule: %+v", task)
+			}
+		})
+	}
+}
+
 func TestTaskFollowupOfflineRecheckKeepsItsInterval(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	now := time.Now()

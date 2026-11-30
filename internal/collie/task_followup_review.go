@@ -32,15 +32,17 @@ func (task *TaskFollowup) clearReview() {
 
 // applyTaskReviewLocked reports whether the update needs to be committed.
 func (sp *Super) applyTaskReviewLocked(next, current *TaskFollowup, update TaskUpdate, detail string, now time.Time) (bool, error) {
+	workerChanged := next.Worker != current.Worker || !next.WorkerCreated.Equal(current.WorkerCreated)
+	restart := !next.Long && (update.Activity || workerChanged)
 	if update.Action == "progress" {
 		if detail == "" {
 			return false, taskInvalid("verified progress needs a detail")
 		}
-		if current.Evidence == detail && next.Worker == current.Worker && next.WorkerCreated.Equal(current.WorkerCreated) {
+		if current.Evidence == detail && !workerChanged {
 			return false, nil
 		}
 		next.LastProgressAt, next.Missed, next.Evidence, next.ReviewStep = now, 0, detail, 0
-	} else if update.Activity {
+	} else if update.Activity || restart {
 		next.Missed, next.ReviewStep = 0, 0
 	} else if current.ReviewKind == "due" {
 		next.Missed++
@@ -49,9 +51,8 @@ func (sp *Super) applyTaskReviewLocked(next, current *TaskFollowup, update TaskU
 		}
 	}
 	next.clearReview()
-	restart := update.Action == "progress" || update.Activity && !next.Long
 	if (!next.Waiting || sp.taskDecisionLocked(next.Decision, now) == nil) &&
-		(restart || current.Review != "" || !update.At.IsZero() || !current.NextAt.After(now)) {
+		(update.Action == "progress" || restart || current.Review != "" || !update.At.IsZero() || !current.NextAt.After(now)) {
 		next.schedule(now, update.At, current)
 	}
 	if !next.OfflineAt.IsZero() && current.Review != "" &&
