@@ -384,7 +384,7 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 `lark-bot` 是独立市场扩展。Collie 使用 `chat_id: "<binding>/<chat_id>"` 区分应用与主人配对代次，群话题另外传平台的 `thread`。切换应用、租户、站点或主人时，扩展使用新代次，并停用旧代次的收发和回调。配对成功后，`connector.status` 返回 `state: "ok"` 及 `binding: {"id":"<binding>","owner":"<open_id>"}`。宿主把 `sender` 与绑定的主人对比，并要求 `at` 为原消息的 RFC 3339 时间。
 
 - 绑定主人的私聊可直接发起请求。群聊需逐会话开启并选专属助手，消息必须真实提及当前机器人，由扩展设置 `addressed: true` 并从 `text` 移除匹配的提及。普通引用走回复关系，群话题只使用平台的真实话题 ID。
-- 群请求仅投递到明确选定的非 Router node。node 在自己的 Collie 数据目录下创建会话专属工作目录。运行版本缺少该能力或目录创建失败时，专属助手停止启动。专属助手使用权限确认，部署者需为该 node 与 Agent 准备独立运行身份、凭证和数据权限。首期群回复支持文字。
+- 群请求仅投递到明确选定的 node（不能是 hub）。node 在自己的 Collie 数据目录下创建会话专属工作目录。运行版本缺少该能力或目录创建失败时，专属助手停止启动。专属助手使用权限确认，部署者需为该 node 与 Agent 准备独立运行身份、凭证和数据权限。首期群回复支持文字。
 - `lark-bot` 启用时，`larkx` 群请求需由个人号适配器确认 `other_mention: false`，非本人发起还需 `human_sender: true`。真实的其他提及包括 @所有人，缺少结构化信息时请求留在收件箱。宿主可通过 `channel.settings.defer_group` 通知适配器等宿主确认接单后再点「在做了」。
 - 使用 `collie reply --thread <原线程> --re <trigger>` 回应机器人请求。宿主用原 Trigger 的平台消息 ID 填 `channel.send.reply_to`，专属助手自动带上本轮 Trigger。若引用的是同一线程的定时任务，宿主发出 `kind: "result"`，直接投递到原会话。
 
