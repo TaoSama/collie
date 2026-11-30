@@ -19,6 +19,8 @@ codeload 的 tar 包是整个仓库（几十 MB），devbox 走 Corplink 代理�
 
 扩展进程只继承白名单（`extEnvKeep`），所以测试或开发要传给它的变量（比如 `COLLIE_LARKX_FAKE=1`）得写进 `COLLIE_EXT_PASS_ENV`。
 
+代理变量也是继承来的，node 为了连 hub 配的代理和 `NO_PROXY` 会原样落到扩展上。devbox 曾经为了连 hub 把飞书域名写进 `NO_PROXY`，结果机房直连出口变差时，larkx 的飞书请求只能跟着直连，频繁 `Read timed out`。某个扩展需要别的出口时，在「接入」里给它单独设「网络代理」（`ext_proxy.go`），不要为它去改 node 的代理。这项设置由 hub 下发，扩展所在的 node 也要升级到支持它的版本，旧 node 会忽略它。
+
 ## 会话的专属 agent 不能落到 hub
 
 `Spawn` 的 `Machine` 留空就是 hub 本机（`fleet.go` 的 `machine("")`），而 hub 不装 agent，于是回「has no codex installed」。Router 的 `collie spawn` 走 API，会填设置里的默认电脑；扩展会话自己起 agent 时要自己填：`convMachine` 读扩展自己的「运行在」设置（扩展的专属设置优先于 `worker_machine`），不推断、不兜底；扩展在 hub 上就回一句说明，不落 hub。启动失败的说明用 progress 发，不带尾标，免得出现「默认 · 默认 · 0秒」。

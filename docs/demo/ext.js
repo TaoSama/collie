@@ -249,12 +249,15 @@
       ? `<span class="ext-field">运行在<b>${esc(machineName(ms, m.local_on))}</b></span>`
       : `<label class="ext-field">运行在<select data-ext-machine data-pick="compact" data-title="在哪台电脑上运行">${machineOptions(ms, v.setting.machine || "", ask)}</select></label>`;
     const machineNote = declarative(m) || m.contributes?.connector?.capabilities?.includes("inbox_items") ? "" : `<small class="muted ext-field-note">${m.local ? "本地扩展，只在装了它的那台电脑上运行" : `${ask ? "它只能在一台电脑上运行，先选好再开启。" : ""}换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。`}</small>`;
+    // Its own proxy on the computer it runs on (ext_proxy.go); saved on change.
+    const proxy = declarative(m) ? "" : `<label class="ext-field ext-proxy">网络代理<input type="text" data-ext-proxy inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="跟随这台电脑" value="${esc(v.setting.proxy || "")}"><small class="muted">留空沿用所在电脑的代理设置；填 direct 直连；填 http://主机:端口 时，它的网络请求都走这个代理（本机地址除外）。改了会重启扩展。</small></label>`;
     // The buttons that stop or remove it, each with what it does beside it.
     const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${label}</button><small class="muted">${note}</small>`;
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${m.market ? "市场" : m.local ? "本地" : "内置"}</span>`, extIcon(m, st, true))}
       <div class="card ext-card" data-ext="${esc(m.id)}"><div class="form">
         <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
         ${machineNote}
+        ${proxy}
         ${loginPanel(v, qr)}
       </div></div>
       ${botProfile(v)}
