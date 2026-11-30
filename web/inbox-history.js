@@ -123,11 +123,25 @@
     if (!opened.count || opened.mentionVisited || detail.history_unavailable || detail.conv?.ext !== "larkx") return {};
     const messages = detail.msgs || [];
     const start = messages.findIndex((m) => m.id === opened.anchorId);
-    if (start < 0) return { more: opened.atMe && !!detail.history && !!(detail.conv.read_source || detail.history.read) && !!before };
+    const mentions = (m) => m.at_me && !m.mine && m.view?.kind !== "recalled";
+    if (start < 0) {
+      const boundary = detail.history && (detail.conv.read_source || detail.history.read);
+      if (!opened.atMe || !boundary) return { more: false };
+      const inStream = (m) => m.inbox_position?.stream === boundary.stream;
+      if (!messages.some((m) => inStream(m) && m.inbox_position.position <= boundary.position)) {
+        return { more: !!before };
+      }
+      const through = detail.conv.read_through;
+      const hasLocalPosition = through?.stream === boundary.stream;
+      if (opened.base && !hasLocalPosition) return { more: false };
+      const position = hasLocalPosition ? Math.max(boundary.position, through.position) : boundary.position;
+      const first = messages.find((m) => inStream(m) && m.inbox_position.position > position && mentions(m));
+      return { id: first?.id, more: false };
+    }
     if (!detail.history && !opened.atMe) return {};
     const stream = detail.history && messages[start].inbox_position?.stream;
     const first = messages.slice(start).find((m) => (!stream || m.inbox_position?.stream === stream) &&
-      m.at_me && !m.mine && m.view?.kind !== "recalled" &&
+      mentions(m) &&
       (stream || !detail.lark?.topic_mode || window.collieInboxLark.isRoot(m)));
     return { id: first?.id };
   }

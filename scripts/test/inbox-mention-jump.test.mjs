@@ -52,3 +52,20 @@ test("a legacy history uses the existing unread-count fallback only for a marked
   assert.equal(unreadMention(d, { ...opened, count: 2, anchorId: "unread" }).id, "direct");
   assert.equal(unreadMention(d, { ...opened, count: 2, atMe: false, anchorId: "unread" }).id, undefined);
 });
+
+test("an ambiguous unread anchor still finds the loaded mention without paging past the read boundary", () => {
+  const d = detail([
+    row("read", 10, true),
+    row("ambiguous first", 11, false),
+    row("ambiguous second", 12, false, { inbox_position: { stream: "m", position: 12, badge: 11, badged: true } }),
+    row("other stream", 13, true, { inbox_position: { stream: "r:1", position: 13 } }),
+    row("mention", 15, true),
+  ]);
+  const open = withAnchor(d);
+  assert.equal(open.anchorId, "");
+  const result = unreadMention(d, open, "m:10");
+  assert.equal(result.more, false);
+  assert.equal(result.id, "mention");
+  d.msgs.pop();
+  assert.equal(unreadMention(d, open, "m:10").more, false);
+});
