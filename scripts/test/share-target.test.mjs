@@ -94,7 +94,9 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
     displayDir: "~/project", sub: "", draft: {},
   }));
   const subject = sandbox.collieShare.createPicker({
-    dialog, esc: String, ico: () => "", fmtSize: String, groups: () => [{ label: "Projects", rows }], recent: () => "",
+    dialog, esc: String, ico: () => "", fmtSize: String,
+    groups: () => [{ rows: [{ href: "#/collie", name: "和 Collie 对话", sub: "Collie 主聊天", draft: {} }] }, { label: "Projects", rows }],
+    recent: () => rows[0].href, defaultTarget: "#/collie",
     openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },
     toast: (message) => messages.push(message),
     leave: () => { sandbox.location.hash = "#/"; },
@@ -119,6 +121,8 @@ test("the picker saves removals while signed out and consumes only remaining ite
   p.act("login");
   assert.equal(p.dialog.open, false);
   await p.auth(true);
+  assert.match(p.el("share-list").innerHTML, /^<button[^>]*data-share-target="#\/collie" aria-pressed="true"/);
+  assert.match(p.el("share-list").innerHTML, /Collie 主聊天[\s\S]*刚才打开/);
   p.choose(p.rows[1]);
   assert.equal(p.el("share-go").disabled, true);
   assert.equal(p.el("share-dest").innerHTML, "away 离线");
