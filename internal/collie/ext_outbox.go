@@ -281,7 +281,16 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	ctx := context.Background()
 	chat := conv.Chat
 	if o.Personal != nil {
-		route, err := h.currentPersonalRoute(ctx, r, conv, *o.Personal)
+		expires := o.At.Add(personalSendTTL)
+		var route *larkBotPersonalRoute
+		var err error
+		if time.Now().Before(expires) {
+			route, err = h.currentPersonalRoute(ctx, r, conv, *o.Personal)
+		}
+		if !time.Now().Before(expires) {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryExpired, "本人发送已过期，请重新发送", time.Now()
+			return h.store.putOutIf(o, outPending) == nil
+		}
 		if extproto.IsCode(err, extproto.ErrNotReady) {
 			return false
 		}

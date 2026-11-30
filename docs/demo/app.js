@@ -5488,14 +5488,27 @@
         busy(btn, false);
         drawAuto(autoData.settings);
       } else if (f.hasAttribute("data-ext-secret")) {
-        const id = f.closest("[data-ext]").dataset.ext, btn = f.querySelector("button:not([type=button])");
-        if (btn.disabled) return;
-        const secret = f.secret.value;
-        f.secret.value = "";
-        btn.focus({ preventScroll: true });
-        busy(btn);
-        try { await extLoginStep(id, f.dataset.extSecret, secret); }
-        finally { busy(btn, false); }
+        const id = f.closest("[data-ext]").dataset.ext;
+        if (extLogin?.id === id && extLogin.botID) {
+          const btn = f.querySelector("button:not([type=button])");
+          if (btn.disabled) return;
+          const secret = f.secret.value;
+          f.secret.value = "";
+          btn.focus({ preventScroll: true });
+          busy(btn);
+          try { await extLoginStep(id, f.dataset.extSecret, secret); }
+          finally { busy(btn, false); }
+        } else {
+          const r = await api(`/api/ext/${encodeURIComponent(id)}/login`, { body: { step: f.dataset.extSecret, secret: f.secret.value } });
+          f.secret.value = "";
+          const st = r.step || {};
+          if (st.done) { extLogin = null; toast("已登录"); }
+          else if (st.kind === "secret") extLogin = { id, kind: st.kind, label: st.label, step: st.step, hint: st.hint, error: st.error };
+          // Taken, the sign-in goes on (WeChat: the phone's number, then the scan is confirmed).
+          else { extLogin = { id, kind: st.kind, step: st.step, url: st.url, img: r.qr || extLogin?.img, hint: st.hint, error: st.error }; extLoginStep(id, st.step); return; }
+          await fetchAuto("ext").catch(() => {});
+          drawAuto(autoData.settings);
+        }
       } else if (f.id === "ext-settings-form") {
         await api("/api/ext/settings", { body: { trigger: f.trigger.value, footer: f.footer.value } });
         toast("已保存");
@@ -5856,15 +5869,11 @@
           closeBotWizard();
           await fetchAuto("ext").catch(() => {});
           if (botSettingsOpen()) location.hash = collieLarkBotSettings.href(botID);
-        } else if (secret !== undefined) {
-          extLogin = null;
         } else {
-          const done = extLogin;
-          setTimeout(() => { if (extLogin === done) { extLogin = null; loadAuto(); } }, 2500);
+          setTimeout(() => { if (extLogin?.id === id) { extLogin = null; loadAuto(); } }, 2500);
         }
       }
       else if (st.kind !== "secret" && st.step) {
-        if (secret !== undefined && !botID) { await extLoginStep(id, st.step); return; }
         const poll = extLogin;
         setTimeout(() => { if (extLogin === poll && view === "auto" && autoTab === "hooks") extLoginStep(id, st.step); }, Math.max(1, st.interval || 2) * 1000);
       }
@@ -5878,7 +5887,7 @@
         setTimeout(() => {
           if (extLogin === retry) { extLogin = { id, botID, config, until }; extLoginStep(id, ""); }
         }, 5000);
-      } else if (secret !== undefined) {
+      } else if (botID && secret !== undefined) {
         toast(err.message, "attn");
       } else {
         if (pending.uploadedAvatar) revokeSignupAvatar(id, pending.step, botID);
@@ -6479,7 +6488,7 @@
   $("#auto-body").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.matches("[data-conv-input]")) {
       e.preventDefault();
-      $("#inbox-detail .conv-act-btn")?.click();
+      $("#inbox-detail .conv-act-btn.primary")?.click();
     }
   });
   $("#auto-body").addEventListener("change", async (e) => {
