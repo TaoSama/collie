@@ -75,6 +75,53 @@ test("renders relative file links only in file previews", () => {
   assert.doesNotMatch(render(src), /data-relative-file/);
 });
 
+test("file previews render relative Markdown and HTML images on the source machine", () => {
+  const options = { sourceLines: true, relativeFiles: true, fileImage: {
+    machine: "devbox", resolve: (path) => "/project/docs/" + path,
+  } };
+  const src = [
+    "![](shots/desktop.png)",
+    `<img src='./shots/mobile%20view.png' alt='Phone > desktop' width="260" height=160 loading="eager" onerror="alert(1)" style="display:none" />`,
+    `<img src="https://example.com/figure.png?x=1&amp;y=2" alt="Figure">`,
+    "[source](notes.md)",
+  ].join("\n");
+  const html = md(src, options);
+  assert.match(html, /data-source-line="1"><button[^>]*data-img="\/project\/docs\/shots\/desktop.png" data-img-machine="devbox"/);
+  assert.match(html, /data-img="\/project\/docs\/\.\/shots\/mobile view.png" data-img-machine="devbox"/);
+  assert.match(html, /alt="Phone &gt; desktop" width="260" height="160"/);
+  assert.doesNotMatch(html, /onerror|display:none|loading="eager"/);
+  assert.match(html, /<img class="md-img" src="https:\/\/example.com\/figure.png\?x=1&amp;y=2"/);
+  assert.match(html, /data-relative-file="notes.md"/);
+  assert.doesNotMatch(md(src), /<img\b/);
+  assert.match(md(src, { ...options, fileImage: { ...options.fileImage, machine: "" } }), /data-img-machine=""/);
+});
+
+test("file preview HTML emits only safe image attributes", () => {
+  const options = { sourceLines: true, relativeFiles: true, fileImage: {
+    machine: "", resolve: (path) => "/docs/" + path,
+  } };
+  const html = md([
+    `<img src="data:image/svg+xml,foo"><img src="javascript:alert(1)">`,
+    `<img src="//example.com/a.png"><img src="%2Fapi.png"><img src="x%00.png">`,
+    `<img src="local.png" alt='x" onerror="bad' width="9px" height="10%" srcset="external.png 2x">`,
+    "<iframe src=\"unsafe\"></iframe>",
+    "`<img src='inline.png'>`",
+    "```html", "<img src='fenced.png'>", "```",
+  ].join("\n"), options);
+  assert.equal((html.match(/<img\b/g) || []).length, 1);
+  assert.match(html, /<img class="md-img" alt="x&quot; onerror=&quot;bad">/);
+  assert.doesNotMatch(html, /<iframe|srcset=|width=|height=|data-img-url=/);
+});
+
+test("preview images stay out of other Markdown attributes", () => {
+  const tag = `<img src="shot.png" alt="screenshot">`;
+  const html = md(`[link](https://example.com/${tag}) ![${tag}](other.png)`, {
+    relativeFiles: true, fileImage: { machine: "", resolve: (path) => "/docs/" + path },
+  });
+  assert.doesNotMatch(html, /(?:href|alt)="[^"]*<button/);
+  assert.equal((html.match(/<img\b/g) || []).length, 2);
+});
+
 test("renders validated inbox links in the current app tab", () => {
   const { inboxLink } = context.window.collieMarkdown;
   const href = "#/inbox/github/owner%2Frepo%23412?draft=e12";

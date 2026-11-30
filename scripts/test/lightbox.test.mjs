@@ -7,7 +7,9 @@ const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
 const start = app.indexOf("  // ───────────────────────────── fullscreen image lightbox");
 const end = app.indexOf('  document.addEventListener("click", (e) => {\n    const copy = e.target.closest(".md-code-copy");', start);
 assert.ok(start >= 0 && end > start, "lightbox section");
-const source = app.slice(start, end);
+const thumbKeySource = app.match(/^  const thumbKey = .*;$/m);
+assert.ok(thumbKeySource, "thumbnail cache key");
+const source = thumbKeySource[0] + "\n" + app.slice(start, end);
 
 function el(props = {}) {
   const classes = new Set();
@@ -249,6 +251,21 @@ test("the gallery follows message order and opens the clicked occurrence of a re
   const { items, index } = lb.api.collectGallery(repeated, { path: "/one.png" });
   assert.deepEqual(Array.from(items, (item) => item.path), ["/one.png", "/two.png", "/one.png"]);
   assert.equal(index, 2);
+});
+
+test("file images with the same path on different machines keep separate slides", () => {
+  const lb = makeLightbox();
+  const scope = { closest: () => null, querySelectorAll: () => [local, node] };
+  const image = (machine) => {
+    const item = el({ dataset: { img: "/docs/shot.png", imgMachine: machine },
+      closest: (selector) => selector === ".msg" ? scope : null });
+    item.classList.add("thumb");
+    return item;
+  };
+  const local = image(""), node = image("devbox");
+  const { items, index } = lb.api.collectGallery(node, { path: "/docs/shot.png", machine: "devbox" });
+  assert.deepEqual(Array.from(items, (item) => item.machine), ["", "devbox"]);
+  assert.equal(index, 1);
 });
 
 test("first and last slides hold at the edge and a dragged image resists then snaps back", () => {

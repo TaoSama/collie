@@ -46,13 +46,28 @@
     });
   }
 
+  function relativeFileTarget(raw) {
+    if (!raw || /^(?:[\/#?]|~\/|[\w+.-]+:)/.test(raw)) return "";
+    try {
+      const path = decodeURIComponent(raw);
+      return !/^(?:\/|~\/)/.test(path) && !/[\\\x00-\x1f]/.test(path) ? path : "";
+    } catch {
+      return "";
+    }
+  }
+
+  // Parse one img tag as data. The renderer constructs all output attributes.
+  const HTML_IMG = /^<img((?:\s+[\w:-]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>\x60]+))?)*)\s*\/?>/i;
+  const IMG_ATTR = /\s+([\w:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>\x60]+)))?/g;
+  const imageSize = (name, value) => /^[1-9][0-9]{0,5}$/.test(value) ? ` ${name}="${value}"` : "";
+
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false, sourceLines = false, relativeFiles = false } = {}) {
+    function md(src, { session = false, rich = false, sourceLines = false, relativeFiles = false, fileImage = null } = {}) {
       rich = rich && !externalContent ? window.collieRichContent : null;
-      if (sourceLines && !session) return mdRender(String(src || ""), false, rich, relativeFiles, true);
+      if ((sourceLines || fileImage) && !session) return mdRender(String(src || ""), false, rich, relativeFiles, sourceLines, fileImage);
       const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
       const key = String(src || "");
       let out = mdCache.get(key);
@@ -276,7 +291,7 @@
       }
       return result + text.slice(cursor);
     }
-    function mdRender(src, session, rich, relativeFiles, sourceLines = false) {
+    function mdRender(src, session, rich, relativeFiles, sourceLines = false, fileImage = null) {
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
       const attrs = (a, b = a) => sourceLines
@@ -299,12 +314,47 @@
         });
       text = extractMathBlocks(text, blocks, spans);
       text = esc(text);
+      function remoteImage(url, alt, size = "") {
+        const eu = esc(url);
+        return `<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || "查看大图"}"><img class="md-img" src="${eu}" alt="${alt}"${size} loading="lazy"></button>`;
+      }
+      function localImage(path, alt, size = "") {
+        const machine = fileImage?.machine;
+        const scope = machine === undefined ? "" : ` data-img-machine="${esc(machine)}"`;
+        const url = thumbnailURL(path, machine);
+        return `<button type="button" class="thumb md-thumb" data-img="${esc(path)}"${scope} data-img-alt="${alt}" aria-label="${alt || esc("查看大图 " + path.split("/").pop())}"><img class="md-img" alt="${alt}"${size}${url ? ` src="${url}"` : ""}></button>`;
+      }
+      function previewImage(raw, alt, size = "") {
+        if (!raw || /[\\\x00-\x1f]/.test(raw)) return "";
+        if (/^https?:\/\/[^\s<>"']+$/i.test(raw)) return remoteImage(raw, alt, size);
+        const target = raw.split(/[?#]/, 1)[0];
+        const relative = relativeFileTarget(target);
+        const path = relative ? fileImage.resolve(relative) : /^(?:\/(?!\/)|~\/)/.test(target) ? target : "";
+        return path && imagePattern.test(path) ? localImage(path, alt, size) : "";
+      }
       const inline = (s) => {
         const stash = [];
         const keep = (h) => `\u0001${stash.push(h) - 1}\u0001`;
         let scanned = "";
         for (let i = 0; i < s.length; ) {
           const ch = s[i];
+          if (fileImage && !externalContent && ch === "&" && /^&lt;img(?=\s)/i.test(s.slice(i, i + 8))) {
+            const tag = HTML_IMG.exec(unesc(s.slice(i)));
+            if (tag) {
+              const attrs = new Map();
+              for (const [, name, double, single, plain] of tag[1].matchAll(IMG_ATTR)) {
+                const key = name.toLowerCase();
+                if (!attrs.has(key)) attrs.set(key, double ?? single ?? plain ?? "");
+              }
+              const size = imageSize("width", attrs.get("width")) + imageSize("height", attrs.get("height"));
+              const image = previewImage(unesc(attrs.get("src") ?? ""), esc(unesc(attrs.get("alt") ?? "")), size);
+              if (image) {
+                scanned += keep(image);
+                i += esc(tag[0]).length;
+                continue;
+              }
+            }
+          }
           if (ch === "`") {
             let ticks = 1;
             while (s[i + ticks] === "`") ticks++;
@@ -410,34 +460,38 @@
         }
         let r = (rich?.inline(scanned, keep) ?? scanned)
           .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
-          .replace(/!\[([^\]\n]*)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, alt, u) => {
+          .replace(/!\[([^\]\n\u0001]*)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, alt, u) => {
             if (externalContent) return alt || "图片";
-            const rawU = unesc(u), eu = esc(rawU);
-            return keep(`<button type="button" class="md-img-btn" data-img-url="${eu}" data-img-alt="${alt}" aria-label="${alt || "查看大图"}"><img class="md-img" src="${eu}" alt="${alt}" loading="lazy"></button>`);
+            return keep(remoteImage(unesc(u), alt));
           })
-          .replace(/!\[([^\]\n]*)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#]+)(?:#[^)\s"]*)?\)/g, (_, alt, p) => {
+          .replace(/!\[([^\]\n\u0001]*)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#\u0001]+)(?:#[^)\s"\u0001]*)?\)/g, (_, alt, p) => {
             if (externalContent) return alt || "图片";
             p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
             try { p = decodeURI(p); } catch {}
             const ep = esc(p);
             if (!imagePattern.test(p)) return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${alt || ep}</a>`);
-            return keep(`<button type="button" class="thumb md-thumb" data-img="${ep}" data-img-alt="${alt}" aria-label="${alt || esc("查看大图 " + (p.split("/").pop() || "图片"))}"><img class="md-img" alt="${alt}"${thumbnailURL(p) ? ` src="${thumbnailURL(p)}"` : ""}></button>`);
+            return keep(localImage(p, alt));
           })
-          .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"]|\([^()\s"]*\))+)\)/g, (_, l, u) => keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`))
-          .replace(/(?<!!)\[([^\]\n]+)\]\((#\/inbox\/[^()\s]+)\)/g, (match, label, href) =>
+          .replace(/!\[([^\]\n\u0001]*)\]\(((?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (match, alt, src) => {
+            if (!fileImage || externalContent) return match;
+            const image = previewImage(unesc(src), alt);
+            return image ? keep(image) : match;
+          })
+          .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, l, u) => keep(`<a href="${u}" target="_blank" rel="noopener noreferrer">${l}</a>`))
+          .replace(/(?<!!)\[([^\]\n]+)\]\((#\/inbox\/[^()\s\u0001]+)\)/g, (match, label, href) =>
             !externalContent && inboxLink(href) ? keep(`<a href="${href}">${label}</a>`) : match)
           // [MergeStatus.tsx](file:///…/MergeStatus.tsx#L67-L84): the name, opening the file.
-          .replace(/\[([^\]\n]+)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#]+)(?:#[^)\s"]*)?\)/g, (_, label, p) => {
+          .replace(/\[([^\]\n]+)\]\((?:file:\/\/)?((?:\/|~\/)[^)\s"#\u0001]+)(?:#[^)\s"\u0001]*)?\)/g, (_, label, p) => {
             if (externalContent) return label;
             p = unesc(p).replace(/:\d+(?:[-:]\d+)?$/, "");
             try { p = decodeURI(p); } catch {}
             const ep = esc(p);
             return keep(`<a ${fileLinkAttrs(p, ep, ep)}>${label}</a>`);
           })
-          .replace(/(?<!!)\[([^\]\n]+)\]\((?![\/#?]|~\/|[\w+.-]+:)([^()\s"#?]+)(?:#[^()\s"]*)?\)/g, (match, label, p) => {
+          .replace(/(?<!!)\[([^\]\n]+)\]\((?![\/#?]|~\/|[\w+.-]+:)([^()\s"#?\u0001]+)(?:#[^()\s"\u0001]*)?\)/g, (match, label, p) => {
             if (!relativeFiles || externalContent) return match;
-            try { p = decodeURIComponent(unesc(p)); } catch { return match; }
-            if (p.startsWith("/") || p.startsWith("~/") || p.includes("\\") || /[\x00-\x1f]/.test(p)) return match;
+            p = relativeFileTarget(unesc(p));
+            if (!p) return match;
             return keep(`<a class="fpath" href="#" data-relative-file="${esc(p)}">${label}</a>`);
           });
         r = replaceBareLinks(r, keep)
