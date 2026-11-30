@@ -24,7 +24,7 @@
   // still: the name shows).
   const URL_RE = /(?<![A-Za-z0-9_\/])https?:\/\/[^\x00-\x20<>\x7f-\uffff]+/g;
   const urlLabel = (u) => u.replace(/^https?:\/\//, "").replace(/\/$/, "");
-  function replaceBareLinks(text, keep, keepScheme = false) {
+  function replaceBareURLs(text, render) {
     return text.replace(URL_RE, (m) => {
       const raw = unesc(m);
       const cut = raw.search(/[<>"`]/);
@@ -41,8 +41,13 @@
         } else break;
       }
       if (!/^https?:\/\/[^\/.\s]/.test(u)) return m;
-      const eu = esc(u);
-      return keep(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(keepScheme ? u : urlLabel(u))}</a>`) + esc(tail + rest);
+      return render(u) + esc(tail + rest);
+    });
+  }
+  function replaceBareLinks(text, keep, keepScheme = false) {
+    return replaceBareURLs(text, (url) => {
+      const eu = esc(url);
+      return keep(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(keepScheme ? url : urlLabel(url))}</a>`);
     });
   }
 
@@ -616,5 +621,5 @@
     return md;
   }
 
-  window.collieMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks };
+  window.collieMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs };
 })();
