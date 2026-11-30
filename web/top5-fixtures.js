@@ -116,7 +116,9 @@
           at, tone: "error", ref: "inbox-links-test",
           receipt: { state: "failed", reason: "目标电脑离线", machine_name: "MacBook", received: at, finished: at },
         }),
-        entry("collie", "我会在 MacBook 上线后复查派工；验收先等 PR #142 的提交 `8f4a2c1` 跑完 `web-tests`。", { at: ago(0.5) }),
+        entry("collie", "我会在 MacBook 上线后复查派工；验收先等 PR #142 的提交 `8f4a2c1` 跑完 `web-tests`。", {
+          at: ago(0.5), draftRecovery: true,
+        }),
       );
       pinnedIds.length = 0;
       readThrough(entries.at(-1).id);

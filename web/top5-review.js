@@ -55,9 +55,7 @@
   function taskExtras({ scenario, task, esc }) {
     if (task.slug !== TASK) return "";
     if (scenario === 2) {
-      const current = nextStage();
-      const status = current === -1 ? `已验收 ${DRAFTS[flow.version].sha}` : `${stages[current]}待处理`;
-      return `<div class="tp-actions top5-review-actions">${chip("workflow", `${svg("list-checks")} 交付进度 · v${flow.version}`, 'aria-haspopup="dialog"')}<span class="tp-followup">${esc(status)}</span></div>`;
+      return `<div class="tp-actions top5-review-actions">${chip("workflow", `${svg("list-checks")} 交付进度 · v${flow.version}`, 'aria-haspopup="dialog"')}</div>`;
     }
     if (scenario === 4) {
       return `<div class="tp-actions top5-review-actions">${chip("artifacts", `${svg("folder")} 成果 4`, 'aria-haspopup="dialog"')}${artifacts.map((item) => chip("artifact", esc(item.kind), `data-top5-artifact="${item.id}"`)).join("")}</div>`;

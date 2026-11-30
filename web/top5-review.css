@@ -22,7 +22,6 @@
   justify-content: space-between;
   gap: 3px 12px;
   padding: 10px 12px;
-  border: var(--bw) solid var(--line);
   border-radius: calc(10px * var(--round));
   background: var(--bg-2);
   font-size: var(--fs-meta);

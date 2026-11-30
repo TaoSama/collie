@@ -21,6 +21,7 @@
   let resumed = false;
   let dispatchFeedback = "";
   let checkFeedback = "";
+  const expanded = new Set();
 
   function receiveCheck({ repo, pr, sha, check, conclusion }) {
     if (repo !== wait.repo || pr !== wait.pr || sha !== wait.sha || check !== wait.check) {
@@ -44,6 +45,17 @@
     </div>`;
   const chip = (ico, icon, text) => `<span class="chip tp-chip">${ico(icon)}${text}</span>`;
 
+  function recoveryRow(ico, kind, icon, title, state, contents) {
+    return `<details class="top5-recovery-fold" data-top5-${kind} data-top5-recovery-fold="${kind}"${expanded.has(kind) ? " open" : ""}>
+      <summary class="top5-recovery-summary">
+        <span class="h-t">${ico(icon)}${title}</span>
+        <span class="pill ${state[0]}">${state[1]}</span>
+        <span class="top5-recovery-chevron" aria-hidden="true">${ico("chevron-down")}</span>
+      </summary>
+      <div class="top5-recovery-body">${contents}</div>
+    </details>`;
+  }
+
   function dispatchCard({ esc, ico }) {
     const state = dispatched ? ["ok", "已重派"] : machineOnline ? ["info", "电脑已上线"] : ["attn", "电脑离线"];
     const detail = dispatched ? `已找到新会话 ${dispatch.worker}。`
@@ -53,12 +65,7 @@
       : receipt(ico, "wait", "clock", machineOnline ? "可以按原派工重试" : "等电脑上线");
     const action = dispatched ? button("retry", "模拟重复重试")
       : machineOnline ? button("retry", "按原派工重试", true) : button("online", "模拟电脑上线", true);
-    return `<article class="card top5-recovery-card" aria-labelledby="top5-dispatch-title" data-top5-dispatch>
-      <header class="card-h">
-        <h4 id="top5-dispatch-title" class="h-t">${ico("monitor")}派工中断</h4>
-        <span class="pill ${state[0]}">${state[1]}</span>
-      </header>
-      <div class="top5-recovery-body">
+    return recoveryRow(ico, "dispatch", "monitor", "派工恢复", state, `
         <p class="top5-recovery-task">${esc(dispatch.request)}</p>
         <div class="top5-recovery-chips">
           ${chip(ico, "laptop", esc(dispatch.machine))}${chip(ico, "terminal", esc(dispatch.agent))}
@@ -67,20 +74,14 @@
         <p class="tp-followup">${esc(detail)}</p>
         ${status}
         <div class="top5-recovery-actions">${action}</div>
-        ${dispatchFeedback ? `<p class="top5-recovery-feedback">${esc(dispatchFeedback)}</p>` : ""}
-      </div>
-    </article>`;
+        ${dispatchFeedback ? `<p class="top5-recovery-feedback">${esc(dispatchFeedback)}</p>` : ""}`);
   }
 
   function checkCard({ esc, ico }) {
+    const state = resumed ? ["ok", "已接回"] : ["info", "等待检查"];
     const status = resumed ? receipt(ico, "ok", "circle-check", "检查通过 · 已接回 1 次", 1)
       : receipt(ico, "wait", "clock", "等当前提交的检查通过");
-    return `<article class="card top5-recovery-card" aria-labelledby="top5-check-title" data-top5-check>
-      <header class="card-h">
-        <h4 id="top5-check-title" class="h-t">${ico("git-branch")}等待 CI</h4>
-        <span class="pill ${resumed ? "ok" : "info"}">${resumed ? "已接回" : "等待检查"}</span>
-      </header>
-      <div class="top5-recovery-body">
+    return recoveryRow(ico, "check", "git-branch", "验收 CI", state, `
         <p class="top5-recovery-task">核对收件箱链接验收</p>
         <div class="top5-recovery-chips">
           ${chip(ico, "folder-git-2", `${esc(wait.repo)} #${wait.pr}`)}
@@ -93,18 +94,16 @@
           ${resumed ? button("current-ci", "模拟重复通知")
             : button("old-ci", "模拟旧提交通过") + button("current-ci", "模拟当前提交通过", true)}
         </div>
-        ${checkFeedback ? `<p class="top5-recovery-feedback">${esc(checkFeedback)}</p>` : ""}
-      </div>
-    </article>`;
+        ${checkFeedback ? `<p class="top5-recovery-feedback">${esc(checkFeedback)}</p>` : ""}`);
   }
 
   function chatMarkup(renderers) {
-    return `<section class="top5-recovery" aria-labelledby="top5-recovery-title">
-      <div class="top5-recovery-head">
-        <h3 id="top5-recovery-title">任务恢复</h3>
+    return `<section class="card top5-recovery" aria-labelledby="top5-recovery-title">
+      <div class="card-h top5-recovery-head">
+        <span id="top5-recovery-title">任务恢复</span>
         <span class="pill plain">模拟数据</span>
       </div>
-      <div class="top5-recovery-grid">${dispatchCard(renderers)}${checkCard(renderers)}</div>
+      ${dispatchCard(renderers)}${checkCard(renderers)}
       <span class="top5-recovery-live" aria-live="polite" role="status"></span>
     </section>`;
   }
@@ -114,6 +113,16 @@
     if (bound) return;
     bound = true;
     document.addEventListener("click", (event) => {
+      const summary = event.target.closest(".top5-recovery-summary");
+      if (summary) {
+        const fold = summary.parentElement;
+        const kind = fold.dataset.top5RecoveryFold;
+        event.preventDefault();
+        if (fold.open) expanded.delete(kind);
+        else expanded.add(kind);
+        fold.open = expanded.has(kind);
+        return;
+      }
       const control = event.target.closest("[data-top5-recovery-action]");
       const panel = control?.closest(".top5-recovery");
       if (!panel) return;

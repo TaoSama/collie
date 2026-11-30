@@ -1,25 +1,25 @@
 (() => {
   "use strict";
 
-  function pendingMarkup({ pending, blocked, esc, ico, pinIds = new Set(), time = () => "" }) {
-    const jump = ico("chevron-right");
+  function pendingMarkup({ pending, blocked, esc, pin, cross, pinIds, time }) {
     const action = (p) => p.check ? "请查看" : p.options?.length ? "请选择" : "待确认";
-    const chatRows = [...pending].reverse().map((p) => `<div class="pending-item top5-pending-row">
-      <a class="item top5-pending-jump" data-top5-decision="chat" data-goto-pending="${esc(p.id)}" href="#/d/${encodeURIComponent(p.id)}" title="${esc(p.summary)}">
-        <span class="nav-ico">${ico("message-square-text")}</span>
-        <span class="body"><span class="name">${esc(p.summary)}</span><span class="sub">${esc(p.task ? p.task + " · " : "")}${action(p)}</span></span>
-        <span class="top5-pending-end"><span class="pending-time">${esc(time(p.at))}</span>${jump}</span>
+    const chatRows = [...pending].reverse().map((p) => `<div class="pending-item">
+      <a class="pending-jump" data-top5-decision="chat" data-goto-pending="${esc(p.id)}" href="#/d/${encodeURIComponent(p.id)}" title="${esc(p.summary)}">
+        <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${pin}</span>` : ""}
+        <span class="pending-sum">${esc(p.summary)}</span>
+        <span class="pending-time">${action(p)}</span><span class="pending-time">${esc(time(p.at))}</span>
       </a>
-      ${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ico("pin")}</span>` : ""}
-      <button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="忽略" aria-label="忽略这条主聊天待决">${ico("x")}</button>
+      <button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="忽略" aria-label="忽略">${cross}</button>
     </div>`).join("");
-    const blockedRows = blocked.map((p) => `<div class="pending-item top5-pending-row">
-      <a class="item top5-pending-jump" data-top5-decision="pane" href="#/d/pane/${encodeURIComponent(p.id)}" title="${esc(p.title)}">
-        <span class="nav-ico">${ico("terminal")}</span>
-        <span class="body"><span class="name">${esc(p.title)}</span><span class="sub">${esc([p.kind, p.machine, "等你确认"].filter(Boolean).join(" · "))}</span></span>
-        <span class="top5-pending-end">${jump}</span>
-      </a>
-    </div>`).join("");
+    const blockedRows = blocked.map((p) => {
+      const context = [p.kind, p.machine].filter(Boolean).join(" · ");
+      return `<div class="pending-item">
+        <a class="pending-jump" data-top5-decision="pane" href="#/d/pane/${encodeURIComponent(p.id)}" title="${esc([p.title, context].filter(Boolean).join(" · "))}">
+          <span class="pending-dot"></span><span class="pending-sum">${esc(p.title)}</span>
+          <span class="pending-time">${esc(context)}</span><span class="pending-time">待确认</span>
+        </a>
+      </div>`;
+    }).join("");
     const group = (label, rows, count) => rows && `<section class="top5-pending-group" aria-label="${label}">
       <div class="top5-pending-heading">${label}<span>${count}</span></div>${rows}</section>`;
     return group("主聊天待决", chatRows, pending.length) + group("卡住的会话", blockedRows, blocked.length);
@@ -57,7 +57,7 @@
       </fieldset><div class="ask-keys top5-native-actions">
         <button type="button" class="btn small ghost" data-top5-native="cancel"${controls.disabled}>取消请求</button>
         <span data-top5-native-count aria-live="polite">已选 ${answers.length} 项</span>
-        <button type="button" class="btn small primary" data-top5-native="send"${answers.length && status !== "sending" ? "" : " disabled"}${controls.busy}>${status === "sending" ? "提交中…" : "提交答案"}</button>
+        <button type="button" class="btn small go" data-top5-native="send"${answers.length && status !== "sending" ? "" : " disabled"}${controls.busy}>${status === "sending" ? "提交中…" : "提交答案"}</button>
       </div>`;
     const summary = answers.map((index) => options[index]).map(esc).join("、");
     const outcome = status === "received"

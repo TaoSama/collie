@@ -1681,8 +1681,7 @@
     wrap.classList.toggle("pin-only", pend.length + blocked.length === 0);
     const P = pend.length, M = pinsAll.length;
     const lastPend = P ? pend[P - 1] : null, lastPin = M ? pinsAll[M - 1] : null;
-    const sum = blocked.length ? [P && `主聊天 ${P}`, `卡住的会话 ${blocked.length}`].filter(Boolean).join(" · ")
-      : lastPend ? lastPend.summary : pinDisplaySummary(lastPin);
+    const sum = lastPend ? lastPend.summary : blocked[0]?.title ?? (lastPin ? pinDisplaySummary(lastPin) : "");
     const label = blocked.length ? `需要你处理 (${P + blocked.length})`
       : P && M ? (total === 1 ? "待你确认 · 已钉住" : `待你确认 (${P}) · 已钉住 (${M})`)
       : P ? (total === 1 ? "待你确认" : `待你确认 (${P})`)
@@ -1710,7 +1709,7 @@
     }
     if (canExpand && pendingOpen) {
       const listSig = JSON.stringify([
-        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0]),
+        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, p.options?.length]),
         pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
         blocked,
       ]);
@@ -1729,7 +1728,9 @@
           </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
         </div>`;
         });
-        const pendingRows = blocked.length ? attention.pendingMarkup({ pending: pend, blocked, esc, ico, pinIds, time: sepTime }) : pendRows.join("");
+        const pendingRows = blocked.length ? attention.pendingMarkup({
+          pending: pend, blocked, esc, pin: ICON_PIN, cross: ICON_X, pinIds, time: sepTime,
+        }) : pendRows.join("");
         listEl.innerHTML = pendingRows + pinRows.join("");
       }
       listEl.hidden = false;
@@ -2982,7 +2983,8 @@
           html += talkHTML(e, { quote: quote(e), pinned, more: runMore(e), receipt: receiptHTML(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
-          html += talkHTML(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), more: runMore(e) });
+          const afterText = top5?.scenario === 5 && e.draftRecovery ? window.collieTop5Recovery.chatMarkup({ esc, ico }) : "";
+          html += talkHTML(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), more: runMore(e), afterText });
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";
@@ -3938,11 +3940,10 @@
     if (unpin) { ev.preventDefault(); ev.stopPropagation(); togglePin(unpin.dataset.unpin, false); return; }
     if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
     const go = ev.target.closest("[data-goto-pending]");
-    if (go && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
-      ev.preventDefault();
-      if (go.matches("a[data-top5-decision]")) { pendingOpen = false; renderPendingBar(); }
-      jumpToEntry(go.dataset.gotoPending);
-    }
+    if (!go) return;
+    if (go.matches("a[data-top5-decision]") && (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey)) return;
+    ev.preventDefault();
+    jumpToEntry(go.dataset.gotoPending);
   });
   document.addEventListener("click", (ev) => {
     if (pendingOpen && !ev.composedPath().includes($("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }
@@ -11122,13 +11123,13 @@
     if (!inboxLink(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
     return `<p><a href="${esc(href)}">${label}</a></p>`;
   }
-  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
+  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "", afterText = "" }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${esc(fullTime(at))}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="/icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${inboxReminderHTML(e)}${afterText}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -13562,10 +13563,7 @@
       requestRender: () => { if (view === "pane" && current === top5.nativePane && lastLive) drawLive(lastLive); },
     });
     window.collieTop5Review.bind({ scenario, esc, openFile, toast, requestRender: () => loadTasks(true) });
-    if (scenario === 5) {
-      $("#super-thread").insertAdjacentHTML("afterend", window.collieTop5Recovery.chatMarkup({ esc, ico }));
-      window.collieTop5Recovery.bind({ esc, ico });
-    }
+    if (scenario === 5) window.collieTop5Recovery.bind({ esc, ico });
   }
   boot();
 })();
