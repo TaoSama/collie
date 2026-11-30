@@ -85,15 +85,33 @@ func TestAliasDropsModel(t *testing.T) {
 func TestSpawnThroughAliasRunsItsModel(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
-	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias, sp.st.Settings.WorkerModel = "claude", "ccx", "opus"
+	const alias = "collie-test-claude"
+	sp.s.aliases.put("", aliasReport{Aliases: []LauncherAlias{{Name: alias, Kind: "claude", Model: "sonnet"}}}, nil)
+	f.onCreate = func(p *fakePane) {
+		p.screen = "$"
+		p.onKeys = func(keys []string) {
+			if len(keys) == 1 && keys[0] == "enter" && strings.HasPrefix(p.box, alias+" ") {
+				p.kind = "claude"
+			}
+		}
+	}
+	sp.st.Settings.WorkerKind, sp.st.Settings.WorkerAlias, sp.st.Settings.WorkerModel = "claude", alias, "opus"
 	w, started, err := sp.Spawn(SpawnSpec{Kind: "claude", Cwd: "/", Task: "x", Name: "aw", Model: "fable", Effort: "high"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	if err := <-started; err != nil {
+		t.Fatal(err)
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Run == nil || *w.Run != [2]string{"", "high"} || *w.Alias != "ccx" {
-		t.Errorf("run %v alias %v", w.Run, w.Alias)
+	if w.Run == nil || *w.Run != [2]string{"", "high"} || w.Alias == nil || *w.Alias != alias {
+		t.Fatalf("run %v alias %v", w.Run, w.Alias)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.panes[w.PaneID]
+	if p == nil || !strings.HasPrefix(p.box, alias+" ") || strings.Contains(p.box, "--model") || !strings.Contains(p.box, "--effort high") {
+		t.Fatalf("alias must supply the model and accept the selected effort, pane: %+v", p)
 	}
 }

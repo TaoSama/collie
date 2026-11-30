@@ -27,6 +27,7 @@ type fakeHerdr struct {
 	calls        []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
+	onCreate  func(*fakePane)
 }
 
 type fakePane struct {
@@ -193,6 +194,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		f.next++
 		ws := fmt.Sprintf("wN%d", f.next)
 		pane := f.add(ws, str("label"), "", "", str("cwd"))
+		if f.onCreate != nil {
+			f.onCreate(f.panes[pane])
+		}
 		return map[string]any{"workspace": map[string]any{"workspace_id": ws}, "root_pane": map[string]any{"pane_id": pane}}, nil
 	case "workspace.close":
 		ws := str("workspace_id")
