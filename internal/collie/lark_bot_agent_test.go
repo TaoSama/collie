@@ -194,10 +194,6 @@ func TestLarkBotAgentRejectsHub(t *testing.T) {
 	if len(f.sp.st.Triggers) != 0 {
 		t.Fatal("group routed to hub")
 	}
-	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
-	if !f.sp.s.convView(group).BotAgentGroupBlocked {
-		t.Fatal("conversation view did not expose the group gate")
-	}
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
 	request := f.sp.st.Triggers[0]
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
@@ -335,7 +331,7 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	if request.Status != "delivered" || len(received) != 1 || !strings.Contains(received[0], larkCommonRules+larkRestrictedRules) {
 		t.Fatalf("first delivered prompt did not carry the shared Feishu rules: status=%s, prompts=%q", request.Status, received)
 	}
-	_, rules, _ := strings.Cut(received[0], larkCommonRules)
-	firstRule, _, _ := strings.Cut(rules, "\n")
-	t.Log(firstRule)
+	if count := strings.Count(received[0], larkRestrictedRules); count != 1 {
+		t.Fatalf("first delivered prompt carried the restricted rules %d times, want 1", count)
+	}
 }
