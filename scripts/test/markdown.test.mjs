@@ -15,6 +15,26 @@ const md = createRenderer({
 });
 const reply = (src) => md(src, { session: true });
 
+test("bare URL spans round-trip the original composer text", () => {
+  const { replaceBareURLs, unesc } = context.window.collieMarkdown;
+  for (const [src, links] of [
+    ["网址（https://example.com/a(b)?x=1&y=2）。\n下一行 🐈", ["https://example.com/a(b)?x=1&y=2"]],
+    ["<span>https://example.com/\"<img src=x> &amp; &#39;</span>", ["https://example.com/"]],
+    ["[https://example.com/a, https://example.org/#next]", ["https://example.com/a", "https://example.org/#next"]],
+    ["javascript:alert(1) & <em>文字</em>\t\n", []],
+  ]) {
+    const seen = [];
+    const html = replaceBareURLs(esc(src), (url) => {
+      seen.push(url);
+      return `<span>${esc(url)}</span>`;
+    });
+    const text = html.replace(/<\/?span>/g, "");
+    assert.deepEqual(seen, links);
+    assert.doesNotMatch(text, /[<>]/);
+    assert.equal(unesc(text), src);
+  }
+});
+
 test("separates headings and merges adjacent quote lines in session replies", () => {
   const src = "# One\n## Two\n### Three\n#### Four\n\n> **First**\n>\n> Second\n\n> Separate";
   assert.equal(reply(src), "<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4>"

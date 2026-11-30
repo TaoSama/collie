@@ -1303,16 +1303,17 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   border: 0; border-radius: calc(18px * var(--round)); background: transparent; box-shadow: none; outline: none;
 }
 .composer textarea:hover, .composer textarea:focus { border-color: transparent; box-shadow: none; }
-.composer-editor { position: relative; }
+.composer-editor { position: relative; isolation: isolate; }
 .composer-editor textarea { display: block; position: relative; }
 .composer-editor textarea, .composer-link-preview { white-space: pre-wrap; overflow-wrap: break-word; }
 .composer-link-preview {
-  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+  position: absolute; inset: 0; z-index: 1; overflow: hidden; pointer-events: none;
 }
-.composer-link-preview span { color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
 @media (forced-colors: none) {
   .composer-editor:not(.is-composing) .composer-link-preview:not([hidden]) + textarea { color: transparent; caret-color: var(--fg); }
-  .composer-editor textarea::selection { color: var(--fg); }
+  .composer-editor:not(.is-composing) .composer-link-preview:not([hidden]) + textarea::selection {
+    color: transparent; background: color-mix(in srgb, var(--accent) 25%, var(--bg));
+  }
 }
 .composer-editor.is-composing .composer-link-preview { visibility: hidden; }
 @media (forced-colors: active) { .composer-link-preview { display: none; } }
@@ -1564,7 +1565,8 @@ a:is(.fpath, .url):hover > code.code-link, a:is(.fpath, .url):focus-visible > co
 }
 .md-table:focus-visible { outline: 2px solid color-mix(in srgb, var(--fg) 28%, transparent); outline-offset: 2px; border-radius: calc(6px * var(--round)); }
 
-a.url { color: var(--accent, inherit); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; word-break: break-all; }
+:is(a.url, .composer-link-preview span) { color: var(--accent, inherit); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 2px; }
+a.url { word-break: break-all; }
 .msg.user a.url { color: inherit; text-decoration-color: currentColor; }
 a.url:hover { text-decoration-color: currentColor; }
 .field > label { display: block; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); margin-bottom: 8px; }
@@ -1932,7 +1934,9 @@ select.picked { display: none; }
 .detail:not(.chat-mode) .composer { padding: 8px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
 .detail:not(.chat-mode) .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; border-radius: calc(12px * var(--round)); box-shadow: none; }
 .detail:not(.chat-mode) .cbox .files { width: 100%; }
-.detail:not(.chat-mode) .composer textarea { flex: 1; min-width: min(160px, 100%); min-height: 40px; padding: 9px 12px; font: var(--fs-meta)/calc(var(--lh-code) - 0.05) var(--mono); }
+.detail:not(.chat-mode) .composer-editor { flex: 1; min-width: min(160px, 100%); }
+.detail:not(.chat-mode) .composer textarea { min-height: 40px; }
+.detail:not(.chat-mode) .composer :is(textarea, .composer-link-preview) { padding: 9px 12px; font: var(--fs-meta)/calc(var(--lh-code) - 0.05) var(--mono); }
 .detail:not(.chat-mode) .cbar { padding: 0 5px 0 0; }
 .detail:not(.chat-mode) .cbar .spacer { display: none; }
 
