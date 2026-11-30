@@ -2893,6 +2893,8 @@ select.picked { display: none; }
 .form .ext-field b { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); }
 .ext-status > .ext-field { flex: none; }
 .ext-field-note { margin-top: -4px; font-size: var(--fs-small); }
+.form .ext-proxy { grid-template-columns: auto minmax(0, 1fr); justify-content: stretch; }
+.form .ext-proxy input { width: 100%; max-width: 420px; min-width: 0; }
 .form .ext-avatar { display: grid; gap: 6px; align-content: start; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); min-width: 0; }
 .form .ext-avatar small { font-weight: var(--fw-normal); color: var(--t-desc); font-size: var(--fs-small); }
 .ext-avatar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: var(--input-h); }
