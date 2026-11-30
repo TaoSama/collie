@@ -80,8 +80,7 @@
       const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
       if (timer.last_run) rows.push({ ...base, at: timer.last_run, source: "定时 · 已触发", kind: "done" });
       if (timer.enabled && timer.next_run) {
-        const spec = compact(timer.spec, 24);
-        rows.push({ ...base, at: timer.next_run, kind: "event", source: spec ? "定时 · " + spec : "定时",
+        rows.push({ ...base, at: timer.next_run, kind: "event", source: "定时",
           suggestion: "在定时页查看执行安排", action: "查看", });
       }
     }
@@ -262,7 +261,10 @@
       const needs = rows.filter((row) => row.kind === "need");
       const first = needs[0];
       const earlier = day === 0 ? Math.max(0, pending - needs.length) : 0;
-      const shortLink = (row) => `<a href="${row.href}"${row.attrs || ""}>${esc(titleLine(row.title, 12))}</a>`;
+      const shortLink = (row) => {
+        const label = window.collieWorkbenchText.briefTitle(row.title) || (row.kind === "event" ? "查看定时" : "查看待确认事项");
+        return `<a href="${row.href}"${row.attrs || ""}>${esc(label)}</a>`;
+      };
       const least = first
         ? `时间线有 ${needs.length} 件待你确认，最早的一件来自 ${timeFormat.format(first.date)}，可以先看 ${shortLink(first)}`
         : "这天的时间线暂无待确认记录";

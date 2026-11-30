@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const context = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/workbench-text.js", import.meta.url), "utf8"), context);
-const { title, line, preview, markup } = context.window.collieWorkbenchText;
+const { title, briefTitle, line, preview, markup } = context.window.collieWorkbenchText;
 
 test("workbench uses short human titles and does not show absolute paths in visible text", () => {
   assert.equal(title("每日技术债审查：按 /Users/alex/.collie/router/memory/notes/today.md 执行"), "每日技术债审查");
@@ -21,4 +21,19 @@ test("path chips expose the basename in normal layout and escape the tooltip", (
   const esc = (text) => text.replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
   const html = markup('<img> `/home/alex/a"b.png`', esc);
   assert.match(html, /^&lt;img&gt; <span class="wb-file-chip" title="\/home\/alex\/a&quot;b.png">a&quot;b.png<\/span>$/);
+});
+
+test("paths next to Chinese text and relative paths reduce to the filename", () => {
+  assert.equal(preview("截图在/data00/home/alex/x.png里，日志见C:\\Users\\alex\\y.txt"), "截图在x.png里，日志见y.txt");
+  assert.equal(preview("见./out/report.md 和 ../logs/a.log"), "见report.md 和 a.log");
+  assert.equal(preview("保留 shop-api/migrations 和 https://a/b"), "保留 shop-api/migrations 和 https://a/b");
+  assert.equal(preview("网址https://a/目录/报告"), "网址https://a/目录/报告");
+  assert.equal(preview("请看 `./My Notes/report.md`"), "请看 report.md");
+});
+
+test("brief links keep short phrases and avoid splitting ASCII words", () => {
+  assert.equal(briefTitle("顺便问一下，shop-api 的更新"), "顺便问一下");
+  assert.equal(briefTitle("看一下 fix-flaky-output"), "看一下…");
+  assert.equal(briefTitle("请检查本周发布安排和待办事项"), "请检查本周发布安排和待…");
+  assert.equal(briefTitle("extraordinary"), "");
 });
