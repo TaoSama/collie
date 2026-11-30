@@ -238,7 +238,7 @@ function messageList({ topic = false, top = 0, anchorTop = 2400 } = {}) {
   const scroller = {
     scrollHeight: height,
     clientHeight: viewport,
-    style: { removeProperty() {} },
+    style: { getPropertyValue: () => "", removeProperty() {} },
     offsetTop: 0,
     get scrollTop() { return top; },
     set scrollTop(value) { top = Math.max(0, Math.min(value, height - viewport)); },

@@ -4170,6 +4170,8 @@
     };
   }
   const inboxBottomDistance = (msgs) => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight;
+  const inboxHistoryTail = "--inbox-history-tail";
+  const inboxTailSize = (msgs) => Number.parseFloat(msgs.style.getPropertyValue(inboxHistoryTail)) || 0;
   function captureInboxMessagePosition(msgs) {
     if (!msgs) return null;
     const scrollTop = msgs.scrollTop;
@@ -4185,8 +4187,7 @@
       const shortfall = delta - inboxBottomDistance(msgs);
       if (keepAnchor && shortfall > 0 && msgs.scrollHeight > msgs.clientHeight) {
         // Preserve the blank space below a short window when older rows make it scrollable.
-        const padding = Number.parseFloat(msgs.style.getPropertyValue("--inbox-history-tail")) || 0;
-        msgs.style.setProperty("--inbox-history-tail", `${padding + Math.ceil(shortfall)}px`);
+        msgs.style.setProperty(inboxHistoryTail, `${inboxTailSize(msgs) + Math.ceil(shortfall)}px`);
       }
       if (Math.abs(delta) >= 1) msgs.scrollTop += delta;
     } else {
@@ -4211,7 +4212,7 @@
       inboxNeedTop = false;
       msgs.scrollTop = 0;
     } else if (inboxNeedBottom || previous.atBottom) {
-      if (inboxNeedBottom) msgs.style.removeProperty("--inbox-history-tail");
+      if (inboxNeedBottom) msgs.style.removeProperty(inboxHistoryTail);
       inboxNeedBottom = false;
       if (inboxBottomDistance(msgs) > 1) msgs.scrollTop = msgs.scrollHeight;
     } else if (previous.position) {
@@ -4237,7 +4238,7 @@
     const up = $("#inbox-detail [data-conv-jump-unread]");
     const down = $("#inbox-detail [data-conv-jump-bottom]");
     if (!msgs) return;
-    if (down) down.hidden = inboxBottomDistance(msgs) <= 72;
+    if (down) down.hidden = inboxBottomDistance(msgs) - inboxTailSize(msgs) <= 72;
     if (up) {
       const anchor = msgs.querySelector("[data-unread-anchor]");
       const hasUnread = inboxUnread && inboxUnread.conv === inboxCur && inboxUnread.count > 0 && anchor;
@@ -4253,25 +4254,36 @@
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs || msgs._bound) return;
     msgs._bound = true;
-    let historyIntentUntil = 0, touchY = 0;
-    const historyIntent = (towardOlder) => {
-      historyIntentUntil = performance.now() + 1200;
-      if (towardOlder && msgs.scrollTop <= 1) maybeLoadInboxOlder(msgs);
+    let historyIntentUntil = 0, towardLatest = false, touchY = 0;
+    const trimHistoryTail = () => {
+      const tail = inboxTailSize(msgs);
+      if (tail && inboxBottomDistance(msgs) <= tail + 1) msgs.style.removeProperty(inboxHistoryTail);
     };
-    msgs.addEventListener("wheel", (e) => historyIntent(e.deltaY < 0), { passive: true });
+    const historyIntent = (direction) => {
+      historyIntentUntil = performance.now() + 1200;
+      towardLatest = direction > 0;
+      if (towardLatest) trimHistoryTail();
+      if (direction < 0 && msgs.scrollTop <= 1) maybeLoadInboxOlder(msgs);
+    };
+    msgs.addEventListener("wheel", (e) => historyIntent(e.deltaY), { passive: true });
     msgs.addEventListener("touchstart", (e) => { touchY = e.touches[0].clientY; }, { passive: true });
     msgs.addEventListener("touchmove", (e) => {
       const y = e.touches[0].clientY;
-      historyIntent(y > touchY);
+      historyIntent(touchY - y);
       touchY = y;
     }, { passive: true });
-    msgs.addEventListener("pointerdown", () => historyIntent(false), { passive: true });
-    msgs.addEventListener("keydown", (e) => historyIntent(["Home", "PageUp", "ArrowUp"].includes(e.key)));
+    msgs.addEventListener("pointerdown", () => historyIntent(0), { passive: true });
+    msgs.addEventListener("keydown", (e) => {
+      const older = ["Home", "PageUp", "ArrowUp"].includes(e.key);
+      historyIntent(older ? -1 : Number(["End", "PageDown", "ArrowDown"].includes(e.key)));
+    });
     msgs.addEventListener("scroll", () => {
+      const now = performance.now();
+      const userScroll = now < historyIntentUntil && now >= programmaticScrollUntil;
+      if (userScroll && towardLatest) trimHistoryTail();
       syncConvJumps();
       scheduleInboxReads();
-      const now = performance.now();
-      if (now < historyIntentUntil && now >= programmaticScrollUntil) maybeLoadInboxOlder(msgs);
+      if (userScroll) maybeLoadInboxOlder(msgs);
     }, { passive: true });
     if (inboxNeedBottom) {
       inboxNeedBottom = false;
@@ -6036,7 +6048,7 @@
     if (b.hasAttribute("data-conv-jump-bottom")) {
       const msgs = $("#inbox-detail .conv-msgs");
       if (msgs) {
-        msgs.style.removeProperty("--inbox-history-tail");
+        msgs.style.removeProperty(inboxHistoryTail);
         msgs.scrollTo({
           top: msgs.scrollHeight,
           behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",
