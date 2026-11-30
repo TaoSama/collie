@@ -42,12 +42,9 @@
       }
       return { key: "on", dot: "online", label: "已开启", text: "已开启（不需要运行程序）", ok: true };
     }
-    const issue = connectionIssue(v.channel_issue, v.problem ? "连不上它所在的电脑：" + v.problem
-      : v.proc?.error || v.status?.error || (v.status?.sync_state === "disconnected" ? "正在重新连接" : ""));
-    if (issue) return issue;
     if (v.problem && !v.proc) return connectionIssue("error", "连不上它所在的电脑：" + v.problem);
     const p = v.proc || { state: "starting" };
-    if (p.state === "error") return { key: "error", dot: "blocked", label: "出错", text: p.error || "启动失败" };
+    if (p.state === "error") return connectionIssue("error", p.error || "启动失败");
     if (p.state !== "running") {
       const busy = p.state === "installing" ? "正在安装，第一次大约要 1–2 分钟" : "正在启动";
       return { key: needsLogin(m) ? "login" : "starting", dot: "starting", label: needsLogin(m) ? "未登录" : "启动中", text: busy + "…", busy: true };
@@ -59,7 +56,7 @@
     // Just started, an extension may say "error" while it prepares (a first
     // start downloads what it needs): that is starting, not broken.
     if (p.since && Date.now() - Date.parse(p.since) < 5 * 60e3) return { key: needsLogin(m) ? "login" : "starting", dot: "starting", label: needsLogin(m) ? "未登录" : "启动中", text: s.error || "正在启动…", busy: true };
-    return { key: "error", dot: "blocked", label: "出错", text: s.error || "出错" };
+    return connectionIssue("error", s.error);
   }
   // The state as a coloured pill (app.css .pill): running green, needs you
   // amber, broken red, getting ready blue, off grey.

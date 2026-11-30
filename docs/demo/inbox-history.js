@@ -121,25 +121,15 @@
 
   function unreadMention(detail, opened, before) {
     if (!opened.count || opened.mentionVisited || detail.history_unavailable || detail.conv?.ext !== "larkx") return {};
-    const mentions = (m) => m.at_me && !m.mine && m.view?.kind !== "recalled";
     const messages = detail.msgs || [];
-    if (!detail.history) {
-      if (!opened.atMe) return {};
-      const unread = detail.lark?.topic_mode ? messages.filter(window.collieInboxLark.isRoot) : messages;
-      return { id: unread.slice(-opened.count).find(mentions)?.id };
-    }
-    const boundary = detail.conv?.read_source || detail.history.read;
-    if (!boundary) return {};
-    const through = detail.conv?.read_through;
-    const covered = through?.stream === boundary.stream ? Math.max(through.badge, boundary.badge) : boundary.badge + (opened.base || 0);
-    if (covered >= boundary.last_badge ||
-        (covered > boundary.badge && through?.stream !== boundary.stream && opened.appUnread !== boundary.last_badge - boundary.badge)) return {};
-    const stream = messages.filter((m) => m.inbox_position?.stream === boundary.stream);
-    const coveredPosition = through?.stream === boundary.stream ? Math.max(through.position, boundary.position) : boundary.position;
-    const unread = (m) => m.inbox_position.position > coveredPosition &&
-      (m.inbox_position.badge > covered || (m.inbox_position.badge === covered && (covered === boundary.badge || through?.stream === boundary.stream)));
-    const more = opened.atMe && !!before && !opened.anchorId && !stream.some((m) => !unread(m));
-    return { id: stream.find((m) => unread(m) && mentions(m))?.id, more };
+    const start = messages.findIndex((m) => m.id === opened.anchorId);
+    if (start < 0) return { more: opened.atMe && !!detail.history && !!(detail.conv.read_source || detail.history.read) && !!before };
+    if (!detail.history && !opened.atMe) return {};
+    const stream = detail.history && messages[start].inbox_position?.stream;
+    const first = messages.slice(start).find((m) => (!stream || m.inbox_position?.stream === stream) &&
+      m.at_me && !m.mine && m.view?.kind !== "recalled" &&
+      (stream || !detail.lark?.topic_mode || window.collieInboxLark.isRoot(m)));
+    return { id: first?.id };
   }
 
   window.collieInboxHistory = { patchList, patchDetail, merge, firstUnread, unreadMention };

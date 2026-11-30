@@ -158,10 +158,11 @@ func (sp *Super) sendNotifications() {
 	subject := sp.pushSubjectLocked()
 	// A decision settled while it waited here (Collie answered, you did on
 	// the page) is no longer news.
-	var notices []notice
+	var notices, channelNotices []notice
 	var pushes []pushNote
 	for _, n := range sp.notifyBuf {
-		if n.channel != "" && sp.s != nil && sp.s.ext != nil && !sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected) {
+		if n.channel != "" {
+			channelNotices = append(channelNotices, n)
 			continue
 		}
 		if n.decision != "" {
@@ -173,12 +174,15 @@ func (sp *Super) sendNotifications() {
 		if p := noticeNote(n); p != nil {
 			pushes = append(pushes, *p)
 		}
-		if n.channel == "" {
-			notices = append(notices, n)
-		}
+		notices = append(notices, n)
 	}
 	sp.notifyBuf, sp.notifyAt = nil, time.Now()
 	sp.mu.Unlock()
+	for _, n := range channelNotices {
+		if sp.s != nil && sp.s.ext != nil && sp.s.ext.inboxChannelStillDown(n.channel, n.channelDetected) {
+			pushes = append(pushes, *noticeNote(n))
+		}
+	}
 	dialogs := sp.push.takeDialogs()
 	if looking {
 		if n := len(pushes) + len(dialogs); n > 0 {

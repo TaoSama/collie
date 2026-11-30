@@ -42,6 +42,19 @@ test("hooksList places built-in extensions before marketplace and local extensio
   assert.deepEqual(ids, ["usage", "larkx", "wechat", "workbench", "aster-statusline", "notes", "000-local"]);
 });
 
+test("connection details keep their original status when incoming sync is reconnecting", () => {
+  const v = {
+    manifest: { id: "larkx", runtime: { command: "larkx" }, contributes: { connector: { login: "qr" } } },
+    setting: { enabled: true },
+    proc: { state: "running" },
+    status: { state: "ok", account: "示例账号", sync_state: "disconnected" },
+    problem: "node is reconnecting",
+  };
+  assert.equal(ext.stateOf(v).text, "已登录 · 示例账号");
+  assert.equal(ext.stateOf({ ...v, status: { state: "not_signed_in" } }).label, "未登录");
+  assert.equal(ext.stateOf({ ...v, proc: null }).label, "出错");
+});
+
 test("extPage shows WeChat nickname and avatar controls beside it, and not on other extensions", () => {
   const wechatManifest = JSON.parse(readFileSync(new URL("../../extensions/wechat/collie-extension.json", import.meta.url), "utf8"));
   assert.equal(wechatManifest.configuration.properties.conversation_name.title, "昵称");
