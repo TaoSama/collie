@@ -10393,6 +10393,10 @@
     }
     return root + "/" + parts.join("/");
   }
+  function renderFileMarkdown(text, file) {
+    return md(text, { sourceLines: true, relativeFiles: true,
+      fileImage: { machine: file.machine, resolve: (path) => relativeFilePath(file.path, path) } });
+  }
   const wideFileHash = (path, machine, handoff = null, sameMachine = false) => {
     const q = new URLSearchParams({ path });
     if (machine || (machine === "" && (sameMachine || handoff || HTML_EXT.test(path)))) q.set("machine", machine);
@@ -10610,7 +10614,7 @@
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
-      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${md(text, { sourceLines: true, relativeFiles: true })}</div>${cut}`;
+      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
       syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
@@ -10690,7 +10694,7 @@
     const cut = truncated ? `<p class="fv-note muted">文件有 ${fmtSize(f.size)}，这里只显示前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
     if (MD_EXT.test(path)) {
       syncFileBar("rv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl });
-      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${md(text, { sourceLines: true, relativeFiles: true })}</article>${cut}`;
+      body.innerHTML = `<article class="msg assistant rv-md" id="rv-code-src">${renderFileMarkdown(text, cur)}</article>${cut}`;
     } else {
       const lang = renderCodeBody(body, path, text, cut, "rv-code-src", true);
       syncFileBar("rv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl });
@@ -10986,8 +10990,10 @@
   // Images a message carries ("[image:~/.collie/images/….png]", saved from the
   // agent's transcript on its computer) show as thumbnails; tap for the lightbox.
   const IMG_TOKEN = /\[image:(~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
-  const thumbs = new Map();    // path -> object URL, kept so redraws don't refetch
-  const thumbMeta = new Map(); // path -> { size, machine, path, thumb }
+  // File preview images belong to one machine. Chat paths keep their existing lookup.
+  const thumbKey = (path, machine) => machine === undefined ? path : JSON.stringify([machine, path]);
+  const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
+  const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
   const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
   const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc("查看大图 " + (p.split("/").pop() || "图片"))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
   const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
@@ -11009,12 +11015,12 @@
         path: h.get("X-File-Path") || p, thumb: h.get("X-File-Thumb") === "1" };
     } catch (err) { console.warn("kept image:", err); return null; }
   }
-  async function keepImage(p, f) {
+  async function keepImage(key, f) {
     if (f.blob.size > IMG_KEEP_MAX) return;
     try {
       const c = await imgCache();
-      await c.put(imgKey(p), new Response(f.blob, { headers: { "Content-Type": imgMime(p), "X-File-Size": String(f.size),
-        "X-File-Machine": f.machine || "", "X-File-Path": f.path || p, "X-File-Thumb": f.thumb ? "1" : "" } }));
+      await c.put(imgKey(key), new Response(f.blob, { headers: { "Content-Type": imgMime(f.path), "X-File-Size": String(f.size),
+        "X-File-Machine": f.machine || "", "X-File-Path": f.path || "", "X-File-Thumb": f.thumb ? "1" : "" } }));
       if (++imgPuts % IMG_TRIM_EVERY) return;
       const ks = await c.keys();
       for (const k of ks.slice(0, Math.max(0, ks.length - IMG_CACHE_MAX))) await c.delete(k);
@@ -11025,36 +11031,44 @@
     const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]).then((v) => v.map((u) => new Uint8Array(u)));
     return x.every((v, i) => v === y[i]);
   };
-  // Show f for p in every thumbnail of it on the page; returns its URL.
-  function showThumb(p, f) {
-    const u = URL.createObjectURL(new Blob([f.blob], { type: imgMime(p) })), old = thumbs.get(p);
+  // Show the image in every matching thumbnail on the page.
+  function showThumb(p, f, machine) {
+    const key = thumbKey(p, machine);
+    const u = URL.createObjectURL(new Blob([f.blob], { type: imgMime(p) })), old = thumbs.get(key);
     if (old && lbImg.getAttribute("src") !== old) URL.revokeObjectURL(old);
-    thumbs.set(p, u);
-    thumbMeta.set(p, { size: f.size, machine: f.machine, path: f.path, thumb: f.thumb });
+    thumbs.set(key, u);
+    thumbMeta.set(key, { size: f.size, machine: f.machine, path: f.path, thumb: f.thumb });
     for (const el of document.querySelectorAll(".thumb[data-img] img")) {
-      if (el.parentElement.dataset.img === p) { el.src = u; el.parentElement.classList.remove("broken"); }
+      const button = el.parentElement;
+      if (thumbKey(button.dataset.img, button.dataset.imgMachine) === key) {
+        el.src = u;
+        button.classList.remove("broken");
+      }
     }
     return u;
   }
   async function loadThumb(img) {
-    const p = img.parentElement.dataset.img;
-    if (thumbs.get(p)) { img.src = thumbs.get(p); return; }
+    const { img: p, imgMachine: machine } = img.parentElement.dataset;
+    const key = thumbKey(p, machine);
+    if (thumbs.get(key)) { img.src = thumbs.get(key); return; }
     if (p.startsWith(LOCAL_PATH)) return; // a file of a message being sent, not on any computer
-    if (thumbs.has(p)) return; // on its way; it fills every copy when it lands
-    thumbs.set(p, "");
-    const kept = await keptImage(p);
-    if (kept) showThumb(p, kept);
+    if (thumbs.has(key)) return; // on its way; it fills every copy when it lands
+    thumbs.set(key, "");
+    const kept = await keptImage(key);
+    if (kept) showThumb(p, kept, machine);
     if (kept && IMG_FIXED.test(p)) return;
     try {
-      const f = await findFile(p, fileTries(), { thumb: true });
-      if (!f || f.kind !== "image") throw 0;
+      const f = machine === undefined
+        ? await findFile(p, fileTries(), { thumb: true })
+        : await fetchFile(p, machine, { thumb: true, sameMachine: true });
+      if (!f || f.kind !== "image") throw new Error("图片读不到");
       if (kept && await sameBlob(kept.blob, f.blob)) return;
-      if (thumbMeta.get(p)?.thumb === false) return; // the lightbox brought the original meanwhile
-      showThumb(p, f);
-      keepImage(p, f);
-    } catch {
-      if (kept) return;
-      thumbs.delete(p);
+      if (thumbMeta.get(key)?.thumb === false) return; // the lightbox brought the original meanwhile
+      showThumb(p, f, machine);
+      keepImage(key, f);
+    } catch (err) {
+      if (kept || thumbs.get(key)) return;
+      thumbs.delete(key);
       img.parentElement.classList.add("broken");
     }
   }
@@ -11342,12 +11356,13 @@
     if (lbScale > 1.005) zoomLbTo(1);
     else zoomLbTo(targetLbZoomScale(), clientX, clientY);
   }
+  const thumbItem = ({ dataset }) => ({ path: dataset.img, machine: dataset.imgMachine, alt: dataset.imgAlt || "" });
   function collectGallery(triggerEl, fallbackItem) {
     const message = triggerEl?.closest(".msg");
     const thread = message?.closest("#super-thread, #run-thread, #thread, #x-thread");
     const scope = thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
     if (!scope) return { items: [fallbackItem], index: 0 };
-    const keyOf = (it) => it.path ? "p:" + it.path : "u:" + it.url;
+    const keyOf = (it) => it.path ? "p:" + thumbKey(it.path, it.machine) : "u:" + it.url;
     const want = keyOf(fallbackItem), seen = new Map(), items = [];
     let index = -1;
     for (const el of scope.querySelectorAll(".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path], img")) {
@@ -11355,7 +11370,7 @@
       if (!owner || el.closest(".avatar, .re")) continue;
       let item;
       if (el.classList.contains("thumb") && el.dataset.img) {
-        item = { path: el.dataset.img, alt: el.dataset.imgAlt || "" };
+        item = thumbItem(el);
       } else if (el.classList.contains("md-img-btn") && el.dataset.imgUrl) {
         item = { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
       } else if (el.matches("a.fpath[data-path]")) {
@@ -11446,7 +11461,8 @@
     }
 
     // 2. Cached in `thumbs`: instant display, zero refetch, never revoked on close.
-    const cached = thumbs.get(item.path), cm = thumbMeta.get(item.path) || {};
+    const key = thumbKey(item.path, item.machine);
+    const cached = thumbs.get(key), cm = thumbMeta.get(key) || {};
     if (cached && !cm.thumb) {
       lbStatus.hidden = true;
       showUrl(cached, { size: cm.size || 0, machine: cm.machine ?? fileContextMachine() ?? "" });
@@ -11467,12 +11483,13 @@
       lbStatus.textContent = "读取原图中…";
       lbStatus.hidden = false;
     }
-    const tries = cached ? [...new Set([cm.machine ?? "", ...fileTries()])] : fileTries();
+    const tries = item.machine !== undefined ? [item.machine]
+      : cached ? [...new Set([cm.machine ?? "", ...fileTries()])] : fileTries();
     // Without the original the stand-in stays: better than an error over a picture.
     const fail = (msg) => { if (!cached) showErr(msg); };
     let f = null;
     try {
-      f = await findFile(item.path, tries);
+      f = await findFile(item.path, tries, { sameMachine: item.machine !== undefined });
     } catch (err) {
       fail(err.message || "打不开这张图片。");
       return;
@@ -11487,9 +11504,10 @@
       return;
     }
     let blobUrl;
-    // If a `.thumb` in the DOM shows this exact path, share it into `thumbs`.
-    if (document.querySelector(`.thumb[data-img="${CSS.escape(item.path)}"]`)) {
-      blobUrl = showThumb(item.path, { ...f, thumb: false });
+    const matchingThumb = [...document.querySelectorAll(`.thumb[data-img="${CSS.escape(item.path)}"]`)]
+      .some((el) => el.dataset.imgMachine === item.machine);
+    if (matchingThumb) {
+      blobUrl = showThumb(item.path, { ...f, thumb: false }, item.machine);
     } else {
       blobUrl = lbTempUrl = URL.createObjectURL(new Blob([f.blob], { type: imgMime(item.path) }));
     }
@@ -11770,7 +11788,7 @@
     const t = e.target.closest(".thumb[data-img]");
     if (t) {
       e.preventDefault();
-      const { items, index } = collectGallery(t, { path: t.dataset.img, alt: t.dataset.imgAlt || "" });
+      const { items, index } = collectGallery(t, thumbItem(t));
       openLightbox(items, index);
       return;
     }
@@ -12052,7 +12070,7 @@
   }, () => targetNow().machine, null, null, () => runOpen?.root, (d) => drawRunReply(d));
 
   const md = createRenderer({
-    fileLinkAttrs, filePattern: FILE_RE, imagePattern: IMG_EXT, thumbnailURL: (path) => thumbs.get(path),
+    fileLinkAttrs, filePattern: FILE_RE, imagePattern: IMG_EXT, thumbnailURL: (path, machine) => thumbs.get(thumbKey(path, machine)),
     detectCodeLang, highlightCode,
   });
 
