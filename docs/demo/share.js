@@ -9,7 +9,7 @@
     return at >= 0 && at === text.lastIndexOf(appended) ? at : -1;
   };
 
-  function createPicker({ dialog, esc, ico, fmtSize, groups, recent, openTarget, leave, toast }) {
+  function createPicker({ dialog, esc, ico, fmtSize, groups, recent, defaultTarget, openTarget, leave, toast }) {
     const storage = collieShareStorage;
     const $ = (id) => document.getElementById("share-" + id);
     const search = $("search"), list = $("list"), go = $("go"), dest = $("dest");
@@ -69,7 +69,10 @@
         if (last) html += section("刚才打开", "clock", "", rowHTML(last));
         for (const g of sections) {
           const rows = g.rows.filter((r) => r !== last);
-          if (rows.length) html += section(g.label, g.project ? "folder-git-2" : "", g.on, rows.map((r) => rowHTML(r)).join(""));
+          if (rows.length) {
+            const entries = rows.map((r) => rowHTML(r)).join("");
+            html += g.label ? section(g.label, g.project ? "folder-git-2" : "", g.on, entries) : entries;
+          }
         }
         html ||= '<p class="empty">没有可放进草稿的会话。</p>';
       }
@@ -138,6 +141,7 @@
       if (id) void remove(id);
       reset();
       id = key;
+      selected = defaultTarget;
       try {
         const record = await storage.getShare(key);
         if (key !== id) return;
