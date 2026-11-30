@@ -386,7 +386,7 @@
   }
 
   function render(view, ctx = {}) {
-    if (view.kind === "forward" && view.forward) return forwardView(view, false);
+    if (view.kind === "forward" && view.forward) return forwardView(view);
     const body = nodes(view.nodes, 0, view.kind === "post");
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
