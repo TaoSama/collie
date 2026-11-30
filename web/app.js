@@ -4630,11 +4630,12 @@
       if (autoData.memory) (window.requestIdleCallback || setTimeout)(() => memHTML(autoData.memory));
     }
     if (autoTab === "inbox" || autoTab === "events" || autoTab === "hooks") autoTimer = setInterval(() => loadAuto(), autoTab === "hooks" ? 3000 : 4000);
-    // The logos the 收件箱 and 事件 show come with the extension list, read once.
+    // Events may reference an extension with no inbox conversation.
     const logoTab = () => view === "auto" && (autoTab === "inbox" || autoTab === "events");
-    if (logoTab() && !collieExt.known()) loaded.then(() => {
+    const logosLoaded = () => autoData.ext || (autoTab === "inbox" && autoData.inbox?.icon_urls);
+    if (logoTab() && !logosLoaded()) loaded.then(() => {
       const source = AUTO_API[autoTab];
-      if (!logoTab() || collieExt.known() || autoErr[source] || !autoData[source]) return;
+      if (!logoTab() || logosLoaded() || autoErr[source] || !autoData[source]) return;
       fetchAuto("ext").then(() => {
         if (!logoTab() || AUTO_API[autoTab] !== source || autoErr[source] || !autoData[source]) return;
         $("#auto-body")._sig = "";
@@ -13277,6 +13278,7 @@
     for (const [k, st] of v.remote || []) remote.set(k, { state: st });
     setLocalState(v.local);
     ext = v.ext || []; hist = v.hist || []; marks = v.marks || {}; autoData = v.auto || {};
+    collieExt.learn(autoData.ext);
     collieExt.learn(autoData.inbox);
     return true;
   }

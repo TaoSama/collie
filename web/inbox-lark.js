@@ -52,14 +52,20 @@
   function topicCard(m, c, lark, reactions, clock, detail = false, unreadAnchor = false) {
     const like = m.reactions?.find((r) => r.key === LIKE);
     const heading = m.view?.kind === "post" ? m.view.title : "";
-    const view = heading ? { ...m.view, title: "" } : m.view;
-    const rich = view && (view.kind !== "forward" || view.forward);
-    const body = rich ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id })
-      : collieInboxMessage.plainText(collieInboxMessage.legacyPreview(m.text));
+    let body;
+    if (detail || m.view?.forward) {
+      const view = heading ? { ...m.view, title: "" } : m.view;
+      body = view && (view.kind !== "forward" || view.forward)
+        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id }) : collieInboxMessage.plainText(m.text);
+    } else {
+      const text = summary(m);
+      const preview = heading && text.startsWith(heading) ? text.slice(heading.length).trim() : text;
+      body = esc(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview);
+    }
     const boundary = m.comment_boundary;
     const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
-      <div class="lark-topic-body${rich ? " im-rich" : ""}"${messageAttrs(m, lark)}>
+      <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
         <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
           <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${unreadComments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
         ${heading ? `<h3>${detail ? esc(heading) : `<button type="button" data-lark-open-topic>${esc(heading)}</button>`}</h3>` : ""}

@@ -232,6 +232,21 @@ test("the topic feed orders roots chronologically and marks the unread card", ()
   assert.match(html, /data-lark-like[^>]*><span>点赞 2/);
 });
 
+test("the topic feed truncates card text and renders only explicit post titles", () => {
+  const f = fixture({ topicMode: true });
+  const excerpt = "正文".repeat(120);
+  const card = { id: "card", thread_id: "card", text: excerpt + "更多",
+    view: { kind: "card", title: "卡片标题", nodes: [{ kind: "button", text: "处理" }] } };
+  const post = { id: "post", thread_id: "post", text: "真实标题 这段是正文",
+    view: { kind: "post", title: "真实标题" } };
+  const html = f.lark.topicFeed([card, post], f.detail.conv, f.detail.lark, () => "", () => "", () => "", "all");
+  assert.ok(html.includes(`class="lark-topic-content">${excerpt}…</div>`));
+  assert.doesNotMatch(html, /更多|卡片标题|处理/);
+  assert.equal(html.match(/<h3>/g)?.length, 1);
+  assert.match(html, /data-lark-open-topic>真实标题<\/button>/);
+  assert.match(html, /class="lark-topic-content">这段是正文<\/div>/);
+});
+
 test("confirming an AI draft retains the selected topic reply or publish payload", async () => {
   const app = source("app.js");
   const start = app.indexOf("  const inboxReplies = new Set();");
