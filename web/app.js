@@ -12030,16 +12030,21 @@
   // along in the message (agents read images and files by path).
   const RETRY_SVG = `<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>`;
   const fmtSize = (n) => n < 1024 ? n + " B" : n < 1 << 20 ? Math.round(n / 1024) + " KB" : (n / 1048576).toFixed(1) + " MB";
-  // A screenshot or photo crosses the network as WebP (JPEG where the browser
-  // cannot write WebP), no larger than agents read it: a 2576-pixel long
-  // edge and 3.75 megapixels. Small files, GIFs, SVGs and the like go as they are.
-  const SHRINK_TYPES = /^image\/(png|jpeg|bmp)$/, SHRINK_MIN_BYTES = 96 << 10;
-  const SHRINK_EDGE = 2576, SHRINK_PIXELS = 3.75e6, SHRINK_QUALITY = 0.85;
+  // Compress still images before upload, including an editor's exported image.
+  // Small images and formats such as GIF and SVG go as they are.
+  const SHRINK_TYPES = /^image\/(png|jpeg|bmp|webp)$/, SHRINK_MIN_BYTES = 96 << 10;
+  const SHRINK_EDGE = 2048, SHRINK_QUALITY = 0.8;
   async function shrinkImage(file, name) {
-    if (!SHRINK_TYPES.test(file.type) || file.size < SHRINK_MIN_BYTES || !window.createImageBitmap) return file;
+    if (!SHRINK_TYPES.test(file.type) || !window.createImageBitmap) return file;
     try {
+      if (file.type === "image/webp") {
+        // VP8X carries the animation flag. Canvas would keep only the first frame.
+        const header = new DataView(await file.slice(12, 21).arrayBuffer());
+        if (header.byteLength === 9 && header.getUint32(0) === 0x56503858 && (header.getUint8(8) & 2)) return file;
+      }
       const bm = await createImageBitmap(file);
-      const scale = Math.min(1, SHRINK_EDGE / Math.max(bm.width, bm.height), Math.sqrt(SHRINK_PIXELS / (bm.width * bm.height)));
+      const scale = Math.min(1, SHRINK_EDGE / Math.max(bm.width, bm.height));
+      if (scale === 1 && file.size < SHRINK_MIN_BYTES) { bm.close(); return file; }
       const c = Object.assign(document.createElement("canvas"), { width: Math.max(1, Math.round(bm.width * scale)), height: Math.max(1, Math.round(bm.height * scale)) });
       const g = c.getContext("2d");
       g.imageSmoothingQuality = "high";
@@ -12054,7 +12059,7 @@
         g.fillRect(0, 0, c.width, c.height);
         b = await encode("image/jpeg");
       }
-      if (!b || b.size >= file.size) return file;
+      if (!b || (scale === 1 && b.size >= file.size)) return file;
       const ext = b.type === "image/webp" ? ".webp" : ".jpg";
       return new File([b], name.replace(/\.[^./]*$/, "") + ext, { type: b.type });
     } catch (err) {
@@ -12192,8 +12197,7 @@
         f.orig ||= { file: f.file, name: f.name, size: f.size, thumb: f.thumb, path: f.path };
         if (f.thumb !== f.orig.thumb) URL.revokeObjectURL(f.thumb);
         if (r.blob) {
-          const ext = r.blob.type === "image/jpeg" ? ".jpg" : ".png";
-          const name = f.orig.name.replace(/\.[^./]*$/, "") + ext;
+          const name = f.orig.name.replace(/\.[^./]*$/, "") + ".png";
           Object.assign(f, { file: new File([r.blob], name, { type: r.blob.type }), name, size: r.blob.size, thumb: URL.createObjectURL(r.blob) });
           upload(f, draft);
         } else {
