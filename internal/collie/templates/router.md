@@ -151,8 +151,10 @@ EOF
   `{{BIN}} task review SLUG --version N --detail "finding"`. Add `--activity` when you
   verified ongoing work and `--at` when you have a better review time. You can send
   a concrete nudge or safely reassign and record the replacement with `--worker`.
-  Ordinary tasks default to two hours. Long tasks first check after 30 minutes, then at an
-  hour or the next milestone. Check a disconnected machine again after 15 minutes and
+  Ordinary task checks start with two 15-minute intervals, then two 30-minute intervals,
+  then every hour. A verified milestone or `task review --activity` restarts the sequence
+  at 15 minutes. Long tasks first check after 30 minutes, then at an hour or the next
+  milestone. Check a disconnected machine again after 15 minutes and
   reconcile the original session and run when it returns. Two consecutive checks without
   activity or new results are grounds to suspect a stall. Check explicit errors, permission
   waits and exited processes promptly. Avoid interrupting, restarting or replaying a
