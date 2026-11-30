@@ -19,6 +19,33 @@
     }
   }
 
+  // A bare link: ASCII URL characters up to whitespace, tags or non-ASCII text
+  // and punctuation, shown whole without its scheme ([name](url) is better
+  // still: the name shows).
+  const URL_RE = /(?<![A-Za-z0-9_\/])https?:\/\/[^\x00-\x20<>\x7f-\uffff]+/g;
+  const urlLabel = (u) => u.replace(/^https?:\/\//, "").replace(/\/$/, "");
+  function replaceBareLinks(text, keep, keepScheme = false) {
+    return text.replace(URL_RE, (m) => {
+      const raw = unesc(m);
+      const cut = raw.search(/[<>"`]/);
+      let u = cut < 0 ? raw : raw.slice(0, cut);
+      const rest = cut < 0 ? "" : raw.slice(cut);
+      let tail = "";
+      const count = (x, ch) => x.split(ch).length - 1;
+      while (u.length) {
+        if (/[.,;:!?']$/.test(u) ||
+            (u.endsWith(")") && count(u, "(") < count(u, ")")) ||
+            (u.endsWith("]") && count(u, "[") < count(u, "]"))) {
+          tail = u.slice(-1) + tail;
+          u = u.slice(0, -1);
+        } else break;
+      }
+      if (!/^https?:\/\/[^\/.\s]/.test(u)) return m;
+      const eu = esc(u);
+      return keep(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(keepScheme ? u : urlLabel(u))}</a>`) + esc(tail + rest);
+    });
+  }
+
   function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
@@ -36,11 +63,6 @@
       }
       return out;
     }
-    // A bare link: ASCII URL characters up to whitespace, tags or non-ASCII text
-    // and punctuation, shown whole without its scheme ([name](url) is better
-    // still: the name shows).
-    const URL_RE = /(?<![A-Za-z0-9_\/])https?:\/\/[^\x00-\x20<>\x7f-\uffff]+/g;
-    const urlLabel = (u) => u.replace(/^https?:\/\//, "").replace(/\/$/, "");
     function parseInlineCodePath(raw) {
       if (!raw || raw.includes("://") || raw.includes("//") || /[\s<>"'`*?;$&|()\\]/.test(raw)) return "";
       const base = raw.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)?)$/i, "");
@@ -417,26 +439,8 @@
             try { p = decodeURIComponent(unesc(p)); } catch { return match; }
             if (p.startsWith("/") || p.startsWith("~/") || p.includes("\\") || /[\x00-\x1f]/.test(p)) return match;
             return keep(`<a class="fpath" href="#" data-relative-file="${esc(p)}">${label}</a>`);
-          })
-          .replace(URL_RE, (m) => {
-            const raw = unesc(m);
-            const cut = raw.search(/[<>"`]/);
-            let u = cut < 0 ? raw : raw.slice(0, cut);
-            const rest = cut < 0 ? "" : raw.slice(cut);
-            let tail = "";
-            const count = (x, ch) => x.split(ch).length - 1;
-            while (u.length) {
-              if (/[.,;:!?']$/.test(u) ||
-                  (u.endsWith(")") && count(u, "(") < count(u, ")")) ||
-                  (u.endsWith("]") && count(u, "[") < count(u, "]"))) {
-                tail = u.slice(-1) + tail;
-                u = u.slice(0, -1);
-              } else break;
-            }
-            if (!/^https?:\/\/[^\/.\s]/.test(u)) return m;
-            const eu = esc(u);
-            return keep(`<a class="url" href="${eu}" target="_blank" rel="noopener noreferrer" title="${eu}">${esc(urlLabel(u))}</a>`) + esc(tail + rest);
-          })
+          });
+        r = replaceBareLinks(r, keep)
           .replace(filePattern, (_, pre, p) => {
             if (externalContent) return pre + p;
             const rawP = unesc(p);
@@ -533,5 +537,5 @@
     return md;
   }
 
-  window.collieMarkdown = { createRenderer, esc, unesc, inboxLink };
+  window.collieMarkdown = { createRenderer, esc, unesc, inboxLink, replaceBareLinks };
 })();

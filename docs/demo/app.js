@@ -39,7 +39,7 @@
   const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
   // An Enter or Escape that belongs to the input method, not the page.
   const composing = (e) => e.isComposing || e.keyCode === 229;
-  const { createRenderer, esc, unesc, inboxLink } = window.collieMarkdown;
+  const { createRenderer, esc, unesc, inboxLink, replaceBareLinks } = window.collieMarkdown;
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
   // Start a one-shot animation class again, even if it is still on.
@@ -12481,9 +12481,15 @@
   const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").trim()).filter(Boolean).join(" ")
     .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
     .replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  function userBody(text) {
+    // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
+    const links = [];
+    const escaped = replaceBareLinks(esc(text), (html) => `<!--${links.push(html) - 1}-->`, true);
+    const files = escaped.replace(FILE_RE, (_, pre, p) => `${pre}<a ${fileLinkAttrs(unesc(p), p, "打开这个文件")}>${p}</a>`);
+    return withImages(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
+  }
   // A user message's attachments: images as thumbnails, other files by name
   // (not server paths).
-  const linkUserFiles = (escaped) => escaped.replace(FILE_RE, (_, pre, p) => `${pre}<a ${fileLinkAttrs(unesc(p), p, "打开这个文件")}>${p}</a>`);
   const QUOTE_PREFIX_RE = /^> 引用 ([^：\n]{1,40})：([^\n]+)(?:\n\n|\n|$)/;
   function userText(t) {
     let quote = "";
@@ -12496,11 +12502,11 @@
     t = file.text;
     quote += file.html;
     const i = t.lastIndexOf("附件：\n");
-    if (i < 0) return quote + withImages(linkUserFiles(esc(t)));
+    if (i < 0) return quote + userBody(t);
     const paths = t.slice(i + 4).split("\n").map((p) => p.trim()).filter(Boolean);
     const imgs = paths.filter((p) => IMG_EXT.test(p)), rest = paths.filter((p) => !IMG_EXT.test(p));
     const name = (p) => p.split("/").pop().replace(/^[0-9a-f]{6}-/, "");
-    return quote + withImages(linkUserFiles(esc(t.slice(0, i).trimEnd())))
+    return quote + userBody(t.slice(0, i).trimEnd())
       + (imgs.length ? `<span class="thumbs">${imgs.map(thumbBtn).join("")}</span>` : "")
       + (rest.length ? `<span class="att">${rest.map((p) => `<a ${fileLinkAttrs(p, esc(p), esc(p))}>📎 ${esc(name(p))}</a>`).join("")}</span>` : "");
   }
