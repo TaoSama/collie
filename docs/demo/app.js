@@ -234,6 +234,7 @@
   pickBack.className = "pick-back"; pickBack.hidden = true;
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
+  const PICK_CHEVRON = `<svg class="pc" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 10l5 5 5-5"/></svg>`;
   const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${GLYPHS[o.dataset.glyph] || ""}</span>`
     : o.dataset.dot ? `<span class="pi"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
   function syncPick(sel) {
@@ -253,7 +254,7 @@
     if (sel.title) b.title = sel.title;
     b.setAttribute("aria-haspopup", "listbox");
     b.setAttribute("aria-expanded", "false");
-    b.innerHTML = `<span class="pv"></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>`;
+    b.innerHTML = `<span class="pv"></span>${PICK_CHEVRON}`;
     sel._pick = b;
     sel.classList.add("picked");
     sel.tabIndex = -1;
@@ -2829,34 +2830,36 @@
     renderSuperMain(opts);
     renderRun();
   }
-  function routerAgentChoices(r, includeCurrent = false) {
+  function routerAgentChoices(r, onboarding = false) {
     const machine = (state.machines || []).find((m) => (m.id || "") === (r.machine || ""));
     return AGENT_KINDS.map(([kind, label]) => {
       const current = kind === shortKind(r.kind);
       const installed = Array.isArray(machine?.agents) ? machine.agents.includes(kind) : null;
       const unavailable = machine?.online === false || installed === false;
-      const note = current ? "当前" : unavailable ? (machine?.online === false ? "电脑离线" : "未安装") : installed ? "已安装" : "";
-      return `<button type="button" data-router-agent="${kind}" ${unavailable || (current && !includeCurrent) || r.switch_to ? "disabled" : ""}>
+      const note = unavailable ? (machine?.online === false ? "电脑离线" : "未安装") : onboarding ? "启动" : current ? "当前" : installed ? "已安装" : "";
+      return `<button type="button"${onboarding ? ' class="btn"' : ""} data-router-agent="${kind}" ${unavailable || (current && !onboarding) || r.switch_to ? "disabled" : ""}>
         <span class="router-agent-glyph">${GLYPHS[kind]}</span><span>${esc(label)}</span>${note ? `<small>${esc(note)}</small>` : ""}
       </button>`;
     }).join("");
   }
-  function renderRouterRecovery(r, empty = false) {
-    if (!empty && !r.problem) return "";
-    const label = AGENT_KINDS.find(([kind]) => kind === shortKind(r.kind))?.[1] || "Agent";
-    const place = machineName(r.machine || "");
-    const lead = r.problem || (r.alive ? `${label} 已启动，可以直接发消息。` : `Collie 会在 ${place} 用 ${label} 回复。先检查环境，或选一个已安装的 Agent 启动。`);
-    return `<section class="router-recovery${r.problem ? " needs-recovery" : ""}">
-      <strong>${r.problem ? "恢复 Collie" : "开始对话"}</strong>
-      <p>${esc(lead)}</p>
-      ${empty && !r.alive ? `<div class="ideas router-first-agents">${routerAgentChoices(r, true)}</div>` : ""}
-      <div class="router-recovery-actions">
-        ${r.problem ? `<button type="button" class="btn small" data-act="router-restart">重试启动</button>
-        <button type="button" class="btn small" data-act="router-open">查看终端</button>` : ""}
-        <a class="btn small ghost" href="#/devices">检查设备</a>
-        <a class="btn small ghost" href="#/auto" data-auto-tab="settings">Agent 设置</a>
-      </div>
+  function routerRecoveryActions(problem = false) {
+    return `<div class="router-recovery-actions">
+      ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">重试启动</button>
+      <button type="button" class="btn small ghost" data-act="router-open">查看终端</button>` : ""}
+      <button type="button" class="btn small ghost" data-router-devices>检查设备</button>
+      <button type="button" class="btn small ghost" data-router-settings>Agent 设置</button>
+    </div>`;
+  }
+  function renderRouterOnboarding(r) {
+    if (r.alive || r.problem) return "";
+    return `<section class="router-onboarding" aria-label="选择 Agent 启动">
+      <div class="router-first-agents">${routerAgentChoices(r, true)}</div>
+      ${routerRecoveryActions()}
     </section>`;
+  }
+  function renderRouterError(problem) {
+    return `<div class="event error"><span class="dot failed"></span><span></span>
+      <div>${esc(problem)}${routerRecoveryActions(true)}</div></div>`;
   }
   const crewStrip = $("#crew");
   function syncCrewOverflow() {
@@ -2883,9 +2886,12 @@
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
     const kindButton = $("#router-kind"), kindMenu = $("#router-agent-menu");
-    const label = AGENT_KINDS.find(([kind]) => kind === shortKind(r.kind))?.[1] || "Agent";
-    kindButton.textContent = label + " ⌄";
-    const choices = `<span class="router-agent-menu-title">Collie 的 Agent</span>${routerAgentChoices(r)}`;
+    const label = KIND_LABEL[r.kind] || r.kind || "";
+    if (kindButton._label !== label) {
+      kindButton._label = label;
+      kindButton.innerHTML = `${esc(label || "agent")}${PICK_CHEVRON}`;
+    }
+    const choices = routerAgentChoices(r);
     if (kindMenu._html !== choices) kindMenu.innerHTML = kindMenu._html = choices;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
@@ -2933,14 +2939,14 @@
     const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
     banner.hidden = !bannerHTML;
-    let html = "", prevRole = "";
+    let html = "", prevRole = "", recoveryShown = false;
     const read = superRead.read;
     let unreadDivider = false;
     if (!sup.entries.length && !pendingSays.length) {
       html = `<div class="hello"><img src="icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
         <p>把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。</p>
-        ${renderRouterRecovery(r, true)}<div class="ideas">
+        ${renderRouterOnboarding(r)}<div class="ideas">
           <button data-idea="看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。">并行检查三个项目的测试</button>
           <button data-idea="每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。">每天 9 点汇报进展</button>
           <button data-idea="以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。">把 GitHub 评论变成任务</button>
@@ -2952,6 +2958,7 @@
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = chatEntries();
+      const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       runs = collieThreads.group(allEntries, talkKey);
       if (unread) {
         // Keep both sides of the waterline reachable when a reply run is folded.
@@ -3032,7 +3039,10 @@
           const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = receiptHTML(e);
-          if (receipt) {
+          if (e === routerError) {
+            recoveryShown = true;
+            html += `<div class="event error">${contents}<div>${text}${routerRecoveryActions(true)}</div></div>`;
+          } else if (receipt) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
             html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
           } else {
@@ -3041,7 +3051,7 @@
         }
       }
     }
-    if (r.problem && (sup.entries.length || pendingSays.length)) html += renderRouterRecovery(r);
+    if (r.problem && !recoveryShown) html += renderRouterError(r.problem);
     // Everything waiting on the human, in one place, answerable right here.
     const needs = state.agents.filter((a) => a.status === "blocked");
     if (needs.length) {
@@ -9677,6 +9687,8 @@
   }
   function openChat(id, restore = null) {
     const th = $("#thread"), key = "p:" + id;
+    const session = find(id);
+    th._workspaceFiles = !!session?.cwd && isWorker(session.name);
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
     if (!th._msgs) primeThread(th, key, find(id)?.machine || paneMachine(id) || hubOf(id)?.name);
@@ -10061,7 +10073,7 @@
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${userText(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top, rich: true, relativeFiles: el.id === "thread" || el.id === "x-thread" })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}">${md(m.text, { session: top, rich: true, relativeFiles: !!el._workspaceFiles })}</div>`;
         cut();
         i++;
       }
@@ -10591,7 +10603,7 @@
     const scrollTop = $("#fv-body").scrollTop;
     history.replaceState({ ...history.state, file: { ...fileEntry, scrollTop } }, "");
     return { machine: source.machine, origin: feedbackOrigin, relative: true,
-      parent: $("#fv-name").textContent, ...extra };
+      parent: fvCur ? $("#fv-name").textContent : "候选列表", ...extra };
   }
   async function locateWorkspaceFile(workspace, rel, machine) {
     const q = new URLSearchParams({ workspace, rel, machine: machine || "" });
@@ -10638,6 +10650,7 @@
           f = await findFile(path, [initMachine || ""], { sameMachine: true });
         } else if (candidates.length > 1) {
           syncFileBar("fv", {});
+          $("#fv-path").textContent = rel;
           renderFileCandidates(body, rel, candidates);
           return;
         }
@@ -11940,9 +11953,10 @@
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, origin, relative, workspace, rel, parent } = {}) {
     clearTimeout(paneTimer);
-    const from = $("#fv-return");
-    from.textContent = parent ? `返回 ${parent}` : "";
-    from.hidden = !parent;
+    const back = $(".fv-back", pane);
+    const backLabel = parent ? `返回 ${parent}` : "返回";
+    back.title = backLabel;
+    back.setAttribute("aria-label", backLabel);
     pane.toggleAttribute("data-file-parent", !!parent);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
@@ -11954,7 +11968,7 @@
       else layerStep({ file: fileEntry });
       fileIdx = navCur; fileShut = -1;
     }
-    if (!roomFor("file", 360) && !origin?.startsWith("run:")) dismissRun();
+    if (!roomFor("file", 360)) dismissRun();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
@@ -13030,9 +13044,11 @@
     $("#router-kind").focus();
   });
   document.addEventListener("click", async (e) => {
-    if (e.target.closest(".router-recovery a[data-auto-tab]")) {
+    if (e.target.closest("[data-router-devices]")) location.hash = "#/devices";
+    if (e.target.closest("[data-router-settings]")) {
       autoTab = "settings";
       store.set("autoTab", autoTab);
+      location.hash = "#/auto";
     }
     const choice = e.target.closest("[data-router-agent]");
     if (!choice || choice.disabled) return;
