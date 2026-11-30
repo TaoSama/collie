@@ -32,17 +32,20 @@ type Super struct {
 	subs          map[chan struct{}]bool
 	mainRead      mainChatRead
 
-	routerLaunching bool
-	rereadTrig      *Trigger // the pending "re-read ROUTER.md", if any
-	routerLaunchAt  time.Time
-	routerFresh     bool
-	routerAskedAt   time.Time // last delivery to the router not yet followed by a reply or check
-	routerRetries   int       // turns in a row that ended on an API error, each retried
-	routerNudged    bool      // the watchdog interrupted this turn once already
-	routerFails     int       // Router launches in a row that failed, each retried by a later tick
-	routerFailTold  bool      // the human heard about this run of failures
-	dreamFailAt     time.Time // the last dream that failed; the next waits a while
-	routerUsage     ctxUsage
+	routerLaunching  bool
+	routerRestarting bool
+	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
+	routerLaunchAt   time.Time
+	routerFresh      bool
+	routerAskedAt    time.Time // last delivery to the router not yet followed by a reply or check
+	routerRetries    int       // turns in a row that ended on an API error, each retried
+	routerNudged     bool      // the watchdog interrupted this turn once already
+	routerFails      int       // Router launches in a row that failed, each retried by a later tick
+	routerSwitch     *routerSelection
+	routerProblem    string
+	routerFailTold   bool      // the human heard about this run of failures
+	dreamFailAt      time.Time // the last dream that failed; the next waits a while
+	routerUsage      ctxUsage
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun      *[2]string
 	routerLaunched *routerLaunch        // where and how the running router was started

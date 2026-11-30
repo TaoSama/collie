@@ -2835,6 +2835,26 @@
     renderSuperMain(opts);
     renderRun();
   }
+  function routerRecoveryActions(problem = false) {
+    return `<div class="router-recovery-actions">
+      ${problem ? `<button type="button" class="btn small ghost" data-act="router-restart">重试启动</button>
+      <button type="button" class="btn small ghost" data-router-picker="recovery">换 Agent 重试</button>
+      <button type="button" class="btn small ghost" data-act="router-open">查看终端</button>` : ""}
+      <button type="button" class="btn small ghost" data-router-devices>检查设备</button>
+      <button type="button" class="btn small ghost" data-router-settings>Agent 设置</button>
+    </div>`;
+  }
+  function renderRouterOnboarding(r) {
+    if (r.alive || r.problem) return "";
+    return `<section class="router-onboarding" aria-label="选择 Agent 启动">
+      <button type="button" class="btn" data-router-picker="start">选择 Agent 启动</button>
+      ${routerRecoveryActions()}
+    </section>`;
+  }
+  function renderRouterError(problem) {
+    return `<div class="event error"><span class="dot failed"></span><span></span>
+      <div>${esc(problem)}${routerRecoveryActions(true)}</div></div>`;
+  }
   const crewStrip = $("#crew");
   function syncCrewOverflow() {
     const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
@@ -2860,6 +2880,7 @@
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
     $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
+    $('[data-router-picker="switch"]').disabled = !!r.switch_to;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
@@ -2871,7 +2892,7 @@
     }
     const st = $("#router-status");
     st.className = "status " + collieDot(r.status);
-    st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.replied ? "在收尾" : collieStatus(r.status))}`;
+    st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.switch_to ? "等待交接" : r.replied ? "在收尾" : collieStatus(r.status))}`;
     // While Collie is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
     const busy = r.replied ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
@@ -2906,14 +2927,15 @@
     const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
     banner.hidden = !bannerHTML;
-    let html = "", prevRole = "";
+    let html = "", prevRole = "", recoveryShown = false;
     const read = superRead.read;
     let unreadDivider = false;
-    if (!sup.entries.length && !pendingSays.length) {
+    const emptyChat = !sup.entries.length && !pendingSays.length;
+    if (emptyChat) {
       html = `<div class="hello"><img src="/icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
         <p>把事情告诉 Collie。它会理解上下文、拆好活，交给 Claude、Codex 或 Antigravity 在你的机器上并行去做，只在需要你决定或验收时出声。</p>
-        <div class="ideas">
+        ${renderRouterOnboarding(r)}<div class="ideas">
           <button data-idea="看一下 ~/agent-workspace 里最近改动最多的三个项目，各派一个 agent 检查有没有失败的测试，最后给我一句话总结。">并行检查三个项目的测试</button>
           <button data-idea="每天早上 9 点帮我看一下各个任务的进展，有卡住的就告诉我。">每天 9 点汇报进展</button>
           <button data-idea="以后 GitHub 上有人评论 @collie 的 issue，就派一个 agent 去复现，确认后再告诉我。">把 GitHub 评论变成任务</button>
@@ -2925,6 +2947,7 @@
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = chatEntries();
+      const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       runs = collieThreads.group(allEntries, talkKey);
       if (unread) {
         // Keep both sides of the waterline reachable when a reply run is folded.
@@ -3005,7 +3028,10 @@
           const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = receiptHTML(e);
-          if (receipt) {
+          if (e === routerError) {
+            recoveryShown = true;
+            html += `<div class="event error">${contents}<div>${text}${routerRecoveryActions(true)}</div></div>`;
+          } else if (receipt) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
             html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
           } else {
@@ -3014,6 +3040,7 @@
         }
       }
     }
+    if (r.problem && !recoveryShown) html += renderRouterError(r.problem);
     // Everything waiting on the human, in one place, answerable right here.
     const needs = state.agents.filter((a) => a.status === "blocked");
     if (needs.length) {
@@ -3066,7 +3093,7 @@
       }
       return;
     }
-    if ((atBottom && !jumping) || forceBottom) {
+    if (!emptyChat && ((atBottom && !jumping) || forceBottom)) {
       activeCollieRestore = null;
       markProgrammaticScroll();
       scroller.scrollTop = scroller.scrollHeight;
@@ -3285,8 +3312,8 @@
   const effortsOf = (info, m) => m?.efforts || info.efforts || [];
   // Launcher aliases from each computer's shell rc file, as the hub last read them.
   let aliasInfo = null;
-  function loadAliases(fresh) {
-    if (!aliasInfo || fresh) aliasInfo = api("/api/super/aliases" + (fresh ? "?refresh=1" : "")).catch(() => { aliasInfo = null; return { machines: [], aliases: [] }; });
+  function loadAliases(fresh, reload = false) {
+    if (!aliasInfo || fresh || reload) aliasInfo = api("/api/super/aliases" + (fresh ? "?refresh=1" : "")).catch(() => { aliasInfo = null; return { machines: [], aliases: [] }; });
     return aliasInfo;
   }
   async function aliasesOn(machine) {
@@ -5235,7 +5262,7 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who) {
+  async function fillModels(form, who, launchDialog = false) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value, wantEff = effSel.dataset.value ?? effSel.value;
@@ -5247,6 +5274,7 @@
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!followAlias(modelSel, a, info)) {
+      if (launchDialog) modelSel._pick?.removeAttribute("title");
       const html = `<option value="" data-sub="${esc(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
         + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("")
         + `<option value="__custom" data-sub="输入列表里没有的模型名">其他…</option>`;
@@ -5255,13 +5283,16 @@
       syncPick(modelSel);
     }
     const fillEffort = () => {
-      const m = list.find((x) => x.id === (a ? aliasRuns(a) : modelSel.value));
-      const effs = effortsOf(info, m);
+      const id = a ? aliasRuns(a) || (launchDialog ? info.default : "") : modelSel.value;
+      const m = list.find((x) => x.id === id);
+      const pinnedEffort = launchDialog && a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id);
+      const effs = pinnedEffort ? [] : effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
+      if (launchDialog) syncPick(effSel);
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5396,6 +5427,8 @@
     };
   }
 
+  const routerMachineField = (machine) => `<label>电脑${machinePick("router_machine", machine, "Collie 自己在哪台电脑上运行")}<small>hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去</small></label>`;
+
   function settingsHTML(r) {
     const s = r.settings;
     setTimeout(() => bindSettings($("#settings-form")));
@@ -5406,7 +5439,7 @@
           ${agentKindHTML("router", s.router_kind, "Collie 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
-        ${many(s.router_machine) ? `<div class="set-grid three"><label>电脑${machinePick("router_machine", s.router_machine, "Collie 自己在哪台电脑上运行")}<small>hub 连不上模型时换一台；记忆仍存在 hub 上，自动同步过去</small></label></div>` : ""}
+        ${many(s.router_machine) ? `<div class="set-grid three">${routerMachineField(s.router_machine)}</div>` : ""}
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>更多启动参数</summary>
           <label><input name="router_args" class="mono" value="${esc((s.router_args || []).join(" "))}" placeholder="例如 --permission-mode plan" autocorrect="off" autocapitalize="off" spellcheck="false"><small>原样加在启动命令后面，一般不用填</small></label>
         </details>
@@ -13026,6 +13059,117 @@
     const opener = e.target.closest("[data-menu]");
     $$(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
     if (opener) { const m = $("#" + opener.dataset.menu); m.hidden = !m.hidden; }
+  });
+
+  const routerPicker = $("#router-picker");
+  const routerPickerForm = $("#router-picker-form");
+  const routerPickerGo = $("#router-picker-go");
+  let routerPickerSubmitting = false;
+  let routerPickerOpener;
+  routerPicker.addEventListener("close", () => {
+    if (pickOpen?.closest("#router-picker")) closePick();
+    if (routerPickerOpener?.isConnected) routerPickerOpener.focus({ preventScroll: true });
+  });
+
+  async function openRouterPicker(opener) {
+    if (routerPicker.open || routerPickerSubmitting) return;
+    const mode = opener.dataset.routerPicker;
+    routerPickerOpener = mode === "switch" ? $('[data-menu="collie-menu"]') : opener;
+    const router = sup.router || {};
+    const currentMachine = router.machine || "";
+    const currentKind = aliasKind(shortKind(router.kind || "claude"));
+    const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
+    $("#router-picker-title").textContent = title;
+    $("#router-picker-note").textContent = router.alive
+      ? "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。"
+      : "Collie 会按所选选项启动，并读取已有的记忆。";
+    $("#router-picker-fields").innerHTML = `
+      ${agentKindHTML("router", currentKind, "Collie 自己用的 agent")}
+      ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
+      ${routerMachineField(currentMachine)}`;
+    const form = routerPickerForm;
+    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort, router_machine: machine } = form.elements;
+    [kind, alias, model, effort, machine].forEach(enhance);
+    routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
+    const error = $("#router-picker-error");
+    const showError = (message) => { error.textContent = message; error.hidden = !message; };
+    showError("");
+    routerPickerGo.disabled = true;
+    routerPicker.showModal();
+    let load = 0;
+    const refresh = async (change) => {
+      showError("");
+      const request = ++load;
+      model._seq = (model._seq || 0) + 1; // ignore a previous model request while reading the computer's aliases
+      routerPickerGo.disabled = true;
+      [alias, model, effort].forEach((sel) => { sel.disabled = true; syncPick(sel); });
+      const device = state.machines?.find((m) => m.id === machine.value);
+      for (const option of kind.options) {
+        const note = device && !machineUp(device) ? "电脑离线"
+          : Array.isArray(device?.agents) && !device.agents.includes(shortKind(option.value)) ? "未安装" : "";
+        option.disabled = !!note;
+        option.dataset.sub = note;
+      }
+      if (kind.selectedOptions[0]?.disabled) {
+        const first = [...kind.options].find((option) => !option.disabled);
+        if (first) kind.value = first.value;
+      }
+      syncPick(kind);
+      const aliases = await loadAliases(false, !change || change === "machine");
+      const all = aliases.machines.find((m) => m.id === machine.value)?.aliases || [];
+      if (request !== load || !routerPicker.open || !kind.isConnected) return;
+      const sameLaunch = machine.value === currentMachine && kind.value === currentKind;
+      const list = aliasesOfKind(all, kind.value);
+      const want = change === "alias" ? alias.value : sameLaunch ? router.alias || "" : "";
+      alias.innerHTML = aliasOpts(list, keptAlias(all, list, want));
+      alias.disabled = !kind.value || kind.selectedOptions[0].disabled;
+      syncPick(alias);
+      const preserve = sameLaunch && alias.value === (router.alias || "");
+      model.dataset.value = preserve ? router.launch_model || "" : "";
+      effort.dataset.value = preserve ? router.launch_effort || "" : list.find((a) => a.name === alias.value)?.effort || "";
+      await fillModels(form, "router", true);
+      if (request === load && kind.isConnected) routerPickerGo.disabled = alias.disabled;
+    };
+    for (const [select, field] of [[kind, "kind"], [alias, "alias"], [machine, "machine"]]) {
+      select.addEventListener("change", () => refresh(field).catch((err) => showError(err.message)));
+    }
+    await refresh();
+  }
+
+  routerPickerForm.addEventListener("submit", async (e) => {
+    if (e.submitter?.value === "cancel") return;
+    e.preventDefault();
+    if (routerPickerGo.disabled || routerPickerSubmitting) return;
+    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort } = routerPickerForm.elements;
+    const body = {
+      kind: kind.value, machine: routerPickerForm.elements.router_machine.value, alias: alias.value, confirm: true,
+      model: model.disabled || model.value === "__custom" ? "" : model.value, effort: effort.disabled ? "" : effort.value,
+    };
+    routerPickerSubmitting = true;
+    routerPickerGo.disabled = true;
+    try {
+      const result = await api("/api/super/router/switch-agent", { body });
+      routerPicker.close();
+      toast(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
+    } catch (err) {
+      const error = $("#router-picker-error");
+      error.hidden = false;
+      error.textContent = err.message;
+    } finally {
+      routerPickerSubmitting = false;
+      routerPickerGo.disabled = false;
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (e.target.closest("[data-router-devices]")) location.hash = "#/devices";
+    if (e.target.closest("[data-router-settings]")) {
+      autoTab = "settings";
+      store.set("autoTab", autoTab);
+      location.hash = "#/auto";
+    }
+    const opener = e.target.closest("[data-router-picker]");
+    if (opener && !opener.disabled) openRouterPicker(opener).catch((err) => toast(err.message, "attn"));
   });
 
   document.addEventListener("click", async (e) => {

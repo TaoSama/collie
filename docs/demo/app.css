@@ -924,7 +924,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   align-items: start; border-radius: calc(12px * var(--round)); padding: 8px;
   color: var(--attn); border-color: color-mix(in srgb, var(--attn) 30%, var(--line)); background: color-mix(in srgb, var(--attn) 6%, var(--bg));
 }
-.event.error > span:last-child { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-ui); }
+.event.error > :is(span, div):last-child { white-space: normal; overflow-wrap: anywhere; line-height: var(--lh-ui); }
 .event.error .dot { margin-top: 6px; }
 .event.error .when { margin-top: 1px; }
 .event .when { color: var(--t-meta); font-variant-numeric: tabular-nums; }
@@ -1145,7 +1145,8 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .chip .k { color: var(--t-meta); font-family: var(--mono); font-size: var(--fs-tiny); }
 
 /* empty state for Collie */
-.hello { margin: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
+#super-thread:has(> .hello:only-child) { justify-content: safe center; }
+.hello { flex: none; margin-inline: auto; max-width: 520px; text-align: center; padding: 24px 8px; }
 .hello img { width: 64px; height: 64px; border-radius: calc(16px * var(--round)); border: var(--bw) solid var(--line); }
 .hello h3 { margin: 16px 0 6px; font-size: calc(var(--fs-lead) + 2px); letter-spacing: var(--ls-title); }
 .hello p { margin: 0 0 18px; color: var(--t-desc); line-height: calc(var(--lh-ui) + 0.2); }
@@ -2044,8 +2045,8 @@ select.picked { display: none; }
 .set-sec header code { font: var(--fs-small) var(--mono); }
 .set-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 14px; }
 .set-grid.three { grid-template-columns: 184px minmax(180px, 232px) minmax(112px, 1fr); }
-.set-sec label { display: grid; gap: 6px; align-content: start; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); min-width: 0; }
-.set-sec label small { font-weight: var(--fw-normal); color: var(--t-desc); line-height: var(--lh-ui); font-size: var(--fs-small); }
+.set-sec label, #router-picker .set-grid > label { display: grid; gap: 6px; align-content: start; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); min-width: 0; }
+.set-sec label small, #router-picker .set-grid > label small { font-weight: var(--fw-normal); color: var(--t-desc); line-height: var(--lh-ui); font-size: var(--fs-small); }
 .set-sec input[type=number] { field-sizing: content; width: auto; min-inline-size: 76px; max-inline-size: 132px; justify-self: start; }
 @supports not (field-sizing: content) { .set-sec input[type=number] { width: 88px; } }
 .set-sec .check { display: flex; align-items: flex-start; gap: 8px; font-weight: var(--fw-medium); font-size: var(--fs-meta); line-height: var(--lh-ui); color: var(--fg); }
@@ -3388,6 +3389,14 @@ select.picked { display: none; }
   .inbox-filter-rail[data-overflow] > .inbox-filter-arrow { display: none; }
   .inbox-filter-rail .inbox-chip { height: 44px; gap: 4px; padding: 0 9px; font-size: var(--btn-fs); }
 }
+
+#router-picker .set-grid { padding: 0 20px 16px; }
+#router-picker .sheet-body { display: grid; gap: 14px; }
+#router-picker .form-error { overflow-wrap: anywhere; }
+.router-onboarding { display: grid; justify-items: center; gap: 4px; margin: 0 0 8px; }
+.router-recovery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.router-onboarding .router-recovery-actions { justify-content: center; }
+.event.error .router-recovery-actions { margin-block-start: 4px; }
 
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
