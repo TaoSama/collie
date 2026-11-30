@@ -62,6 +62,7 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 	var reads atomic.Int32
 	var unavailable atomic.Bool
 	slowStarted := make(chan struct{})
+	slowCanceled := make(chan struct{})
 	feed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		w.Header().Set("Content-Type", "text/markdown")
@@ -74,6 +75,7 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 		case "/slow":
 			close(slowStarted)
 			<-r.Context().Done()
+			close(slowCanceled)
 			return
 		case "/unrelated":
 			body = "没有可识别的计数"
@@ -174,6 +176,9 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 	zero := wbHomeSummary{Text: "地点记录 0 条 · 轨迹 0 个", Empty: true}
 	ready := wbHomeSummary{Text: "原生视图已就绪"}
 	check(request(browser, "extension"), map[string]wbHomeSummary{home.ID: ready})
+	if n := reads.Load(); n != 0 {
+		t.Fatalf("extension summary triggered %d feed reads", n)
+	}
 	check(request(browser, "feed"), map[string]wbHomeSummary{records.ID: zero, kept.ID: zero})
 	if reads.Load() != 3 {
 		t.Fatal("expected one attempt per shared web feed")
@@ -213,6 +218,11 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("slow feed exceeded the home summary deadline")
 	}
+	select {
+	case <-slowCanceled:
+	case <-time.After(time.Second):
+		t.Fatal("deadline did not cancel the slow feed")
+	}
 
 	viewID := wbExtensionID(wbHomeAssistantView)
 	view := WBModule{ID: viewID, Group: "fav", Kind: wbKindExtension, Extension: wbHomeAssistantView, Share: wbShareOff}
@@ -224,7 +234,4 @@ func TestWorkbenchHomeSummaries(t *testing.T) {
 	run.proc.State = "stopped"
 	run.mu.Unlock()
 	check(request(browser, "extension"), nil)
-	if reads.Load() != 9 {
-		t.Fatal("extension summaries must not fetch feeds")
-	}
 }
