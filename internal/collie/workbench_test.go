@@ -2,10 +2,12 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,68 @@ func testWorkbench(t *testing.T) *workbench {
 
 func webModule(id, feed, share string) WBModule {
 	return WBModule{ID: id, Title: id, Group: "fav", Kind: wbKindWeb, URL: "https://" + id + ".example.com/", Feed: feed, Share: share}
+}
+
+func TestWorkbenchDefaultLayout(t *testing.T) {
+	cfg := testWorkbench(t).config()
+	wantGroups := []WBGroup{{ID: "fav", Title: "收藏"}, {ID: "collie", Title: "工作"}}
+	var ids []string
+	for _, m := range cfg.Modules {
+		if m.Group != "collie" || m.URL == "auto:inbox" {
+			t.Fatalf("unexpected default module: %+v", m)
+		}
+		ids = append(ids, m.ID)
+	}
+	if !slices.Equal(cfg.Groups, wantGroups) || !slices.Equal(ids, []string{"timers", "memory", "machines"}) {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestWorkbenchMigratesOnlySavedDefaultLayout(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*wbConfig)
+	}{
+		{name: "previous defaults"},
+		{name: "renamed group", edit: func(c *wbConfig) { c.Groups[1].Title = "我的工作" }},
+		{name: "changed icon", edit: func(c *wbConfig) { c.Modules[0].Icon = "📥" }},
+		{name: "reordered modules", edit: func(c *wbConfig) { c.Modules[0], c.Modules[1] = c.Modules[1], c.Modules[0] }},
+		{name: "pinned module", edit: func(c *wbConfig) { c.Modules = append(c.Modules, webModule("books", "", wbShareOff)) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			wb := testWorkbench(t)
+			before := legacyDefaultWBConfig()
+			if tc.edit != nil {
+				tc.edit(&before)
+			}
+			raw, err := json.Marshal(before)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := wb.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?)`, wbKV, string(raw)); err != nil {
+				t.Fatal(err)
+			}
+			want := before
+			if tc.edit == nil {
+				want = defaultWBConfig()
+			}
+			for range 2 {
+				got := newWorkbench(wb.db, filepath.Dir(wb.dir), wb.router).config()
+				if !slices.Equal(got.Groups, want.Groups) || !slices.Equal(got.Modules, want.Modules) {
+					t.Fatalf("loaded %+v, want %+v", got, want)
+				}
+				var stored string
+				if err := wb.db.QueryRow(`SELECT v FROM kv WHERE k=?`, wbKV).Scan(&stored); err != nil {
+					t.Fatal(err)
+				}
+				wantRaw, err := json.Marshal(want)
+				if err != nil || stored != string(wantRaw) {
+					t.Fatalf("persisted %s, want %s (%v)", stored, wantRaw, err)
+				}
+			}
+		})
+	}
 }
 
 func TestWorkbenchNormalize(t *testing.T) {

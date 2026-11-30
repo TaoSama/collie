@@ -238,7 +238,8 @@
       view.classList.toggle("wb-settings", cur === "_/settings");
       view.classList.toggle("wb-overview-route", cur === "_/overview");
       $("#wb-nav").innerHTML = navHTML(cfg, cur, options);
-      $("#wb-side-foot").innerHTML = routeLink(settingsPath, "设置", "settings-2", cur === "_/settings");
+      $("#wb-side-foot").innerHTML = routeLink(settingsPath, "设置", "settings-2", cur === "_/settings") +
+        `<button type="button" class="wb-item" data-wb-switch aria-haspopup="dialog" ${cfg ? "" : "disabled"}><span class="wb-ico">${ico("command")}</span><span>快捷键</span></button>`;
       $("#wb-tabs").innerHTML = routeLink(homePath, "今天", "sun", isToday(cur), "data-wb-home") +
         routeLink(inboxPath, "收件箱", "inbox", false, inboxLink, count(options.inboxCount)) +
         routeLink(modulesPath, "模块", "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings") +
