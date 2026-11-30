@@ -353,6 +353,9 @@ function loadApp(expose, extra = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-triage.js"), "utf8"), ctx, { filename: "web/workbench-triage.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-today.js"), "utf8"), ctx, { filename: "web/workbench-today.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-add.js"), "utf8"), ctx, { filename: "web/workbench-add.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-text.js"), "utf8"), ctx, { filename: "web/workbench-text.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-readouts.js"), "utf8"), ctx, { filename: "web/workbench-readouts.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-tools.js"), "utf8"), ctx, { filename: "web/workbench-tools.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench.js"), "utf8"), ctx, { filename: "web/workbench.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/markdown.js"), "utf8"), ctx, { filename: "web/markdown.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/highlight.js"), "utf8"), ctx, { filename: "web/highlight.js" });

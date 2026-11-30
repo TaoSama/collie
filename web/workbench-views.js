@@ -57,12 +57,14 @@
           source.push(`数据时间 <time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
         }
       }
+      if (ready && announce && announce !== "扩展在线") source.push(esc(announce));
       return `<div class="wb-ext">
         ${m.title ? `<h1 class="wb-ext-title">${esc(m.title)}</h1>` : ""}
         <div class="wb-ext-status" role="status">
           ${source.length ? `<span class="wb-ext-source">${source.join(" · ")}</span>` : ""}
-          <span>${esc(announce)}</span><span class="wb-action-result" ${report ? "" : "hidden"}>${esc(report)}</span>
+          ${!ready && announce ? `<span class="wb-ext-unavailable">${esc(announce)}</span>` : ""}
         </div>
+        <p class="wb-action-result" role="status" ${report ? "" : "hidden"}>${esc(report)}</p>
         ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
         ${sections}</div>`;
     }
