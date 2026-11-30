@@ -6,9 +6,10 @@
   const remoteURL = /([A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s`<>"，。！？；、（）]+)/gu;
   const pathTokens = new RegExp([quotedPath.source, remoteURL.source, localPath.source].join("|"), "gu");
   // A bare slash can be prose or an app route. Require a path prefix or a nested file.
-  const rootedPath = /^(?:[A-Za-z]:|\\\\|~\/|\.{1,2}[\\/]|\/(?:Users|home|data\d*|tmp|var|etc|opt|private|mnt|Volumes)\/)/;
+  const rootedPath = /^(?:[A-Za-z]:|\\\\|~\/|\.{1,2}[\\/]|\/(?:Users|home|data\d*|tmp|var|etc|opt|private|mnt|Volumes|root|usr|srv|workspaces?|Library|run|media|nix|snap)\/)/;
   const nestedFile = /^\/(?:[^/]+\/){2,}[^/]+\.[A-Za-z0-9]+$/;
   const hanAfterExtension = /(\.[A-Za-z0-9]+)\p{Script=Han}+$/u;
+  const directoryPostposition = /(?<=[A-Za-z0-9])(?:[里上下]面?|内|中)$/u;
   const clean = (value) => String(value ?? "")
     .replace(/^[ \t]*```[^\n]*$/gm, "")
     .replace(/\bfile:\/\/(?:localhost(?=\/))?\/(?=[A-Za-z]:\/)/gi, "")
@@ -25,7 +26,7 @@
     for (const match of text.matchAll(pathTokens)) {
       if (match[2]) continue;
       const quoted = match[1];
-      const path = quoted || match[0].replace(hanAfterExtension, "$1");
+      const path = quoted || match[0].replace(hanAfterExtension, "$1").replace(directoryPostposition, "");
       if (!quoted && !rootedPath.test(path) && !nestedFile.test(path)) continue;
       output += encode(plain(text.slice(previous, match.index))) + renderPath(basename(path), path);
       previous = match.index + (quoted ? match[0].length : path.length);
@@ -50,11 +51,17 @@
     const max = 12;
     const letters = Array.from(phrase);
     if (letters.length <= max) return phrase;
-    const identifier = phrase.match(/\b[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+(?![\w…-]|\.[A-Za-z0-9])/);
-    if (identifier) return identifier[0];
     const prefix = letters.slice(0, max - 1).join("");
-    const whole = (/[\w-]/.test(letters[max - 1]) ? prefix.replace(/[\w-]+$/, "") : prefix).trimEnd();
-    return whole ? whole + "…" : "";
+    const identifier = phrase.match(/^(?:\p{Script=Han}{0,4}\s*)\b([A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+)(?![\w…-]|\.[A-Za-z0-9])/u);
+    if (identifier && identifier[0].length > prefix.length) return identifier[1];
+    const whole = /[\w-]/.test(letters[max - 1]) ? prefix.replace(/[\w-]+$/, "") : prefix;
+    const opens = [];
+    for (const paren of whole.matchAll(/[()（）]/g)) {
+      if (paren[0] === "(" || paren[0] === "（") opens.push(paren.index);
+      else opens.pop();
+    }
+    const label = whole.slice(0, opens[0]).trimEnd();
+    return label ? label + "…" : "";
   }
   const markup = (raw, esc) => paths(raw, esc, (name, path) => `<span class="wb-file-chip" title="${esc(path)}">${esc(name)}</span>`);
 
