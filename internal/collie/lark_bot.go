@@ -73,12 +73,13 @@ func (r *extRun) larkBotBinding(ctx context.Context, chat string) (extproto.Chan
 				return *binding, nil
 			}
 		}
-		// Preserve the default recipient while it exists. After removal, use
-		// the first verified connection in the ordered list.
+		// Keep the default while it recovers. Only a removed or signed-out
+		// default lets a push go to the first verified bot instead.
 		var first *extproto.ChannelBinding
 		for _, bot := range st.Bots {
 			binding := verifiedBotBinding(&bot)
-			if bot.ID == "default" {
+			signedOut := bot.State == extproto.StateNotSignedIn && bot.Binding == nil && botBindingsKnown(st)
+			if bot.ID == "default" && !signedOut {
 				first = binding
 				break
 			}
