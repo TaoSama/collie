@@ -76,10 +76,9 @@ func newRef() (string, error) {
 	return "o" + hex.EncodeToString(b), nil
 }
 
-// sendOut sends text to the conversation of thread. kind says what it is
-// (answer, progress, result, push). It returns the stored item.
+// sendOut sends a dedicated worker's reply to its conversation.
 func (h *extHost) sendOut(thread, text, kind string, ri runInfo, trig string) (*OutboxItem, error) {
-	return h.sendOutFiles(thread, text, kind, ri, trig, nil)
+	return h.sendOutMessage(thread, text, kind, ri, trig, nil, true)
 }
 
 // sendFile is a picture or file to send: in the request (Data, base64), or
@@ -96,6 +95,10 @@ type sendFile struct {
 // extension goes as a download link: in the text, before the footer, or as
 // the result's link.
 func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig string, files []sendFile) (*OutboxItem, error) {
+	return h.sendOutMessage(thread, text, kind, ri, trig, files, false)
+}
+
+func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, workerReply bool) (*OutboxItem, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -196,6 +199,9 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	o.Text, o.Footer = full, footer
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
+	}
+	if workerReply && conv.Ext == larkxID && conv.Kind == "dm" {
+		o.ReplyMode = "quote"
 	}
 	if err := h.store.putOut(o); err != nil {
 		return nil, err

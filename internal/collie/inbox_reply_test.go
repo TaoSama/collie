@@ -404,6 +404,10 @@ func TestInboxDraftDedicatedTurn(t *testing.T) {
 	t.Run("previous turn finishes before draft is delivered", func(t *testing.T) {
 		f := newDraftWorkerTest(t)
 		f.pane.status, f.worker.Status = "working", "working"
+		f.sp.mu.Lock()
+		request := f.sp.ingestLocked(larkSource, f.worker.Thread, "owner", "request", "", f.worker.Name, "ask")
+		request.Status, f.worker.ConvTrigger = "delivered", request.ID
+		f.sp.mu.Unlock()
 		id := f.start(t)
 		f.pane.status = "done"
 		f.sp.tick(t.Context())
@@ -464,7 +468,7 @@ func TestInboxDraftClearSurvivesRestartBeforeFlush(t *testing.T) {
 		t.Fatalf("ordinary turn not delivered after restart: %q", f.pane.said)
 	}
 	f.finish(t, "Ordinary reply.")
-	f.check(t, id, "done", "Draft for review.", 1)
+	f.check(t, id, "done", "Draft for review.", 0)
 }
 
 func TestInboxDraftDedicatedTurnsAreSeparate(t *testing.T) {

@@ -63,7 +63,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		sp.mu.Lock()
 		trigger := w.ConvTrigger
 		sp.mu.Unlock()
-		if strings.HasPrefix(w.Thread, larkBotSource+":") && trigger == "" {
+		ext, _, _ := channelOf(w.Thread)
+		if trigger == "" && isLarkExtension(ext) {
 			return
 		}
 		if trigger != "" {
