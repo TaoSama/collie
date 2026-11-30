@@ -1,4 +1,5 @@
-// Readouts come from existing Collie state and pinned extension Views.
+// Readouts come from existing Collie state and pinned extension Views. Today
+// loads the hub's module summaries separately.
 (() => {
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
@@ -37,6 +38,7 @@
   function mount({ api, snapshot, onChange, load }) {
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
+    let home = false, moduleSummaries = {};
 
     function project(cfg, state = snapshot?.() || {}) {
       const now = Date.now();
@@ -85,7 +87,7 @@
       }
 
       return {
-        metrics, moduleMetrics, timers,
+        metrics, moduleMetrics, moduleSummaries: { ...moduleSummaries.feed, ...moduleSummaries.extension }, timers,
         collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
           context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
         inbox: { unread },
@@ -104,6 +106,19 @@
       }
     }
 
+    async function loadHomeSummaries(source, request) {
+      try {
+        const { summaries } = await api("/api/wb/home-summaries?source=" + source, { signal: request.controller.signal });
+        if (active !== request) return;
+        moduleSummaries[source] = summaries;
+      } catch (err) {
+        if (active !== request) return;
+        delete moduleSummaries[source];
+        console.warn("读取工作台首页摘要失败", err);
+      }
+      onChange?.();
+    }
+
     async function queue(pending, request) {
       while (active === request && pending.length) {
         const id = pending.shift();
@@ -119,12 +134,14 @@
       }
     }
 
-    function open(cfg) {
+    function open(cfg, showHomeSummaries = false) {
       if (!cfg) return;
       config = cfg;
-      if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config); }, FRESH_MS);
+      home = showHomeSummaries;
+      if (!home) moduleSummaries = {};
+      if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config, home); }, FRESH_MS);
       const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
-      const key = JSON.stringify([...ids].sort());
+      const key = JSON.stringify([home, ...ids.sort()]);
       const now = Date.now();
       if (active?.key === key && now - active.started < FRESH_MS) return;
       active?.controller.abort();
@@ -133,6 +150,10 @@
       if (load) {
         void source("inbox", request);
         void source("timers", request);
+      }
+      if (home) {
+        void loadHomeSummaries("extension", request);
+        void loadHomeSummaries("feed", request);
       }
       if (!ids.length) return;
       const pending = [...ids];
@@ -147,6 +168,7 @@
       active = null;
       native.clear();
       loadedUnread = loadedTimers = undefined;
+      moduleSummaries = {};
     }
 
     return { open, close, project };

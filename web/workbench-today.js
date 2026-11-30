@@ -103,8 +103,8 @@
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     const safeSnapshot = () => {
-      const { pending, entries, workers, router, metrics, inbox, triageReview, timers } = snapshot() || {};
-      return { pending: pending || [], entries: entries || [], workers: workers || [], router, metrics, inbox, triageReview, timers };
+      const { pending, entries, workers, router, metrics, moduleSummaries, inbox, triageReview, timers } = snapshot() || {};
+      return { pending: pending || [], entries: entries || [], workers: workers || [], router, metrics, moduleSummaries, inbox, triageReview, timers };
     };
 
     function daysHTML(className) {
@@ -160,6 +160,7 @@
     }
 
     function glanceData(state, pending) {
+      const summaries = day === 0 && !detail ? state.moduleSummaries : null;
       const domain = arrange(cfg).map((group) => ({
         title: group.title,
         rows: (Array.isArray(state.metrics?.[group.id]) ? state.metrics[group.id] : [])
@@ -171,7 +172,11 @@
             tone: reading.tone,
           }))
           .filter((reading) => reading.title && reading.value),
-      })).filter((group) => group.rows.length);
+        summaries: summaries ? group.modules.flatMap((module) => {
+          const summary = summaries[module.id];
+          return summary?.text ? [{ title: module.title, value: summary.text, empty: summary.empty, summary: true }] : [];
+        }) : [],
+      })).filter((group) => group.rows.length || group.summaries.length);
       const counts = [
         { title: "待你确认", value: `${pending} 项`, href: "#/collie" },
         { title: "正在运行", value: `${activeCount(state)} 项`, href: "#/collie" },
@@ -183,33 +188,34 @@
       if (collie) {
         collie.rows.push(...counts.filter((count) => !collie.rows.some((reading) => reading.title === count.title)));
       } else {
-        domain.push({ title: "Collie", rows: counts });
+        domain.push({ title: "Collie", rows: counts, summaries: [] });
       }
       return domain;
     }
 
     function readingHTML(row) {
       const tag = row.href ? "a" : "span";
-      return `<${tag} class="wb-agenda-reading"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
-        <span>${esc(row.title)}</span><span${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
+      return `<${tag} class="wb-agenda-reading${row.summary ? " is-module-summary" : ""}"${row.href ? ` href="${esc(row.href)}"` : ""}${row.linkKey ? ` data-wb-link="${esc(row.linkKey)}"` : ""}>
+        <span>${esc(row.title)}</span><span${row.empty ? ' class="muted"' : ""}${row.tone ? ` data-tone="${esc(row.tone)}"` : ""}>${esc(row.value)}</span>
       </${tag}>`;
     }
 
     function glanceHTML(glance) {
       return `<aside class="wb-agenda-glance" aria-label="一眼概览">${glance.map((group) =>
-        `<section><h2>${esc(group.title)}</h2>${group.rows.map(readingHTML).join("")}</section>`
+        `<section><h2>${esc(group.title)}</h2>${[...group.rows, ...group.summaries].map(readingHTML).join("")}</section>`
       ).join("")}</aside>`;
     }
 
     function mobileGlanceHTML(glance) {
       const collie = glance.find((group) => group.title === "Collie");
-      const representatives = glance.filter((group) => group !== collie).map((group) =>
+      const representatives = glance.filter((group) => group !== collie && group.rows.length).map((group) =>
         group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
       ).slice(0, 3);
       const collieRows = ["待你确认", "正在运行", "上下文"].map((title) =>
         collie.rows.find((row) => row.title === title)
       ).filter(Boolean);
-      return `<section class="wb-agenda-mobile-glance" aria-label="一眼概览">${[...representatives, ...collieRows].slice(0, 4).map(readingHTML).join("")}</section>`;
+      const readings = [...representatives, ...collieRows].slice(0, 4);
+      return `<section class="wb-agenda-mobile-glance" aria-label="一眼概览">${[...readings, ...glance.flatMap((group) => group.summaries)].map(readingHTML).join("")}</section>`;
     }
 
     function briefHTML(rows, pending, now, future, state) {
