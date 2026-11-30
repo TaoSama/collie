@@ -2,12 +2,16 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -19,6 +23,8 @@ func multiBotAgents(t *testing.T, f *botTestFixture) {
 		{ID: "second", State: extproto.StateOK, Binding: &extproto.ChannelBinding{ID: "app-2", Owner: botOwner}},
 	}})
 	f.run.refreshStatus(t.Context())
+	f.sp.s.auths = newAuth(f.sp.db, "test")
+	f.sp.s.auths.devices["test-mac"] = &Device{Kind: "machine", ID: "mac"}
 }
 
 func saveBotAgentProfile(t *testing.T, f *botTestFixture, profile larkBotAgentSettings, binding string) int {
@@ -75,6 +81,12 @@ func TestLarkBotAgentRoutesOnlyItsBinding(t *testing.T) {
 		t.Fatal("old worker or Router accepted configured request")
 	}
 	w.BotAgentLaunch = route.launchKey(false)
+	profile.LimitToCwd = false
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK ||
+		!f.h.larkBotRoute(c, f.run.set).matches(w, c) {
+		t.Fatalf("toggling the prompt restriction changed the launch: %d", code)
+	}
+	profile.LimitToCwd = true
 	profile.Instructions = "改用三条简短要点。"
 	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
 		t.Fatalf("save edited prompt = %d", code)
@@ -162,5 +174,143 @@ func TestLarkBotAgentMissingDirectoryDoesNotStartInHome(t *testing.T) {
 		Cwd: filepath.Join(f.sp.dir, "missing"), BotAgentLaunch: "configured"})
 	if err == nil || w != nil || f.terminal.count("workspace.create") != 0 {
 		t.Fatalf("invalid directory started a worker: %v, %v", w, err)
+	}
+}
+
+func TestLarkBotAgentRejectsHubAndRouterGroup(t *testing.T) {
+	f := newBotTestFixture(t)
+	multiBotAgents(t, f)
+	f.sp.routerLaunched = &routerLaunch{Machine: "mac"}
+	f.openGroup(t)
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude"}}
+	for _, id := range []string{"", "unpaired"} {
+		profile.WorkerMachine = id
+		if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusBadRequest {
+			t.Fatalf("invalid machine %q: %d", id, code)
+		}
+	}
+	profile.WorkerMachine = ""
+	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile // pre-existing invalid profile
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "hub", Sender: botOwner, Text: "hello", Addressed: true})
+	profile.WorkerMachine = "mac"
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("paired offline machine rejected: %d", code)
+	}
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "router", Sender: botOwner, Text: "hello", Addressed: true})
+	if len(f.sp.st.Triggers) != 0 {
+		t.Fatal("group routed to hub or Router")
+	}
+	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
+	if !f.sp.s.convView(group).BotAgentGroupBlocked {
+		t.Fatal("conversation view did not expose the group gate")
+	}
+	profile.WorkerMachine = ""
+	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile
+	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
+	request := f.sp.st.Triggers[0]
+	c, _ := f.h.store.conv(convID(larkBotID, botDM))
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set))
+	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
+		t.Fatalf("hub accepted private worker: %s", request.Status)
+	}
+}
+
+func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
+	f := newBotTestFixture(t)
+	multiBotAgents(t, f)
+	nodeHome := t.TempDir()
+	f.sp.s.herdr, _ = remoteNode(t, f.terminal, (&Server{home: nodeHome, node: true}).NodeRoutes(), true)
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{
+		WorkerKind: "claude", WorkerMachine: "mac", WorkerCwd: nodeHome, WorkerModel: "sonnet", WorkerEffort: "high",
+	}}
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	machine, err := f.sp.s.herdr.machine("mac")
+	if err != nil {
+		t.Fatal(err)
+	}
+	machine.Home, machine.Agents = nodeHome, []string{"claude"}
+	starts := make(chan []string, 2)
+	machine.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		conn, err := f.terminal.dial(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return startCapture{conn, starts}, nil
+	}
+
+	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "old", Sender: botOwner, Text: "old request"})
+	c, _ := f.h.store.conv(convID(larkBotID, botDM))
+	f.h.startConvWorker(c, "", Worker{}, f.sp.st.Triggers[0], f.h.larkBotRoute(c, f.run.set))
+	old := f.sp.convWorkerLocked(c, "")
+	if old == nil || old.Cwd != nodeHome || old.Kind != "claude" || old.Machine != "mac" {
+		t.Fatalf("unexpected launch: %+v", old)
+	}
+	select {
+	case args := <-starts:
+		if !slices.Contains(args, "sonnet") || !slices.Contains(args, "high") {
+			t.Fatalf("unexpected args: %v", args)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("first agent did not start")
+	}
+
+	old.ConvTrigger = f.sp.st.Triggers[0].ID
+	profile.WorkerModel = "opus"
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "new", Sender: botOwner, Text: "new request"})
+	c, _ = f.h.store.conv(c.ID)
+	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	f.h.startConvWorker(c, "", *old, request, f.h.larkBotRoute(c, f.run.set))
+	c, _ = f.h.store.conv(c.ID)
+	current := f.sp.convWorkerLocked(c, "")
+	if current == nil || current == old || !old.BotAgentRetiring || current.Model != "opus" || current.Session != "" {
+		t.Fatalf("unexpected replacement: old=%+v current=%+v", old, current)
+	}
+	f.sp.finishBotAgentRetirements(t.Context(), map[string]bool{"mac": true})
+	if f.terminal.count("workspace.close") != 0 {
+		t.Fatal("closed the previous worker during its turn")
+	}
+	f.sp.clearConvTrigger(old, old.ConvTrigger)
+	f.sp.finishBotAgentRetirements(t.Context(), map[string]bool{"mac": true})
+	if !old.Ended || old.WorkspaceID != "" || f.terminal.count("workspace.close") != 1 {
+		t.Fatalf("did not retire the previous worker: %+v", old)
+	}
+}
+
+func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
+	f := newBotTestFixture(t)
+	multiBotAgents(t, f)
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", t.TempDir())
+	h, machine := remoteNode(t, f.terminal, (&Server{home: nodeHome, node: true}).NodeRoutes(), true)
+	f.sp.s.herdr = h
+	machine.Home, machine.Agents = nodeHome, []string{"claude"}
+	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{
+		WorkerKind: "claude", WorkerMachine: machine.ID, WorkerCwd: nodeHome, WorkerAlias: "missing-alias",
+	}}
+	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
+		t.Fatalf("save = %d", code)
+	}
+	f.sp.s.aliases.put(machine.ID, aliasReport{RC: "~/.bashrc", Aliases: []LauncherAlias{{Name: "missing-alias", Kind: "codex"}}}, nil)
+	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "alias", Sender: botOwner, Text: "hello"})
+	dm, _ := f.h.store.conv(convID(larkBotID, botDM))
+	dmRequest := f.sp.st.Triggers[0]
+	f.h.startConvWorker(dm, "", Worker{}, dmRequest, f.h.larkBotRoute(dm, f.run.set))
+	if dmRequest.Status != "failed" || f.terminal.count("workspace.create") != 0 {
+		t.Fatal("invalid alias silently fell back to direct launch")
+	}
+
+	f.openGroup(t)
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "restricted", Sender: botOwner, Text: "hello", Addressed: true})
+	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
+	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
+	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set))
+	worker := f.sp.convWorkerLocked(group, "")
+	if worker == nil || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
+		t.Fatalf("group inherited private startup settings: %+v", worker)
 	}
 }

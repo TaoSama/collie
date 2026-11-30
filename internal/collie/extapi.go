@@ -343,11 +343,12 @@ type convView struct {
 	Avatar string `json:"avatar,omitempty"`
 	// SendAs: "self" (sends as the signed-in human, e.g. Feishu), "bot" (sends
 	// only as the bound bot, e.g. WeChat), or "none" when sending is unsupported.
-	SendAs       string `json:"send_as,omitempty"`
-	SendMedia    string `json:"send_media,omitempty"` // "all" | "none"
-	NoFooter     bool   `json:"no_footer,omitempty"`
-	PersonalSend bool   `json:"personal_send,omitempty"`
-	BotAgent     bool   `json:"bot_agent,omitempty"`
+	SendAs               string `json:"send_as,omitempty"`
+	SendMedia            string `json:"send_media,omitempty"` // "all" | "none"
+	NoFooter             bool   `json:"no_footer,omitempty"`
+	PersonalSend         bool   `json:"personal_send,omitempty"`
+	BotAgent             bool   `json:"bot_agent,omitempty"`
+	BotAgentGroupBlocked bool   `json:"bot_agent_group_blocked,omitempty"`
 }
 
 func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
@@ -564,7 +565,14 @@ func (s *Server) convView(c InboxConv) convView {
 	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
 	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
 	if c.Ext == larkBotID {
-		v.BotAgent = s.ext.larkBotRoute(c, s.ext.setting(larkBotID)).profile.Enabled
+		set := s.ext.setting(larkBotID)
+		route := s.ext.larkBotRoute(c, set)
+		v.BotAgent = route.profile.Enabled
+		if v.BotAgent && c.Kind == chatGroup {
+			s.sup.mu.Lock()
+			v.BotAgentGroupBlocked = !s.sup.larkBotGroupWorkerLocked(c, set, route)
+			s.sup.mu.Unlock()
+		}
 	}
 	if m := s.ext.manifest(c.Ext); m != nil {
 		v.Label = extLabel(m)

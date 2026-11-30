@@ -337,6 +337,17 @@ func (a *Auth) list() []Device {
 	return out
 }
 
+func (a *Auth) hasMachine(id string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, d := range a.devices {
+		if d.Kind == "machine" && d.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (a *Auth) remove(id string) *Device {
 	a.mu.Lock()
 	defer a.mu.Unlock()

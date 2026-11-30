@@ -34,6 +34,40 @@ func (sp *Super) closeWorkspace(ctx context.Context, ws string) bool {
 	return false
 }
 
+func (sp *Super) retireBotAgentLocked(w *Worker) {
+	if w.WorkspaceID != "" {
+		w.BotAgentRetiring = true
+		if th := sp.st.Threads[w.Thread]; th != nil {
+			th.Subscribers = remove(th.Subscribers, w.Name)
+		}
+		sp.changed()
+	}
+}
+
+// Retired workers accept no more requests. An in-flight turn keeps its pane
+// until the reply has been collected. A disconnected node retries on reconnect.
+func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[string]bool) {
+	sp.mu.Lock()
+	var pending []Worker
+	for _, w := range sp.st.Workers {
+		if w.BotAgentRetiring && answered[w.Machine] && (w.Ended ||
+			w.ConvTrigger == "" && w.DraftTrigger == "" && (w.Status == "idle" || w.Status == "done" || w.Status == "blocked")) {
+			pending = append(pending, *w)
+		}
+	}
+	sp.mu.Unlock()
+	for _, w := range pending {
+		if sp.closeWorkspace(ctx, w.WorkspaceID) {
+			sp.mu.Lock()
+			current := sp.st.Workers[w.Name]
+			current.WorkspaceID, current.PaneID = "", ""
+			current.Ended, current.Status, current.BotAgentRetiring = true, "gone", false
+			sp.changed()
+			sp.mu.Unlock()
+		}
+	}
+}
+
 // workerDead records a vanished agent while its original terminal is still available.
 func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	tail := sp.paneTail(ctx, w.PaneID)

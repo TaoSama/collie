@@ -142,7 +142,7 @@ func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg, set ExtSett
 }
 
 func (sp *Super) larkBotGroupWorkerLocked(c InboxConv, set ExtSetting, route larkBotRoute) bool {
-	return c.Kind == chatGroup && route.agent && (route.profile.Enabled || set.Chosen && route.machine != "") &&
+	return c.Kind == chatGroup && route.agent && route.machine != "" && (route.profile.Enabled || set.Chosen) &&
 		route.machine != sp.routerOnLocked()
 }
 
@@ -196,7 +196,7 @@ func (sp *Super) larkBotTargetProfileLocked(t *Trigger, target string) (larkBotA
 		return larkBotAgentSettings{}, target == routerName
 	}
 	w := sp.st.Workers[target]
-	return route.profile, w != nil && !w.Ended && w.Conv == c.convKey(topicOf(t.Thread)) &&
+	return route.profile, w != nil && !w.Ended && !w.BotAgentRetiring && route.machine != "" && w.Conv == c.convKey(topicOf(t.Thread)) &&
 		w.Thread == t.Thread && route.matches(w, c)
 }
 

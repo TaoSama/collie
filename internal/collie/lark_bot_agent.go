@@ -2,7 +2,6 @@ package collie
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -73,11 +72,15 @@ func (route larkBotRoute) launchKey(group bool) string {
 	if !route.profile.Enabled {
 		return ""
 	}
-	p := route.profile
+	p := route.profile.WorkerAgentSettings
 	if group {
 		p.WorkerCwd, p.WorkerAlias = "", ""
 	}
-	return sha256Hex(fmt.Appendf(nil, "%q/%t", p.WorkerAgentSettings, p.LimitToCwd))
+	raw, err := json.Marshal(p)
+	if err != nil {
+		log.Printf("lark-bot: encode launch settings: %v", err)
+	}
+	return sha256Hex(raw)
 }
 
 func (route larkBotRoute) matches(w *Worker, c InboxConv) bool {
@@ -156,7 +159,8 @@ func (s *Server) larkBotAgent(w http.ResponseWriter, r *http.Request) {
 			!modelNameRe.MatchString(profile.WorkerEffort) ||
 			profile.WorkerAlias != "" && !aliasNameRe.MatchString(profile.WorkerAlias) ||
 			len([]rune(profile.Instructions)) > 2000 || strings.ContainsAny(profile.WorkerCwd, "\x00\r\n") ||
-			profile.Enabled && profile.LimitToCwd && profile.WorkerCwd == "" {
+			profile.Enabled && (profile.WorkerMachine == "" || !s.auths.hasMachine(profile.WorkerMachine) ||
+				profile.LimitToCwd && profile.WorkerCwd == "") {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请检查 Agent 选项、工作目录和附加指令"})
 			return
 		}

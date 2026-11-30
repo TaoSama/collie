@@ -81,6 +81,7 @@ type Worker struct {
 	// each turn's last message goes back there instead of to the Router.
 	Conv             string `json:"conv,omitempty"`
 	BotAgentLaunch   string `json:"bot_agent_launch,omitempty"`
+	BotAgentRetiring bool   `json:"bot_agent_retiring,omitempty"`
 	ConvTrigger      string `json:"conv_trigger,omitempty"`
 	Restricted       bool   `json:"restricted,omitempty"`
 	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions

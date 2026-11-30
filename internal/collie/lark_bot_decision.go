@@ -81,11 +81,12 @@ func (sp *Super) currentLarkDecisionLocked(d *Decision, t *Trigger, thread strin
 	current := sp.lastAskLocked(d.Pane)
 	w := sp.st.Workers[d.Task]
 	if current == nil || current.ID != d.ID || w == nil || w.PaneID != d.Pane ||
-		w.Thread != thread || w.ConvTrigger != t.ID || !sp.larkBotTargetLocked(t, w.Name) {
+		w.Ended || w.Thread != thread || w.Conv != strings.TrimPrefix(thread, extThreadPrefix) || w.ConvTrigger != t.ID {
 		return false
 	}
-	_, allowed := sp.larkDeliveryLocked(t)
-	return allowed
+	policy, allowed := sp.larkDeliveryLocked(t)
+	return allowed && w.Machine != "" && (policy.mode != larkRestricted ||
+		w.Machine != sp.routerOnLocked() && w.hasRestrictedLaunch())
 }
 
 func (r *extRun) respondDecision(ctx context.Context, raw json.RawMessage) (any, error) {

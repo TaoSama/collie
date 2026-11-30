@@ -109,7 +109,7 @@ func (h *extHost) prepareConvDeliveryLocked(c InboxConv, topic string, t *Trigge
 
 func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
 	w := sp.st.Workers[c.askOf(topic).Worker]
-	if w != nil && !w.Ended {
+	if w != nil && !w.Ended && !w.BotAgentRetiring {
 		return w
 	}
 	// After a restart the associated worker may have been saved before the
@@ -117,7 +117,7 @@ func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
 	key := c.convKey(topic)
 	var newest *Worker
 	for _, candidate := range sp.st.Workers {
-		if candidate.Conv != key || candidate.Ended {
+		if candidate.Conv != key || candidate.Ended || candidate.BotAgentRetiring {
 			continue
 		}
 		if w != nil && !candidate.CreatedAt.After(w.CreatedAt) {
@@ -129,6 +129,9 @@ func (sp *Super) convWorkerLocked(c InboxConv, topic string) *Worker {
 	}
 	if newest != nil {
 		return newest
+	}
+	if w != nil && w.BotAgentRetiring {
+		return nil
 	}
 	return w
 }
@@ -155,10 +158,13 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 	}
 	w := sp.convWorkerLocked(c, topic)
 	var botRoute larkBotRoute
+	canUseWorker := true
 	if c.Ext == larkBotID {
 		botRoute = h.larkBotRoute(c, h.setting(larkBotID))
+		canUseWorker = w != nil && botRoute.machine != "" && botRoute.matches(w, c) &&
+			(!botRoute.profile.Enabled || h.s.auths.hasMachine(botRoute.machine))
 	}
-	if w != nil && !w.Ended && workerMatchesAlias(w, t.Alias) && (c.Ext != larkBotID || botRoute.matches(w, c)) {
+	if w != nil && !w.Ended && !w.BotAgentRetiring && workerMatchesAlias(w, t.Alias) && canUseWorker {
 		if _, present := live[w.Name]; present {
 			t.Targets = []string{w.Name}
 			return true
@@ -210,18 +216,22 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 			spec.Machine, spec.Kind, spec.Alias = old.Machine, old.Kind, old.Alias
 		}
 	}
-	if spec.Machine == "" && spec.BotAgentLaunch == "" {
+	if spec.Machine == "" && conv.Ext != larkBotID {
 		spec.Machine = h.convMachine(conv.Ext)
 	}
 	if spec.Machine == "" && old.Machine != "" && conv.Ext != larkBotID {
 		spec.Machine = old.Machine
 	}
-	if spec.Machine == "" && spec.BotAgentLaunch == "" {
+	if spec.Machine == "" {
 		h.failConvStart(conv, t, "这个扩展运行在 hub 上，hub 不跑 agent。请在「接入」里把扩展改到一台电脑上")
 		return
 	}
+	if botRoute.profile.Enabled && !h.s.auths.hasMachine(spec.Machine) {
+		h.failConvStart(conv, t, fmt.Sprintf("machine %q is not connected", spec.Machine))
+		return
+	}
 	if _, err := h.s.herdr.machine(spec.Machine); err != nil {
-		return // a dedicated request waits while its computer is disconnected
+		return // a dedicated request waits while its paired computer is disconnected
 	}
 	if !spec.Restricted && t.Alias != "" && spec.Resume == "" {
 		ctx, cancel := context.WithTimeout(context.Background(), aliasAskTimeout)
@@ -259,13 +269,23 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		h.failConvStart(conv, t, err.Error())
 		return
 	}
+	h.sp.mu.Lock()
+	defer h.sp.mu.Unlock()
+	if conv.Ext == larkBotID && spec.BotAgentLaunch != "" {
+		route := h.larkBotRoute(conv, h.setting(larkBotID))
+		if !route.agent || !route.matches(w, conv) || spec.Restricted && spec.Machine == h.sp.routerOnLocked() {
+			h.sp.retireBotAgentLocked(w)
+			return
+		}
+	}
 	if old.Name != "" && old.Name != w.Name {
-		h.sp.mu.Lock()
 		if th := h.sp.st.Threads[spec.Thread]; th != nil {
 			th.Subscribers = remove(th.Subscribers, old.Name)
 		}
+		if previous := h.sp.st.Workers[old.Name]; conv.Ext == larkBotID && previous != nil && previous.Conv == key {
+			h.sp.retireBotAgentLocked(previous)
+		}
 		h.sp.changed()
-		h.sp.mu.Unlock()
 	}
 	h.store.update(conv.ID, func(c *InboxConv) { c.setAsk(topic, func(a *ConvAsk) { a.Worker = w.Name }) })
 }
