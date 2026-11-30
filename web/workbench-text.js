@@ -1,10 +1,14 @@
 (() => {
   // Quoted paths can include spaces. Unquoted paths end at whitespace,
   // punctuation or an optional source line number. URLs have their own scheme.
-  const localPath = /(?<![A-Za-z0-9_.:/\\-])(?:[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|~\/|\.{1,2}[\\/]|\/(?!\/))[\p{L}\p{N}._~@%+=/\\-]+/gu;
+  const localPath = /(?<![A-Za-z0-9_.%#/\\-])(?:[A-Za-z]:[\\/]|\\\\(?=[^\\\s])|~\/|\.{1,2}[\\/]|\/(?!\/))[\p{L}\p{N}._~@%+=/\\-]+/gu;
   const quotedPath = /`((?:[A-Za-z]:[\\/]|\\\\|~\/|\.{1,2}[\\/]|\/(?!\/))[^\n`]+)`/gu;
   const remoteURL = /([A-Za-z][A-Za-z0-9+.-]+:\/\/[^\s`<>"，。！？；、（）]+)/gu;
   const pathTokens = new RegExp([quotedPath.source, remoteURL.source, localPath.source].join("|"), "gu");
+  // A bare slash can be prose or an app route. Require a path prefix or a nested file.
+  const rootedPath = /^(?:[A-Za-z]:|\\\\|~\/|\.{1,2}[\\/]|\/(?:Users|home|data\d*|tmp|var|etc|opt|private|mnt|Volumes)\/)/;
+  const nestedFile = /^\/(?:[^/]+\/){2,}[^/]+\.[A-Za-z0-9]+$/;
+  const hanAfterExtension = /(\.[A-Za-z0-9]+)\p{Script=Han}+$/u;
   const clean = (value) => String(value ?? "")
     .replace(/^[ \t]*```[^\n]*$/gm, "")
     .replace(/\bfile:\/\/(?:localhost(?=\/))?\/(?=[A-Za-z]:\/)/gi, "")
@@ -20,9 +24,11 @@
     let previous = 0, output = "";
     for (const match of text.matchAll(pathTokens)) {
       if (match[2]) continue;
-      const path = match[1] || match[0];
+      const quoted = match[1];
+      const path = quoted || match[0].replace(hanAfterExtension, "$1");
+      if (!quoted && !rootedPath.test(path) && !nestedFile.test(path)) continue;
       output += encode(plain(text.slice(previous, match.index))) + renderPath(basename(path), path);
-      previous = match.index + match[0].length;
+      previous = match.index + (quoted ? match[0].length : path.length);
     }
     return output + encode(plain(text.slice(previous)));
   }
@@ -44,6 +50,8 @@
     const max = 12;
     const letters = Array.from(phrase);
     if (letters.length <= max) return phrase;
+    const identifier = phrase.match(/\b[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)+(?![\w…-]|\.[A-Za-z0-9])/);
+    if (identifier) return identifier[0];
     const prefix = letters.slice(0, max - 1).join("");
     const whole = (/[\w-]/.test(letters[max - 1]) ? prefix.replace(/[\w-]+$/, "") : prefix).trimEnd();
     return whole ? whole + "…" : "";
