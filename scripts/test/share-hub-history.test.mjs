@@ -69,14 +69,17 @@ test("share groups index live targets once and opening rechecks availability", a
       shells: [{ get pane_id() { paneReads++; return "shell"; } }] },
     shareHostDown: (id) => id === "offline",
     sideGroups: (rows) => [{ rows }], machineName: () => "", KIND_LABEL: {}, tilde: () => "",
+    targetNow: () => ({ machine: "" }), GLYPHS: { collie: "" },
     sessionGlyph: () => "", base: () => "", $: () => ({ _draftInfo() {} }),
   });
   const { shareGroups, openShareTarget } = vm.runInContext([
     section("  const find = (id)", "  // What to call an agent"),
+    section("  const mainChatTarget =", "  function describeFeedback("),
     section("  const shareForm =", "  const sharePicker ="),
     "({ shareGroups, openShareTarget })",
   ].join("\n"), context);
-  const [group] = shareGroups();
+  const [main, group] = shareGroups();
+  assert.deepEqual(Array.from(main.rows, (r) => r.href), ["#/collie"]);
   assert.deepEqual(Array.from(group.rows, (r) => r.id), [
     ...Array.from({ length: 500 }, (_, i) => "ext" + i), "offline", "agent", "shell",
   ]);
