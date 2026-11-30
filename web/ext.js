@@ -416,7 +416,8 @@
       by.get(c.ext).convs.push(c);
     }
     for (const ch of by.values()) ch.mixed = new Set(ch.convs.map((c) => c.kind === "group" ? "group" : "dm")).size > 1;
-    return [...by.values()].sort((a, b) => a.id.localeCompare(b.id));
+    return [...by.values()].sort((a, b) =>
+      Number(a.id === "lark-bot") - Number(b.id === "lark-bot") || a.id.localeCompare(b.id));
   }
   // Where the list is: a channel (the first when none or a gone one is
   // asked for) and its filter, or 已交给 AI.
