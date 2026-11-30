@@ -12,9 +12,21 @@ type routerSelection struct {
 	Kind, Machine, Alias, Model, Effort string
 	Args                                []string
 	source                              routerLaunch
-	configuredMachine                   string
+	configured                          routerSelectionSettings
+	requestedAt                         time.Time
 	pane, session                       string
 }
+
+type routerSelectionSettings struct {
+	kind, machine, alias, model, effort string
+	args                                []string
+}
+
+func routerSettings(st Settings) routerSelectionSettings {
+	return routerSelectionSettings{st.RouterKind, st.RouterMachine, st.RouterAlias, st.RouterModel, st.RouterEffort, st.RouterArgs}
+}
+
+const routerSwitchWait = 10 * time.Minute
 
 type routerSwitchRequest struct {
 	Kind    string  `json:"kind"`
@@ -75,7 +87,7 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 		fail(http.StatusConflict, "Collie 已在使用这套启动选项")
 		return
 	case alive:
-		target.pane, target.session = a.Pane, a.Session
+		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
 	default:
@@ -104,18 +116,22 @@ func (s *Server) validateRouterSelection(ctx context.Context, target routerSelec
 // routerSwitchSourceLocked guards against a launch or a settings change while
 // the destination was being checked.
 func (sp *Super) routerSwitchSourceLocked(target routerSelection) bool {
-	return target.source == sp.routerLaunchLocked() && target.configuredMachine == sp.routerMachineLocked()
+	a, b := target.configured, routerSettings(sp.st.Settings)
+	return target.source == sp.routerLaunchLocked() &&
+		a.kind == b.kind && a.machine == b.machine && a.alias == b.alias &&
+		a.model == b.model && a.effort == b.effort && slices.Equal(a.args, b.args)
 }
 
 func (sp *Super) routerSelectionLocked(req routerSwitchRequest) routerSelection {
 	st := sp.st.Settings
 	target := routerSelection{
 		Kind: req.Kind, Machine: *req.Machine, Alias: req.Alias, Model: req.Model, Effort: req.Effort,
-		source: sp.routerLaunchLocked(), configuredMachine: st.RouterMachine,
+		source: sp.routerLaunchLocked(), configured: routerSettings(st),
 	}
+	target.configured.args = slices.Clone(target.configured.args)
 	if target.Alias != "" {
 		target.Model = ""
-	} else if target.Machine == st.RouterMachine && kinds[st.RouterKind] == kinds[req.Kind] && st.RouterAlias == "" {
+	} else if kinds[st.RouterKind] == kinds[req.Kind] && st.RouterAlias == "" {
 		target.Args = slices.Clone(st.RouterArgs)
 	}
 	return target
@@ -139,6 +155,34 @@ func (sp *Super) selectAgentLocked(target routerSelection) {
 func (sp *Super) cancelAgentSwitchLocked(reason string) {
 	sp.handover = nil
 	sp.routerSwitch = nil
-	sp.routerProblem = reason
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("未切换 Agent。%s", reason), routerName, "error")
+	sp.addEntryLocked("event", mainThread, fmt.Sprintf("未切换 Agent。%s", reason), "", "error")
+}
+
+// expireAgentSwitchLocked covers both the wait for a free session and the
+// time spent writing memory, even when no computer answers the tick.
+func (sp *Super) expireAgentSwitchLocked(now time.Time) {
+	if sp.routerSwitch == nil {
+		return
+	}
+	if sp.handover == nil {
+		if now.Sub(sp.routerSwitch.requestedAt) >= routerSwitchWait {
+			sp.cancelAgentSwitchLocked("等待交接超时，可以稍后重试。")
+		}
+	} else if now.Sub(sp.handover.at) >= 5*time.Minute {
+		sp.cancelAgentSwitchLocked("没有等到原会话完成记忆交接，请查看终端后重试。")
+	}
+}
+
+func (s *Server) superCancelAgentSwitch(w http.ResponseWriter, r *http.Request) {
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.handover != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "Collie 已开始交接"})
+		return
+	}
+	if sp.routerSwitch != nil {
+		sp.cancelAgentSwitchLocked("已取消等待交接。")
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

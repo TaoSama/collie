@@ -37,7 +37,8 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 	aliasName := sp.st.Settings.RouterAlias
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
 	sp.setRouterRun([2]string{sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort})
-	sp.setRouterOn(machine, aliasName)
+	strictAlias := aliasName != "" && (explicit || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
+	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias})
 	// keep: no new Router started; the record goes back to the running one's.
 	keep := func(name string) {
 		sp.mu.Lock()
@@ -80,7 +81,7 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 		if err == nil {
 			sp.closeStaleRouterWorkspaces(lctx)
 			var alias *LauncherAlias
-			if explicit && aliasName != "" {
+			if strictAlias {
 				alias, err = sp.s.aliasOn(lctx, machine, aliasName, kinds[kind])
 			} else {
 				alias = sp.launchAlias(lctx, machine, aliasName, kinds[kind], routerName)
@@ -110,10 +111,19 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 		}
 		var he *HerdrError
 		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
-			if msg := sp.routerLaunchFailedLocked(machine, err); msg != "" {
+			if explicit {
+				sp.routerFailTold = true
+				sp.routerProblem = "Collie 启动失败，请检查运行它的电脑和 Agent。"
+				sp.addEntryLocked("event", mainThread, "Collie 启动失败："+err.Error(), routerName, "error")
+			} else if msg := sp.routerLaunchFailedLocked(machine, err); msg != "" {
 				sp.addEntryLocked("event", mainThread, msg, routerName, "error")
 			}
 			return
+		}
+		if strictAlias {
+			launch := sp.routerLaunchLocked()
+			launch.StrictAlias = false
+			sp.saveRouterLaunchLocked(launch)
 		}
 		sp.routerLaunchOKLocked()
 		sp.routerFresh = true
@@ -425,9 +435,10 @@ func (sp *Super) setRouterRun(run [2]string) {
 // routerLaunch: where and through which alias the router was last started,
 // kept across hub restarts. Older hubs stored the bare machine id.
 type routerLaunch struct {
-	Machine string `json:"machine"`
-	Alias   string `json:"alias,omitempty"`
-	Name    string `json:"name,omitempty"` // its herdr name when not routerName
+	Machine     string `json:"machine"`
+	Alias       string `json:"alias,omitempty"`
+	Name        string `json:"name,omitempty"`         // its herdr name when not routerName
+	StrictAlias bool   `json:"strict_alias,omitempty"` // a selected alias waiting for a successful launch
 }
 
 // setRouterOn keeps the Router's herdr name: the running one is still known

@@ -77,15 +77,23 @@ func (s *Server) claudeWindowFor(model string) int {
 	return 200000
 }
 
-func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, queued bool) {
+func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, answered map[string]bool, queued bool) {
 	a, alive := live[routerName]
 	sp.mu.Lock()
+	pending := sp.routerSwitch != nil
+	sp.expireAgentSwitchLocked(time.Now())
 	h, target := sp.handover, sp.routerSwitch
+	if pending && target == nil {
+		sp.mu.Unlock()
+		return
+	}
 	if !alive || sp.dream != nil {
-		if !alive && target != nil {
-			sp.cancelAgentSwitchLocked("原会话已离线或退出，请检查设备连接后再试。")
+		if !alive && target != nil && answered[sp.routerOnLocked()] {
+			sp.cancelAgentSwitchLocked("原会话已退出，请检查设备后再试。")
 		}
-		sp.routerUsage = ctxUsage{}
+		if target == nil || answered[sp.routerOnLocked()] {
+			sp.routerUsage = ctxUsage{}
+		}
 		sp.mu.Unlock()
 		return
 	}
@@ -126,12 +134,6 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, q
 		worked := h.worked
 		sp.mu.Unlock()
 		wait := time.Since(h.at)
-		if h.target != nil && (wait > 5*time.Minute || a.Session != h.session) {
-			sp.mu.Lock()
-			sp.cancelAgentSwitchLocked("没有等到原会话完成记忆交接，请查看终端后重试。")
-			sp.mu.Unlock()
-			return
-		}
 		autoExpired := h.target == nil && ((!worked && idle && wait > 90*time.Second) || wait > 5*time.Minute)
 		if (worked && idle && wait > 5*time.Second) || autoExpired {
 			sp.finishHandover(ctx, h)
@@ -160,6 +162,23 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 	if target != nil {
 		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), "The human changed the agent launch settings. Collie will start a new session", 1)
 	}
+	// Reserve the handover before prompting, so cancellation cannot race an
+	// in-flight prompt and the next tick cannot mistake it for unrelated work.
+	if target != nil {
+		sp.mu.Lock()
+		if sp.routerSwitch != target {
+			sp.mu.Unlock()
+			return
+		}
+		if !sp.routerSwitchSourceLocked(*target) {
+			sp.cancelAgentSwitchLocked("启动设置已变更，请重新选择 Agent。")
+			sp.mu.Unlock()
+			return
+		}
+		sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine, target: target, completion: a.CompletionSeq}
+		sp.changed()
+		sp.mu.Unlock()
+	}
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
@@ -173,7 +192,9 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 		return
 	}
 	sp.mu.Lock()
-	sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine, target: target, completion: a.CompletionSeq}
+	if target == nil {
+		sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine}
+	}
 	msg := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
 	if target != nil {
 		msg = "Collie 正在写入记忆，交接后切换到 " + agentNames[kinds[target.Kind]]
@@ -204,7 +225,11 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.mu.Lock()
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
-	sp.addEntryLocked("event", mainThread, "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话", "h:"+e.ID, "info")
+	message := "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话"
+	if h.target != nil {
+		message = "Collie 的记忆已交接，点此翻看之前的对话"
+	}
+	sp.addEntryLocked("event", mainThread, message, "h:"+e.ID, "info")
 	sp.mu.Unlock()
 }
 
@@ -242,6 +267,9 @@ func (sp *Super) moveRouter(ctx context.Context, h *handover) error {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if !sp.routerSwitchSourceLocked(target) {
+		return errors.New("启动设置已变更，请重新选择 Agent")
+	}
 	sp.selectAgentLocked(target)
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}

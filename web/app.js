@@ -2880,7 +2880,11 @@
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
     $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
-    $('[data-router-picker="switch"]').disabled = !!r.switch_to;
+    const switchAgent = $('[data-router-picker="switch"]');
+    const waitingToSwitch = !!r.switch_to && !r.handover;
+    switchAgent.hidden = waitingToSwitch;
+    switchAgent.disabled = !!r.switch_to;
+    $('[data-act="router-cancel-switch"]').hidden = !waitingToSwitch;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
@@ -5262,10 +5266,10 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who, launchDialog = false) {
+  async function fillModels(form, who) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
-    const want = modelSel.dataset.value ?? modelSel.value, wantEff = effSel.dataset.value ?? effSel.value;
+    const want = modelSel.dataset.value ?? modelSel.value;
     const seq = modelSel._seq = (modelSel._seq || 0) + 1;
     const [info, a] = await Promise.all([modelsFor(kindSel.value, machine), aliasNamed(machine, form[who + "_alias"]?.value)]);
     if (seq !== modelSel._seq) return; // filled again meanwhile
@@ -5274,7 +5278,7 @@
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!followAlias(modelSel, a, info)) {
-      if (launchDialog) modelSel._pick?.removeAttribute("title");
+      modelSel._pick?.removeAttribute("title");
       const html = `<option value="" data-sub="${esc(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
         + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("")
         + `<option value="__custom" data-sub="输入列表里没有的模型名">其他…</option>`;
@@ -5283,16 +5287,16 @@
       syncPick(modelSel);
     }
     const fillEffort = () => {
-      const id = a ? aliasRuns(a) || (launchDialog ? info.default : "") : modelSel.value;
+      const id = a ? aliasRuns(a) || info.default : modelSel.value;
       const m = list.find((x) => x.id === id);
-      const pinnedEffort = launchDialog && a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id);
+      const pinnedEffort = a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id);
       const effs = pinnedEffort ? [] : effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
-      if (launchDialog) syncPick(effSel);
+      syncPick(effSel);
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5334,47 +5338,66 @@
     });
   }
   const formMachine = (form, who) => (form[who + "_machine"] ? form[who + "_machine"].value : "");
-  async function fillAliases(form, who) {
-    const sel = form[who + "_alias"];
+  async function fillAliases(form, who, all = null, machineChanged = false) {
+    const sel = form[who + "_alias"], machine = formMachine(form, who);
+    const kind = form[who + "_kind"].value;
     const want = sel.dataset.value ?? sel.value;
-    const all = await aliasesOn(formMachine(form, who));
-    const list = aliasesOfKind(all, form[who + "_kind"].value);
-    sel.innerHTML = aliasOpts(list, keptAlias(all, list, want));
+    all ??= await aliasesOn(machine);
+    if (machine !== formMachine(form, who) || kind !== form[who + "_kind"].value) return;
+    const list = aliasesOfKind(all, kind);
+    const selection = machineChanged && !list.some((a) => a.name === want) ? "" : keptAlias(all, list, want);
+    sel.innerHTML = aliasOpts(list, selection);
     delete sel.dataset.value;
     syncPick(sel);
     showRouterArgs(form);
-    if (sel.value !== want) fillModels(form, who); // the model no longer follows that alias
+    return selection !== want;
   }
   // An alias brings its own arguments: Collie's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
-  // Picking an alias picks its agent, model and effort; another agent drops it.
-  async function pickAlias(form, who) {
-    const a = (await aliasesOn(formMachine(form, who))).find((x) => x.name === form[who + "_alias"].value);
-    if (!a) { fillModels(form, who); return; }
-    const k = form[who + "_kind"];
-    k.value = aliasKind(a.kind);
-    syncPick(k);
-    form[who + "_model"].dataset.value = "";
-    form[who + "_effort"].dataset.value = a.effort || "";
-    fillModels(form, who);
-  }
   function bindSettings(form) {
     if (!form || form._bound) return;
     form._bound = true;
     for (const who of ["router", "worker"]) bindAgentSettings(form, who);
     renderAliasList();
   }
-  function bindAgentSettings(form, who) {
-    fillModels(form, who);
-    fillAliases(form, who);
-    form[who + "_kind"].addEventListener("change", () => {
-      const model = form[who + "_model"], effort = form[who + "_effort"];
-      model.dataset.value = effort.dataset.value = "";
-      fillAliases(form, who);
-      fillModels(form, who);
-    });
-    form[who + "_alias"].addEventListener("change", () => { pickAlias(form, who); showRouterArgs(form); });
-    form[who + "_machine"]?.addEventListener("change", () => { fillModels(form, who); fillAliases(form, who); });
+  function bindAgentSettings(form, who, { loading, onError } = {}) {
+    const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,
+      [who + "_effort"]: effort, [who + "_machine"]: machine } = form.elements;
+    let generation = 0;
+    const refresh = async (field) => {
+      const current = ++generation;
+      const device = formMachine(form, who);
+      model._seq = (model._seq || 0) + 1;
+      loading?.(true);
+      try {
+        const info = await loadAliases(false, field === "machine" || (!field && !!loading));
+        if (generation !== current || !kind.isConnected) return;
+        const all = info.machines.find((m) => m.id === device)?.aliases || [];
+        if (field === "kind") model.dataset.value = effort.dataset.value = "";
+        if (field === "alias") {
+          const a = all.find((x) => x.name === alias.value);
+          if (a) {
+            kind.value = aliasKind(a.kind);
+            syncPick(kind);
+            model.dataset.value = "";
+            effort.dataset.value = a.effort || "";
+          }
+          showRouterArgs(form);
+        } else if (await fillAliases(form, who, all, field === "machine") && field === "machine") {
+          effort.dataset.value = "";
+        }
+        if (generation === current && kind.isConnected) await fillModels(form, who);
+      } catch (err) {
+        if (onError) onError(err);
+        else toast(err.message, "attn");
+      } finally {
+        if (generation === current && kind.isConnected) loading?.(false);
+      }
+    };
+    kind.addEventListener("change", () => refresh("kind"));
+    alias.addEventListener("change", () => refresh("alias"));
+    machine?.addEventListener("change", () => refresh("machine"));
+    return refresh();
   }
   // Every alias found, by the rc file it came from.
   async function renderAliasList(fresh) {
@@ -6699,7 +6722,9 @@
       t.disabled = true; t.textContent = "读取中…";
       await renderAliasList(true);
       const f = $("#settings-form");
-      if (f) for (const who of ["router", "worker"]) fillAliases(f, who);
+      if (f) for (const who of ["router", "worker"]) {
+        if (await fillAliases(f, who)) await fillModels(f, who);
+      }
       t.disabled = false; t.textContent = "重新读取";
       return;
     }
@@ -13077,63 +13102,35 @@
     routerPickerOpener = mode === "switch" ? $('[data-menu="collie-menu"]') : opener;
     const router = sup.router || {};
     const currentMachine = router.machine || "";
-    const currentKind = aliasKind(shortKind(router.kind || "claude"));
+    let currentKind = shortKind(router.kind || "claude");
+    const available = state.machines?.find((m) => m.id === currentMachine)?.agents;
+    if (!router.alive && Array.isArray(available) && !available.includes(currentKind)) {
+      currentKind = AGENT_KINDS.find(([kind]) => available.includes(kind))?.[0] || currentKind;
+    }
+    const keep = currentKind === shortKind(router.kind || "claude");
     const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
     $("#router-picker-title").textContent = title;
     $("#router-picker-note").textContent = router.alive
       ? "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。"
       : "Collie 会按所选选项启动，并读取已有的记忆。";
     $("#router-picker-fields").innerHTML = `
-      ${agentKindHTML("router", currentKind, "Collie 自己用的 agent")}
-      ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
-      ${routerMachineField(currentMachine)}`;
-    const form = routerPickerForm;
-    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort, router_machine: machine } = form.elements;
-    [kind, alias, model, effort, machine].forEach(enhance);
+      ${agentKindHTML("router", aliasKind(currentKind), "Collie 自己用的 agent")}
+      ${modelPick("router", keep && router.launch_model, keep && router.launch_effort, keep && router.alias)}
+      ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${esc(currentMachine)}">`}`;
+    $$("#router-picker-fields select").forEach(enhance);
     routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
     const error = $("#router-picker-error");
     const showError = (message) => { error.textContent = message; error.hidden = !message; };
     showError("");
     routerPickerGo.disabled = true;
     routerPicker.showModal();
-    let load = 0;
-    const refresh = async (change) => {
-      showError("");
-      const request = ++load;
-      model._seq = (model._seq || 0) + 1; // ignore a previous model request while reading the computer's aliases
-      routerPickerGo.disabled = true;
-      [alias, model, effort].forEach((sel) => { sel.disabled = true; syncPick(sel); });
-      const device = state.machines?.find((m) => m.id === machine.value);
-      for (const option of kind.options) {
-        const note = device && !machineUp(device) ? "电脑离线"
-          : Array.isArray(device?.agents) && !device.agents.includes(shortKind(option.value)) ? "未安装" : "";
-        option.disabled = !!note;
-        option.dataset.sub = note;
-      }
-      if (kind.selectedOptions[0]?.disabled) {
-        const first = [...kind.options].find((option) => !option.disabled);
-        if (first) kind.value = first.value;
-      }
-      syncPick(kind);
-      const aliases = await loadAliases(false, !change || change === "machine");
-      const all = aliases.machines.find((m) => m.id === machine.value)?.aliases || [];
-      if (request !== load || !routerPicker.open || !kind.isConnected) return;
-      const sameLaunch = machine.value === currentMachine && kind.value === currentKind;
-      const list = aliasesOfKind(all, kind.value);
-      const want = change === "alias" ? alias.value : sameLaunch ? router.alias || "" : "";
-      alias.innerHTML = aliasOpts(list, keptAlias(all, list, want));
-      alias.disabled = !kind.value || kind.selectedOptions[0].disabled;
-      syncPick(alias);
-      const preserve = sameLaunch && alias.value === (router.alias || "");
-      model.dataset.value = preserve ? router.launch_model || "" : "";
-      effort.dataset.value = preserve ? router.launch_effort || "" : list.find((a) => a.name === alias.value)?.effort || "";
-      await fillModels(form, "router", true);
-      if (request === load && kind.isConnected) routerPickerGo.disabled = alias.disabled;
-    };
-    for (const [select, field] of [[kind, "kind"], [alias, "alias"], [machine, "machine"]]) {
-      select.addEventListener("change", () => refresh(field).catch((err) => showError(err.message)));
-    }
-    await refresh();
+    await bindAgentSettings(routerPickerForm, "router", {
+      loading(active) {
+        if (active) showError("");
+        routerPickerGo.disabled = active || routerPickerSubmitting;
+      },
+      onError: (err) => showError(err.message),
+    });
   }
 
   routerPickerForm.addEventListener("submit", async (e) => {
@@ -13194,6 +13191,7 @@
         const p = routerPane();
         if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast("Collie 还在休眠；发一条消息就会唤醒它");
       }
+      if (act === "router-cancel-switch") await api("/api/super/router/cancel-switch", { body: {} });
       if (act === "router-restart") {
         if (!(await ask({ title: "重启 Collie？", text: "它会读自己的记忆恢复上下文，排队的消息不会丢。", ok: "重启" }))) return;
         await api("/api/super/router/restart", { method: "POST", body: {} });

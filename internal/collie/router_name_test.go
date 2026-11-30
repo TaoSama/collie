@@ -22,6 +22,8 @@ type fakeHerdr struct {
 	next         int
 	hidden       int
 	paneGetError *HerdrError
+	promptError  *HerdrError
+	createError  *HerdrError
 	calls        []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
@@ -185,6 +187,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{key: out}, nil
 	case "workspace.create":
+		if f.createError != nil {
+			return nil, f.createError
+		}
 		f.next++
 		ws := fmt.Sprintf("wN%d", f.next)
 		pane := f.add(ws, str("label"), "", "", str("cwd"))
@@ -253,6 +258,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		p.box += strings.TrimSuffix(strings.TrimPrefix(str("text"), "\x1b[200~"), "\x1b[201~")
 		return map[string]any{}, nil
 	case "agent.prompt":
+		if f.promptError != nil {
+			return nil, f.promptError
+		}
 		p := f.panes[str("target")]
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}
