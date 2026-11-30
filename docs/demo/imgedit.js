@@ -20,8 +20,7 @@
   const TURNED_SHAPE = { "4:3": "3:4", "3:4": "4:3", "16:9": "9:16", "9:16": "16:9" };
   const CROP = { inset: 28, corner: 20, grab: 22, minimum: 64, dim: 0.6 };
   const AVATAR_SIZE = 512, MAX_AVATAR = 2 << 20;
-  const MAX_UPLOAD = 25 << 20; // what /api/uploads takes
-  const SAVE_FAILED = "没存成：浏览器读不了这张图的像素", TOO_LARGE = "编辑后的图片太大了（最多 25 MB）";
+  const SAVE_FAILED = "没存成：浏览器读不了这张图的像素";
   const WHOLE = { x: 0, y: 0, width: 1, height: 1 };
 
   const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
@@ -356,27 +355,25 @@
       c.height = avatarCrop ? AVATAR_SIZE : out.height;
       const ctx = c.getContext("2d");
       if (!ctx) throw new Error(SAVE_FAILED);
-      // white under a transparent picture, so it does not go black as JPEG
-      ctx.fillStyle = INKS.white;
-      ctx.fillRect(0, 0, c.width, c.height);
+      if (avatarCrop) {
+        ctx.fillStyle = INKS.white;
+        ctx.fillRect(0, 0, c.width, c.height);
+      }
       const sx = c.width / out.width, sy = c.height / out.height;
       ctx.setTransform(sx * t[0], sy * t[1], sx * t[2], sy * t[3], sx * (t[4] - out.x), sy * (t[5] - out.y));
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(img, 0, 0, natural.width, natural.height);
       ctx.lineCap = "round"; ctx.lineJoin = "round";
       for (const m of edits.marks) strokeMark(ctx, m);
-      const png = avatarCrop ? null : await encode(c, "image/png");
-      // a big screenshot as PNG can pass what an upload takes: JPEG then
-      const blob = png && png.size <= MAX_UPLOAD ? png : await encode(c, "image/jpeg", 0.9);
+      // Attachments keep an editable PNG here and are compressed at upload.
+      const blob = avatarCrop ? await encode(c, "image/jpeg", 0.9) : await encode(c, "image/png");
       if (!blob) throw new Error(SAVE_FAILED);
-      if (blob.size > (avatarCrop ? MAX_AVATAR : MAX_UPLOAD)) {
-        throw new Error(avatarCrop ? "头像不能超过 2 MiB" : TOO_LARGE);
-      }
+      if (avatarCrop && blob.size > MAX_AVATAR) throw new Error("头像不能超过 2 MiB");
       if (finish === mine) close({ blob, state });
     } catch (err) {
       if (finish !== mine) return;
       busy = false; sync();
-      warn(avatarCrop ? "无法保存裁剪后的头像，请换一张图片" : err.message === TOO_LARGE ? TOO_LARGE : SAVE_FAILED);
+      warn(avatarCrop ? "无法保存裁剪后的头像，请换一张图片" : SAVE_FAILED);
     }
   }
   function close(result) {
