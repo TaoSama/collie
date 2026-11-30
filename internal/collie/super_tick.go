@@ -232,10 +232,10 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	dialogs.Wait()
-	sp.finishBotAgentRetirements(ctx, answered)
 	for _, w := range dead {
 		sp.workerDead(ctx, w)
 	}
+	sp.finishBotAgentRetirements(ctx, answered)
 
 	if paused {
 		return

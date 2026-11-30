@@ -72,7 +72,7 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 	run.refreshStatus(r.Context())
 	if profileKey != "" {
 		s.sup.mu.Lock()
-		if _, err := s.ext.store.db.Exec("DELETE FROM kv WHERE k = ?", profileKey); err != nil {
+		if err := s.ext.store.deleteKV(profileKey); err != nil {
 			log.Printf("lark-bot: remove agent settings: %v", err)
 		} else {
 			s.ext.mu.Lock()

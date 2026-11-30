@@ -588,3 +588,8 @@ func (st *extStore) writeKV(k, v string) error {
 	_, err := st.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 	return err
 }
+
+func (st *extStore) deleteKV(k string) error {
+	_, err := st.db.Exec(`DELETE FROM kv WHERE k = ?`, k)
+	return err
+}
