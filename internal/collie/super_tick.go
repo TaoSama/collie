@@ -112,6 +112,7 @@ func (sp *Super) tick(parent context.Context) {
 		// The follow-up clock and the daily batch do not need a live pane.
 		now := time.Now()
 		sp.mu.Lock()
+		sp.expireAgentSwitchLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
 		sp.remindPendingLocked(now)
 		sp.mu.Unlock()
@@ -143,6 +144,9 @@ func (sp *Super) tick(parent context.Context) {
 		}
 	}
 	paused := sp.st.Settings.Paused
+	if paused {
+		sp.expireAgentSwitchLocked(now)
+	}
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
 		if t.Enabled && !t.NextRun.After(now) {
@@ -303,7 +307,7 @@ func (sp *Super) tick(parent context.Context) {
 	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle") {
 		sp.routerSettled(ctx, a.Pane)
 	}
-	sp.checkHandover(ctx, live, len(deliveries[routerName]) > 0)
+	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
 
 	// 5. Watchdog.

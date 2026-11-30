@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRouterSelectionUsesDestinationAndAlias(t *testing.T) {
@@ -38,6 +39,24 @@ func TestRouterSelectionUsesDestinationAndAlias(t *testing.T) {
 	plain := sp.routerSelectionLocked(req)
 	if plain.Alias != "" || plain.Model != req.Model {
 		t.Fatalf("clearing alias should keep the explicitly selected model, got %+v", plain)
+	}
+}
+
+func TestRouterSwitchKeepsLaunchArgsOnAnotherComputer(t *testing.T) {
+	sp := &Super{st: &State{Settings: Settings{RouterKind: "claude", RouterMachine: "old", RouterArgs: []string{"--permission-mode", "plan"}}}}
+	machine := "new"
+	req := routerSwitchRequest{Kind: "claude", Machine: &machine}
+	target := sp.routerSelectionLocked(req)
+	if strings.Join(target.Args, " ") != "--permission-mode plan" {
+		t.Fatalf("lost the existing launch args: %v", target.Args)
+	}
+	sp.st.Settings.RouterArgs[1] = "default"
+	if sp.routerSwitchSourceLocked(target) {
+		t.Fatal("a later edit of the launch args did not invalidate the switch")
+	}
+	req.Alias = "custom"
+	if target := sp.routerSelectionLocked(req); len(target.Args) != 0 {
+		t.Fatalf("alias should bring its own arguments: %v", target.Args)
 	}
 }
 
@@ -82,5 +101,190 @@ func TestRouterSwitchDoesNotStartIfOldComputerDidNotAnswer(t *testing.T) {
 	s.superSwitchAgent(response, httptest.NewRequest(http.MethodPost, "/api/super/router/switch-agent", strings.NewReader(string(body))))
 	if response.Code != http.StatusServiceUnavailable || s.sup.routerSwitch != nil || s.sup.st.Settings.RouterMachine != "old" {
 		t.Fatalf("switch with unknown source: status=%d settings=%+v", response.Code, s.sup.st.Settings)
+	}
+}
+
+func TestRouterSwitchHandover(t *testing.T) {
+	isolateHistory(t)
+	tests := []struct {
+		name        string
+		action      string
+		wantCancel  string
+		wantPrompt  bool
+		wantLaunch  bool
+		wantFailure bool
+	}{
+		{name: "completion sequence starts destination", action: "complete", wantPrompt: true, wantLaunch: true},
+		{name: "selected launch fails after close", action: "fail launch", wantPrompt: true, wantLaunch: true, wantFailure: true},
+		{name: "unanswered source can return", action: "missed tick", wantPrompt: true, wantLaunch: true},
+		{name: "answered source is gone", action: "left", wantCancel: "原会话已退出"},
+		{name: "pane changed", action: "replace pane", wantCancel: "原会话或运行电脑的设置已变更"},
+		{name: "session changed", action: "replace session", wantCancel: "原会话或运行电脑的设置已变更"},
+		{name: "settings changed before prompt", action: "change model", wantCancel: "原会话或运行电脑的设置已变更"},
+		{name: "settings changed during handover", action: "change effort", wantPrompt: true, wantCancel: "原会话或运行电脑的设置已变更"},
+		{name: "waiting expires while offline", action: "queue timeout", wantCancel: "等待交接超时"},
+		{name: "handover expires while offline", action: "handover timeout", wantPrompt: true, wantCancel: "没有等到原会话"},
+		{name: "prompt rejected", action: "prompt error", wantPrompt: true, wantCancel: "无法把交接请求"},
+		{name: "waiting can be cancelled", action: "cancel", wantCancel: "已取消等待交接"},
+		{name: "restart cannot interrupt switch", action: "restart"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+			oldPane := f.panes[pane]
+			oldPane.sim = true
+			a := liveAgent{Pane: pane, Kind: "claude", Status: "idle", Session: "old-session", CompletionSeq: 7}
+			alive := map[string]liveAgent{routerName: a}
+			local := map[string]bool{"": true}
+			machine := ""
+			target := sp.routerSelectionLocked(routerSwitchRequest{Kind: "claude", Machine: &machine, Model: "chosen-model", Effort: "high"})
+			target.pane, target.session, target.requestedAt = pane, a.Session, time.Now()
+			sp.routerSwitch = &target
+			tick := func() { sp.checkHandover(ctx, alive, local, false) }
+
+			switch tc.action {
+			case "left":
+				sp.checkHandover(ctx, nil, local, false)
+			case "replace pane":
+				a.Pane = "wNew:p1"
+				alive[routerName] = a
+				tick()
+			case "replace session":
+				a.Session = "new-session"
+				alive[routerName] = a
+				tick()
+			case "change model":
+				sp.st.Settings.RouterModel = "saved-model"
+				tick()
+			case "prompt error":
+				f.promptError = &HerdrError{Code: "agent_blocked", Message: "test prompt rejected"}
+				tick()
+			case "queue timeout":
+				target.requestedAt = time.Now().Add(-routerSwitchWait)
+				sp.checkHandover(ctx, nil, nil, true)
+			case "cancel":
+				w := httptest.NewRecorder()
+				sp.s.superCancelAgentSwitch(w, httptest.NewRequest(http.MethodPost, "/", nil))
+				if w.Code != http.StatusOK {
+					t.Fatalf("cancel = %d", w.Code)
+				}
+			case "restart":
+				w := httptest.NewRecorder()
+				sp.s.superRestartRouter(w, httptest.NewRequest(http.MethodPost, "/", nil))
+				if w.Code != http.StatusConflict || sp.routerSwitch != &target || f.count("workspace.close") != 0 {
+					t.Fatalf("restart while waiting: status=%d switch=%+v", w.Code, sp.routerSwitch)
+				}
+				return
+			default:
+				tick()
+				if sp.handover == nil || sp.handover.completion != a.CompletionSeq || sp.handover.worked {
+					t.Fatalf("handing over before completion: %+v", sp.handover)
+				}
+				if tc.action == "change effort" {
+					sp.st.Settings.RouterEffort = "low"
+					tick()
+					break
+				}
+				if tc.action == "handover timeout" {
+					sp.handover.at = time.Now().Add(-6 * time.Minute)
+					sp.checkHandover(ctx, nil, nil, true)
+					break
+				}
+				if tc.action == "missed tick" {
+					sp.checkHandover(ctx, nil, map[string]bool{"other": true}, false)
+					if sp.handover == nil || sp.routerSwitch != &target {
+						t.Fatal("a missing list response cancelled the handover")
+					}
+				}
+				w := httptest.NewRecorder()
+				sp.s.superCancelAgentSwitch(w, httptest.NewRequest(http.MethodPost, "/", nil))
+				if w.Code != http.StatusConflict {
+					t.Fatalf("cancel after prompt = %d", w.Code)
+				}
+				if tc.wantFailure {
+					f.createError = &HerdrError{Code: "test_start_failed", Message: "test launch failed"}
+				}
+				sp.handover.at = time.Now().Add(-6 * time.Second)
+				a.CompletionSeq++
+				alive[routerName] = a
+				tick()
+				launchRouter(t, sp)
+			}
+
+			if got := f.count("agent.prompt"); (got == 1) != tc.wantPrompt {
+				t.Fatalf("prompts = %d, expected one: %t", got, tc.wantPrompt)
+			}
+			if tc.wantPrompt && tc.action != "prompt error" && (len(oldPane.said) != 1) {
+				t.Fatal("prompt was not received")
+			}
+			if sp.routerSwitch != nil || sp.handover != nil {
+				t.Fatalf("pending switch=%+v handover=%+v", sp.routerSwitch, sp.handover)
+			}
+			if tc.wantLaunch {
+				if f.count("workspace.close") != 1 || f.count("workspace.create") != 1 {
+					t.Fatalf("closed=%d created=%d", f.count("workspace.close"), f.count("workspace.create"))
+				}
+				sp.flush()
+				saved, err := loadState(sp.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if saved.Settings.RouterModel != target.Model || saved.Settings.RouterEffort != target.Effort {
+					t.Fatalf("switch launch options were not saved: %+v", saved.Settings)
+				}
+				if tc.wantFailure {
+					found := false
+					for _, e := range saved.Entries {
+						found = found || e.Tone == "error" && e.Ref == routerName && strings.Contains(e.Text, "test launch failed")
+					}
+					if !found || sp.routerProblem == "" {
+						t.Fatalf("explicit launch failure not shown: problem=%q entries=%v", sp.routerProblem, saved.Entries)
+					}
+				} else if f.count("agent.start") != 1 || sp.routerProblem != "" {
+					t.Fatal("replacement agent did not start")
+				}
+				return
+			}
+			if f.count("workspace.close") != 0 || f.count("agent.start") != 0 || sp.routerProblem != "" {
+				t.Fatal("cancellation touched the original session or added recovery state")
+			}
+			if len(sp.st.Entries) == 0 || !strings.Contains(sp.st.Entries[len(sp.st.Entries)-1].Text, tc.wantCancel) {
+				t.Fatalf("missing cancellation %q in %v", tc.wantCancel, sp.st.Entries)
+			}
+			if (tc.action == "change model" && sp.st.Settings.RouterModel != "saved-model") ||
+				(tc.action == "change effort" && sp.st.Settings.RouterEffort != "low") {
+				t.Fatal("cancellation overwrote settings")
+			}
+		})
+	}
+}
+
+func TestExplicitRouterAliasStillRequiredAfterFailedLaunch(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	const alias = "selected-claude"
+	sp.st.Settings.RouterAlias = alias
+	sp.s.aliases.put("", aliasReport{RC: "~/.zshrc", Aliases: []LauncherAlias{{Name: alias, Kind: "claude"}}}, nil)
+	f.createError = &HerdrError{Code: "test_start_failed", Message: "test launch failed"}
+
+	sp.mu.Lock()
+	sp.ensureRouterLocked(true)
+	sp.mu.Unlock()
+	launchRouter(t, sp)
+	if sp.routerProblem == "" || !sp.routerLaunchLocked().StrictAlias {
+		t.Fatalf("explicit alias failure was not reported and retained: %q, %+v", sp.routerProblem, sp.routerLaunchLocked())
+	}
+
+	// Simulate a hub reload and the alias ceasing to exist before a retry.
+	sp.routerLaunched = nil
+	sp.s.aliases.put("", aliasReport{}, nil)
+	f.createError = nil
+	sp.routerLaunchAt = time.Time{}
+	launchRouter(t, sp)
+	if f.count("agent.start") != 0 || sp.routerLaunchLocked().Alias != alias || !sp.routerLaunchLocked().StrictAlias {
+		t.Fatalf("retry fell back to a plain agent: %+v", sp.routerLaunchLocked())
 	}
 }
