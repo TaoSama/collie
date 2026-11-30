@@ -1,0 +1,31 @@
+.wb-file-chip {
+  padding: 0 4px;
+  border-radius: calc(4px * var(--round));
+  background: var(--wb-sunk, var(--bg-2));
+  color: var(--wb-secondary, var(--t-secondary));
+  font-size: .92em;
+  overflow-wrap: anywhere;
+}
+.wb-snooze { width: min(320px, calc(100% - 24px)); }
+.wb-snooze .sheet-body { padding: 0 16px 14px; }
+.wb-snooze .wb-item { justify-content: space-between; min-height: 36px; }
+.wb-snooze time { font-size: var(--fs-small); color: var(--wb-muted); }
+.wb-assistant-preview {
+  margin: 8px 20px 12px;
+  padding: 10px 12px;
+  max-height: min(40vh, 300px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  border-radius: calc(6px * var(--round));
+  background: var(--wb-sunk, var(--bg-2));
+  color: var(--wb-secondary, var(--t-secondary));
+  font-size: var(--fs-meta);
+}
+.wb-assistant textarea { width: 100%; }
+@media (min-width: 761px) and (min-height: 501px) {
+  .wb-assistant { width: 380px; height: 100%; max-height: var(--vh); margin: 0 0 auto auto; border-radius: 0; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .wb-snooze .wb-item { min-height: 44px; }
+}

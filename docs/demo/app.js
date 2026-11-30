@@ -7858,7 +7858,9 @@
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
     api, toast, esc, ask, busy, goHome: goWbHome,
-    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers }),
+    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers, machines: localState.machines }),
+    load: fetchAuto,
+    review: { read: () => store.get("wbReview", null), write: (records) => store.set("wbReview", records) },
     exit() {
       // On mobile the Collie tab returns to the app. Keep the session list
       // immediately below the conversation for its header Back button.

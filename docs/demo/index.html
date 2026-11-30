@@ -27,6 +27,7 @@
   <link rel="stylesheet" href="workbench-view.css">
   <link rel="stylesheet" href="workbench-today.css">
   <link rel="stylesheet" href="workbench-triage.css">
+  <link rel="stylesheet" href="workbench-tools.css">
   <link rel="stylesheet" href="icons.css">
   <link rel="stylesheet" href="skins.css">
   <link rel="stylesheet" href="share.css">
@@ -578,6 +579,27 @@
   </form>
 </dialog>
 
+<dialog class="sheet wb-snooze" id="wb-snooze" aria-labelledby="wb-snooze-title">
+  <form method="dialog">
+    <div class="sheet-head"><h3 id="wb-snooze-title">稍后再提醒</h3><button class="btn small ghost" value="cancel">关闭</button></div>
+    <div class="sheet-body" id="wb-snooze-options"></div>
+  </form>
+</dialog>
+
+<dialog class="sheet wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
+  <form>
+    <div class="sheet-head"><h3 id="wb-assistant-title">本页助手</h3><button class="btn small ghost" id="wb-assistant-close" type="button">关闭</button></div>
+    <div class="sheet-body">
+      <p class="sheet-note muted">上下文 · <span id="wb-assistant-source"></span></p>
+      <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
+      <div class="field"><label for="wb-assistant-question">问 Collie</label>
+        <textarea id="wb-assistant-question" rows="3" required></textarea></div>
+    </div>
+    <div class="sheet-foot"><button class="btn ghost" id="wb-assistant-share" type="button">发送摘要</button>
+      <button class="btn primary" id="wb-assistant-send" type="submit">发给 Collie</button></div>
+  </form>
+</dialog>
+
 <!-- ───────────── a workbench module ───────────── -->
 <dialog class="sheet" id="wb-edit" aria-labelledby="wb-edit-title">
   <form method="dialog">
@@ -895,6 +917,9 @@
 <script src="workbench-shell.js"></script>
 <script src="workbench-triage.js"></script>
 <script src="workbench-today.js"></script>
+<script src="workbench-text.js"></script>
+<script src="workbench-readouts.js"></script>
+<script src="workbench-tools.js"></script>
 <script src="workbench-add.js"></script>
 <script src="workbench.js"></script>
 <script src="markdown.js"></script>

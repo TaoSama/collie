@@ -1,0 +1,157 @@
+// Readouts come from existing Collie state and pinned extension Views.
+(() => {
+  const CONCURRENCY = 3;
+  const FRESH_MS = 30_000;
+  const tones = new Set(["ok", "warn", "bad"]);
+  const running = new Set(["starting", "working", "waiting", "compacting"]);
+
+  function dayBounds(now) {
+    const date = new Date(now);
+    date.setHours(0, 0, 0, 0);
+    const from = date.getTime();
+    date.setDate(date.getDate() + 1);
+    return [from, date.getTime()];
+  }
+
+  function metric(label, value, tone, href, linkKey) {
+    return { label, value: String(value), tone, href, linkKey, kind: "metric" };
+  }
+
+  function nativeReadouts(view, id) {
+    const href = "#/wb/" + encodeURIComponent(id);
+    const rows = (view?.sections || []).flatMap((section) => section.rows || []);
+    return rows.flatMap((row) => {
+      const label = typeof row?.label === "string" ? row.label.trim() : "";
+      const value = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
+      const tone = tones.has(row?.tone) ? row.tone : undefined;
+      if (!label || !value || (row.kind !== "metric" && !tone)) return [];
+      return [{ label, value, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
+    });
+  }
+
+  const unreadCount = (inbox) => Array.isArray(inbox?.convs)
+    ? inbox.convs.filter((conv) => !conv.hidden && !conv.muted && conv.unread > 0).length
+    : undefined;
+  const readableView = (m) => m.kind === "extension" && !m.sensitive && m.ext_view?.state === "ready" &&
+    m.ext_view.capabilities?.includes("render");
+
+  function mount({ api, snapshot, onChange, load }) {
+    const native = new Map();
+    let active = null, loadedUnread, loadedTimers, config, poll;
+
+    function project(cfg, state = snapshot?.() || {}) {
+      const now = Date.now();
+      const [from, end] = dayBounds(now);
+      const onDay = (at) => { const ms = Date.parse(at); return ms >= from && ms < end; };
+      const timers = Array.isArray(state.timers) ? state.timers : loadedTimers;
+      const unread = unreadCount(state.inbox) ?? state.inbox?.unread ?? loadedUnread;
+      const fetchedMachines = state.machines?.filter((machine) => typeof machine.online === "boolean");
+      const online = fetchedMachines?.filter((machine) => machine.online).length;
+      const pending = state.pending?.filter((p) => {
+        const review = state.triageReview?.[p.id];
+        return review?.state !== "done" && !(review?.state === "snoozed" && review.at > now);
+      }).length;
+      const errors = state.entries?.filter((entry) =>
+        !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
+      const due = timers?.filter((timer) => timer.enabled && onDay(timer.next_run)).length;
+      const builtin = {
+        "auto:inbox": Number.isFinite(unread) ? metric("未读会话", unread, undefined, "#/auto", "auto:inbox") : null,
+        "auto:timers": due !== undefined ? metric("今日定时", due, undefined, "#/auto", "auto:timers") : null,
+        "auto:events": errors > 0 ? metric("今日错误", errors, "bad", "#/auto", "auto:events") : null,
+        "devices:machines": fetchedMachines?.length
+          ? metric("电脑在线", online + "/" + fetchedMachines.length, online < fetchedMachines.length ? "warn" : undefined,
+            "#/devices", "devices:machines")
+          : null,
+      };
+      const groups = cfg?.groups || [];
+      const groupIDs = new Set(groups.map((group) => group.id));
+      const metrics = Object.create(null), moduleMetrics = Object.create(null);
+      const shortcuts = new Map();
+
+      for (const module of cfg?.modules || []) {
+        const group = groupIDs.has(module.group) ? module.group : groups[0]?.id;
+        const known = module.kind === "link" && Object.hasOwn(builtin, module.url) && builtin[module.url];
+        const readouts = known ? [known] : readableView(module) ? native.get(module.id) || [] : [];
+        if (!readouts.length) continue;
+        moduleMetrics[module.id] = readouts.find((row) => row.tone === "warn" || row.tone === "bad") ||
+          readouts.find((row) => row.kind === "metric") || readouts[0];
+        if (!group) continue;
+        if (known) {
+          if (!shortcuts.has(group)) shortcuts.set(group, new Set());
+          const seen = shortcuts.get(group);
+          if (seen.has(module.url)) continue;
+          seen.add(module.url);
+        }
+        (metrics[group] ||= []).push(...readouts);
+      }
+
+      return {
+        metrics, moduleMetrics, timers,
+        collie: { pending, running: state.workers?.filter((worker) => !worker.ended && running.has(worker.status)).length,
+          context: Number.isFinite(state.router?.context) ? state.router.context : undefined, href: "#/collie" },
+        inbox: { unread },
+      };
+    }
+
+    async function source(name, request) {
+      try {
+        const data = await load(name);
+        if (active !== request) return;
+        if (name === "inbox") loadedUnread = unreadCount(data);
+        else if (Array.isArray(data?.timers)) loadedTimers = data.timers;
+        onChange?.();
+      } catch (err) {
+        if (active === request) console.warn("读取工作台读数失败", name, err);
+      }
+    }
+
+    async function queue(pending, request) {
+      while (active === request && pending.length) {
+        const id = pending.shift();
+        try {
+          const data = await api("/api/wb/" + encodeURIComponent(id) + "/render", { signal: request.controller.signal });
+          if (active === request) {
+            if (data?.state === "ready") native.set(id, nativeReadouts(data.view, id));
+            else native.delete(id);
+          }
+        } catch (err) {
+          if (active === request) { native.delete(id); console.warn("读取模块读数失败", err); }
+        }
+      }
+    }
+
+    function open(cfg) {
+      if (!cfg) return;
+      config = cfg;
+      if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config); }, FRESH_MS);
+      const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
+      const key = JSON.stringify([...ids].sort());
+      const now = Date.now();
+      if (active?.key === key && now - active.started < FRESH_MS) return;
+      active?.controller.abort();
+      for (const id of native.keys()) if (!ids.includes(id)) native.delete(id);
+      const request = active = { key, started: now, controller: new AbortController() };
+      if (load) {
+        void source("inbox", request);
+        void source("timers", request);
+      }
+      if (!ids.length) return;
+      const pending = [...ids];
+      void Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, () => queue(pending, request)))
+        .then(() => { if (active === request) onChange?.(); });
+    }
+
+    function close() {
+      clearInterval(poll);
+      poll = config = undefined;
+      active?.controller.abort();
+      active = null;
+      native.clear();
+      loadedUnread = loadedTimers = undefined;
+    }
+
+    return { open, close, project };
+  }
+
+  window.collieWorkbenchReadouts = { mount };
+})();

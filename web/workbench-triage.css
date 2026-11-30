@@ -20,7 +20,7 @@
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.wb-triage-content { max-width: 680px; padding: 28px clamp(24px, 3.34vw, 48px) 64px; }
+.wb-triage-content { box-sizing: content-box; max-width: 560px; padding: 28px clamp(24px, 3.34vw, 48px) 64px; }
 .wb-triage-back { display: none; }
 .wb-triage-source {
   display: flex;
@@ -42,8 +42,12 @@
 .wb-triage-original:hover { color: var(--wb-ink, var(--fg)); }
 .wb-triage-original svg { width: 13px; height: 13px; }
 .wb-triage h2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   margin: 10px 0 0;
-  font-size: var(--fs-title);
+  font-size: calc(var(--fs-lead) + 4px);
   font-weight: var(--fw-strong);
   line-height: 1.4;
   letter-spacing: var(--ls-title);
@@ -56,13 +60,25 @@
   line-height: calc(var(--lh-ui) + .15);
 }
 .wb-triage-quote > p { white-space: pre-wrap; }
-.wb-triage-quote + .wb-triage-quote { margin-top: 14px; }
-.wb-triage p { margin: 0; }
-.wb-triage p.wb-triage-who {
-  margin-bottom: 3px;
-  color: var(--wb-muted, var(--t-meta));
-  font-size: calc(var(--fs-small) + .5px);
+.wb-triage-quote:not(:has(details[open])) > p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
 }
+.wb-triage-quote summary {
+  width: fit-content;
+  min-height: 28px;
+  padding-block: 4px;
+  color: var(--wb-triage-accent-ink, var(--ok));
+  cursor: pointer;
+  font-size: var(--fs-small);
+  list-style: none;
+}
+.wb-triage-quote summary::-webkit-details-marker,
+.wb-triage-quote details[open] .wb-triage-expand,
+.wb-triage-quote details:not([open]) .wb-triage-collapse { display: none; }
+.wb-triage p { margin: 0; }
 .wb-triage-judgment { margin-top: 30px; }
 .wb-triage :is(h3, label) {
   display: flex;
@@ -93,24 +109,11 @@
   line-height: calc(var(--lh-ui) + .1);
   resize: vertical;
 }
-.wb-triage-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin: 16px 0 0;
-  padding: 0;
-  list-style: none;
-}
-.wb-triage-options li {
-  padding: 5px 12px;
-  border: var(--bw) solid var(--wb-line-strong, var(--line-2));
-  border-radius: calc(7px * var(--round));
-  color: var(--wb-secondary, var(--t-secondary));
-  font-size: var(--fs-meta);
-}
-.wb-triage-actions { display: flex; margin-top: 28px; }
+.wb-triage-options { margin: 0; padding-inline-start: 1em; }
+.wb-triage-actions { display: flex; align-items: center; gap: 4px; margin-top: 28px; }
+.wb-triage-actions-spacer { flex: 1; }
+.wb-triage-actions .btn { min-width: 0; height: 32px; padding-inline: 12px; }
 .wb-triage-actions .btn.primary {
-  height: 32px;
   border: 0;
   border-radius: calc(7px * var(--round));
   background: var(--wb-triage-accent, var(--ok));
@@ -134,7 +137,8 @@
   line-height: calc(var(--lh-ui) + .05);
 }
 .wb-triage-fact + .wb-triage-fact { border-top: var(--bw) solid var(--wb-line, var(--line)); }
-.wb-triage-fact dt, .wb-triage-fact small { color: var(--wb-muted, var(--t-meta)); font-size: var(--fs-small); }
+.wb-triage-context > .wb-triage-fact + dl { border-top: var(--bw) solid var(--wb-line, var(--line)); }
+.wb-triage-fact dt, .wb-triage-fact small, .wb-triage-fact > span { color: var(--wb-muted, var(--t-meta)); font-size: var(--fs-small); }
 .wb-triage-fact dd { margin: 0; }
 .wb-triage-fact small { margin-inline-start: 6px; }
 
@@ -146,12 +150,18 @@
     inset: 0;
   }
   .wb-triage-content {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
     max-width: none;
-    padding: calc(12px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
-      calc(92px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+    min-height: 100%;
+    --wb-triage-left: max(20px, env(safe-area-inset-left));
+    --wb-triage-right: max(20px, env(safe-area-inset-right));
+    padding: calc(12px + env(safe-area-inset-top)) var(--wb-triage-right) 0 var(--wb-triage-left);
   }
   .wb-triage-back {
     display: inline-flex;
+    align-self: flex-start;
     min-height: 44px;
     align-items: center;
     gap: 4px;
@@ -161,15 +171,20 @@
     text-decoration: none;
   }
   .wb-triage-original { display: none; }
+  .wb-triage-quote summary { min-height: 44px; padding-block: 12px; }
   .wb-triage-draft textarea { font-size: max(16px, var(--fs-body)); }
+  .wb-triage-context { padding-bottom: 16px; }
   .wb-triage-actions {
-    position: fixed;
-    inset: auto 0 0;
+    order: 1;
+    position: sticky;
+    bottom: 0;
     z-index: 3;
-    margin: 0;
-    padding: 12px max(16px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    min-height: 45px;
+    margin: auto calc(-1 * var(--wb-triage-right)) 0 calc(-1 * var(--wb-triage-left));
+    padding: 6px var(--wb-triage-right) 6px var(--wb-triage-left);
     border-top: var(--bw) solid var(--wb-line, var(--line));
     background: var(--wb-triage-bg, var(--bg));
   }
-  .wb-triage-actions .btn.primary { flex: 1; height: 44px; }
+  .wb-triage-actions .btn { position: relative; padding-inline: 8px; }
+  .wb-triage-actions .btn::after { content: ""; position: absolute; inset: -6px 0; }
 }

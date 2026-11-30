@@ -88,13 +88,32 @@
     const href = (m) => (m.kind === "link" ? "#/" + (LINKS[m.url]?.[0] || "collie") : "#/wb/" + encodeURIComponent(m.id));
     const linkAttr = (m) => (m.kind === "link" ? ` data-wb-link="${esc(m.url)}"` : "");
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
-    const snapshot = app.agenda || (() => ({}));
-    const agenda = window.collieWorkbenchToday.mount({ api, esc, ico, snapshot, arrange, href, linkAttr });
+    const rawSnapshot = app.agenda || (() => ({}));
+    const readouts = window.collieWorkbenchReadouts.mount({
+      api, snapshot: rawSnapshot, load: app.load, onChange: () => { if (cfg) render(); },
+    });
+    const snapshot = () => {
+      const state = { ...rawSnapshot(), triageReview: review.state() };
+      return { ...state, ...readouts.project(cfg, state) };
+    };
+    const agendaAPI = (path, options) => path === "/api/super/timers" && app.load ? app.load("timers") : api(path, options);
+    const agenda = window.collieWorkbenchToday.mount({ api: agendaAPI, esc, ico, snapshot, arrange, href, linkAttr });
+    const review = window.collieWorkbenchTools.mount({
+      api, $, esc, toast, ask, busy, storage: app.review, item: (id) => agenda.item(id),
+      module: () => mod(cur), active: (id) => id === detailID(), goHome, refresh: refreshAgenda,
+      read: async (id) => (await api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`)).text,
+      send: (m, text, question) => api("/api/super/say", { body: {
+        text: (question ? question + "\n\n" : "") + `来自工作台「${m.title}」的数据：\n\n${text}`,
+      } }),
+      confirm: views.confirm,
+    });
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
     const onAgenda = () => !cur || !!detailID();
     function updateShell(m) {
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
-      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount() });
+      const data = snapshot();
+      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount(),
+        inboxCount: data.inbox?.unread, moduleMetrics: data.moduleMetrics });
     }
 
     // The hub issues an enter ticket for each iframe or tab it signs in.
@@ -126,15 +145,19 @@
         agenda.show(main, cfg, detailID());
         return;
       }
-      const key = m ? JSON.stringify(m) : cur + ":" + JSON.stringify(cfg);
+      const data = m ? null : snapshot();
+      const overview = cur === "_/modules" || cur === "_/overview";
+      const key = m ? JSON.stringify(m) : JSON.stringify([cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie]);
       if (main._key === key) return;
+      const keepScroll = main._wbPage === cur;
       unmountView();
       main._key = key;
-      main.scrollTop = 0;
+      main._wbPage = cur;
+      if (!keepScroll) main.scrollTop = 0;
       if (m?.kind === "extension") {
         views.showExtension(m, main, prefetched);
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur);
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data);
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
       }
     }
@@ -148,6 +171,7 @@
     async function open(id) {
       if (switcher.open) switcher.close();
       add.close();
+      review.close();
       cur = id || "";
       const mine = ++seq;
       coldView?.controller.abort();
@@ -167,6 +191,8 @@
         const next = await api("/api/wb");
         if (mine === seq) {
           cfg = next;
+          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg);
+          else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();
           render(use ? prefetched : null);
@@ -180,13 +206,16 @@
     }
     function close() {
       seq++;
+      cur = "";
       coldView?.controller.abort();
       coldView = null;
       if (switcher.open) switcher.close();
       add.close();
+      review.close();
+      readouts.close();
       unmountView();
       const main = $("#wb-main");
-      main.innerHTML = ""; main._key = "";
+      main.innerHTML = ""; main._key = ""; main._wbPage = "";
     }
 
     async function save(next, purge = [], redraw = true) {
@@ -367,28 +396,6 @@
       await save(next);
     }
 
-    async function sendToCollie() {
-      const m = mod(cur);
-      if (!m) return;
-      const opened = seq;
-      try {
-        const r = await api(`/api/super/wb/read/${encodeURIComponent(m.id)}?human=1`);
-        if (m.kind === "extension") {
-          if (opened !== seq) return;
-          const confirmed = await views.confirm("发送摘要给 Collie？", r.text, "发送摘要");
-          if (opened !== seq) return;
-          if (!confirmed) {
-            const menu = $("#v-wb .wb-mobile-tools");
-            if (menu?.getClientRects().length) menu.querySelector("summary").focus();
-            else $("#v-wb [data-wb-send]")?.focus();
-            return;
-          }
-        }
-        await api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${r.text}` } });
-        toast("已发给 Collie");
-      } catch (err) { toast(err.message, "attn"); }
-    }
-
     const guard = (fn) => async (...a) => {
       try { await fn(...a); } catch (err) {
         if (dlg.open) $("#wb-edit-error").textContent = err.message;
@@ -404,6 +411,9 @@
       }
       const addModule = e.target.closest("[data-wb-add-module]");
       if (addModule) { add.open(addModule.dataset.wbGroupTarget); return; }
+      const triage = e.target.closest("[data-wb-triage-action]");
+      if (triage) { guard(review.handleReview)(triage); return; }
+      if (e.target.closest("[data-wb-assist]")) { guard(review.openAssistant)(); return; }
       const action = e.target.closest("[data-wb-action]");
       if (action) { views.action(action); return; }
       if (switcher.open && e.target.closest("a")) switcher.close();
@@ -422,7 +432,7 @@
       else if (t.dataset.wbEdit) editModule(mod(t.dataset.wbEdit));
       else if (t.dataset.wbGroup) guard(groupMenu)(t.dataset.wbGroup);
       else if (t.hasAttribute("data-wb-newgroup")) guard(newGroup)();
-      else if (t.hasAttribute("data-wb-send")) sendToCollie();
+      else if (t.hasAttribute("data-wb-send")) guard(review.sendCurrent)();
       else if (t.hasAttribute("data-wb-open")) { const m = mod(cur); if (m) openTab(m); }
       else if (t.hasAttribute("data-wb-reload")) {
         if (mod(cur)?.kind === "extension") views.reload();
@@ -434,23 +444,7 @@
       if (e.target === switcher) switcher.close();
       else handleClick(e);
     });
-    switcher.addEventListener("input", (e) => {
-      if (e.target.id !== "wb-module-query") return;
-      const query = e.target.value.trim().toLocaleLowerCase();
-      const results = [...switcher.querySelectorAll("[data-wb-search-result]")];
-      for (const result of results) result.hidden = !result.dataset.wbSearchResult.toLocaleLowerCase().includes(query);
-      for (const group of switcher.querySelectorAll("[data-wb-search-group]")) {
-        group.hidden = !group.querySelector("[data-wb-search-result]:not([hidden])");
-      }
-      switcher.querySelector("[data-wb-search-empty]").hidden = results.some((result) => !result.hidden);
-    });
-    switcher.addEventListener("keydown", (e) => {
-      if (e.target.id !== "wb-module-query" || e.isComposing || e.keyCode === 229 || !["Enter", "ArrowDown"].includes(e.key)) return;
-      e.preventDefault();
-      const first = switcher.querySelector("[data-wb-search-result]:not([hidden])");
-      if (e.key === "Enter") first?.click();
-      else first?.focus();
-    });
+    window.collieWorkbenchTools.bindSearch(switcher);
     dlg.addEventListener("cancel", (e) => { if (submitting) e.preventDefault(); });
     dlg.addEventListener("click", (e) => {
       if (submitting) return;
@@ -492,6 +486,7 @@
     function refreshAgenda() {
       layout.updateTodayCount(agenda.pendingCount());
       if (onAgenda()) agenda.refresh();
+      else if (cfg && (cur === "_/modules" || cur === "_/overview")) render();
     }
     return { open, close, reset, current: () => cur, refreshAgenda };
   }

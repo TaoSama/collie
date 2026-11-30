@@ -75,7 +75,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -298,7 +298,7 @@ test("workbench separates domain overview from module settings and keeps all con
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const wb = mctx.window.collieWorkbench.mount({
@@ -313,10 +313,11 @@ test("workbench separates domain overview from module settings and keeps all con
   });
   await wb.open("");
   assert.match(nodes["#wb-main"].innerHTML, /wb-agenda-timeline/);
-  assert.match(nodes["#wb-main"].innerHTML, /快照失败/);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
 
   await wb.open("_/modules");
-  assert.match(nodes["#wb-main"].innerHTML, /wb-glance-stats/);
+  assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /wb-glance-stats/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
 
   await wb.open("_/settings");
