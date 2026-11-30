@@ -1295,11 +1295,27 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 }
 .cbox:focus-within { border-color: var(--composer-focus); }
 .composer.drop .cbox { border-color: var(--accent); border-style: dashed; }
+.composer textarea, .composer-link-preview {
+  font-size: var(--fs-body); line-height: var(--lh-ui); padding: 12px 16px 4px;
+}
 .composer textarea {
-  resize: none; max-height: calc(var(--vh) * .4); min-height: 44px; font-size: var(--fs-body); line-height: var(--lh-ui); padding: 12px 16px 4px;
+  resize: none; max-height: calc(var(--vh) * .4); min-height: 44px;
   border: 0; border-radius: calc(18px * var(--round)); background: transparent; box-shadow: none; outline: none;
 }
 .composer textarea:hover, .composer textarea:focus { border-color: transparent; box-shadow: none; }
+.composer-editor { position: relative; }
+.composer-editor textarea { display: block; position: relative; }
+.composer-editor textarea, .composer-link-preview { white-space: pre-wrap; overflow-wrap: break-word; }
+.composer-link-preview {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+}
+.composer-link-preview span { color: var(--info); text-decoration: underline; text-underline-offset: 2px; }
+@media (forced-colors: none) {
+  .composer-editor:not(.is-composing) .composer-link-preview:not([hidden]) + textarea { color: transparent; caret-color: var(--fg); }
+  .composer-editor textarea::selection { color: var(--fg); }
+}
+.composer-editor.is-composing .composer-link-preview { visibility: hidden; }
+@media (forced-colors: active) { .composer-link-preview { display: none; } }
 .cbar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 8px; }
 .cbar .spacer { flex: 1; }
 /* The dispatch chips scroll sideways on narrow screens; send stays put. */
@@ -1768,7 +1784,7 @@ a.foot-status:hover, a.foot-status.active { background: var(--bg-3); }
 
 :root[data-text="small"] { --msg-fs: calc(var(--fs-msg) - 1px); --msg-fs-m: calc(var(--fs-msg-m) - 1px); }
 :root[data-text="large"] { --msg-fs: calc(var(--fs-msg) + 2px); --msg-fs-m: calc(var(--fs-msg-m) + 1.5px); }
-:root[data-text="large"] .composer textarea { font-size: var(--fs-lead); }
+:root[data-text="large"] .composer :is(textarea, .composer-link-preview) { font-size: var(--fs-lead); }
 
 /* preferences */
 .prefs { max-width: 680px; }
@@ -2293,7 +2309,7 @@ select.picked { display: none; }
 
 @media (pointer: coarse) {
   /* Below 16px, iOS zooms the page in on focus. */
-  input:where(:not([type=checkbox], [type=radio])), .policy input[data-f=source], textarea, select, .composer textarea { font-size: var(--fs-lead); }
+  input:where(:not([type=checkbox], [type=radio])), .policy input[data-f=source], textarea, select, .composer textarea, .composer-link-preview { font-size: var(--fs-lead); }
   input:where(:not([type=checkbox], [type=radio])), select, .pick:not(.chip), .btn.small, .seg, .chip-btn, .tm-days button, .machine-pick button, .dir .icon-btn { height: 36px; }
   .tm-days button, .dir .icon-btn { width: 36px; }
   .seg button { height: 32px; }

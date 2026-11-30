@@ -39,7 +39,7 @@
   const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
   // An Enter or Escape that belongs to the input method, not the page.
   const composing = (e) => e.isComposing || e.keyCode === 229;
-  const { createRenderer, esc, unesc, inboxLink, replaceBareLinks } = window.collieMarkdown;
+  const { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs } = window.collieMarkdown;
   const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
   // Start a one-shot animation class again, even if it is still on.
@@ -3936,6 +3936,7 @@
     if (ev.key === "Escape" && pendingOpen && !document.querySelector("dialog[open]")) { pendingOpen = false; renderPendingBar(); }
   });
 
+  bindComposerLinkPreview($("#super-input"));
   bindComposer($("#super-composer"), $("#super-input"), async (draft, ready, owner, hasFiles) => {
     const re = owner.reply;
     owner.reply = null;
@@ -12130,10 +12131,43 @@
   });
   $("#keys").addEventListener("mousedown", (e) => e.preventDefault());
 
+  function bindComposerLinkPreview(input) {
+    const editor = input.parentElement;
+    const preview = $(".composer-link-preview", editor);
+    const syncScroll = () => {
+      if (preview.hidden) return;
+      preview.style.width = input.clientWidth + "px";
+      preview.scrollTop = input.scrollTop;
+      preview.scrollLeft = input.scrollLeft;
+    };
+    let previous;
+    input._drawLinkPreview = () => {
+      if (input.value !== previous) {
+        previous = input.value;
+        let hasLink = false;
+        const html = replaceBareURLs(esc(previous), (url) => {
+          hasLink = true;
+          return `<span>${esc(url)}</span>`;
+        });
+        preview.hidden = !hasLink;
+        if (hasLink) preview.innerHTML = html + (previous.endsWith("\n") ? "\u200b" : "");
+      }
+      syncScroll();
+    };
+    input.addEventListener("scroll", syncScroll);
+    input.addEventListener("compositionstart", () => editor.classList.add("is-composing"));
+    input.addEventListener("compositionend", () => {
+      editor.classList.remove("is-composing");
+      input._drawLinkPreview();
+    });
+    new ResizeObserver(syncScroll).observe(input);
+  }
+
   // Sizing a box from scratch (height auto, then measure) lays out the whole
   // page around it. Typing that stays within the lines it has, or grows
   // past the cap, needs none of that; only text that overflows or went away.
   function grow(el) {
+    el._drawLinkPreview?.();
     const max = (window.visualViewport?.height || innerHeight) * (shortMQ.matches ? 0.25 : 0.4), len = el.value.length, longer = len >= (el._len ?? 0);
     el._len = len;
     if (longer && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= Math.floor(max))) return;
