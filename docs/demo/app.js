@@ -2880,11 +2880,7 @@
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
     $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
-    const switchAgent = $('[data-router-picker="switch"]');
-    const waitingToSwitch = !!r.switch_to && !r.handover;
-    switchAgent.hidden = waitingToSwitch;
-    switchAgent.disabled = !!r.switch_to;
-    $('[data-act="router-cancel-switch"]').hidden = !waitingToSwitch;
+    $('[data-router-picker="switch"]').disabled = !!r.switch_to;
     // Where it runs, once there is more than one computer to run on.
     const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
@@ -3032,12 +3028,14 @@
           const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = receiptHTML(e);
-          if (e === routerError) {
-            recoveryShown = true;
-            html += `<div class="event error">${contents}<div>${text}${routerRecoveryActions(true)}</div></div>`;
-          } else if (receipt) {
+          if (e === routerError || receipt) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
-            html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
+            if (e === routerError) {
+              recoveryShown = true;
+              html += `<div class="event error">${contents}<div>${topic}${workerState}${receipt}${routerRecoveryActions(true)}</div></div>`;
+            } else {
+              html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
+            }
           } else {
             html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}">${contents}${text}${workerState}</${tag.split(" ")[0]}>`;
           }
@@ -5278,7 +5276,6 @@
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!followAlias(modelSel, a, info)) {
-      modelSel._pick?.removeAttribute("title");
       const html = `<option value="" data-sub="${esc(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
         + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("")
         + `<option value="__custom" data-sub="输入列表里没有的模型名">其他…</option>`;
@@ -5287,16 +5284,13 @@
       syncPick(modelSel);
     }
     const fillEffort = () => {
-      const id = a ? aliasRuns(a) || info.default : modelSel.value;
-      const m = list.find((x) => x.id === id);
-      const pinnedEffort = a && kindSel.value === "antigravity" && MODEL_LEVEL.test(id);
-      const effs = pinnedEffort ? [] : effortsOf(info, m);
+      const m = list.find((x) => x.id === (a ? aliasRuns(a) : modelSel.value));
+      const effs = effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
-      syncPick(effSel);
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5338,14 +5332,14 @@
     });
   }
   const formMachine = (form, who) => (form[who + "_machine"] ? form[who + "_machine"].value : "");
-  async function fillAliases(form, who, all = null, machineChanged = false) {
+  async function fillAliases(form, who, all = null) {
     const sel = form[who + "_alias"], machine = formMachine(form, who);
     const kind = form[who + "_kind"].value;
     const want = sel.dataset.value ?? sel.value;
     all ??= await aliasesOn(machine);
     if (machine !== formMachine(form, who) || kind !== form[who + "_kind"].value) return;
     const list = aliasesOfKind(all, kind);
-    const selection = machineChanged && !list.some((a) => a.name === want) ? "" : keptAlias(all, list, want);
+    const selection = keptAlias(all, list, want);
     sel.innerHTML = aliasOpts(list, selection);
     delete sel.dataset.value;
     syncPick(sel);
@@ -5360,7 +5354,7 @@
     for (const who of ["router", "worker"]) bindAgentSettings(form, who);
     renderAliasList();
   }
-  function bindAgentSettings(form, who, { loading, onError } = {}) {
+  function bindAgentSettings(form, who, { loading, onError, prepareKind } = {}) {
     const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,
       [who + "_effort"]: effort, [who + "_machine"]: machine } = form.elements;
     let generation = 0;
@@ -5370,6 +5364,10 @@
       model._seq = (model._seq || 0) + 1;
       loading?.(true);
       try {
+        if (prepareKind?.(kind, device)) {
+          alias.dataset.value = "";
+          model.dataset.value = effort.dataset.value = "";
+        }
         const info = await loadAliases(false, field === "machine" || (!field && !!loading));
         if (generation !== current || !kind.isConnected) return;
         const all = info.machines.find((m) => m.id === device)?.aliases || [];
@@ -5383,8 +5381,8 @@
             effort.dataset.value = a.effort || "";
           }
           showRouterArgs(form);
-        } else if (await fillAliases(form, who, all, field === "machine") && field === "machine") {
-          effort.dataset.value = "";
+        } else {
+          await fillAliases(form, who, all);
         }
         if (generation === current && kind.isConnected) await fillModels(form, who);
       } catch (err) {
@@ -13096,26 +13094,38 @@
     if (routerPickerOpener?.isConnected) routerPickerOpener.focus({ preventScroll: true });
   });
 
+  function prepareRouterKind(select, machine) {
+    const device = state.machines?.find((m) => m.id === machine);
+    for (const option of select.options) {
+      const note = device && !machineUp(device) ? "电脑离线"
+        : Array.isArray(device?.agents) && !device.agents.includes(shortKind(option.value)) ? "未安装" : "";
+      option.disabled = !!note;
+      option.dataset.sub = note;
+    }
+    const before = select.value;
+    if (select.selectedOptions[0]?.disabled) {
+      const firstAvailable = [...select.options].find((option) => !option.disabled);
+      if (firstAvailable) select.value = firstAvailable.value;
+    }
+    syncPick(select);
+    return select.value !== before;
+  }
+
   async function openRouterPicker(opener) {
     if (routerPicker.open || routerPickerSubmitting) return;
     const mode = opener.dataset.routerPicker;
     routerPickerOpener = mode === "switch" ? $('[data-menu="collie-menu"]') : opener;
     const router = sup.router || {};
     const currentMachine = router.machine || "";
-    let currentKind = shortKind(router.kind || "claude");
-    const available = state.machines?.find((m) => m.id === currentMachine)?.agents;
-    if (!router.alive && Array.isArray(available) && !available.includes(currentKind)) {
-      currentKind = AGENT_KINDS.find(([kind]) => available.includes(kind))?.[0] || currentKind;
-    }
-    const keep = currentKind === shortKind(router.kind || "claude");
+    const currentKind = aliasKind(shortKind(router.kind || "claude"));
     const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
     $("#router-picker-title").textContent = title;
     $("#router-picker-note").textContent = router.alive
       ? "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。"
       : "Collie 会按所选选项启动，并读取已有的记忆。";
     $("#router-picker-fields").innerHTML = `
-      ${agentKindHTML("router", aliasKind(currentKind), "Collie 自己用的 agent")}
-      ${modelPick("router", keep && router.launch_model, keep && router.launch_effort, keep && router.alias)}
+      ${agentKindHTML("router", currentKind, "Collie 自己用的 agent")}
+      ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
       ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${esc(currentMachine)}">`}`;
     $$("#router-picker-fields select").forEach(enhance);
     routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
@@ -13124,10 +13134,12 @@
     showError("");
     routerPickerGo.disabled = true;
     routerPicker.showModal();
+    const kind = routerPickerForm.elements.router_kind;
     await bindAgentSettings(routerPickerForm, "router", {
+      prepareKind: prepareRouterKind,
       loading(active) {
         if (active) showError("");
-        routerPickerGo.disabled = active || routerPickerSubmitting;
+        routerPickerGo.disabled = active || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled;
       },
       onError: (err) => showError(err.message),
     });
@@ -13191,7 +13203,6 @@
         const p = routerPane();
         if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast("Collie 还在休眠；发一条消息就会唤醒它");
       }
-      if (act === "router-cancel-switch") await api("/api/super/router/cancel-switch", { body: {} });
       if (act === "router-restart") {
         if (!(await ask({ title: "重启 Collie？", text: "它会读自己的记忆恢复上下文，排队的消息不会丢。", ok: "重启" }))) return;
         await api("/api/super/router/restart", { method: "POST", body: {} });

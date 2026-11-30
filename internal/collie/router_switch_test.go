@@ -125,7 +125,6 @@ func TestRouterSwitchHandover(t *testing.T) {
 		{name: "waiting expires while offline", action: "queue timeout", wantCancel: "等待交接超时"},
 		{name: "handover expires while offline", action: "handover timeout", wantPrompt: true, wantCancel: "没有等到原会话"},
 		{name: "prompt rejected", action: "prompt error", wantPrompt: true, wantCancel: "无法把交接请求"},
-		{name: "waiting can be cancelled", action: "cancel", wantCancel: "已取消等待交接"},
 		{name: "restart cannot interrupt switch", action: "restart"},
 	}
 	for _, tc := range tests {
@@ -165,12 +164,6 @@ func TestRouterSwitchHandover(t *testing.T) {
 			case "queue timeout":
 				target.requestedAt = time.Now().Add(-routerSwitchWait)
 				sp.checkHandover(ctx, nil, nil, true)
-			case "cancel":
-				w := httptest.NewRecorder()
-				sp.s.superCancelAgentSwitch(w, httptest.NewRequest(http.MethodPost, "/", nil))
-				if w.Code != http.StatusOK {
-					t.Fatalf("cancel = %d", w.Code)
-				}
 			case "restart":
 				w := httptest.NewRecorder()
 				sp.s.superRestartRouter(w, httptest.NewRequest(http.MethodPost, "/", nil))
@@ -198,11 +191,6 @@ func TestRouterSwitchHandover(t *testing.T) {
 					if sp.handover == nil || sp.routerSwitch != &target {
 						t.Fatal("a missing list response cancelled the handover")
 					}
-				}
-				w := httptest.NewRecorder()
-				sp.s.superCancelAgentSwitch(w, httptest.NewRequest(http.MethodPost, "/", nil))
-				if w.Code != http.StatusConflict {
-					t.Fatalf("cancel after prompt = %d", w.Code)
 				}
 				if tc.wantFailure {
 					f.createError = &HerdrError{Code: "test_start_failed", Message: "test launch failed"}
