@@ -789,7 +789,9 @@
   const wbOn = () => sup.workbench !== false;
   function applyWorkbench() {
     $("#nav-wb").hidden = !wbOn();
-    if (!wbOn() && view === "wb") location.hash = narrow() ? "" : "#/collie";
+    if (view !== "wb") return;
+    if (wbOn()) workbench.refreshAgenda();
+    else location.hash = narrow() ? "" : "#/collie";
   }
 
   function normSup(s) {
@@ -1159,9 +1161,9 @@
   }
   function goWbHome(forceReplace = false, fromModule = false) {
     const prev = prevHistoryHash();
-    const list = "#/wb/_/modules", settings = "#/wb/_/settings";
+    const list = "#/wb/_/modules";
     const home = "#/wb";
-    const previousParent = prev === home || prev === list || prev === settings;
+    const previousParent = [home, list, "#/wb/_/overview", "#/wb/_/settings"].includes(prev);
     const parent = fromModule ? (previousParent ? prev : list) : home;
     if (normHash(location.hash) === parent) return;
     if (!forceReplace && navCur > 0 && prev === parent) {
@@ -1247,7 +1249,7 @@
       let dest = "#/collie";
       if (!booted && !h) {
         const last = store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!find(decodeURIComponent(last.slice(4))) : /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|settings)))?)$/.test(last) && (wbOn() || !last.startsWith("#/wb"));
+        const ok = last.startsWith("#/p/") ? !!find(decodeURIComponent(last.slice(4))) : /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|item\/[a-z0-9-]+)))?)$/.test(last) && (wbOn() || !last.startsWith("#/wb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -7856,6 +7858,14 @@
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
     api, toast, esc, ask, busy, goHome: goWbHome,
+    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers }),
+    exit() {
+      // On mobile the Collie tab returns to the app. Keep the session list
+      // immediately below the conversation for its header Back button.
+      if (narrow() && prevHistoryHash() === "#/") { replaceHash("#/collie"); route(); return; }
+      if (narrow()) replaceHash("#/");
+      location.hash = "#/collie";
+    },
     openLink([v, tab]) {
       if (v === "auto") { autoTab = tab; store.set("autoTab", tab); }
       if (v === "devices") { devTab = tab; store.set("devTab", tab); }

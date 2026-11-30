@@ -41,16 +41,29 @@
         ${trendHTML(row.trend)}</div>`;
     }
 
-    function viewHTML(title, view, ready, announce, report) {
+    function viewHTML(m, view, ready, announce, report) {
       const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
         ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
         ${(sec.rows || []).map((row) => rowHTML(row, ready)).join("")}</section>`).join("");
+      const source = [m.ext_view?.name || m.extension, m.ext_view?.machine && "运行在 " + m.ext_view.machine]
+        .filter(Boolean).map(esc);
+      if (view?.updated_at) {
+        const at = new Date(view.updated_at);
+        if (Number.isFinite(at.getTime())) {
+          const full = at.toLocaleString();
+          const display = at.toDateString() === new Date().toDateString()
+            ? at.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+            : full;
+          source.push(`数据时间 <time datetime="${esc(view.updated_at)}" title="${esc(full)}">${esc(display)}</time>`);
+        }
+      }
       return `<div class="wb-ext">
-        ${title ? `<h1 class="wb-ext-title">${esc(title)}</h1>` : ""}
-        ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
+        ${m.title ? `<h1 class="wb-ext-title">${esc(m.title)}</h1>` : ""}
         <div class="wb-ext-status" role="status">
-        <span class="wb-action-result" ${report ? "" : "hidden"}>${esc(report)}</span><span>${esc(announce)}</span>
-        ${view?.updated_at ? `<span class="muted">数据时间 · ${esc(new Date(view.updated_at).toLocaleString())}</span>` : ""}</div>
+          ${source.length ? `<span class="wb-ext-source">${source.join(" · ")}</span>` : ""}
+          <span>${esc(announce)}</span><span class="wb-action-result" ${report ? "" : "hidden"}>${esc(report)}</span>
+        </div>
+        ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
         ${sections}</div>`;
     }
 
@@ -100,7 +113,7 @@
     }
 
     function draw(entry, view, ready, status) {
-      const html = viewHTML(entry.m.title, view, ready, status, entry.report);
+      const html = viewHTML(entry.m, view, ready, status, entry.report);
       if (entry.html === html) return;
       const focus = entry.main.contains(document.activeElement) && document.activeElement.dataset.wbAction;
       entry.html = html;
@@ -168,7 +181,20 @@
     }
 
     function frameHTML(m, sandbox, allow) {
+      let address;
+      try {
+        const url = new URL(m.url);
+        address = url.host + (url.pathname === "/" ? "" : url.pathname);
+      } catch (err) {
+        if (!(err instanceof TypeError)) throw err;
+        address = "网页地址不可用";
+      }
       return `<div class="wb-frame-page">
+        <div class="wb-webbar">
+          <span class="wb-webbar-address" title="${esc(address)}">${esc(address)}</span>
+          <span class="wb-webbar-login">· 嵌入 · ${m.hub_login ? "由 hub 保管登录" : "用浏览器自己的登录"}</span>
+          ${m.feed ? `<button type="button" class="btn small ghost" data-wb-send>${ico("sparkles")}把这页交给 Collie</button>` : ""}
+        </div>
         <div class="wb-frame-area">
           <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
           <div class="wb-link-card wb-frame-fallback" hidden>

@@ -1,0 +1,175 @@
+.wb-agenda.is-detail {
+  grid-template-columns: clamp(260px, 35%, 420px) minmax(0, 1fr);
+  background: var(--wb-triage-bg, var(--bg));
+}
+.wb-agenda.is-detail .wb-agenda-scroll {
+  border-inline-end: var(--bw) solid var(--wb-line, var(--line));
+  background: var(--wb-today-bg, var(--bg));
+}
+.wb-agenda.is-detail .wb-agenda-page { padding-inline: clamp(18px, 2.2vw, 30px); }
+.wb-agenda.is-detail .wb-agenda-head { flex-wrap: wrap; }
+.wb-agenda.is-detail .wb-agenda-glance { display: none; }
+.wb-triage {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--wb-triage-bg, var(--bg));
+  color: var(--wb-ink, var(--fg));
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+.wb-triage-content { max-width: 680px; padding: 28px clamp(24px, 3.34vw, 48px) 64px; }
+.wb-triage-back { display: none; }
+.wb-triage-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  color: var(--wb-muted, var(--t-meta));
+  font-size: calc(var(--fs-small) + .5px);
+}
+.wb-triage-source > svg { width: 16px; height: 16px; }
+.wb-triage-sep { opacity: .6; }
+.wb-triage-original {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  text-decoration: none;
+}
+.wb-triage-original:hover { color: var(--wb-ink, var(--fg)); }
+.wb-triage-original svg { width: 13px; height: 13px; }
+.wb-triage h2 {
+  margin: 10px 0 0;
+  font-size: var(--fs-title);
+  font-weight: var(--fw-strong);
+  line-height: 1.4;
+  letter-spacing: var(--ls-title);
+}
+.wb-triage-quote {
+  margin: 22px 0 0;
+  padding-inline-start: 14px;
+  border-inline-start: 2px solid var(--wb-line-strong, var(--line-2));
+  font-size: calc(var(--fs-body) + 1px);
+  line-height: calc(var(--lh-ui) + .15);
+}
+.wb-triage-quote > p { white-space: pre-wrap; }
+.wb-triage-quote + .wb-triage-quote { margin-top: 14px; }
+.wb-triage p { margin: 0; }
+.wb-triage p.wb-triage-who {
+  margin-bottom: 3px;
+  color: var(--wb-muted, var(--t-meta));
+  font-size: calc(var(--fs-small) + .5px);
+}
+.wb-triage-judgment { margin-top: 30px; }
+.wb-triage :is(h3, label) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  color: var(--wb-muted, var(--t-meta));
+  font-size: calc(var(--fs-small) - .5px);
+  font-weight: var(--fw-normal);
+  letter-spacing: .02em;
+}
+.wb-triage h3 svg { width: 13px; height: 13px; color: var(--wb-triage-accent-ink, var(--ok)); }
+.wb-triage-judgment p {
+  color: var(--wb-secondary, var(--t-secondary));
+  line-height: calc(var(--lh-ui) + .15);
+  white-space: pre-wrap;
+}
+.wb-triage-draft { margin-top: 22px; }
+.wb-triage-draft textarea {
+  display: block;
+  width: 100%;
+  min-height: 92px;
+  padding: 12px 14px;
+  border: var(--bw) solid var(--wb-line-strong, var(--line-2));
+  border-radius: calc(8px * var(--round));
+  background: var(--bg);
+  font-size: calc(var(--fs-body) + .5px);
+  line-height: calc(var(--lh-ui) + .1);
+  resize: vertical;
+}
+.wb-triage-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.wb-triage-options li {
+  padding: 5px 12px;
+  border: var(--bw) solid var(--wb-line-strong, var(--line-2));
+  border-radius: calc(7px * var(--round));
+  color: var(--wb-secondary, var(--t-secondary));
+  font-size: var(--fs-meta);
+}
+.wb-triage-actions { display: flex; margin-top: 28px; }
+.wb-triage-actions .btn.primary {
+  height: 32px;
+  border: 0;
+  border-radius: calc(7px * var(--round));
+  background: var(--wb-triage-accent, var(--ok));
+  color: var(--bg);
+  text-decoration: none;
+}
+.wb-triage-actions .btn.primary:hover { background: var(--wb-triage-accent-ink, var(--ok)); opacity: 1; }
+.wb-triage-context {
+  margin-top: 44px;
+  padding-top: 22px;
+  border-top: var(--bw) solid var(--wb-line, var(--line));
+}
+.wb-triage-context dl { margin: 0; }
+.wb-triage-fact {
+  display: grid;
+  grid-template-columns: minmax(54px, 96px) minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 9px;
+  color: var(--wb-secondary, var(--t-secondary));
+  font-size: var(--fs-meta);
+  line-height: calc(var(--lh-ui) + .05);
+}
+.wb-triage-fact + .wb-triage-fact { border-top: var(--bw) solid var(--wb-line, var(--line)); }
+.wb-triage-fact dt, .wb-triage-fact small { color: var(--wb-muted, var(--t-meta)); font-size: var(--fs-small); }
+.wb-triage-fact dd { margin: 0; }
+.wb-triage-fact small { margin-inline-start: 6px; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .wb-agenda.is-detail { grid-template-columns: minmax(0, 1fr); }
+  .wb-agenda.is-detail .wb-agenda-scroll { visibility: hidden; }
+  .wb-triage {
+    position: absolute;
+    inset: 0;
+  }
+  .wb-triage-content {
+    max-width: none;
+    padding: calc(12px + env(safe-area-inset-top)) max(20px, env(safe-area-inset-right))
+      calc(92px + env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  .wb-triage-back {
+    display: inline-flex;
+    min-height: 44px;
+    align-items: center;
+    gap: 4px;
+    margin: -8px 0 12px -4px;
+    color: var(--wb-secondary, var(--t-secondary));
+    font-size: var(--fs-meta);
+    text-decoration: none;
+  }
+  .wb-triage-original { display: none; }
+  .wb-triage-draft textarea { font-size: max(16px, var(--fs-body)); }
+  .wb-triage-actions {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 3;
+    margin: 0;
+    padding: 12px max(16px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    border-top: var(--bw) solid var(--wb-line, var(--line));
+    background: var(--wb-triage-bg, var(--bg));
+  }
+  .wb-triage-actions .btn.primary { flex: 1; height: 44px; }
+}
