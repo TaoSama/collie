@@ -20,6 +20,7 @@ const (
 	larkBotPersonalCap = "bot_dm_text"
 	personalProofCode  = "Collie-DM-"
 	personalProofTTL   = 5 * time.Minute
+	personalSendTTL    = 5 * time.Minute
 )
 
 type larkBotPersonalRoute struct {
@@ -94,6 +95,22 @@ func (c InboxConv) isLarkxBotDM() bool {
 	return c.Ext == larkxID && c.Kind == "dm" && slices.Contains(c.Tags, "bot")
 }
 
+func personalBotBinding(bot *extproto.BotStatus) *extproto.ChannelBinding {
+	if bot == nil || bot.Detail["connected"] == false {
+		return nil
+	}
+	return verifiedBotBinding(bot)
+}
+
+func (h *extHost) personalBindingForBot(id string) *extproto.ChannelBinding {
+	for _, bot := range h.larkBotStatus().Bots {
+		if bot.ID == id {
+			return personalBotBinding(&bot)
+		}
+	}
+	return nil
+}
+
 func (h *extHost) personalRoute(c InboxConv) *larkBotPersonalRoute {
 	if !c.isBotOwnerDM() || !h.setting(larkBotID).Enabled {
 		return nil
@@ -102,7 +119,7 @@ func (h *extHost) personalRoute(c InboxConv) *larkBotPersonalRoute {
 	if r == nil {
 		return nil
 	}
-	binding := h.larkBindingForChat(c.Chat)
+	binding := personalBotBinding(botStatusForChat(h.larkBotStatus(), c.Chat))
 	if binding == nil {
 		return nil
 	}
@@ -156,6 +173,9 @@ func (h *extHost) currentPersonalRoute(ctx context.Context, r *extRun, c InboxCo
 		if extproto.IsCode(err, extproto.ErrCannotSend) {
 			return nil, errors.New("飞书机器人会话授权已变更")
 		}
+		return nil, extproto.Errorf(extproto.ErrNotReady, "正在连接飞书机器人")
+	}
+	if live := personalBotBinding(botStatusForChat(h.larkBotStatus(), c.Chat)); live == nil || *live != binding {
 		return nil, extproto.Errorf(extproto.ErrNotReady, "正在连接飞书机器人")
 	}
 	route := h.boundPersonalRoute(c, account, binding.ID)
@@ -265,7 +285,7 @@ func (h *extHost) verifyPersonalProof(ctx context.Context, r *extRun, botID stri
 		return errors.New("飞书个人号未在选中的机器人私聊中发出该验证码")
 	}
 	current, currentAccount := h.larkxPersonal()
-	active := h.larkBindingForBot(botID)
+	active := h.personalBindingForBot(botID)
 	if current != r || currentAccount != account || active == nil || *active != *binding {
 		return errors.New("飞书账号或机器人已变更，请重新绑定")
 	}
@@ -299,7 +319,7 @@ func (s *Server) larkBotPersonal(w http.ResponseWriter, r *http.Request) {
 		body.BotID = r.URL.Query().Get("bot_id")
 	}
 	run, account := h.larkxPersonal()
-	binding := h.larkBindingForBot(body.BotID)
+	binding := h.personalBindingForBot(body.BotID)
 	if binding == nil {
 		if r.Method == http.MethodGet {
 			writeJSON(w, http.StatusOK, larkBotPersonalView{})

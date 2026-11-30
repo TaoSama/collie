@@ -66,7 +66,7 @@
         </div>
         ${profile ? `<details data-bot-section="profile"><summary class="btn small">编辑资料</summary>${profile}</details>` : ""}
       </div>
-      ${personalPanel(bot, connected, personal, esc)}
+      ${personalPanel(bot, connected && bot.detail?.connected !== false, personal, esc)}
     </section>`;
   }
 

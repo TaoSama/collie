@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -96,6 +97,41 @@ func TestLarkBotPersonalVerifiedDM(t *testing.T) {
 	if req.Chat != botDM || req.ExpectedAccount != "" {
 		t.Fatalf("unexpected bot route: %+v", req)
 	}
+	f.status.Store(&extproto.Status{State: extproto.StateOK, Bots: []extproto.BotStatus{
+		{ID: "default", State: extproto.StateOK, Binding: f.binding.Load(), Detail: map[string]any{"connected": false}},
+	}})
+	c, ok := f.h.store.conv(cid)
+	if !ok {
+		t.Fatal("personal conversation missing")
+	}
+	if got := f.h.personalRoute(c); got == nil {
+		t.Fatal("personal route missing before the disconnect is observed")
+	}
+	out := &OutboxItem{Ref: "personal-expiry", Conv: cid, State: outPending, At: time.Now(),
+		Personal: &larkBotPersonalRoute{Account: personalTestAccount, Chat: personalTestChat, BotChat: botDM}}
+	if err := f.h.store.putOut(out); err != nil {
+		t.Fatal(err)
+	}
+	if f.h.trySend(x, out) || f.h.store.out(out.Ref).State != outPending {
+		t.Fatal("offline bot should defer fresh personal send")
+	}
+	send(true, cid, http.StatusConflict)
+	out.At = time.Now().Add(-personalSendTTL - time.Second)
+	if err := f.h.store.putOut(out); err != nil {
+		t.Fatal(err)
+	}
+	if !f.h.trySend(x, out) || f.h.store.out(out.Ref).State != extproto.DeliveryExpired {
+		t.Fatal("old personal send did not expire")
+	}
+	select {
+	case wire := <-f.sends:
+		t.Fatalf("disconnected bot routed a personal send: %+v", wire)
+	default:
+	}
+	f.status.Store(&extproto.Status{State: extproto.StateOK, Bots: []extproto.BotStatus{
+		{ID: "default", State: extproto.StateOK, Binding: f.binding.Load(), Detail: map[string]any{"connected": true}},
+	}})
+	f.run.refreshStatus(t.Context())
 	x.mu.Lock()
 	x.status.AccountID = "feishu:other-account"
 	x.mu.Unlock()
