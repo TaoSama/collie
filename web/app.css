@@ -3388,7 +3388,7 @@ select.picked { display: none; }
 #router-agent-menu small { margin-inline-start: auto; color: var(--t-meta); }
 .router-agent-glyph { display: inline-grid; place-items: center; }
 .router-agent-glyph svg { inline-size: 16px; block-size: 16px; }
-.router-onboarding { margin: 0 0 12px; }
+.router-onboarding { margin: 0 0 8px; }
 .router-recovery-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .router-onboarding .router-recovery-actions { justify-content: center; }
 .event.error .router-recovery-actions { margin-block-start: 4px; }
