@@ -2,12 +2,14 @@
 
 工作台是侧栏底部田字格图标打开的页面（`#/wb`，模块页是 `#/wb/<id>`）。人在这里钉自己关心的网页和 Collie 的页面，并为每个模块决定给不给 Agent。Collie 不在这里存业务数据。
 
+桌面领域栏按已保存的分组列出模块。手机点底部「模块」进入同一份分组列表。概览和设置保留分组管理、模块设置及「从扩展添加」，顶栏可添加网页。
+
 工作台是内置扩展（`extensions/workbench/`，`runtime.feature`），在「接入」里打开才生效，默认关闭，升级也不自动打开。关闭时：侧栏入口隐藏，`#/wb` 回首页；`/api/wb*` 和 `/api/super/wb/*` 回 409，`collie wb` 跟着报错；ROUTER.md 里不写 `collie wb` 那段；keep 快照停；做梦不看工作台；其他扩展声明的模块也不显示。数据（模块、布局、token、快照、记忆笔记）一律不删，重新打开原样回来。开关一变，hub 推一次 super 事件（`workbench` 字段）并重写 ROUTER.md。
 
 ## 模块
 
 - **网页**（`kind: web`）：
-  - `url` 是人看的页面。`embed` 为 `iframe` 时嵌在工作台里，为 `tab` 时显示一张卡片，点开新标签。
+  - `url` 是人看的页面。`embed` 为 `iframe` 时嵌在工作台里，为 `tab` 时提供打开新标签的按钮。
   - 添加时，hub 用 `POST /api/wb/probe` 读页面每一跳的 `X-Frame-Options` 和 CSP `frame-ancestors`，再预选 `embed`。探测结果只作预选：浏览器登录后看到的响应头可能不同，人可以手动改。
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `COLLIE_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
 - **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
@@ -52,7 +54,7 @@
   - Collie 当前这一轮投递里有 `ext:` 事件（往前多算 30 分钟，宁可多拒）。
 - 这条规则只防误用，不是沙箱：Agent 有 shell，仍然可以直接读快照文件。
 - 页面上的「发给 Collie」按钮由人主动点击，可以读任何有 `feed` 的模块，用的是 `?human=1`。`human=1` 和不带 pane 都是调用方自报的：拿到 hub token 的进程都能这样调用，所以这条规则同样只防误用。
-- 快照在 tick 开头检查，每分钟最多检查一次，不依赖 herdr。失败后每小时重试，原因显示在卡片上。内容没变时不写文件，也就不会因此触发做梦。`router/wb/` 跟着 router 文件夹同步到 Collie 运行的电脑（`router_remote.go`），做梦时读的就是那里。
+- 快照在 tick 开头检查，每分钟最多检查一次，不依赖 herdr。失败后每小时重试，原因显示在模块列表上。内容没变时不写文件，也就不会因此触发做梦。`router/wb/` 跟着 router 文件夹同步到 Collie 运行的电脑（`router_remote.go`），做梦时读的就是那里。
 
 ## 安全
 
@@ -86,6 +88,6 @@
 
 `group` 可以匹配现有分组的 ID 或名称。`version` 默认为 1。`render` 为必需能力，`read` 和 `action` 按需声明。模块默认不共享，清单标记敏感时，布局设置保持这一标记。停用、离线或不再支持读取的模块会从 Agent 列表和快照调度中移除。
 
-- `workbench.render` 接收 `{view}`，返回 `{version: 1, status?, updated_at?, sections: [{title, rows}]}`。行字段为 `kind`（`text` 或 `metric`）、`label`、`value?`、`detail?`、`trend?`、`action?`。趋势最多 32 个数字，动作字段为 `{id, label, disabled?}`。单次响应最多 64 KiB、80 行。宿主以文本绘制标签和值，未知行显示兼容提示。
+- `workbench.render` 接收 `{view}`，返回 `{version: 1, status?, summary?, updated_at?, sections: [{title, rows}]}`。`summary` 是最多 500 个字符的纯文本结论。行字段为 `kind`（`text` 或 `metric`）、`label`、`value?`、`detail?`、`tone?`、`trend?`、`action?`。`tone` 可选 `ok`、`warn`、`bad`，其他值按普通行绘制。趋势最多 32 个数字，动作字段为 `{id, label, disabled?}`。单次响应最多 64 KiB、80 行。宿主以文本绘制结论、标签和值，未知行类型显示兼容提示。
 - `workbench.read` 接收 `{view, purpose}`，目的为 `agent`、`human` 或 `snapshot`，返回 `{markdown, data_at?}`。扩展负责按目的选择、脱敏并限制字段。宿主附加来源与时间，输出上限 32 KiB。浏览器可预览并确认发送摘要。
 - `workbench.action` 准备阶段接收 `{view, phase: "prepare", action, operation_id}`，只读取当前状态，返回 `{title, detail, expected}`。详情描述对象、当前状态、预期结果和影响，`expected` 为不透明的状态版本。浏览器同源会话确认后，Hub 消耗绑定到该会话和当前运行实例的一分钟票据，转发 `{view, phase: "execute", action, operation_id, expected}`。同一模块一次只执行一个操作，并发提交返回 409。扩展须用白名单重新校验动作，执行前校验状态版本，并按操作 ID 去重。状态回读成功后返回 `{message}`。RPC 失败时，页面提示结果未确认，由人刷新后决定是否再次确认。此调用路径仅由浏览器工作台提供。

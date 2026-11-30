@@ -1157,13 +1157,18 @@
     if (navTrail.has(navCur - 1)) return navTrail.get(navCur - 1);
     return history.state?.colliePrev ? normHash(history.state.colliePrev) : "";
   }
-  function goWbHome(forceReplace = false) {
-    if (normHash(location.hash) === "#/wb") return;
-    if (!forceReplace && navCur > 0 && prevHistoryHash() === "#/wb") {
+  function goWbHome(forceReplace = false, fromModule = false) {
+    const prev = prevHistoryHash();
+    const list = "#/wb/_/modules", settings = "#/wb/_/settings";
+    const home = "#/wb";
+    const previousParent = prev === home || prev === list || prev === settings;
+    const parent = fromModule ? (previousParent ? prev : list) : home;
+    if (normHash(location.hash) === parent) return;
+    if (!forceReplace && navCur > 0 && prev === parent) {
       history.back();
       return;
     }
-    replaceHash("#/wb");
+    replaceHash(parent);
     route();
   }
   function fallbackHash() {
@@ -1242,7 +1247,7 @@
       let dest = "#/collie";
       if (!booted && !h) {
         const last = store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!find(decodeURIComponent(last.slice(4))) : /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/[a-z0-9-]+)?)$/.test(last) && (wbOn() || !last.startsWith("#/wb"));
+        const ok = last.startsWith("#/p/") ? !!find(decodeURIComponent(last.slice(4))) : /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|settings)))?)$/.test(last) && (wbOn() || !last.startsWith("#/wb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
@@ -1294,6 +1299,7 @@
 
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
+    document.body.classList.toggle("workbench-active", next === "wb");
     $("#v-collie").hidden = next !== "collie";
     $("#v-auto").hidden = next !== "auto";
     $("#v-devices").hidden = next !== "devices";
@@ -1303,7 +1309,7 @@
     $("#detail").hidden = next !== "pane";
     $("#v-file").hidden = next !== "file";
     const head = $(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
-    if (head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
+    if (next !== "wb" && head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
     renderSide();
     if (next === "collie") {
       prefetchTasks();

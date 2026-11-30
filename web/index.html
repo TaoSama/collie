@@ -25,6 +25,7 @@
   <link rel="stylesheet" href="/inbox-message.css">
   <link rel="stylesheet" href="/inbox-github.css">
   <link rel="stylesheet" href="/workbench.css">
+  <link rel="stylesheet" href="/workbench-view.css">
   <link rel="stylesheet" href="/icons.css">
   <link rel="stylesheet" href="/skins.css">
   <link rel="stylesheet" href="/share.css">
@@ -273,16 +274,20 @@
 
     <!-- ── workbench: pinned pages and Collie's own, and what agents may read (workbench.js) ── -->
     <section class="view" id="v-wb" hidden>
-      <header class="d-head">
+      <aside class="wb-sidebar">
+        <div class="wb-brand"><span>工作台</span><a href="#/collie" title="回到 Collie">Collie</a></div>
+        <nav class="wb-nav" id="wb-nav" aria-label="工作台"></nav>
+        <nav class="wb-side-foot" id="wb-side-foot" aria-label="工作台设置"></nav>
+      </aside>
+      <header class="d-head wb-head">
         <button type="button" class="icon-btn back" aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <a class="icon-btn wb-module-back" href="#/wb/_/modules" data-wb-home data-wb-module-back aria-label="返回工作台" title="返回工作台"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg></a>
         <button type="button" class="icon-btn wb-switch" data-wb-switch aria-label="切换工作台模块" title="切换模块"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9l4-4 4 4m-8 6 4 4 4-4"/></svg></button>
-        <div class="d-title"><div class="d-name"><span id="wb-name">工作台</span></div><div class="d-meta"><span class="muted" id="wb-meta"></span></div></div>
+        <div class="d-title"><div class="d-name" id="wb-name">工作台</div><div class="d-meta"><span class="muted" id="wb-meta"></span></div></div>
         <div class="wb-acts" id="wb-acts"></div>
       </header>
-      <div class="wb">
-        <nav class="wb-nav" id="wb-nav" aria-label="工作台模块"></nav>
-        <div class="wb-main" id="wb-main"></div>
-      </div>
+      <div class="wb-main" id="wb-main"></div>
+      <nav class="wb-tabs" id="wb-tabs" aria-label="工作台页签"></nav>
     </section>
 
     <!-- ── an agent running in another terminal: read-only, can be taken over ── -->
@@ -870,6 +875,7 @@
 <script src="/wheel.js"></script>
 <script src="/screencache.js"></script>
 <script src="/workbench-views.js"></script>
+<script src="/workbench-shell.js"></script>
 <script src="/workbench.js"></script>
 <script src="/markdown.js"></script>
 <script src="/rich-content.js"></script>

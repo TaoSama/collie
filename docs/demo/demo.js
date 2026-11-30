@@ -1126,9 +1126,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(wb);
     }
     if (p === `/api/wb/${wbFixture.route_id}/render`) return json({
-      state: "ready", view: { version: 1, status: "示意数据", sections: [
+      state: "ready", view: { version: 1, status: "示意数据", summary: "样例项可更新，近期指标为 5。", sections: [
         { title: "状态", rows: [{ kind: "text", label: "样例项", value: wbFixtureValue,
-          action: { id: "update", label: "更新" } }] },
+          tone: wbFixtureValue === "已更新" ? "ok" : "", action: { id: "update", label: "更新" } }] },
         { title: "指标", rows: [{ kind: "metric", label: "样例指标", value: "5", trend: [1, 3, 2, 5] }] },
       ] },
     });

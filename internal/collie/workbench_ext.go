@@ -228,7 +228,8 @@ func (s *Server) wbRender(w http.ResponseWriter, r *http.Request) {
 
 func validateWBView(view *extproto.WorkbenchView, actions bool) error {
 	rows := 0
-	if len(view.Sections) > extproto.WorkbenchMaxRows || utf8.RuneCountInString(view.Status) > 160 {
+	if len(view.Sections) > extproto.WorkbenchMaxRows || utf8.RuneCountInString(view.Status) > 160 ||
+		utf8.RuneCountInString(view.Summary) > extproto.WorkbenchMaxSummary {
 		return errors.New("扩展视图超出显示上限")
 	}
 	for i := range view.Sections {
@@ -246,6 +247,11 @@ func validateWBView(view *extproto.WorkbenchView, actions bool) error {
 			if utf8.RuneCountInString(r.Label) > 160 || utf8.RuneCountInString(r.Value) > 500 ||
 				utf8.RuneCountInString(r.Detail) > 500 || len(r.Trend) > extproto.WorkbenchMaxTrend {
 				return errors.New("扩展视图超出显示上限")
+			}
+			switch r.Tone {
+			case "", "ok", "warn", "bad":
+			default:
+				r.Tone = ""
 			}
 			if a := r.Action; a != nil && (!actions || !wbIDRe.MatchString(a.ID) || a.Label == "" || utf8.RuneCountInString(a.Label) > 40) {
 				r.Action = nil
