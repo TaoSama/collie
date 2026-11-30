@@ -39,8 +39,7 @@ func (sp *Super) applyTaskReviewLocked(next, current *TaskFollowup, update TaskU
 		if current.Evidence == detail && next.Worker == current.Worker && next.WorkerCreated.Equal(current.WorkerCreated) {
 			return false, nil
 		}
-		next.LastProgressAt, next.Missed, next.Evidence = now, 0, detail
-		next.ReviewStep = 0
+		next.LastProgressAt, next.Missed, next.Evidence, next.ReviewStep = now, 0, detail, 0
 	} else if update.Activity {
 		next.Missed, next.ReviewStep = 0, 0
 	} else if current.ReviewKind == "due" {

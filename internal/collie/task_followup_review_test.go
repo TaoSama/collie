@@ -31,6 +31,12 @@ func TestTaskFollowupOrdinaryIntervalsAndReset(t *testing.T) {
 			if !task.NextAt.Equal(now.Add(15*time.Minute)) || task.Missed != 0 {
 				t.Fatalf("%s did not reset the schedule and missed reviews: %+v", reset.Action, task)
 			}
+			if reset.Action == "progress" {
+				duplicate := changeTask(t, sp, now.Add(time.Minute), reset)
+				if duplicate.Version != task.Version || !duplicate.NextAt.Equal(task.NextAt) {
+					t.Fatalf("duplicate progress changed the version or next check: first=%+v duplicate=%+v", task, duplicate)
+				}
+			}
 			now = task.NextAt
 			pending := taskTick(sp, now, nil)
 			task = changeTask(t, sp, now, TaskUpdate{Action: "review", Version: pending.Version})
