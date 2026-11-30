@@ -6,7 +6,14 @@ func (task *TaskFollowup) interval() time.Duration {
 	if task.Long {
 		return taskLongReview
 	}
-	return taskDefaultReview
+	switch task.ReviewStep {
+	case 0, 1:
+		return taskFirstReview
+	case 2, 3:
+		return taskMiddleReview
+	default:
+		return taskSteadyReview
+	}
 }
 
 func (task *TaskFollowup) schedule(now, at time.Time, previous *TaskFollowup) {
@@ -33,19 +40,27 @@ func (sp *Super) applyTaskReviewLocked(next, current *TaskFollowup, update TaskU
 			return false, nil
 		}
 		next.LastProgressAt, next.Missed, next.Evidence = now, 0, detail
+		next.ReviewStep = 0
 	} else if update.Activity {
-		next.Missed = 0
+		next.Missed, next.ReviewStep = 0, 0
 	} else if current.ReviewKind == "due" {
 		next.Missed++
+		if !next.Long {
+			next.ReviewStep++
+		}
 	}
 	next.clearReview()
+	restart := update.Action == "progress" || update.Activity && !next.Long
 	if (!next.Waiting || sp.taskDecisionLocked(next.Decision, now) == nil) &&
-		(update.Action == "progress" || current.Review != "" || !update.At.IsZero() || !current.NextAt.After(now)) {
+		(restart || current.Review != "" || !update.At.IsZero() || !current.NextAt.After(now)) {
 		next.schedule(now, update.At, current)
 	}
 	if !next.OfflineAt.IsZero() && current.Review != "" &&
 		(!current.Manual || !current.OfflineAt.After(now)) {
-		next.OfflineAt = now.Add(next.interval())
+		next.OfflineAt = now.Add(taskOfflineRecheck)
+		if next.Long {
+			next.OfflineAt = now.Add(taskLongReview)
+		}
 		if !update.At.IsZero() {
 			next.OfflineAt = update.At
 		}
