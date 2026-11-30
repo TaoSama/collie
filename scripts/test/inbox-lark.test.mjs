@@ -215,14 +215,15 @@ test("topic-card reply opens and focuses comments without leaving a quote on the
   assert.deepEqual({ ...f.binding.sendOpts() }, { reply_mode: "publish" });
 });
 
-test("the topic feed jumps to the unread card without a chronological divider or a duplicate like", () => {
+test("the topic feed orders roots chronologically and marks the unread card", () => {
   const f = fixture({ topicMode: true });
   const older = { id: "old-root", thread_id: "old-thread", text: "早期话题" };
   const unreadComment = { id: "comment", thread_id: topic.thread_id, root_id: topic.id };
   const html = f.lark.topicFeed([older, topic, unreadComment], f.detail.conv, f.detail.lark, f.lark.reactionRenderer(f.detail.lark),
-    () => "", () => "", "all", unreadComment.id, 1);
+    () => "", () => "", "all", unreadComment.id, 1, '<li class="conv-history"></li>');
   assert.match(html, /data-msg-id="root" data-unread-anchor/);
-  assert.equal(html.indexOf('data-msg-id="root"') < html.indexOf('data-msg-id="old-root"'), true);
+  assert.ok(html.indexOf('class="conv-history"') < html.indexOf('data-msg-id="old-root"'));
+  assert.ok(html.indexOf('data-msg-id="old-root"') < html.indexOf('data-msg-id="root"'));
   assert.doesNotMatch(html, /conv-unread-line|以下是|data-lark-reaction="THUMBSUP"/);
   assert.match(html, /data-lark-reaction="HEART"/);
   assert.match(html, /data-lark-like[^>]*><span>点赞 2/);

@@ -1052,6 +1052,9 @@ class Read(unittest.TestCase):
         topics = {"chatMode": 3, "lastThreadPositionBadgeCount": 120, "readThreadPositionBadgeCount": 107,
                   "lastMessagePositionBadgeCount": 9, "readPositionBadgeCount": 0}
         self.assertEqual(lark.unread_of(topics), 13, "a topic group counts new topics")
+        self.assertEqual(lark.unread_of({**topics, "lastThreadPosition": 24, "readThreadPosition": 23}), 1)
+        self.assertEqual(lark.unread_of({"lastMessagePosition": 17, "readPosition": 17,
+                                         "lastMessagePositionBadgeCount": 19, "readPositionBadgeCount": 14}), 0)
         self.assertEqual(lark.unread_of({}), 0)
 
     def feishu(self, chats):

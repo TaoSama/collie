@@ -11,6 +11,23 @@ from peer import Error
 
 
 class MessageViewTest(unittest.TestCase):
+    def test_text_message_keeps_structured_mentions(self):
+        raw = U.L.entities.TextContent(text="@小林 请看一下")
+        rich = raw.richText
+        rich.elementIds.extend(["at", "body"])
+        rich.elements.dictionary["at"].tag = E.AT
+        rich.elements.dictionary["at"].property = E.AtProperty(userId="5", content="@小林").SerializeToString()
+        rich.elements.dictionary["body"].tag = E.TEXT
+        rich.elements.dictionary["body"].property = E.TextProperty(content=" 请看一下").SerializeToString()
+        msg = message_view.decode(U, {"type": message_view.TEXT, "content": raw.SerializeToString()})
+        view, preview = message_view.describe(U, msg)
+        self.assertEqual(view["nodes"][0]["children"], [
+            {"kind": "mention", "text": "@小林"}, {"kind": "text", "text": " 请看一下"},
+        ])
+        self.assertEqual(preview, "@小林 请看一下")
+        self.assertEqual(message_view.describe(U, {"msg_type": message_view.TEXT,
+                                                   "content_data": {"text": "typed @小林"}}), (None, ""))
+
     def test_forwarded_rich_post_follows_nested_child_order(self):
         post = U.L.entities.PostContent(title="返程发车")
         rich = post.richText
@@ -30,13 +47,15 @@ class MessageViewTest(unittest.TestCase):
             line.childIds.append("li-text-" + key)
             text.property = E.TextProperty(content=content).SerializeToString()
         els["p-z"].tag = E.P
-        els["p-z"].childIds.extend(["t-z", "anchor", "emoji"])
+        els["p-z"].childIds.extend(["t-z", "anchor", "emoji", "image"])
         els["t-z"].tag = E.TEXT
         els["t-z"].property = E.TextProperty(content="先看 ").SerializeToString()
         els["anchor"].tag = E.A
         els["anchor"].property = E.AnchorProperty(href="https://example.com/route", textContent="路线").SerializeToString()
         els["emoji"].tag = E.EMOTION
         els["emoji"].property = E.EmotionProperty(key="LOL").SerializeToString()
+        els["image"].tag = E.IMG
+        els["image"].property = E.ImageProperty(originKey="img_v3_embedded").SerializeToString()
 
         forward = U.L.entities.MergeForwardContent()
         forward.messages.add(id="90", type=message_view.POST, content=post.SerializeToString())
@@ -45,7 +64,11 @@ class MessageViewTest(unittest.TestCase):
         with patch.object(f, "emojis", return_value={"LOL": ("笑哭", "")}):
             view, _ = f.describe_message(msg)
         self.assertEqual(view["forward"]["entries"][0]["text"],
-                         "返程发车\n先看 [路线](https://example.com/route)[笑哭]\n- 返程万龙\n- 费用单程60\n最后一段")
+                         "返程发车\n先看 [路线](https://example.com/route)[笑哭][图片]\n- 返程万龙\n- 费用单程60\n最后一段")
+        rich_view = view["forward"]["entries"][0]["view"]
+        self.assertEqual(rich_view["title"], "返程发车")
+        self.assertIn("https://example.com/route", str(rich_view["nodes"]))
+        self.assertIn("img_v3_embedded", str(rich_view["nodes"]))
 
     def test_forwarded_topic_reads_the_embedded_root_and_author(self):
         forward = U.L.entities.MergeForwardContent(groupChatName="滑雪群", originChatId=321)
@@ -56,6 +79,9 @@ class MessageViewTest(unittest.TestCase):
                              content=U.L.entities.TextContent(text="还有位置吗？").SerializeToString())
         post = U.L.entities.PostContent(title="返程发车", text="周日下午三点。\n带板也可以。")
         forward.messages.add(id="90", fromId="3", type=message_view.POST, content=post.SerializeToString())
+        image = U.L.entities.ImageContent()
+        image.imageV2.imageKey = "img_v3_forward"
+        forward.messages.add(id="93", fromId="3", type=message_view.IMAGE, content=image.SerializeToString())
         chatter = forward.chatters["3"]
         chatter.name = "原作者"
         chatter.avatarEntity.urls.append("https://example.com/avatar")
@@ -73,12 +99,15 @@ class MessageViewTest(unittest.TestCase):
         f.client = Client()
         msg, = f.history.render_rows("123", [raw])
         self.assertEqual(f.client.calls, [("chats.PullChatChattersByIDsRequest", {"chatId": "321", "chatterIds": [4], "needChatters": True})])
-        self.assertEqual(msg["text"], "[合并转发] 滑雪群 共2条:\n  4: 还有位置吗？\n  3: [富文本] 返程发车\n周日下午三点。\n带板也可以。")
+        self.assertTrue(msg["text"].startswith("[合并转发] 滑雪群 共3条:\n  4: 还有位置吗？\n  3: [富文本] 返程发车"))
         self.assertEqual(msg["view"], {
             "kind": "forward", "title": "周日拼车", "subtitle": "滑雪群",
-            "forward": {"type": "topic", "count": 2, "entries": [
-                {"sender_name": "原作者", "sender_avatar": "https://example.com/avatar", "text": "返程发车\n周日下午三点。\n带板也可以。"},
+            "forward": {"type": "topic", "count": 3, "entries": [
+                {"sender_name": "原作者", "sender_avatar": "https://example.com/avatar", "text": "返程发车\n周日下午三点。\n带板也可以。",
+                 "view": {"kind": "post", "title": "返程发车", "nodes": [{"kind": "text", "text": "周日下午三点。\n带板也可以。"}]}},
                 {"sender_name": "回复人", "sender_avatar": "https://example.com/reply", "text": "还有位置吗？"},
+                {"sender_name": "原作者", "sender_avatar": "https://example.com/avatar", "text": "[图片]",
+                 "view": {"kind": "media", "nodes": [{"kind": "image", "key": "img_v3_forward"}]}},
             ]},
         })
 
@@ -476,7 +505,8 @@ class MessageViewTest(unittest.TestCase):
         boundary = dict(metadata["read"])
         self.assertGreater(boundary.pop("sampled_ms"), 0)
         self.assertTrue(boundary.pop("sample_source"))
-        self.assertEqual(boundary, {"stream": "m", "position": 6, "badge": 5, "last_badge": 12, "account": "example-account"})
+        self.assertEqual(boundary, {"stream": "m", "position": 6, "last_position": 18, "badge": 5,
+                                    "last_badge": 12, "account": "example-account"})
         self.assertEqual(metadata["next"], "m:7")
         self.assertEqual(latest[0]["inbox_position"], {"stream": "m", "position": 7, "badge": 6, "badged": True})
         older, metadata, _ = f.history.page("123", "m:7")

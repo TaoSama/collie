@@ -44,13 +44,18 @@ def _raw_time_key(raw):
 
 def read_boundary(info, stream, account=""):
     keys = ("readPosition", "readPositionBadgeCount", "lastMessagePositionBadgeCount")
+    tail = "lastMessagePosition"
     if stream == "t":
         keys = ("readThreadPosition", "readThreadPositionBadgeCount", "lastThreadPositionBadgeCount")
+        tail = "lastThreadPosition"
     if not account or any(info.get(key) is None for key in keys):
         return None
     position, badge, latest = (int(info[key]) for key in keys)
     if position >= -1 and 0 <= badge <= latest:
-        return dict(stream=stream, position=position, badge=badge, last_badge=latest, account=account)
+        result = dict(stream=stream, position=position, badge=badge, last_badge=latest, account=account)
+        if info.get(tail) is not None:
+            result["last_position"] = int(info[tail])
+        return result
     return None
 
 
@@ -122,7 +127,7 @@ class History:
             return [], None, False
         if before:
             window, topic_mode, history = self._read(chat, before)
-            return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
+            return (self._shown(window, history), history, topic_mode) if self is self.adapter.history else ([], None, False)
         topic_mode, history = False, None
         with self.lock:
             cached = self.cache.get(chat)
@@ -153,7 +158,7 @@ class History:
             cached = self.cache.get(chat)
             return cached[2] if cached else False
 
-    def _shown(self, window):
+    def _shown(self, window, history=None):
         # Cache the unadorned window so each poll can pick up newly resolved previews.
         messages, pairs = [], []
         for raw, entry in window:
@@ -163,7 +168,8 @@ class History:
                     entry["view"] = dict(entry["view"])
                 pairs.append((raw, entry))
             messages.append(entry)
-        self.previews.enrich(pairs, include_fallback=True)
+        if self.previews.enrich(pairs, include_fallback=True) and history is not None:
+            history["preview_pending"] = True
         return messages
 
     @staticmethod

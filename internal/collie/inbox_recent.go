@@ -233,28 +233,13 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 	if m.View == nil {
 		return
 	}
-	if m.View.Forward != nil {
-		// Sign the response copy so later reads still have the source URLs.
-		view, forward := *m.View, *m.View.Forward
-		forward.Entries = slices.Clone(forward.Entries)
-		for i := range forward.Entries {
-			entry := &forward.Entries[i]
-			if strings.HasPrefix(entry.SenderAvatar, "https://") {
-				entry.SenderAvatar = s.senderAvatarPath(conv, entry.SenderAvatar)
-			} else {
-				entry.SenderAvatar = ""
-			}
-		}
-		view.Forward = &forward
-		m.View = &view
-	}
 	if m.View.Kind == "calendar" && m.View.Action != "" {
 		m.View.Sig = s.inboxActionSig(conv, m.ID, "calendar", m.View.Action)
 	} else {
 		m.View.Sig = ""
 	}
-	var walk func([]extproto.MessageNode)
-	walk = func(nodes []extproto.MessageNode) {
+	var walk func([]extproto.MessageNode, bool)
+	walk = func(nodes []extproto.MessageNode, interactive bool) {
 		for i := range nodes {
 			n := &nodes[i]
 			switch n.Kind {
@@ -273,23 +258,53 @@ func (s *Server) inboxMediaURLs(conv string, m *InboxMsg) {
 					n.URL = ""
 				}
 			}
-			if n.Action != "" && !n.Disabled {
+			if interactive && n.Action != "" && !n.Disabled {
 				n.Sig = s.inboxActionSig(conv, m.ID, "card", n.Action)
 			} else {
 				n.Sig = ""
 			}
 			for j := range n.Options {
 				opt := &n.Options[j]
-				if opt.Action != "" && !opt.Disabled && !n.Disabled {
+				if interactive && opt.Action != "" && !opt.Disabled && !n.Disabled {
 					opt.Sig = s.inboxActionSig(conv, m.ID, "card", opt.Action)
 				} else {
 					opt.Sig = ""
 				}
 			}
-			walk(n.Children)
+			walk(n.Children, interactive)
 		}
 	}
-	walk(m.View.Nodes)
+	walk(m.View.Nodes, true)
+	if m.View.Forward != nil {
+		// Sign the response copy so later reads still have the source URLs and keys.
+		view, forward := *m.View, *m.View.Forward
+		forward.Entries = slices.Clone(forward.Entries)
+		for i := range forward.Entries {
+			entry := &forward.Entries[i]
+			if strings.HasPrefix(entry.SenderAvatar, "https://") {
+				entry.SenderAvatar = s.senderAvatarPath(conv, entry.SenderAvatar)
+			} else {
+				entry.SenderAvatar = ""
+			}
+			if entry.View != nil {
+				child := *entry.View
+				child.Nodes = cloneInboxNodes(child.Nodes)
+				walk(child.Nodes, false)
+				entry.View = &child
+			}
+		}
+		view.Forward = &forward
+		m.View = &view
+	}
+}
+
+func cloneInboxNodes(nodes []extproto.MessageNode) []extproto.MessageNode {
+	nodes = slices.Clone(nodes)
+	for i := range nodes {
+		nodes[i].Children = cloneInboxNodes(nodes[i].Children)
+		nodes[i].Options = slices.Clone(nodes[i].Options)
+	}
+	return nodes
 }
 
 func (s *Server) inboxAction(w http.ResponseWriter, r *http.Request) {

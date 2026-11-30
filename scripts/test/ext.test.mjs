@@ -8,6 +8,7 @@ const ctx = { window: {} };
 ctx.collieInboxMessage = ctx.window.collieInboxMessage = {
   render: (v) => String(v?.text || ""),
   legacyPreview: (s) => String(s || ""),
+  plainText: (s) => esc(s),
 };
 vm.runInNewContext(readFileSync(new URL("../../web/icons.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url), "utf8"), ctx);

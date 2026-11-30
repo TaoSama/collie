@@ -22,7 +22,8 @@ const maxInboxBadge = 1<<53 - 1 // retain exact positions in browser numbers
 func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 	if c.Ext != larkxID || next == nil || next.Stream != "m" && next.Stream != "t" ||
 		next.Position < -1 || next.Position > maxInboxBadge || next.Badge < 0 ||
-		next.LastBadge < next.Badge || next.LastBadge > maxInboxBadge {
+		next.LastBadge < next.Badge || next.LastBadge > maxInboxBadge ||
+		(next.LastPosition != nil && (*next.LastPosition < -1 || *next.LastPosition > maxInboxBadge)) {
 		return false
 	}
 	have, merged := c.ReadSource, *next
@@ -48,7 +49,7 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 	}
 	appUnread, unread, base, atMe := c.AppUnread, c.Unread, c.ReadBase, c.AtMe
 	c.ReadSource = &merged
-	c.AppUnread = int(merged.LastBadge - merged.Badge)
+	c.AppUnread = inboxSourceUnread(&merged, nil)
 	c.applyInboxRead()
 	return !sameInboxReadBoundary(have, &merged) || have.SampleSource != merged.SampleSource || c.AppUnread != appUnread ||
 		c.Unread != unread || c.ReadBase != base || c.AtMe != atMe
@@ -56,15 +57,29 @@ func (c *InboxConv) observeInboxRead(next *extproto.InboxReadBoundary) bool {
 
 func sameInboxReadBoundary(a, b *extproto.InboxReadBoundary) bool {
 	return a != nil && b != nil && a.Account == b.Account && a.Stream == b.Stream &&
-		a.Position == b.Position && a.Badge == b.Badge && a.LastBadge == b.LastBadge
+		a.Position == b.Position && a.Badge == b.Badge && a.LastBadge == b.LastBadge &&
+		(a.LastPosition == nil && b.LastPosition == nil ||
+			a.LastPosition != nil && b.LastPosition != nil && *a.LastPosition == *b.LastPosition)
+}
+
+func inboxSourceUnread(source *extproto.InboxReadBoundary, through *extproto.InboxPosition) int {
+	position, badge := source.Position, source.Badge
+	if through != nil && through.Stream == source.Stream {
+		position, badge = max(position, through.Position), max(badge, through.Badge)
+	}
+	unread := max(0, source.LastBadge-badge)
+	if source.LastPosition != nil {
+		unread = min(unread, max(0, *source.LastPosition-position))
+	}
+	return int(unread)
 }
 
 func (c *InboxConv) applyInboxRead() {
 	source := c.ReadSource
-	c.ReadBase = 0
-	if seen := c.ReadThrough; seen != nil && seen.Stream == source.Stream {
-		c.ReadBase = int(min(int64(c.AppUnread), max(int64(0), seen.Badge-source.Badge)))
-	}
+	// An acknowledged source position does not cover a push past the latest sample.
+	confirmed := inboxSourceUnread(source, nil)
+	remaining := inboxSourceUnread(source, c.ReadThrough)
+	c.ReadBase = min(c.AppUnread, confirmed-remaining)
 	c.Unread = c.AppUnread - c.ReadBase
 	if c.Unread == 0 {
 		c.AtMe = false
@@ -158,7 +173,8 @@ func (s *Server) inboxReadThrough(w http.ResponseWriter, r *http.Request) {
 			}
 			return errInboxReadUnchanged
 		}
-		if pos.Stream == c.ReadSource.Stream && pos.Badge > c.ReadSource.Badge && c.advanceInboxRead(pos) {
+		if pos.Stream == c.ReadSource.Stream && (pos.Badge > c.ReadSource.Badge ||
+			c.ReadSource.LastPosition != nil && pos.Position > c.ReadSource.Position) && c.advanceInboxRead(pos) {
 			return nil
 		}
 		return errInboxReadUnchanged

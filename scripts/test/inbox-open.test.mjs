@@ -55,7 +55,7 @@ function fixture(ids = ["one", "two"]) {
     "const topicHooks = {",
     section("    topicChanged: (", "    topicBack:"),
     "};",
-    section("  function captureInboxMessagePosition(", "  function bindConvMsgs("),
+    section("  const inboxBottomDistance =", "  function bindConvMsgs("),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll, inboxPreview); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
@@ -92,7 +92,7 @@ test("an inbox preview never marks messages read and is replaced by full history
   await opening;
   assert.equal(f.draws.at(-1).preview, null);
   assert.equal(f.draws.at(-1).detail.msgs[0].text, "complete history");
-  assert.equal(f.draws.at(-1).top, true);
+  assert.equal(f.draws.at(-1).bottom, true);
   assert.deepEqual(f.seen, ["one"]);
 });
 
@@ -122,7 +122,7 @@ test("reopening uses cached topic history before the refresh completes", async (
   f.openInboxConv("two");
   f.openInboxConv("one");
   assert.equal(f.draws.at(-1).detail.msgs[0].text, "old");
-  assert.equal(f.draws.at(-1).top, true);
+  assert.equal(f.draws.at(-1).bottom, true);
   assert.deepEqual(f.seen, ["one"]);
   const refresh = f.loaded();
   f.reads[2].resolve(f.detail(0, "new", true));

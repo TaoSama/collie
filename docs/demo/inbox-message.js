@@ -16,6 +16,24 @@
   const external = (url, body, cls = "") =>
     `<a class="${cls}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${body}</a>`;
 
+  function plainText(value) {
+    const text = String(value ?? "");
+    let out = "", start = 0;
+    for (const m of text.matchAll(/(?<![\w/])https?:\/\/[^\x00-\x20<>"`\x7f-\uffff]+/gi)) {
+      let label = m[0];
+      while (/[.,;:!?']$/.test(label) ||
+          (label.endsWith(")") && label.split(")").length > label.split("(").length) ||
+          (label.endsWith("]") && label.split("]").length > label.split("[").length)) {
+        label = label.slice(0, -1);
+      }
+      const url = httpURL(label);
+      if (!url) continue;
+      out += esc(text.slice(start, m.index)) + external(url, esc(label), "url");
+      start = m.index + label.length;
+    }
+    return out + esc(text.slice(start));
+  }
+
   function media(n) {
     const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/media?") ? esc(n.url) : "";
     if (n.kind === "image") {
@@ -197,12 +215,14 @@
     return `<input type="${type}" class="im-picker" value="${esc(val)}"${act}${nameAttr}${disabled} aria-label="${ph}"${disabled ? ' title="在飞书中使用此操作"' : ""}>`;
   }
 
-  function nodes(values, depth = 0) {
+  function nodes(values, depth = 0, linkify = false) {
     if (!Array.isArray(values) || depth > 20) return "";
     return values.slice(0, 400).map((n) => {
       if (!n || typeof n.kind !== "string") return "";
-      const text = esc(n.text), children = nodes(n.children, depth + 1);
-      const inner = text + children;
+      const text = esc(n.text);
+      const linkChildren = linkify && !["link", "code", "button"].includes(n.kind);
+      const children = nodes(n.children, depth + 1, linkChildren);
+      const inner = (linkify && n.kind === "text" ? plainText(n.text) : text) + children;
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
         const attrs = n.kind === "group" || n.kind === "columns" ? panelAttrs(n) : "";
@@ -212,7 +232,7 @@
         case "text":
           return String(n.tone || "").split(" ").reduce((body, mark) =>
             Object.hasOwn(marks, mark) ? `<${marks[mark]}>${body}</${marks[mark]}>` : body, inner);
-        case "mention": return `<span class="im-mention">${inner}</span>`;
+        case "mention": return `<span class="im-mention">${inner.startsWith("@") ? "" : "@"}${inner}</span>`;
         case "emoji": {
           const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/avatar?") ? esc(n.url) : "";
           const label = text || "表情";
@@ -333,7 +353,7 @@
     return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || "原作者")}</b></span></span>` : "";
   }
 
-  function forwardView(view, detail = false) {
+  function forwardView(view, detail = false, outerTitle = "") {
     const { type, count, entries } = view.forward;
     const topic = type === "topic", records = type === "messages";
     const items = entries || [];
@@ -348,13 +368,13 @@
     const total = Math.max(count || 0, items.length);
     const amount = `${total} 条内容`;
     const origin = topic ? forwardOrigin(first) : "";
-    const heading = title ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
+    const heading = title && title !== outerTitle ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? "话题详情" : records ? "合并转发记录" : "合并转发详情"}</h2>
         <button type="button" class="icon-btn" data-lark-forward-close aria-label="关闭详情">${window.collieIcons.svg("x")}</button></header>
         <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? esc(view.subtitle) + " · " : ""}${amount}</p>
           ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
-            <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small><p>${esc(item.text || "")}</p></article>`).join("")}
+            <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small>${item.view ? render(item.view) : `<p>${esc(item.text || "")}</p>`}</article>`).join("")}
           ${total > items.length ? `<p class="im-forward-meta">已显示 ${items.length} 条内容</p>` : ""}</div>`;
     }
     return `<button type="button" class="im-forward" data-lark-forward-view aria-haspopup="dialog">
@@ -366,8 +386,8 @@
   }
 
   function render(view, ctx = {}) {
-    if (view.kind === "forward" && view.forward) return forwardView(view);
-    const body = nodes(view.nodes);
+    if (view.kind === "forward" && view.forward) return forwardView(view, false, ctx.forwardHeading);
+    const body = nodes(view.nodes, 0, view.kind === "post");
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
@@ -389,5 +409,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.collieInboxMessage = { render, legacyPreview, forwardView };
+  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView };
 })();
