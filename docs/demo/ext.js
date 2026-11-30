@@ -453,7 +453,7 @@
       const tone = n && k === "at" ? " attn" : n && k && k !== "pinned" ? " info" : "";
       return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(k)}"${on ? ' aria-current="true"' : ""}>${ico(icon)}<span>${esc(l)}</span><span class="inbox-nav-n${tone}">${n}</span></button>`;
     };
-    return `<div class="inbox-chips${p.ch.mixed ? " mixed" : ""}" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
+    return `<div class="inbox-chips" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
   }
 
   const inboxUnreadTitle = (n, muted) => `${n} 条未读${muted ? "（免打扰）" : ""}`;
@@ -526,16 +526,21 @@
     const readAll = `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
     const helpBar = helpOpen ? inboxHelp(r) : "";
     const chLabel = p.on ? AI_HANDLED_LABEL : p.ch?.label || "";
+    const filters = inboxFiltersHTML(p);
+    const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
+    const head = filters
+      ? `<div class="inbox-filter-rail" data-inbox-filters="${esc(p.ch.id)}">${arrow(-1, "chevron-left", "向左滚动筛选")}${filters}${arrow(1, "chevron-right", "向右滚动筛选")}</div>`
+      : `<div class="inbox-head"><span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span></div>`;
     const search = `<div class="inbox-search">
         ${ico("search")}
-        <input type="search" value="${esc(query)}" placeholder="搜索${esc(chLabel)}会话或已保留消息…" aria-label="搜索会话" title="搜索会话名称、预览和 Collie 保留的消息正文" data-inbox-search autocomplete="off" spellcheck="false">
+        <input type="search" value="${esc(query)}" placeholder="搜索会话或消息…" aria-label="搜索会话" title="搜索会话名称、预览和 Collie 保留的消息正文" data-inbox-search autocomplete="off" spellcheck="false">
         <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${shown.length}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="清空搜索" title="清空搜索">${ico("x")}</button></span>
       </div>`;
     return `${helpBar}<div class="inbox-split ${cur ? "has-cur" : ""}">
         ${channelsHTML(p, r, helpOpen)}
         <div class="inbox-col">
-          ${search}
-          <div class="inbox-head">${inboxFiltersHTML(p) || `<span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span>`}${readAll}</div>
+          <div class="inbox-search-actions">${search}${readAll}</div>
+          ${head}
           <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches)}</ul></div>
         </div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML(cur, detail, r?.trigger, opts.detailOpts)}</div>
