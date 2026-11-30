@@ -2912,6 +2912,60 @@ select.picked { display: none; }
 .spinner.small { width: 12px; height: 12px; border-width: 1.5px; }
 @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
 
+/* 飞书机器人 uses the shared extension controls in a list and detail layout. */
+.lark-bot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.lark-bot-head .sub-head { margin-bottom: 0; }
+.lark-bot-head > .btn { flex: none; min-height: 40px; }
+.lark-bot-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; align-items: start; }
+.lark-bot-row.selected { background: color-mix(in srgb, var(--info) 11%, var(--bg)); }
+.lark-bot-row:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.lark-bot-row .right { display: flex; align-items: center; gap: 8px; }
+.lark-bot-row b, .lark-bot-detail-head b { font-size: var(--fs-body); overflow-wrap: anywhere; }
+.lark-bot-row small { display: block; margin-top: 2px; font-size: var(--fs-small); color: var(--t-meta); }
+.lark-bot-avatar { width: 40px; height: 40px; background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); }
+.lark-bot-detail-head .card-h { justify-content: flex-start; gap: 10px; }
+.lark-bot-detail-head .card-h .pill { margin-inline-start: auto; flex: none; }
+.lark-bot-detail-head .ext-detail { color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
+.lark-bot-detail .card, .lark-bot-settings-section .card { margin: 0; border: 0; box-shadow: none; border-radius: 0; }
+.lark-bot-settings-section .card-h { border-top: var(--bw) solid var(--line); }
+.lark-bot-detail .card-h:has(.card-title) { border-top: var(--bw) solid var(--line); }
+.lark-bot-bio, .lark-bot-personal { gap: 8px; }
+.lark-bot-personal .ext-desc { margin-top: 4px; }
+.lark-bot-personal.linked { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.lark-bot-personal > small { grid-column: 1 / -1; }
+.lark-bot-personal .switch { margin: 8px; }
+.lark-bot-bio summary, .lark-bot-convs summary { list-style: none; }
+.lark-bot-bio summary::-webkit-details-marker { display: none; }
+.lark-bot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.lark-bot-conv-links { display: grid; gap: 6px; padding: 8px 0; }
+.lark-bot-personal, .lark-bot-settings-section + .lark-bot-settings-section { border-top: var(--bw) solid var(--line); }
+.lark-bot-verify { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.lark-bot-verify label { flex: 1; }
+.lark-bot-settings-section > summary {
+  cursor: pointer; padding: var(--card-py) var(--card-px);
+  font-weight: var(--fw-medium); font-size: var(--fs-body);
+}
+.lark-bot-settings-section > summary small { margin-inline-start: 6px; font-weight: var(--fw-normal); color: var(--t-meta); }
+.lark-bot-page .lark-bot-back { display: none; text-decoration: none; }
+.lark-bot-method { display: flex; flex-wrap: wrap; gap: 8px; }
+.lark-bot-method .btn { flex: 1; }
+.lark-bot-method [aria-pressed="true"] { background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); border-color: currentColor; }
+.lark-bot-wizard .ext-login { min-width: 0; }
+.lark-bot-wizard .ext-login p { overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+  .lark-bot-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .lark-bot-head > .btn, .lark-bot-bio .btn, .lark-bot-personal .btn { min-height: 44px; }
+  .lark-bot-head { align-items: end; }
+  .lark-bot-head .ext-head { gap: 8px; }
+  .lark-bot-head .ext-icon.big { width: 40px; height: 40px; }
+  .lark-bot-layout { display: block; }
+  .lark-bot-page:not(.detail-open) .lark-bot-detail,
+  .lark-bot-page.detail-open :is(.lark-bot-list, .lark-bot-shared, [data-bot-add]) { display: none; }
+  .lark-bot-page .lark-bot-back { display: inline-flex; margin: 4px 8px 0; min-height: 44px; }
+}
+
 /* ───────────── generic header status slot (web/header_status.js) */
 .hdr-slots { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex: 0 1 auto; min-width: 0; max-width: 52%; }
 .hdr-slots[hidden] { display: none; }
@@ -3305,7 +3359,7 @@ select.picked { display: none; }
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
 .demo-badge:hover { opacity: 1; }
-body:has(.gh-card .conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
+body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }

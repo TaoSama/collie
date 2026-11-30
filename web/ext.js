@@ -150,12 +150,13 @@
   function loginPanel(v, qr) {
     const m = v.manifest;
     if (!qr || qr.id !== m.id) return "";
-    if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>正在准备登录</b><p class="muted">扩展装好、启动后会自动出现${usesSecretLogin(v) ? "密钥输入框" : "二维码"}。第一次大约要 1–2 分钟。</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button></div>`;
+    const secretLogin = qr.botID ? qr.config?.login_method === "manual" || !!qr.config?.app_id : usesSecretLogin(v);
+    if (qr.waiting) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>正在准备登录</b><p class="muted">扩展装好、启动后会自动出现${secretLogin ? "密钥输入框" : "二维码"}。第一次大约要 1–2 分钟。</p></div><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button></div>`;
     if (qr.error && !qr.kind) return `<div class="ext-login"><p class="ext-warn" role="alert">${esc(qr.error)}</p><button type="button" class="btn small ghost" data-ext-login-cancel>关闭</button></div>`;
     if (qr.kind === "secret") return `<form class="ext-login ext-secret" data-ext-secret="${esc(qr.step || "")}"><label>${esc(qr.label || "密钥")}<input type="password" name="secret" autocomplete="off" required><small>${esc(qr.hint || "")} 提交后由扩展自己保存，Collie 不显示也不记录。</small></label>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}<div class="form-actions"><button type="button" class="btn small ghost" data-ext-login-cancel>取消</button><button class="btn primary small">提交</button></div></form>`;
     if (qr.registrationComplete && !qr.done) return `<div class="ext-login"><span class="spinner" aria-hidden="true"></span><div><b>应用已创建</b>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}</div><button type="button" class="btn small ghost" data-ext-login-cancel>关闭</button></div>`;
     const open = !qr.done && /^https:\/\//i.test(qr.url || "") ? `<a class="btn small" href="${esc(qr.url)}" target="_blank" rel="noopener noreferrer">在此设备打开</a>` : "";
-    return `<div class="ext-login ext-qr">${qr.img ? `<img src="${esc(qr.img)}" alt="登录二维码">` : `<span class="spinner" aria-hidden="true"></span>`}<div><b>${qr.done ? "登录成功" : esc(qr.label || `用${m.label || "手机"} App 扫码并确认`)}</b><p class="muted">${esc(qr.hint || (qr.done ? "" : "确认后这里会自动继续，二维码过期会自动刷新。"))}</p>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}${open}${qr.done ? "" : `<button type="button" class="btn small ghost" data-ext-login-cancel>取消</button>`}</div></div>`;
+    return `<div class="ext-login ext-qr">${qr.img ? `<img src="${esc(qr.img)}" alt="登录二维码">` : `<span class="spinner" aria-hidden="true"></span>`}<div><b>${qr.done ? "登录成功" : esc(qr.label || `用${m.id === "lark-bot" ? "飞书" : m.label || "手机"} App 扫码并确认`)}</b><p class="muted">${esc(qr.hint || (qr.done ? "" : "确认后这里会自动继续，二维码过期会自动刷新。"))}</p>${qr.error ? `<p class="ext-warn">${esc(qr.error)}</p>` : ""}${open}${qr.done ? "" : `<button type="button" class="btn small ghost" data-ext-login-cancel>取消</button>`}</div></div>`;
   }
 
   // 接入: one line per extension, then the shared settings, the
@@ -211,17 +212,18 @@
   // icon: an extension's page leads with its icon, the name and version beside it.
   const pageHead = (title, sub = "", icon = "") => `<div class="sub-head"><a class="sub-back" href="#/auto" data-sub-back aria-label="返回接入">‹ 接入</a>${icon ? `<div class="ext-head">${icon}<div><h3>${title}</h3>${sub}</div></div>` : `<h3>${title}</h3>${sub}`}</div>`;
 
-  function botProfile(v) {
+  function botProfile(v, bot = v.status) {
     const m = v.manifest;
-    if (!v.setting.enabled || v.status?.state !== "ok" ||
+    if (!v.setting.enabled || bot?.state !== "ok" ||
       !m.contributes?.connector?.capabilities?.includes("bot_profile")) return "";
     const portal = '<a href="https://open.feishu.cn/app" target="_blank" rel="noopener noreferrer">飞书开放平台</a>';
     const heading = `<div class="card-h">${cardTitle("bot", "机器人资料")}</div>`;
-    if (v.status.detail?.profile_editable === false) {
+    if (bot.detail?.profile_editable === false) {
       return `<section class="card">${heading}<div class="form"><p class="ext-desc">扫码应用的名称和头像可在创建时预填。已创建的应用请在${portal}查看是否可编辑。</p></div></section>`;
     }
     return `<section class="card" data-ext="${esc(m.id)}">${heading}
       <form class="form" data-bot-profile>
+        ${bot.id ? `<input type="hidden" name="bot_id" value="${esc(bot.id)}">` : ""}
         <div class="set-grid">
           <label>机器人名称<input name="name" maxlength="64" autocomplete="off" placeholder="留空保留现有名称"><small>更新飞书应用的简体中文名称。</small></label>
           <label>头像<input name="avatar" type="file" accept="image/png,image/jpeg"><small>PNG 或 JPEG，宽高均大于 240 像素，最多 2 MiB。</small></label>
@@ -232,6 +234,39 @@
     </section>`;
   }
 
+  function extRuntime(v, r, manualProxy = false) {
+    const m = v.manifest, ms = r?.machines || [];
+    const ask = m.defaults?.machine === "ask" && !v.setting.chosen;
+    // Where it runs sits on the state's line, what that means under it.
+    const machine = declarative(m) ? "" : m.contributes?.connector?.capabilities?.includes("inbox_items") ? `<span class="ext-field">运行在<b>hub</b></span>` : m.local
+      ? `<span class="ext-field">运行在<b>${esc(machineName(ms, m.local_on))}</b></span>`
+      : `<label class="ext-field">运行在<select data-ext-machine data-pick="compact" data-title="在哪台电脑上运行">${machineOptions(ms, v.setting.machine || "", ask)}</select></label>`;
+    const machineNote = declarative(m) || m.contributes?.connector?.capabilities?.includes("inbox_items") ? "" : `<small class="muted ext-field-note">${m.local ? "本地扩展，只在装了它的那台电脑上运行" : `${ask ? "它只能在一台电脑上运行，先选好再开启。" : ""}换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。`}</small>`;
+    // Its own proxy on the computer it runs on (ext_proxy.go); saved on change.
+    const proxy = declarative(m) ? "" : `<label class="ext-field ext-proxy">网络代理<input type="text" data-ext-proxy ${manualProxy ? "data-ext-proxy-manual" : ""} inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="跟随这台电脑" value="${esc(v.setting.proxy || "")}"><small class="muted">留空沿用所在电脑的代理设置；填 direct 直连；填 http://主机:端口 时，它的网络请求都走这个代理（本机地址除外）。改了会重启扩展。</small></label>`;
+    return { machine, machineNote, proxy };
+  }
+
+  function extPageSections(v, st) {
+    const m = v.manifest, on = v.setting.enabled;
+    // The buttons that stop or remove it, each with what it does beside it.
+    const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${label}</button><small class="muted">${note}</small>`;
+    const notes = `<div class="card"><div class="card-h">${cardTitle("info", "说明")}</div><div class="form">
+        <p class="ext-desc">${esc(m.description)}</p>
+        ${m.warning ? `<p class="ext-warn">${esc(m.warning)}</p>` : ""}
+        ${m.market ? `<p class="ext-desc">从市场 ${esc(m.market.repo)}（${m.market.package ? esc(m.market.package.replace(/^release:/, "Release ")) : esc((m.market.commit || "").slice(0, 7))}）安装</p>` : ""}
+        ${m.local ? `<p class="ext-warn">从本地目录（${esc(m.id)}/pkg/${esc(m.version)}）加载，Collie 不检查它的内容，请确认来源可信。</p>` : ""}
+        ${(m.permissions?.network || []).length ? `<p class="ext-desc">会连接这些网站：${esc(m.permissions.network.join("、"))}</p>` : ""}
+      </div></div>`;
+    const logs = v.proc?.logs?.length ? `<div class="card"><details class="ext-logs"><summary class="card-h">${cardTitle("scroll-text", "最近日志")}</summary><pre>${esc(v.proc.logs.join("\n"))}</pre></details></div>` : "";
+    const management = `<div class="card" data-ext="${esc(m.id)}"><div class="form ext-danger">
+        ${on ? danger("data-ext-disable", "关闭扩展", m.runtime?.feature ? "关闭后立即停用该功能，配置会保留。" : "只是暂停收发，数据和登录都还在。") : `<button type="button" class="btn small" data-ext-enable>开启</button><small class="muted">${m.runtime?.feature ? "开启后立即生效。" : "开启后开始收发。"}</small>`}
+        ${on && st.ok && needsLogin(m) ? danger("data-ext-logout", "退出登录", "会清掉登录状态，之后要重新登录。") : ""}
+        ${m.market ? danger("data-ext-uninstall", "卸载", "停掉它，删掉它的设置和安装包。") : ""}
+      </div></div>`;
+    return { notes, logs, management };
+  }
+
   // One extension's page: its state and the one thing to do next on top.
   function extPage(v, r, qr, inbox, state = {}) {
     if (!v) {
@@ -239,20 +274,17 @@
       if (!r && state.extLoading) return pageHead("扩展") + `<div class="card" aria-busy="true"><div class="rows">${skelRow()}</div>${loadStatus("正在读取扩展信息…")}</div>`;
       return pageHead("扩展") + `<div class="card"><div class="empty-row">没有这个扩展</div></div>` + githubHookCleanup(r?.webhook_cleanup);
     }
-    const m = v.manifest, st = stateOf(v), ms = r?.machines || [], on = v.setting.enabled;
-    const ask = m.defaults?.machine === "ask" && !v.setting.chosen;
+    const m = v.manifest, st = stateOf(v);
     const primary = st.key === "off" ? (needsLogin(m) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : `<button class="btn primary" data-ext-enable>开启</button>`)
       : st.login && needsLogin(m) && !(qr && qr.id === m.id) ? `<button class="btn primary" data-ext-login>${esc(loginWord(v))}</button>` : "";
     const convs = (inbox?.convs || []).filter((c) => c.ext === m.id);
-    // Where it runs sits on the state's line, what that means under it.
-    const machine = declarative(m) ? "" : m.contributes?.connector?.capabilities?.includes("inbox_items") ? `<span class="ext-field">运行在<b>hub</b></span>` : m.local
-      ? `<span class="ext-field">运行在<b>${esc(machineName(ms, m.local_on))}</b></span>`
-      : `<label class="ext-field">运行在<select data-ext-machine data-pick="compact" data-title="在哪台电脑上运行">${machineOptions(ms, v.setting.machine || "", ask)}</select></label>`;
-    const machineNote = declarative(m) || m.contributes?.connector?.capabilities?.includes("inbox_items") ? "" : `<small class="muted ext-field-note">${m.local ? "本地扩展，只在装了它的那台电脑上运行" : `${ask ? "它只能在一台电脑上运行，先选好再开启。" : ""}换电脑会停掉原来那台上的；登录状态留在原来那台，新电脑上可能要重新登录。`}</small>`;
-    // Its own proxy on the computer it runs on (ext_proxy.go); saved on change.
-    const proxy = declarative(m) ? "" : `<label class="ext-field ext-proxy">网络代理<input type="text" data-ext-proxy inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="跟随这台电脑" value="${esc(v.setting.proxy || "")}"><small class="muted">留空沿用所在电脑的代理设置；填 direct 直连；填 http://主机:端口 时，它的网络请求都走这个代理（本机地址除外）。改了会重启扩展。</small></label>`;
-    // The buttons that stop or remove it, each with what it does beside it.
-    const danger = (attr, label, note) => `<button type="button" class="btn small danger" ${attr}>${label}</button><small class="muted">${note}</small>`;
+    const multiBot = m.id === "lark-bot" && m.contributes?.connector?.capabilities?.includes("multi_bot");
+    const { machine, machineNote, proxy } = extRuntime(v, r, multiBot);
+    const { notes, logs, management } = extPageSections(v, multiBot ? {} : st);
+    if (multiBot) return collieLarkBotSettings.page(v, r?.machines || [], qr, convs, state, {
+      esc, ico, cardTitle, pageHead, extIcon, st, machineName, machine, machineNote, proxy,
+      notes, logs, management, botProfile, actionsHTML, loginPanel, detailLine,
+    });
     return `${pageHead(esc(m.name), `<span class="muted">${esc(m.version)} · ${m.market ? "市场" : m.local ? "本地" : "内置"}</span>`, extIcon(m, st, true))}
       <div class="card ext-card" data-ext="${esc(m.id)}"><div class="form">
         <div class="ext-status">${statePill(st)}<div><b${st.title ? ` title="${esc(st.title)}"` : ""}>${esc(st.text)}</b>${st.busy ? `<span class="spinner small" aria-hidden="true"></span>` : ""}${detailLine(v.status)}</div>${machine}${primary}</div>
@@ -265,19 +297,7 @@
       ${m.configuration ? `<div class="card" data-ext="${esc(m.id)}"><div class="card-h">${cardTitle("settings-2", "设置")}</div><div class="form ext-config">${configGrid(v, { preview: state.signupAvatarPreview, scanning: qr?.id === m.id && !qr.done && (!qr.error || !!qr.kind) })}<div class="form-actions"><span class="ext-dirty muted">有改动，保存后生效</span><button class="btn small" data-ext-save>保存设置</button></div></div></div>` : ""}
       <div data-ext="${esc(m.id)}">${actionsHTML(v)}</div>
       ${m.contributes?.connector?.capabilities?.some((c) => c === "archive" || c === "receive") ? `<div class="card"><div class="rows"><a class="row ext-row" href="#/auto" data-auto-tab="inbox">${symTile("inbox")}<div><div class="meta"><b>会话</b></div><div class="text">${convs.length} 个会话${convs.filter((c) => c.on).length ? `，${convs.filter((c) => c.on).length} 个${AI_HANDLED_LABEL}` : ""}，在收件箱里打开要处理的</div></div><span class="right"><span class="chev" aria-hidden="true">›</span></span></a></div></div>` : ""}
-      <div class="card"><div class="card-h">${cardTitle("info", "说明")}</div><div class="form">
-        <p class="ext-desc">${esc(m.description)}</p>
-        ${m.warning ? `<p class="ext-warn">${esc(m.warning)}</p>` : ""}
-        ${m.market ? `<p class="ext-desc">从市场 ${esc(m.market.repo)}（${m.market.package ? esc(m.market.package.replace(/^release:/, "Release ")) : esc((m.market.commit || "").slice(0, 7))}）安装</p>` : ""}
-        ${m.local ? `<p class="ext-warn">从本地目录（${esc(m.id)}/pkg/${esc(m.version)}）加载，Collie 不检查它的内容，请确认来源可信。</p>` : ""}
-        ${(m.permissions?.network || []).length ? `<p class="ext-desc">会连接这些网站：${esc(m.permissions.network.join("、"))}</p>` : ""}
-      </div></div>
-      ${v.proc?.logs?.length ? `<div class="card"><details class="ext-logs"><summary class="card-h">${cardTitle("scroll-text", "最近日志")}</summary><pre>${esc(v.proc.logs.join("\n"))}</pre></details></div>` : ""}
-      <div class="card" data-ext="${esc(m.id)}"><div class="form ext-danger">
-        ${on ? danger("data-ext-disable", "关闭扩展", m.runtime?.feature ? "关闭后立即停用该功能，配置会保留。" : "只是暂停收发，数据和登录都还在。") : `<button type="button" class="btn small" data-ext-enable>开启</button><small class="muted">${m.runtime?.feature ? "开启后立即生效。" : "开启后开始收发。"}</small>`}
-        ${on && st.ok && needsLogin(m) ? danger("data-ext-logout", "退出登录", "会清掉登录状态，之后要重新登录。") : ""}
-        ${m.market ? danger("data-ext-uninstall", "卸载", "停掉它，删掉它的设置和安装包。") : ""}
-      </div></div>`;
+      ${notes}${logs}${management}`;
   }
 
   function replyPage(r, state = {}) {
@@ -595,6 +615,7 @@
     const sendAs = c.send_as || (c.owner ? "bot" : "self");
     const canSend = sendAs !== "none";
     const botSend = sendAs === "bot";
+    const personalSend = botSend && c.ext === "lark-bot" && c.kind === "dm" && c.personal_send;
     const hasAI = canSend && !botSend && c.ext !== "wechat";
     const noFooter = !!c.no_footer || botSend;
     const sendMedia = c.send_media || (c.ext === "larkx" ? "none" : (canSend ? "all" : "none"));
@@ -644,9 +665,9 @@
       : "";
     const showUnreadBtn = !!unreadAnchor && unreadCount > 0;
     const ctxN = Math.min(msgs.length, 20);
-    const replyTabLabel = botSend ? "机器人发送" : "我直接回复";
+    const replyTabLabel = personalSend ? "直接发送" : botSend ? "机器人发送" : "我直接回复";
     const sendBtnLabel = botSend ? "以机器人发送" : topicRoot ? "发表评论" : topicFeed || larkReply?.mode === "create_topic" ? "发布话题" : `发送到${chName}`;
-    const inputHint = botSend ? `以机器人身份发到你的${chName}…` : topicRoot ? "写评论…" : topicFeed || larkReply?.mode === "create_topic" ? "写下话题内容…" : `回复「${c.name || c.chat}」…`;
+    const inputHint = personalSend ? `发消息给「${c.name || chName}」…` : botSend ? `以机器人身份发到你的${chName}…` : topicRoot ? "写评论…" : topicFeed || larkReply?.mode === "create_topic" ? "写下话题内容…" : `回复「${c.name || c.chat}」…`;
     const draftTarget = topicRoot ? `确认后在「${collieInboxLark.title(topicRoot)}」下发表评论`
       : topicFeed || larkReply?.mode === "create_topic" ? `确认后在「${c.name || c.chat}」发布话题` : `确认后发往${chName}`;
     const confirmBtnLabel = topicRoot ? "确认发表评论"
@@ -658,9 +679,13 @@
     if (mode === "reply" && topicFeed && !larkPublish) {
       dockBody = `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}发布话题</button></div>`;
     } else if (mode === "reply") {
-      const replyHint = botSend
-        ? `${esc(chName)}仅支持以机器人「${esc(c.name || chName)}」身份发到你的${esc(chName)}（不能以你本人身份发送，支持文字/图片/文件）`
-        : `以你本人身份直接发送到${esc(chName)}，不带 AI 尾标`;
+      const replyHint = personalSend
+        ? "以你的飞书账号发文字给机器人。图片和文件可用机器人身份发送。"
+        : botSend
+          ? (c.ext === "lark-bot"
+            ? `以机器人「${esc(c.name || chName)}」身份发送到飞书${sendMedia === "all" ? "，支持文字、图片和文件" : "，支持文字"}`
+            : `${esc(chName)}仅支持以机器人「${esc(c.name || chName)}」身份发到你的${esc(chName)}（不能以你本人身份发送，支持文字/图片/文件）`)
+          : `以你本人身份直接发送到${esc(chName)}，不带 AI 尾标`;
       dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${replyHint}</span></div>
         <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}">
           <div class="files" hidden></div>
@@ -671,7 +696,8 @@
             ${attachBtn}
             <span class="spacer"></span>
             ${topicFeed && larkPublish ? '<button type="button" class="btn small ghost" data-lark-cancel-reply>取消</button>' : ""}
-            <button type="button" class="btn primary small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>
+            <button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>
+            ${personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>以本人发送</span></button>` : ""}
           </div>
           <input type="file" multiple hidden>
         </div>`;
@@ -826,5 +852,5 @@
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
   const known = () => Object.keys(icons).length > 0;
 
-  window.collieExt = { usesSecretLogin, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
+  window.collieExt = { usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, known, learn, stateOf };
 })();

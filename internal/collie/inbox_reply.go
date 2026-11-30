@@ -201,7 +201,15 @@ func (h *extHost) completeDraft(id, text, errMsg string) bool {
 // uploaded files/images) from the inbox UI through the extension's normal outbox
 // & idempotent ref pipeline.
 func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string) (*OutboxItem, error) {
-	r := h.run(c.Ext)
+	return h.sendInboxReplyVia(c, text, aiFooter, ri, files, replyTo, replyMode, nil)
+}
+
+func (h *extHost) sendInboxReplyVia(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string, personal *larkBotPersonalRoute) (*OutboxItem, error) {
+	ext := c.Ext
+	if personal != nil {
+		ext = larkxID
+	}
+	r := h.run(ext)
 	if r == nil || !r.running() {
 		return nil, fmt.Errorf("扩展没在运行，无法发送")
 	}
@@ -209,7 +217,7 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 	if err != nil {
 		return nil, err
 	}
-	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(), ReplyTo: replyTo, ReplyMode: replyMode}
+	o := &OutboxItem{Ref: ref, Conv: c.ID, Kind: extproto.KindAnswer, State: outPending, At: time.Now(), ReplyTo: replyTo, ReplyMode: replyMode, Personal: personal}
 	footer := ""
 	if aiFooter {
 		if m := h.manifest(c.Ext); m == nil || !m.Contributes.Channel.NoFooter {
@@ -269,7 +277,7 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 		full += "\n\n" + footer
 	}
 	o.Text, o.Footer = full, footer
-	human := !aiFooter && !c.sendsAsBot()
+	human := !aiFooter && (!c.sendsAsBot() || personal != nil)
 	display := full
 	if len(files) > 0 {
 		sum := inboxFilesSummary(files)
@@ -282,7 +290,11 @@ func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri run
 	if err := h.store.putOut(o); err != nil {
 		return nil, err
 	}
-	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: c.ID, At: o.At, Mine: true, Human: human, Text: display, Ref: o.Ref})
+	// An open bot conversation will receive the owner-authored Feishu event.
+	// It provides both the real transcript entry and the usual AI trigger.
+	if personal == nil || !c.On {
+		h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: c.ID, At: o.At, Mine: true, Human: human, Text: display, Ref: o.Ref})
+	}
 	previewText := text
 	if previewText == "" {
 		previewText = display
@@ -327,6 +339,7 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		ID        string           `json:"id"`
 		Text      string           `json:"text"`
 		AIFooter  bool             `json:"ai_footer"`
+		Personal  bool             `json:"personal"`
 		ReplyTo   string           `json:"reply_to"`
 		ReplyMode string           `json:"reply_mode"`
 		Files     []inboxReplyFile `json:"files"`
@@ -368,7 +381,19 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
 	}
-	o, err := s.ext.sendInboxReply(c, text, body.AIFooter && !noFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode)
+	var personal *larkBotPersonalRoute
+	if body.Personal {
+		if body.AIFooter || len(files) != 0 || replyTo != "" || body.ReplyMode != "" {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "以本人身份只支持直接发送文字"})
+			return
+		}
+		personal = s.ext.personalRoute(c)
+		if personal == nil {
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "飞书本人私聊不可用，可重新连接或选择以机器人发送"})
+			return
+		}
+	}
+	o, err := s.ext.sendInboxReplyVia(c, text, body.AIFooter && !noFooter, s.sup.routerRunInfo(), files, replyTo, body.ReplyMode, personal)
 	if err != nil {
 		status := http.StatusConflict
 		if errors.Is(err, errLarkCredential) {

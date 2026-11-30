@@ -279,12 +279,23 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return h.store.putOutIf(o, outPending) == nil
 	}
 	ctx := context.Background()
-	if conv.Ext == larkBotID {
-		binding, err := r.larkBotBinding(ctx)
-		if err != nil {
+	chat := conv.Chat
+	if o.Personal != nil {
+		route, err := h.currentPersonalRoute(ctx, r, conv, *o.Personal)
+		if extproto.IsCode(err, extproto.ErrNotReady) {
 			return false
 		}
-		if !strings.HasPrefix(conv.Chat, binding.ID+"/") || !h.currentLarkReply(o, binding) {
+		if err != nil {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
+			return h.store.putOutIf(o, outPending) == nil
+		}
+		chat = route.Chat
+	} else if conv.Ext == larkBotID {
+		binding, err := r.larkBotBinding(ctx, conv.Chat)
+		if err != nil && !extproto.IsCode(err, extproto.ErrCannotSend) {
+			return false
+		}
+		if err != nil || !h.currentLarkReply(o, binding) {
 			o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "飞书机器人会话授权已变更", time.Now()
 			return h.store.putOutIf(o, outPending) == nil
 		}
@@ -303,7 +314,10 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		return h.store.putOutIf(o, outPending) == nil
 	}
 	if r.man.has(capSend) {
-		send := extproto.Send{Contribution: r.man.Contributes.Connector.ID, Ref: o.Ref, Chat: conv.Chat, Text: o.Text, Footer: o.Footer, Kind: o.Kind, ReplyTo: o.ReplyTo, ReplyMode: o.ReplyMode}
+		send := extproto.Send{Contribution: r.man.Contributes.Connector.ID, Ref: o.Ref, Chat: chat, Text: o.Text, Footer: o.Footer, Kind: o.Kind, ReplyTo: o.ReplyTo, ReplyMode: o.ReplyMode}
+		if o.Personal != nil {
+			send.ExpectedAccount = o.Personal.Account
+		}
 		if o.Decision != nil {
 			send.Decision = &o.Decision.Card
 		}
@@ -382,12 +396,22 @@ func sentIDOf(text string) string {
 	return ""
 }
 
-// retrySends tries the extension's pending sends again, oldest first,
-// until one finds it unreachable.
+// retrySends preserves send order within each binding. A disconnected bot
+// cannot block the other bots managed by the same extension.
 func (h *extHost) retrySends(r *extRun) {
+	blocked := make(map[string]bool)
+	multi := r.man.ID == larkBotID && r.man.has(capMultiBot)
 	for _, o := range h.store.pendingOutsFor(r.man.ID) {
+		binding, _, _ := strings.Cut(o.Conv, "/")
+		isolated := multi || o.Personal != nil
+		if isolated && blocked[binding] {
+			continue
+		}
 		if !h.trySend(r, o) {
-			return
+			if !isolated || !r.running() {
+				return
+			}
+			blocked[binding] = true
 		}
 	}
 }
@@ -398,7 +422,7 @@ func (h *extHost) delivered(r *extRun, d extproto.Delivery) error {
 	if err != nil {
 		return err
 	}
-	if o == nil || !strings.HasPrefix(o.Conv, r.man.ID+":") {
+	if o == nil || o.Personal != nil || !strings.HasPrefix(o.Conv, r.man.ID+":") {
 		return nil
 	}
 	o.State, o.Reason = d.State, d.Reason
@@ -449,7 +473,7 @@ func (h *extHost) homeConv(ctx context.Context, ext string) (InboxConv, bool) {
 		if r == nil {
 			return InboxConv{}, false
 		}
-		binding, err := r.larkBotBinding(ctx)
+		binding, err := r.larkBotBinding(ctx, "")
 		if err != nil {
 			return InboxConv{}, false
 		}

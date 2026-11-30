@@ -702,6 +702,41 @@ class Feishu:
 
     # Sending.
 
+    def personal_account(self):
+        client = self.client
+        return self._personal_account(client)
+
+    def _personal_account(self, client):
+        user = client.auth.user_id if client is not None else ""
+        return f"{self.region}:{user}" if user else ""
+
+    def verify_bot_dm(self, account, chat, code):
+        if not (account and self.personal_account() == account and chat.isdigit() and code):
+            return False
+        if self.chat_info(chat).get("type") != CHAT_P2P or chat == self.self_chat:
+            return False
+        people = self.chatters(chat)
+        peers = [entry for uid, entry in people.items() if uid != self.me]
+        if len(peers) != 1 or not peers[0][2]:
+            return False
+        self.history.invalidate(chat)
+        self.native_inbox.invalidate(chat)
+        rows = self.inbox_recent(chat).get("messages", [])
+        return self.personal_account() == account and any(
+            row.get("chat_id") == chat and row.get("owner") is True
+            and row.get("sender") == self.me and row.get("text") == code for row in rows)
+
+    def post_bot_dm_text(self, account, chat, text):
+        client = self.client
+        if not (account and self._personal_account(client) == account and chat.isdigit() and text):
+            raise NotSent("飞书本人账号或私聊已变更")
+        U = self.U
+        packet = U.builders.build_send_message_packet(text, chat, U.ids.generate_long_request_id())
+        req = U.P.PutMessageRequest()
+        req.ParseFromString(packet.payload)
+        self._record_own_cid(req.cid)
+        return self._put(packet, client=client)
+
     def post(self, chat, markdown, footer="", reply_to="", reply_mode=""):
         """Sends a post; its message id. Raises NotSent or Unsure."""
         if self.client is None:
@@ -880,12 +915,12 @@ class Feishu:
             return  # a document comment is not a message
         self.client.api("reactions.PutReactionRequest", {"messageId": str(message_id), "reactionType": key})
 
-    def _put(self, packet):
+    def _put(self, packet, client=None):
         import requests
 
         try:
             # Upstream's own sender only knows plain text; its gateway call is what carries a post.
-            content = self.client._gateway_post(packet)
+            content = (client if client is not None else self.client)._gateway_post(packet)
         except requests.exceptions.ConnectTimeout as e:
             raise NotSent("连不上飞书：%s" % e)
         except requests.exceptions.HTTPError as e:

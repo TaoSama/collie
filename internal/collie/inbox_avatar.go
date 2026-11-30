@@ -134,7 +134,7 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	c, ok := s.ext.store.conv(q.Get("id"))
 	m := s.ext.manifest(c.Ext)
-	pic := c.Avatar
+	pic := s.ext.conversationPicture(c)
 	if u := q.Get("u"); u != "" {
 		pic = u
 		ok = ok && hmac.Equal([]byte(q.Get("sig")), []byte(s.senderAvatarSig(c.ID, u)))
@@ -143,6 +143,10 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	serveInboxPicture(w, r, m, pic)
+}
+
+func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, pic string) {
 	raw, err := avatarURL(m, pic)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -273,7 +277,17 @@ func (h *extHost) convAvatarPath(c InboxConv) string {
 			}
 		}
 	}
+	c.Avatar = h.conversationPicture(c)
 	return avatarPath(c)
+}
+
+func (h *extHost) conversationPicture(c InboxConv) string {
+	if c.Ext == larkBotID && c.Kind == "dm" {
+		if bot := botStatusForChat(h.larkBotStatus(), c.Chat); bot != nil && bot.AvatarURL != "" {
+			return bot.AvatarURL
+		}
+	}
+	return c.Avatar
 }
 
 func (s *Server) isWechatExt(id string) bool {

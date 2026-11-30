@@ -620,7 +620,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.3.6", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
     description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
     warning: "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
-    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions"] }, channel: { format: "markdown" } },
+    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text"] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
@@ -631,7 +631,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const extData = { trigger: "", footer: "", default_trigger: "/ai", default_footer: "🤖 AI 代答，仅供参考 · {agent} · {model} · {elapsed}",
     machines: [{ id: "", name: "hub", os: "linux/amd64", agents: [], local: true, online: true }, { id: "mini", name: "mac-mini", os: "darwin/arm64", agents: ["claude"], online: true }],
     extensions: [{ manifest: larkx, setting: { id: "larkx", enabled: true, machine: "mini", config: { region: "feishu", self_mention: true, group_topics: true, hide_muted: false, hide_meego_story: true, hide_meego_bug: true } },
-      proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex" } },
+      proc: { state: "running", pid: 4242 }, status: { state: "ok", account: "Alex", account_id: "lark-demo-user" } },
     { manifest: { manifest_version: 1, id: "wechat", label: "微信", name: "微信", version: "1.0.0", icon_url: "ext-icons/wechat.png", engines: { collie_protocol: 1 }, runtime: { builtin: "wechat" },
       description: "在微信里和 Collie 聊天：扫码绑定一个微信机器人，你私聊它的消息交给 Collie，回复发回微信。用的是腾讯官方接口（iLink），只处理你本人发的消息。",
       contributes: { connector: { id: "wechat", login: "qr", capabilities: ["status", "login", "receive", "send"] }, channel: { format: "markdown" } }, permissions: { network: ["*.weixin.qq.com"] },
@@ -640,6 +640,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       status: { state: "ok", account: "你的微信", account_id: "o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", detail: { "绑定人": "o9cq80…8h9i@im.wechat", "剩余额度": 9, "回复窗口剩余": "22h41m" } } },
     { manifest: { manifest_version: 1, id: "workbench", label: "工作台", name: "工作台", version: "1.0.0", icon_url: "ext-icons/workbench.svg", runtime: { feature: "workbench" },
       description: "把常用网页和 Collie 的页面钉在一处，开启后从侧栏底部的田字格进入。每个页面单独决定给不给 agent 看；选「沉淀」的每天存一份快照，Collie 做梦时提炼进记忆。" }, setting: { id: "workbench", enabled: true } }] };
+  const demoBotStatus = (id, name, mode, state = "ok") => ({
+    id, name, state, login_method: mode, app_id: "cli_demo_" + id,
+    detail: { phase: state === "ok" ? "长连接已建立" : "等待重新登录", connected: state === "ok", profile_editable: state === "ok" && mode === "manual" },
+    binding: { id: "demo-" + id, owner: "demo-owner" },
+  });
+  const botExt = {
+    manifest: { manifest_version: 1, id: "lark-bot", name: "飞书机器人", label: "飞书机器人", version: "0.1.6",
+      runtime: { command: "bin/lark-bot" }, market: { repo: "TaoSama/collie-extensions" },
+      description: "将飞书自建应用机器人接入 Collie，支持私聊、群提及、回复与私聊确认卡。",
+      permissions: { network: ["open.feishu.cn", "accounts.feishu.net", "*.feishu.cn", "*.feishu.net", "*.feishucdn.com"] },
+      contributes: { connector: { id: "lark-bot", login: "qr", capabilities: ["status", "login", "receive", "send", "bot_profile", "signup_avatar", "multi_bot"] } },
+    },
+    setting: { id: "lark-bot", enabled: true, machine: "mini" },
+    proc: { state: "running", logs: ["[演示] 飞书机器人长连接已建立"] },
+    status: { state: "ok", account: "飞书机器人", bots: [
+      demoBotStatus("default", "飞书私聊", "create"),
+      demoBotStatus("team", "团队助理", "manual"),
+      demoBotStatus("test", "测试机器人", "create", "error"),
+    ] },
+  };
+  const botPersonal = new Map([["default", { linked: true, enabled: true }]]);
+  const botSetup = new Map();
+  extData.extensions.push(botExt);
   const ghManifest = { manifest_version: 1, id: "github", name: "GitHub", version: "0.1.0",
     icon_url: "ext-icons/github.svg", runtime: { command: "bin/github" },
     description: "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态。",
@@ -698,6 +721,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
   };
   const inboxConvs = [
+    { id: "lark-bot:demo-default/oc_1", ext: "lark-bot", chat: "demo-default/oc_1", label: "飞书机器人", name: "飞书私聊", kind: "dm", last_at: ago(4), preview: "今天有什么要处理？", on: true, owner: true, send_as: "bot", send_media: "all", handler: "collie" },
+    ...["团队助理", "开发协作", "日常同步"].map((name, i) => ({ id: "lark-bot:demo-team/oc_" + i, ext: "lark-bot", chat: "demo-team/oc_" + i, label: "飞书机器人", name, kind: i ? "group" : "dm", last_at: ago(16 + i), send_as: "bot", send_media: i ? "none" : "all", handler: "collie" })),
     { id: "wechat:o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", ext: "wechat", chat: "o9cq80demo1a2b3c4d5e6f7g8h9i@im.wechat", label: "微信", name: "微信ClawBot", kind: "dm", last_at: ago(6), preview: "你: 好的，谢谢", on: true, owner: true, send_as: "bot", send_media: "all", no_footer: true, handler: "collie" },
     { id: "larkx:oc_5", ext: "larkx", chat: "oc_5", label: "飞书", name: "发布值班群", kind: "group", last_at: ago(2), preview: "陈敏: 好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。", unread: 11, at_me: true, on: false, send_as: "self", send_media: "none", handler: "agent" },
     { id: "larkx:oc_1", ext: "larkx", chat: "oc_1", label: "飞书", name: "产品周会", kind: "group", last_at: ago(3), preview: "张三: /ai 帮我总结今天的讨论", on: true, handler: "agent", worker: "lark-产品周会" },
@@ -715,7 +740,18 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ];
   // Made-up people's pictures: a colored circle with a letter.
   const face = (bg, ch) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${bg}"/><text x="20" y="26" font-size="17" text-anchor="middle" fill="#fff" font-family="sans-serif">${ch}</text></svg>`);
-  const inboxMsgs = { "larkx:oc_1": [
+  const demoBotDM = inboxConvs[0];
+  demoBotDM.avatar = face("#3158b5", "私");
+  const canDemoPersonalSend = () => botExt.setting.enabled && botPersonal.get("default")?.enabled
+    && extData.extensions.find((v) => v.manifest.id === "larkx").setting.enabled;
+  const demoConv = (c) => c && ({
+    send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none",
+    personal_send: c === demoBotDM && !!canDemoPersonalSend(), ...c,
+  });
+  const inboxMsgs = { [demoBotDM.id]: [
+    { id: "bot-demo-1", conv: demoBotDM.id, at: ago(5), mine: true, human: true, text: "今天有什么要处理？" },
+    { id: "bot-demo-2", conv: demoBotDM.id, at: ago(4), mine: true, bot: true, text: "今天有两条待办。需要我一起整理吗？" },
+  ], "larkx:oc_1": [
     { id: "m1", conv: "larkx:oc_1", at: ago(9), sender_name: "李四", avatar: face("#0f766e", "李"), text: "评审定在周五，接口先冻结" },
     { id: "m2", conv: "larkx:oc_1", at: ago(4), sender_name: "张三", mine: true, text: "/ai 帮我总结今天的讨论" },
     { id: "out:o1", conv: "larkx:oc_1", at: ago(3), mine: true, ref: "o1", text: "今天定了三件事：\n\n1. 周五评审\n2. 接口先冻结\n3. 张三负责发布说明\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · 58秒" },
@@ -872,6 +908,49 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json({ markets });
     }
+    if (p === "/api/ext/lark-bot/personal") {
+      const id = body.bot_id || q.get("bot_id"), current = botPersonal.get(id) || {};
+      if (body.action === "begin") { current.challenge = "Collie-demo"; current.conversation = body.conversation; }
+      if (body.action === "verify") { delete current.challenge; current.linked = current.enabled = true; }
+      if (body.action === "enable" || body.action === "disable") current.enabled = body.action === "enable";
+      botPersonal.set(id, current);
+      const personal = extData.extensions.find((x) => x.manifest.id === "larkx");
+      return json({ available: personal.setting.enabled, linked: false, enabled: false,
+        conversations: [{ id: "larkx:oc_bot1", name: "会议纪要助手" }, { id: "larkx:oc_bot2", name: "统一登录平台" }], ...current });
+    }
+    if (p === "/api/ext/lark-bot/login" || p === "/api/ext/lark-bot/login-avatar") {
+      if (init.body instanceof FormData) {
+        body = { bot_id: init.body.get("bot_id"), config: Object.fromEntries(init.body.entries()) };
+      }
+      const { bot_id: id, step, secret, config } = body;
+      if (!step) {
+        const existing = botExt.status.bots.find((b) => b.id === id), method = config?.login_method || "create";
+        botSetup.set(id, demoBotStatus(id, existing?.name || config?.signup_name || "新机器人", method));
+        return existing || method === "manual" ? json({ step: { kind: "secret", step: "secret", label: "飞书 App Secret" } })
+          : json({ qr: "demo-qr.png", step: { kind: "qr", step: "scan", interval: 2, hint: "演示会自动通过，无需扫码。" } });
+      }
+      if (step === "secret" && !secret) return json({ error: "请填写 App Secret" }, 400);
+      const entry = botSetup.get(id);
+      if (!entry) return json({ error: "登录已过期" }, 409);
+      const existing = botExt.status.bots.findIndex((b) => b.id === id);
+      if (existing >= 0) botExt.status.bots[existing] = entry;
+      else botExt.status.bots.push(entry);
+      botSetup.delete(id);
+      return json({ step: { done: true } });
+    }
+    if (p === "/api/ext/lark-bot/logout" || p === "/api/ext/lark-bot/bot-remove") {
+      const bot = botExt.status.bots.find((b) => b.id === body.bot_id);
+      if (!bot) return json({ error: "找不到机器人" }, 404);
+      if (p.endsWith("/logout")) bot.state = "not_signed_in";
+      else botExt.status.bots = botExt.status.bots.filter((b) => b !== bot);
+      botPersonal.delete(bot.id);
+      return json({ ok: true });
+    }
+    if (p === "/api/ext/lark-bot/bot-profile" && init.body instanceof FormData) {
+      const bot = botExt.status.bots.find((b) => b.id === init.body.get("bot_id"));
+      if (bot && init.body.get("name")) bot.name = init.body.get("name");
+      return json({ ok: true });
+    }
     if (p === "/api/ext/wechat/avatar") {
       const v = extData.extensions.find((x) => x.manifest.id === "wechat");
       if (method === "POST" && init.body) {
@@ -888,7 +967,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if ((m = p.match(/^\/api\/ext\/([^/]+)$/)) && method === "POST") {
       const v = extData.extensions.find((x) => x.manifest.id === m[1]);
-      if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {});
+      if (v) Object.assign(v.setting, body.enabled != null ? { enabled: body.enabled } : {}, body.machine != null ? { machine: body.machine } : {}, body.proxy != null ? { proxy: body.proxy } : {});
       if (v?.manifest.id === "wechat" && body.config) {
         const name = body.config.conversation_name?.trim() || v.manifest.configuration.properties.conversation_name.default;
         v.setting.config = { conversation_name: name };
@@ -904,7 +983,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const tag = (++seq).toString(16).padStart(6, "0");
       return json({ path: `/home/alex/.collie/uploads/20261127/${tag}-${name}`, name, size });
     }
-    if (p === "/api/inbox") return json({ convs: inboxConvs.map((c) => ({ send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c })), trigger: extData.trigger || "/ai", read_back: {}, channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
+    if (p === "/api/inbox") return json({ convs: inboxConvs.map(demoConv), trigger: extData.trigger || "/ai", read_back: {}, channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
     if (p.startsWith("/api/inbox/channel/github/")) {
       if (p.endsWith("/sync")) { gh.at = ago(0); return json(ghView()); }
       const it = ghItems.find((item) => item.id === body.id && body.login === gh.login);
@@ -951,11 +1030,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (c.ext === "larkx" && !publicFeishu) c.allow_dangerous = false;
         if (body.seen) { c.unread = 0; c.at_me = false; }
       }
-      return json({ conv: c ? { send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c } : c });
+      return json({ conv: demoConv(c) });
     }
     if (p === "/api/inbox/conv") {
       const c = inboxConvs.find((x) => x.id === q.get("id"));
-      const conv = c ? { send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c } : c;
+      const conv = demoConv(c);
       if (!conv) return json({ error: "找不到这个会话" }, 404);
       const msgs = inboxMsgs[c.id] || [];
       if (q.get("preview") === "1") return json({ conv, msgs: c.on ? msgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
@@ -967,6 +1046,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const text = String(body.text || "").trim();
       const files = Array.isArray(body.files) ? body.files : [];
       if (!text && !files.length) return json({ error: "回复内容和附件不能都为空" }, 400);
+      if (body.personal && (c !== demoBotDM || !canDemoPersonalSend() || files.length)) return json({ error: "本人发送仅支持已绑定机器人私聊的文字" }, 409);
       if (files.length && c.ext === "larkx") return json({ error: "飞书扩展目前只发文字，暂不支持直接发送图片或文件" }, 400);
       const at = new Date().toISOString();
       const withFooter = !!body.ai_footer && !c.no_footer && !c.owner && !!text;
@@ -974,13 +1054,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       let fullText = withFooter ? `${text}\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · 3秒` : text;
       if (fileSummary) fullText = fullText ? `${fullText}\n${fileSummary}` : fileSummary;
       const ref = "out-" + (++seq);
-      const human = !withFooter && !c.owner;
+      const human = !!body.personal || (!withFooter && !c.owner);
       const item = { id: "out:" + ref, conv: c.id, at, mine: true, human, ref, text: fullText };
       (inboxMsgs[c.id] ||= []).push(item);
       c.last_at = at;
       c.preview = (human ? "你: " : "AI 代答: ") + (text || fileSummary).split("\n")[0];
       c.unread = 0; c.at_me = false;
-      return json({ ok: true, ref, state: "sent", msg: item, conv: { send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none", ...c } });
+      return json({ ok: true, ref, state: "sent", msg: item, conv: demoConv(c) });
     }
     if (p === "/api/inbox/draft" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);

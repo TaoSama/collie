@@ -178,7 +178,7 @@ func (sp *Super) tick(parent context.Context) {
 			sp.cancelLarkDeliveryLocked(t)
 			continue
 		}
-		if t.Source == larkBotSource && sp.s.ext.larkBindingSnapshot() == nil {
+		if t.Source == larkBotSource && sp.s.ext.larkBindingForThread(t.Thread) == nil {
 			continue // reconnect first so queued requests can be rechecked against the owner
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
