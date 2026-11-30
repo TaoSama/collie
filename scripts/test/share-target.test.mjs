@@ -95,6 +95,9 @@ function picker(items, expires = Date.now() + 30 * 60_000) {
   }));
   const subject = sandbox.collieShare.createPicker({
     dialog, esc: String, ico: () => "", fmtSize: String,
+    renderRow: (row, { selected, nameHTML, sub }) =>
+      `<button data-share-target="${row.href}" aria-pressed="${selected}">${nameHTML} ${sub}</button>`,
+    groupTitle: ({ label }) => `<h2>${label}</h2>`,
     groups: () => [{ rows: [{ href: "#/collie", name: "和 Collie 对话", sub: "Collie 主聊天", draft: {} }] }, { label: "Projects", rows }],
     recent: () => rows[0].href, defaultTarget: "#/collie",
     openTarget: async (target, text, files) => { merged.push({ target, text, files }); return { undo: async () => true }; },

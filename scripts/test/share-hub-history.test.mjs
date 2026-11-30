@@ -64,7 +64,7 @@ test("share groups index live targets once and opening rechecks availability", a
   knownShareTargets.push({ src: "ext", id: "missing" }, { src: "ext", id: "view-only" }, offline,
     { src: "pane", id: "agent" }, { src: "pane", id: "shell" }, { src: "pane", id: "gone" });
   const context = vm.createContext({
-    knownShareTargets, ext: [...ext, { id: "view-only", can_send: false }],
+    knownShareTargets, sideByRow: new Map(), ext: [...ext, { id: "view-only", can_send: false }],
     state: { machines: [], agents: [{ get pane_id() { paneReads++; return "agent"; } }],
       shells: [{ get pane_id() { paneReads++; return "shell"; } }] },
     shareHostDown: (id) => id === "offline",
