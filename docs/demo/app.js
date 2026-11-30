@@ -4178,10 +4178,16 @@
     return anchor ? { scrollTop, anchorId: anchor.dataset.msgId, offset: anchor.getBoundingClientRect().top - edge }
       : { scrollTop };
   }
-  function restoreInboxMessagePosition(msgs, place) {
+  function restoreInboxMessagePosition(msgs, place, keepAnchor = false) {
     const anchor = place.anchorId && msgs.querySelector(`[data-msg-id="${CSS.escape(place.anchorId)}"]`);
     if (anchor) {
       const delta = anchor.getBoundingClientRect().top - msgs.getBoundingClientRect().top - place.offset;
+      const shortfall = delta - inboxBottomDistance(msgs);
+      if (keepAnchor && shortfall > 0 && msgs.scrollHeight > msgs.clientHeight) {
+        // Preserve the blank space below a short window when older rows make it scrollable.
+        const padding = Number.parseFloat(msgs.style.getPropertyValue("--inbox-history-tail")) || 0;
+        msgs.style.setProperty("--inbox-history-tail", `${padding + Math.ceil(shortfall)}px`);
+      }
       if (Math.abs(delta) >= 1) msgs.scrollTop += delta;
     } else {
       if (msgs.scrollTop !== place.scrollTop) msgs.scrollTop = place.scrollTop;
@@ -4205,10 +4211,11 @@
       inboxNeedTop = false;
       msgs.scrollTop = 0;
     } else if (inboxNeedBottom || previous.atBottom) {
+      if (inboxNeedBottom) msgs.style.removeProperty("--inbox-history-tail");
       inboxNeedBottom = false;
       if (inboxBottomDistance(msgs) > 1) msgs.scrollTop = msgs.scrollHeight;
     } else if (previous.position) {
-      restoreInboxMessagePosition(msgs, previous.position);
+      restoreInboxMessagePosition(msgs, previous.position, previous.keepAnchor);
     }
   }
   function restoreInboxTopicFocus(msgs) {
@@ -4671,7 +4678,7 @@
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
   // open. Tabs with forms are left alone when the answer hasn't changed.
-  function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false) {
+  function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
     const body = $("#auto-body"), tab = autoTab;
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     const applyAfter = () => {
@@ -4724,8 +4731,9 @@
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
-        atBottom: msgs && inboxBottomDistance(msgs) <= 48,
+        atBottom: msgs && !keepInboxAnchor && inboxBottomDistance(msgs) <= 48,
         position: captureInboxMessagePosition(msgs),
+        keepAnchor: keepInboxAnchor,
       };
       if (redrawList) {
         // The list keeps its place while it shows the same channel, filter and query.
@@ -5533,7 +5541,7 @@
     history.paged = true;
     history.pages = collieInboxHistory.merge(history.pages, inboxDetail.msgs || []);
     history.error = "";
-    drawAuto(autoData.inbox, null, true);
+    drawAuto(autoData.inbox, null, true, false, true);
     try {
       const url = inboxHistoryURL(id, history.next), primed = inboxOlderPrefetch.get(url);
       const page = (primed && await primed) || await api(url);
@@ -5550,7 +5558,7 @@
       }
     } finally {
       history.loading = false;
-      if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+      if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, false, true);
     }
   }
   async function refreshOlderPreviews(id, history, url, messages) {
@@ -5574,7 +5582,7 @@
         });
         if (changed) {
           inboxDetail = { ...inboxDetail, msgs: history.pages };
-          if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true);
+          if (view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, false, true);
         }
         if (!page.history?.preview_pending) return;
       } catch (err) {
@@ -6028,6 +6036,7 @@
     if (b.hasAttribute("data-conv-jump-bottom")) {
       const msgs = $("#inbox-detail .conv-msgs");
       if (msgs) {
+        msgs.style.removeProperty("--inbox-history-tail");
         msgs.scrollTo({
           top: msgs.scrollHeight,
           behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth",

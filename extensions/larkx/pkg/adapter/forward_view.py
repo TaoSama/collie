@@ -17,6 +17,7 @@ def _localized(names, locale):
 
 
 def _body(U, message, emojis):
+    # message_view delegates merged forwards here, so defer the import.
     import message_view
 
     kind = U.decoders.enum_to_int(message.get("type", 0))

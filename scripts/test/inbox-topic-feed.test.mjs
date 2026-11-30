@@ -78,8 +78,9 @@ function mockTopicGroup() {
     pagedGroup.app_unread++;
     pagedGroup.unread++;
   };
+  const shortGroup = { ...plainGroup, id: "larkx:short", chat: "short", name: "示例短历史群", unread: 0 };
   const seen = new Set();
-  const conversations = [conv, readGroup, plainGroup, pagedGroup];
+  const conversations = [conv, readGroup, plainGroup, pagedGroup, shortGroup];
   const current = (c) => ({ ...c, unread: seen.has(c.id) ? 0 : c.unread });
   const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
   window.fetch = async (input, init) => {
@@ -144,6 +145,9 @@ function mockTopicGroup() {
         return json({ conv: current(pagedGroup), msgs: pagedMessages.slice(pagedOffset, pagedOffset + 12), lark: { topic_mode: false },
           history: { next: "m:" + pagedOffset, read: readSource } });
       }
+      if (id === shortGroup.id) return url.searchParams.get("before")
+        ? json({ msgs: pagedMessages.slice(0, 55), history: {} })
+        : json({ conv: shortGroup, msgs: pagedMessages.slice(55, 60), history: { next: "m:55" } });
       if (id === plainGroup.id) return json({ conv: plainGroup, msgs: plainMsgs });
       if (window.delayTopicFeed === id) {
         await new Promise((resolve) => { window.releaseTopicFeed = resolve; });
@@ -224,7 +228,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       };
       await page.waitForFunction(() => window.releaseTopicSeen);
       if (screenshots) await page.screenshot({ path: join(screenshots, "topic-unread-start-mobile.png") });
-      const unreadJump = page.getByRole("button", { name: "5 条未读" });
+      const unreadJump = page.getByRole("button", { name: "5 个未读话题" });
       const latestJump = page.getByRole("button", { name: "跳到最新消息" });
       await feed.evaluate((el) => { el.scrollTop = 0; });
       await unreadJump.waitFor();
@@ -246,6 +250,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       const reopenedTopic = await reopenTopic();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-reopen.png"),
+        style: ".demo-badge { visibility: hidden; }",
       });
       await releaseList();
       assert.deepEqual(reopenedTopic, { atLatest: true, unread: false }, "a read topic feed should reopen at its latest card");
@@ -288,6 +293,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         await page.screenshot({
           path: join(screenshots, "inbox-topic-fix-mobile.png"),
           animations: "disabled",
+          style: ".demo-badge { visibility: hidden; }",
           });
       }
 
@@ -316,6 +322,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       const openedByBody = await detail.isVisible();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-body-tap.png"),
+        style: ".demo-badge { visibility: hidden; }",
       });
       if (!openedByBody) await card.tap();
       await detail.waitFor();
@@ -383,6 +390,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       assert.deepEqual(await position("topic-26"), subscribedPlace);
       if (screenshots) await page.screenshot({
         path: join(screenshots, "topic-subscribed-position-mobile.png"),
+        style: ".demo-badge { visibility: hidden; }",
       });
 
       await closeConversation();
@@ -410,6 +418,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await settle();
       if (screenshots) await page.screenshot({
         path: join(screenshots, "ordinary-reopen.png"),
+        style: ".demo-badge { visibility: hidden; }",
       });
       assert.equal(await plainFeed.locator("[data-unread-anchor]").count(), 0, "the acknowledged unread marker must not come back");
       assert.ok(await atLatest());
@@ -425,6 +434,18 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
       await page.evaluate(() => window.advancePlainHistory());
       await plainFeed.locator('[data-msg-id="plain-70"]').waitFor({ state: "attached" });
       assert.ok(Math.abs((await plainPosition()) - plainY) < 1, "history inserted above keeps the same message in view");
+
+      await closeConversation();
+      await page.getByText("示例短历史群").tap();
+      const shortAnchor = plainFeed.locator('[data-msg-id="plain-55"]');
+      await shortAnchor.waitFor();
+      assert.ok(await plainFeed.evaluate((el) => el.scrollHeight === el.clientHeight), "initial history fits within the viewport");
+      const shortOffset = () => shortAnchor.evaluate((el) => el.getBoundingClientRect().top - el.parentElement.getBoundingClientRect().top);
+      const originalOffset = await shortOffset();
+      await plainFeed.getByRole("button", { name: "加载更早消息" }).tap();
+      await plainFeed.locator('[data-msg-id="plain-0"]').waitFor({ state: "attached" });
+      assert.ok(Math.abs(await shortOffset() - originalOffset) < 1, "paging a short history preserves its message anchor");
+      if (screenshots) await page.screenshot({ path: join(screenshots, "history-short-page-anchor-mobile.png") });
 
       await closeConversation();
       await page.getByText("示例分页群").tap();
@@ -462,7 +483,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         await doc.evaluate((el) => el.scrollIntoView({ block: "center" }));
         await page.screenshot({ path: join(screenshots, "history-doc-preview.png") });
         await plainFeed.getByText("第一条未读消息").evaluate((el) => el.scrollIntoView({ block: "center" }));
-        await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png") });
+        await page.screenshot({ path: join(screenshots, "history-exact-unread-mobile.png"), style: ".demo-badge { visibility: hidden; }" });
       }
       assert.deepEqual(await page.evaluate(() => window.progressWrites), [], "latest view cannot skip unread history");
       await page.evaluate(() => {
@@ -487,6 +508,7 @@ test("mobile topic feed spaces mixed messages and restores its place on return",
         visibleBadge), "a visible-read receipt updates the existing list row immediately");
       if (screenshots) await page.screenshot({
         path: join(screenshots, "read-visible-progress-mobile.png"),
+        style: ".demo-badge { visibility: hidden; }",
       });
       const latest = plainFeed.locator('[data-msg-id="plain-59"] .conv-bubble');
       await latest.evaluate((row) => row.scrollIntoView({ block: "end" }));

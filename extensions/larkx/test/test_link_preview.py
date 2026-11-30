@@ -27,6 +27,7 @@ class Client:
         self.blocked_url = blocked_url
         self.started, self.release = threading.Event(), threading.Event()
         self.lookups = []
+        self.message_reads = 0
 
     def create_chat(self, uid):
         return "456"
@@ -38,6 +39,7 @@ class Client:
         if method == "chats.PullChatsByIdsRequest":
             return {"chats": {CHAT: {"lastVisibleMessagePosition": 0}}}
         if method == "messages.PullMessagesByPositionsRequest":
+            self.message_reads += 1
             return {"messages": {"0": self.raw}}
         if method == "docs.PullDocByURLsRequest":
             urls = params["urls"]
@@ -153,6 +155,7 @@ class LinkPreviewTest(unittest.TestCase):
         self.assertNotIn("preview_pending", page)
         self.assertIn("历史文档标题", str(messages[0]["view"]))
         self.assertEqual(client.lookups, [URL])
+        self.assertEqual(client.message_reads, 1)
 
     def test_preview_misses_cool_down_across_history_polls(self):
         for response in ({}, OSError("gateway unavailable")):
