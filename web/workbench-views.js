@@ -6,6 +6,7 @@
     incompatible: "此视图需要更新 Collie 后查看",
   };
   const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 }).format;
+  const rowTones = new Set(["ok", "warn", "bad"]);
   const canvasWidth = 960;
 
   function mount({ api, esc, ico }) {
@@ -29,17 +30,28 @@
       return new Promise((resolve) => dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok"), { once: true }));
     }
 
-    function viewHTML(view, ready, announce, report) {
-      const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-card">
-        <h3>${esc(sec.title)}</h3>${(sec.rows || []).map((r) => `<div class="wb-ext-row">
-          <div><div class="wb-ext-label">${esc(r.label)}</div>${r.detail ? `<div class="muted">${esc(r.detail)}</div>` : ""}</div>
-          <div class="wb-ext-value">${r.value ? `<span class="${r.kind === "metric" ? "wb-metric" : ""}">${esc(r.value)}</span>` : ""}
-          ${r.action ? `<button class="btn small" type="button" data-wb-action="${esc(r.action.id)}" ${ready && !r.action.disabled ? "" : "disabled"}>${esc(r.action.label)}</button>` : ""}
-          </div>${trendHTML(r.trend)}</div>`).join("")}</section>`).join("");
-      return `<div class="wb-ext"><div class="wb-ext-status" role="status">
+    function rowHTML(row, ready) {
+      const tone = rowTones.has(row.tone) ? ` data-tone="${row.tone}"` : "";
+      const value = row.value ? `<span class="wb-ext-reading${row.kind === "metric" ? " wb-metric" : ""}"${tone}>${esc(row.value)}</span>` : "";
+      const action = row.action ? `<button class="btn small" type="button" data-wb-action="${esc(row.action.id)}" ${ready && !row.action.disabled ? "" : "disabled"}>${esc(row.action.label)}</button>` : "";
+      return `<div class="wb-ext-row">
+        <div><div class="wb-ext-label"${value ? "" : tone}>${esc(row.label)}</div>
+          ${row.detail ? `<div class="wb-ext-detail">${esc(row.detail)}</div>` : ""}</div>
+        ${value || action ? `<div class="wb-ext-value">${value}${action}</div>` : ""}
+        ${trendHTML(row.trend)}</div>`;
+    }
+
+    function viewHTML(title, view, ready, announce, report) {
+      const sections = (view?.sections || []).map((sec) => `<section class="wb-ext-section">
+        ${sec.title ? `<h2>${esc(sec.title)}</h2>` : ""}
+        ${(sec.rows || []).map((row) => rowHTML(row, ready)).join("")}</section>`).join("");
+      return `<div class="wb-ext">
+        ${title ? `<h1 class="wb-ext-title">${esc(title)}</h1>` : ""}
+        ${view?.summary ? `<p class="wb-ext-summary">${esc(view.summary)}</p>` : ""}
+        <div class="wb-ext-status" role="status">
         <span class="wb-action-result" ${report ? "" : "hidden"}>${esc(report)}</span><span>${esc(announce)}</span>
         ${view?.updated_at ? `<span class="muted">数据时间 · ${esc(new Date(view.updated_at).toLocaleString())}</span>` : ""}</div>
-        <div class="wb-ext-grid">${sections}</div></div>`;
+        ${sections}</div>`;
     }
 
     function trendHTML(points) {
@@ -88,7 +100,7 @@
     }
 
     function draw(entry, view, ready, status) {
-      const html = viewHTML(view, ready, status, entry.report);
+      const html = viewHTML(entry.m.title, view, ready, status, entry.report);
       if (entry.html === html) return;
       const focus = entry.main.contains(document.activeElement) && document.activeElement.dataset.wbAction;
       entry.html = html;
@@ -160,7 +172,7 @@
         <div class="wb-frame-area">
           <iframe class="wb-frame" sandbox="${sandbox}" allow="${allow}" referrerpolicy="no-referrer" title="${esc(m.title)}"></iframe>
           <div class="wb-link-card wb-frame-fallback" hidden>
-            <div class="wb-card-ico big">${ico("external-link")}</div><h3>页面未能确认加载</h3>
+            <div class="wb-web-icon">${ico("external-link")}</div><h3>页面未能确认加载</h3>
             <p class="muted" role="status"></p>
             <div class="wb-frame-links"><button type="button" class="btn" data-wb-reload>重新加载</button>
               <button type="button" class="btn primary" data-wb-open>新标签打开</button>

@@ -36,7 +36,6 @@
   // Legacy emojis saved by earlier defaultWBConfig() are drawn with Lucide
   // line icons so built-in shortcuts match the rest of the interface.
   const LEGACY_LINK_EMOJI = { "auto:inbox": "📥", "auto:timers": "⏰", "auto:memory": "🧠", "devices:machines": "🖥" };
-  const MORE_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>';
 
   // arrange lists the groups in order, each with its modules in order.
   function arrange(cfg) {
@@ -78,6 +77,7 @@
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
     let cfg = null, cur = "", seq = 0, frame = null, coldView;
+    const { pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher"), extensions = $("#wb-extensions");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
@@ -94,43 +94,10 @@
       if (!m.icon && m.kind === "web") return ico("globe", esc(DEFAULT_ICON.web));
       return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
     }
-    const href = (m) => (m.kind === "link" ? "#" : "#/wb/" + encodeURIComponent(m.id));
+    const href = (m) => (m.kind === "link" ? "#/" + (LINKS[m.url]?.[0] || "collie") : "#/wb/" + encodeURIComponent(m.id));
     const linkAttr = (m) => (m.kind === "link" ? ` data-wb-link="${esc(m.url)}"` : "");
 
-    function navHTML() {
-      return `<div class="wb-nav-home"><a class="wb-item ${cur ? "" : "on"}" ${cur ? "" : 'aria-current="page"'} href="#/wb" data-wb-home><span class="wb-ico">${ico("layout-dashboard", "▦")}</span><span>工作台首页</span></a></div>` +
-        arrange(cfg).map((g) => `<div class="wb-group">${esc(g.title)}</div>` + g.modules.map((m) =>
-          `<a class="wb-item ${cur === m.id ? "on" : ""}" ${cur === m.id ? 'aria-current="page"' : ""} href="${href(m)}"${linkAttr(m)} title="${esc(m.title)}"><span class="wb-ico">${icon(m)}</span><span>${esc(m.title)}</span>${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${m.snap_err ? "快照失败" : "给 Agent：" + SHARE[m.share]}"></span>` : ""}${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link", "↗")}</span>` : ""}</a>`).join("")).join("");
-    }
-
-    function cardMeta(m) {
-      if (m.kind === "link") return esc(LINKS[m.url]?.[2] || "Collie");
-      if (m.kind === "extension") return esc([m.ext_view?.name || m.extension, m.ext_view?.machine, views.states[m.ext_view?.state]?.split("，")[0]].filter(Boolean).join(" · "));
-      return esc(host(m.url));
-    }
-
-    function cardTags(m) {
-      if (m.kind === "link") return "";
-      const tags = [];
-      if (m.share !== "off") tags.push(`<span class="pill plain wb-tag" title="给 Agent：${SHARE[m.share]}">${SHARE[m.share]}</span>`);
-      if (m.hub_login) tags.push(`<span class="pill plain wb-tag">hub 登录</span>`);
-      if (m.snap_err) tags.push(`<span class="pill bad wb-tag" title="${esc(m.snap_err)}">快照失败</span>`);
-      return tags.length ? `<span class="wb-card-tags">${tags.join("")}</span>` : "";
-    }
-
-    function overviewHTML() {
-      return arrange(cfg).map((g) => `<section class="wb-sec">
-        <div class="wb-sec-h"><span>${esc(g.title)}</span>
-          <button type="button" class="icon-btn" data-wb-group="${esc(g.id)}" title="分组：改名或删除" aria-label="管理分组 ${esc(g.title)}">${MORE_SVG}</button></div>
-        <div class="wb-cards">${g.modules.map((m) => `<div class="wb-card">
-          <a class="wb-card-go" href="${href(m)}"${linkAttr(m)}>
-            <span class="wb-card-ico">${icon(m)}</span><span class="wb-card-t">${esc(m.title)}</span>
-            <span class="wb-card-m">${cardMeta(m)}</span>${cardTags(m)}
-          </a>
-          <button type="button" class="icon-btn wb-card-more" data-wb-edit="${esc(m.id)}" title="改名、移动或移除" aria-label="设置 ${esc(m.title)}">${MORE_SVG}</button>
-        </div>`).join("") || '<p class="empty-hint">还没有模块</p>'}</div></section>`).join("") +
-        `<div class="wb-foot"><button type="button" class="btn small" data-wb-extensions>${ico("layout-dashboard")}从扩展添加</button><button type="button" class="btn small ghost" data-wb-newgroup>${ico("plus")}新建分组</button></div>`;
-    }
+    const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
 
     // A module kept by the hub opens through a ticket (workbench_proxy.go):
     // the frame, or a new tab, gets its address when it opens.
@@ -146,40 +113,26 @@
       if (m.embed === "iframe") return views.frameHTML(m, FRAME_SANDBOX, FRAME_ALLOW);
       const snap = m.snap_at ? `最近一次快照 ${new Date(m.snap_at).toLocaleString()}` : "";
       return `<div class="wb-link-card">
-        <div class="wb-card-ico big">${icon(m)}</div><h3>${esc(m.title)}</h3>
+        <div class="wb-web-icon">${icon(m)}</div><h1>${esc(m.title)}</h1>
         <p class="muted">${esc(host(m.url))} 在新标签里打开（网站不允许被嵌入时用这种方式）。</p>
         <button type="button" class="btn primary" data-wb-open>在新标签打开</button>
         <p class="muted wb-share-line">给 Agent：${SHARE[m.share]}${snap ? " · " + esc(snap) : ""}${m.snap_err ? ` · <span class="wb-err">${esc(m.snap_err)}</span>` : ""}</p></div>`;
     }
 
-    function headHTML(m) {
-      $("#wb-name").innerHTML = m
-        ? `<a class="wb-crumb" href="#/wb" data-wb-home title="回到工作台首页">${ico("layout-dashboard")}<span>工作台</span></a><span class="wb-sep" aria-hidden="true">/</span><span class="wb-cur">${esc(m.title)}</span>`
-        : "工作台";
-      $("#wb-meta").textContent = m ? [...(m.kind === "extension" ? [m.ext_view?.name, m.ext_view?.machine] : [host(m.url), m.embed === "iframe" ? "嵌入" : "新标签打开"]), ...(m.hub_login ? ["hub 保管登录"] : []), "给 Agent：" + SHARE[m.share], ...(m.sensitive ? ["敏感"] : [])].filter(Boolean).join(" · ") : "把你关心的网页和页面放在这里，选哪些交给 Agent";
-      $("#wb-acts").innerHTML = m ? `
-        ${m.embed === "iframe" ? `<button type="button" class="icon-btn" data-wb-open title="在新标签页打开" aria-label="在新标签页打开">${ico("maximize-2")}</button>` : ""}
-        ${m.embed === "iframe" || m.kind === "extension" ? `<button type="button" class="icon-btn" data-wb-reload title="刷新" aria-label="刷新">${ico("refresh-cw")}</button>` : ""}
-        ${m.feed || (canRead(m) && m.ext_view.state === "ready") ? `<button type="button" class="icon-btn" data-wb-send title="把它现在的数据发给 Collie" aria-label="发给 Collie">${ico("send")}</button>` : ""}
-        <button type="button" class="icon-btn" data-wb-edit="${esc(m.id)}" title="设置" aria-label="设置">${MORE_SVG}</button>`
-        : `<button type="button" class="btn primary small" data-wb-add>${ico("plus")}添加网页</button>`;
-    }
-
     function render(prefetched = null) {
-      const m = mod(cur);
-      if (cur && (!m || m.kind === "link")) { goHome(true); return; }
-      $("#v-wb").classList.toggle("wb-on-page", !!m);
-      headHTML(m);
-      $("#wb-nav").innerHTML = navHTML();
+      const page = pages[cur], m = mod(cur);
+      if (!page && (!m || m.kind === "link")) { goHome(true); return; }
+      layout.update(cfg, cur, m);
       const main = $("#wb-main");
-      const key = m ? JSON.stringify(m) : "overview:" + JSON.stringify(cfg);
+      const key = m ? JSON.stringify(m) : cur + ":" + JSON.stringify(cfg);
       if (main._key === key) return;
       unmountView();
       main._key = key;
+      main.scrollTop = 0;
       if (m?.kind === "extension") {
         views.showExtension(m, main, prefetched);
       } else {
-        main.innerHTML = m ? pageHTML(m) : overviewHTML();
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur);
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
       }
     }
@@ -198,9 +151,12 @@
       coldView?.controller.abort();
       coldView = null;
       let prefetched;
-      if (cfg && (!cur || mod(cur))) render();
+      if (cfg && (pages[cur] || mod(cur))) render();
       else {
         unmountView();
+        layout.update(cfg, cur, null);
+        $("#wb-main")._key = "";
+        $("#wb-main").innerHTML = '<p class="panel-intro">正在加载工作台…</p>';
         // Extension routes carry a distinct ID, so the view can load while
         // the list still resolves its title, permissions and navigation.
         if (/^ext-[a-f0-9]{28}$/.test(cur)) prefetched = coldView = views.prefetch(cur);
@@ -392,9 +348,10 @@
       const purge = editing.share !== "off" && await ask({ title: "同时删除它的快照和记忆？", ok: "删除", warn: true }) ? [editing.id] : [];
       const next = clone();
       next.modules = next.modules.filter((m) => m.id !== editing.id);
-      await save(next, purge);
+      const removingCurrent = cur === editing.id;
+      await save(next, purge, !removingCurrent);
       dlg.close();
-      if (cur === editing.id) goHome();
+      if (removingCurrent) goHome(false, true);
     }
 
     async function groupMenu(gid) {
@@ -441,7 +398,8 @@
     };
     function handleClick(e) {
       if (e.target.closest("[data-wb-switch]")) {
-        $("#wb-mobile-nav").innerHTML = navHTML();
+        if (!cfg) return;
+        $("#wb-mobile-nav").innerHTML = layout.pickerHTML(cfg, cur);
         switcher.showModal();
         return;
       }
@@ -449,10 +407,11 @@
       const action = e.target.closest("[data-wb-action]");
       if (action) { views.action(action); return; }
       if (switcher.open && e.target.closest("a")) switcher.close();
-      if (e.target.closest("[data-wb-home]")) {
+      const home = e.target.closest("[data-wb-home]");
+      if (home) {
         if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
-        goHome();
+        goHome(false, home.hasAttribute("data-wb-module-back"));
         return;
       }
       const t = e.target.closest("[data-wb-link],[data-wb-add],[data-wb-edit],[data-wb-group],[data-wb-newgroup],[data-wb-send],[data-wb-reload],[data-wb-open]");

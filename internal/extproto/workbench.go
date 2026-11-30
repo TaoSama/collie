@@ -7,10 +7,11 @@ const (
 	MWorkbenchRead   = "workbench.read"
 	MWorkbenchAction = "workbench.action"
 
-	WorkbenchVersion  = 1
-	WorkbenchMaxView  = 64 << 10
-	WorkbenchMaxRows  = 80
-	WorkbenchMaxTrend = 32
+	WorkbenchVersion    = 1
+	WorkbenchMaxView    = 64 << 10
+	WorkbenchMaxRows    = 80
+	WorkbenchMaxTrend   = 32
+	WorkbenchMaxSummary = 500 // Unicode characters
 )
 
 type WorkbenchViewRequest struct {
@@ -20,6 +21,7 @@ type WorkbenchViewRequest struct {
 type WorkbenchView struct {
 	Version   int                `json:"version"`
 	Status    string             `json:"status,omitempty"`
+	Summary   string             `json:"summary,omitempty"` // plain text
 	UpdatedAt time.Time          `json:"updated_at,omitzero"`
 	Sections  []WorkbenchSection `json:"sections"`
 }
@@ -34,6 +36,7 @@ type WorkbenchRow struct {
 	Label  string           `json:"label"`
 	Value  string           `json:"value,omitempty"`
 	Detail string           `json:"detail,omitempty"`
+	Tone   string           `json:"tone,omitempty"` // ok | warn | bad
 	Trend  []float64        `json:"trend,omitempty"`
 	Action *WorkbenchButton `json:"action,omitempty"`
 }

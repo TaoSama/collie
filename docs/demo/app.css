@@ -13,6 +13,7 @@
   --fg-3: #5c6069;
   --fg-4: #80848c;
   --accent: #111111;
+  --wb-accent: #4d6a8c;
   --on-accent: #ffffff;
   --attn: #a1490a;
   --attn-soft: #fbf3e8;
@@ -174,6 +175,7 @@
   --fg-3: #8e9299;
   --fg-4: #64676e;
   --accent: #f2f2f0;
+  --wb-accent: #9cb6d4;
   --on-accent: #0b0b0c;
   --attn: #f0a24a;
   --attn-soft: #21190f;
@@ -3403,5 +3405,6 @@ select.picked { display: none; }
 .demo-badge:hover { opacity: 1; }
 body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  body:has(#v-wb:not([hidden]):not(.wb-on-page)) .demo-badge { bottom: calc(68px + env(safe-area-inset-bottom)); }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }

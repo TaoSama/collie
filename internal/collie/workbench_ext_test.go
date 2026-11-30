@@ -62,8 +62,8 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 	fixture := extproto.NewPeer(program, program, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case extproto.MWorkbenchRender:
-			return extproto.WorkbenchView{Version: 1, Sections: []extproto.WorkbenchSection{{Title: "<section>", Rows: []extproto.WorkbenchRow{
-				{Kind: "metric", Label: "<sample>", Value: "1", Trend: []float64{0, 1}, Action: &extproto.WorkbenchButton{ID: "update", Label: "Update"}},
+			return extproto.WorkbenchView{Version: 1, Summary: "<summary>", Sections: []extproto.WorkbenchSection{{Title: "<section>", Rows: []extproto.WorkbenchRow{
+				{Kind: "metric", Label: "<sample>", Value: "1", Tone: "warn", Trend: []float64{0, 1}, Action: &extproto.WorkbenchButton{ID: "update", Label: "Update"}},
 				{Kind: "unknown", Label: "drop"},
 			}}}}, nil
 		case extproto.MWorkbenchRead:
@@ -150,7 +150,10 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 	if stored.Title != "" || stored.Extension != key {
 		t.Fatalf("stored layout: %+v", stored)
 	}
-	check(call("GET", path+"/render", "", ""), 200, `\u003csample\u003e`)
+	rendered := call("GET", path+"/render", "", "")
+	check(rendered, 200, `"label":"\u003csample\u003e"`)
+	check(rendered, 200, `"summary":"\u003csummary\u003e"`)
+	check(rendered, 200, `"tone":"warn"`)
 	read := "/api/super/wb/read/" + id
 	check(call("GET", read, "", ""), 200, "**Summary**")
 	check(call("GET", read+"?human=1", "", ""), 200, "2026-01-02T03:04:00Z")
@@ -259,6 +262,18 @@ func TestWorkbenchViewBounds(t *testing.T) {
 	view.Sections[0].Rows = []extproto.WorkbenchRow{{Kind: "metric", Trend: make([]float64, extproto.WorkbenchMaxTrend+1)}}
 	if err := validateWBView(&view, false); err == nil {
 		t.Fatal("accepted too many trend points")
+	}
+	view.Sections[0].Rows = []extproto.WorkbenchRow{{Kind: "text", Label: "old view"}, {Kind: "text", Label: "future tone", Tone: "future"}}
+	view.Summary = strings.Repeat("简", extproto.WorkbenchMaxSummary)
+	if err := validateWBView(&view, false); err != nil {
+		t.Fatal(err)
+	}
+	if row := view.Sections[0].Rows[1]; row.Tone != "" || row.Label != "future tone" {
+		t.Fatalf("unknown tone should leave the row intact: %+v", row)
+	}
+	view.Summary += "简"
+	if err := validateWBView(&view, false); err == nil {
+		t.Fatal("accepted an oversized summary")
 	}
 }
 

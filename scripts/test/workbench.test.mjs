@@ -74,7 +74,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -100,7 +100,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   onClick({
     button: 0,
     defaultPrevented: false,
-    target: { closest: (sel) => (sel === "[data-wb-home]" ? {} : null) },
+    target: { closest: (sel) => (sel === "[data-wb-home]" ? { hasAttribute: () => false } : null) },
     preventDefault() { prevented = true; },
   });
   assert.equal(prevented, true);
@@ -112,7 +112,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     button: 0,
     metaKey: true,
     defaultPrevented: false,
-    target: { closest: (sel) => (sel === "[data-wb-home]" ? {} : null) },
+    target: { closest: (sel) => (sel === "[data-wb-home]" ? { hasAttribute: () => false } : null) },
     preventDefault() { modPrevented = true; },
   });
   assert.equal(modPrevented, false);
@@ -123,7 +123,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   assert.deepEqual(calls, [false, true]);
 });
 
-test("app.js goWbHome pops when previous entry is #/wb and otherwise replaces", () => {
+test("returning from a workbench module pops its parent route or replaces the deep link", () => {
   const src = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   const start = src.indexOf("const normHash =");
   const end = src.indexOf("function fallbackHash()");
@@ -243,6 +243,30 @@ test("app.js goWbHome pops when previous entry is #/wb and otherwise replaces", 
   assert.equal(h4.entries.length, 3);
   h4.history.back();
   assert.equal(h4.location.hash, "#/collie");
+
+  // 6) Mobile module list remembers its history entry, even after opening a detail.
+  const h5 = createHarness([{ hash: "#/wb", state: null }], 0, false);
+  h5.runRoute();
+  h5.api.setBooted(true);
+  h5.location.hash = "#/wb/_/modules";
+  h5.location.hash = "#/wb/books";
+  h5.api.goWbHome(false, true);
+  assert.equal(h5.location.hash, "#/wb/_/modules");
+  assert.equal(h5.pos(), 1);
+  h5.history.back();
+  assert.equal(h5.location.hash, "#/wb");
+
+  // 7) A fresh mobile module link has no workbench parent, so default to the module list.
+  const h6 = createHarness([
+    { hash: "#/", state: { collieIdx: 0 } },
+    { hash: "#/wb/books", state: { collieIdx: 1, colliePrev: "#/" } },
+  ], 1);
+  h6.runRoute();
+  h6.api.goWbHome(false, true);
+  assert.equal(h6.location.hash, "#/wb/_/modules");
+  assert.equal(h6.entries.length, 2);
+  h6.history.back();
+  assert.equal(h6.location.hash, "#/");
 });
 
 test("mobile workbench switcher has grouped navigation and a 44px touch target", () => {
@@ -253,7 +277,7 @@ test("mobile workbench switcher has grouped navigation and a 44px touch target",
   assert.match(css, /#v-wb\.wb-on-page \.wb-switch\s*\{[^}]*min-width:\s*44px[^}]*min-height:\s*44px/);
 });
 
-test("workbench overview gives every card (including shortcuts) an edit button, single add-web button, and separate tag row", async () => {
+test("workbench overview keeps module editing, add-web and status visible in the grouped list", async () => {
   const makeEl = (id = "") => ({
     id, innerHTML: "", textContent: "", hidden: false, open: false, disabled: false,
     classList: { toggle() {} },
@@ -272,7 +296,7 @@ test("workbench overview gives every card (including shortcuts) an edit button, 
     document: { querySelector: (s) => nodes[s] || makeEl(s) },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const wb = mctx.window.collieWorkbench.mount({
@@ -286,22 +310,25 @@ test("workbench overview gives every card (including shortcuts) an edit button, 
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
   });
   await wb.open("");
+  assert.match(nodes["#wb-main"].innerHTML, /<h1>今天<\/h1>/);
+  assert.match(nodes["#wb-main"].innerHTML, /快照失败/);
+  await wb.open("_/modules");
 
-  // Single primary add button in header; none in nav or footer.
+  // Single add-web button in header; none in nav or footer.
   const addCount = (nodes["#wb-acts"].innerHTML.match(/data-wb-add/g) || []).length
     + (nodes["#wb-nav"].innerHTML.match(/data-wb-add/g) || []).length
     + (nodes["#wb-main"].innerHTML.match(/data-wb-add/g) || []).length;
   assert.equal(addCount, 1);
-  assert.match(nodes["#wb-acts"].innerHTML, /class="btn primary small"[^>]*data-wb-add/);
+  assert.match(nodes["#wb-acts"].innerHTML, /class="btn small ghost"[^>]*data-wb-add/);
 
-  // Both web and link cards expose direct edit buttons on overview.
+  // Both web and link modules expose direct edit buttons on overview.
   assert.match(nodes["#wb-main"].innerHTML, /data-wb-edit="gw"/);
   assert.match(nodes["#wb-main"].innerHTML, /data-wb-edit="inbox"/);
 
   // Built-in shortcut uses Lucide icon instead of legacy emoji; share/error in separate tag row.
   assert.match(nodes["#wb-main"].innerHTML, /data-ico="inbox"/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /📥/);
-  assert.match(nodes["#wb-main"].innerHTML, /wb-card-tags.*沉淀.*快照失败/);
+  assert.match(nodes["#wb-main"].innerHTML, /wb-module-status.*沉淀.*快照失败/);
 });
 
 test("wb-edit close and cancel buttons have type=button and error banner is outside sheet-body", () => {
