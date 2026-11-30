@@ -257,9 +257,6 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 		}
 		spec.Cwd = dir
 	}
-	if spec.Restricted && spec.Machine == h.sp.routerOn() {
-		return // the next tick rechecks the group route
-	}
 	w, started, err := h.sp.Spawn(spec)
 	if err == nil {
 		err = <-started
@@ -276,7 +273,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 	defer h.sp.mu.Unlock()
 	if conv.Ext == larkBotID && spec.BotAgentLaunch != "" {
 		route := h.larkBotRoute(conv, h.setting(larkBotID))
-		if !route.agent || !route.matches(w, conv) || spec.Restricted && spec.Machine == h.sp.routerOnLocked() {
+		if !route.agent || !route.matches(w, conv) {
 			h.sp.retireBotAgentLocked(w)
 			return
 		}

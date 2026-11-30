@@ -138,12 +138,11 @@ func (h *extHost) larkBotRequestAllowed(c InboxConv, in incomingMsg, set ExtSett
 	}
 	return set.Enabled && in.BindingEpoch == set.BindingEpoch &&
 		!in.At.Before(set.EnabledAt) && !in.At.Before(c.BotOpenedAt) &&
-		(c.Kind == "dm" || h.sp.larkBotGroupWorkerLocked(c, set, route))
+		(c.Kind == "dm" || larkBotGroupWorkerAllowed(c, set, route))
 }
 
-func (sp *Super) larkBotGroupWorkerLocked(c InboxConv, set ExtSetting, route larkBotRoute) bool {
-	return c.Kind == chatGroup && route.agent && route.machine != "" && (route.profile.Enabled || set.Chosen) &&
-		route.machine != sp.routerOnLocked()
+func larkBotGroupWorkerAllowed(c InboxConv, set ExtSetting, route larkBotRoute) bool {
+	return c.Kind == chatGroup && route.agent && route.machine != "" && (route.profile.Enabled || set.Chosen)
 }
 
 func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
@@ -173,7 +172,7 @@ func (sp *Super) larkBotDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	if verifiedBotBinding(bot) == nil && !botBindingsKnown(st) {
 		return d, t.WaitForConvWorker // a group request waits for the connector to restore its binding
 	}
-	return d, sp.larkBotGroupWorkerLocked(c, set, h.larkBotRoute(c, set)) && t.WaitForConvWorker
+	return d, larkBotGroupWorkerAllowed(c, set, h.larkBotRoute(c, set)) && t.WaitForConvWorker
 }
 
 func (sp *Super) larkBotTargetLocked(t *Trigger, target string) bool {

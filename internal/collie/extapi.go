@@ -569,9 +569,7 @@ func (s *Server) convView(c InboxConv) convView {
 		route := s.ext.larkBotRoute(c, set)
 		v.BotAgent = route.profile.Enabled
 		if v.BotAgent && c.Kind == chatGroup {
-			s.sup.mu.Lock()
-			v.BotAgentGroupBlocked = !s.sup.larkBotGroupWorkerLocked(c, set, route)
-			s.sup.mu.Unlock()
+			v.BotAgentGroupBlocked = !larkBotGroupWorkerAllowed(c, set, route)
 		}
 	}
 	if m := s.ext.manifest(c.Ext); m != nil {
