@@ -177,10 +177,9 @@ func TestLarkBotAgentMissingDirectoryDoesNotStartInHome(t *testing.T) {
 	}
 }
 
-func TestLarkBotAgentRejectsHubAndRouterGroup(t *testing.T) {
+func TestLarkBotAgentRejectsHub(t *testing.T) {
 	f := newBotTestFixture(t)
 	multiBotAgents(t, f)
-	f.sp.routerLaunched = &routerLaunch{Machine: "mac"}
 	f.openGroup(t)
 	profile := larkBotAgentSettings{Enabled: true, WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude"}}
 	for _, id := range []string{"", "unpaired"} {
@@ -192,20 +191,13 @@ func TestLarkBotAgentRejectsHubAndRouterGroup(t *testing.T) {
 	profile.WorkerMachine = ""
 	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile // pre-existing invalid profile
 	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "hub", Sender: botOwner, Text: "hello", Addressed: true})
-	profile.WorkerMachine = "mac"
-	if code := saveBotAgentProfile(t, f, profile, "app-1"); code != http.StatusOK {
-		t.Fatalf("paired offline machine rejected: %d", code)
-	}
-	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "router", Sender: botOwner, Text: "hello", Addressed: true})
 	if len(f.sp.st.Triggers) != 0 {
-		t.Fatal("group routed to hub or Router")
+		t.Fatal("group routed to hub")
 	}
 	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
 	if !f.sp.s.convView(group).BotAgentGroupBlocked {
 		t.Fatal("conversation view did not expose the group gate")
 	}
-	profile.WorkerMachine = ""
-	f.h.botAgents[botAgentKey("first", f.binding.Load())] = profile
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
 	request := f.sp.st.Triggers[0]
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
@@ -318,19 +310,32 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	}
 
 	f.openGroup(t)
-	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "restricted", Sender: botOwner, Text: "hello", Addressed: true})
-	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
-	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
-	route := f.h.larkBotRoute(group, f.run.set)
 	f.sp.routerLaunched = &routerLaunch{Machine: machine.ID}
-	f.h.startConvWorker(group, "", Worker{}, request, route)
-	if request.Status != "queued" || f.terminal.count("workspace.create") != 0 {
-		t.Fatalf("Router moved onto the group computer before launch: status=%s", request.Status)
+	botReceive(t, f.bot, extproto.Message{ChatID: botGroup, ChatKind: chatGroup, ID: "restricted", Sender: botOwner, Text: "hello", Addressed: true})
+	if len(f.sp.st.Triggers) != 2 {
+		t.Fatal("group request was rejected on the Router's computer")
 	}
-	f.sp.routerLaunched = nil
-	f.h.startConvWorker(group, "", Worker{}, request, route)
+	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
+	request := f.sp.st.Triggers[1]
+	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set))
 	worker := f.sp.convWorkerLocked(group, "")
-	if worker == nil || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
-		t.Fatalf("group inherited private startup settings: %+v", worker)
+	if worker == nil || worker.Machine != machine.ID || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
+		t.Fatalf("unexpected restricted group launch: %+v", worker)
 	}
+
+	paneID, _, _ := strings.Cut(worker.PaneID, "@")
+	f.terminal.mu.Lock()
+	pane := f.terminal.panes[paneID]
+	pane.sim = true
+	f.terminal.mu.Unlock()
+	f.sp.deliver(t.Context(), worker.Name, []*Trigger{request})
+	f.terminal.mu.Lock()
+	received := slices.Clone(pane.said)
+	f.terminal.mu.Unlock()
+	if request.Status != "delivered" || len(received) != 1 || !strings.Contains(received[0], larkCommonRules+larkRestrictedRules) {
+		t.Fatalf("first delivered prompt did not carry the shared Feishu rules: status=%s, prompts=%q", request.Status, received)
+	}
+	_, rules, _ := strings.Cut(received[0], larkCommonRules)
+	firstRule, _, _ := strings.Cut(rules, "\n")
+	t.Log(firstRule)
 }

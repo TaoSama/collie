@@ -5801,7 +5801,7 @@
   function botAgentHTML(bot, view) {
     const entry = botAgents.get(bot.id);
     const data = entry?.binding === bot.binding?.id ? entry?.data : null;
-    const head = '<header><h4>专属 Agent</h4><p>启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。</p></header>';
+    const head = '<header><h4>专属 Agent</h4><p>启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。</p></header>';
     if (!view.setting.enabled || view.proc?.state !== "running" || !bot.binding?.id || bot.state !== "ok") {
       return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">连接机器人后可配置。</p></section>`;
     }
@@ -5813,7 +5813,7 @@
       ${head}
       <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>为此机器人配置专属 Agent</label>
       ${workerAgentFields(data, { showMachine: true, machineTitle: "Agent 在哪台电脑上运行" })}
-      <p class="ext-desc">目录和 Alias 用于本人私聊。群聊在与 Collie 不同的电脑上用独立目录和受限模式启动。</p>
+      <p class="ext-desc">目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。</p>
       <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>提示 Agent 只访问工作目录
         <small>这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。</small></span></label>
       <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${esc(data.instructions || "")}</textarea></label>
