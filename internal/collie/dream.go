@@ -137,7 +137,7 @@ func (sp *Super) checkDream(ctx context.Context, live map[string]liveAgent, queu
 // StartDream puts Collie to sleep and starts the dream session.
 func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	sp.mu.Lock()
-	if sp.dream != nil || sp.handover != nil {
+	if sp.dream != nil || sp.handover != nil || sp.routerSwitch != nil || sp.routerRestarting {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在整理记忆")
 	}

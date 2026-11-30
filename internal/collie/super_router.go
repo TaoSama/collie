@@ -22,8 +22,12 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		return
 	}
 	sp.mu.Lock()
-	if sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second {
-		sp.mu.Unlock()
+	defer sp.mu.Unlock()
+	sp.ensureRouterLocked(false)
+}
+
+func (sp *Super) ensureRouterLocked(explicit bool) {
+	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second {
 		return
 	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
@@ -34,7 +38,6 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
 	sp.setRouterRun([2]string{sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort})
 	sp.setRouterOn(machine, aliasName)
-	sp.mu.Unlock()
 	// keep: no new Router started; the record goes back to the running one's.
 	keep := func(name string) {
 		sp.mu.Lock()
@@ -76,15 +79,22 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 		kept := false
 		if err == nil {
 			sp.closeStaleRouterWorkspaces(lctx)
-			alias := sp.launchAlias(lctx, machine, aliasName, kinds[kind], routerName)
-			sp.noteAliasFallback(machine, aliasName, alias)
-			var pane, ws string
-			pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), routerLabel, alias, args)
-			switch {
-			case nameTaken(err) && pane != "":
-				name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], args)
-			case pane != "":
-				name = routerName
+			var alias *LauncherAlias
+			if explicit && aliasName != "" {
+				alias, err = sp.s.aliasOn(lctx, machine, aliasName, kinds[kind])
+			} else {
+				alias = sp.launchAlias(lctx, machine, aliasName, kinds[kind], routerName)
+				sp.noteAliasFallback(machine, aliasName, alias)
+			}
+			if err == nil {
+				var pane, ws string
+				pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), routerLabel, alias, args)
+				switch {
+				case nameTaken(err) && pane != "":
+					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], args)
+				case pane != "":
+					name = routerName
+				}
 			}
 		} else {
 			err = fmt.Errorf("没能把 Collie 的目录同步到 %s：%w", machine, err)
@@ -112,6 +122,13 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 }
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
+	sp.mu.Lock()
+	if sp.routerSwitch != nil || sp.routerRestarting {
+		sp.mu.Unlock()
+		return errors.New("Collie 正在交接或重启，请稍后再试")
+	}
+	sp.routerRestarting = true
+	sp.mu.Unlock()
 	if live, ok := sp.liveAgents(ctx); ok {
 		if a, ok := live[routerName]; ok {
 			var p Pane
@@ -124,8 +141,11 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 	}
 	sp.mu.Lock()
 	sp.routerLaunchAt = time.Time{}
+	sp.routerRestarting = false
+	if sp.s != nil && sp.s.herdr != nil {
+		sp.ensureRouterLocked(false)
+	}
 	sp.mu.Unlock()
-	sp.ensureRouter(ctx)
 	return nil
 }
 
@@ -285,6 +305,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		if e.Role == "collie" {
 			sp.routerRetries = 0
+			sp.routerProblem = ""
 			sp.mu.Unlock()
 			return
 		}
@@ -339,12 +360,14 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 				return // same failure again; one notice is enough
 			}
 		}
+		sp.routerProblem = "Agent 的请求连续失败。可以检查登录、额度和网络，或换一个 Agent。"
 		sp.addEntryLocked("event", mainThread, text, routerName, "error")
 		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
 	sp.routerRetries = 0 // a quiet turn, no error: it is working again
+	sp.routerProblem = ""
 	sp.mu.Unlock()
 }
 

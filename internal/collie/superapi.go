@@ -63,6 +63,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
+	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)
@@ -76,12 +77,14 @@ type routerView struct {
 	PaneID string `json:"pane_id,omitempty"`
 	Kind   string `json:"kind"`
 	// How full its context is (percent), and when it rotates to a fresh session.
-	Context  int  `json:"context,omitempty"`
-	Used     int  `json:"used,omitempty"`   // tokens in its window now
-	Window   int  `json:"window,omitempty"` // of how many
-	RotateAt int  `json:"rotate_at"`
-	Handover bool `json:"handover,omitempty"`
-	Dreaming bool `json:"dreaming,omitempty"`
+	Context  int    `json:"context,omitempty"`
+	Used     int    `json:"used,omitempty"`   // tokens in its window now
+	Window   int    `json:"window,omitempty"` // of how many
+	RotateAt int    `json:"rotate_at"`
+	Handover bool   `json:"handover,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+	SwitchTo string `json:"switch_to,omitempty"`
+	Dreaming bool   `json:"dreaming,omitempty"`
 	// It has already replied this turn, and is only wrapping up (memory…).
 	Replied bool `json:"replied,omitempty"`
 	// The model and effort it runs with ("" = the agent's own default), and
@@ -89,6 +92,9 @@ type routerView struct {
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 	Pending bool   `json:"pending,omitempty"`
+	// The launch selections, before the agent's logs resolve any defaults.
+	LaunchModel  string `json:"launch_model"`
+	LaunchEffort string `json:"launch_effort"`
 	// The computer it runs on ("" for the hub's own) and the alias it was
 	// started through; while asleep, where and how it will start.
 	Machine string `json:"machine"`
@@ -186,14 +192,20 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
 	v.Router.RotateAt, v.Router.Handover = sp.rotateAtLocked(), sp.handover != nil
 	v.Router.Dreaming = sp.dream != nil
+	v.Router.Problem = sp.routerProblem
+	if sp.routerSwitch != nil {
+		v.Router.SwitchTo = sp.routerSwitch.Kind
+	}
 	st := sp.st.Settings
 	v.Router.Model, v.Router.Effort = st.RouterModel, st.RouterEffort
+	v.Router.LaunchModel, v.Router.LaunchEffort = st.RouterModel, st.RouterEffort
 	v.Router.Machine, v.Router.Alias = st.RouterMachine, st.RouterAlias
 	if v.Router.Alive {
 		l := sp.routerLaunchLocked()
 		v.Router.Machine, v.Router.Alias = l.Machine, l.Alias
 		if run := sp.routerRunLocked(); run != nil {
 			v.Router.Model, v.Router.Effort = run[0], run[1]
+			v.Router.LaunchModel, v.Router.LaunchEffort = run[0], run[1]
 			v.Router.Pending = *run != [2]string{st.RouterModel, st.RouterEffort} || kinds[v.Router.Kind] != kinds[st.RouterKind] || l.Machine != st.RouterMachine || l.Alias != st.RouterAlias
 		}
 		// What its latest reply used, when it says: an alias or the agent's
@@ -1151,7 +1163,10 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) superRestartRouter(w http.ResponseWriter, r *http.Request) {
-	s.sup.RestartRouter(r.Context())
+	if err := s.sup.RestartRouter(r.Context()); err != nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+		return
+	}
 	writeJSON(w, 202, map[string]any{"ok": true})
 }
 

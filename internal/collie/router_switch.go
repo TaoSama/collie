@@ -1,0 +1,144 @@
+package collie
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+)
+
+type routerSelection struct {
+	Kind, Machine, Alias, Model, Effort string
+	Args                                []string
+	source                              routerLaunch
+	configuredMachine                   string
+	pane, session                       string
+}
+
+type routerSwitchRequest struct {
+	Kind    string  `json:"kind"`
+	Machine *string `json:"machine"`
+	Confirm bool    `json:"confirm"`
+	Alias   string  `json:"alias"`
+	Model   string  `json:"model"`
+	Effort  string  `json:"effort"`
+}
+
+func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
+	fail := func(status int, message string) {
+		writeJSON(w, status, map[string]string{"error": message})
+	}
+	var req routerSwitchRequest
+	if !decode(w, r, &req) {
+		return
+	}
+	kind := kinds[req.Kind]
+	if kind == "" || req.Machine == nil || !req.Confirm {
+		fail(http.StatusBadRequest, "请选择并确认新的 Agent")
+		return
+	}
+	if !modelNameRe.MatchString(req.Model) || !modelNameRe.MatchString(req.Effort) ||
+		(req.Alias != "" && !aliasNameRe.MatchString(req.Alias)) {
+		fail(http.StatusBadRequest, "启动选项无效")
+		return
+	}
+
+	sp := s.sup
+	sp.mu.Lock()
+	target := sp.routerSelectionLocked(req)
+	sp.mu.Unlock()
+	ctx := r.Context()
+	if err := s.validateRouterSelection(ctx, target); err != nil {
+		fail(http.StatusBadRequest, err.Error())
+		return
+	}
+	list, answered, ok := sp.agentsListed(ctx)
+	if !ok || !answered[target.source.Machine] {
+		fail(http.StatusServiceUnavailable, "暂时无法确认 Collie 的运行状态，请先检查设备连接")
+		return
+	}
+	a, alive := sp.byName(list)[routerName]
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	switch {
+	case sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
+		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
+		return
+	case !sp.routerSwitchSourceLocked(target):
+		fail(http.StatusConflict, "运行电脑的设置刚改过，请重新选择 Agent")
+		return
+	case alive && (a.Session == "" || (a.Status != "idle" && a.Status != "done") || !sp.routerAskedAt.IsZero()):
+		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
+		return
+	case alive && kinds[a.Kind] == kind && sp.sameRouterSelectionLocked(target):
+		fail(http.StatusConflict, "Collie 已在使用这套启动选项")
+		return
+	case alive:
+		target.pane, target.session = a.Pane, a.Session
+		sp.routerSwitch = &target
+		sp.changed()
+	default:
+		sp.selectAgentLocked(target)
+		sp.routerLaunchAt = time.Time{}
+		sp.ensureRouterLocked(true)
+	}
+	writeJSON(w, http.StatusAccepted, map[string]bool{"handover": alive})
+}
+
+func (s *Server) validateRouterSelection(ctx context.Context, target routerSelection) error {
+	kind := kinds[target.Kind]
+	if _, err := s.herdr.machine(target.Machine); err != nil {
+		return fmt.Errorf("这台电脑离线，请检查设备连接")
+	}
+	if err := s.agentMissing(target.Machine, kind); err != nil {
+		return err
+	}
+	if target.Alias != "" {
+		_, err := s.aliasOn(ctx, target.Machine, target.Alias, kind)
+		return err
+	}
+	return nil
+}
+
+// routerSwitchSourceLocked guards against a launch or a settings change while
+// the destination was being checked.
+func (sp *Super) routerSwitchSourceLocked(target routerSelection) bool {
+	return target.source == sp.routerLaunchLocked() && target.configuredMachine == sp.routerMachineLocked()
+}
+
+func (sp *Super) routerSelectionLocked(req routerSwitchRequest) routerSelection {
+	st := sp.st.Settings
+	target := routerSelection{
+		Kind: req.Kind, Machine: *req.Machine, Alias: req.Alias, Model: req.Model, Effort: req.Effort,
+		source: sp.routerLaunchLocked(), configuredMachine: st.RouterMachine,
+	}
+	if target.Alias != "" {
+		target.Model = ""
+	} else if target.Machine == st.RouterMachine && kinds[st.RouterKind] == kinds[req.Kind] && st.RouterAlias == "" {
+		target.Args = slices.Clone(st.RouterArgs)
+	}
+	return target
+}
+
+func (sp *Super) sameRouterSelectionLocked(target routerSelection) bool {
+	run := sp.routerRunLocked()
+	return target.source.Machine == target.Machine && target.source.Alias == target.Alias &&
+		(run == nil || *run == [2]string{target.Model, target.Effort})
+}
+
+func (sp *Super) selectAgentLocked(target routerSelection) {
+	st := &sp.st.Settings
+	st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
+	st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args
+	st.aliasesOwnModels()
+	sp.routerProblem = ""
+	sp.changed()
+}
+
+func (sp *Super) cancelAgentSwitchLocked(reason string) {
+	sp.handover = nil
+	sp.routerSwitch = nil
+	sp.routerProblem = reason
+	sp.addEntryLocked("event", mainThread, fmt.Sprintf("未切换 Agent。%s", reason), routerName, "error")
+}

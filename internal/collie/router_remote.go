@@ -141,6 +141,9 @@ func (sp *Super) syncRouterDue() {
 	}
 	go func() {
 		defer rs.run.Unlock()
+		if machine != sp.routerOn() {
+			return // a handover moved the router before this sync got the lock
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		known := sp.routerCwd(machine) != ""

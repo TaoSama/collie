@@ -27,6 +27,7 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 		return ""
 	}
 	sp.routerFailTold = true
+	sp.routerProblem = "Collie 启动失败，请检查运行它的电脑和 Agent。"
 	if missing {
 		return "Collie 起不来：" + err.Error() + "。装上它，或在 自动化 → 设置 → Collie 自己 里换一个 agent"
 	}
@@ -37,7 +38,9 @@ func (sp *Super) routerLaunchFailedLocked(machine string, err error) string {
 }
 
 // routerLaunchOKLocked ends a run of failed launches: a Router runs.
-func (sp *Super) routerLaunchOKLocked() { sp.routerFails, sp.routerFailTold = 0, false }
+func (sp *Super) routerLaunchOKLocked() {
+	sp.routerFails, sp.routerFailTold, sp.routerProblem = 0, false, ""
+}
 
 func machineOffline(err error) bool {
 	var he *HerdrError
