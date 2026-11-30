@@ -148,11 +148,20 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		Machine  *string        `json:"machine"`
 		Config   map[string]any `json:"config"`
 		NoWrites *bool          `json:"no_writes"`
+		Proxy    *string        `json:"proxy"`
 		// ClearSecrets: x-secret fields to forget (an empty value keeps one).
 		ClearSecrets []string `json:"clear_secrets"`
 	}
 	if !decode(w, r, &body) {
 		return
+	}
+	if body.Proxy != nil {
+		proxy, err := normalizeExtProxy(*body.Proxy)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+		body.Proxy = &proxy
 	}
 	id := r.PathValue("id")
 	secretsChanged := false
@@ -173,6 +182,9 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.NoWrites != nil {
 			x.NoWrites = *body.NoWrites
+		}
+		if body.Proxy != nil {
+			x.Proxy = *body.Proxy
 		}
 		if body.Config != nil {
 			x.Config = body.Config

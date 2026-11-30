@@ -60,6 +60,8 @@ type extStartHeader struct {
 	Config           map[string]any `json:"config"`
 	HostVersion      string         `json:"host_version"`
 	HostCapabilities []string       `json:"host_capabilities,omitempty"`
+	// Proxy: its own proxy, ExtSetting.Proxy (ext_proxy.go).
+	Proxy string `json:"proxy,omitempty"`
 	// Purge: stop it and delete its folder on this computer, then answer
 	// "purged" and close (uninstalling).
 	Purge bool `json:"purge,omitempty"`
@@ -123,7 +125,8 @@ func extKey(h extStartHeader) string {
 		M            *ExtManifest
 		C            map[string]any
 		Capabilities []string `json:",omitempty"`
-	}{h.Manifest, h.Config, h.HostCapabilities})
+		Proxy        string   `json:",omitempty"` // a new proxy, a new environment
+	}{h.Manifest, h.Config, h.HostCapabilities, h.Proxy})
 	return sha256Hex(b)
 }
 
@@ -495,7 +498,7 @@ func (p *extProc) once() error {
 	}
 	cmd := exec.Command(bin, args...)
 	cmd.Dir = dir
-	cmd.Env = extEnv(m, dir, data, dirs)
+	cmd.Env = extEnv(m, dir, data, p.hdr.Proxy, dirs)
 	cmd.SysProcAttr = extSysProcAttr()
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -654,13 +657,17 @@ func extCommand(home string, m *ExtManifest) (bin string, args []string, dir str
 var extEnvKeep = []string{"PATH", "HOME", "USER", "LANG", "LC_ALL", "TZ", "TMPDIR",
 	"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
 
-func extEnv(m *ExtManifest, dir, data string, pathDirs []string) []string {
+// extEnv: proxy is its own proxy, which replaces this computer's ("" keeps them).
+func extEnv(m *ExtManifest, dir, data, proxy string, pathDirs []string) []string {
 	var env []string
 	keep := extEnvKeep
 	// For development: COLLIE_EXT_PASS_ENV names more variables to pass on
 	// (COLLIE_LARKX_FAKE=1 runs larkx without an account).
 	keep = append(keep, strings.Fields(strings.ReplaceAll(os.Getenv("COLLIE_EXT_PASS_ENV"), ",", " "))...)
 	for _, k := range keep {
+		if proxy != "" && extProxyVar(k) {
+			continue
+		}
 		v, ok := os.LookupEnv(k)
 		if k == "PATH" && len(pathDirs) > 0 {
 			v, ok = strings.Join(append(pathDirs, v), string(os.PathListSeparator)), true
@@ -669,6 +676,7 @@ func extEnv(m *ExtManifest, dir, data string, pathDirs []string) []string {
 			env = append(env, k+"="+v)
 		}
 	}
+	env = append(env, extProxyEnv(proxy)...)
 	return append(env, "COLLIE_EXTENSION_ID="+m.ID, "COLLIE_EXTENSION_DIR="+dir, "COLLIE_EXTENSION_DATA="+data)
 }
 

@@ -38,6 +38,8 @@ type ExtSetting struct {
 	Machine string         `json:"machine"`          // machine id, "" for the hub
 	Chosen  bool           `json:"chosen,omitempty"` // you picked Machine (needed when the manifest says ask)
 	Config  map[string]any `json:"config,omitempty"`
+	// Proxy: its own proxy on that computer, "" for the computer's (ext_proxy.go).
+	Proxy string `json:"proxy,omitempty"`
 	// NoWrites refuses its actions that change something (readonly false).
 	NoWrites     bool      `json:"no_writes,omitempty"`
 	BindingEpoch uint64    `json:"binding_epoch,omitempty"`
@@ -252,7 +254,7 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 	h.sets[id] = x
 	h.saveSetsLocked()
 	old := h.runs[id]
-	if old != nil && (!x.Enabled || x.Machine != before.Machine || restart || !sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
+	if old != nil && (!x.Enabled || x.Machine != before.Machine || x.Proxy != before.Proxy || restart || !sameJSON(m.programConfig(x.Config), m.programConfig(before.Config))) {
 		delete(h.runs, id)
 	} else {
 		old = nil
@@ -399,7 +401,7 @@ func (r *extRun) session(ctx context.Context) error {
 			cfg[k] = v // to the program, never into the hub's database
 		}
 	}
-	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities()})
+	hdr, _ := json.Marshal(extStartHeader{ID: r.man.ID, Manifest: r.man, Config: cfg, HostVersion: version, HostCapabilities: r.man.hostCapabilities(), Proxy: r.set.Proxy})
 	if _, err := conn.Write(append(hdr, '\n')); err != nil {
 		return err
 	}
