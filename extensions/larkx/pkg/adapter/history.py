@@ -363,6 +363,9 @@ class History:
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            link_msg = msg if not recalled and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
+            if link_msg and sender and not entry["owner"] and adapter._at_me(msg["content_data"] or {}):
+                entry["at_me"] = True
             if raw.get("_inbox_position"):
                 entry["inbox_position"] = raw["_inbox_position"]
             if raw.get("_unread_comments"):
@@ -388,7 +391,6 @@ class History:
             if "_replies" in raw:
                 entry["reply_count"] = raw["_replies"]
                 entry["subscribed"] = raw["_subscribed"]
-            link_msg = msg if not recalled and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
             messages.append((link_msg, entry))
             if view and view.get("kind") == "calendar":
                 cal_pairs.append((msg, entry))

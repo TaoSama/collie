@@ -187,6 +187,7 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 					stored[i].Text = m.Text
 				}
 			}
+			stored[i].AtMe = m.AtMe
 			stored[i].Avatar = m.SenderAvatar
 			stored[i].LarkMessage = m.LarkMessage
 			if c.Ext == larkxID && stored[i].ID != m.ID {
@@ -201,7 +202,7 @@ func mergeInboxRecent(c InboxConv, stored []InboxMsg, recent []extproto.Message,
 		ids[m.ID] = len(stored)
 		mine := m.Owner != nil && *m.Owner
 		stored = append(stored, InboxMsg{ID: m.ID, Conv: c.ID, At: at, Sender: m.Sender, SenderName: m.SenderName,
-			Avatar: m.SenderAvatar, Mine: mine, Bot: mine && endsInFooter(m.Text, footer), Text: m.Text, View: m.View, LarkMessage: m.LarkMessage})
+			Avatar: m.SenderAvatar, Mine: mine, AtMe: m.AtMe, Bot: mine && endsInFooter(m.Text, footer), Text: m.Text, View: m.View, LarkMessage: m.LarkMessage})
 	}
 	slices.SortStableFunc(stored, func(a, b InboxMsg) int { return a.At.Compare(b.At) })
 	if len(stored) > inboxKeepMsgs {

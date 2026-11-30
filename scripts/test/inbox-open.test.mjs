@@ -11,7 +11,7 @@ function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [];
   let messages = null;
-  const unreadButton = { classList: { toggle() {} } };
+  const unreadButton = { hasAttribute: () => false, classList: { toggle() {} } };
   const context = {
     window: {},
     onMerge: (...args) => merges.push(args),

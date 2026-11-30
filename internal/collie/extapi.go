@@ -377,7 +377,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, v)
 	}
-	writeExtView(w, r, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "icon_urls": iconURLs, "channels": s.ext.inboxItemChannels(r.Context())})
+	writeExtView(w, r, map[string]any{"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "icon_urls": iconURLs, "channel_issues": s.ext.inboxChannelIssues(), "channels": s.ext.inboxItemChannels(r.Context())})
 }
 
 // hiddenInInbox: folded in the chat app, or caught by a rule switched on.

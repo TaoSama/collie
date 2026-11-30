@@ -147,7 +147,8 @@ class Extension:
                 return {"state": "error", "error": self.loading}
             if not self.account and (self.starting or self.restoring):
                 # Signed in before and not told otherwise: Feishu is only slow to answer.
-                return {"state": "ok", "detail": {"phase": "正在连接飞书"}}
+                sync = "disconnected" if self.link == "down" else "pending"
+                return {"state": "ok", "sync_state": sync, "detail": {"phase": "正在连接飞书"}}
             if not self.account:
                 st = {"state": "not_signed_in", "guide": ["在下面扫码，用你本人的飞书账号登录"]}
                 if self.expired:
@@ -155,6 +156,7 @@ class Extension:
                 return st
             phase = {"up": "已连上", "down": "正在重连", "": "正在连接"}.get(self.link, self.link)
             return {"state": "ok", "account": self.account, "account_id": self.backend.personal_account(),
+                    "sync_state": {"up": "", "down": "disconnected"}.get(self.link, "pending"),
                     "detail": {"phase": phase}}
 
     def login_step(self, step):
@@ -442,6 +444,8 @@ class Extension:
                 except OSError as e:  # Feishu not reached (requests' errors are OSErrors too): the sign-in stands
                     wait = RESTORE_WAITS[tries] if tries < len(RESTORE_WAITS) else RESTORE_RETRY
                     tries += 1
+                    if tries == 1:
+                        self._link("down")
                     log.warning("Feishu not reached, trying again in %ds: %s", wait, self.lark.short_reason(str(e)))
                     if self.stop.wait(wait):
                         break

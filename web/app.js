@@ -4202,6 +4202,9 @@
   }
   function inboxDetailOpts() {
     const u = inboxUnread && inboxUnread.conv === inboxCur ? inboxUnread : null;
+    const lark = inboxLark.opts();
+    const mentionJump = u?.mentionMore || (u?.mentionId && (lark.topicFilter !== "subscribed" ||
+      inboxDetail?.msgs?.some((m) => m.id === u.mentionId && m.subscribed)));
     const dr = inboxDraft && inboxDraft.conv === inboxCur ? inboxDraft : null;
     return {
       settingsOpen: inboxCfgOpen,
@@ -4209,6 +4212,8 @@
       unreadAnchor: u?.anchorId || "",
       unreadCount: u?.count || 0,
       unreadExact: !!u?.exact,
+      mentionJump: !!mentionJump,
+      mentionLoading: !!u?.mentionLoading,
       older: inboxOlder && { next: inboxOlder.next, loading: inboxOlder.loading, error: inboxOlder.error },
       composerMode: inboxMode,
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via },
@@ -4216,7 +4221,7 @@
       linkedTopicStatus: activeInboxLink?.topic && !inboxTopicContext
         ? activeInboxLink.topicError || "正在打开飞书话题…" : "",
       sentBanner: inboxSentBanner,
-      ...inboxLark.opts(),
+      ...lark,
     };
   }
   const inboxBottomDistance = (msgs) => msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight;
@@ -4249,7 +4254,7 @@
   }
   function placeInboxMessages(msgs, opts, previous) {
     const returning = !opts.topicRoot && inboxParentScroll;
-    const unread = inboxUnread?.jump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
+    const unread = inboxUnread?.jump && !opts.mentionJump && msgs.classList.contains("lark-topic-feed") && msgs.querySelector("[data-unread-anchor]");
     if (returning) {
       inboxParentScroll = null;
       inboxNeedTop = inboxNeedBottom = false;
@@ -4290,6 +4295,14 @@
     if (!msgs) return;
     if (down) down.hidden = inboxBottomDistance(msgs) - inboxTailSize(msgs) <= 72;
     if (up) {
+      const u = inboxUnread;
+      const mention = up.hasAttribute("data-conv-jump-mention") && u?.mentionId &&
+        msgs.querySelector(`[data-msg-id="${CSS.escape(u.mentionId)}"]`);
+      if (up.hasAttribute("data-conv-jump-mention")) {
+        up.hidden = false;
+        up.classList.toggle("below", !!mention && mention.getBoundingClientRect().top >= msgs.getBoundingClientRect().bottom);
+        return;
+      }
       const anchor = msgs.querySelector("[data-unread-anchor]");
       const hasUnread = inboxUnread && inboxUnread.conv === inboxCur && inboxUnread.count > 0 && anchor;
       if (!hasUnread) { up.hidden = true; }
@@ -4362,7 +4375,7 @@
       inboxInput = "";
       inboxDraft = null;
       inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
-        appUnread: prevConv.app_unread, base: prevConv.read_base } : null;
+        appUnread: prevConv.app_unread, base: prevConv.read_base, atMe: !!prevConv.at_me } : null;
       inboxLark.reset(id);
       resetInboxReads();
       inboxOlderPrefetch.cancel();
@@ -5648,17 +5661,19 @@
   const wechatThreadName = (thread) => thread?.startsWith("ext:wechat:") ? convName(thread) : thread;
   function resolveInboxUnread(detail, entering = false) {
     const u = inboxUnread;
-    if (!detail?.msgs?.length || !u || u.conv !== inboxCur || u.anchorId) return;
-    if (detail.history) {
+    if (!detail || !u || u.conv !== inboxCur) return;
+    if (!u.anchorId && detail.history) {
       u.anchorId = collieInboxHistory.firstUnread(detail, u);
       u.exact = !!u.anchorId;
       if (entering && !u.exact) u.jump = false;
-      return;
+    } else if (!u.anchorId && entering) {
+      const msgs = detail.lark?.topic_mode ? (detail.msgs || []).filter(collieInboxLark.isRoot) : (detail.msgs || []);
+      u.anchorId = msgs[Math.max(0, msgs.length - u.count)]?.id || "";
     }
-    if (!entering) return;
-    const msgs = detail.lark?.topic_mode ? detail.msgs.filter(collieInboxLark.isRoot) : detail.msgs;
-    const idx = Math.max(0, msgs.length - u.count);
-    u.anchorId = msgs[idx]?.id || "";
+    const { id, more } = collieInboxHistory.unreadMention(detail, u, inboxOlder?.next);
+    u.mentionId = id || "";
+    u.mentionMore = !!more;
+    if (u.mentionId || u.mentionMore) u.jump = false;
   }
   function refreshInboxUnread(detail) {
     const u = inboxUnread, source = detail.conv.read_source, through = detail.conv.read_through;
@@ -5712,6 +5727,50 @@
       history.loading = false;
       if (inboxOlder === history && view === "auto" && autoTab === "inbox") drawAuto(autoData.inbox, null, true, false, true);
     }
+  }
+  async function jumpToInboxUnread(button) {
+    const u = inboxUnread;
+    if (!u || u.mentionLoading) return;
+    const wantsMention = button.hasAttribute("data-conv-jump-mention");
+    const searching = wantsMention && u.mentionMore;
+    if (searching) {
+      u.mentionLoading = true;
+      try {
+        while (inboxUnread === u && u.mentionMore && inboxOlder?.next && !inboxOlder.loading) {
+          const cursor = inboxOlder.next;
+          await loadInboxOlder();
+          if (inboxOlder?.error || inboxOlder?.next === cursor) break;
+        }
+      } finally {
+        u.mentionLoading = false;
+      }
+      if (inboxUnread !== u || inboxTopicContext || view !== "auto" || autoTab !== "inbox") return;
+      resolveInboxUnread(inboxDetail);
+    }
+    const mentionSelector = wantsMention && !u.mentionMore && u.mentionId ? `[data-msg-id="${CSS.escape(u.mentionId)}"]` : "";
+    const hasMention = mentionSelector && $("#inbox-detail .conv-msgs")?.querySelector(mentionSelector);
+    if (hasMention) {
+      u.mentionVisited = true;
+      u.mentionId = "";
+    }
+    if (searching || hasMention) {
+      drawAuto(autoData.inbox, null, true, true, true);
+      if (u.mentionMore) { syncConvJumps(); return; }
+    }
+    const msgs = $("#inbox-detail .conv-msgs");
+    const anchor = (hasMention && msgs?.querySelector(mentionSelector)) || msgs?.querySelector("[data-unread-anchor]");
+    if (!anchor) return;
+    msgs.scrollTo({ top: inboxUnreadTop(msgs, anchor),
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
+    if (firstMsg) { firstMsg.classList.add("flash"); setTimeout(() => firstMsg.classList.remove("flash"), 1600); }
+    if (hasMention) {
+      syncConvJumps();
+      if (button === document.activeElement || document.activeElement === document.body) {
+        $("#inbox-detail [data-conv-jump-unread]:not([hidden])")?.focus({ preventScroll: true });
+      }
+    }
+    setTimeout(syncConvJumps, 360);
   }
   async function refreshOlderPreviews(id, history, url, messages) {
     const originals = new Map(messages.map((m) => [m.id, m]));
@@ -5784,6 +5843,7 @@
       inboxDetail = d;
       inboxPreview = null;
       refreshInboxUnread(d);
+      resolveInboxUnread(d);
       await inboxLark.refreshTopic();
     }).catch((err) => {
       if (id === inboxCur && inboxLoading === request) {
@@ -6316,18 +6376,7 @@
     if (b.hasAttribute("data-inbox-older")) { loadInboxOlder(); return; }
     if (b.hasAttribute("data-conv-cfg")) { inboxCfgOpen = !inboxCfgOpen; drawAuto(autoData.inbox); return; }
     if (b.hasAttribute("data-conv-banner-close")) { inboxSentBanner = ""; drawAuto(autoData.inbox); return; }
-    if (b.hasAttribute("data-conv-jump-unread")) {
-      const msgs = $("#inbox-detail .conv-msgs");
-      const anchor = msgs?.querySelector("[data-unread-anchor]");
-      if (msgs && anchor) {
-        const targetTop = inboxUnreadTop(msgs, anchor);
-        msgs.scrollTo({ top: targetTop, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-        const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
-        if (firstMsg) { firstMsg.classList.add("flash"); setTimeout(() => firstMsg.classList.remove("flash"), 1600); }
-        setTimeout(syncConvJumps, 360);
-      }
-      return;
-    }
+    if (b.hasAttribute("data-conv-jump-unread")) { await jumpToInboxUnread(b); return; }
     if (b.hasAttribute("data-conv-jump-bottom")) {
       const msgs = $("#inbox-detail .conv-msgs");
       if (msgs) {

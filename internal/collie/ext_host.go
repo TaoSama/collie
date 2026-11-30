@@ -67,6 +67,7 @@ type extHost struct {
 	githubWebhook githubWebhookState
 	botAgents     map[string]larkBotAgentSettings
 	larkBotViews  map[string][]extproto.BotStatus // last list per runtime computer, only for display
+	channelReset  map[string]bool                 // channels explicitly disabled since the last outage observation
 
 	avatarBytes []byte
 	avatarType  string
@@ -81,14 +82,15 @@ type extRun struct {
 	cancel context.CancelFunc
 	wake   chan struct{}
 
-	mu       sync.Mutex
-	peer     *extproto.Peer
-	proc     extProcState
-	status   extproto.Status
-	statusAt time.Time
-	dialErr  string
-	pull     chan struct{}
-	pulling  sync.Mutex
+	mu               sync.Mutex
+	peer             *extproto.Peer
+	proc             extProcState
+	status           extproto.Status
+	statusAt         time.Time
+	channelHealthyAt time.Time
+	dialErr          string
+	pull             chan struct{}
+	pulling          sync.Mutex
 }
 
 func newExtHost(s *Server, sp *Super, home string) *extHost {
@@ -137,6 +139,7 @@ func (h *extHost) Run(ctx context.Context) {
 		}
 	}
 	h.mu.Unlock()
+	go h.watchInboxChannels(ctx)
 	h.refreshLocal(ctx)
 	t := time.NewTicker(extLocalEvery)
 	defer t.Stop()
@@ -254,6 +257,16 @@ func (h *extHost) configureWithRestart(id string, restart bool, change func(*Ext
 		if x.Enabled || before.Enabled {
 			x.EnabledAt = time.Now()
 		}
+	}
+	if before.Enabled && !x.Enabled && inboxStatusChannel(id) {
+		if err := h.store.writeKV(inboxOutageKey(id), channelOff); err != nil {
+			h.mu.Unlock()
+			return before, fmt.Errorf("保存渠道状态：%w", err)
+		}
+		if h.channelReset == nil {
+			h.channelReset = make(map[string]bool)
+		}
+		h.channelReset[id] = true
 	}
 	h.sets[id] = x
 	h.saveSetsLocked()
@@ -414,6 +427,10 @@ func (r *extRun) session(ctx context.Context) error {
 	peer := extproto.NewPeer(bufio.NewReaderSize(conn, 64<<10), conn, "h", r.handle, r.event)
 	r.mu.Lock()
 	r.peer, r.dialErr = peer, ""
+	if inboxStatusChannel(r.man.ID) {
+		r.status, r.statusAt = extproto.Status{}, time.Now()
+		r.proc = extProcState{State: extStarting}
+	}
 	r.mu.Unlock()
 	go func() { <-sctx.Done(); conn.Close() }()
 	go r.housekeep(sctx, peer)
@@ -516,6 +533,9 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		return st
 	}
 	r.status, r.statusAt = st, at
+	if inboxStatusChannel(r.man.ID) && channelHealth(true, &r.proc, &st, r.dialErr, at) == channelHealthy {
+		r.channelHealthyAt = at
+	}
 	r.mu.Unlock()
 	if r.man.ID == larkBotID && st.Bots != nil && st.State != extproto.ErrNotReady {
 		r.cacheLarkBotViews(st.Bots, at)
@@ -683,10 +703,11 @@ type extView struct {
 	Setting  ExtSetting    `json:"setting"`
 	Proc     *extProcState `json:"proc,omitempty"`
 	// Secrets: which x-secret fields of its config are set (never their values).
-	Secrets   []string         `json:"secrets,omitempty"`
-	Status    *extproto.Status `json:"status,omitempty"`
-	Problem   string           `json:"problem,omitempty"`
-	AvatarURL string           `json:"avatar_url,omitempty"`
+	Secrets      []string         `json:"secrets,omitempty"`
+	Status       *extproto.Status `json:"status,omitempty"`
+	Problem      string           `json:"problem,omitempty"`
+	AvatarURL    string           `json:"avatar_url,omitempty"`
+	ChannelIssue string           `json:"channel_issue,omitempty"`
 }
 
 func extSortRank(m *ExtManifest) int {
@@ -757,10 +778,16 @@ func (h *extHost) view(id string) extView {
 			p.Logs = p.Logs[n-extViewLogs:]
 		}
 		v.Proc = &p
-		if !r.statusAt.IsZero() {
+		if !r.statusAt.IsZero() && (!inboxStatusChannel(id) || st.State != "") {
 			v.Status = &st
 		}
 		v.Problem = r.dialErr
+		if inboxStatusChannel(id) {
+			health := channelHealth(v.Setting.Enabled, v.Proc, v.Status, v.Problem, time.Now())
+			if health == channelError || health == channelLogin {
+				v.ChannelIssue = health
+			}
+		}
 		r.mu.Unlock()
 	}
 	if id == larkBotID && v.Manifest != nil && v.Manifest.has(capMultiBot) {

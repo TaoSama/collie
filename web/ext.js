@@ -28,6 +28,11 @@
   // Where an extension is, in four words (and what to do next).
   const declarative = (m) => !!m.runtime?.feature || (!m.runtime?.command && !m.runtime?.builtin && !m.contributes?.connector?.id);
   const needsLogin = (m) => !!m.contributes?.connector?.login;
+  function connectionIssue(key, text) {
+    if (key === "login") return { key, dot: "blocked", label: "未登录", text: "未登录", login: true };
+    if (key === "error") return { key, dot: "blocked", label: "出错", text: text || "出错" };
+    return null;
+  }
   function stateOf(v) {
     const m = v.manifest;
     if (!v.setting.enabled) return { key: "off", dot: "asleep", label: "未开启", text: "未开启" };
@@ -37,7 +42,10 @@
       }
       return { key: "on", dot: "online", label: "已开启", text: "已开启（不需要运行程序）", ok: true };
     }
-    if (v.problem && !v.proc) return { key: "error", dot: "blocked", label: "出错", text: "连不上它所在的电脑：" + v.problem };
+    const issue = connectionIssue(v.channel_issue, v.problem ? "连不上它所在的电脑：" + v.problem
+      : v.proc?.error || v.status?.error || (v.status?.sync_state === "disconnected" ? "正在重新连接" : ""));
+    if (issue) return issue;
+    if (v.problem && !v.proc) return connectionIssue("error", "连不上它所在的电脑：" + v.problem);
     const p = v.proc || { state: "starting" };
     if (p.state === "error") return { key: "error", dot: "blocked", label: "出错", text: p.error || "启动失败" };
     if (p.state !== "running") {
@@ -47,7 +55,7 @@
     const s = v.status;
     if (!s) return { key: "starting", dot: "starting", label: "启动中", text: "正在读取状态…", busy: true };
     if (s.state === "ok") return { key: "on", dot: "online", label: "运行中", text: needsLogin(m) ? "已登录" + (s.account ? " · " + s.account : "") : "运行中", title: s.account_id || "", ok: true };
-    if (s.state === "not_signed_in") return { key: "login", dot: "blocked", label: "未登录", text: "未登录", login: true };
+    if (s.state === "not_signed_in") return connectionIssue("login");
     // Just started, an extension may say "error" while it prepares (a first
     // start downloads what it needs): that is starting, not broken.
     if (p.since && Date.now() - Date.parse(p.since) < 5 * 60e3) return { key: needsLogin(m) ? "login" : "starting", dot: "starting", label: needsLogin(m) ? "未登录" : "启动中", text: s.error || "正在启动…", busy: true };
@@ -458,7 +466,7 @@
   // The channel list: each channel with its unread chats (amber with an @
   // for you), then 已交给 AI apart. On narrow screens, a row of tabs.
   function channelsHTML(p, r, helpOpen = false) {
-    const item = (key, lead, label, n, tone, on) => `<button type="button" class="inbox-ch${on ? " on" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}</span>${n ? `<span class="inbox-ch-n${tone}">${unreadText(n)}</span>` : ""}</button>`;
+    const item = (key, lead, label, n, tone, on, issue = connectionIssue(r?.channel_issues?.[key])) => `<button type="button" class="inbox-ch${on ? " on" : ""}${issue ? " inbox-ch-issue" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}${issue ? statePill(issue) : ""}</span>${n ? `<span class="inbox-ch-n${tone}">${unreadText(n)}</span>` : ""}</button>`;
     const ai = listed(r).filter((c) => c.on).length;
     return `<nav class="inbox-chs" aria-label="渠道">
         ${p.chs.map((ch) => item(ch.id, logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
@@ -550,6 +558,8 @@
     const readAll = `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
     const helpBar = helpOpen ? inboxHelp(r) : "";
     const chLabel = p.on ? AI_HANDLED_LABEL : p.ch?.label || "";
+    const issue = p.ch && connectionIssue(r?.channel_issues?.[p.ch.id]);
+    const issueBanner = issue ? `<div class="conv-banner warn inbox-channel-banner" role="status"><span>${esc(chLabel)}${esc(issue.label)}，消息已停止同步</span><a href="#/auto/hooks/ext/${encodeURIComponent(p.ch.id)}">${issue.login ? "去登录" : "查看接入"}</a></div>` : "";
     const filters = inboxFiltersHTML(p);
     const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
     const head = filters
@@ -563,6 +573,7 @@
     return `${helpBar}<div class="inbox-split ${cur ? "has-cur" : ""}">
         ${channelsHTML(p, r, helpOpen)}
         <div class="inbox-col">
+          ${issueBanner}
           <div class="inbox-search-actions">${search}${readAll}</div>
           ${head}
           <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches)}</ul></div>
@@ -613,6 +624,7 @@
     const who = (m) => (!m.human && (m.ref || m.bot)) ? "ai" : m.mine ? "me" : m.sender || m.sender_name || "";
     const unreadAnchor = topicRoot ? "" : opts.unreadAnchor || "";
     const unreadCount = opts.unreadCount || 0;
+    const mentionJump = !topicRoot && opts.mentionJump;
     const sendAs = c.send_as || (c.owner ? "bot" : "self");
     const canSend = sendAs !== "none";
     const botSend = sendAs === "bot";
@@ -818,7 +830,7 @@
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}
         ${d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
         <div class="conv-jumps" aria-label="消息快速跳转">
-          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}</span></button>
+          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${mentionJump ? "跳转到第一条未读 @ 消息" : opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn || mentionJump ? "" : " hidden"}${mentionJump ? " data-conv-jump-mention" : ""}${mentionJump && opts.mentionLoading ? ' aria-busy="true" disabled' : ""}>${ico("arrow-up")}<span>${mentionJump ? "@ 你" : `${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}`}</span></button>
           <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico("arrow-down")}</button>
         </div>
       </div>
