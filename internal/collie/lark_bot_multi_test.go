@@ -62,6 +62,20 @@ func TestLarkBotRoutesByBinding(t *testing.T) {
 		t.Fatalf("removed default did not fall back to second bot: %+v", got)
 	}
 
+	loggedOut := extproto.BotStatus{ID: "default", State: extproto.StateNotSignedIn}
+	f.status.Store(&extproto.Status{State: extproto.StateOK, Binding: secondary, Bots: []extproto.BotStatus{loggedOut, bots[1]}})
+	if got, ok := f.h.homeConv(t.Context(), larkBotID); !ok || got.Chat != chat {
+		t.Fatalf("logged-out default did not fall back to second bot: %+v", got)
+	}
+	recovering := extproto.BotStatus{ID: "default", State: extproto.StateNotSignedIn, Binding: primary}
+	f.status.Store(&extproto.Status{State: extproto.StateOK, Binding: secondary, Bots: []extproto.BotStatus{recovering, bots[1]}})
+	if got, ok := f.h.homeConv(t.Context(), larkBotID); ok {
+		t.Fatalf("recovering default should wait rather than switch recipient: %+v", got)
+	}
+	f.status.Store(&extproto.Status{State: extproto.ErrNotReady, Bots: []extproto.BotStatus{loggedOut, bots[1]}})
+	if got, ok := f.h.homeConv(t.Context(), larkBotID); ok {
+		t.Fatalf("startup status should wait for the default binding: %+v", got)
+	}
 }
 
 func TestLarkBotRecoveringBindingKeepsPending(t *testing.T) {
