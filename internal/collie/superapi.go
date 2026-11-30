@@ -64,7 +64,6 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
-	api("POST /api/super/router/cancel-switch", s.superCancelAgentSwitch)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
 	mux.HandleFunc("GET /dl/{ref}/{n}", s.serveDownload) // signed, no sign-in (ext_links.go)

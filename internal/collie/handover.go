@@ -162,8 +162,7 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 	if target != nil {
 		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), "The human changed the agent launch settings. Collie will start a new session", 1)
 	}
-	// Reserve the handover before prompting, so cancellation cannot race an
-	// in-flight prompt and the next tick cannot mistake it for unrelated work.
+	// Reserve the handover before prompting, after rechecking the source settings.
 	if target != nil {
 		sp.mu.Lock()
 		if sp.routerSwitch != target {
@@ -225,11 +224,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.mu.Lock()
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
-	message := "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话"
-	if h.target != nil {
-		message = "Collie 的记忆已交接，点此翻看之前的对话"
-	}
-	sp.addEntryLocked("event", mainThread, message, "h:"+e.ID, "info")
+	sp.addEntryLocked("event", mainThread, "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话", "h:"+e.ID, "info")
 	sp.mu.Unlock()
 }
 

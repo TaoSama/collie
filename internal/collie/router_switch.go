@@ -172,17 +172,3 @@ func (sp *Super) expireAgentSwitchLocked(now time.Time) {
 		sp.cancelAgentSwitchLocked("没有等到原会话完成记忆交接，请查看终端后重试。")
 	}
 }
-
-func (s *Server) superCancelAgentSwitch(w http.ResponseWriter, r *http.Request) {
-	sp := s.sup
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if sp.handover != nil {
-		writeJSON(w, http.StatusConflict, map[string]string{"error": "Collie 已开始交接"})
-		return
-	}
-	if sp.routerSwitch != nil {
-		sp.cancelAgentSwitchLocked("已取消等待交接。")
-	}
-	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
-}
