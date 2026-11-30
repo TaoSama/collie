@@ -1,10 +1,10 @@
 .wb-agenda.is-detail {
   grid-template-columns: clamp(260px, 35%, 420px) minmax(0, 1fr);
-  background: var(--wb-triage-bg, var(--bg));
+  background: var(--wb-triage-bg);
 }
 .wb-agenda.is-detail .wb-agenda-scroll {
-  border-inline-end: var(--bw) solid var(--wb-line, var(--line));
-  background: var(--wb-today-bg, var(--bg));
+  border-inline-end: var(--bw) solid var(--line);
+  background: var(--bg);
 }
 .wb-agenda.is-detail .wb-agenda-page { padding-inline: clamp(18px, 2.2vw, 30px); }
 .wb-agenda.is-detail .wb-agenda-head { flex-wrap: wrap; }
@@ -14,8 +14,8 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
-  background: var(--wb-triage-bg, var(--bg));
-  color: var(--wb-ink, var(--fg));
+  background: var(--wb-triage-bg);
+  color: var(--fg);
   letter-spacing: normal;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
@@ -27,7 +27,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 2px 8px;
-  color: var(--wb-muted, var(--t-meta));
+  color: var(--t-meta);
   font-size: calc(var(--fs-small) + .5px);
 }
 .wb-triage-source > svg { width: 16px; height: 16px; }
@@ -39,7 +39,7 @@
   margin-inline-start: auto;
   text-decoration: none;
 }
-.wb-triage-original:hover { color: var(--wb-ink, var(--fg)); }
+.wb-triage-original:hover { color: var(--fg); }
 .wb-triage-original svg { width: 13px; height: 13px; }
 .wb-triage h2 {
   display: -webkit-box;
@@ -55,7 +55,7 @@
 .wb-triage-quote {
   margin: 22px 0 0;
   padding-inline-start: 14px;
-  border-inline-start: 2px solid var(--wb-line-strong, var(--line-2));
+  border-inline-start: 2px solid var(--line-2);
   font-size: calc(var(--fs-body) + 1px);
   line-height: calc(var(--lh-ui) + .15);
 }
@@ -70,7 +70,7 @@
   width: fit-content;
   min-height: 28px;
   padding-block: 4px;
-  color: var(--wb-triage-accent-ink, var(--ok));
+  color: var(--wb-triage-accent-ink);
   cursor: pointer;
   font-size: var(--fs-small);
   list-style: none;
@@ -85,14 +85,14 @@
   align-items: center;
   gap: 6px;
   margin: 0 0 8px;
-  color: var(--wb-muted, var(--t-meta));
+  color: var(--t-meta);
   font-size: calc(var(--fs-small) - .5px);
   font-weight: var(--fw-normal);
   letter-spacing: .02em;
 }
-.wb-triage h3 svg { width: 13px; height: 13px; color: var(--wb-triage-accent-ink, var(--ok)); }
+.wb-triage h3 svg { width: 13px; height: 13px; color: var(--wb-triage-accent-ink); }
 .wb-triage-judgment p {
-  color: var(--wb-secondary, var(--t-secondary));
+  color: var(--t-secondary);
   line-height: calc(var(--lh-ui) + .15);
   white-space: pre-wrap;
 }
@@ -102,7 +102,7 @@
   width: 100%;
   min-height: 92px;
   padding: 12px 14px;
-  border: var(--bw) solid var(--wb-line-strong, var(--line-2));
+  border: var(--bw) solid var(--line-2);
   border-radius: calc(8px * var(--round));
   background: var(--bg);
   font-size: calc(var(--fs-body) + .5px);
@@ -116,15 +116,15 @@
 .wb-triage-actions .btn.primary {
   border: 0;
   border-radius: calc(7px * var(--round));
-  background: var(--wb-triage-accent, var(--ok));
+  background: var(--wb-triage-accent);
   color: var(--bg);
   text-decoration: none;
 }
-.wb-triage-actions .btn.primary:hover { background: var(--wb-triage-accent-ink, var(--ok)); opacity: 1; }
+.wb-triage-actions .btn.primary:hover { background: var(--wb-triage-accent-ink); opacity: 1; }
 .wb-triage-context {
   margin-top: 44px;
   padding-top: 22px;
-  border-top: var(--bw) solid var(--wb-line, var(--line));
+  border-top: var(--bw) solid var(--line);
 }
 .wb-triage-context dl { margin: 0; }
 .wb-triage-fact {
@@ -132,13 +132,13 @@
   grid-template-columns: minmax(54px, 96px) minmax(0, 1fr);
   gap: 12px;
   padding-block: 9px;
-  color: var(--wb-secondary, var(--t-secondary));
+  color: var(--t-secondary);
   font-size: var(--fs-meta);
   line-height: calc(var(--lh-ui) + .05);
 }
-.wb-triage-fact + .wb-triage-fact { border-top: var(--bw) solid var(--wb-line, var(--line)); }
-.wb-triage-context > .wb-triage-fact + dl { border-top: var(--bw) solid var(--wb-line, var(--line)); }
-.wb-triage-fact dt, .wb-triage-fact small, .wb-triage-fact > span { color: var(--wb-muted, var(--t-meta)); font-size: var(--fs-small); }
+.wb-triage-fact + .wb-triage-fact { border-top: var(--bw) solid var(--line); }
+.wb-triage-context > .wb-triage-fact + dl { border-top: var(--bw) solid var(--line); }
+.wb-triage-fact dt, .wb-triage-fact small, .wb-triage-fact > span { color: var(--t-meta); font-size: var(--fs-small); }
 .wb-triage-fact dd { margin: 0; }
 .wb-triage-fact small { margin-inline-start: 6px; }
 
@@ -166,7 +166,7 @@
     align-items: center;
     gap: 4px;
     margin: -8px 0 12px -4px;
-    color: var(--wb-secondary, var(--t-secondary));
+    color: var(--t-secondary);
     font-size: var(--fs-meta);
     text-decoration: none;
   }
@@ -182,8 +182,8 @@
     min-height: 45px;
     margin: auto calc(-1 * var(--wb-triage-right)) 0 calc(-1 * var(--wb-triage-left));
     padding: 6px var(--wb-triage-right) 6px var(--wb-triage-left);
-    border-top: var(--bw) solid var(--wb-line, var(--line));
-    background: var(--wb-triage-bg, var(--bg));
+    border-top: var(--bw) solid var(--line);
+    background: var(--wb-triage-bg);
   }
   .wb-triage-actions .btn { position: relative; padding-inline: 8px; }
   .wb-triage-actions .btn::after { content: ""; position: absolute; inset: -6px 0; }

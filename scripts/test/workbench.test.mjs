@@ -72,10 +72,10 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {} },
     URL, AbortController, setInterval: () => 0, clearInterval() {},
-    document: { querySelector: (s) => nodes[s] || makeEl(s) },
+    document: { querySelector: (s) => nodes[s] || makeEl(s), querySelectorAll: () => [], addEventListener() {} },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -89,6 +89,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     esc: (s) => String(s ?? ""),
     ask: async () => false,
     openLink() {},
+    review: { read: () => null, write() {} },
     goHome(replace = false) { calls.push(replace); wb.open(""); },
   });
 
@@ -295,10 +296,10 @@ test("workbench separates domain overview from module settings and keeps all con
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {}, collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
     URL, AbortController, setInterval: () => 0, clearInterval() {},
-    document: { querySelector: (s) => nodes[s] || makeEl(s) },
+    document: { querySelector: (s) => nodes[s] || makeEl(s), querySelectorAll: () => [], addEventListener() {} },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-add.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const wb = mctx.window.collieWorkbench.mount({
@@ -310,10 +311,14 @@ test("workbench separates domain overview from module settings and keeps all con
       ],
     }),
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
+    review: { read: () => null, write() {} },
   });
   await wb.open("");
   assert.match(nodes["#wb-main"].innerHTML, /wb-agenda-timeline/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
+  const nav = nodes["#wb-nav"].innerHTML;
+  assert.match(nav, /<h2>收藏<\/h2>[\s\S]*网关[\s\S]*<h2>Collie<\/h2>[\s\S]*收件箱/);
+  assert.match(nav, /class="wb-dot err" title="快照失败"/);
 
   await wb.open("_/modules");
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);

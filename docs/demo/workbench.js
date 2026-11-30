@@ -1,6 +1,10 @@
-// Workbench module configuration and operations. The shell, agenda and
-// extension views render separately from the saved module settings.
+// The workbench (工作台): pages the human pins, grouped in a navigation of
+// its own. A web page is embedded when its site allows it, else it is a card
+// that opens a new tab; a shortcut opens one of Collie's own pages. Each
+// module says what it gives agents: nothing, a read on demand, or a daily
+// snapshot the dream turns into memory (workbench.go).
 (() => {
+  // Shortcut targets → [view, tab, label]; the hub keeps the same list (wbLinks).
   const LINKS = {
     "auto:inbox": ["auto", "inbox", "自动化 · 收件箱"],
     "auto:events": ["auto", "events", "自动化 · 事件"],
@@ -32,7 +36,7 @@
   // Legacy emojis saved by earlier defaultWBConfig() are drawn with Lucide
   // line icons so built-in shortcuts match the rest of the interface.
   const LEGACY_LINK_EMOJI = { "auto:inbox": "📥", "auto:timers": "⏰", "auto:memory": "🧠", "devices:machines": "🖥" };
-
+  // arrange lists the groups in order, each with its modules in order.
   function arrange(cfg) {
     const groups = (cfg.groups || []).map((g) => ({ ...g, modules: [] }));
     const byId = new Map(groups.map((g) => [g.id, g]));
@@ -40,6 +44,8 @@
     return groups;
   }
 
+  // freeId makes an id for a new module or group from a URL's host or a
+  // title, unused among taken.
   function freeId(seed, taken, fallback = "m") {
     let base = "";
     try { base = new URL(seed).hostname.split(".")[0]; } catch { base = String(seed || ""); }
@@ -50,6 +56,7 @@
     return id;
   }
 
+  // shift moves module id one place within its group (dir -1 or 1).
   function shift(cfg, id, dir) {
     const mods = cfg.modules, i = mods.findIndex((m) => m.id === id);
     if (i < 0) return cfg;
@@ -115,8 +122,8 @@
       layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount(),
         inboxCount: data.inbox?.unread, moduleMetrics: data.moduleMetrics });
     }
-
-    // The hub issues an enter ticket for each iframe or tab it signs in.
+    // A module kept by the hub opens through a ticket (workbench_proxy.go):
+    // the frame, or a new tab, gets its address when it opens.
     async function enterURL(m) { return (await api("/api/wb/enter", { body: { id: m.id } })).url; }
     async function openTab(m) {
       if (!m.hub_login) { window.open(m.url, "_blank", "noopener,noreferrer"); return; }
@@ -215,7 +222,7 @@
       readouts.close();
       unmountView();
       const main = $("#wb-main");
-      main.innerHTML = ""; main._key = ""; main._wbPage = "";
+      main.innerHTML = ""; main._key = ""; main._wbPage = ""; // let an embedded page go
     }
 
     async function save(next, purge = [], redraw = true) {
@@ -232,14 +239,13 @@
       modules: cfg.modules.map(({ has_token, cookies, snap_at, snap_err, ext_view, title_override, ...m }) =>
         m.kind === "extension" ? { ...m, title: title_override || "", icon: "" } : m),
     });
-
     const add = window.collieWorkbenchAdd.mount({
       $, esc, ico, links: LINKS, config: () => cfg, clone, save, freeId, href, toast,
       editWeb: (group, resume) => editModule(null, group, resume),
     });
-
+    // ── the module sheet: add or edit one module
     const dlg = $("#wb-edit");
-    let editing = null;
+    let editing = null; // the module being edited, or null for a new one
     let probeSeq = 0, embedTouched = false, submitting = false;
     function field(name) { return dlg.querySelector(`[name="${name}"]`); }
     function setSeg(name, v) { dlg.querySelectorAll(`[data-seg="${name}"] button`).forEach((b) => b.classList.toggle("on", b.dataset.v === v)); }
@@ -470,19 +476,18 @@
       else if (e.target === dlg) dlg.close();
     });
     field("url").addEventListener("change", () => { embedTouched = false; probe(); });
+    // Through the hub any page can be embedded: its frame headers are Collie's.
     field("hub-login").addEventListener("change", (e) => { embedTouched = true; if (e.target.checked) setSeg("embed", "iframe"); });
     dlg.querySelector("form").addEventListener("submit", (e) => {
       if (e.submitter && e.submitter.value !== "save") return;
       e.preventDefault();
       guard(submit)();
     });
-
     function reset() {
       close();
       cfg = null;
       views.clearCache();
     }
-
     function refreshAgenda() {
       layout.updateTodayCount(agenda.pendingCount());
       if (onAgenda()) agenda.refresh();

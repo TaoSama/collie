@@ -7858,7 +7858,8 @@
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
     api, toast, esc, ask, busy, goHome: goWbHome,
-    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers, machines: localState.machines }),
+    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers,
+      machines: localState.machines, inbox: autoData.inbox }),
     load: fetchAuto,
     review: { read: () => store.get("wbReview", null), write: (records) => store.set("wbReview", records) },
     exit() {

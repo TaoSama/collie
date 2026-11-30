@@ -2,7 +2,6 @@
 (() => {
   const CONCURRENCY = 3;
   const FRESH_MS = 30_000;
-  const tones = new Set(["ok", "warn", "bad"]);
   const running = new Set(["starting", "working", "waiting", "compacting"]);
 
   function dayBounds(now) {
@@ -23,7 +22,7 @@
     return rows.flatMap((row) => {
       const label = typeof row?.label === "string" ? row.label.trim() : "";
       const value = typeof row?.value === "string" || Number.isFinite(row?.value) ? String(row.value).trim() : "";
-      const tone = tones.has(row?.tone) ? row.tone : undefined;
+      const tone = row?.tone;
       if (!label || !value || (row.kind !== "metric" && !tone)) return [];
       return [{ label, value, tone, kind: row.kind === "metric" ? "metric" : "status", href }];
     });

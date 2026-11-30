@@ -3,25 +3,23 @@
   const reviewLifetime = 7 * 24 * hour;
   const validID = (id) => /^[a-z0-9-]+$/.test(id || "");
 
-  function snoozeOptions(now, due) {
+  function snoozeOptions(now) {
     const dateAt = (days, hour) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, hour).getTime();
-    const deadline = new Date(due);
     const options = [
       ["一小时后", now.getTime() + hour],
       ["今晚", dateAt(0, 20)],
       ["明早", dateAt(1, 9)],
       ["周六", dateAt((6 - now.getDay() + 7) % 7 || 7, 9)],
-      ["到期前一天", deadline.setDate(deadline.getDate() - 1)],
     ];
     return options.filter(([, at]) => at > now.getTime());
   }
 
   function mount({ api, $, esc, toast, ask, busy, storage, item, module, read, send, confirm, active, goHome, refresh }) {
-    let records = storage?.read() || {}, snoozing = "", assisting, sending = false;
+    let records = storage.read() || {}, snoozing = "", assisting, sending = false;
     const delegating = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
-    const state = () => storage?.read() || records;
+    const state = () => storage.read() || records;
     const dates = new Intl.DateTimeFormat("zh-CN", {
       month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
     });
@@ -33,7 +31,7 @@
       records = Object.fromEntries(Object.entries(records).filter(([, value]) => value?.at > now - reviewLifetime));
       if (mark) records[id] = mark;
       else delete records[id];
-      storage?.write(records);
+      storage.write(records);
       refresh();
       return previous;
     }
@@ -58,7 +56,7 @@
         case "snooze": {
           if (snooze().open) return;
           snoozing = id;
-          const choices = snoozeOptions(new Date(), current.due);
+          const choices = snoozeOptions(new Date());
           $("#wb-snooze-options").innerHTML = choices.map(([label, at]) =>
             `<button class="wb-item" type="button" data-wb-snooze-at="${at}"><span>${label}</span><time>${esc(dates.format(at))}</time></button>`
           ).join("");
@@ -70,8 +68,8 @@
           busy(button, true);
           try {
             const draft = $("#wb-triage-draft");
-            const request = window.collieWorkbenchText.preview(draft?.value ?? current.draft).trim();
-            if (!request) { draft?.focus(); toast("请填写要交给 Collie 的草稿", "attn"); return; }
+            const request = window.collieWorkbenchText.preview(draft.value).trim();
+            if (!request) { draft.focus(); toast("请填写要交给 Collie 的草稿", "attn"); return; }
             const text = `请接手工作台事项「${current.title}」（待确认 ${id}）。\n\n${request}`;
             if (!(await ask({ title: "交给 Collie？", text, ok: "交给 Collie" })) || !active(id) || !item(id)) return;
             await api("/api/super/say", { body: { text } });
@@ -142,18 +140,18 @@
       } finally { sending = false; }
     }
 
-    snooze()?.addEventListener("click", chooseSnooze);
-    $("#wb-assistant-close")?.addEventListener("click", () => assistant().close());
-    $("#wb-assistant-share")?.addEventListener("click", () => {
+    snooze().addEventListener("click", chooseSnooze);
+    $("#wb-assistant-close").addEventListener("click", () => assistant().close());
+    $("#wb-assistant-share").addEventListener("click", () => {
       if (sending) return;
       assistant().close();
       sendCurrent().catch((err) => toast(err.message, "attn"));
     });
-    assistant()?.addEventListener("submit", submitAssistant);
+    assistant().addEventListener("submit", submitAssistant);
     return { state, handleReview, openAssistant, sendCurrent, close() {
       assisting = null;
       snoozing = "";
-      for (const dialog of [assistant(), snooze()]) if (dialog?.open) dialog.close();
+      for (const dialog of [assistant(), snooze()]) if (dialog.open) dialog.close();
     } };
   }
   function bindSearch(switcher) {
@@ -175,5 +173,5 @@
       else first?.focus();
     });
   }
-  window.collieWorkbenchTools = { mount, bindSearch };
+  window.collieWorkbenchTools = { mount, bindSearch, snoozeOptions };
 })();
