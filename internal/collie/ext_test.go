@@ -594,8 +594,8 @@ func TestLarkxFake(t *testing.T) {
 		return strings.Contains(string(b), "c_dm") && c.AppUnread == 0 && c.ReadBase == 0
 	})
 
-	h.store.update("larkx:c_dm", func(c *InboxConv) { c.On = true; c.AskMsg = "m1"; c.AskAt = time.Now() })
-	o, err := h.sendOut("ext:larkx:c_dm", "改到 **三点**", extproto.KindAnswer, runInfo{Agent: "Codex"}, "")
+	request := sp.Ingest(larkSource, "ext:larkx:c_inbox", "owner", "改时间", "", "worker", "8005")
+	o, err := h.sendOut(request.Thread, "改到 **三点**", extproto.KindAnswer, runInfo{Agent: "Codex"}, request.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -612,9 +612,12 @@ func TestLarkxFake(t *testing.T) {
 	var post struct {
 		Text, Footer string
 		ReplyTo      string `json:"reply_to"`
+		ReplyMode    string `json:"reply_mode"`
 	}
-	json.Unmarshal(b, &post)
-	if post.Text != "改到 **三点**" || !strings.HasPrefix(post.Footer, "🤖 AI 代答") || post.ReplyTo != "m1" {
+	if err := json.Unmarshal(b, &post); err != nil {
+		t.Fatal(err)
+	}
+	if post.Text != "改到 **三点**" || !strings.HasPrefix(post.Footer, "🤖 AI 代答") || post.ReplyTo != "8005" || post.ReplyMode != "quote" {
 		t.Fatalf("the post, its footer apart: %s", b)
 	}
 
@@ -1047,8 +1050,8 @@ func TestInboxHidden(t *testing.T) {
 		{InboxConv{Name: "[Main] 闪退 - [缺陷同步群]"}, nil, false},
 		// Feishu cuts a long name to 64 characters, the tag with it: the extension's tag still tells.
 		{InboxConv{Name: "[纸飞机][测试版] 预览画布调整尺寸后，缩略图仍显示调整前的比例 - [缺...", Tags: []string{"meego-issue"}}, on, true},
-		{InboxConv{Name: "纸飞机画布设置", Tags: []string{"meego-story"}}, on, true},
-		{InboxConv{Name: "纸飞机画布设置", Tags: []string{"meego-story"}}, nil, false},
+		{InboxConv{Name: "纸飞机画布新建模板", Tags: []string{"meego-story"}}, on, true},
+		{InboxConv{Name: "纸飞机画布新建模板", Tags: []string{"meego-story"}}, nil, false},
 		{InboxConv{Name: "纸飞机画布体验反馈", Tags: []string{"other"}}, on, false},
 	} {
 		if got := hiddenInInbox(c.conv, c.rules); got != c.want {
@@ -1174,11 +1177,11 @@ func TestInboxHiddenEndToEnd(t *testing.T) {
 	m := h.manifest("larkx")
 	yes := true
 	for _, in := range []incomingMsg{
-		{Chat: "g1", ChatName: "示例读书群", ChatKind: "group", Muted: &yes},
-		{Chat: "g2", ChatName: "纸飞机展台布置 - [需求同步群]", ChatKind: "group"},
+		{Chat: "g1", ChatName: "示例工具交流群", ChatKind: "group", Muted: &yes},
+		{Chat: "g2", ChatName: "纸飞机画布增加网格线 - [需求同步群]", ChatKind: "group"},
 		{Chat: "g3", ChatName: "闪退 - [缺陷同步群]", ChatKind: "group"},
 		{Chat: "g4", ChatName: "产品群", ChatKind: "group"},
-		{Chat: "g5", ChatName: "[纸飞机][测试版][1003] 预览出现问题...", ChatKind: "group", Tags: []string{"meego-issue"}},
+		{Chat: "g5", ChatName: "[纸飞机][测试版][1003] 缩略图未按新比例显示 - [缺...", ChatKind: "group", Tags: []string{"meego-issue"}},
 	} {
 		in.ID, in.Sender, in.Text, in.At, in.Live = in.Chat+"-1", "u2", "hi", time.Now(), true
 		if err := h.incoming(m, in); err != nil {
@@ -1199,7 +1202,7 @@ func TestInboxHiddenEndToEnd(t *testing.T) {
 		return hidden
 	}
 	got := list()
-	if !got["示例读书群"] || !got["纸飞机展台布置 - [需求同步群]"] || !got["闪退 - [缺陷同步群]"] || got["产品群"] || !got["[纸飞机][测试版][1003] 预览出现问题..."] {
+	if !got["示例工具交流群"] || !got["纸飞机画布增加网格线 - [需求同步群]"] || !got["闪退 - [缺陷同步群]"] || got["产品群"] || !got["[纸飞机][测试版][1003] 缩略图未按新比例显示 - [缺..."] {
 		t.Fatalf("switches never saved count as on: %v", got)
 	}
 	if _, err := h.configure("larkx", func(x *ExtSetting) {
@@ -1208,7 +1211,7 @@ func TestInboxHiddenEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	got = list()
-	if got["示例读书群"] || !got["纸飞机展台布置 - [需求同步群]"] || got["闪退 - [缺陷同步群]"] || got["[纸飞机][测试版][1003] 预览出现问题..."] {
+	if got["示例工具交流群"] || !got["纸飞机画布增加网格线 - [需求同步群]"] || got["闪退 - [缺陷同步群]"] || got["[纸飞机][测试版][1003] 缩略图未按新比例显示 - [缺..."] {
 		t.Fatalf("switched off: shown again: %v", got)
 	}
 }

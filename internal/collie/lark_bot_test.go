@@ -42,6 +42,7 @@ func newBotTestFixture(t *testing.T) *botTestFixture {
 		m := fakeManifest(id, "receive")
 		if id == larkxID {
 			m.Defaults.Conversations = "off"
+			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capLarkInbox)
 		} else {
 			m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, extproto.CapDecisionRespond)
 		}
@@ -54,7 +55,7 @@ func newBotTestFixture(t *testing.T) *botTestFixture {
 		go remote.Serve(t.Context())
 		return remote, r
 	}
-	f.bot, f.run = connect(larkBotID, func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+	respond := func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case extproto.MStatus:
 			return extproto.Status{State: extproto.StateOK, Binding: f.binding.Load()}, nil
@@ -68,8 +69,9 @@ func newBotTestFixture(t *testing.T) *botTestFixture {
 		default:
 			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "%s", method)
 		}
-	})
-	f.account, _ = connect(larkxID, nil)
+	}
+	f.bot, f.run = connect(larkBotID, respond)
+	f.account, _ = connect(larkxID, respond)
 	return f
 }
 
