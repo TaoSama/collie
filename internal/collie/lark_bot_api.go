@@ -57,12 +57,30 @@ func (s *Server) extBotRemove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	target.Contribution = run.contribution()
+	var profileKey string
+	for _, bot := range s.ext.larkBotStatus().Bots {
+		if bot.ID == target.BotID && bot.Binding != nil {
+			profileKey = botAgentKey(bot.ID, bot.Binding)
+			break
+		}
+	}
 	if err := run.call(r.Context(), "connector.bot.remove", target, nil); err != nil {
 		writeJSON(w, 502, map[string]string{"error": err.Error()})
 		return
 	}
 	s.signupAvatars.removeExtension(signupAvatarScope(larkBotID, target.BotID))
 	run.refreshStatus(r.Context())
+	if profileKey != "" {
+		s.sup.mu.Lock()
+		if _, err := s.ext.store.db.Exec("DELETE FROM kv WHERE k = ?", profileKey); err != nil {
+			log.Printf("lark-bot: remove agent settings: %v", err)
+		} else {
+			s.ext.mu.Lock()
+			delete(s.ext.botAgents, profileKey)
+			s.ext.mu.Unlock()
+		}
+		s.sup.mu.Unlock()
+	}
 	run.signalPull()
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

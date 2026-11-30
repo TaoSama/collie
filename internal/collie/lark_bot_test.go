@@ -248,7 +248,7 @@ func TestLarkBotOwnerAnchorsAndRevocation(t *testing.T) {
 }
 
 func TestLarkBotDecisionRPC(t *testing.T) {
-	for _, scenario := range []string{"concurrent", "browser first", "expired", "cross chat", "wrong card", "wrong operator", "binding replaced", "dialog replaced", "uncertain"} {
+	for _, scenario := range []string{"concurrent", "browser first", "expired", "cross chat", "wrong card", "wrong operator", "binding replaced", "dialog replaced", "uncertain", "worker retiring"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := newBotTestFixture(t)
 			f.run.man.Defaults.Handler = handlerAgent
@@ -298,6 +298,11 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 				MessageID: "om_" + s.Ref, Ticket: s.Decision.Ticket, Option: 1}
 			want := "expired"
 			switch scenario {
+			case "worker retiring":
+				f.sp.mu.Lock()
+				worker.BotAgentRetiring = true
+				f.sp.mu.Unlock()
+				want = "resolved"
 			case "expired", "uncertain":
 				o := f.h.store.out(s.Ref)
 				if scenario == "expired" {
@@ -367,8 +372,12 @@ func TestLarkBotDecisionRPC(t *testing.T) {
 						t.Fatalf("decision response %+v, %v, want %s", r.value, r.err, want)
 					}
 				}
-				if got := f.terminal.count("pane.send_keys"); got != 0 {
-					t.Fatalf("invalid card wrote %d times", got)
+				writes := 0
+				if want == "resolved" {
+					writes = 1
+				}
+				if got := f.terminal.count("pane.send_keys"); got != writes {
+					t.Fatalf("card wrote %d times, want %d", got, writes)
 				}
 				return
 			}

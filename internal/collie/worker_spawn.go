@@ -99,7 +99,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	// spare name. Called with sp.mu held.
 	takenLocked := func(n string) bool {
 		w := sp.st.Workers[n]
-		return (w != nil && (!w.Ended || w.launchCleanupPending())) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+		return (w != nil && (!w.Ended || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
 	}
 	if kind == "" {
 		kind = sp.st.Settings.WorkerKind
