@@ -290,18 +290,19 @@ func (s *Server) listLifecycle(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
-	var stopped, archived int
+	var stopped, archived, all int
 	err := s.sup.db.QueryRowContext(r.Context(), `SELECT
-		count(*) FILTER (WHERE stopped>0 AND archived=0 AND native=0),
+		count(*) FILTER (WHERE stopped>0 AND archived=0 AND native=0 AND (?='' OR kind=?)),
+		count(*) FILTER (WHERE (archived>0 OR native>0) AND (?='' OR kind=?)),
 		count(*) FILTER (WHERE archived>0 OR native>0)
-		FROM session_lifecycle WHERE ?='' OR kind=?`, kind, kind).Scan(&stopped, &archived)
+		FROM session_lifecycle`, kind, kind, kind, kind).Scan(&stopped, &archived, &all)
 	if err != nil {
 		if r.Context().Err() == nil {
 			writeLifecycleError(w, err)
 		}
 		return
 	}
-	writeJSON(w, 200, map[string]int{"stopped": stopped, "archived": archived})
+	writeJSON(w, 200, map[string]int{"stopped": stopped, "archived": archived, "archived_total": all})
 }
 
 func (s *Server) getLifecycle(w http.ResponseWriter, r *http.Request) {

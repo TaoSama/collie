@@ -106,7 +106,7 @@ func archiveAgentUncertain(check autoArchiveCheck, agents []Agent) bool {
 				}
 			}
 		}
-		if agent.Cwd == nil {
+		if agent.Cwd == nil || check.Cwd == "" {
 			return true
 		}
 		cwd, err := filepath.EvalSymlinks(*agent.Cwd)

@@ -69,6 +69,11 @@ func (s *Server) saveHistory() {
 }
 
 func (s *Server) remember(e *Ended) {
+	s.archiveEndingsMu.Lock()
+	defer s.archiveEndingsMu.Unlock()
+	if until := s.archiveEndings[sessionKey(e.Machine, externalKinds[e.Kind], e.Session)]; time.Now().Before(until) {
+		return
+	}
 	s.recordStopped(e)
 	history.Lock()
 	defer history.Unlock()

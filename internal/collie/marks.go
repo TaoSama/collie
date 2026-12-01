@@ -217,6 +217,10 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if archiveChange != nil {
+		s.archiveChangeMu.Lock()
+		defer s.archiveChangeMu.Unlock()
+	}
 	s.marks.Lock()
 	defer s.marks.Unlock()
 	if err := s.loadMarksLocked(r.Context()); err != nil {

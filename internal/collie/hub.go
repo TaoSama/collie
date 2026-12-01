@@ -37,6 +37,10 @@ import (
 // to that machine's node; everything about this machine is handled here.
 func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if nativeArchiveRoute(r.Pattern) {
+			s.archiveChangeMu.Lock()
+			defer s.archiveChangeMu.Unlock()
+		}
 		if r.Pattern == paneAskRoute && s.privateWorkbenchPane(r.PathValue("id")) {
 			writeJSON(w, 200, map[string]any{"asking": false})
 			return
@@ -506,6 +510,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
 	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
+	api("GET "+sessionLifecyclePath+"/deletion-plan", s.planArchiveDeletion)
+	api("POST "+sessionLifecyclePath+"/delete", s.deleteArchivePlan)
 	api("GET "+sessionLifecyclePath+"/{id}", s.getLifecycle)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("GET /api/marks", s.listMarks)

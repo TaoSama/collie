@@ -57,6 +57,11 @@ type Server struct {
 	lifecycleVersion atomic.Uint64
 	nativeInventory  nativeArchiveInventory
 	nativeIndex      nativeArchiveIndex
+	archiveChangeMu  sync.Mutex // hub archive changes during deletion
+	archiveNodeMu    sync.Mutex // on-disk archive changes on this computer
+	archivePlans     archivePlanStore
+	archiveEndingsMu sync.Mutex
+	archiveEndings   map[string]time.Time
 
 	signupAvatars signupAvatarStore
 
@@ -174,6 +179,8 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("GET /api/watch", s.watchLists)
 	mux.HandleFunc("GET "+nativeArchivePath, s.nodeNativeArchives)
 	mux.HandleFunc("POST "+autoArchiveCheckPath, s.nodeSessionAutoArchiveCheck)
+	mux.HandleFunc("POST "+nodeArchiveSizePath, s.nodeArchiveSize)
+	mux.HandleFunc("POST "+nodeArchiveDeletePath, s.nodeArchiveDelete)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	return mux

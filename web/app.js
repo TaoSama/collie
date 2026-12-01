@@ -7753,8 +7753,8 @@
       ...groups,
     ];
   }
-  const sessionGroupTitle = (g, count, icon = g.project ? FOLDER_SVG : "") =>
-    `<h2>${icon}<span class="gname">${esc(g.label)}</span>${g.on ? `<span class="gon">${esc(g.on)}</span>` : ""}${count ? `<span class="count">${esc(count)}</span>` : ""}</h2>`;
+  const sessionGroupTitle = (g, count, icon = g.project ? FOLDER_SVG : "", chevron = "") =>
+    `<h2>${icon}<span class="gname">${esc(g.label)}</span>${g.on ? `<span class="gon">${esc(g.on)}</span>` : ""}${count ? `<span class="count">${esc(count)}</span>` : ""}${chevron}</h2>`;
   const sideHere = (r) => view === "ext" ? r.id === extCur : view === "pane" && r.id === current;
   // Opening a session marked unread reads it, once per opening: marking the
   // open one unread keeps it so.
@@ -7812,10 +7812,16 @@
       const folded = fk in sideFold ? sideFold[fk] : dflt;
       const busy = g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
       const count = g.count ?? (busy ? `${busy} 个在跑` : g.rows.length || "");
+      const archived = g.key === "archived";
+      const chevron = archived
+        ? `<svg class="archive-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="${folded ? "m4 2 4 4-4 4" : "m2 4 4 4 4-4"}"/></svg>` : "";
+      const archiveAction = archived && (g.total || count)
+        ? '<button type="button" class="archive-delete-action" data-archive-delete>删除全部归档</button>' : "";
       const empty = g.key === "going" && !g.rows.length
-        ? `<li class="empty-hint">没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。</li>` : "";
+        ? `<li class="empty-hint">没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。</li>`
+        : archived && !archiveAction && cold.kind === sideKind ? '<li class="empty-hint">暂无已归档的会话</li>' : "";
       return `<details class="group ${g.project ? "proj" : ""}" data-fold="${esc(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
-        <summary${g.title ? ` title="${esc(g.title)}"` : ""}>${sessionGroupTitle(g, count)}</summary>
+        <summary${g.title ? ` title="${esc(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
         <ul class="list ${g.key === "attn" ? "attn" : ""}">${[...open, ...shown].map((r) => r.html).join("")}${empty}${cold ? (cold.kind === sideKind && cold.next
           ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">加载更多</button></li>` : "")
           : g.key !== "pinned" && ended.length > RECENT_N ?
@@ -7839,7 +7845,7 @@
         if (!count && !isOpen && !discoverable) continue;
         for (const row of cold) sideByRow.set(row.id, row);
         const terminal = groups.findIndex((g) => g.key === "term");
-        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count });
+        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count, total: lifecycleCounts.counts.archived_total });
       }
     }
     const html = groups.map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
@@ -8057,6 +8063,9 @@
       store.set("sideFold", sideFold);
       const group = fold.replace(/^status:/, "");
       if (!folded && (group === "stopped" || group === "archived")) loadLifecycle(group);
+    } else if (ev.target.closest("[data-archive-delete]")) {
+      deleteArchivedSession(null, ev.target.closest("[data-archive-delete]")).catch((err) => toast(err.message, "attn"));
+      return;
     } else if (ev.target.closest("[data-lifecycle-more]")) {
       ev.preventDefault();
       loadLifecycle(ev.target.closest("[data-lifecycle-more]").dataset.lifecycleMore, true);
@@ -8102,6 +8111,34 @@
   // Enter that picks an input-method word must not submit.
   $("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && composing(e)) e.preventDefault(); });
 
+  let archiveDeleteDialog;
+  function deleteArchivedSession(row, trigger) {
+    archiveDeleteDialog ??= collieArchiveDelete({ api, ask, busy, esc, machineName, kindLabels: AGENT_LABEL,
+      deleted(id) {
+        const page = lifecycle.archived;
+        page.request?.abort();
+        page.request = null;
+        lifecycleCounts.request?.abort();
+        lifecycleCounts.request = null;
+        page.rows = page.rows.filter((h) => h.id !== id);
+        if (extCur === "h:" + id) location.hash = narrow() ? "#/" : "#/collie";
+        loadVisibleLifecycle();
+        renderSessions();
+      },
+      async remaining() {
+        sideKind = "";
+        store.set("sideKind", sideKind);
+        await loadLifecycle("archived");
+        $('[data-fold="status:archived"]')?.scrollIntoView({ block: "nearest" });
+      },
+      focus(row) {
+        const item = row && $$("#side-groups .item[data-row]").find((el) => el.dataset.row === row.id);
+        (item || $('[data-fold="status:archived"] summary'))?.focus();
+      },
+    });
+    return archiveDeleteDialog(row, trigger);
+  }
+
   // ───────────────────────────── a session's menu
   // Right-click a session (or hold it on a touch screen): rename it, mark it
   // unread, copy its id, or archive it in Collie.
@@ -8119,6 +8156,7 @@
     copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
     pin: ICON_PIN,
     archive: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4.5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>',
+    delete: '<svg viewBox="0 0 24 24"><path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/></svg>',
     close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
   };
   // A running Claude Code renames itself by its /rename; the others by their own API.
@@ -8138,8 +8176,9 @@
       ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? "取消置顶" : "置顶", !row.key]]),
       ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
+    if (isArchivedHistory(row.lifecycle)) items.push(["delete", "删除", false]);
     ctxPop.innerHTML = `<div class="ph">${esc(row.term || row.name)}</div>` + items.map(([act, label, off]) =>
-      `<button type="button" class="po${act === "close" ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`).join("");
+      `<button type="button" class="po${act === "close" || act === "delete" ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`).join("");
     // A phone or a touch screen (an unfolded phone is wider than narrow())
     // gets it in the middle, as the app's confirm; a mouse, at the pointer.
     const center = narrow() || touchMQ.matches;
@@ -8225,6 +8264,7 @@
     return encodeURIComponent(r.session + (m ? "@" + m : "") + (hub ? "!" + hub : ""));
   };
   async function ctxAct(r, act) {
+    if (act === "delete") return deleteArchivedSession(r);
     if (act === "archive" && r.lifecycle?.archived_at) return unarchiveLifecycle(r.lifecycle);
     if (act === "copy") { await copy(r.session); toast("已复制 " + r.session); }
     else if (act === "unread" || act === "read") await setMark(r.key, { unread: act === "unread" });

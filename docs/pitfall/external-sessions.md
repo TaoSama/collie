@@ -26,7 +26,7 @@ Claude Code 进入 worktree（`EnterWorktree`）时会把自己的进程 `chdir`
 
 ## Codex App 的线程列表先滤掉 worker，再截断
 
-`codexAppRows`（`internal/collie/desktop.go`）读 App 的 `threads` 表。Collie 自己 worker 的线程也在表里，而且通常最新。要是 SQL 先 `LIMIT` 再在 Go 里滤掉 worker，worker 越多，App 自己的线程被挤掉越多（曾经 7 天内 29 个只显示 16 个）。所以 SQL 不加 `LIMIT`，Go 里滤完 worker 再数满 `codexMax`。ACTIVE 自动化写入的线程（`automations/<id>/automation.toml` 的 `target_thread_id`）不受上限限制。三个桌面应用的侧栏都会列出旧会话，所以 Collie 不按时间截断（曾经只看 7 天内，sample-laptop 22 个 Codex 线程只显示 6 个），每个应用只按各自的上限（Claude 和 Antigravity 是 `desktopMax`，Codex 是 `codexMax`）保留最新的，每台机器分别计数。
+`codexAppRows`（`internal/collie/desktop.go`）读 App 的 `threads` 表。Collie 自己 worker 的线程也在表里，而且通常最新。要是 SQL 先 `LIMIT` 再在 Go 里滤掉 worker，worker 越多，App 自己的线程被挤掉越多（曾经 7 天内 29 个只显示 16 个）。所以 SQL 不加 `LIMIT`，Go 里滤完 worker 再数满 `codexMax`。ACTIVE 自动化写入的线程（`automations/<id>/automation.toml` 的 `target_thread_id`）不受上限限制。三个桌面应用的侧栏都会列出旧会话，所以 Collie 不按时间截断，每个应用只按各自的上限（Claude 和 Antigravity 是 `desktopMax`，Codex 是 `codexMax`）保留最新的，每台机器分别计数。
 
 ## Antigravity 索引里的 CLI 会话，记录在 CLI 的目录
 
@@ -34,11 +34,11 @@ Antigravity 桌面 App 的 `conversation_summaries.db` 也列出 agy CLI 起的�
 
 ## Antigravity 只有 CLI 起的会话能在 herdr 里继续
 
-`agy --conversation <id>` 只认 CLI 自己的会话。桌面 App 起的会话，CLI 报 `not found in any store`（sample-mac 实测），CLI 也没有指定数据目录的参数或环境变量。所以 `desktopSessions`（`internal/collie/desktop.go`）只给 App 索引里 `source` 是 CLI 的行开放接管，App 自己的会话要在 App 里继续。反过来，桌面 App 的语言服务（`SendUserCascadeMessage`）也只认 App 自己的 `~/.gemini/antigravity/conversations/`，加载不到 CLI 的会话（会报 `trajectory not found`），所以 `desktopSessions` 不把 `surface == surfaceCLI` 的行标成 `via = "app"`。herdr 外 CLI 会话默认原地发、不自动迁入 herdr：Codex 活/已退出走共享 `app-server` 的 `thread/queue/add`（`send_via = "queue-cli"`，`wakeApp = false` 不唤桌面 App）；Claude Code 活会话只走 Peer Inbox，已退出确认无活 PID 占该 `sessionId` 后走节点串行无头 `claude -p --resume <id>`（`send_via = "headless"`，沿用原 cwd/alias）；Antigravity 活会话（含 `presence/<id>.lock` 持锁）保持只读，已退出经非阻塞 `flock` 确认未锁后走节点串行无头 `agy --conversation <id> --output-format stream-json -p=<text>`（`send_via = "headless"`）。不能原地发或被安全策略拦截时如实提示，并保留手动「在 herdr 里继续 / 接管」按钮。接管和其他启动一样走 `startAgentAs`：只有带 `--dangerously-skip-permissions` 启动时，才预先信任目录（`trustForStart`）。否则新目录会停在 agy 的目录信任提示，在 Collie 里显示成等你确认（`agy -p` 不问信任，所以它用过的目录可能还没被信任）。
+`agy --conversation <id>` 只认 CLI 自己的会话。桌面 App 起的会话，CLI 报 `not found in any store`，CLI 也没有指定数据目录的参数或环境变量。所以 `desktopSessions`（`internal/collie/desktop.go`）只给 App 索引里 `source` 是 CLI 的行开放接管，App 自己的会话要在 App 里继续。反过来，桌面 App 的语言服务（`SendUserCascadeMessage`）也只认 App 自己的 `~/.gemini/antigravity/conversations/`，加载不到 CLI 的会话（会报 `trajectory not found`），所以 `desktopSessions` 不把 `surface == surfaceCLI` 的行标成 `via = "app"`。herdr 外 CLI 会话默认原地发、不自动迁入 herdr：Codex 活/已退出走共享 `app-server` 的 `thread/queue/add`（`send_via = "queue-cli"`，`wakeApp = false` 不唤桌面 App）；Claude Code 活会话只走 Peer Inbox，已退出确认无活 PID 占该 `sessionId` 后走节点串行无头 `claude -p --resume <id>`（`send_via = "headless"`，沿用原 cwd/alias）；Antigravity 活会话（含 `presence/<id>.lock` 持锁）保持只读，已退出经非阻塞 `flock` 确认未锁后走节点串行无头 `agy --conversation <id> --output-format stream-json -p=<text>`（`send_via = "headless"`）。不能原地发或被安全策略拦截时如实提示，并保留手动「在 herdr 里继续 / 接管」按钮。接管和其他启动一样走 `startAgentAs`：只有带 `--dangerously-skip-permissions` 启动时，才预先信任目录（`trustForStart`）。否则新目录会停在 agy 的目录信任提示，在 Collie 里显示成等你确认（`agy -p` 不问信任，所以它用过的目录可能还没被信任）。
 
 ## Codex CLI 连着共享后台时，线程会被标成桌面版
 
-新版 Codex CLI 与 Codex 桌面版共享 `~/.codex` 和共享 `app-server` 后台（`app-server-control.sock`）。rollout 由后台进程打开写入，CLI TUI 进程不持有 `.jsonl` 写句柄，`locateExternal` 没法通过 `lsof` 绑定到 session ID；同时共享后台在 `state_*.sqlite` 里给该线程记的是 `source = 'vscode'` 与后台启动者的 `originator`（`Codex Desktop`、`session-demo` 或空），因此 `codexAppRows` 会把它识别成「Codex 桌面版」，并因 `codexDaemonHas` 命中而直接走共享后台与 CLI 实时收发。独立运行的 Codex CLI 记为 `source = 'cli'`，`codexAppRows` 同时读 `source IN ('vscode', 'cli')` 并把 `source = 'cli'` 标为 `codex` / `surface = "cli"`，有共享后台时走 `send_via = "queue-cli"`，无共享后台时只读并保留手动接管。
+新版 Codex CLI 与 Codex 桌面版共享 `~/.codex` 和共享 `app-server` 后台（`app-server-control.sock`）。rollout 由后台进程打开写入，CLI TUI 进程不持有 `.jsonl` 写句柄，`locateExternal` 没法通过 `lsof` 绑定到 session ID；同时共享后台在 `state_*.sqlite` 里给该线程记的是 `source = 'vscode'` 与后台启动者的 `originator`（如 `Codex Desktop`、旧客户端标识或空值），因此 `codexAppRows` 会把它识别成「Codex 桌面版」，并因 `codexDaemonHas` 命中而直接走共享后台与 CLI 实时收发。独立运行的 Codex CLI 记为 `source = 'cli'`，`codexAppRows` 同时读 `source IN ('vscode', 'cli')` 并把 `source = 'cli'` 标为 `codex` / `surface = "cli"`，有共享后台时走 `send_via = "queue-cli"`，无共享后台时只读并保留手动接管。
 
 ## 没有 Antigravity App 的电脑读 CLI 自己的索引
 
@@ -70,6 +70,14 @@ Codex 把修改时间满 7 天的 rollout 压成 `<名字>.jsonl.zst`，原文�
 
 从 Collie 菜单归档，先把会话记在 hub 的 `session_marks`，再让会话所在的电脑同步。Codex 用 App Server 的 `thread/archive` 和 `thread/unarchive`。来自 herdr 的 Codex 会话归档前会关闭对应窗格，弹窗会提示正在运行的任务将被中断。Antigravity 优先走桌面服务 `UpdateConversationAnnotations`，合并更新归档字段。桌面服务找不到该会话或没有打开时，只有 CLI 自己的会话库有记录，才在持有该会话的 presence 锁时更新 CLI 的搜索头、会话注解和归档时间。改之前将原索引头及原注解写到当前电脑的 Collie 数据目录下的 `archive-backups/`，转录和会话数据库保持原样。
 
-sample-mac 上标题显示为「1」的会话在桌面索引中是一条来自 CLI 的摘要，桌面服务无法加载。实际会话库、对话记录和归档索引都在 CLI 目录中。Collie 可以打开对话，因为读正文时也检查 CLI 目录。
+桌面索引可能包含来自 CLI 的会话摘要，桌面服务无法直接加载这类会话。实际会话库、对话记录和归档索引都在 CLI 目录中。Collie 可以打开对话，因为读正文时也检查 CLI 目录。
 
 Claude Code 命令行没有原生会话归档。Claude 桌面版的 Code 会话有独立索引，桌面版退出后可以通过它的本地会话记录切换归档，工作区照常保留。原生同步失败时，Collie 归档仍可用，页面会显示原因。侧栏不放「已归档」筛选入口，归档后在底部弹出带「撤销」按钮的提示条，几秒内点击「撤销」会先恢复 Agent 侧再清除 hub 标记。旧版的 hub `archived` 标记只对 Claude Code 生效。
+
+### 永久删除已归档会话
+
+确认弹窗固定本次会话清单，包括当前 Hub 的其他引擎与分页。确认时离线的电脑保留原项。节点直接核对会话占用，Hub 收到删除成功的结果后更新归档、标记和历史。
+
+- **Codex**。App Server 的 `thread/delete` 可能连带删除派生线程。Collie 持有 Codex 的会话写锁，再按会话 ID 清理文件和索引。有其他会话引用这份历史时保留原项。
+- **Claude Code**。用会话 ID 核对转录和桌面索引。无法确认写入进程已退出时保留归档。
+- **Antigravity**。正在运行的 CLI 或桌面后台会把内存里的摘要写回。退出该电脑上的 Antigravity 和 CLI 再重试。

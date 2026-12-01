@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="vendor/xterm.css">
   <link rel="stylesheet" href="vendor/katex/katex.min.css">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="archive-delete.css">
   <link rel="stylesheet" href="diagnostics.css">
   <link rel="stylesheet" href="machine-disk.css">
   <link rel="stylesheet" href="delivery-receipts.css">
@@ -575,6 +576,8 @@
     </header>
     <div class="sheet-body">
       <p class="ask-text" id="ask-text"></p>
+      <div id="archive-delete-details" hidden></div>
+      <p id="archive-delete-status" class="archive-delete-announcement" role="status"></p>
       <div class="field" id="ask-field"><input id="ask-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div>
     </div>
     <footer class="sheet-foot">
@@ -973,6 +976,7 @@
 <script src="file-quotes.js"></script>
 <script src="share-storage.js"></script>
 <script src="share.js"></script>
+<script src="archive-delete.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

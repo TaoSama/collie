@@ -842,6 +842,36 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ].map(([id, read]) => [id, { read, unread: groupReaders.length - read }]));
 
   // ───────────────────────────── the API
+  const demoArchives = new Map([
+    { id: "s-demo-orders", title: "订单接口分页", kind: "codex", machine: "", label: "devbox", bytes: 12400000 },
+    { id: "s-demo-checkout", title: "结算页无障碍检查", kind: "claude", machine: "macbook", label: "macbook", bytes: 24800000 },
+    { id: "s-demo-assets", title: "素材索引整理", kind: "agy", machine: "studio", label: "studio", status: "offline" },
+    { id: "s-demo-performance", title: "前端性能排查", kind: "codex", machine: "macbook", label: "macbook", bytes: 57400000, occupied: true },
+  ].map((row, i) => [row.id, {
+    ...row, session: row.id, surface: "cli", cwd: "~/code/shop-api",
+    ended: ago((i + 1) * 1440), archived_at: ago((i + 1) * 1440), auto_reason: i < 2 ? "stopped" : "",
+  }]));
+  const archivePlans = new Map();
+  function demoArchiveDelete(ids) {
+    const encoder = new TextEncoder();
+    let cursor = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        if (cursor === ids.length) {
+          controller.enqueue(encoder.encode('{"done":true}\n'));
+          controller.close();
+          return;
+        }
+        const id = ids[cursor++];
+        await wait(650);
+        const row = demoArchives.get(id);
+        const status = row?.status === "offline" ? "offline" : row?.occupied ? "occupied" : "deleted";
+        if (status === "deleted") demoArchives.delete(id);
+        controller.enqueue(encoder.encode(JSON.stringify({ progress: { id, status, bytes: row?.bytes } }) + "\n"));
+      },
+    }), { headers: { "Content-Type": "application/x-ndjson" } });
+  }
+
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
   const realFetch = window.fetch.bind(window);
   window.fetch = async (input, init = {}) => {
@@ -855,6 +885,29 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     let m;
     if (p === "/api/session") return json({ ok: true });
     if (p === "/api/state") return json(state());
+    if (p === "/api/session-lifecycle" || p === "/api/session-lifecycle/counts") {
+      const sessions = [...demoArchives.values()].filter((row) => !q.get("kind") || row.kind === q.get("kind"));
+      return p.endsWith("/counts") ? json({ stopped: 0, archived: sessions.length, archived_total: demoArchives.size })
+        : json({ sessions: q.get("group") === "archived" ? sessions : [] });
+    }
+    if (p === "/api/session-lifecycle/deletion-plan") {
+      const id = q.get("id");
+      const sessions = id ? [demoArchives.get(id)].filter(Boolean) : [...demoArchives.values()];
+      const ids = sessions.map((row) => row.id);
+      const token = ids.join(",");
+      archivePlans.set(token, ids);
+      return json({ token, sessions });
+    }
+    if (p === "/api/session-lifecycle/delete" && method === "POST") {
+      const ids = archivePlans.get(body.token);
+      if (!ids) return json({ error: "删除范围已过期，请重试" }, 409);
+      archivePlans.delete(body.token);
+      return demoArchiveDelete(ids);
+    }
+    if (p.startsWith("/api/session-lifecycle/s-demo-")) {
+      const row = demoArchives.get(p.split("/").at(-1));
+      return row ? json(row) : json({ error: "找不到会话" }, 404);
+    }
     if (p === "/api/super") return json(sup());
     if (p === "/api/super/settings") {
       if (method === "POST" && body.settings) { settings.settings = body.settings; pushAll(); }

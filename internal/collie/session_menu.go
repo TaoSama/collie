@@ -133,6 +133,8 @@ func (s *Server) agyPin(ctx context.Context, conversation string, pinned bool) e
 
 // POST /api/sessions/{id}/archive or /unarchive {kind, surface?, just_closed?}.
 func (s *Server) setNativeArchive(w http.ResponseWriter, r *http.Request, archived bool) {
+	s.archiveNodeMu.Lock()
+	defer s.archiveNodeMu.Unlock()
 	var body struct {
 		Kind       string `json:"kind"`
 		Surface    string `json:"surface"`

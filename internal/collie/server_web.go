@@ -27,6 +27,7 @@ var webBuildOnce struct {
 var shellFiles = []string{
 	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
 	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
+	"/archive-delete.css", "/archive-delete.js",
 	"/app.css", "/diagnostics.css", "/machine-disk.css", "/delivery-receipts.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/inbox-group-receipts.css", "/inbox-github.css", "/workbench.css", "/workbench-view.css", "/workbench-today.css", "/workbench-triage.css", "/workbench-tools.css", "/workbench-messages.css", "/icons.css", "/skins.css", "/share.css",
 	"/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/task-delivery.js", "/machines.js", "/diagnostics.js", "/machine-disk.js", "/ext.js", "/lark-bot-settings.js",
