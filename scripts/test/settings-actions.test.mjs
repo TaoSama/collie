@@ -5,19 +5,21 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
 const values = source.indexOf("  function workerAgentValues(");
-const start = source.indexOf("  function settingsValues(");
+const start = source.indexOf("  const showRouterArgs =");
 const end = source.indexOf("  function bindAgentSettings(", start);
 
-function fixture({ confirm = true, fail = false } = {}) {
-  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~" };
+function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}) {
+  const saved = { router_kind: "claude", worker_kind: "claude", worker_cwd: "~", ...initial };
+  const argsSection = { hidden: false };
   const handlers = {}, actions = [{}, {}], calls = [], messages = [];
   const form = {
+    querySelector: (selector) => selector === ".set-adv" ? argsSection : null,
     querySelectorAll: () => actions,
     addEventListener: (event, fn) => { handlers[event] = fn; },
     reportValidity: () => true,
   };
   for (const [field, value] of Object.entries({
-    ...saved, router_machine: "", router_alias: "", router_args: "", router_model: "", router_effort: "",
+    ...saved, router_machine: "", router_alias: "", router_args: (saved.router_args || []).join(" "), router_model: "", router_effort: "",
     worker_alias: "", worker_model: "", worker_effort: "", reply_chars: 200, stall_minutes: 20,
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24,
@@ -27,8 +29,8 @@ function fixture({ confirm = true, fail = false } = {}) {
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
 
-  vm.runInNewContext(source.slice(values, source.indexOf("  const routerMachineField", values)) +
-    source.slice(start, end) + "bindSettings(form, saved);", {
+  const changeAlias = vm.runInNewContext(source.slice(values, source.indexOf("  const routerMachineField", values)) +
+    source.slice(start, end) + "bindSettings(form, saved); () => showRouterArgs(form);", {
     form, saved, bindAgentSettings() {}, renderAliasList: async () => {},
     invalidateSuperSettings() {}, renderTarget() {}, fetchAuto: async () => {},
     ask: async () => { calls.push("confirm"); return confirm; },
@@ -37,13 +39,14 @@ function fixture({ confirm = true, fail = false } = {}) {
       if (path.endsWith("restart-with-handover")) { calls.push("restart"); return { handover: true }; }
       if (!opts) return { settings: { ...saved, paused: true } };
       calls.push("save");
+      await beforeSave;
       if (fail) throw new Error("保存失败");
       Object.assign(saved, opts.body.settings);
       return { settings: { ...saved } };
     },
   });
   return {
-    form, saved, calls, messages,
+    form, saved, calls, messages, argsSection, changeAlias,
     labels: () => actions.map((button) => button.textContent),
     change: () => handlers.change(),
     clickSecondary: () => handlers.click(),
@@ -84,6 +87,7 @@ test("save only applies launch settings without requesting a restart", async () 
   f.change();
   await f.clickSecondary();
   assert.equal(f.saved.ask_permissions, true);
+  assert.equal(f.saved.paused, true);
   assert.deepEqual(f.calls, ["save"]);
   assert.deepEqual(f.labels(), ordinary);
   assert.match(f.messages[0], /重启 Collie 后生效/);
@@ -101,6 +105,7 @@ test("save and restart waits for confirmation and a successful save", async () =
     await f.submit();
     assert.deepEqual(f.calls, calls);
     if (options.fail) assert.deepEqual(f.messages, ["保存失败"]);
+    if (!options.fail && options.confirm !== false) assert.equal(f.saved.paused, true);
   }
 });
 
@@ -110,6 +115,7 @@ test("ordinary save skips restart and ordinary restart saves edited values first
   await f.submit();
   assert.deepEqual(f.calls, ["save"]);
   assert.equal(f.saved.worker_cwd, "~/projects");
+  assert.equal(f.saved.paused, true);
 
   const g = fixture();
   g.form.worker_cwd.value = "~/projects";
@@ -121,4 +127,88 @@ test("ordinary save skips restart and ordinary restart saves edited values first
   const h = fixture();
   await h.clickSecondary();
   assert.deepEqual(h.calls, ["confirm", "restart"]);
+});
+
+test("launch arguments ignore extra whitespace and are cleared when an alias is selected", async () => {
+  const f = fixture({ initial: { router_args: ["--mode", "plan"] } });
+  f.form.router_args.value = "  --mode   plan  ";
+  f.change();
+  assert.deepEqual(f.labels(), ordinary);
+
+  f.form.router_alias.value = "local";
+  f.changeAlias();
+  f.change();
+  assert.equal(f.argsSection.hidden, true);
+  assert.deepEqual(f.labels(), launch);
+
+  f.form.router_alias.value = "";
+  f.changeAlias();
+  f.change();
+  assert.equal(f.argsSection.hidden, false);
+  assert.deepEqual(f.labels(), ordinary);
+
+  f.form.router_alias.value = "local";
+  f.changeAlias();
+  f.change();
+  await f.clickSecondary();
+  assert.equal(f.saved.router_alias, "local");
+  assert.equal(f.saved.router_args.length, 0);
+});
+
+test("repeated actions during confirmation and saving make one request each", async () => {
+  let confirm, finishSave;
+  const confirmation = new Promise(resolve => { confirm = resolve; });
+  const beforeSave = new Promise(resolve => { finishSave = resolve; });
+  const f = fixture({ confirm: confirmation, beforeSave });
+  f.form.bypass.checked = false;
+  f.change();
+
+  const submit = f.submit();
+  await f.submit();
+  await f.clickSecondary();
+  assert.deepEqual(f.calls, ["confirm"]);
+
+  confirm(true);
+  await submit;
+  await f.submit();
+  await f.clickSecondary();
+  assert.deepEqual(f.calls, ["confirm", "save"]);
+
+  finishSave();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(f.calls, ["confirm", "save", "restart"]);
+  assert.equal(f.saved.paused, true);
+});
+
+test("model lists preserve both saved effort values on refresh and clear incompatible manual selections", async () => {
+  const loadModels = source.slice(source.indexOf("  async function fillModels("), source.indexOf("  // A model name typed"));
+  const fillModels = vm.runInNewContext(loadModels + "fillModels;", {
+    modelsFor: async () => ({ models: [{ id: "first" }, { id: "second", efforts: ["low"] }], efforts: [] }),
+    aliasNamed: async () => null,
+    setModelRetry() {}, syncPick() {}, followAlias: () => false,
+    modelName: (name) => name, esc: (value) => value,
+    effortsOf: (info, model) => model?.efforts || info.efforts,
+    EFFORT_LABEL: {},
+  });
+  const form = fixture().form;
+  form.id = "settings-form";
+  for (const who of ["router", "worker"]) {
+    const model = form[who + "_model"];
+    const effort = form[who + "_effort"];
+    model.dataset = { value: "first" };
+    effort.dataset = { value: "high" };
+    Object.defineProperty(effort, "innerHTML", {
+      set(html) { this.value = html.match(/value="([^"]+)"[^>]* selected>/)?.[1] || ""; },
+    });
+
+    await fillModels(form, who);
+    assert.equal(effort.value, "high");
+    assert.equal(effort.dataset.value, undefined);
+    await fillModels(form, who, true);
+    assert.equal(effort.value, "high");
+
+    model.value = "second";
+    model.onchange();
+    assert.equal(effort.value, "");
+  }
 });

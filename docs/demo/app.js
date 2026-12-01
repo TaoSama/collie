@@ -5760,11 +5760,11 @@
       modelSel.value = want;
       syncPick(modelSel);
     }
-    const fillEffort = () => {
+    const fillEffort = (keepCurrent = false) => {
       const m = list.find((x) => x.id === (a ? aliasRuns(a) : modelSel.value));
       const cur = effSel.dataset.value ?? effSel.value;
       let effs = effortsOf(info, m);
-      if (form.id === "settings-form" && who === "router" && effSel.dataset.value && !effs.includes(cur)) {
+      if (form.id === "settings-form" && keepCurrent && cur && !effs.includes(cur)) {
         effs = [...effs, cur];
       }
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
@@ -5773,7 +5773,7 @@
       effSel.disabled = effs.length === 0;
       selectionChanged?.();
     };
-    fillEffort();
+    fillEffort(true);
     let prev = modelSel.value;
     const onchange = modelSel.onchange = () => {
       if (modelSel.value !== "__custom") { prev = modelSel.value; fillEffort(); return; }
@@ -5877,7 +5877,7 @@
         }))) return;
         if (save) {
           const cur = (await api("/api/super/settings")).settings;
-          const result = await api("/api/super/settings", { body: { settings: { ...cur, ...(restart && !relaunch ? changes : draft) } } });
+          const result = await api("/api/super/settings", { body: { settings: { ...cur, ...changes } } });
           saved = result.settings;
           baseline = draft;
           invalidateSuperSettings();
