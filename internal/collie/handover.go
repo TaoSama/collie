@@ -87,20 +87,15 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	// A stopped Router on the old computer still has memory to sync.
-	if target != nil && target.pane == "" && !alive && answered[target.source.Machine] {
+	// A stopped Router on a computer that answered still has memory to sync.
+	if target != nil && !alive && answered[target.source.Machine] {
+		next := *target
+		next.pane, next.skipHandover = "", true
 		sp.mu.Unlock()
-		if err := sp.moveRouter(ctx, *target); err != nil {
-			sp.mu.Lock()
-			sp.cancelAgentSwitchLocked(err.Error())
-			sp.mu.Unlock()
-		}
+		sp.finishHandover(ctx, &handover{at: time.Now(), machine: target.source.Machine, target: &next})
 		return
 	}
 	if !alive || sp.dream != nil {
-		if !alive && target != nil && answered[sp.routerOnLocked()] {
-			sp.cancelAgentSwitchLocked("原会话已退出，请检查设备后再试。")
-		}
 		if target == nil || answered[sp.routerOnLocked()] {
 			sp.routerUsage = ctxUsage{}
 		}
@@ -116,7 +111,12 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	machine := sp.routerOnLocked()
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
-	launched, asked := sp.routerLaunchAt, sp.routerAskedAt
+	if target != nil && target.skipHandover {
+		sp.mu.Unlock()
+		sp.finishHandover(ctx, &handover{at: time.Now(), kind: a.Kind, session: a.Session, machine: target.source.Machine, target: target})
+		return
+	}
+	launched, unsettled := sp.routerLaunchAt, sp.routerTurn != nil
 	sp.mu.Unlock()
 
 	kind := a.Kind
@@ -152,7 +152,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	}
 	// Only between conversations: nothing queued, the last batch answered, and
 	// not right after a (re)start.
-	if paused || !idle || queued || !asked.IsZero() || a.Session == "" {
+	if paused || !idle || (queued && target == nil) || unsettled || a.Session == "" {
 		return
 	}
 	if target == nil && (at <= 0 || u.Pct() < at || time.Since(launched) < 5*time.Minute) {
@@ -171,12 +171,16 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 		return ""
 	}())
 	if target != nil {
-		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), "The human changed the agent launch settings. Collie will start a new session", 1)
+		intro := "The human changed the agent launch settings. Collie will start a new session"
+		if target.restart {
+			intro = "The human requested a fresh session. Collie will restart you"
+		}
+		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), intro, 1)
 	}
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()
-	if sp.routerSwitch != target {
+	if sp.routerSwitch != target || sp.routerTurn != nil || sp.routerRestarting || sp.routerSending {
 		sp.mu.Unlock()
 		return
 	}
@@ -231,12 +235,28 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 		}
 	} else if err := sp.RestartRouter(ctx); err != nil {
 		log.Printf("handover restart: %v", err)
+		sp.mu.Lock()
+		sp.handover = nil
+		sp.addEntryLocked("event", mainThread, "无法在交接后重启 Collie："+err.Error(), routerName, "error")
+		sp.mu.Unlock()
+		return
 	}
-	sp.s.rememberRouter(e)
+	if e.Session != "" {
+		sp.s.rememberRouter(e)
+	}
 	sp.mu.Lock()
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
-	sp.addEntryLocked("event", mainThread, "Collie 换了一个新会话，记忆已交接，点此翻看之前的对话", "h:"+e.ID, "info")
+	text := "Collie 换了一个新会话，记忆已交接"
+	if h.target != nil && h.target.skipHandover {
+		text = "Collie 正在换新会话，已同步原有记忆"
+	}
+	ref := ""
+	if e.ID != "" {
+		text += "，点此翻看之前的对话"
+		ref = "h:" + e.ID
+	}
+	sp.addEntryLocked("event", mainThread, text, ref, "info")
 	sp.mu.Unlock()
 }
 
@@ -280,6 +300,7 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 	if !sp.routerSwitchSourceLocked(target) {
 		return errors.New("启动设置已变更，请重试")
 	}
+	sp.resetRouterPaneLocked(target.pane)
 	sp.selectAgentLocked(target)
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}

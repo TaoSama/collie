@@ -1,0 +1,233 @@
+package collie
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"time"
+)
+
+// A delivery acknowledges receipt by the terminal. The turn stays open until
+// the Router finishes without a provider error.
+type routerTurn struct {
+	Pane        string    `json:"pane"`
+	StartedAt   time.Time `json:"started_at"`
+	LastAt      time.Time `json:"last_at"`
+	Triggers    []string  `json:"triggers"`
+	Failed      bool      `json:"failed,omitempty"`
+	FailReason  string    `json:"fail_reason,omitempty"`
+	Retries     int       `json:"retries,omitempty"`
+	RetryAt     time.Time `json:"retry_at,omitzero"`
+	Handoff     string    `json:"handoff,omitempty"`
+	HandoffPane string    `json:"handoff_pane,omitempty"`
+	RedactError bool      `json:"redact_error,omitempty"`
+}
+
+func (sp *Super) routerStartedAtLocked() time.Time {
+	if sp.routerTurn != nil && !sp.routerTurn.Failed && sp.privateAskPane != sp.routerTurn.Pane {
+		return sp.routerTurn.StartedAt
+	}
+	return time.Time{}
+}
+
+type routerProgress struct {
+	turn         *routerTurn
+	fresh        bool
+	clearPrivate bool
+}
+
+func (p routerProgress) write(tx *sql.Tx) error {
+	data, err := json.Marshal(p.turn)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO kv(k,v) VALUES('router_turn',?), ('router_fresh',?)
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(data), p.fresh)
+	if err == nil && p.clearPrivate {
+		_, err = tx.Exec(`UPDATE kv SET v=? WHERE k=?`, "", privateAskPaneKey)
+	}
+	return err
+}
+
+func (p routerProgress) publish(sp *Super) {
+	sp.routerTurn, sp.routerFresh = p.turn, p.fresh
+	if p.clearPrivate {
+		sp.privateAskPane = ""
+	}
+}
+
+func (sp *Super) loadRouterTurn() error {
+	rows, err := sp.db.Query(`SELECT k,v FROM kv WHERE k IN ('router_turn','router_fresh')`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key, value string
+		if err := rows.Scan(&key, &value); err != nil {
+			return err
+		}
+		if key == "router_fresh" {
+			sp.routerFresh = value == "1"
+		} else if err := json.Unmarshal([]byte(value), &sp.routerTurn); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func (sp *Super) saveRouterProgressLocked(turn *routerTurn, fresh bool) bool {
+	progress := routerProgress{turn: turn, fresh: fresh}
+	if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress); err != nil {
+		log.Printf("save Router turn: %v", err)
+		return false
+	}
+	progress.publish(sp)
+	sp.changed()
+	return true
+}
+
+func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress {
+	progress := routerProgress{turn: sp.routerTurn, fresh: sp.routerFresh}
+	for _, t := range list {
+		attempt := t.Deliveries[routerName]
+		if attempt.Pane == "" {
+			continue
+		}
+		progress.fresh = progress.fresh && !attempt.SessionStart
+		if t.Source == wbAskSource {
+			continue
+		}
+		if turn := progress.turn; turn != nil && turn.Pane != attempt.Pane && turn.Handoff != t.ID {
+			continue // an old journal entry cannot replace an active turn on another pane
+		}
+		progress.clearPrivate = progress.clearPrivate || sp.privateAskPane == attempt.Pane
+		next := routerTurn{Pane: attempt.Pane, StartedAt: attempt.At}
+		if turn := progress.turn; turn != nil {
+			next.Triggers = slices.Clone(turn.Triggers)
+			if turn.Pane == attempt.Pane {
+				next.StartedAt = turn.StartedAt
+				next.Handoff, next.HandoffPane = turn.Handoff, turn.HandoffPane
+			}
+		}
+		next.LastAt = time.Now()
+		next.RedactError = privateRouterEvent(t)
+		if !isRouterHandoff(t) && !slices.Contains(next.Triggers, t.ID) {
+			next.Triggers = append(next.Triggers, t.ID)
+		}
+		progress.turn = &next
+	}
+	if progress.turn == sp.routerTurn && progress.fresh == sp.routerFresh {
+		return nil
+	}
+	return &progress
+}
+
+func privateRouterEvent(t *Trigger) bool {
+	return isLarkSource(t.Source) || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
+}
+
+func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
+	if sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil {
+		return false
+	}
+	turn := sp.routerTurn
+	switch {
+	case turn != nil && turn.Pane != pane:
+		return t.ID == turn.Handoff && pane == turn.HandoffPane
+	case isRouterHandoff(t):
+		return false
+	case turn != nil:
+		return !turn.Failed && t.Source != wbAskSource
+	default:
+		return true
+	}
+}
+
+const routerHandoffRef = "router-turn-handoff"
+
+func isRouterHandoff(t *Trigger) bool {
+	return t.Source == "system" && t.Ref == routerHandoffRef
+}
+
+// Enqueue one handoff for the replacement. Its ID and the old turn are saved
+// together, so a hub restart cannot generate a second copy of the same brief.
+func (sp *Super) queueRouterHandoffLocked(pane string) error {
+	turn := sp.routerTurn
+	if pane == "" || turn == nil || len(turn.Triggers) == 0 || turn.Pane == pane || turn.HandoffPane == pane {
+		return nil
+	}
+	next := *turn
+	next.HandoffPane = pane
+	if existing := sp.st.trigger(turn.Handoff); existing != nil && existing.Status == "queued" {
+		if !sp.saveRouterProgressLocked(&next, true) {
+			return fmt.Errorf("could not move pending Router handoff to %s", pane)
+		}
+		return nil
+	}
+	text, err := sp.routerHandoffTextLocked(turn)
+	if err != nil {
+		return err
+	}
+	t, th := sp.prepareTriggerLocked("system", mainThread, routerName, text, "", routerName, routerHandoffRef)
+	// Recovery is mandatory even when the user ignores routine system events.
+	t.Action, t.Status, t.Targets = "respond", "queued", []string{routerName}
+	next.Handoff = t.ID
+	return sp.commitTriggerProgressLocked(t, th, nil, nil, &routerProgress{turn: &next, fresh: true})
+}
+
+func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {
+	var b strings.Builder
+	b.WriteString("The previous Router left these delivered events unsettled. They may have been partly handled. Check memory/, collie list and collie show <id> before acting.\n")
+	replies := 0
+	for _, e := range sp.st.Entries {
+		if e.Role == routerName && !e.At.Before(turn.StartedAt) {
+			replies++
+		}
+	}
+	var workers []string
+	for name, w := range sp.st.Workers {
+		if !w.CreatedAt.Before(turn.StartedAt) && !strings.HasPrefix(w.Thread, extThreadPrefix) {
+			workers = append(workers, name)
+		}
+	}
+	slices.Sort(workers)
+	fmt.Fprintf(&b, "Since the turn started: %d Collie replies and %d new workers", replies, len(workers))
+	if len(workers) != 0 {
+		fmt.Fprintf(&b, " (%s)", clip(strings.Join(workers, ", "), 95))
+	}
+	if turn.Failed {
+		b.WriteString(". The agent reported an error")
+	}
+	b.WriteString(".\n")
+	for _, id := range turn.Triggers {
+		t, err := sp.deliveryTriggerLocked(id)
+		if err != nil {
+			return "", err
+		}
+		if t != nil && t.Source == wbAskSource {
+			continue
+		}
+		fmt.Fprintf(&b, "- %s", id)
+		if t != nil && !privateRouterEvent(t) {
+			fmt.Fprintf(&b, " · %s", clip(firstLine(strings.TrimSpace(t.Text)), 90))
+		}
+		b.WriteByte('\n')
+	}
+	return b.String(), nil
+}
+
+func (sp *Super) resetRouterPaneLocked(pane string) {
+	sp.routerNudged = false
+	sp.routerProblem = ""
+	sp.routerScreen = screenMark{}
+	sp.routerUsage = ctxUsage{}
+	if sp.privateAskPane != "" && (pane == "" || pane == sp.privateAskPane) {
+		if err := sp.setPrivateAskPaneLocked(""); err != nil {
+			log.Printf("clear private Router turn: %v", err)
+		}
+	}
+}

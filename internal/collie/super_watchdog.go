@@ -59,7 +59,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 	a, ok := live[routerName]
 	if !ok || stall <= 0 || a.Status != "working" {
 		sp.mu.Lock()
-		delete(sp.lastScreen, routerName)
+		sp.routerScreen = screenMark{}
 		if ok && (a.Status == "done" || a.Status == "idle") {
 			sp.routerNudged = false
 		}
@@ -72,9 +72,9 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 	}
 	h := progressHash(res.Text)
 	sp.mu.Lock()
-	m := sp.lastScreen[routerName]
+	m := sp.routerScreen
 	if m.hash != h {
-		sp.lastScreen[routerName] = screenMark{hash: h, since: time.Now()}
+		sp.routerScreen = screenMark{hash: h, since: time.Now()}
 		sp.mu.Unlock()
 		return
 	}
@@ -83,7 +83,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		return
 	}
 	m.flag = true
-	sp.lastScreen[routerName] = m
+	sp.routerScreen = m
 	mins := int(time.Since(m.since).Minutes())
 	if sp.privateAskPane == a.Pane {
 		sp.mu.Unlock()
@@ -100,29 +100,43 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		sp.mu.Unlock()
 		return
 	}
+	if sp.routerSending || sp.routerRestarting || sp.routerSwitch != nil || (sp.routerTurn != nil && sp.routerTurn.Failed) {
+		sp.mu.Unlock()
+		return
+	}
 	if sp.routerNudged {
 		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 又卡住了（%d 分钟没有动静，自动打断过一次没好）；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
 		sp.mu.Unlock()
 		return
 	}
-	sp.routerNudged = true
+	sp.routerNudged, sp.routerSending = true, true
 	sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，已自动打断让它继续", mins), "", "info")
 	sp.mu.Unlock()
 	go func() {
+		defer func() {
+			sp.mu.Lock()
+			sp.routerSending = false
+			sp.mu.Unlock()
+		}()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		sp.s.herdr.SendKeys(ctx, a.Pane, "esc")
+		if err := sp.s.herdr.SendKeys(ctx, a.Pane, "esc"); err != nil {
+			log.Printf("interrupt Router: %v", err)
+			return
+		}
 		time.Sleep(2 * time.Second)
 		if sp.s.privateWorkbenchPane(a.Pane) {
 			return // a new private turn may have started after the interrupt
 		}
-		if err := sp.s.herdr.Prompt(ctx, sp.routerAgent(), fmt.Sprintf("%s: nothing on your screen changed for %d min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark, mins)); err != nil {
+		if err := sp.s.herdr.Prompt(ctx, a.Pane, fmt.Sprintf("%s: nothing on your screen changed for %d min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark, mins)); err != nil {
 			log.Printf("router nudge: %v", err)
 			return
 		}
 		sp.mu.Lock()
-		if sp.routerAskedAt.IsZero() && sp.privateAskPane == "" {
-			sp.routerAskedAt = time.Now()
+		if turn := sp.routerTurn; turn != nil && turn.Pane == a.Pane {
+			next := *turn
+			next.LastAt = time.Now()
+			sp.saveRouterProgressLocked(&next, sp.routerFresh)
 		}
 		sp.mu.Unlock()
 	}()

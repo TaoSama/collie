@@ -396,7 +396,7 @@ func TestRouterOnExternal(t *testing.T) {
 		t.Fatal("idle router counted as external")
 	}
 	now := time.Now()
-	sp.routerAskedAt = now
+	sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: now}
 	sp.st.Triggers = []*Trigger{{ID: "t1", Thread: mainThread, Status: "delivered", At: now}}
 	if sp.routerOnExternalLocked() {
 		t.Fatal("chat:main counted as external")

@@ -48,8 +48,8 @@ func TestAgentErrRe(t *testing.T) {
 		"sample-import is waiting for the logs of the sample dataset comparison and the failed backup.": false,
 		"sample-import is pulling the comparison job's latest error output (python.stderr).":      false,
 	} {
-		if got := agentErrRe.MatchString(l); got != want {
-			t.Errorf("%q: got %v, want %v", l, got, want)
+		if msg, _ := routerScreenError(l); (msg != "") != want {
+			t.Errorf("%q: got %q, want match=%v", l, msg, want)
 		}
 	}
 }

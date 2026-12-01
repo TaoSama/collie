@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 const (
@@ -59,7 +58,7 @@ func (sp *Super) prepareWBAskDelivery(pane string, t *Trigger) (string, bool, bo
 		return "", false, false
 	}
 	fresh := sp.routerFresh
-	if !sp.beginDeliveryLocked(routerName, pane, []*Trigger{t}) {
+	if !sp.beginDeliveryLocked(routerName, pane, []*Trigger{t}, fresh) {
 		sp.mu.Unlock()
 		return "", false, false
 	}
@@ -70,9 +69,6 @@ func (sp *Super) prepareWBAskDelivery(pane string, t *Trigger) (string, bool, bo
 		sp.mu.Unlock()
 		return "", false, false
 	}
-	// tick can still hold the pane's idle state from before this submission.
-	// Disarm the generic provider-error scan before the private prompt appears.
-	sp.routerAskedAt = time.Time{}
 	sp.mu.Unlock()
 	return sp.wbAskDeliveryPrompt(t, question, ref, fresh), fresh, true
 }

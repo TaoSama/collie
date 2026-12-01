@@ -27,7 +27,6 @@ func TestWBAskRouterDelivery(t *testing.T) {
 	ordinary := sp.Ingest("timer", mainThread, "timer", "其他事件", "", routerName, "")
 	ordinary.At = ask.At.Add(time.Second)
 
-	sp.routerAskedAt = time.Now().Add(-time.Minute)
 	sp.deliver(t.Context(), "worker", []*Trigger{ask})
 	if ask.Status != "queued" {
 		t.Fatalf("private event was taken by a worker: %s", ask.Status)
@@ -45,14 +44,14 @@ func TestWBAskRouterDelivery(t *testing.T) {
 	if strings.Contains(prompt, "collie show") || strings.Contains(prompt, ordinary.Text) {
 		t.Fatal("private prompt used generic spill or batched another event")
 	}
-	if !sp.routerAskedAt.IsZero() || sp.privateAskPane != pane {
+	if sp.routerTurn != nil || sp.privateAskPane != pane {
 		t.Fatal("private turn inherited an ordinary error scan")
 	}
 
 	// A stale idle result cannot put private pane errors into the public
 	// timeline or arm the ordinary provider retry.
 	before := len(f.calls)
-	sp.routerAskedAt = time.Now().Add(-time.Minute)
+	sp.routerTurn = &routerTurn{Pane: pane, StartedAt: time.Now().Add(-time.Minute)}
 	sp.routerSettled(t.Context(), pane)
 	if len(f.calls) != before || len(sp.st.Entries) != 0 {
 		t.Fatal("generic error checker inspected a private turn")
@@ -61,9 +60,9 @@ func TestWBAskRouterDelivery(t *testing.T) {
 	if err := restarted.loadPrivateAskPane(); err != nil || restarted.privateAskPane != pane {
 		t.Fatalf("private Router turn must survive a hub restart: %q, %v", restarted.privateAskPane, err)
 	}
-	sp.routerAskedAt = time.Time{}
+	sp.routerTurn = nil
 	sp.deliver(t.Context(), routerName, []*Trigger{ordinary})
-	if len(router.said) != 2 || ordinary.Status != "delivered" || sp.privateAskPane != "" || sp.routerAskedAt.IsZero() {
+	if len(router.said) != 2 || ordinary.Status != "delivered" || sp.privateAskPane != "" || sp.routerTurn == nil {
 		t.Fatal("regular delivery should resume ordinary turn tracking")
 	}
 	if err := restarted.loadPrivateAskPane(); err != nil || restarted.privateAskPane != "" {
@@ -93,13 +92,13 @@ func TestWBAskRouterStallLetsChatThrough(t *testing.T) {
 		t.Fatal("private turn did not start")
 	}
 	chat := sp.Ingest("chat", mainThread, "you", "继续普通对话", "", routerName, "")
-	sp.lastScreen[routerName] = screenMark{
+	sp.routerScreen = screenMark{
 		hash: progressHash(router.simScreen()), since: time.Now().Add(-time.Hour),
 	}
 
 	sp.tick(t.Context())
 	if !slices.Equal(router.sentKeys, []string{"esc"}) || len(router.said) != 1 ||
-		chat.Status != "queued" || sp.privateAskPane != pane || !sp.routerAskedAt.IsZero() {
+		chat.Status != "queued" || sp.privateAskPane != pane || sp.routerTurn != nil {
 		t.Fatal("private stall should interrupt without a prompt or clearing its privacy marker")
 	}
 	if len(sp.st.Entries) != 1 {

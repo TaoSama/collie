@@ -12,7 +12,10 @@ import (
 
 // The terminal cannot take part in the SQLite transaction. Record the pane
 // first so a restart in between can look for the event before acting on it.
-func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger) bool {
+func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessionStart bool) bool {
+	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
+		return false
+	}
 	for _, t := range list {
 		if t.Receipt != nil && (t.Status != "queued" || !slices.Contains(t.Targets, target) || t.Deliveries[target].Pane != "") {
 			return false
@@ -52,8 +55,8 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger) bool 
 			worker = &next
 		}
 	}
-	attempt := deliveryAttempt{Pane: pane, At: time.Now()}
-	return sp.updateDeliveryStateLocked(list, nil, worker, func(t *Trigger) {
+	attempt := deliveryAttempt{Pane: pane, At: time.Now(), SessionStart: sessionStart}
+	return sp.updateDeliveryStateLocked(list, nil, worker, nil, func(t *Trigger) {
 		if t.Deliveries == nil {
 			t.Deliveries = map[string]deliveryAttempt{}
 		}
@@ -90,7 +93,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		next.DraftTrigger, next.ConvTrigger = "", ""
 		worker = &next
 	}
-	if !sp.updateDeliveryStateLocked(list, notice, worker, func(t *Trigger) {
+	var progress *routerProgress
+	if target == routerName && !retry && failure == "" {
+		progress = sp.deliveredRouterProgressLocked(list)
+	}
+	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		attempt := t.Deliveries[target]
 		delete(t.Deliveries, target)
 		if !retry && tracksDelivery(t, target) {
@@ -141,22 +148,25 @@ func (sp *Super) deliveryTriggerLocked(id string) (*Trigger, error) {
 }
 
 func (sp *Super) updateDeliveryLocked(list []*Trigger, notice *Entry, update func(*Trigger)) bool {
-	return sp.updateDeliveryStateLocked(list, notice, nil, update)
+	return sp.updateDeliveryStateLocked(list, notice, nil, nil, update)
 }
 
-func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worker *Worker, update func(*Trigger)) bool {
+func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worker *Worker, progress *routerProgress, update func(*Trigger)) bool {
 	updated := make([]Trigger, len(list))
 	for i, t := range list {
 		updated[i] = *t
 		updated[i].Deliveries = maps.Clone(t.Deliveries)
 		update(&updated[i])
 	}
-	if err := sp.saveDeliveryStateLocked(updated, notice, worker); err != nil {
+	if err := sp.saveDeliveryProgressLocked(updated, notice, worker, progress); err != nil {
 		log.Printf("save delivery for %s: %v", list[0].ID, err)
 		return false
 	}
 	for i, t := range list {
 		t.Deliveries, t.Targets, t.Status, t.Receipt = updated[i].Deliveries, updated[i].Targets, updated[i].Status, updated[i].Receipt
+	}
+	if progress != nil {
+		progress.publish(sp)
 	}
 	if worker != nil {
 		sp.st.Workers[worker.Name].DraftTrigger = worker.DraftTrigger
@@ -170,6 +180,10 @@ func (sp *Super) saveDeliveryLocked(list []Trigger, notice *Entry) error {
 }
 
 func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *Worker, rows ...*Entry) error {
+	return sp.saveDeliveryProgressLocked(list, notice, worker, nil, rows...)
+}
+
+func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worker *Worker, progress *routerProgress, rows ...*Entry) error {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -195,6 +209,11 @@ func (sp *Super) saveDeliveryStateLocked(list []Trigger, notice *Entry, worker *
 	}
 	if worker != nil {
 		if err := writeWorker(tx, worker); err != nil {
+			return err
+		}
+	}
+	if progress != nil {
+		if err := progress.write(tx); err != nil {
 			return err
 		}
 	}

@@ -38,8 +38,9 @@ type Trigger struct {
 }
 
 type deliveryAttempt struct {
-	Pane string    `json:"pane"`
-	At   time.Time `json:"at"`
+	Pane         string    `json:"pane"`
+	At           time.Time `json:"at"`
+	SessionStart bool      `json:"session_start,omitempty"`
 }
 
 type Thread struct {

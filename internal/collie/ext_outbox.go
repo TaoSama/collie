@@ -569,7 +569,7 @@ func (sp *Super) machineLabel(id string) string {
 // routerRunInfo is Collie itself, for the footer of its replies.
 func (sp *Super) routerRunInfo() runInfo {
 	sp.mu.Lock()
-	ri := runInfo{Agent: agentLabel(sp.st.Settings.RouterKind), Worker: "Collie", StartedAt: sp.routerAskedAt}
+	ri := runInfo{Agent: agentLabel(sp.st.Settings.RouterKind), Worker: "Collie", StartedAt: sp.routerStartedAtLocked()}
 	if run := sp.routerRunLocked(); run != nil {
 		ri.Model, ri.Effort = modelLabel(run[0]), run[1]
 	}

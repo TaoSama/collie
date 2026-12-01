@@ -23,7 +23,7 @@ func TestRouterSelectionUsesDestinationAndAlias(t *testing.T) {
 	machine := "old"
 	req := routerSwitchRequest{Kind: "claude", Machine: &machine, Alias: "review", Effort: "medium"}
 	if target := sp.routerSelectionLocked(req); !sp.sameRouterSelectionLocked(target) {
-		t.Fatalf("same alias and machine should keep the running session, got %+v", target)
+		t.Fatalf("same alias and machine should match the running options, got %+v", target)
 	}
 	machine = "new"
 	req.Model = "ignored-model"
@@ -117,7 +117,7 @@ func TestRouterSwitchHandover(t *testing.T) {
 		{name: "completion sequence starts destination", action: "complete", wantPrompt: true, wantLaunch: true},
 		{name: "selected launch fails after close", action: "fail launch", wantPrompt: true, wantLaunch: true, wantFailure: true},
 		{name: "unanswered source can return", action: "missed tick", wantPrompt: true, wantLaunch: true},
-		{name: "answered source is gone", action: "left", wantCancel: "原会话已退出"},
+		{name: "answered source is gone", action: "left", wantLaunch: true},
 		{name: "pane changed", action: "replace pane", wantCancel: "原会话或启动设置已变更，请重试"},
 		{name: "session changed", action: "replace session", wantCancel: "原会话或启动设置已变更，请重试"},
 		{name: "settings changed before prompt", action: "change model", wantCancel: "原会话或启动设置已变更，请重试"},
@@ -146,7 +146,11 @@ func TestRouterSwitchHandover(t *testing.T) {
 
 			switch tc.action {
 			case "left":
+				if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": oldPane.ws}, nil); err != nil {
+					t.Fatal(err)
+				}
 				sp.checkHandover(ctx, nil, local, false)
+				launchRouter(t, sp)
 			case "replace pane":
 				a.Pane = "wNew:p1"
 				alive[routerName] = a
@@ -274,5 +278,42 @@ func TestExplicitRouterAliasStillRequiredAfterFailedLaunch(t *testing.T) {
 	launchRouter(t, sp)
 	if f.count("agent.start") != 0 || sp.routerLaunchLocked().Alias != alias || !sp.routerLaunchLocked().StrictAlias {
 		t.Fatalf("retry fell back to a plain agent: %+v", sp.routerLaunchLocked())
+	}
+}
+
+func TestRouterSwitchSameRunningSettings(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("old", routerLabel, routerName, "claude", sp.routerDir())
+	old := f.panes[pane]
+	old.sim = true
+	old.log = filepath.Join(t.TempDir(), "old-session.jsonl")
+	if err := os.WriteFile(old.log, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp.setRouterRun([2]string{"running-model", "medium"})
+	sp.st.Settings.RouterModel = "unapplied-model"
+	w := httptest.NewRecorder()
+	body := `{"kind":"claude","machine":"","model":"running-model","effort":"medium","confirm":true}`
+	sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":true`) ||
+		sp.routerSwitch == nil || !sp.routerSwitch.restart {
+		t.Fatalf("same running options did not request a fresh session: %d %s", w.Code, w.Body)
+	}
+	queued := sp.Ingest("chat", mainThread, "you", "wait for new Router", "", routerName, "")
+	sp.tick(t.Context())
+	if sp.handover == nil || queued.Status != "queued" {
+		t.Fatal("queued work should wait while a manual handover starts")
+	}
+	sp.handover.at = time.Now().Add(-6 * time.Second)
+	sp.checkHandover(t.Context(), map[string]liveAgent{routerName: {
+		Pane: pane, Kind: "claude", Status: "idle", Session: "old-session", CompletionSeq: 1,
+	}}, map[string]bool{"": true}, true)
+	launchRouter(t, sp)
+	if len(old.said) != 1 || !strings.Contains(old.said[0], "requested a fresh session") ||
+		f.count("workspace.close") != 1 || f.count("agent.start") != 1 ||
+		*sp.routerRunLocked() != [2]string{"running-model", "medium"} {
+		t.Fatal("same-option handoff did not reopen using the selected running options")
 	}
 }

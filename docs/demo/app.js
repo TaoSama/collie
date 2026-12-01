@@ -5738,14 +5738,14 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who, refresh = false) {
+  async function fillModels(form, who, refresh = false, selectionChanged) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value;
     const seq = modelSel._seq = (modelSel._seq || 0) + 1;
     const [info, a] = await Promise.all([modelsFor(kindSel.value, machine, refresh), aliasNamed(machine, form[who + "_alias"]?.value)]);
     if (seq !== modelSel._seq) return; // filled again meanwhile
-    setModelRetry(modelSel, info, () => fillModels(form, who, true));
+    setModelRetry(modelSel, info, () => fillModels(form, who, true, selectionChanged));
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
@@ -5766,6 +5766,7 @@
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
+      selectionChanged?.();
     };
     fillEffort();
     let prev = modelSel.value;
@@ -5833,7 +5834,7 @@
     });
     renderAliasList();
   }
-  function bindAgentSettings(form, who, { loading, onError, prepareKind } = {}) {
+  function bindAgentSettings(form, who, { loading, onError, prepareKind, selectionChanged } = {}) {
     const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,
       [who + "_effort"]: effort, [who + "_machine"]: machine } = form.elements;
     let generation = 0;
@@ -5864,7 +5865,7 @@
         } else {
           await fillAliases(form, who, all);
         }
-        if (generation === current && kind.isConnected) await fillModels(form, who);
+        if (generation === current && kind.isConnected) await fillModels(form, who, false, selectionChanged);
       } catch (err) {
         if (onError) onError(err);
         else toast(err.message, "attn");
@@ -13961,6 +13962,23 @@
     return select.value !== before;
   }
 
+  function routerPickerSelection(form) {
+    const { router_kind: kind, router_machine: machine, router_alias: alias, router_model: model, router_effort: effort } = form.elements;
+    return {
+      kind: kind.value, machine: machine.value, alias: alias.value,
+      model: alias.value || model.disabled || model.value === "__custom" ? "" : model.value,
+      effort: effort.disabled ? "" : effort.value,
+    };
+  }
+
+  function routerPickerLabel(router, mode, selected) {
+    if (!router.alive) return mode === "recovery" ? "重试启动" : "启动";
+    const same = mode === "switch" && shortKind(selected.kind) === shortKind(router.kind)
+      && selected.machine === (router.machine || "") && selected.alias === (router.alias || "")
+      && selected.model === (router.launch_model || "") && selected.effort === (router.launch_effort || "");
+    return same ? "交接并换新会话" : "交接并切换";
+  }
+
   async function openRouterPicker(opener) {
     if (routerPicker.open || routerPickerSubmitting) return;
     const mode = opener.dataset.routerPicker;
@@ -13978,15 +13996,21 @@
       ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
       ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${esc(currentMachine)}">`}`;
     $$("#router-picker-fields select").forEach(enhance);
-    routerPickerGo.textContent = router.alive ? "交接并切换" : mode === "recovery" ? "重试启动" : "启动";
+    const kind = routerPickerForm.elements.router_kind;
+    const selectionChanged = () => {
+      if (!kind.isConnected) return;
+      routerPickerGo.textContent = routerPickerLabel(router, mode, routerPickerSelection(routerPickerForm));
+    };
+    routerPickerForm.onchange = selectionChanged;
+    selectionChanged();
     const error = $("#router-picker-error");
     const showError = (message) => { error.textContent = message; error.hidden = !message; };
     showError("");
     routerPickerGo.disabled = true;
     routerPicker.showModal();
-    const kind = routerPickerForm.elements.router_kind;
     await bindAgentSettings(routerPickerForm, "router", {
       prepareKind: prepareRouterKind,
+      selectionChanged,
       loading(active) {
         if (active) showError("");
         routerPickerGo.disabled = active || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled;
@@ -13999,11 +14023,7 @@
     if (e.submitter?.value === "cancel") return;
     e.preventDefault();
     if (routerPickerGo.disabled || routerPickerSubmitting) return;
-    const { router_kind: kind, router_alias: alias, router_model: model, router_effort: effort } = routerPickerForm.elements;
-    const body = {
-      kind: kind.value, machine: routerPickerForm.elements.router_machine.value, alias: alias.value, confirm: true,
-      model: model.disabled || model.value === "__custom" ? "" : model.value, effort: effort.disabled ? "" : effort.value,
-    };
+    const body = { ...routerPickerSelection(routerPickerForm), confirm: true };
     routerPickerSubmitting = true;
     routerPickerGo.disabled = true;
     try {

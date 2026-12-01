@@ -249,7 +249,7 @@ func TestWorkbenchAskPrivateRepliesAndLateDelivery(t *testing.T) {
 	}
 
 	sp.mu.Lock()
-	begun := sp.beginDeliveryLocked(routerName, "pane-router", []*Trigger{tr})
+	begun := sp.beginDeliveryLocked(routerName, "pane-router", []*Trigger{tr}, false)
 	sp.mu.Unlock()
 	if !begun || read(ack.ID, 0).State != "sending" {
 		t.Fatal("missing actual delivery attempt")

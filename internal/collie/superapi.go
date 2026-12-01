@@ -183,7 +183,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 		if s.paneActivity(a.Pane, a.Kind, a.Status) == compacting {
 			v.Router.Status = compacting
 		}
-		if asked := sp.routerAskedAt; v.Router.Status == "working" && !asked.IsZero() {
+		if asked := sp.routerStartedAtLocked(); v.Router.Status == "working" && !asked.IsZero() {
 			for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
 				if r := sp.st.Entries[i].Role; r == "collie" || r == "user" {
 					v.Router.Replied = r == "collie" // unless the human has said more since
@@ -470,9 +470,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
 			return
 		}
-		s.sup.mu.Lock()
-		s.sup.routerAskedAt, s.sup.routerRetries = time.Time{}, 0
-		s.sup.mu.Unlock()
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
@@ -489,13 +486,6 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
-		}
-		// The answer lives in that chat (and its 收件箱 view), not in the
-		// chat with Collie, where its question never showed.
-		if !body.Progress {
-			s.sup.mu.Lock()
-			s.sup.routerAskedAt, s.sup.routerRetries = time.Time{}, 0
-			s.sup.mu.Unlock()
 		}
 		writeJSON(w, 200, map[string]any{"ok": true, "sent": sent.Ref})
 		return

@@ -85,6 +85,10 @@ func (sp *Super) ingestDurableLocked(source, thread, from, text, key, target, re
 // commitTriggerLocked publishes the new event only after its related records
 // have been committed in the same transaction.
 func (sp *Super) commitTriggerLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, replacements ...*Entry) error {
+	return sp.commitTriggerProgressLocked(t, th, entry, worker, nil, replacements...)
+}
+
+func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, replacements ...*Entry) error {
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err
@@ -108,8 +112,16 @@ func (sp *Super) commitTriggerLocked(t *Trigger, th *Thread, entry *Entry, worke
 			return err
 		}
 	}
+	if progress != nil {
+		if err := progress.write(tx); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
+	}
+	if progress != nil {
+		progress.publish(sp)
 	}
 	sp.publishTriggerLocked(t, th)
 	if entry != nil {

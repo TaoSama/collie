@@ -307,7 +307,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			w.Status = "blocked"
 		}
 		if initial != nil {
-			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, func(t *Trigger) {
+			if !sp.updateDeliveryStateLocked([]*Trigger{initial}, nil, w, nil, func(t *Trigger) {
 				receipt := *t.Receipt
 				receipt.State = ""
 				t.Receipt = &receipt

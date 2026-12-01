@@ -104,6 +104,11 @@ const maxDeliveryBatch = 20
 // Give Feishu requests, private Workbench questions, and dedicated drafts
 // their own turns. Keep other receipt-backed prompts on their own retry policy.
 func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
+	for _, t := range list {
+		if target == routerName && isRouterHandoff(t) {
+			return []*Trigger{t}, true
+		}
+	}
 	if target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
 		return t.Source == "chat" && tracksDelivery(t, target)
 	}) {
@@ -227,7 +232,8 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 			}
 		}
 	}
-	if !sp.beginDeliveryLocked(target, pane, list) {
+	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
+	if !sp.beginDeliveryLocked(target, pane, list, fresh) {
 		return larkDelivery{}, false, 0, false
 	}
 	if lark.mode != "" {
@@ -235,7 +241,6 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		log.Printf("%s guard policy=%s submit trigger=%s thread=%q target=%q actor=%s mode=%s grant=%d",
 			t.Source, larkPolicyVersion, t.ID, t.Thread, target, lark.actor, lark.mode, lark.grant)
 	}
-	fresh := target == routerName && sp.routerFresh && lark.mode != larkRestricted
 	return lark, fresh, sp.st.Settings.ReplyChars, true
 }
 
@@ -250,18 +255,30 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if pane == "" || len(list) == 0 {
 		return
 	}
+	if target == routerName {
+		sp.mu.Lock()
+		if sp.routerSending || !sp.routerDeliveryReadyLocked(pane, list[0]) {
+			sp.mu.Unlock()
+			return
+		}
+		sp.routerSending = true
+		sp.mu.Unlock()
+		defer func() {
+			sp.mu.Lock()
+			sp.routerSending = false
+			sp.mu.Unlock()
+		}()
+	}
 	private := list[0].Source == wbAskSource
 	var text string
-	var fresh, ok bool
+	var ok bool
 	if private {
-		text, fresh, ok = sp.prepareWBAskDelivery(pane, list[0])
+		text, _, ok = sp.prepareWBAskDelivery(pane, list[0])
 		if !ok {
 			return
 		}
 	} else {
-		var lark larkDelivery
-		var words int
-		lark, fresh, words, ok = sp.prepareDelivery(target, pane, list)
+		lark, fresh, words, ok := sp.prepareDelivery(target, pane, list)
 		if !ok {
 			return
 		}
@@ -300,18 +317,6 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sp.finishDeliveryLocked(target, list, false, "", evidence)
 	if w := sp.st.Workers[target]; w != nil {
 		w.clearResume() // new words for it: they carry it on
-	}
-	if fresh {
-		sp.routerFresh = false
-	}
-	if target == routerName && !private {
-		if err := sp.setPrivateAskPaneLocked(""); err != nil {
-			log.Printf("clear private Router turn: %v", err)
-			return
-		}
-		if sp.routerAskedAt.IsZero() {
-			sp.routerAskedAt = time.Now() // a message mid-turn keeps the turn's start
-		}
 	}
 }
 

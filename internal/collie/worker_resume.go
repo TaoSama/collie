@@ -35,9 +35,8 @@ const (
 var (
 	agentHandOffRe = regexp.MustCompile(`(?i)(` + handOffPat + `)`)
 	agentQuotaRe   = regexp.MustCompile(`(?i)(` + quotaPat + `)`)
-	// workerStopRe is an agent CLI saying it can't go on. Narrower than
-	// agentErrRe: a worker's screen is full of its work, and "error:" there
-	// is mostly the work's own.
+	// The Router shares these provider patterns and also recognizes its
+	// CLI's generic error prefixes. A worker's "error:" can be task output.
 	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + blipPat + `)`)
 )
 

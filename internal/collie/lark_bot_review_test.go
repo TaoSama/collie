@@ -169,7 +169,7 @@ func TestLarkxWorkerOnlySendsAnchoredAnswers(t *testing.T) {
 			f.sp.st.Workers[w.Name] = w
 			request := f.sp.Ingest(larkSource, thread, "owner", "request", "", w.Name, "ask")
 			f.sp.mu.Lock()
-			started := f.sp.beginDeliveryLocked(w.Name, w.PaneID, []*Trigger{request})
+			started := f.sp.beginDeliveryLocked(w.Name, w.PaneID, []*Trigger{request}, false)
 			f.sp.mu.Unlock()
 			if !started || w.ConvTrigger != request.ID {
 				t.Fatal("request was not bound to the worker")

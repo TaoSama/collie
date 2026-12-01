@@ -246,9 +246,9 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 			}
 			sp.mu.Lock()
 			sp.st.Settings.ExtFooter = "Elapsed {elapsed} by {by}"
-			sp.routerAskedAt = time.Time{}
+			sp.routerTurn = nil
 			if tc.turnAge != 0 {
-				sp.routerAskedAt = time.Now().Add(-tc.turnAge)
+				sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: time.Now().Add(-tc.turnAge)}
 			}
 			sp.mu.Unlock()
 

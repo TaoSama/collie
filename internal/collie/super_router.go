@@ -10,7 +10,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 )
@@ -126,37 +125,47 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 			sp.saveRouterLaunchLocked(launch)
 		}
 		sp.routerLaunchOKLocked()
-		sp.routerFresh = true
+		sp.resetRouterPaneLocked("")
+		sp.saveRouterProgressLocked(sp.routerTurn, true)
 		sp.addEntryLocked("event", mainThread, "Collie 已唤醒（"+kind+"）", routerName, "info")
 	}()
 }
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
-	if sp.routerSwitch != nil || sp.routerRestarting {
+	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerSending || sp.dream != nil {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在交接或重启，请稍后再试")
 	}
 	sp.routerRestarting = true
 	sp.mu.Unlock()
+	pane := ""
+	var closeErr error
 	if live, ok := sp.liveAgents(ctx); ok {
 		if a, ok := live[routerName]; ok {
-			var p Pane
-			if err := sp.s.herdr.Call(ctx, "pane.get", map[string]any{"pane_id": a.Pane}, &struct {
-				Pane *Pane `json:"pane"`
-			}{&p}); err == nil && p.WorkspaceID != "" {
-				sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": p.WorkspaceID}, nil)
+			pane = a.Pane
+			p, err := sp.s.herdr.Pane(ctx, pane)
+			switch {
+			case err != nil:
+				closeErr = err
+			case p.WorkspaceID == "":
+				closeErr = errors.New("无法确认 Collie 的工作区")
+			default:
+				closeErr = sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": p.WorkspaceID}, nil)
 			}
 		}
 	}
 	sp.mu.Lock()
-	sp.routerLaunchAt = time.Time{}
 	sp.routerRestarting = false
-	if sp.s != nil && sp.s.herdr != nil {
-		sp.ensureRouterLocked(false)
+	if closeErr == nil {
+		sp.resetRouterPaneLocked(pane)
+		sp.routerLaunchAt = time.Time{}
+		if sp.s != nil && sp.s.herdr != nil {
+			sp.ensureRouterLocked(false)
+		}
 	}
 	sp.mu.Unlock()
-	return nil
+	return closeErr
 }
 
 // followLocked is the soonest one-off timer Collie set itself ("in 30m",
@@ -289,133 +298,6 @@ func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
 			sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws.ID}, nil)
 		}
 	}
-}
-
-// agentErrRe matches what an agent CLI prints when it can't run (the API
-// refused, the login expired, the quota ran out), not Collie's own words about
-// a task: "the backup failed twice" and "its error output" are work, not errors.
-var agentErrRe = regexp.MustCompile(`(?i)(api error|please run /login|invalid api key|quota exceeded|daily limit|rate.?limit(ed)?\b|overloaded|unauthori[sz]ed|credit balance|unexpected status \d{3}|^[\W]*(⚠|■|error\b|error:))`)
-
-// routerSettled runs once after the router finishes a turn that we prompted.
-// If it went quiet without a `collie reply` and its screen shows an error
-// (bad credentials, region block, quota…), surface that in the chat instead of
-// leaving the human staring at silence.
-func (sp *Super) routerSettled(ctx context.Context, pane string) {
-	sp.mu.Lock()
-	asked := sp.routerAskedAt
-	if sp.privateAskPane == pane || asked.IsZero() || time.Since(asked) < 4*time.Second {
-		sp.mu.Unlock()
-		return
-	}
-	sp.routerAskedAt = time.Time{}
-	for i := len(sp.st.Entries) - 1; i >= 0; i-- {
-		e := sp.st.Entries[i]
-		if e.At.Before(asked) {
-			break
-		}
-		if e.Role == "collie" {
-			sp.routerRetries = 0
-			sp.routerProblem = ""
-			sp.mu.Unlock()
-			return
-		}
-	}
-	sp.mu.Unlock()
-
-	rr, err := sp.s.herdr.Read(ctx, pane, "recent", "text", 60)
-	if err != nil {
-		return
-	}
-	lines := strings.Split(rr.Text, "\n")
-	// Only look at what the agent printed after our prompt, never at the event text itself.
-	start := 0
-	for i, l := range lines {
-		if strings.Contains(l, "collie reply") || strings.Contains(l, "yourself.") || strings.Contains(l, routerRetryMark) {
-			start = i + 1
-		}
-	}
-	for i := start; i < len(lines); i++ {
-		l := strings.TrimSpace(lines[i])
-		if l == "" || !agentErrRe.MatchString(l) {
-			continue
-		}
-		// Messages wrap in the terminal: keep following lines of the same block.
-		msg := l
-		for j := i + 1; j < len(lines) && j <= i+3; j++ {
-			next := strings.TrimSpace(lines[j])
-			if next == "" || strings.HasPrefix(next, "─") || strings.HasPrefix(next, "✻") || strings.HasPrefix(next, "Error ID") {
-				break
-			}
-			msg += " " + next
-		}
-		if r := []rune(msg); len(r) > 240 {
-			msg = string(r[:240]) + "…"
-		}
-		sp.mu.Lock()
-		// Most of these pass (a region check, a busy API, a dropped
-		// connection): try again before calling it an error.
-		if n := sp.routerRetries; n < len(routerRetryWait) {
-			sp.routerRetries++
-			wait := routerRetryWait[n]
-			sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 遇到 API 错误（%s），%s后自动重试", clip(msg, 80), waitText(wait)), "", "info")
-			sp.mu.Unlock()
-			go sp.retryRouter(wait, msg)
-			return
-		}
-		sp.routerRetries = 0
-		text := "Collie 出错了：" + msg + "（自动重试了 " + fmt.Sprint(len(routerRetryWait)) + " 次都没好；可以在终端里让它继续，或在 自动化 → 设置 里给 Collie 换一个 agent）"
-		for i := len(sp.st.Entries) - 1; i >= 0 && i >= len(sp.st.Entries)-6; i-- {
-			if e := sp.st.Entries[i]; e.Text == text && time.Since(e.At) < 10*time.Minute {
-				sp.mu.Unlock()
-				return // same failure again; one notice is enough
-			}
-		}
-		sp.routerProblem = "Agent 的请求连续失败。可以检查登录、额度和网络，或换一个 Agent。"
-		sp.addEntryLocked("event", mainThread, text, routerName, "error")
-		sp.mu.Unlock()
-		return
-	}
-	sp.mu.Lock()
-	sp.routerRetries = 0 // a quiet turn, no error: it is working again
-	sp.routerProblem = ""
-	sp.mu.Unlock()
-}
-
-// routerRetryWait: how long to wait before each retry of a turn that ended
-// on an API error.
-var routerRetryWait = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}
-
-// routerRetryMark starts the retry prompt; the error scan reads from there.
-const routerRetryMark = "[collie] Your last turn stopped"
-
-func waitText(d time.Duration) string {
-	if d < time.Minute {
-		return fmt.Sprintf("%d 秒", int(d.Seconds()))
-	}
-	return fmt.Sprintf("%d 分钟", int(d.Minutes()))
-}
-
-// retryRouter nudges Collie to carry on after an API error, unless something
-// else has got it going meanwhile (your next message, a worker's event).
-func (sp *Super) retryRouter(wait time.Duration, msg string) {
-	time.Sleep(wait)
-	sp.mu.Lock()
-	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching || sp.privateAskPane != ""
-	sp.mu.Unlock()
-	if busy {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := sp.s.herdr.Prompt(ctx, sp.routerAgent(), routerRetryMark+" on an error from your model's API ("+msg+"). It may have passed: carry on with what you were doing; the events you had are still yours to handle."); err != nil {
-		log.Printf("router retry: %v", err)
-		return
-	}
-	sp.mu.Lock()
-	if sp.routerAskedAt.IsZero() && sp.privateAskPane == "" {
-		sp.routerAskedAt = time.Now() // so this turn is checked like any other
-	}
-	sp.mu.Unlock()
 }
 
 // routerArgsLocked: the extra launch flags plus the chosen model and effort.

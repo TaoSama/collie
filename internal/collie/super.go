@@ -37,11 +37,12 @@ type Super struct {
 	rereadTrig       *Trigger // the pending "re-read ROUTER.md", if any
 	routerLaunchAt   time.Time
 	routerFresh      bool
-	routerAskedAt    time.Time // last delivery to the router not yet followed by a reply or check
-	privateAskPane   string    // latest prompt in this Router pane belongs to a private Workbench turn
-	routerRetries    int       // turns in a row that ended on an API error, each retried
-	routerNudged     bool      // the watchdog interrupted this turn once already
-	routerFails      int       // Router launches in a row that failed, each retried by a later tick
+	routerTurn       *routerTurn
+	routerSending    bool
+	privateAskPane   string // latest prompt in this Router pane belongs to a private Workbench turn
+	routerScreen     screenMark
+	routerNudged     bool // the watchdog interrupted this turn once already
+	routerFails      int  // Router launches in a row that failed, each retried by a later tick
 	routerSwitch     *routerSelection
 	routerProblem    string
 	routerFailTold   bool      // the human heard about this run of failures
@@ -113,6 +114,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadPrivateAskPane(); err != nil {
 		return nil, fmt.Errorf("load private Router turn: %w", err)
+	}
+	if err := sp.loadRouterTurn(); err != nil {
+		return nil, fmt.Errorf("load Router turn: %w", err)
 	}
 	sp.recoverReceiptLaunches()
 	sp.wb = newWorkbench(db, dir, sp.routerDir())

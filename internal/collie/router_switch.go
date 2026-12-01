@@ -9,13 +9,13 @@ import (
 )
 
 type routerSelection struct {
-	Kind, Machine, Alias, Model, Effort string
-	Args                                []string
-	source                              routerLaunch
-	configured                          routerSelectionSettings
-	requestedAt                         time.Time
-	pane, session                       string
-	restart                             bool
+	Kind, Machine, Alias, Model, Effort     string
+	Args                                    []string
+	source                                  routerLaunch
+	configured                              routerSelectionSettings
+	requestedAt                             time.Time
+	pane, session                           string
+	restart, useSavedSettings, skipHandover bool
 }
 
 type routerSelectionSettings struct {
@@ -68,7 +68,7 @@ func (s *Server) superRestartWithHandover(w http.ResponseWriter, r *http.Request
 	cfg.args = slices.Clone(cfg.args)
 	target := routerSelection{
 		Kind: cfg.kind, Machine: cfg.machine, Alias: cfg.alias,
-		source: sp.routerLaunchLocked(), configured: cfg, restart: true,
+		source: sp.routerLaunchLocked(), configured: cfg, restart: true, useSavedSettings: true,
 	}
 	sp.mu.Unlock()
 	s.requestRouterSwitch(w, r.Context(), target)
@@ -91,20 +91,22 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	a, alive := sp.byName(list)[routerName]
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	idle := a.Status == "idle" || a.Status == "done"
+	target.skipHandover = alive && ((sp.routerTurn != nil && sp.routerTurn.Failed) || (idle && a.Session == ""))
+	if alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target) {
+		target.restart = true
+	}
 	switch {
-	case sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
+	case sp.routerSending || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
 		return
-	case alive && (a.Session == "" || (a.Status != "idle" && a.Status != "done") || !sp.routerAskedAt.IsZero()):
+	case alive && !target.skipHandover && (!idle || sp.routerTurn != nil):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
 		return
-	case alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target):
-		fail(http.StatusConflict, "Collie 已在使用这套启动选项")
-		return
-	case alive || (target.restart && target.source.Machine != "" && target.source.Machine != target.Machine):
+	case alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
 		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
@@ -113,7 +115,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true)
 	}
-	writeJSON(w, http.StatusAccepted, map[string]bool{"handover": alive})
+	writeJSON(w, http.StatusAccepted, map[string]bool{"handover": alive && !target.skipHandover})
 }
 
 func (s *Server) validateRouterSelection(ctx context.Context, target routerSelection) error {
@@ -157,12 +159,15 @@ func (sp *Super) routerSelectionLocked(req routerSwitchRequest) routerSelection 
 
 func (sp *Super) sameRouterSelectionLocked(target routerSelection) bool {
 	run := sp.routerRunLocked()
+	if run == nil {
+		run = &[2]string{target.configured.model, target.configured.effort}
+	}
 	return target.source.Machine == target.Machine && target.source.Alias == target.Alias &&
-		(run == nil || *run == [2]string{target.Model, target.Effort})
+		*run == [2]string{target.Model, target.Effort}
 }
 
 func (sp *Super) selectAgentLocked(target routerSelection) {
-	if !target.restart {
+	if !target.useSavedSettings {
 		st := &sp.st.Settings
 		st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
 		st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args

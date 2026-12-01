@@ -468,10 +468,11 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 // routerOnExternalLocked: is the router's current turn about an outside
 // conversation? Unsure counts as yes: it only withholds sensitive modules.
 func (sp *Super) routerOnExternalLocked() bool {
-	if sp.routerAskedAt.IsZero() {
+	started := sp.routerStartedAtLocked()
+	if started.IsZero() {
 		return false
 	}
-	since := sp.routerAskedAt.Add(-routerExternalWindow)
+	since := started.Add(-routerExternalWindow)
 	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
 		t := sp.st.Triggers[i]
 		if t.At.Before(since) {

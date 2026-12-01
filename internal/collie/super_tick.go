@@ -126,6 +126,14 @@ func (sp *Super) tick(parent context.Context) {
 	now := time.Now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
+	router := live[routerName]
+	routerIdle := router.Status == "done" || router.Status == "idle"
+	sp.mu.Lock()
+	paused := sp.st.Settings.Paused
+	sp.mu.Unlock()
+	if routerIdle && !paused {
+		sp.routerSettled(ctx, router.Pane)
+	}
 
 	deliveries := map[string][]*Trigger{}
 
@@ -143,10 +151,15 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 	}
-	paused := sp.st.Settings.Paused
+	paused = sp.st.Settings.Paused
 	if paused {
 		sp.expireAgentSwitchLocked(now)
+	} else if !sp.routerLaunching && !sp.routerRestarting && sp.routerSwitch == nil {
+		if err := sp.queueRouterHandoffLocked(router.Pane); err != nil {
+			log.Printf("queue Router handoff: %v", err)
+		}
 	}
+	turn := sp.routerTurn
 	// 1. Timers → triggers.
 	for _, t := range sp.st.Timers {
 		if t.Enabled && !t.NextRun.After(now) {
@@ -164,6 +177,13 @@ func (sp *Super) tick(parent context.Context) {
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
+			continue
+		}
+		if isRouterHandoff(t) && (turn == nil || t.ID != turn.Handoff) {
+			if len(t.Deliveries) == 0 {
+				t.Status = "ignored"
+				sp.changed()
+			}
 			continue
 		}
 		if t.Source == wbAskSource && !privateDeliveryReady {
@@ -223,8 +243,7 @@ func (sp *Super) tick(parent context.Context) {
 			clear(deliveries)
 		}
 	}
-	routerAlive := false
-	_, routerAlive = live[routerName]
+	routerAlive := router.Pane != ""
 	sp.mu.Unlock()
 
 	// Worker completion summaries need file/screen IO: do it outside the lock.
@@ -254,6 +273,10 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	resuming.Wait()
 
+	if !routerAlive && turn != nil && !away[machineOf(turn.Pane)] && !away[sp.targetMachine(routerName)] && !unconfirmed[routerName] && !sp.dreaming() {
+		sp.ensureRouter(ctx) // the ledger itself is waiting work
+	}
+
 	// 4. Deliver batches to free sessions, side by side: each one is a send
 	// and a read back across the internet, with its own time.
 	var sending sync.WaitGroup
@@ -272,6 +295,9 @@ func (sp *Super) tick(parent context.Context) {
 				sp.rerouteToRouter(target, list)
 			}
 			continue
+		}
+		if target == routerName && turn != nil && turn.Pane == a.Pane && (routerIdle || turn.Failed) {
+			continue // settle or recover the current turn before starting another
 		}
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
@@ -314,9 +340,6 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sending.Wait()
 
-	if a, ok := live[routerName]; ok && (a.Status == "done" || a.Status == "idle") {
-		sp.routerSettled(ctx, a.Pane)
-	}
 	sp.checkHandover(ctx, live, answered, len(deliveries[routerName]) > 0)
 	sp.checkDream(ctx, live, len(deliveries[routerName]) > 0)
 
