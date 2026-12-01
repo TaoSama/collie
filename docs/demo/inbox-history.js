@@ -103,13 +103,15 @@
     return [...messages.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }
 
-  function applyPeerReads(messages, receipts) {
-    if (!receipts) return messages;
+  function applyReceipts(messages, history) {
+    const { peer_reads: peers, group_reads: groups } = history || {};
+    if (!peers && !groups) return messages;
     return messages.map((m) => {
       const id = m.source_id || m.id;
-      if (!Object.hasOwn(receipts, id)) return m;
-      const read = receipts[id] ?? undefined;
-      return m.peer_read === read ? m : { ...m, peer_read: read };
+      const peer = peers && Object.hasOwn(peers, id) ? peers[id] ?? undefined : m.peer_read;
+      const group = groups && Object.hasOwn(groups, id) ? groups[id] ?? undefined : m.group_read;
+      if (m.peer_read === peer && m.group_read?.read === group?.read && m.group_read?.unread === group?.unread) return m;
+      return { ...m, peer_read: peer, group_read: group };
     });
   }
 
@@ -156,5 +158,5 @@
     return { id: first?.id };
   }
 
-  window.collieInboxHistory = { patchList, patchDetail, merge, applyPeerReads, firstUnread, unreadMention };
+  window.collieInboxHistory = { patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();

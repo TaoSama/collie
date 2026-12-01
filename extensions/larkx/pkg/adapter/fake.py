@@ -15,6 +15,7 @@ import richtext
 
 ME = "u_me"
 ACCOUNT = "示例账号"
+GROUP = "c_group"
 TOPICS = "c_topics"
 DM = "c_dm"
 DM_NAME = "示例联系人"
@@ -130,8 +131,13 @@ class Fake:
             return copy.deepcopy([m for m in self.inbox if m["chat_id"] == chat])
 
     def inbox_recent(self, chat, before=""):
-        return {"messages": self.recent(chat),
-                **({"history": {"peer_reads": {"9201": True, "9202": False}}} if chat == DM else {}),
+        messages = self.recent(chat)
+        history = {}
+        if chat == DM:
+            history = {"peer_reads": {"9201": True, "9202": False}}
+        elif chat == GROUP and any(m["id"] == "9002" and (m.get("view") or {}).get("kind") != "recalled" for m in messages):
+            history = {"group_reads": {"9002": {"read": 1, "unread": 1}}}
+        return {"messages": messages, **({"history": history} if history else {}),
                 "lark": {"topic_mode": chat == TOPICS,
                          "emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
                          "recent_emoji": list(EMOJI)[:6]}}
@@ -145,6 +151,13 @@ class Fake:
             if root is not None and (root.get("thread_id") != thread or
                                      (msg is not None and msg.get("thread_id") != thread)):
                 raise lark.NotSent("话题和消息不匹配")
+            if action == "readers":
+                if chat != GROUP or mid != "9002" or not msg["owner"] or (msg.get("view") or {}).get("kind") == "recalled":
+                    raise lark.NotSent("这条飞书消息无法查看阅读状态")
+                return {"group_readers": {
+                    "read": [{"name": "示例同事", "avatar": "https://s1-imfile.feishucdn.com/example.png"}],
+                    "unread": [{"name": "示例成员"}],
+                }}
             if action == "topic":
                 return {"messages": [m for m in self.recent(chat) if m.get("thread_id") == thread]}
             if action == "subscribe":

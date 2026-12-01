@@ -121,6 +121,63 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.assertEqual(fetch("31", self.info, window, False), {})
         self.api.assert_not_called()
 
+    def test_group_history_uses_complete_per_message_lists_without_sender(self):
+        M, C = self.U.L.entities.Message, self.U.L.entities.Chat
+        window = self.history._render("31", [self.raw("80"), self.raw("84", sender="12", status=M.DELETED),
+                                             *(self.raw(mid, sender="12") for mid in ("81", "82", "83"))])
+        info = {"type": C.GROUP, "memberCount": 5000}
+        self.api.return_value = {"readStates": {
+            "81": {"readCount": 2, "unreadCount": 1, "readUserIds": ["12", "19"], "unreadUserIds": ["20"]},
+            "82": {"readCount": 4, "readUserIds": ["12", "19"]},
+        }}
+        fetch = self.history.receipts.fetch
+        self.assertEqual(fetch("31", info, window, False, group=True), {
+            "81": {"read": 1, "unread": 1}, "82": None, "83": None,
+        })
+        self.assertEqual({p["messageId"] for p in self.api.call_args.args[1]["pairs"]}, {"81", "82", "83"})
+        self.adapter.chatters.assert_not_called()
+        self.adapter.cache_chat_profiles.assert_not_called()
+        self.api.reset_mock()
+        for opts in ({"isSuper": True}, {"chatMode": C.THREAD_V2}):
+            self.assertEqual(fetch("31", {**info, **opts}, window, False, group=True), {})
+        self.api.assert_not_called()
+
+    def test_group_reader_action_checks_chat_and_owner_and_reuses_profiles(self):
+        group = self.U.L.entities.Chat.GROUP
+        self.adapter.cache_chat_profiles = lark.Feishu.cache_chat_profiles.__get__(self.adapter)
+        author = "12"
+        raw_chat = "31"
+
+        def answer(method, params):
+            if method == "messages.PullMessagesByIdsRequest":
+                return {"messages": {"81": {**self.raw("81", sender=author), "chatId": raw_chat}}}
+            if method == "chats.PullChatsByIdsRequest":
+                return {"chats": {"31": {"type": group}}}
+            if method == READ_REQUEST:
+                return {"readStates": {"81": {"readCount": 2, "unreadCount": 1,
+                                              "readUserIds": ["12", "19"], "unreadUserIds": ["20"]}}}
+            self.assertEqual(method, "chats.PullChatChattersByIDsRequest")
+            self.assertEqual(params["chatterIds"], [19, 20])
+            return {"chatters": {
+                "19": {"name": "乙", "avatar": {"thumbnail": {"urls": ["https://example.com/profile"]}}},
+                "20": {"name": "丙"},
+            }}
+
+        self.api.side_effect = answer
+        action = lambda: self.adapter.inbox_lark_action({"action": "readers", "chat_id": "31", "message_id": "81"})
+        expected = {"group_readers": {
+            "read": [{"name": "乙", "avatar": "https://example.com/profile"}],
+            "unread": [{"name": "丙", "avatar": ""}],
+        }}
+        self.assertEqual(action(), expected)
+        self.assertEqual(action(), expected)
+        self.assertEqual(sum(name == "chats.PullChatChattersByIDsRequest" for (name, _), _ in self.api.call_args_list), 1)
+        for author, raw_chat in (("19", "31"), ("12", "32")):
+            self.api.reset_mock()
+            with self.assertRaises(ValueError):
+                action()
+            self.assertEqual(self.api.call_count, 1)
+
     def test_existing_history_refresh_updates_watched_older_receipts_after_direct_or_sid_push(self):
         window = self.history._render("31", [self.raw("82", sender="12")])
         read = False

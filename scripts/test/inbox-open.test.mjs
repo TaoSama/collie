@@ -565,6 +565,26 @@ test("existing detail refresh updates a peer receipt on a paginated outbox row",
 });
 
 
+test("group receipts refresh and clear a paginated message by its source ID", async () => {
+  const f = fixture();
+  const open = f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, "最近消息"), history: { next: "m:10" } });
+  await open;
+  const older = f.loadInboxOlder();
+  const sent = { id: "out:older", source_id: "82", at: "2026-11-27T13:00:00Z", mine: true, human: true };
+  f.reads[1].resolve({ msgs: [sent], history: { group_reads: { "82": { read: 6, unread: 9 } } } });
+  await older;
+  const row = () => f.history().pages.find((m) => m.id === sent.id);
+  assert.equal(row().group_read.read, 6);
+
+  for (const receipt of [{ read: 15, unread: 0 }, null]) {
+    const refresh = f.loadConv();
+    f.reads.at(-1).resolve({ ...f.detail(0, "最近消息"), history: { group_reads: { "82": receipt } } });
+    await refresh;
+    assert.equal(row().group_read, receipt ?? undefined);
+  }
+});
+
 test("older link previews resolve before and after a peer receipt changes", async () => {
   const f = fixture();
   const open = f.openInboxConv("one");

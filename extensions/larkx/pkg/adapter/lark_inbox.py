@@ -310,6 +310,8 @@ class Inbox:
         require_client(self.adapter)
         chat, mid, tid = (params.get(key) or "" for key in ("chat_id", "message_id", "thread_id"))
         action = params.get("action")
+        if action == "readers":
+            return self.adapter.history.receipts.readers(chat, mid)
         if action == "recall":
             return self.recall(chat, mid)
         if action == "topic":

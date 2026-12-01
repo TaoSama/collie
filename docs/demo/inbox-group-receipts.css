@@ -1,0 +1,83 @@
+.lark-group-receipt.lark-message-receipt {
+  place-content: center;
+  width: 18px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+}
+.lark-group-receipt::after { content: ""; position: absolute; inset: -12px -5px; }
+.lark-group-receipt:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.lark-group-receipt:hover, .lark-group-receipt[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--ok) 13%, transparent);
+}
+.conv-msg.me:has(.lark-group-receipt) { padding-inline-end: 24px; }
+.lark-receipt-ring {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid currentColor;
+  border-radius: 50%;
+  padding: 2px;
+  background: conic-gradient(currentColor var(--receipt-progress), transparent 0) content-box;
+}
+.lark-receipt-panel.lark-inbox-menu {
+  box-sizing: border-box;
+  width: min(356px, calc(100vw - 16px));
+  padding: 10px 12px 12px;
+  overflow: hidden;
+}
+.lark-receipt-panel .lark-menu-head {
+  padding-inline: 8px 1px;
+  margin-bottom: 0;
+  min-height: 38px;
+  font-size: var(--fs-body);
+}
+.lark-receipt-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  border-top: var(--bw) solid var(--line);
+}
+.lark-receipt-columns section { min-width: 0; padding-inline: 8px; }
+.lark-receipt-columns section + section { border-inline-start: var(--bw) solid var(--line); padding-inline-start: 12px; }
+.lark-receipt-columns h3 { color: var(--t-secondary); margin: 10px 0 4px; font-weight: var(--fw-medium); }
+.lark-receipt-columns section:first-child h3 { color: var(--ok); }
+.lark-receipt-columns h3 span { margin-inline-start: 3px; font-variant-numeric: tabular-nums; }
+.lark-receipt-columns ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: min(306px, calc(var(--vh, 100dvh) * .66 - 98px));
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.lark-receipt-columns li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 34px;
+  font-size: var(--fs-meta);
+}
+.lark-receipt-columns li > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lark-receipt-columns .conv-ava {
+  flex: none;
+  width: 25px;
+  height: 25px;
+  background: var(--avatar-bg);
+  color: #fff;
+}
+.lark-receipt-columns p { color: var(--t-meta); font-size: var(--fs-meta); }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .lark-receipt-panel.lark-inbox-menu {
+    width: 100%;
+    max-height: calc(var(--vh, 100dvh) * .72);
+    margin-bottom: max(0px, calc(100dvh - var(--vh, 100dvh) - var(--vtop, 0px)));
+    padding: 8px max(12px, env(safe-area-inset-right)) max(14px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  }
+  .lark-receipt-panel .icon-btn { min-width: 44px; min-height: 44px; }
+  .lark-receipt-columns li { min-height: 36px; }
+  .lark-receipt-columns ul { max-height: min(324px, calc(var(--vh, 100dvh) * .72 - 123px)); }
+}
+.lark-receipt-panel .lark-receipt-status { margin: 0; padding: 10px 8px; color: var(--t-secondary); }

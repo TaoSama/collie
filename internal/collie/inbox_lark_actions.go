@@ -22,7 +22,7 @@ const (
 )
 
 var larkInboxID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-var larkRecallID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
+var larkInboxNumericID = regexp.MustCompile(`^[1-9][0-9]{0,19}$`)
 
 func (s *Server) larkInboxRun(c InboxConv) *extRun {
 	if c.Ext != larkxID || c.Kind == "doc" || c.Owner {
@@ -96,7 +96,7 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !validLarkInboxAction(req) {
+	if !validLarkInboxAction(req) || req.Action == "readers" && c.Kind != "group" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "无效的飞书消息或话题操作"})
 		return
 	}
@@ -128,6 +128,17 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": message, "code": code})
 		return
 	}
+	if req.Action == "readers" {
+		if readers := res.GroupReaders; readers != nil {
+			for _, group := range [][]extproto.LarkGroupReader{readers.Read, readers.Unread} {
+				for i := range group {
+					group[i].Avatar = s.senderAvatarPath(c.ID, group[i].Avatar)
+				}
+			}
+		}
+		writeJSON(w, http.StatusOK, res)
+		return
+	}
 	if req.Action == "topic" {
 		msgs := mergeInboxRecent(c, []InboxMsg{}, res.Messages, nil, s.ext.footer())
 		var commentBoundary *extproto.InboxReadBoundary
@@ -153,8 +164,8 @@ func validLarkInboxAction(req extproto.InboxLarkActionRequest) bool {
 		return false
 	}
 	switch req.Action {
-	case "recall":
-		return larkRecallID.MatchString(req.MessageID) && req.ThreadID == "" && req.Target == "" && req.Key == "" && req.Active == nil
+	case "recall", "readers":
+		return larkInboxNumericID.MatchString(req.MessageID) && req.ThreadID == "" && req.Target == "" && req.Key == "" && req.Active == nil
 	case "reaction":
 		return req.MessageID != "" && req.Active != nil && validLarkEmojiKey(req.Key) && req.Target == ""
 	case "topic":

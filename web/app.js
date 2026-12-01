@@ -4355,6 +4355,7 @@
     convs: () => autoData.inbox?.convs || [],
     draw: () => { if (inboxOpen()) drawAuto(autoData.inbox); },
     action: (body) => api("/api/inbox/lark-action", { body }),
+    narrow,
     reload: async () => {
       inboxDetails.delete(inboxCur);
       inboxLoading = null;
@@ -6168,7 +6169,7 @@
       const page = (primed && await primed) || await api(url);
       if (inboxCur !== id || inboxOlder !== history) return;
       history.next = page.history?.next || "";
-      const older = collieInboxHistory.applyPeerReads(page.msgs || [], page.history?.peer_reads);
+      const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
       history.pages = collieInboxHistory.merge(older, history.pages);
       inboxDetail = { ...inboxDetail, msgs: history.pages };
       resolveInboxUnread(inboxDetail);
@@ -6288,8 +6289,7 @@
       if (!!inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         inboxNeedBottom = true;
       }
-      const peerReads = d.history?.peer_reads;
-      if (peerReads) d = { ...d, msgs: collieInboxHistory.applyPeerReads(d.msgs || [], peerReads) };
+      d.msgs = collieInboxHistory.applyReceipts(d.msgs || [], d.history);
       inboxDetails.delete(id);
       if (!d.history_unavailable) {
         inboxDetails.set(id, { detail: d, until: Date.now() + INBOX_DETAIL_TTL_MS });
@@ -6302,7 +6302,7 @@
         const shown = inboxDetail?.msgs;
         if (inboxOlder.pages !== shown) inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, shown || []);
         inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, d.msgs || []);
-        inboxOlder.pages = collieInboxHistory.applyPeerReads(inboxOlder.pages, peerReads);
+        inboxOlder.pages = collieInboxHistory.applyReceipts(inboxOlder.pages, d.history);
         d = { ...d, msgs: inboxOlder.pages };
       }
       inboxDetail = d;

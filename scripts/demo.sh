@@ -10,7 +10,7 @@ rm -rf "$out" && mkdir -p "$out"
 cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/task-delivery.js web/machines.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/app.css web/skins.css web/icon.svg web/icon-512.png "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"
 cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
-cp web/workbench-messages.js web/workbench-messages.css "$out/"
+cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
 cp scripts/demo/demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do

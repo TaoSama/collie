@@ -118,6 +118,9 @@
   }
 
   function messageReceipt(c, m) {
+    if (c.kind === "group" && m.group_read && m.mine && !m.bot && (!m.ref || m.human) && availableMessage(m)) {
+      return window.collieInboxGroupReceipts.button(m.group_read);
+    }
     if (c.kind !== "dm" || c.tags?.includes("bot") || !m.mine || typeof m.peer_read !== "boolean" ||
         !availableMessage(m)) return "";
     const label = m.peer_read ? "已读" : "未读";
@@ -138,6 +141,7 @@
 
     let convID = "", target = null, trigger = null, down = null, heldTouch = false, ignoreClick = 0;
     let topic = null, filter = "all", reply = null, publish = false, topicRequest = null;
+    let groupReceipts;
     const pending = new Set();
     const getDetail = () => hooks.detail();
     const isCurrent = () => !!convID && getDetail()?.conv?.id === convID;
@@ -158,7 +162,10 @@
       if (down) clearTimeout(down.timer);
       down = null;
     };
-    const close = () => { if (dialog.open) dialog.close(); };
+    const close = () => {
+      if (dialog.open) dialog.close();
+      groupReceipts?.close();
+    };
     function reset(id = "") {
       close();
       clearHold();
@@ -479,7 +486,10 @@
       if (!isCurrent()) return false;
       const data = b.dataset;
       const msg = getMessage(b.closest("[data-msg-id]")?.dataset.msgId);
-      if (data.larkFilter) {
+      if (msg?.group_read && Object.hasOwn(data, "larkReaders")) {
+        groupReceipts ??= window.collieInboxGroupReceipts.bind({ ...hooks, esc });
+        void groupReceipts.open(b, convID, msg);
+      } else if (data.larkFilter) {
         if (filter !== data.larkFilter) {
           hooks.topicScroll(filter, data.larkFilter);
           filter = data.larkFilter;
@@ -530,7 +540,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down || groupReceipts?.interacting() };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };

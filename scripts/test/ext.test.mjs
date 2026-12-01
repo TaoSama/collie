@@ -12,6 +12,7 @@ ctx.collieInboxMessage = ctx.window.collieInboxMessage = {
 };
 vm.runInNewContext(readFileSync(new URL("../../web/icons.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url), "utf8"), ctx);
+vm.runInNewContext(readFileSync(new URL("../../web/inbox-group-receipts.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark.js", import.meta.url), "utf8"), ctx);
 ctx.collieInboxLark = ctx.window.collieInboxLark;
 vm.runInNewContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), ctx);
@@ -585,5 +586,18 @@ test("Feishu receipts render only confirmed outgoing human DM messages", () => {
   assert.equal([...html.matchAll(/class="lark-message-receipt/g)].length, 2);
   for (const fields of [{ ext: "wechat" }, { kind: "group" }, { kind: "self" }, { tags: ["bot"] }]) {
     assert.doesNotMatch(ext.convHTML({ ...detail, conv: { ...conv, ...fields } }, "/ai"), /lark-message-receipt/);
+  }
+});
+
+
+test("group read progress is interactive only on available outgoing human messages", () => {
+  const conv = { kind: "group" };
+  const row = { id: "82", mine: true, group_read: { read: 6, unread: 9 } };
+  const render = (m) => ctx.collieInboxLark.messageReceipt(conv, m);
+  assert.match(render(row), /data-lark-readers style="--receipt-progress:0.4turn"/);
+  assert.match(render(row), /aria-label="已读 6 · 未读 9"/);
+  assert.match(render({ ...row, group_read: { read: 15, unread: 0 } }), /<svg/);
+  for (const fields of [{ mine: false }, { ref: "ai" }, { group_read: null }, { view: { kind: "recalled" } }]) {
+    assert.equal(render({ ...row, ...fields }), "");
   }
 });

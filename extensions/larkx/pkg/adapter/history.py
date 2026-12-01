@@ -316,8 +316,9 @@ class History:
         if boundary := history.get("read"):
             boundary.update(sample)
         window = self._render(chat, raws, topic_counts=not topic_mode)
-        if receipts := self.receipts.fetch(chat, info, window, bool(before)):
-            history["peer_reads"] = receipts
+        group = info.get("type") == adapter.U.L.entities.Chat.GROUP
+        if receipts := self.receipts.fetch(chat, info, window, bool(before), group=group):
+            history["group_reads" if group else "peer_reads"] = receipts
         if topic_mode or before:
             return window, topic_mode, history
         with self.lock:

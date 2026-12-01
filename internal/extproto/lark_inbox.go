@@ -75,6 +75,22 @@ type InboxLarkActionRequest struct {
 	Target    string `json:"target,omitempty"`
 }
 
+type LarkGroupRead struct {
+	Read   int `json:"read"`
+	Unread int `json:"unread"`
+}
+
+type LarkGroupReader struct {
+	Name   string `json:"name"`
+	Avatar string `json:"avatar,omitempty"`
+}
+
+type LarkGroupReaders struct {
+	Read   []LarkGroupReader `json:"read"`
+	Unread []LarkGroupReader `json:"unread"`
+}
+
 type InboxLarkActionResult struct {
-	Messages []Message `json:"messages,omitempty"`
+	Messages     []Message         `json:"messages,omitempty"`
+	GroupReaders *LarkGroupReaders `json:"group_readers,omitempty"`
 }

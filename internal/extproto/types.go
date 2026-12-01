@@ -324,10 +324,11 @@ type InboxRecentRequest struct {
 }
 
 type InboxHistory struct {
-	PeerReads      map[string]*bool   `json:"peer_reads,omitempty"` // native direct-chat receipts, nil when unknown
-	Next           string             `json:"next,omitempty"`
-	Read           *InboxReadBoundary `json:"read,omitempty"`
-	PreviewPending bool               `json:"preview_pending,omitempty"`
+	PeerReads      map[string]*bool          `json:"peer_reads,omitempty"`  // native direct-chat receipts, nil when unknown
+	GroupReads     map[string]*LarkGroupRead `json:"group_reads,omitempty"` // native group-chat receipts, nil when unknown
+	Next           string                    `json:"next,omitempty"`
+	Read           *InboxReadBoundary        `json:"read,omitempty"`
+	PreviewPending bool                      `json:"preview_pending,omitempty"`
 }
 
 // InboxReadBoundary is the source read watermark and badge counters in one chat stream.

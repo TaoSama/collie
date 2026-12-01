@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -19,8 +20,9 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 		return ok
 	})
 	type detail struct {
-		Msgs []InboxMsg
-		Lark *extproto.LarkInbox
+		Msgs    []InboxMsg
+		Lark    *extproto.LarkInbox
+		History *extproto.InboxHistory
 	}
 	inbox := func(id string) detail {
 		t.Helper()
@@ -74,6 +76,28 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 	if !find(g, "9002").CanRecall || find(g, "9001").CanRecall {
 		t.Fatal("only the read-back own message should be recallable")
 	}
+	if g.History == nil {
+		t.Fatal("group receipt history missing")
+	}
+	if read := g.History.GroupReads["9002"]; read == nil || read.Read != 1 || read.Unread != 1 {
+		t.Fatalf("group receipt: %+v", read)
+	}
+	roster := action(`{"id":"larkx:c_group","action":"readers","message_id":"9002"}`, 200)
+	var result extproto.InboxLarkActionResult
+	if err := json.Unmarshal(roster.Body.Bytes(), &result); err != nil || result.GroupReaders == nil {
+		t.Fatalf("reader list missing: %s (%v)", roster.Body, err)
+	}
+	readers := result.GroupReaders
+	if len(readers.Read) != 1 || len(readers.Unread) != 1 || readers.Read[0].Name == "" {
+		t.Fatalf("reader lists: %+v", readers)
+	}
+	pic, err := url.Parse(readers.Read[0].Avatar)
+	if err != nil || pic.Path != "/api/inbox/avatar" || pic.Query().Get("id") != group ||
+		pic.Query().Get("sig") != s.senderAvatarSig(group, pic.Query().Get("u")) {
+		t.Fatalf("invalid signed reader avatar: %v (%v)", pic, err)
+	}
+	action(`{"id":"larkx:c_group","action":"readers","message_id":"9001"}`, 502)
+	action(`{"id":"larkx:c_group","action":"readers","message_id":"9002","active":true}`, 400)
 	action(`{"id":"larkx:c_group","action":"recall","message_id":"out:pending"}`, 400)
 	action(`{"id":"larkx:c_group","action":"recall","message_id":"9001"}`, 502)
 	action(`{"id":"larkx:c_group","action":"recall","message_id":"9002"}`, 200)

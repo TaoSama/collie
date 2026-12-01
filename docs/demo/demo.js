@@ -634,7 +634,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
 `;
 
   // ───────────────────────────── extensions (接入, 收件箱)
-  const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.3.6", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
+  const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.4.49", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
     description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
     warning: "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
     contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text"] }, channel: { format: "markdown" } },
@@ -791,9 +791,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "r14", conv: "larkx:oc_5", at: ago(35), sender_name: "林悦", avatar: face("#be123c", "林"), text: "我测了下线上老版本也是这么算的，不影响现有下单和结算主链路。" },
     { id: "r15", conv: "larkx:oc_5", at: ago(28), sender_name: "周涛", avatar: face("#0369a1", "周"), text: "同意，先把复合索引和分页稳定性灰上去，total_count 改动单独走一个 PR。" },
     { id: "r16", conv: "larkx:oc_5", at: ago(22), sender_name: "孙凯", avatar: face("#047857", "孙"), text: "华东一区和华南一区两个 k8s 集群的副本数都确认好了，灰度开关已就绪。" },
+    { id: "receipt-full", conv: "larkx:oc_5", at: ago(21), mine: true, human: true, text: "回滚预案已确认，我会在这里同步灰度结果。" },
+    { id: "receipt-part", conv: "larkx:oc_5", at: ago(18), mine: true, human: true, text: "10% 灰度已开启，先观察 15 分钟。" },
     { id: "r17", conv: "larkx:oc_5", at: ago(15), sender_name: "赵六", avatar: face("#b45309", "赵"), text: "对，那个先不动，等这波稳定后放 v1.4.1。确认下 @你 今晚 20:00 方便一起看下吗？" },
     { id: "r18", conv: "larkx:oc_5", at: ago(7), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "灰度工单审批刚过，我把 10% 流量规则和回滚按钮都贴在值班群置顶了。" },
     { id: "r19", conv: "larkx:oc_5", at: ago(2), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。" },
+    { id: "receipt-none", conv: "larkx:oc_5", at: ago(1), mine: true, human: true, text: "我把发布记录也补到值班文档了。" },
   ];
   inboxMsgs["larkx:oc_2"] = [
     { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
@@ -829,6 +832,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "d10", conv: "larkx:oc_7", at: ago(5), sender_name: "值班助手", text: "[告警] 只读副本延迟升至 2.1 秒" },
   ];
 
+
+  const groupReaders = [
+    "林悦", "陈敏", "周涛", "孙凯", "许宁", "何晴", "江岚", "方晓",
+    "吴远", "苏禾", "梁一", "沈言", "郑澄", "唐可", "程雨",
+  ].map((name) => ({ name }));
+  const groupReads = Object.fromEntries([
+    ["receipt-full", groupReaders.length], ["receipt-part", 6], ["receipt-none", 0],
+  ].map(([id, read]) => [id, { read, unread: groupReaders.length - read }]));
 
   // ───────────────────────────── the API
   const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -1079,7 +1090,13 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!conv) return json({ error: "找不到这个会话" }, 404);
       const msgs = inboxMsgs[c.id] || [];
       if (q.get("preview") === "1") return json({ conv, msgs: c.on ? msgs.slice(-8).map(({ text }) => ({ text: text.slice(0, 320) })) : [], local_preview: true });
-      return json({ conv, msgs, outbox: {} });
+      const history = c.id === "larkx:oc_5" ? { group_reads: groupReads }
+        : c.id === "larkx:oc_2" ? { peer_reads: { "l-old-1": true, "l-old-3": false } } : undefined;
+      return json({ conv, msgs, outbox: {}, history });
+    }
+    if (p === "/api/inbox/lark-action" && method === "POST" && body.action === "readers") {
+      const counts = body.id === "larkx:oc_5" && Object.hasOwn(groupReads, body.message_id) && groupReads[body.message_id];
+      return json(counts ? { group_readers: { read: groupReaders.slice(0, counts.read), unread: groupReaders.slice(counts.read) } } : {});
     }
     if (p === "/api/inbox/reply" && method === "POST") {
       const c = inboxConvs.find((x) => x.id === body.id);
