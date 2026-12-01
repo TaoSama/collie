@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func (sp *Super) routerDir() string { return filepath.Join(sp.dir, "router") }
+func (sp *Super) routerDir() string { return canonicalPath(filepath.Join(sp.dir, "router")) }
 
 func (sp *Super) ensureRouter(ctx context.Context) {
 	if sp.s == nil || sp.s.herdr == nil {
@@ -277,10 +277,11 @@ func (sp *Super) closeStaleRouterWorkspaces(ctx context.Context) {
 		byWS[p.WorkspaceID] = append(byWS[p.WorkspaceID], p)
 	}
 	for _, ws := range cand {
-		cwd := sp.routerCwd(machineOf(ws.ID))
+		machine := machineOf(ws.ID)
+		cwd := sp.routerCwd(machine)
 		closeIt := true
 		for _, p := range byWS[ws.ID] {
-			if p.Agent != nil && (cwd == "" || deref(p.Cwd) != cwd) {
+			if p.Agent != nil && !sameRouterCwd(deref(p.Cwd), cwd, machine) {
 				closeIt = false
 				break
 			}

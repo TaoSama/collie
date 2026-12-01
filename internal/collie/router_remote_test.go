@@ -111,7 +111,7 @@ func remoteRig(t *testing.T) (sp *Super, hubDir, nodeDir string) {
 	st := &State{Settings: Settings{RouterMachine: "mac"}}
 	sp = &Super{s: &Server{herdr: h}, db: db, dir: hub, st: st}
 	sp.setRouterOn("mac", "")
-	return sp, filepath.Join(hub, "router"), filepath.Join(nodeHome, "router")
+	return sp, sp.routerDir(), nodeRouterDir()
 }
 
 type rewriteHost struct{ host string }
@@ -288,5 +288,40 @@ func TestRouterLaunchRecord(t *testing.T) {
 	sp.routerLaunched = nil
 	if got := sp.routerLaunchLocked(); got != (routerLaunch{Machine: "macmini"}) {
 		t.Fatalf("legacy value: %+v", got)
+	}
+}
+
+func TestSyncRouterResolvesSymlinkedNodeHome(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	base := t.TempDir()
+	realNodeCollie := filepath.Join(base, "data00", "home", "u", ".collie")
+	if err := os.MkdirAll(realNodeCollie, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkNodeCollie := filepath.Join(base, "home", "u", ".collie")
+	if err := os.MkdirAll(filepath.Dir(linkNodeCollie), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realNodeCollie, linkNodeCollie); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("COLLIE_HOME", linkNodeCollie)
+
+	realResolved, err := filepath.EvalSymlinks(realNodeCollie)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantDir := filepath.Join(realResolved, "router")
+
+	if err := sp.syncRouter(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sp.routerCwd("mac"); got != wantDir {
+		t.Fatalf("routerCwd(mac) = %q, want canonical %q", got, wantDir)
+	}
+	router, claude := routerName, "claude"
+	live := sp.byName([]Agent{{Name: &router, PaneID: "w1:p1@mac", Agent: &claude, Cwd: &wantDir}})
+	if live[routerName].Pane != "w1:p1@mac" {
+		t.Fatalf("byName did not match remote Router with canonical cwd: %+v", live)
 	}
 }

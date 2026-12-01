@@ -601,6 +601,82 @@ func TestCloseStaleRouterWorkspaces(t *testing.T) {
 	}
 }
 
+// When $HOME (or COLLIE_HOME) is a symlink — e.g. /home/u -> /data00/home/u on
+// devboxes — herdr reports the resolved real path for a pane's cwd. Collie must
+// still recognise its own Router in liveAgents, state, settleNameTaken, and
+// closeStaleRouterWorkspaces instead of spawning collie-2 … collie-9.
+func TestRouterMatchesSymlinkedHome(t *testing.T) {
+	base := t.TempDir()
+	realHome := filepath.Join(base, "data00", "home", "u")
+	if err := os.MkdirAll(filepath.Join(realHome, ".collie"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkHome := filepath.Join(base, "home", "u")
+	if err := os.MkdirAll(filepath.Dir(linkHome), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realHome, linkHome); err != nil {
+		t.Fatal(err)
+	}
+
+	realCollieDir, err := filepath.EvalSymlinks(filepath.Join(realHome, ".collie"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	realRouterDir := filepath.Join(realCollieDir, "router")
+
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.dir = filepath.Join(linkHome, ".collie")
+
+	// Even before the router/ folder exists, routerDir resolves the symlinked ancestor.
+	if got := sp.routerDir(); got != realRouterDir {
+		t.Fatalf("routerDir() before create = %q, want %q", got, realRouterDir)
+	}
+
+	// Simulate herdr reporting the resolved cwd for the running Router pane.
+	existing := f.add("wOwn", routerLabel, routerName, "claude", realRouterDir)
+	other := f.add("wDev", routerLabel, "other-collie", "claude", "/tmp/dev-collie/router")
+
+	live, ok := sp.liveAgents(context.Background())
+	if !ok {
+		t.Fatal("liveAgents failed")
+	}
+	if got := live[routerName]; got.Pane != existing {
+		t.Fatalf("liveAgents Router = %+v, want pane %s", got, existing)
+	}
+	st := sp.s.state(context.Background())
+	for _, a := range st.Agents {
+		if want := a.PaneID == existing; a.IsRouter != want {
+			t.Errorf("pane %s is_router = %t, want %t", a.PaneID, a.IsRouter, want)
+		}
+	}
+
+	// If a duplicate launch hits agent_name_taken, settleNameTaken keeps the
+	// existing Router and closes the duplicate instead of naming it collie-2.
+	dup := f.add("wDup", routerLabel, "", "claude", realRouterDir)
+	name, kept, err := sp.settleNameTaken(context.Background(), "", dup, "wDup", "claude", nil)
+	if err != nil || !kept || name != routerName {
+		t.Fatalf("settleNameTaken = (%q, kept=%t, err=%v), want (%q, true, nil)", name, kept, err, routerName)
+	}
+	if f.ws["wDup"] != "" {
+		t.Error("duplicate router workspace was not closed")
+	}
+	if f.ws["wOwn"] == "" {
+		t.Error("existing router workspace should have been kept")
+	}
+
+	// closeStaleRouterWorkspaces closes our symlink-resolved Router workspace,
+	// while leaving another Collie's workspace alone.
+	sp.closeStaleRouterWorkspaces(context.Background())
+	if f.ws["wOwn"] != "" {
+		t.Error("own symlink-resolved router workspace was not closed")
+	}
+	if f.ws["wDev"] == "" || f.panes[other] == nil {
+		t.Error("other-folder live router workspace should have been kept")
+	}
+}
+
 func TestInboxDraftCompletedWhilePaneWasGoneIsNotSent(t *testing.T) {
 	f := newDraftWorkerTest(t)
 	f.pane.completionSeq = 5

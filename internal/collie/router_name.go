@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"path/filepath"
 )
 
 // The Router's herdr name is routerName unless herdr would not give it that
@@ -51,11 +52,55 @@ func (sp *Super) herdrTarget(target string) string {
 	return target
 }
 
+// canonicalPath resolves symlinks in dir (falling back to the deepest existing
+// ancestor when dir has not been created yet) so Router folder comparisons
+// match the real path herdr reports for a pane's cwd (e.g. /home/u -> /data00/home/u).
+func canonicalPath(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	clean := filepath.Clean(dir)
+	if r, err := filepath.EvalSymlinks(clean); err == nil {
+		return r
+	}
+	cur := clean
+	var tail []string
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return clean
+		}
+		tail = append(tail, filepath.Base(cur))
+		cur = parent
+		if r, err := filepath.EvalSymlinks(cur); err == nil {
+			parts := make([]string, 0, len(tail)+1)
+			parts = append(parts, r)
+			for i := len(tail) - 1; i >= 0; i-- {
+				parts = append(parts, tail[i])
+			}
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+func sameRouterCwd(paneCwd, wantCwd, machine string) bool {
+	if paneCwd == "" || wantCwd == "" {
+		return false
+	}
+	if filepath.Clean(paneCwd) == filepath.Clean(wantCwd) {
+		return true
+	}
+	if machine == "" {
+		return canonicalPath(paneCwd) == canonicalPath(wantCwd)
+	}
+	return false
+}
+
 // isRouterAgent reports whether a is a live Router named name on machine in cwd.
 // Another agent (e.g. a dev Collie sharing herdr) with the same name in another
 // folder or on another computer does not match.
 func isRouterAgent(a Agent, name, machine, cwd string) bool {
-	return deref(a.Name) == name && a.Agent != nil && cwd != "" && deref(a.Cwd) == cwd && machineOf(a.PaneID) == machine
+	return deref(a.Name) == name && a.Agent != nil && machineOf(a.PaneID) == machine && sameRouterCwd(deref(a.Cwd), cwd, machine)
 }
 
 func nameTaken(err error) bool {

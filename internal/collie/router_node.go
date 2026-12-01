@@ -10,7 +10,7 @@ import (
 
 // The node side of running Collie on this computer (router_remote.go).
 
-func nodeRouterDir() string { return filepath.Join(collieDir(), "router") }
+func nodeRouterDir() string { return canonicalPath(filepath.Join(collieDir(), "router")) }
 
 // getRouterFiles is the node side of syncRouter: the folder as it is here.
 func (s *Server) getRouterFiles(w http.ResponseWriter, r *http.Request) {
