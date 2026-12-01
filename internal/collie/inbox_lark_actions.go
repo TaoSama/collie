@@ -132,7 +132,11 @@ func (s *Server) inboxLarkAction(w http.ResponseWriter, r *http.Request) {
 		if readers := res.GroupReaders; readers != nil {
 			for _, group := range [][]extproto.LarkGroupReader{readers.Read, readers.Unread} {
 				for i := range group {
-					group[i].Avatar = s.senderAvatarPath(c.ID, group[i].Avatar)
+					if strings.HasPrefix(group[i].Avatar, "https://") {
+						group[i].Avatar = s.senderAvatarPath(c.ID, group[i].Avatar)
+					} else {
+						group[i].Avatar = ""
+					}
 				}
 			}
 		}

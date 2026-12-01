@@ -142,6 +142,27 @@ class ReplyReceiptsTest(unittest.TestCase):
             self.assertEqual(fetch("31", {**info, **opts}, window, False, group=True), {})
         self.api.assert_not_called()
 
+    def test_group_read_notice_invalidates_watched_history(self):
+        chat, mid = "31", "81"
+        self.adapter.chats_now = Mock(return_value={chat: {"type": self.U.L.entities.Chat.GROUP}})
+        self.history._pull_raw = Mock(side_effect=lambda *_: ([self.raw(mid, sender="12")], {}))
+        self.api.return_value = {"readStates": {mid: {
+            "readCount": 1, "unreadCount": 1, "readUserIds": ["12"], "unreadUserIds": ["19"],
+        }}}
+        group_reads = lambda: self.history.page(chat)[1]["group_reads"]
+        self.assertEqual(group_reads(), {mid: {"read": 0, "unread": 1}})
+
+        self.api.return_value = {"readStates": {mid: {"readCount": 2, "readUserIds": ["12", "19"]}}}
+        self.assertEqual(group_reads(), {mid: {"read": 0, "unread": 1}})
+        self.assertEqual(self.api.call_count, 1)
+
+        push = self.U.gateway.resolve_type(READ_PUSH)()
+        push.pairs.add(chatId=chat, messageId=mid)
+        self.adapter._pushes._push(READ_PUSH_CMD, push.SerializeToString(), None, None)
+
+        self.assertEqual(group_reads(), {mid: {"read": 1, "unread": 0}})
+        self.assertEqual(self.api.call_count, 2)
+
     def test_group_reader_action_checks_chat_and_owner_and_reuses_profiles(self):
         group = self.U.L.entities.Chat.GROUP
         self.adapter.cache_chat_profiles = lark.Feishu.cache_chat_profiles.__get__(self.adapter)

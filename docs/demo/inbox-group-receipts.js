@@ -82,10 +82,11 @@
         const { group_readers: readers } = await action({ id, message_id: msg.id, action: "readers" });
         if (active !== request) return;
         if (!readers) throw new Error("receipt unavailable");
-        heading.textContent = title(readers.read.length, readers.unread.length);
+        const read = readers.read || [], unread = readers.unread || [];
+        heading.textContent = title(read.length, unread.length);
         content.innerHTML = `<div class="lark-receipt-columns">
-          ${column("已读", readers.read, "lark-receipt-read")}
-          ${column("未读", readers.unread, "lark-receipt-unread", readers.read.length)}
+          ${column("已读", read, "lark-receipt-read")}
+          ${column("未读", unread, "lark-receipt-unread", read.length)}
         </div>`;
       } catch (err) {
         if (active !== request) return;

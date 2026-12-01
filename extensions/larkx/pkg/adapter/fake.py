@@ -156,7 +156,7 @@ class Fake:
                     raise lark.NotSent("这条飞书消息无法查看阅读状态")
                 return {"group_readers": {
                     "read": [{"name": "示例同事", "avatar": "https://s1-imfile.feishucdn.com/example.png"}],
-                    "unread": [{"name": "示例成员"}],
+                    "unread": [{"name": "示例成员", "avatar": "http://example.invalid/avatar.png"}],
                 }}
             if action == "topic":
                 return {"messages": [m for m in self.recent(chat) if m.get("thread_id") == thread]}

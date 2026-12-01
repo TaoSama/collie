@@ -1,5 +1,6 @@
 .lark-group-receipt.lark-message-receipt {
-  place-content: center;
+  align-items: center;
+  justify-content: center;
   width: 18px;
   height: 20px;
   padding: 0;

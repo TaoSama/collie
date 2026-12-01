@@ -91,6 +91,9 @@ func testLarkInboxActions(t *testing.T, s *Server) {
 	if len(readers.Read) != 1 || len(readers.Unread) != 1 || readers.Read[0].Name == "" {
 		t.Fatalf("reader lists: %+v", readers)
 	}
+	if readers.Unread[0].Avatar != "" {
+		t.Fatalf("non-HTTPS reader avatar should be omitted: %q", readers.Unread[0].Avatar)
+	}
 	pic, err := url.Parse(readers.Read[0].Avatar)
 	if err != nil || pic.Path != "/api/inbox/avatar" || pic.Query().Get("id") != group ||
 		pic.Query().Get("sig") != s.senderAvatarSig(group, pic.Query().Get("u")) {
