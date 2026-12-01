@@ -86,7 +86,11 @@ type proc struct {
 var externalKinds = map[string]string{"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy"}
 
 func listProcs() (map[int]*proc, error) {
-	out, err := exec.Command("ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command=").Output()
+	return listProcsContext(context.Background())
+}
+
+func listProcsContext(ctx context.Context) (map[int]*proc, error) {
+	out, err := exec.CommandContext(ctx, "ps", "-axww", "-o", "pid=,ppid=,tty=,etime=,command=").Output()
 	if err != nil {
 		return nil, err
 	}
@@ -104,7 +108,7 @@ func listProcs() (map[int]*proc, error) {
 		p.name = progName(p.args)
 		ps[pid] = p
 	}
-	return ps, nil
+	return ps, sc.Err()
 }
 
 // progName is the program a command line runs; for "node …/codex.js" it is
@@ -182,6 +186,10 @@ func launchShell(ps map[int]*proc, p *proc) *proc {
 }
 
 func cwdOf(pids []int) map[int]string {
+	return cwdOfContext(context.Background(), pids)
+}
+
+func cwdOfContext(ctx context.Context, pids []int) map[int]string {
 	m := map[int]string{}
 	if runtime.GOOS == "linux" {
 		for _, pid := range pids {
@@ -198,7 +206,7 @@ func cwdOf(pids []int) map[int]string {
 	for i, p := range pids {
 		ids[i] = strconv.Itoa(p)
 	}
-	out, _ := exec.Command("lsof", "-a", "-d", "cwd", "-p", strings.Join(ids, ","), "-Fpn").Output()
+	out, _ := exec.CommandContext(ctx, "lsof", "-a", "-d", "cwd", "-p", strings.Join(ids, ","), "-Fpn").Output()
 	pid := 0
 	for _, l := range strings.Split(string(out), "\n") {
 		switch {

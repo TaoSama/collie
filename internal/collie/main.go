@@ -112,6 +112,7 @@ func serve() {
 	go sup.Run(ctx)
 	go srv.ext.Run(ctx)
 	go srv.watchEndings(ctx)
+	go srv.watchAutoArchive(ctx)
 	srv.sysmon = startSysmon(ctx, home)
 
 	hs := &http.Server{Handler: srv.Routes(), ReadHeaderTimeout: 10 * time.Second}

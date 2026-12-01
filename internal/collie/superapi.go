@@ -1041,6 +1041,7 @@ func (s *Server) superSettings(w http.ResponseWriter, r *http.Request) {
 	defer sp.mu.Unlock()
 	st := sp.st.Settings
 	st.WorkerTitle = normalizeWorkerTitle(st.WorkerTitle)
+	st.AutoArchiveHours = normalizeAutoArchiveHours(st.AutoArchiveHours)
 	writeJSON(w, 200, map[string]any{
 		"settings": st, "policies": sp.st.Policies,
 		"hook_key": s.hookKey(), "router_dir": dir, "bin": bin,
@@ -1149,6 +1150,7 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 			ns.NotifyLevel = "quiet"
 		}
 		ns.WorkerTitle = normalizeWorkerTitle(ns.WorkerTitle)
+		ns.AutoArchiveHours = normalizeAutoArchiveHours(ns.AutoArchiveHours)
 		for _, p := range []*string{&ns.RouterModel, &ns.RouterEffort, &ns.WorkerModel, &ns.WorkerEffort} {
 			if *p = strings.TrimSpace(*p); !modelNameRe.MatchString(*p) {
 				*p = ""

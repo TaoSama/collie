@@ -17,7 +17,7 @@ const groupsCode = sliceBetween("  const RECENT_N = 8;", "  function lifecycleRo
 const sideGroupsCode = sliceBetween("  function sideGroups(", "  const sideHere =");
 const renderCode = sliceBetween("  function renderSessions() {", "  // Look up the open session again");
 const loaderCode = sliceBetween("  async function loadLifecycle(group", "  async function lifecycleChanged()");
-const labelCode = sliceBetween("  const archiveLabel =", "  const historyEntry =");
+const labelCode = sliceBetween("  const autoArchiveLabel =", "  const historyEntry =");
 const clickCode = sliceBetween('  $(".side-scroll").addEventListener("click",', "  // ───────────────────────────── the app's own confirm");
 
 function createSidebarFixture(initialStore = {}, cold = {}) {

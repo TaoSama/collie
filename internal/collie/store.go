@@ -232,7 +232,9 @@ type Settings struct {
 	AskPermissions bool `json:"ask_permissions,omitempty"`
 	// What the UI calls the sessions Collie started: "" or "topic" the title
 	// the agent gave its session (default), "name" their worker name.
-	WorkerTitle string `json:"worker_title,omitempty"`
+	WorkerTitle      string `json:"worker_title,omitempty"`
+	AutoArchive      bool   `json:"auto_archive"`
+	AutoArchiveHours int    `json:"auto_archive_hours"`
 	// Extensions (extensions/README.md §4): the word that hands a message in
 	// an open conversation to its agent ("" for /ai), and the line under
 	// every answer sent back ("" for the default template).
@@ -283,7 +285,7 @@ func defaultState() *State {
 		Settings: Settings{
 			RouterKind: "claude", WorkerAgentSettings: WorkerAgentSettings{WorkerKind: "claude", WorkerCwd: "~"},
 			NotifyLevel: "quiet", StallMinutes: 12, ReplyChars: 200,
-			WorkerTitle: workerTitleTopic,
+			WorkerTitle: workerTitleTopic, AutoArchiveHours: defaultAutoArchiveHours,
 		},
 	}
 }

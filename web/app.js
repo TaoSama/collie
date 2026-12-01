@@ -5955,7 +5955,9 @@
           <label>聊天回复长度<input name="reply_chars" type="number" min="40" step="20" value="${s.reply_chars || 200}"><small>Collie 平时每条回复大约多少字（英文按词算）；你要详细时它会写长</small></label>
           <label>多久没进展算卡住<input name="stall_minutes" type="number" min="0" value="${s.stall_minutes}"><small>分钟；0 表示不检查</small></label>
           <label>Collie 派出的会话显示<select name="worker_title" data-pick="compact" data-title="Collie 派出的会话显示"><option value="topic" ${s.worker_title !== "name" ? "selected" : ""} data-sub="agent 给会话起的标题，还没有时显示名字">标题</option><option value="name" ${s.worker_title === "name" ? "selected" : ""} data-sub="Collie 派活时起的名字">名字</option></select></label>
+          <label>自动归档时长<select name="auto_archive_hours" data-pick="compact" data-title="自动归档时长">${[1, 6, 12, 24, 48, 72, 168].map((hours) => `<option value="${hours}" ${hours === (s.auto_archive_hours || 24) ? "selected" : ""}>${hours} 小时</option>`).join("")}</select></label>
         </div>
+        <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> 自动归档已停止的会话</label>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}> 跳过权限确认：Collie 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Collie、新派的 agent 生效）</label>
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> 暂停投递：事件照收，先不交给 agent</label>
       </section>
@@ -6082,6 +6084,7 @@
           rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
           notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
           ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
+          auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
         };
         await api("/api/super/settings", { body: { settings: s } });
         invalidateSuperSettings();
@@ -7315,7 +7318,9 @@
   const lifecycleCounts = { kind: null, counts: {}, request: null };
   const lifecycleID = (id) => id.startsWith("s-");
   const isArchivedHistory = (h) => !!(h?.archived_at || h?.native_at);
-  const archiveLabel = (h) => h.archived_at ? "手动归档" : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
+  const autoArchiveLabel = { task_closed: "任务完成", stopped: "停止后自动归档" };
+  const archiveLabel = (h) => h.archived_at ? (autoArchiveLabel[h.auto_reason] || "手动归档")
+    : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
     : h.stop_reason === "runtime_error" ? "异常退出" : h.owned ? "Collie 派出" : h.stopped_at ? "会话已退出" : "";
   const historyEntry = (id) => lifecycleDetail?.id === id ? lifecycleDetail
     : lifecycle.stopped.rows.find((h) => h.id === id) || lifecycle.archived.rows.find((h) => h.id === id) || hist.find((h) => h.id === id);
@@ -7397,7 +7402,7 @@
   }
   async function unarchiveLifecycle(h) {
     try {
-      if (h.native_at || (h.kind === "claude" && h.surface === "desktop")) {
+      if (!h.auto_reason && (h.native_at || (h.kind === "claude" && h.surface === "desktop"))) {
         await api(`/api/sessions/${sessionPath(h)}/unarchive`, { body: { kind: h.kind, surface: h.surface } });
       }
       await setMark(markKey(h.machine, h.kind, h.session), {
