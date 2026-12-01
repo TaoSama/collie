@@ -16,6 +16,8 @@ function sliceBetween(startMarker, endMarker) {
 const groupsCode = sliceBetween("  const RECENT_N = 8;", "  function lifecycleRow(");
 const sideGroupsCode = sliceBetween("  function sideGroups(", "  const sideHere =");
 const renderCode = sliceBetween("  function renderSessions() {", "  // Look up the open session again");
+const loaderCode = sliceBetween("  async function loadLifecycle(group", "  async function lifecycleChanged()");
+const labelCode = sliceBetween("  const archiveLabel =", "  const historyEntry =");
 const clickCode = sliceBetween('  $(".side-scroll").addEventListener("click",', "  // ───────────────────────────── the app's own confirm");
 
 function createSidebarFixture(initialStore = {}, cold = {}) {
@@ -33,13 +35,14 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     { id: "p4", kind: "", bucket: "term", rank: 4, t: 5, machine: "", cwd: "/repo/a", term: "zsh", html: "<li>term-1</li>" },
   ];
 
+  rows.push(...(cold.recent || []));
   const loads = [];
+  let poll;
   const runtime = vm.runInNewContext([
     groupsCode,
     sideGroupsCode,
     "function readOnOpen() {}",
-    "function loadVisibleLifecycle() {}",
-    "function loadLifecycle(group) { loads.push(group); }",
+    cold.api ? loaderCode : "function loadVisibleLifecycle() {}\nfunction loadLifecycle(group) { loads.push(group); }",
     "function lifecycleRow(row) { return row; }",
     "function sideRows() { return mockRows; }",
     renderCode,
@@ -50,6 +53,12 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     lifecycle: cold.pages || {},
     lifecycleCounts: cold.counts || { kind: null, counts: {} },
     loads,
+    api: cold.api,
+    AbortController, URLSearchParams,
+    document: { hidden: false },
+    setInterval: (callback) => { poll = callback; },
+    console: { warn() {} },
+    toast() {},
     AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
     store: {
       get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
@@ -117,7 +126,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     assert.equal(prevented, true);
   }
 
-  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved, elements, loads };
+  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved, elements, loads, poll: () => poll() };
 }
 
 test("status groups stay collapsible when a CLI kind filter is active", () => {
@@ -181,4 +190,79 @@ test("cold groups use independent counts and cursors without changing the CLI ch
   assert.equal(f.parseDetails()["status:stopped"].open, true);
   assert.match(f.elements["#side-groups"].innerHTML, /data-lifecycle-more="stopped"/);
   assert.doesNotMatch(f.elements["#side-groups"].innerHTML, /data-lifecycle-more="archived"/);
+});
+
+test("recent renders the same rows and order before and after opening or folding stopped", () => {
+  const recent = Array.from({length: 24}, (_, i) => ({
+    id: "old-" + i, key: "codex|session-" + i, kind: "codex", bucket: "recent",
+    rank: 10, t: 100 - i, machine: "", html: "<li>recent-" + i + "</li>",
+  }));
+  const rows = recent.slice(0, 20).map(({ id, ...row }) => ({ ...row, id: "s-" + id, html: "<li>stopped-" + id + "</li>" }));
+  const page = { rows: [], kind: null, next: "" };
+  const f = createSidebarFixture({ sideView: "status" }, {
+    recent,
+    pages: { stopped: page },
+    counts: { kind: "", counts: { stopped: 24 } },
+  });
+  const recentHTML = () => f.elements["#side-groups"].innerHTML.match(/<details[^>]+data-fold="status:recent"[\s\S]*?<\/details>/)?.[0];
+  f.renderSessions();
+  const before = recentHTML();
+  assert.match(before, /recent-0/);
+  assert.match(before, /还有 16 个/);
+  f.clickGroupSummary("status:stopped");
+  assert.equal(recentHTML(), before);
+  f.clickGroupSummary("status:stopped");
+  // The first page arrives after the user closes the group.
+  Object.assign(page, { rows, kind: "", next: "1:s-next" });
+  f.renderSessions();
+  assert.equal(recentHTML(), before);
+  f.clickGroupSummary("status:stopped");
+  assert.equal(recentHTML(), before);
+  f.clickGroupSummary("status:stopped");
+  assert.equal(recentHTML(), before);
+});
+
+test("archive discovers only while open and expanded groups survive failed filter requests", async () => {
+  const requests = [];
+  const api = (path) => new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
+  const f = createSidebarFixture({ sideView: "status" }, {
+    api,
+    pages: { stopped: { rows: [], kind: null, next: "" }, archived: { rows: [], kind: null, next: "" } },
+    counts: { kind: "", counts: { stopped: 2, archived: 0 } },
+  });
+  f.renderSessions();
+  assert.equal(f.parseDetails()["status:archived"].open, false);
+  f.poll();
+  assert.deepEqual(requests, []);
+  f.clickGroupSummary("status:stopped");
+  assert.match(requests[0].path, /group=stopped/);
+  f.poll();
+  assert.equal(requests.length, 1);
+  f.clickGroupSummary("status:archived");
+  assert.match(requests[1].path, /group=archived/);
+  f.clickKind("codex");
+  assert.equal(f.parseDetails()["status:stopped"].open, true);
+  assert.equal(f.parseDetails()["status:archived"].open, true);
+  assert.equal(requests.filter(({ path }) => path.includes("kind=codex")).length, 3);
+  for (const request of requests.splice(0)) request.reject(new Error("failed"));
+  await new Promise(setImmediate);
+  assert.equal(f.parseDetails()["status:stopped"].open, true);
+  assert.equal(f.parseDetails()["status:archived"].open, true);
+  f.poll();
+  assert.deepEqual(requests.map(({ path }) => path), ["/api/session-lifecycle?group=archived&kind=codex"]);
+  requests.shift().resolve({ sessions: [], next: "" });
+  await new Promise(setImmediate);
+  assert.equal(f.parseDetails()["status:archived"].open, true);
+  f.clickGroupSummary("status:archived");
+  assert.equal(f.parseDetails()["status:archived"], undefined);
+  const beforeFoldedPoll = requests.length;
+  f.poll();
+  assert.equal(requests.length, beforeFoldedPoll);
+});
+
+test("stopped labels preserve confirmed errors and Collie ownership", () => {
+  const label = vm.runInNewContext(labelCode + "\narchiveLabel");
+  assert.equal(label({ owned: true, stopped_at: "time" }), "Collie 派出");
+  assert.equal(label({ owned: true, stopped_at: "time", stop_reason: "runtime_error" }), "异常退出");
+  assert.equal(label({ stopped_at: "time" }), "会话已退出");
 });

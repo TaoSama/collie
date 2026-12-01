@@ -287,7 +287,6 @@ func (s *Server) listLifecycle(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
 	kind := r.URL.Query().Get("kind")
-	s.refreshNativeArchiveInventory(r.Context())
 	var stopped, archived int
 	err := s.sup.db.QueryRowContext(r.Context(), `SELECT
 		count(*) FILTER (WHERE stopped>0 AND archived=0 AND native=0),

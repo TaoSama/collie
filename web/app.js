@@ -7316,7 +7316,7 @@
   const lifecycleID = (id) => id.startsWith("s-");
   const isArchivedHistory = (h) => !!(h?.archived_at || h?.native_at);
   const archiveLabel = (h) => h.archived_at ? "手动归档" : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
-    : h.stop_reason === "runtime_error" ? "异常退出" : h.stopped_at ? "会话已退出" : "";
+    : h.stop_reason === "runtime_error" ? "异常退出" : h.owned ? "Collie 派出" : h.stopped_at ? "会话已退出" : "";
   const historyEntry = (id) => lifecycleDetail?.id === id ? lifecycleDetail
     : lifecycle.stopped.rows.find((h) => h.id === id) || lifecycle.archived.rows.find((h) => h.id === id) || hist.find((h) => h.id === id);
   async function loadLifecycleDetails(id) {
@@ -7326,7 +7326,8 @@
   async function loadLifecycle(group, more = false) {
     const page = lifecycle[group];
     const kind = sideKind;
-    if (sideView !== "status" || kind === "term" || (more && !page.next)) return;
+    if (sideView !== "status" || kind === "term" || sideFold["status:" + group] !== false) return;
+    if (more && (page.kind !== kind || !page.next)) return;
     const q = new URLSearchParams({ group });
     if (kind) q.set("kind", kind);
     if (more) q.set("before", page.next);
@@ -7336,15 +7337,14 @@
     const request = new AbortController();
     request.query = q.toString();
     page.request = request;
-    if (page.kind !== kind) {
-      page.rows = []; page.next = ""; page.kind = kind;
-    }
     try {
       const result = await api("/api/session-lifecycle?" + q, { signal: request.signal });
       if (page.request !== request) return;
       const rows = new Map((more ? page.rows : []).map((h) => [h.id, h]));
       for (const h of result.sessions || []) rows.set(h.id, h);
+      page.kind = kind;
       page.rows = [...rows.values()]; page.next = result.next || "";
+      if (group === "archived" && !more && sideKind === kind) loadLifecycleCounts();
     } catch (err) {
       if (err.name !== "AbortError" && page.request === request) toast(err.message, "attn");
     } finally {
@@ -7381,7 +7381,7 @@
     }
   }
   setInterval(() => {
-    if (!document.hidden && sideView === "status") loadVisibleLifecycle();
+    if (!document.hidden && sideView === "status" && sideFold["status:archived"] === false) loadLifecycle("archived");
   }, 20000);
   async function lifecycleChanged() {
     loadMarks();
@@ -7808,24 +7808,19 @@
       && !rows.some((r) => ["done", "going", "idle"].includes(r.bucket))));
     if (sideView === "status" && sideKind !== "term" && typeof lifecycle !== "undefined") {
       const hotKeys = new Set(all.filter((r) => r.live).map((r) => r.key));
-      const recentKeys = new Set();
       for (const [key, label] of STATUS_GROUPS) {
         const page = lifecycle[key];
-        const count = lifecycleCounts.kind === sideKind ? lifecycleCounts.counts[key] : 0;
-        if (!page || !count) continue;
+        if (!page) continue;
+        const isOpen = sideFold["status:" + key] === false;
+        // Native rows can exist before this browser has opened the archive.
+        const discoverable = key === "archived" && page.kind !== sideKind && ["", "codex", "agy"].includes(sideKind);
         const cold = (page.kind === sideKind ? page.rows : []).map(lifecycleRow)
           .filter((r) => !hotKeys.has(r.key));
-        for (const row of cold) {
-          sideByRow.set(row.id, row);
-          recentKeys.add(row.key);
-        }
+        const count = (lifecycleCounts.kind === sideKind ? lifecycleCounts.counts[key] : 0) || cold.length;
+        if (!count && !isOpen && !discoverable) continue;
+        for (const row of cold) sideByRow.set(row.id, row);
         const terminal = groups.findIndex((g) => g.key === "term");
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count });
-      }
-      const recent = groups.findIndex((g) => g.key === "recent");
-      if (recent >= 0) {
-        groups[recent].rows = groups[recent].rows.filter((r) => !recentKeys.has(r.key));
-        if (!groups[recent].rows.length) groups.splice(recent, 1);
       }
     }
     const html = groups.map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"

@@ -322,3 +322,33 @@ func TestLifecycleTracksSuccessfulArchiveWritesThroughOlderNode(t *testing.T) {
 		}
 	}
 }
+
+func TestLifecycleCountsReadOnlyTheHubCatalog(t *testing.T) {
+	s := lifecycleFixture(t)
+	const id = "38d7f3d4-6dda-405f-9712-31eaed874f33"
+	archiveDir := filepath.Join(s.codexHome(), "archived_sessions")
+	if err := os.MkdirAll(archiveDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(archiveDir, "rollout-2026-10-30T15-01-03-"+id+".jsonl"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	archiveCount := func() int {
+		t.Helper()
+		w := httptest.NewRecorder()
+		s.lifecycleCounts(w, httptest.NewRequest(http.MethodGet, sessionLifecyclePath+"/counts?kind=codex", nil))
+		var result map[string]int
+		if err := json.Unmarshal(w.Body.Bytes(), &result); w.Code != http.StatusOK || err != nil {
+			t.Fatalf("counts: %d %s: %v", w.Code, w.Body.String(), err)
+		}
+		return result["archived"]
+	}
+	lifecyclePage(t, s, "stopped", "codex", "")
+	if got := archiveCount(); got != 0 {
+		t.Fatalf("counts or stopped list enumerated native archives: %d", got)
+	}
+	rows, _ := lifecyclePage(t, s, "archived", "codex", "")
+	if got := archiveCount(); len(rows) != 1 || rows[0].Session != id || got != 1 {
+		t.Fatalf("archive list did not refresh the Hub catalog: rows=%+v count=%d", rows, got)
+	}
+}
