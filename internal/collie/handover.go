@@ -108,7 +108,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		return
 	}
 	if target != nil && (a.Pane != target.pane || a.Session != target.session || !sp.routerSwitchSourceLocked(*target)) {
-		sp.cancelAgentSwitchLocked("原会话或运行电脑的设置已变更，请重新选择 Agent。")
+		sp.cancelAgentSwitchLocked("原会话或启动设置已变更，请重试。")
 		sp.mu.Unlock()
 		return
 	}
@@ -198,6 +198,7 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 			sp.cancelAgentSwitchLocked("无法把交接请求送到原会话，请查看终端后重试。")
 		} else {
 			sp.handover = nil
+			sp.changed()
 		}
 		sp.mu.Unlock()
 		return
@@ -277,7 +278,7 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if !sp.routerSwitchSourceLocked(target) {
-		return errors.New("启动设置已变更，请重新选择 Agent")
+		return errors.New("启动设置已变更，请重试")
 	}
 	sp.selectAgentLocked(target)
 	sp.routerSwitch = nil

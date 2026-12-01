@@ -96,7 +96,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
 	case !sp.routerSwitchSourceLocked(target):
-		fail(http.StatusConflict, "运行电脑的设置刚改过，请重新选择 Agent")
+		fail(http.StatusConflict, "启动设置已变更，请重试")
 		return
 	case alive && (a.Session == "" || (a.Status != "idle" && a.Status != "done") || !sp.routerAskedAt.IsZero()):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
@@ -174,7 +174,7 @@ func (sp *Super) selectAgentLocked(target routerSelection) {
 
 func (sp *Super) cancelAgentSwitchLocked(reason string) {
 	action := "未切换 Agent。"
-	if sp.routerSwitch.restart {
+	if sp.routerSwitch != nil && sp.routerSwitch.restart {
 		action = "未重启 Collie。"
 	}
 	sp.handover = nil

@@ -28,6 +28,28 @@ func isolateHistory(t *testing.T) {
 	})
 }
 
+func TestAutomaticHandoverPromptFailureNotifiesSubscribers(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.RotatePct = 1
+	pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+	appendFile(t, filepath.Join(sp.s.home, ".claude", "projects", "router", "old-session.jsonl"),
+		claudeUsageLine("message", time.Now().Format(time.RFC3339Nano), 2000000, 0, 0, 0))
+	f.promptError = &HerdrError{Code: "agent_blocked", Message: "test prompt rejected"}
+	updates := make(chan struct{}, 2)
+	sp.subs[updates] = true
+
+	sp.checkHandover(context.Background(), map[string]liveAgent{
+		routerName: {Pane: pane, Kind: "claude", Status: "idle", Session: "old-session"},
+	}, map[string]bool{"": true}, false)
+
+	if f.count("agent.prompt") != 1 || sp.handover != nil || len(updates) != 2 {
+		t.Fatalf("expected start and failure notifications; prompts=%d handover=%+v updates=%d",
+			f.count("agent.prompt"), sp.handover, len(updates))
+	}
+}
+
 func TestFinishHandoverLinksHistory(t *testing.T) {
 	isolateHistory(t)
 	dir := t.TempDir()

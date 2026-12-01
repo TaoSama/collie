@@ -1493,7 +1493,9 @@
   async function renderRouterModel(r) {
     const el = $("#router-model");
     lastRouter = r;
-    $("#router-apply").hidden = !r.pending;
+    const apply = $("#router-apply");
+    apply.hidden = !r.pending;
+    apply.disabled = !!(r.switch_to || r.handover);
     const key = [r.kind, r.model, r.effort, r.machine, r.alias, modelGen].join("|");
     if (el._key === key) return;
     el._key = key;
