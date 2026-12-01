@@ -851,7 +851,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 }
 :is(#v-collie, #run-view) a.re[href]:hover { color: var(--t-secondary); border-left-color: var(--fg-3); }
 :is(#v-collie, #run-view) .msg.user a.re[href]:hover { color: var(--user-fg); border-left-color: var(--user-fg); }
-:is(#v-collie, #run-view) .msg.flash { animation: flash 1.5s ease-out; }
+#v-collie .event.flash, :is(#v-collie, #run-view) .msg.flash { animation: flash 1.5s ease-out; }
 :is(#v-collie, #run-view) .say .msg.flash { border-radius: calc(8px * var(--round)); animation: flash-collie 1.5s ease-out; }
 @keyframes flash {
   0%, 28% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 42%, transparent); }
@@ -868,7 +868,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(#v-collie, #run-view) .msg.flash, :is(#v-collie, #run-view) .say .msg.flash { animation-duration: .8s; }
+  #v-collie .event.flash, :is(#v-collie, #run-view) .msg.flash, :is(#v-collie, #run-view) .say .msg.flash { animation-duration: .8s; }
 }
 /* Under a run's latest message: how many replies, opening the run beside. */
 .run-more { display: inline-flex; align-items: center; gap: 4px; margin: 6px 0 0 -6px; padding: 3px 6px 3px 4px; border: 0; border-radius: calc(6px * var(--round));

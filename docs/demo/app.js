@@ -1220,6 +1220,7 @@
     if (a && a.getAttribute("href") === location.hash) e.preventDefault();
   });
 
+  const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
   function route() {
     if ($("#app").hidden) return;
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
@@ -1235,12 +1236,13 @@
       h = narrow() ? "#/" : "#/collie";
     }
     let next = null, id = null;
+    const entry = collieEntryLink.exec(h);
     if (h.startsWith("#/d/")) { openDecision(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
-    else if (h === "#/collie") next = "collie";
+    else if (h === "#/collie" || entry) { next = "collie"; id = entry?.[1] || null; }
     else if (h === "#/auto") next = "auto";
     else if (inboxLink(h)) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
@@ -1262,7 +1264,7 @@
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
-    if (!sharing && next && next !== "file") store.set("last", h);
+    if (!sharing && next && next !== "file") store.set("last", entry ? "#/collie" : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) store.set("share-recent", h);
     if (decidedAt && (decidedAt.view !== next || decidedAt.id !== id)) hideDecided();
     if (next === view && id === (next === "ext" ? extCur : current)) {
@@ -1325,13 +1327,17 @@
     if (next === "collie") {
       prefetchTasks();
       superRead.reopen();
-      if (superRead.read) openSuperRead(saved);
+      if (id) {
+        readOpenPending = false;
+        renderSuper({ force: true });
+      } else if (superRead.read) openSuperRead(saved);
       else {
         readOpenPending = true;
         if (saved && !saved.atBottom) renderSuper({ force: true, restore: saved });
         else renderSuper({ force: true, scrollBottom: true });
       }
       syncRun();
+      if (id) jumpToEntry(id);
       renderTarget(true);
       if (!narrow() && ($("#super-search")?.hidden ?? true)) $("#super-input").focus({ preventScroll: true });
     }
@@ -1867,13 +1873,14 @@
     const sr = sc.getBoundingClientRect(), mr = m.getBoundingClientRect();
     return Math.max(0, Math.min(sc.scrollHeight - sc.clientHeight, sc.scrollTop + (mr.top - sr.top) - Math.max(24, (sc.clientHeight - mr.height) / 2)));
   }
+  const chatEntrySelector = (id) => `:is(.msg, .event)[data-id="${CSS.escape(id)}"]`;
   async function jumpToEntry(id) {
     if (!id) return;
     const seq = ++jumpSeq;
     activeCollieRestore = null;
     pendingOpen = false;
     renderPendingBar();
-    const sel = `#v-collie .msg[data-id="${CSS.escape(id)}"]`;
+    const sel = `#super-thread ${chatEntrySelector(id)}`;
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => runs.folded.has(id) || (!!runOpen && runs.member.get(id) === runOpen.root);
     if (inRun()) { openRun(runs.member.get(id), id); return; }
@@ -3048,16 +3055,17 @@
           const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = receiptHTML(e);
+          const anchor = `data-id="${esc(e.id)}"`;
           if (e === routerError || receipt) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
             if (e === routerError) {
               recoveryShown = true;
-              html += `<div class="event error">${contents}<div>${topic}${workerState}${receipt}${routerRecoveryActions(true)}</div></div>`;
+              html += `<div class="event error" ${anchor}>${contents}<div>${topic}${workerState}${receipt}${routerRecoveryActions(true)}</div></div>`;
             } else {
-              html += `<div class="event has-receipt">${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
+              html += `<div class="event has-receipt" ${anchor}>${contents}<div class="event-delivery">${topic}${workerState}${receipt}</div></div>`;
             }
           } else {
-            html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}">${contents}${text}${workerState}</${tag.split(" ")[0]}>`;
+            html += `<${tag} class="event ${e.tone === "error" ? "error" : ""}" ${anchor}>${contents}${text}${workerState}</${tag.split(" ")[0]}>`;
           }
         }
       }
@@ -3090,10 +3098,10 @@
       window.collieRichText.replaceThread(box, html);
       for (const x of box.querySelectorAll(".ask[data-pane]")) if (had.has(x.dataset.pane)) x.classList.add("still");
       const flashing = flashEntry.until > Date.now() ? flashEntry.id : "";
-      for (const msg of box.querySelectorAll(".msg.flash")) {
+      for (const msg of box.querySelectorAll(":is(.msg, .event).flash")) {
         if (msg.dataset.id !== flashing) msg.classList.remove("flash");
       }
-      if (flashing) box.querySelector(`.msg[data-id="${CSS.escape(flashing)}"]`)?.classList.add("flash");
+      if (flashing) box.querySelector(chatEntrySelector(flashing))?.classList.add("flash");
     } else if (!busyChanged && !crewChanged) {
       return;
     }
@@ -13972,7 +13980,7 @@
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
     if (signing !== signOutVersion) return;
-    const fromSnap = !draftsSignedOut && !t && !code && loadSnap();
+    const fromSnap = !draftsSignedOut && !t && !code && !collieEntryLink.test(location.hash) && loadSnap();
     hubsLoaded = loadHubs();
     if (fromSnap) showApp();
     const launchRead = superRead.read, launchPlacement = readPlacement, launchJump = jumpSeq;

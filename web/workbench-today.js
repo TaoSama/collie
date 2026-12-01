@@ -65,7 +65,7 @@
           });
         }
       } else if (entry.role === "event" && entry.tone === "error") {
-        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie", suggestion: "从对话查看异常记录", action: "查看" });
+        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: "从对话查看异常记录", action: "查看" });
       }
     }
     for (const timer of timers) {

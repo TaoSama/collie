@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const link = app.match(/^  const collieEntryLink = .*$/m)[0];
 const begin = app.indexOf("  async function boot()");
 const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
@@ -35,7 +36,7 @@ function startup(hash, fromSnap = false) {
     clearInterval() {}, setInterval() {}, loadHistory() {}, offerLocalApp() {}, syncPush() {},
     setTimeout() {}, saveSnap() {},
   };
-  const result = vm.runInNewContext(app.slice(begin, end) + "\nboot();", context);
+  const result = vm.runInNewContext(link + "\n" + app.slice(begin, end) + "\nboot();", context);
   return { appNode, requests, receiveState, result, waitForPaint, context };
 }
 
@@ -81,6 +82,16 @@ test("a warm open keeps the regular chat window when refreshing its snapshot", a
   assert.ok(!run.requests.includes("/api/super?workers=summary&startup=1"));
   run.receiveState({});
   await run.result;
+});
+
+test("a chat entry link waits for live history even with a cached snapshot", async () => {
+  const run = startup("#/collie?entry=e42", true);
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, true);
+  assert.ok(run.requests.includes("/api/super?workers=summary"));
+  run.receiveState({});
+  await run.result;
+  assert.equal(run.appNode.hidden, false);
 });
 
 test("the terminal script is shared across callers and can be retried after failure", async () => {
