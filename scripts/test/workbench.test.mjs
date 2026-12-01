@@ -81,6 +81,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
   const calls = [];
   let wb;
   wb = mctx.window.collieWorkbench.mount({
+    narrowViewport: { addEventListener() {} },
     api: async () => ({
       groups: [{ id: "life", title: "生活" }],
       modules: [{ id: "books", title: "读书", group: "life", kind: "web", url: "https://example.com", embed: "tab", share: "off" }],
@@ -321,6 +322,7 @@ test("workbench separates domain overview from module settings and keeps all con
   let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Collie" }];
   let convs = [{ unread: 5 }, { unread: 1 }];
   const wb = mctx.window.collieWorkbench.mount({
+    narrowViewport: { addEventListener() {} },
     api: async () => ({
       groups,
       modules: [

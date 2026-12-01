@@ -14,7 +14,7 @@
     return options.filter(([, at]) => at > now.getTime());
   }
 
-  function mount({ api, $, esc, toast, ask, busy, storage, item, module, read, send, confirm, active, goHome, refresh }) {
+  function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, item, module, read, send, confirm, active, goHome, refresh }) {
     let records = storage.read() || {}, snoozing = "", assisting, sending = false;
     const delegating = new Set();
     const assistant = () => $("#wb-assistant");
@@ -88,39 +88,80 @@
       setReview(snoozing, { at, state: "snoozed" }, `${dates.format(at)} 再显示`);
     }
 
-    async function openAssistant() {
+    const questionField = () => $("#wb-assistant-question");
+    const currentRequest = (request) => assisting === request && assistant().open && module()?.id === request.id;
+
+    function showAssistant() {
+      if (viewport.matches) assistant().showModal();
+      else {
+        assistant().show();
+        questionField().focus({ preventScroll: true });
+      }
+    }
+
+    function closeAssistant() {
+      assisting?.controller.abort();
+      assisting = null;
+      if (assistant().open) assistant().close();
+    }
+
+    async function openAssistant(prefill = "") {
       const current = module();
       const dialog = assistant();
-      if (!current || dialog.open) return;
-      const request = { id: current.id };
+      if (!current) return;
+      if (dialog.open) {
+        if (prefill) questionField().value = prefill;
+        questionField().focus({ preventScroll: true });
+        return;
+      }
+      assisting?.controller.abort();
+      const request = { id: current.id, controller: new AbortController() };
       assisting = request;
+      $("#wb-assistant-title").innerHTML = ico("sparkles") + "本页助手";
+      $("#wb-assistant-close").innerHTML = ico("x");
+      $("#wb-assistant-send").innerHTML = ico("send");
       $("#wb-assistant-source").textContent = current.title;
-      $("#wb-assistant-question").value = "";
+      $("#wb-assistant-sharing").textContent = ["给 Agent · " + share[current.share], current.sensitive ? "敏感模块" : ""].filter(Boolean).join(" · ");
+      $("#wb-assistant-time").hidden = $("#wb-assistant-sent").hidden = true;
+      $("#wb-assistant-suggestion").textContent = `总结一下${current.title}`;
+      questionField().value = prefill;
       $("#wb-assistant-preview").textContent = "正在读取模块摘要…";
       $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = true;
-      dialog.showModal();
+      showAssistant();
       try {
-        request.text = window.collieWorkbenchText.preview(await read(current.id));
-        if (assisting !== request || !dialog.open) return;
+        const data = await read(current.id, request.controller.signal);
+        if (!currentRequest(request)) return;
+        request.text = window.collieWorkbenchText.preview(data.summary ?? data.text);
         $("#wb-assistant-preview").textContent = request.text || "模块没有返回可读摘要";
         $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = !request.text;
+        const stamp = $("#wb-assistant-time");
+        const time = stamp.querySelector("time");
+        const at = new Date(data.data_at || data.read_at || Date.now());
+        time.dateTime = at.toISOString();
+        time.textContent = (data.data_at ? "数据时间 " : "读取于 ") + dates.format(at);
+        stamp.hidden = false;
       } catch (err) {
-        if (assisting === request && dialog.open) $("#wb-assistant-preview").textContent = err.message;
+        if (currentRequest(request)) $("#wb-assistant-preview").textContent = err.message;
       }
     }
 
     async function submitAssistant(event) {
       event.preventDefault();
       const request = assisting;
-      const question = $("#wb-assistant-question").value.trim();
-      if (!request?.text || !question || module()?.id !== request.id) return;
+      const question = questionField().value.trim();
+      if (!request?.text || !question || !currentRequest(request)) return;
       const button = $("#wb-assistant-send");
       if (button.disabled || sending) return;
       sending = true;
       busy(button, true);
       try {
         await send(module(), request.text, question);
-        if (assisting === request && assistant().open) assistant().close();
+        if (currentRequest(request)) {
+          $("#wb-assistant-sent-question").textContent = question;
+          $("#wb-assistant-sent").hidden = false;
+          if (questionField().value.trim() === question) questionField().value = "";
+          $(".wb-assistant-body").scrollTop = 0;
+        }
         toast("已发给 Collie");
       } catch (err) { toast(err.message, "attn"); }
       finally { sending = false; busy(button, false); }
@@ -131,7 +172,7 @@
       if (!current || sending) return;
       sending = true;
       try {
-        const text = await read(current.id);
+        const { text } = await read(current.id);
         if (module() !== current) return;
         if (current.kind === "extension" && !(await confirm("发送摘要给 Collie？", text, "发送摘要"))) return;
         if (module() !== current) return;
@@ -141,17 +182,38 @@
     }
 
     snooze().addEventListener("click", chooseSnooze);
-    $("#wb-assistant-close").addEventListener("click", () => assistant().close());
+    $("#wb-assistant-close").addEventListener("click", closeAssistant);
+    questionField().addEventListener("keydown", (e) => {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      if (!$("#wb-assistant-send").disabled) e.currentTarget.form.requestSubmit();
+    });
+    $("#wb-assistant-suggestion").addEventListener("click", (e) => {
+      questionField().value = e.currentTarget.textContent;
+      questionField().focus({ preventScroll: true });
+    });
     $("#wb-assistant-share").addEventListener("click", () => {
       if (sending) return;
-      assistant().close();
+      closeAssistant();
       sendCurrent().catch((err) => toast(err.message, "attn"));
     });
+    $("#v-wb").addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.defaultPrevented || !assistant().open || $("dialog:modal")) return;
+      e.preventDefault();
+      closeAssistant();
+    });
+    assistant().addEventListener("click", (e) => {
+      if (e.target === assistant() && viewport.matches) closeAssistant();
+    });
+    assistant().addEventListener("close", () => { if (!assistant().open) closeAssistant(); });
     assistant().addEventListener("submit", submitAssistant);
+    viewport.addEventListener("change", () => {
+      if (assistant().open) { assistant().close(); showAssistant(); }
+    });
     return { state, handleReview, openAssistant, sendCurrent, close() {
-      assisting = null;
+      closeAssistant();
       snoozing = "";
-      for (const dialog of [assistant(), snooze()]) if (dialog.open) dialog.close();
+      if (snooze().open) snooze().close();
     } };
   }
   function bindSearch(switcher) {

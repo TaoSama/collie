@@ -1160,7 +1160,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/wb/probe") return json({ embed: "tab", reason: "演示里不检测网站" });
     if (p.startsWith("/api/super/wb/read/")) {
       const m = wb.modules.find((x) => x.id === decodeURIComponent(p.slice("/api/super/wb/read/".length)));
-      return json({ id: m?.id, title: m?.title, text: m?.extension === wbFixture.key ? "（示意数据）样例项摘要。" : `# 工作台 · ${m?.title}\n\n（演示数据）最近一周读完 2 本，在读 1 本。` });
+      const summary = m?.extension === wbFixture.key ? "（示意数据）样例项摘要。" : "（演示数据）最近一周读完 2 本，在读 1 本。";
+      const text = m?.extension === wbFixture.key ? summary : `# 工作台 · ${m?.title}\n\n${summary}`;
+      return json({ id: m?.id, title: m?.title, text, summary, read_at: new Date().toISOString() });
     }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });

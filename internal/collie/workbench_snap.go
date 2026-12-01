@@ -135,7 +135,7 @@ func (wb *workbench) due(now time.Time) []WBModule {
 // snapshot reads module m and writes today's file, unless the content is
 // what the last one holds (its heading only says when it was read).
 func (wb *workbench) snapshot(ctx context.Context, m WBModule, now time.Time) error {
-	var head, body string
+	var result wbReadResult
 	var err error
 	var target wbExtensionTarget
 	if m.Kind == wbKindExtension {
@@ -143,9 +143,9 @@ func (wb *workbench) snapshot(ctx context.Context, m WBModule, now time.Time) er
 		if target.run == nil || !wb.ext.featureOn(featureWorkbench) {
 			return nil
 		}
-		head, body, err = target.read(ctx, m, "snapshot")
+		result, err = target.read(ctx, m, "snapshot")
 	} else {
-		head, body, err = wb.read(ctx, m)
+		result, err = wb.read(ctx, m)
 	}
 	if err != nil {
 		return err
@@ -160,7 +160,7 @@ func (wb *workbench) snapshot(ctx context.Context, m WBModule, now time.Time) er
 		}
 	}
 	if last, _ := wb.latestSnap(m.ID); last != "" {
-		if old, err := os.ReadFile(last); err == nil && bytes.HasSuffix(old, []byte(body)) {
+		if old, err := os.ReadFile(last); err == nil && bytes.HasSuffix(old, []byte(result.body)) {
 			return nil
 		}
 	}
@@ -168,7 +168,7 @@ func (wb *workbench) snapshot(ctx context.Context, m WBModule, now time.Time) er
 		return err
 	}
 	path := filepath.Join(wb.modDir(m.ID), now.Format(wbDateLayout)+".md")
-	if err := os.WriteFile(path, []byte(head+body), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(result.head+result.body), 0o600); err != nil {
 		return err
 	}
 	return os.Chtimes(path, now, now)
