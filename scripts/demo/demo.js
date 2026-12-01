@@ -867,7 +867,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const row = demoArchives.get(id);
         const status = row?.status === "offline" ? "offline" : row?.occupied ? "occupied" : "deleted";
         if (status === "deleted") demoArchives.delete(id);
-        controller.enqueue(encoder.encode(JSON.stringify({ progress: { id, status, bytes: row?.bytes } }) + "\n"));
+        controller.enqueue(encoder.encode(JSON.stringify({ progress: {
+          id, status, bytes: row?.bytes, session: row?.session, kind: row?.kind, machine: row?.machine,
+        } }) + "\n"));
       },
     }), { headers: { "Content-Type": "application/x-ndjson" } });
   }

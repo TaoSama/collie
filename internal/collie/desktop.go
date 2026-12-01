@@ -536,6 +536,10 @@ func readClaudeCLIMeta(path string, mod time.Time, size int64) claudeCLIMeta {
 // codexStateDB is the newest of the App's state databases (its number goes up with its schema).
 func (s *Server) codexStateDB() string {
 	paths, _ := filepath.Glob(filepath.Join(s.codexHome(), "state_*.sqlite"))
+	return newestCodexStateDB(paths)
+}
+
+func newestCodexStateDB(paths []string) string {
 	best, bestN := "", -1
 	for _, p := range paths {
 		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), "state_"), ".sqlite"))
@@ -954,7 +958,7 @@ func sqlTime(v any) time.Time {
 }
 
 // leadingTag is a block of context a tool put before the message itself
-// (<session-demo-context>…</session-demo-context> and the like).
+// as an XML-style tag.
 var leadingTag = regexp.MustCompile(`(?s)^\s*<([A-Za-z][\w:-]*)[^>]*>.*?</([A-Za-z][\w:-]*)>`)
 
 // messageTitle is a conversation's title as one short line, without the context
@@ -986,9 +990,8 @@ func isCodexApp(app string) bool { return app == appCodex || app == appCodexRemo
 // codexClient names what started a "vscode" thread: the Codex App, or another
 // program driving Codex's app-server.
 func codexClient(originator, cwd string) string {
-	// The Mac's shared Codex service stamps every thread it runs with the
-	// program that started the service, so "legacy-client" says nothing about who
-	// asked: these are the App's.
+	// The shared Codex service stamps threads with the program that started
+	// it. Keep mapping this legacy originator value to the Codex App.
 	if originator == "legacy-client" {
 		originator = ""
 	}

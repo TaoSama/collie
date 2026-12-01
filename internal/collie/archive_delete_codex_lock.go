@@ -24,7 +24,10 @@ func acquireCodexArchiveWriter(root *os.Root, id string) (func(), error) {
 	}
 	if err := syscall.Flock(int(coord.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
 		closeCodexFile(coord)
-		return nil, errors.New("Codex 正在更新会话锁，请重试")
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, archiveUserError("Codex 正在更新会话锁，请重试")
+		}
+		return nil, err
 	}
 	writerName := id + ".lock"
 	writer, err := openCodexDeleteLock(root, writerName)

@@ -84,3 +84,37 @@ test("sidebar view filter omits the archived view and resets stored archive view
   assert.doesNotMatch(app, /\["archive",\s*"已归档"\]/);
   assert.doesNotMatch(app, /侧栏「已归档」/);
 });
+
+test("permanent deletion removes cached recent rows and discards older list responses", async () => {
+  const target = { id: "claude-node@mac", machine: "mac", kind: "claude", session: "session" };
+  const sibling = { id: "same-id-home", machine: "", kind: "claude", session: "session" };
+  const ended = { ...target, id: "recent-archive" };
+  const pending = new Map();
+  const api = (path) => new Promise((resolve) => pending.set(path, resolve));
+  const runtime = vm.runInNewContext([
+    app.slice(app.indexOf("  let ext ="), app.indexOf("  // The same list from every other hub")),
+    "let hist = [ended, sibling]; ext = [target, sibling];",
+    "let lifecycle = { archived: { rows: [{id: 's-archive'}] } };",
+    "let lifecycleCounts = {};",
+    app.slice(app.indexOf("  async function loadHistory()"), app.indexOf("  const ago =")),
+    app.slice(app.indexOf("  const machineParts ="), app.indexOf("  async function loadMarks()")),
+    app.slice(app.indexOf("  let archiveDeleteDialog;"), app.indexOf("  // ───────────────────────────── a session's menu")),
+    "({ loadExternal, loadHistory, deleteArchivedSession, rows: () => [ext, hist, lifecycle.archived.rows] })",
+  ].join("\n"), {
+    target, sibling, ended, api, document: { hidden: false }, view: "collie",
+    fromHubs: async () => [], renderExt() {}, renderHist() {}, renderSuper() {},
+    ask() {}, busy() {}, esc: String, machineName: String, AGENT_LABEL: {},
+    loadMarks() {}, loadVisibleLifecycle() {}, renderSessions() {}, shortKind: String,
+    collieArchiveDelete: ({ deleted }) => deleted,
+  });
+  const external = runtime.loadExternal();
+  const history = runtime.loadHistory();
+  runtime.deleteArchivedSession({ ...target, id: "s-archive" });
+  pending.get("/api/external")({ sessions: [target, sibling] });
+  pending.get("/api/history")({ sessions: [ended, sibling] });
+  await Promise.all([external, history]);
+  const [extRows, recent, archives] = runtime.rows();
+  assert.deepEqual(Array.from(extRows), [sibling]);
+  assert.deepEqual(Array.from(recent), [sibling]);
+  assert.equal(archives.length, 0);
+});

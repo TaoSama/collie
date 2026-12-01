@@ -247,6 +247,11 @@ func (file *claudeDeleteFile) remove() error {
 	return file.root.Remove(file.name)
 }
 
+func claudeDesktopProcess(p *proc) bool {
+	command := strings.Join(p.args, " ")
+	return strings.Contains(command, "/Claude.app/Contents/") || strings.Contains(command, "/Claude-3p.app/Contents/")
+}
+
 func (s *Server) checkClaudeArchiveWriter(ctx context.Context, config, id string, desktop bool) error {
 	if s.claudeSessionLive(id, config) {
 		return errArchiveOccupied
@@ -257,8 +262,7 @@ func (s *Server) checkClaudeArchiveWriter(ctx context.Context, config, id string
 	}
 	regs := claudeProcessRegistrations(ps, s.claudeRegsIn(s.claudeConfigDirs(config)...))
 	for pid, p := range ps {
-		program := p.args[progIndex(p.args)]
-		if desktop && (strings.Contains(program, "/Claude.app/Contents/") || strings.Contains(program, "/Claude-3p.app/Contents/")) {
+		if desktop && claudeDesktopProcess(p) {
 			return errArchiveOccupied
 		}
 		if p.name != "claude" {

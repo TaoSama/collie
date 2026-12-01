@@ -550,6 +550,22 @@ func (r *remoteLists) get(machine string) ([]*External, bool) {
 	return c.list, time.Since(c.at) < remoteFresh || c.busy
 }
 
+// Replace the snapshot so a refresh started before the deletion cannot
+// republish the old row. Keep the other sessions visible while it refreshes.
+func (r *remoteLists) dropSession(machine, kind, session string) {
+	r.Lock()
+	defer r.Unlock()
+	if c := r.m[machine]; c != nil {
+		list := make([]*External, 0, len(c.list))
+		for _, row := range c.list {
+			if row.Session != session || externalKinds[row.Kind] != kind {
+				list = append(list, row)
+			}
+		}
+		r.m[machine] = &remoteList{at: c.at, list: list}
+	}
+}
+
 // refreshRemoteExternal asks a computer for its sessions and keeps the answer.
 func (s *Server) refreshRemoteExternal(m Machine) []*External {
 	r := remoteExternal
@@ -568,11 +584,14 @@ func (s *Server) refreshRemoteExternal(m Machine) []*External {
 	r.Unlock()
 	list := s.fetchRemoteExternal(m)
 	r.Lock()
+	defer r.Unlock()
+	if current := r.m[m.ID]; current != c {
+		return current.list
+	}
 	c.busy = false
 	if list != nil {
 		c.at, c.list = time.Now(), list
 	}
-	r.Unlock()
 	return list
 }
 

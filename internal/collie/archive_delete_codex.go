@@ -30,8 +30,32 @@ type codexArchiveRollout struct {
 }
 
 func (s *Server) archivedCodexSize(ctx context.Context, target sessionLifecycle) (int64, error) {
-	files, err := s.codexArchivedFiles(ctx, target)
+	root, configuredHome, err := openCodexArchiveRoot(s.codexHome())
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	files, err := codexArchivedFiles(ctx, root, configuredHome, target)
 	return files.bytes, err
+}
+
+func openCodexArchiveRoot(home string) (*os.Root, string, error) {
+	configuredHome, err := filepath.Abs(home)
+	if err != nil {
+		return nil, "", err
+	}
+	resolvedHome, err := filepath.EvalSymlinks(configuredHome)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(resolvedHome)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := checkCodexArchiveRoot(root); err != nil {
+		return nil, "", errors.Join(err, root.Close())
+	}
+	return root, configuredHome, nil
 }
 
 func (s *Server) deleteArchivedCodex(ctx context.Context, target sessionLifecycle) error {
@@ -55,7 +79,7 @@ func (s *Server) deleteArchivedCodex(ctx context.Context, target sessionLifecycl
 			return errArchiveOccupied
 		}
 	}
-	root, err := os.OpenRoot(s.codexHome())
+	root, configuredHome, err := openCodexArchiveRoot(s.codexHome())
 	if err != nil {
 		return err
 	}
@@ -68,7 +92,7 @@ func (s *Server) deleteArchivedCodex(ctx context.Context, target sessionLifecycl
 
 	// Native delete may cascade into spawned threads. Hold the same writer
 	// lock as Codex while confirming eligibility and deleting this ID only.
-	files, err := s.codexArchivedFiles(ctx, target)
+	files, err := codexArchivedFiles(ctx, root, configuredHome, target)
 	if err != nil {
 		return err
 	}
@@ -78,7 +102,7 @@ func (s *Server) deleteArchivedCodex(ctx context.Context, target sessionLifecycl
 	if err := checkCodexArchiveReferences(ctx, root, id, files.paths); err != nil {
 		return err
 	}
-	if err := s.deleteCodexArchiveIndex(ctx, root, id, files, func() error {
+	if err := deleteCodexArchiveIndex(ctx, root, id, files, func() error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -101,7 +125,7 @@ func (s *Server) deleteArchivedCodex(ctx context.Context, target sessionLifecycl
 	}); err != nil {
 		return err
 	}
-	remaining, err := s.codexArchivedFiles(ctx, target)
+	remaining, err := codexArchivedFiles(ctx, root, configuredHome, target)
 	if err != nil {
 		return err
 	}
@@ -119,40 +143,34 @@ func validCodexDeleteID(id string) bool {
 	return err == nil && strings.EqualFold(parsed.String(), id)
 }
 
-func (s *Server) codexArchivedFiles(ctx context.Context, target sessionLifecycle) (codexArchiveFiles, error) {
+func codexArchivedFiles(ctx context.Context, root *os.Root, configuredHome string, target sessionLifecycle) (codexArchiveFiles, error) {
 	var files codexArchiveFiles
 	id := target.Session
 	if !validCodexDeleteID(id) {
 		return files, errArchiveIdentity
 	}
-	root, err := os.OpenRoot(s.codexHome())
-	if err != nil {
-		return files, err
-	}
-	defer root.Close()
-
 	// Collie can automatically archive a stopped CLI thread without
 	// moving it into the native archive directory.
 	localOnly := target.AutoReason != "" && !target.StoppedAt.IsZero() && !target.ArchivedAt.IsZero() && target.NativeAt.IsZero()
-	path := ""
-	if dbPath := s.codexStateDB(); dbPath != "" {
+	indexedRel := ""
+	if dbPath := codexArchiveStateDB(root); dbPath != "" {
 		archived, found, err := codexDeleteState(ctx, root, dbPath, id)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 		case err != nil:
 			return files, err
 		case !archived && !localOnly:
-			return files, errors.New("Codex 会话已取消原生归档，请重新归档后再试")
+			return files, errors.Join(errArchiveVersion, archiveUserError("Codex 会话已取消原生归档，请重新归档后再试"))
 		default:
 			dir := "archived_sessions"
 			if !archived {
 				dir = "sessions"
 			}
-			if err := validateCodexArchivePath(root, found, id, dir); err != nil {
+			indexedRel, err = validateCodexArchivePath(root, configuredHome, found, id, dir)
+			if err != nil {
 				return files, err
 			}
-			files.indexed, files.nativeArchived, path = true, archived, found
-			files.indexedPath = found
+			files.indexed, files.nativeArchived, files.indexedPath = true, archived, found
 		}
 	}
 
@@ -165,20 +183,16 @@ func (s *Server) codexArchivedFiles(ctx context.Context, target sessionLifecycle
 		return files, err
 	}
 	hasArchivedRollout := len(files.paths) != 0
-	err = walkCodexDeleteRollouts(ctx, root, "sessions", id, func(rel string, info fs.FileInfo) error {
+	err := walkCodexDeleteRollouts(ctx, root, "sessions", id, func(rel string, info fs.FileInfo) error {
 		if !files.indexed || files.nativeArchived || hasArchivedRollout {
-			return errors.New("Codex 会话已移出归档目录，请重新归档后再试")
+			return errors.Join(errArchiveVersion, archiveUserError("Codex 会话已移出归档目录，请重新归档后再试"))
 		}
 		// The native index must point to this exact stopped rollout. Allow
 		// its compressed twin if the index still stores the JSONL path.
-		absolute, err := filepath.Abs(filepath.Join(root.Name(), rel))
-		if err != nil {
-			return err
-		}
-		if strings.TrimSuffix(absolute, codexZstSuffix) != strings.TrimSuffix(filepath.Clean(path), codexZstSuffix) {
+		if strings.TrimSuffix(rel, codexZstSuffix) != strings.TrimSuffix(indexedRel, codexZstSuffix) {
 			return errArchiveIdentity
 		}
-		if info.ModTime().UnixMilli() > target.ArchivedAt.UnixMilli() || codexTurnRunning(absolute) {
+		if info.ModTime().UnixMilli() > target.ArchivedAt.UnixMilli() || codexTurnRunning(filepath.Join(root.Name(), rel)) {
 			return errArchiveOccupied
 		}
 		return add(rel, info)
@@ -201,40 +215,52 @@ func codexDeleteState(ctx context.Context, root *os.Root, path, id string) (bool
 	return archived == 1, rollout, err
 }
 
-// Check the index path as well as the discovered rollouts because the app
-// server uses the stored path when it deletes an indexed thread.
-func validateCodexArchivePath(root *os.Root, path, id, dir string) error {
-	home, err := filepath.Abs(root.Name())
-	if err != nil {
-		return err
+// Codex may store either the configured or the canonical path. Validate
+// the relative path via root before resolving the indexed filename.
+func validateCodexArchivePath(root *os.Root, configuredHome, path, id, dir string) (string, error) {
+	rel, err := filepath.Rel(root.Name(), path)
+	prefix := dir + string(filepath.Separator)
+	if configuredHome != root.Name() && (err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, prefix)) {
+		rel, err = filepath.Rel(configuredHome, path)
 	}
-	rel, err := filepath.Rel(home, path)
-	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, dir+string(filepath.Separator)) ||
+	if err != nil || !filepath.IsLocal(rel) || !strings.HasPrefix(rel, prefix) ||
 		!codexDeleteRolloutName(filepath.Base(rel), id) {
-		return errors.New("Codex 会话记录路径不在归档目录内")
+		return "", errArchiveIdentity
 	}
 	if dir == "sessions" {
 		parts := strings.Split(rel, string(filepath.Separator))
 		if len(parts) != 5 {
-			return errArchiveIdentity
+			return "", errArchiveIdentity
 		}
 		if _, err := time.Parse("2006/01/02", strings.Join(parts[1:4], "/")); err != nil {
-			return errArchiveIdentity
+			return "", errArchiveIdentity
 		}
 	}
 	// A stale index can still point to .jsonl after compression. Check both
 	// names, and reject symlinks in their directory chain, even when absent.
 	for dir := filepath.Dir(rel); dir != "."; dir = filepath.Dir(dir) {
 		if err := codexDeleteDirectory(root, dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return "", err
 		}
 	}
-	for _, p := range []string{rel, strings.TrimSuffix(rel, codexZstSuffix) + codexZstSuffix} {
+	plain := strings.TrimSuffix(rel, codexZstSuffix)
+	for _, p := range []string{plain, plain + codexZstSuffix} {
 		if err := regularCodexDeleteFile(root, p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err
+			return "", err
 		}
 	}
-	return nil
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return rel, nil // A compressed or removed rollout can leave this path in the index.
+		}
+		return "", err
+	}
+	canonicalRel, err := filepath.Rel(root.Name(), resolved)
+	if err != nil || canonicalRel != rel {
+		return "", errArchiveIdentity
+	}
+	return canonicalRel, nil
 }
 
 func codexDeleteRolloutName(name, id string) bool {

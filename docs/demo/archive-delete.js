@@ -126,6 +126,7 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
   async function remove(rows, devices, token) {
     const outcomes = new Map();
     const successes = [];
+    let rejection;
     running = true;
     progress(rows, devices, outcomes, successes);
     const dismiss = ask({ title: "正在删除归档", ok: "删除中…" });
@@ -140,28 +141,60 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
         outcomes.set(outcome.id, outcome);
         if (outcome.status === "deleted") {
           successes.push(outcome);
-          deleted(outcome.id);
+          deleted(outcome);
         }
         progress(rows, devices, outcomes, successes);
       }, incomplete: "删除进度连接已中断" });
     } catch (err) {
-      // A lost response can follow a completed deletion. Only acknowledge streamed successes.
-      console.warn("读取归档删除结果", err);
+      if (err.status === 401) {
+        dialog.close("");
+        await dismiss;
+        throw err;
+      }
+      if (!outcomes.size && err.status >= 400 && err.status < 500) {
+        rejection = err.message || "请稍后重试。";
+      } else {
+        // A lost response can follow a completed deletion. Only acknowledge streamed successes.
+        console.warn("读取归档删除结果", err);
+      }
     }
     running = false;
-    const hasFailures = result(rows, outcomes, successes);
+    let hasFailures = false;
+    if (rejection) {
+      title.textContent = "未开始删除归档";
+      announcement.textContent = `${title.textContent}。${rejection}`;
+      show(`<p class="delete-sub">${esc(rejection)}</p>`);
+    } else {
+      hasFailures = result(rows, outcomes, successes);
+    }
     busy(confirm, false, hasFailures ? "查看剩余归档" : "完成");
     confirm.disabled = false;
     confirm.focus();
     return (await dismiss) && hasFailures;
   }
 
+  async function plan(row, trigger) {
+    const query = row ? "?id=" + encodeURIComponent(row.lifecycle.id) : "";
+    const label = trigger?.textContent;
+    if (trigger) {
+      trigger.disabled = true;
+      busy(trigger, true, "正在读取…");
+    }
+    try {
+      return await api("/api/session-lifecycle/deletion-plan" + query, { hub: false });
+    } finally {
+      if (trigger) {
+        trigger.disabled = false;
+        busy(trigger, false, label);
+      }
+    }
+  }
+
   return async (row, trigger) => {
     if (active) return;
     active = true;
     try {
-      const query = row ? "?id=" + encodeURIComponent(row.lifecycle.id) : "";
-      const { token, sessions: rows } = await api("/api/session-lifecycle/deletion-plan" + query, { hub: false });
+      const { token, sessions: rows } = await plan(row, trigger);
       if (!rows.length) return;
       const devices = groups(rows);
       show(scope(rows, devices, row));
@@ -174,6 +207,8 @@ window.collieArchiveDelete = ({ api, ask, busy, esc, machineName, kindLabels, de
         focus(null);
       } else if (trigger?.isConnected) trigger.focus();
       else focus(row);
+    } catch (err) {
+      if (err.status !== 401) throw err;
     } finally {
       running = active = false;
       clear();

@@ -12,6 +12,8 @@ import (
 	"strings"
 )
 
+const errCodexArchiveReferenced = archiveUserError("还有 Codex 会话引用这个归档，请先处理引用会话")
+
 func checkCodexArchiveReferences(ctx context.Context, root *os.Root, id string, targets []codexArchiveRollout) error {
 	if len(targets) == 0 {
 		return nil
@@ -82,7 +84,7 @@ func checkCodexRolloutReference(root *os.Root, path, id string, target bool) err
 		return nil
 	}
 	if session.Payload.HistoryBase.ID == id || session.Payload.AttachedThread && session.Payload.ForkedFromID == id {
-		return errors.New("还有 Codex 会话引用这个归档，请先处理引用会话")
+		return errCodexArchiveReferenced
 	}
 	return nil
 }

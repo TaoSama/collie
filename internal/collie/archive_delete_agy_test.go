@@ -144,6 +144,9 @@ func TestDeleteArchivedAgyRevalidatesDualArchive(t *testing.T) {
 			if !errors.Is(err, errArchiveVersion) {
 				t.Fatalf("error = %v, want stale archive", err)
 			}
+			if _, err := os.Lstat(filepath.Join(cli, "presence", id+".lock")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed validation left a new presence lock: %v", err)
+			}
 			if path != "" {
 				got, err := os.ReadFile(path)
 				must(t, err)
@@ -165,14 +168,15 @@ func TestDeleteArchivedAgyRevalidatesDualArchive(t *testing.T) {
 }
 
 func TestDeleteArchivedAgyRefusesUnsafeMutation(t *testing.T) {
-	for _, scenario := range []string{"occupied", "writer", "active-index", "native-restored", "symlink", "malformed-snapshot", "invalid-id"} {
+	for _, scenario := range []string{"occupied", "writer", "active-index", "native-restored", "existing-lock", "symlink", "malformed-snapshot", "invalid-id"} {
 		t.Run(scenario, func(t *testing.T) {
 			home := t.TempDir()
 			cli := filepath.Join(home, ".gemini", "antigravity-cli")
-			agyDeleteFixture(t, cli, scenario != "native-restored")
+			agyDeleteFixture(t, cli, scenario != "native-restored" && scenario != "existing-lock")
 			id := deletedAgyFixtureID
 			path := agyDeleteWriteFixture(t, cli, "conversations/"+id+".db", []byte("keep"))
 			outside := agyDeleteWriteFixture(t, t.TempDir(), "outside.db", []byte("outside"))
+			lockPath := filepath.Join(cli, "presence", id+".lock")
 			target := sessionLifecycle{Ended: Ended{Session: id, Kind: "agy"}, NativeAt: time.Now()}
 			checkWriters := allowAgyDeleteFixture
 			switch scenario {
@@ -182,6 +186,8 @@ func TestDeleteArchivedAgyRefusesUnsafeMutation(t *testing.T) {
 				must(t, err)
 				defer f.Close()
 				must(t, syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+			case "existing-lock":
+				agyDeleteWriteFixture(t, cli, "presence/"+id+".lock", []byte("existing"))
 			case "writer":
 				calls := 0
 				checkWriters = func(context.Context) error {
@@ -211,6 +217,22 @@ func TestDeleteArchivedAgyRefusesUnsafeMutation(t *testing.T) {
 			}
 			if want := scenario == "occupied" || scenario == "writer" || scenario == "active-index"; errors.Is(err, errArchiveOccupied) != want {
 				t.Fatalf("error = %v, want occupied=%v", err, want)
+			}
+			switch scenario {
+			case "occupied":
+				if _, err := os.Lstat(lockPath); err != nil {
+					t.Fatalf("occupied lock no longer exists: %v", err)
+				}
+			case "existing-lock":
+				got, err := os.ReadFile(lockPath)
+				must(t, err)
+				if string(got) != "existing" {
+					t.Fatalf("existing lock changed to %q", got)
+				}
+			default:
+				if _, err := os.Lstat(lockPath); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("failed deletion left a new presence lock: %v", err)
+				}
 			}
 			for path, want := range map[string]string{path: "keep", outside: "outside"} {
 				data, err := os.ReadFile(path)

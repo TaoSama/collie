@@ -30,6 +30,7 @@
   white-space: nowrap;
 }
 .archive-delete-action:hover { text-decoration: underline; }
+.archive-delete-action[aria-busy="true"] { opacity: .75; cursor: wait; }
 #archive-delete-details {
   padding: 6px 24px 0;
   font-size: var(--fs-body);
@@ -73,7 +74,7 @@
 .delete-errors li + li { border-top: 1px solid var(--line); }
 .delete-errors strong { font-weight: var(--fw-strong); }
 .delete-meta, .delete-errors p { font-size: var(--fs-meta); color: var(--t-secondary); margin: 3px 0 0; }
-@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+@media (pointer: coarse) {
   .group[data-fold="status:archived"] {
     --delete-heading-height: 44px;
     --delete-heading-top: 8px;

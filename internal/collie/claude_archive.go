@@ -48,7 +48,7 @@ func claudeArchiveIndex(dirs []string, id string) (string, error) {
 				continue
 			}
 			if path != "" {
-				return "", errors.New("Claude 桌面版有多个索引条目指向这个会话")
+				return "", archiveUserError("Claude 桌面版有多个索引条目指向这个会话")
 			}
 			path = file
 		}

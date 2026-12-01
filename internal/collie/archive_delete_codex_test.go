@@ -85,7 +85,7 @@ func TestArchiveDeleteCodexIndexedCompressed(t *testing.T) {
 }
 
 func TestArchiveDeleteCodexPreflightRefusesUnsafeTargets(t *testing.T) {
-	for _, name := range []string{"not archived", "restored", "live file", "outside index", "escaped symlink", "writer locked", "invalid id", "sidecar symlink", "sidecar hardlink"} {
+	for _, name := range []string{"not archived", "restored", "live file", "outside index", "escaped symlink", "writer locked", "coordination locked", "invalid id", "sidecar symlink", "sidecar hardlink"} {
 		t.Run(name, func(t *testing.T) {
 			s := lifecycleFixture(t)
 			home := s.codexHome()
@@ -107,12 +107,16 @@ func TestArchiveDeleteCodexPreflightRefusesUnsafeTargets(t *testing.T) {
 				if err := os.Symlink(other, file); err != nil {
 					t.Fatal(err)
 				}
-			case "writer locked":
+			case "writer locked", "coordination locked":
 				dir := filepath.Join(home, "thread-writer-locks")
 				if err := os.Mkdir(dir, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				lock, err := os.Create(filepath.Join(dir, target.Session+".lock"))
+				lockName := target.Session + ".lock"
+				if name == "coordination locked" {
+					lockName = ".coordination.lock"
+				}
+				lock, err := os.Create(filepath.Join(dir, lockName))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -146,6 +150,15 @@ func TestArchiveDeleteCodexPreflightRefusesUnsafeTargets(t *testing.T) {
 			}
 			if name == "writer locked" && !errors.Is(err, errArchiveOccupied) {
 				t.Fatalf("writer lock returned %v", err)
+			}
+			if name == "restored" || name == "live file" || name == "coordination locked" {
+				var actionable archiveUserError
+				if !errors.As(err, &actionable) || archivePublicError(err) != actionable {
+					t.Fatalf("actionable error lost: %v", err)
+				}
+				if name != "coordination locked" && !errors.Is(err, errArchiveVersion) {
+					t.Fatalf("archive version error lost: %v", err)
+				}
 			}
 			if _, err := os.Stat(file); err != nil {
 				t.Fatalf("unsafe request changed the fixture: %v", err)
@@ -209,8 +222,8 @@ func TestArchiveDeleteCodexRespectsForkReferences(t *testing.T) {
 	if err := os.WriteFile(other, []byte(payload), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.deleteArchivedCodex(t.Context(), target); err == nil {
-		t.Fatal("deleted a rollout another thread references")
+	if err := s.deleteArchivedCodex(t.Context(), target); !errors.Is(err, errCodexArchiveReferenced) {
+		t.Fatalf("referenced rollout returned %v", err)
 	}
 	if _, err := os.Stat(file); err != nil {
 		t.Fatalf("referenced fixture changed: %v", err)
@@ -229,5 +242,128 @@ func TestArchiveDeleteCodexCollieAutoArchive(t *testing.T) {
 	}
 	if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("auto-archived rollout still exists: %v", err)
+	}
+}
+
+func TestArchiveDeleteCodexAcceptsHomeAlias(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		archived   bool
+		indexAlias bool
+	}{
+		{"native archive with canonical index path", true, false},
+		{"native archive with configured index path", true, true},
+		{"Collie archive with canonical index path", false, false},
+		{"Collie archive with configured index path", false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := lifecycleFixture(t)
+			physicalHome, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(t.TempDir(), "home")
+			if err := os.Symlink(physicalHome, alias); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", filepath.Join(alias, ".codex"))
+			home := filepath.Join(physicalHome, ".codex")
+			dir := "archived_sessions"
+			if !test.archived {
+				dir = "sessions/2026/12/02"
+			}
+			target, file := codexDeleteFixture(t, home, dir, codexZstSuffix)
+			if !test.archived {
+				target.NativeAt = time.Time{}
+				target.ArchivedAt, target.StoppedAt = time.Now(), time.Now()
+				target.AutoReason = "stopped"
+			}
+			indexPath := file[:len(file)-len(codexZstSuffix)]
+			if test.indexAlias {
+				indexPath = filepath.Join(s.codexHome(), dir, filepath.Base(indexPath))
+			}
+			db := codexDeleteStateFixture(t, home, indexPath, test.archived)
+			info, err := os.Stat(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			size, err := s.archivedCodexSize(t.Context(), target)
+			if err != nil || size != info.Size() {
+				t.Fatalf("size %d, want %d: %v", size, info.Size(), err)
+			}
+			if err := s.deleteArchivedCodex(t.Context(), target); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(file); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("rollout still exists: %v", err)
+			}
+			var present int
+			if err := db.QueryRow("SELECT COUNT(*) FROM threads WHERE id=?", target.Session).Scan(&present); err != nil || present != 0 {
+				t.Fatalf("target rows = %d: %v", present, err)
+			}
+		})
+	}
+}
+
+func TestArchiveDeleteCodexPreservesForeignKeys(t *testing.T) {
+	s := lifecycleFixture(t)
+	home := s.codexHome()
+	target, file := codexDeleteFixture(t, home, "archived_sessions", "")
+	db := codexDeleteStateFixture(t, home, file, true)
+	if _, err := db.Exec(`
+		CREATE TABLE thread_attachments(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE);
+		CREATE TABLE guardian_review_feedback(thread_id TEXT);
+		CREATE TABLE other_thread_index(thread_id TEXT REFERENCES threads(id) ON DELETE CASCADE);
+		INSERT INTO threads VALUES('another-thread', 1, '');
+		INSERT INTO thread_attachments VALUES(?), ('another-thread');
+		INSERT INTO guardian_review_feedback VALUES(?), ('another-thread');
+		INSERT INTO other_thread_index VALUES(?), ('another-thread');
+	`, target.Session, target.Session, target.Session); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteArchivedCodex(t.Context(), target); err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range []string{"thread_attachments", "guardian_review_feedback", "other_thread_index"} {
+		var targetRows, otherRows int
+		if err := db.QueryRow("SELECT COUNT(*) FROM "+table+" WHERE thread_id=?", target.Session).Scan(&targetRows); err != nil || targetRows != 0 {
+			t.Fatalf("%s target rows = %d: %v", table, targetRows, err)
+		}
+		if err := db.QueryRow("SELECT COUNT(*) FROM " + table + " WHERE thread_id='another-thread'").Scan(&otherRows); err != nil || otherRows != 1 {
+			t.Fatalf("%s unrelated rows = %d: %v", table, otherRows, err)
+		}
+	}
+	var violations int
+	if err := db.QueryRow("SELECT COUNT(*) FROM pragma_foreign_key_check").Scan(&violations); err != nil || violations != 0 {
+		t.Fatalf("foreign key violations = %d: %v", violations, err)
+	}
+}
+
+func TestArchiveDeleteCodexRejectsReplacedRoot(t *testing.T) {
+	s := lifecycleFixture(t)
+	home := s.codexHome()
+	_, file := codexDeleteFixture(t, home, "archived_sessions", "")
+	db := codexDeleteStateFixture(t, home, file, true)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	root, _, err := openCodexArchiveRoot(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	name := filepath.Base(codexArchiveStateDB(root))
+	if err := checkCodexArchiveDBFiles(root, name); err != nil {
+		t.Fatal(err)
+	}
+	moved := home + "-moved"
+	if err := os.Rename(home, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), home); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkCodexArchiveDBFiles(root, name); !errors.Is(err, errArchiveIdentity) {
+		t.Fatalf("replaced root returned %v", err)
 	}
 }

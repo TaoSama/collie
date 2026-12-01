@@ -190,8 +190,8 @@
       try { data = await res.json(); } catch {}
     }
     if (res.status === 401) {
-      if (r.hub) throw new Error(`${r.hub.name} 不认这个浏览器了，在「设备」里重新添加它`);
-      showLogin(); throw new Error("unauthorized");
+      if (!r.hub) showLogin();
+      throw Object.assign(new Error(r.hub ? `${r.hub.name} 不认这个浏览器了，在「设备」里重新添加它` : "unauthorized"), { status: res.status });
     }
     if (!res.ok) {
       const missingRoute = !res.headers.get("Content-Type")?.startsWith("application/json") &&
@@ -7289,16 +7289,21 @@
 
   // ───────────────────────────── agents in other terminals (outside herdr)
   let ext = [], extTimer, extStream = null, extCur = null;
+  let sessionListsVersion = 0;
   let localExtReady = false, localShareStateReady = false, shareHubsReady = false;
   async function loadExternal() {
     if (document.hidden && ext.length) return;
+    const version = sessionListsVersion;
     let result;
     try { result = await api("/api/external"); } catch {
+      if (version !== sessionListsVersion) return;
       localExtReady = false;
       for (const key of missingSince.keys()) if (!draftMissingFromLists(key)) missingSince.delete(key);
       return;
     }
-    ext = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
+    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
+    if (version !== sessionListsVersion) return;
+    ext = rows;
     localExtReady = true;
     renderExt();
     if (view === "ext") renderExtHead();
@@ -7452,8 +7457,12 @@
   };
   async function loadHistory() {
     loadMarks();
-    try { hist = (await api("/api/history")).sessions || []; } catch { return; }
-    hist = hist.concat(...await fromHubs("/api/history", "hist"));
+    const version = sessionListsVersion;
+    let local;
+    try { local = (await api("/api/history")).sessions || []; } catch { return; }
+    const rows = local.concat(...await fromHubs("/api/history", "hist"));
+    if (version !== sessionListsVersion) return;
+    hist = rows;
     renderHist();
     if (view === "collie") renderSuper();
     if (view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
@@ -8114,14 +8123,24 @@
   let archiveDeleteDialog;
   function deleteArchivedSession(row, trigger) {
     archiveDeleteDialog ??= collieArchiveDelete({ api, ask, busy, esc, machineName, kindLabels: AGENT_LABEL,
-      deleted(id) {
+      deleted({ id, session, kind, machine }) {
+        sessionListsVersion++;
+        const key = markKey(machine, kind, session);
+        let closeCurrent = extCur === "h:" + id;
+        if (key) {
+          const matches = (row) => markKey(row.machine, row.kind, row.session) === key;
+          closeCurrent ||= ext.some((row) => row.id === extCur && matches(row))
+            || hist.some((row) => "h:" + row.id === extCur && matches(row));
+          ext = ext.filter((row) => !matches(row));
+          hist = hist.filter((row) => !matches(row));
+        }
         const page = lifecycle.archived;
         page.request?.abort();
         page.request = null;
         lifecycleCounts.request?.abort();
         lifecycleCounts.request = null;
         page.rows = page.rows.filter((h) => h.id !== id);
-        if (extCur === "h:" + id) location.hash = narrow() ? "#/" : "#/collie";
+        if (closeCurrent) location.hash = narrow() ? "#/" : "#/collie";
         loadVisibleLifecycle();
         renderSessions();
       },

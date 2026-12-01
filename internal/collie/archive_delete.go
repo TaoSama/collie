@@ -9,6 +9,8 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,8 +25,15 @@ var errArchiveOccupied = errors.New("会话被占用")
 var errArchiveOffline = errors.New("电脑离线")
 var errArchiveIdentity = errors.New("无法确认归档会话的磁盘记录")
 
+type archiveUserError string
+
+func (e archiveUserError) Error() string { return string(e) }
+
 type archiveDeleteResult struct {
 	ID      string `json:"id"`
+	Session string `json:"session,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Machine string `json:"machine,omitempty"`
 	Status  string `json:"status"`
 	Bytes   *int64 `json:"bytes,omitempty"`
 	Message string `json:"message,omitempty"`
@@ -189,13 +198,7 @@ func (s *Server) deleteLocalArchive(ctx context.Context, entry sessionLifecycle)
 	}
 	if err != nil {
 		log.Printf("delete archived %s session: %v", entry.Kind, err)
-		if errors.Is(err, errArchiveOccupied) {
-			return archiveDeleteFailure(entry.ID, errArchiveOccupied)
-		}
-		if errors.Is(err, errArchiveVersion) {
-			return archiveDeleteFailure(entry.ID, errArchiveVersion)
-		}
-		return archiveDeleteFailure(entry.ID, errors.New("电脑未能完成删除，请检查会话记录后重试"))
+		return archiveDeleteFailure(entry.ID, archivePublicError(err))
 	}
 	s.nativeIndex.Lock()
 	s.nativeIndex.at = time.Time{}
@@ -212,6 +215,20 @@ func (s *Server) deleteLocalArchive(ctx context.Context, entry sessionLifecycle)
 	return result
 }
 
+func archivePublicError(err error) error {
+	var actionable archiveUserError
+	switch {
+	case errors.Is(err, errArchiveOccupied):
+		return errArchiveOccupied
+	case errors.As(err, &actionable):
+		return actionable
+	case errors.Is(err, errArchiveVersion):
+		return errArchiveVersion
+	default:
+		return archiveUserError("电脑未能完成删除，请检查会话记录后重试")
+	}
+}
+
 func (s *Server) checkArchiveAgent(ctx context.Context, entry sessionLifecycle) error {
 	if s.headless.running(entry.Session) {
 		return errArchiveOccupied
@@ -226,7 +243,16 @@ func (s *Server) checkArchiveAgent(ctx context.Context, entry sessionLifecycle) 
 	if err != nil || json.Unmarshal(raw, &listed) != nil || listed.Agents == nil {
 		return errors.New("无法确认电脑上的会话状态")
 	}
-	check := autoArchiveCheck{Session: entry.Session, Kind: entry.Kind, Cwd: entry.Cwd}
+	cwd := entry.Cwd
+	if cwd != "" {
+		resolved, err := filepath.EvalSymlinks(cwd)
+		if err == nil {
+			cwd = resolved
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return errArchiveOccupied
+		}
+	}
+	check := autoArchiveCheck{Session: entry.Session, Kind: entry.Kind, Cwd: cwd}
 	if archiveAgentUncertain(check, listed.Agents) {
 		return errArchiveOccupied
 	}
@@ -259,6 +285,10 @@ func (s *Server) finishArchiveDeletion(ctx context.Context, entry sessionLifecyc
 		s.archiveEndings = map[string]time.Time{}
 	}
 	s.archiveEndings[sessionKey(entry.Machine, entry.Kind, entry.Session)] = now.Add(archiveEndingGrace)
+	if entry.Machine != "" {
+		remoteExternal.dropSession(entry.Machine, entry.Kind, entry.Session)
+	}
+	result.Session, result.Kind, result.Machine = entry.Session, entry.Kind, entry.Machine
 	s.lifecycleVersion.Add(1)
 	return result
 }

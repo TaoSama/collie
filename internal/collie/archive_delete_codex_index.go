@@ -15,7 +15,15 @@ import (
 	"syscall"
 )
 
-func (s *Server) deleteCodexArchiveIndex(ctx context.Context, root *os.Root, id string, files codexArchiveFiles, removeFiles func() error) error {
+func codexArchiveStateDB(root *os.Root) string {
+	names, _ := fs.Glob(root.FS(), "state_*.sqlite")
+	if name := newestCodexStateDB(names); name != "" {
+		return filepath.Join(root.Name(), name)
+	}
+	return ""
+}
+
+func deleteCodexArchiveIndex(ctx context.Context, root *os.Root, id string, files codexArchiveFiles, removeFiles func() error) error {
 	history, err := fs.Glob(root.FS(), "thread_history_*.sqlite")
 	if err != nil {
 		return err
@@ -24,7 +32,7 @@ func (s *Server) deleteCodexArchiveIndex(ctx context.Context, root *os.Root, id 
 		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(name, "thread_history_"), ".sqlite"))
 		return err != nil || n < 0
 	})
-	dbPath := s.codexStateDB()
+	dbPath := codexArchiveStateDB(root)
 	hasState := dbPath != ""
 	if !hasState {
 		if len(history) == 0 {
@@ -35,7 +43,7 @@ func (s *Server) deleteCodexArchiveIndex(ctx context.Context, root *os.Root, id 
 	if err := checkCodexArchiveDBFiles(root, filepath.Base(dbPath)); err != nil {
 		return err
 	}
-	dsn := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=rw&_pragma=busy_timeout(500)&_txlock=immediate"}
+	dsn := url.URL{Scheme: "file", Path: dbPath, RawQuery: "mode=rw&_pragma=busy_timeout(500)&_pragma=foreign_keys(1)&_txlock=immediate"}
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return err
@@ -84,6 +92,23 @@ func (s *Server) deleteCodexArchiveIndex(ctx context.Context, root *os.Root, id 
 	return tx.Commit()
 }
 
+func checkCodexArchiveRoot(root *os.Root) error {
+	// SQLite opens by absolute path. Confirm the pathname still denotes the
+	// same directory as the confined root before handing it to SQLite.
+	dir, err := os.Lstat(root.Name())
+	if err != nil {
+		return err
+	}
+	pinned, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(dir, pinned) {
+		return errArchiveIdentity
+	}
+	return nil
+}
+
 func checkCodexArchiveDBFiles(root *os.Root, name string) error {
 	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
 		info, err := root.Lstat(name + suffix)
@@ -97,7 +122,7 @@ func checkCodexArchiveDBFiles(root *os.Root, name string) error {
 			return errArchiveIdentity
 		}
 	}
-	return nil
+	return checkCodexArchiveRoot(root)
 }
 
 func deleteCodexStateRows(ctx context.Context, tx *sql.Tx, id string, files codexArchiveFiles) error {
@@ -128,9 +153,17 @@ func deleteCodexStateRows(ctx context.Context, tx *sql.Tx, id string, files code
 	if connected, err := codexIndexHasTarget(ctx, tx, "threads", "attached_thread_parent_id", id); err != nil {
 		return err
 	} else if connected {
-		return errors.New("还有 Codex 会话引用这个归档，请先处理引用会话")
+		return errCodexArchiveReferenced
 	}
-	for _, index := range [][2]string{{"thread_dynamic_tools", "thread_id"}, {"thread_read_receipts", "thread_id"}, {"session_model_ids", "session_id"}, {"thread_spawn_edges", "child_thread_id"}, {"thread_spawn_edges", "parent_thread_id"}} {
+	for _, index := range [][2]string{
+		{"thread_dynamic_tools", "thread_id"},
+		{"thread_read_receipts", "thread_id"},
+		{"thread_attachments", "thread_id"},
+		{"guardian_review_feedback", "thread_id"},
+		{"session_model_ids", "session_id"},
+		{"thread_spawn_edges", "child_thread_id"},
+		{"thread_spawn_edges", "parent_thread_id"},
+	} {
 		hasColumn, err := codexIndexColumn(ctx, tx, index[0], index[1])
 		if err != nil {
 			return err
