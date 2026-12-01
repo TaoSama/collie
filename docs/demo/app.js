@@ -1744,7 +1744,10 @@
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
     const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const total = pend.length + pinsOnly.length;
+    const replies = state.agents.filter((a) => a.status === "blocked").map((a) => ({
+      pane: a.pane_id, summary: title(a), context: [KIND_LABEL[a.kind] || a.kind, machineName(a.machine)].filter(Boolean).join(" · "),
+    }));
+    const total = pend.length + replies.length + pinsOnly.length;
     if (total < 2) pendingOpen = false;
     if (!total) {
       wrap.hidden = true;
@@ -1756,18 +1759,25 @@
     }
     wrap.hidden = false;
     wrap.classList.toggle("open", pendingOpen);
-    wrap.classList.toggle("pin-only", pend.length === 0);
-    const P = pend.length, M = pinsAll.length;
-    const lastPend = P ? pend[P - 1] : null, lastPin = M ? pinsAll[M - 1] : null;
-    const sum = lastPend ? lastPend.summary : pinDisplaySummary(lastPin);
-    const label = P && M ? (total === 1 ? "待你确认 · 已钉住" : `待你确认 (${P}) · 已钉住 (${M})`)
-      : P ? (total === 1 ? "待你确认" : `待你确认 (${P})`)
-      : (total === 1 ? "已钉住" : `已钉住 (${M})`);
-    const barSig = `${total}:${P}:${M}:${lastPend?.id || ""}:${lastPin?.id || ""}:${sum}`;
+    wrap.classList.toggle("pin-only", !pend.length && !replies.length);
+    const lastPend = pend.at(-1), firstReply = replies[0], lastPin = pinsAll.at(-1);
+    const sum = lastPend?.summary ?? firstReply?.summary ?? pinDisplaySummary(lastPin);
+    const countLabel = (label, count) => count ? (total === 1 ? label : `${label} (${count})`) : "";
+    const label = [
+      countLabel("待你确认", pend.length),
+      countLabel("待你回复", replies.length),
+      countLabel("已钉住", pinsAll.length),
+    ].filter(Boolean).join(" · ");
+    const barSig = JSON.stringify([total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
+    const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
-      const lead = P ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
-      if (total === 1) {
+      const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
+      if (total === 1 && firstReply) {
+        bar.innerHTML = `<a class="pending-main" data-goto-reply href="${replyHref(firstReply)}" title="${esc(sum)}">
+            ${lead}<span class="pending-label">${esc(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${esc(sum)}</span>
+          </a>`;
+      } else if (total === 1) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
         const xBtn = lastPend
           ? `<button type="button" class="pending-x" data-dismiss="${esc(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
@@ -1786,14 +1796,15 @@
     }
     if (total >= 2 && pendingOpen) {
       const listSig = JSON.stringify([
-        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id) ? 1 : 0]),
+        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, !!p.options?.length]),
+        replies,
         pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
       ]);
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(p.summary)}">
-            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
+            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.check ? "请查看" : p.options?.length ? "请选择" : "待确认"}</span>` : ""}<span class="pending-time">${esc(sepTime(p.at))}</span>
           </button><button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
@@ -1804,7 +1815,15 @@
           </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
         </div>`;
         });
-        listEl.innerHTML = [...pendRows, ...pinRows].join("");
+        const replyRows = replies.map((p) => `<div class="pending-item">
+          <a class="pending-jump" data-goto-reply href="${replyHref(p)}" title="${esc(p.summary)}">
+            <span class="pending-dot"></span><span class="pending-sum">${esc(p.summary)}</span><span class="pending-time">${esc(p.context)}</span>
+          </a>
+        </div>`);
+        const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${label}">
+          <div class="pending-group-title">${label}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
+        const pending = replies.length ? group("待你确认", pendRows) + group("待你回复", replyRows) : pendRows.join("");
+        listEl.innerHTML = pending + pinRows.join("");
       }
       listEl.hidden = false;
     } else {
@@ -4140,7 +4159,14 @@
     if (unpin) { ev.preventDefault(); ev.stopPropagation(); togglePin(unpin.dataset.unpin, false); return; }
     if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); pendingOpen = !pendingOpen; renderPendingBar(); return; }
     const go = ev.target.closest("[data-goto-pending]");
-    if (go) { ev.preventDefault(); jumpToEntry(go.dataset.gotoPending); }
+    if (go) { ev.preventDefault(); jumpToEntry(go.dataset.gotoPending); return; }
+    const reply = ev.target.closest("a[data-goto-reply]");
+    if (reply && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      pendingOpen = false;
+      renderPendingBar();
+      location.hash = reply.hash;
+    }
   });
   document.addEventListener("click", (ev) => {
     if (pendingOpen && !ev.composedPath().includes($("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }

@@ -1292,6 +1292,13 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   background: var(--bg); border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round));
   box-shadow: var(--shadow-lg); padding: 4px; animation: pending-up .14s ease-out;
 }
+.pending-list:has(.pending-group) { max-height: min(304px, calc(var(--vh) * .38)); }
+.pending-group + .pending-group, .pending-group + .is-pin { border-top: var(--bw) solid var(--line); }
+.pending-group-title {
+  display: flex; gap: 6px; align-items: center; padding: 3px 10px 1px;
+  color: var(--t-group); font-size: var(--fs-small); font-weight: var(--fw-strong);
+}
+.pending-group-title > span { color: var(--t-meta); font-variant-numeric: tabular-nums; }
 @keyframes pending-up { from { opacity: 0; transform: translateY(4px); } }
 .pending-item { display: flex; align-items: center; min-width: 0; border-radius: calc(8px * var(--round)); transition: background .12s; }
 .pending-item:hover { background: var(--bg-2); }
@@ -1299,6 +1306,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px;
   padding: 8px 6px 8px 10px; border: 0; background: none; text-align: left; font-size: var(--fs-meta); color: var(--fg);
 }
+a.pending-main, a.pending-jump { text-decoration: none; }
 .pending-jump .pending-dot { width: 6px; height: 6px; box-shadow: none; opacity: .85; }
 .pending-jump .pending-sum { color: var(--fg); }
 .pending-time { flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }
