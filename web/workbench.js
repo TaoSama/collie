@@ -98,9 +98,11 @@
       : m.url === "auto:inbox" ? inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
     const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
+    const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
+    const onAgenda = () => !cur || !!detailID();
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.collieWorkbenchReadouts.mount({
-      api, snapshot: rawSnapshot, load: app.load, isToday: () => cur === "", onChange: () => { if (cfg) render(); },
+      api, snapshot: rawSnapshot, load: app.load, isToday: onAgenda, onChange: () => { if (cfg) render(); },
     });
     const snapshot = () => {
       const state = { ...rawSnapshot(readouts.workerProgress()), triageReview: review.state() };
@@ -116,8 +118,6 @@
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
       confirm: views.confirm,
     });
-    const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
-    const onAgenda = () => !cur || !!detailID();
     function updateShell(m) {
       review.syncPage(readable(m) ? m : null);
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());

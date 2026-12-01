@@ -2,6 +2,7 @@ package collie
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -53,6 +54,7 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"files": files, "followup": followup, "timezone": time.Local.String()})
 		return
 	case "closed-tasks":
+		w.Header().Set("Cache-Control", "no-store")
 		files, err := sp.recentClosedTasks(time.Now())
 		if err != nil {
 			fail(w, err)
@@ -112,6 +114,11 @@ func (sp *Super) recentClosedTasks(now time.Time) ([]closedTaskFile, error) {
 	return files, errors.Join(err, root.Close())
 }
 
+const (
+	maxClosedTasks     = 32
+	maxClosedTaskBytes = 8 << 10 // At most 256 KiB of task text per response.
+)
+
 func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFile, error) {
 	const doneDir = "tasks/done"
 	entries, err := fs.ReadDir(root.FS(), doneDir)
@@ -157,23 +164,49 @@ func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFi
 		}
 		return files[i].Name < files[j].Name
 	})
-	const maxClosedTasks = 32
 	list := files[:0]
 	for _, file := range files {
-		body, err := root.ReadFile(file.Name)
+		body, err := readClosedTaskText(root, file)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return nil, err
 		}
-		file.Text = string(body)
+		file.Text = body
 		list = append(list, file)
 		if len(list) == maxClosedTasks {
 			break
 		}
 	}
 	return list, nil
+}
+
+// Keep the heading and final summary of large archives. The file list's size
+// is a snapshot, so the readers must stay bounded if the file grows meanwhile.
+func readClosedTaskText(root *os.Root, file closedTaskFile) (text string, err error) {
+	f, err := root.Open(file.Name)
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	if file.Size <= maxClosedTaskBytes {
+		body, err := io.ReadAll(io.LimitReader(f, maxClosedTaskBytes))
+		return strings.ToValidUTF8(string(body), ""), err
+	}
+	const headBytes = maxClosedTaskBytes / 2
+	const tailBytes = maxClosedTaskBytes - headBytes - 1 // Leave room for the separating newline.
+	head, err := io.ReadAll(io.LimitReader(f, headBytes))
+	if err != nil {
+		return "", err
+	}
+	tail, err := io.ReadAll(io.NewSectionReader(f, file.Size-tailBytes, tailBytes))
+	if err != nil {
+		return "", err
+	}
+	summary := strings.TrimSpace(string(tail))
+	summary = summary[strings.LastIndexByte(summary, '\n')+1:]
+	return strings.ToValidUTF8(string(head)+"\n"+summary, ""), nil
 }
 
 func (sp *Super) closedTaskDetails() map[string]closedTaskFile {

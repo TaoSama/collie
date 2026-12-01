@@ -8716,7 +8716,7 @@
     for (const w of workers) {
       const pane = liveWorkerPane(w);
       if (pane) workerPanes.add(pane.pane_id);
-      if (w.session) workerSessions.add(w.session);
+      if (w.session) workerSessions.add(markKey("", w.kind, w.session));
       const status = workerStatus(w, pane);
       if (!workingStatus(status) && status !== "retrying") continue;
       const created = Date.parse(w.created_at);
@@ -8748,7 +8748,7 @@
     for (const session of ext) {
       if (!session.live || !workingStatus(session.status) || readOnlyHidden(session)) continue;
       const key = markKey(session.machine, session.kind, session.session);
-      if (workerSessions.has(session.session) || paneSessions.has(key)) continue;
+      if (workerSessions.has(markKey("", session.kind, session.session)) || paneSessions.has(key)) continue;
       rows.push({
         title: marks[key]?.title || extName(session), detail: session.app || machineName(session.machine),
         status: session.status, statusLabel: STATUS_LABEL[session.status], at: session.updated,

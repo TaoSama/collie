@@ -2,9 +2,11 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -57,20 +59,67 @@ func TestWorkbenchWorkerProgress(t *testing.T) {
 	sp.st.Workers["ended"] = &Worker{Name: "ended", Ended: true, LastReport: "已结束"}
 	sp.mu.Unlock()
 
-	w := call(browser, http.StatusOK)
-	if w.Header().Get("Cache-Control") != "no-store" {
-		t.Fatal("worker progress should not be cached")
+	snapshot := func() map[string]wbWorkerProgress {
+		t.Helper()
+		w := call(browser, http.StatusOK)
+		if w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("worker progress should not be cached")
+		}
+		var got struct {
+			Workers map[string]wbWorkerProgress `json:"workers"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Workers
 	}
-	var got struct {
-		Workers map[string]wbWorkerProgress `json:"workers"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	progress := got.Workers["active"]
-	if len(got.Workers) != 1 || progress.Task != "同步状态" ||
+	got := snapshot()
+	progress := got["active"]
+	if len(got) != 1 || progress.Task != "同步状态" ||
 		!progress.CreatedAt.Equal(created) || !progress.ReportAt.Equal(reported) ||
 		!strings.HasPrefix(progress.LastReport, "记录：数据已同步") || len(progress.LastReport) > 424 {
-		t.Fatalf("unexpected progress snapshot: %+v", got.Workers)
+		t.Fatalf("unexpected progress snapshot: %+v", got)
+	}
+
+	const reports = 16
+	var group sync.WaitGroup
+	var reportErr error
+	group.Go(func() {
+		for i := 1; i <= reports; i++ {
+			if err := sp.Report("active", fmt.Sprintf("进展 %d", i)); err != nil {
+				reportErr = err
+				return
+			}
+		}
+	})
+	defer group.Wait()
+	for range reports {
+		progress := snapshot()["active"]
+		if progress.Task != "同步状态" || progress.ReportAt.Before(reported) || progress.LastReport == "" {
+			t.Fatalf("lost progress during a report: %+v", progress)
+		}
+	}
+	group.Wait()
+	if reportErr != nil {
+		t.Fatal(reportErr)
+	}
+	saved, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := saved.Workers["active"]
+	progress = snapshot()["active"]
+	if worker == nil || progress.LastReport != fmt.Sprintf("进展 %d", reports) ||
+		progress.LastReport != worker.LastReport || !progress.ReportAt.Equal(worker.ReportAt) {
+		t.Fatalf("worker progress did not match the final persisted report: %+v, saved %+v", progress, worker)
+	}
+}
+
+func TestWorkbenchWorkerProgressEmptyState(t *testing.T) {
+	srv := &Server{sup: &Super{}}
+	w := httptest.NewRecorder()
+	srv.wbWorkerProgress(w, httptest.NewRequest(http.MethodGet, "/api/wb/worker-progress", nil))
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"workers":{}}` {
+		t.Fatalf("unexpected response for uninitialized state: %d %s", w.Code, w.Body.String())
 	}
 }

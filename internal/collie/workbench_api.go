@@ -88,15 +88,17 @@ func (s *Server) wbWorkerProgress(w http.ResponseWriter, _ *http.Request) {
 	sp := s.sup
 	workers := map[string]wbWorkerProgress{}
 	sp.mu.Lock()
-	for name, worker := range sp.st.Workers {
-		if worker.Ended {
-			continue
-		}
-		workers[name] = wbWorkerProgress{
-			CreatedAt:  worker.CreatedAt,
-			Task:       clip(firstLine(worker.Task), titleBytes),
-			LastReport: clip(worker.LastReport, reportBytes),
-			ReportAt:   worker.ReportAt,
+	if sp.st != nil {
+		for name, worker := range sp.st.Workers {
+			if worker.Ended {
+				continue
+			}
+			workers[name] = wbWorkerProgress{
+				CreatedAt:  worker.CreatedAt,
+				Task:       clip(firstLine(worker.Task), titleBytes),
+				LastReport: clip(worker.LastReport, reportBytes),
+				ReportAt:   worker.ReportAt,
+			}
 		}
 	}
 	sp.mu.Unlock()

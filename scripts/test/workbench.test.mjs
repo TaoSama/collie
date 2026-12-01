@@ -321,26 +321,44 @@ test("workbench separates domain overview from module settings and keeps all con
   for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
-  let needsReview = 3, refreshes = 0;
+  let needsReview = 3, refreshes = 0, progressRequests = 0, summaryRequests = 0;
+  const progressDetail = "已完成第一批核对";
+  let pendingProgress, progressSignal;
   let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Collie" }];
   let convs = [{ unread: 5 }, { unread: 1 }];
   const wb = mctx.window.collieWorkbench.mount({
     narrowViewport: { addEventListener() {} },
-    api: async () => ({
-      groups,
-      modules: [
-        { id: "gw", title: "网关", group: groups[0].id, kind: "web", url: "https://gw.example.com", embed: "tab", share: "keep", snap_err: "timeout" },
-        { id: "inbox", title: "收件箱快捷方式", icon: "📥", group: "collie", kind: "link", url: "auto:inbox", share: "off" },
-      ],
-    }),
+    api: async (path, { signal }) => {
+      if (path === "/api/wb/worker-progress") {
+        progressRequests++;
+        progressSignal = signal;
+        return pendingProgress || { workers: { job: { last_report: progressDetail } } };
+      }
+      if (path.startsWith("/api/wb/home-summaries?")) {
+        summaryRequests++;
+        return { summaries: path.endsWith("=feed") ? { gw: { text: "首页模块摘要" } } : {} };
+      }
+      return {
+        groups,
+        modules: [
+          { id: "gw", title: "网关", group: groups[0].id, kind: "web", url: "https://gw.example.com", embed: "tab", share: "keep", snap_err: "timeout" },
+          { id: "inbox", title: "收件箱快捷方式", icon: "📥", group: "collie", kind: "link", url: "auto:inbox", share: "off" },
+        ],
+      };
+    },
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
-    agenda: () => ({ inbox: { convs } }),
+    agenda: (progress) => ({
+      inbox: { convs },
+      pending: [{ id: "decision", title: "待核对事项", at: new Date().toISOString() }],
+      activity: [{ title: "核对任务", detail: progress?.job?.last_report || "等待进展", href: "#/p/pane" }],
+    }),
     inboxCount: () => needsReview,
     messageMeta: () => "飞书 + 微信扩展 · test-node",
     refreshMessages: async () => { refreshes++; },
     review: { read: () => null, write() {} },
   });
   await wb.open("");
+  await new Promise(setImmediate);
   const today = nodes["#wb-main"].innerHTML;
   assert.match(today, /wb-agenda-head[\s\S]*wb-agenda-sub[\s\S]*wb-agenda-capture[\s\S]*wb-agenda-brief[\s\S]*wb-today-grid[\s\S]*wb-agenda-timeline/);
   assert.match(today, /wb-today-attention[\s\S]*wb-today-activity[\s\S]*wb-today-outcomes/);
@@ -354,7 +372,24 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(nav, /class="wb-dot err" title="快照失败"/);
   assert.match(nodes["#wb-side-foot"].innerHTML, /设置[\s\S]*<button[^>]*data-wb-switch[^>]*>[\s\S]*data-ico="command"[\s\S]*快捷键/);
 
+  assert.ok(today.includes(progressDetail));
+  assert.match(today, /首页模块摘要/);
+  const homeSummaries = summaryRequests;
+
+  let finishProgress;
+  pendingProgress = new Promise((resolve) => { finishProgress = resolve; });
+  await wb.open("_/item/decision");
+  const drawer = nodes["#wb-main"].innerHTML;
+  assert.match(drawer, /class="wb-triage"/);
+  assert.ok(drawer.includes(progressDetail));
+  assert.doesNotMatch(drawer, /首页模块摘要|等待进展/);
+  assert.equal(summaryRequests, homeSummaries);
+
+  const drawerProgress = progressSignal;
   await wb.open("_/messages");
+  assert.equal(drawerProgress.aborted, true);
+  finishProgress({ workers: { job: { last_report: "旧请求" } } });
+  pendingProgress = null;
   assert.equal(nodes["#wb-meta"].textContent, "飞书 + 微信扩展 · test-node");
   for (const selector of ["#wb-nav", "#wb-tabs"]) {
     assert.match(nodes[selector].innerHTML, /class="wb-item" href="#\/auto\/inbox"[^>]*>.*data-wb-inbox-count>2</);
@@ -383,7 +418,9 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.doesNotMatch(picker, /data-wb-search-result="收件箱 自动化"/);
   assert.match(picker, /data-wb-search-result="收件箱快捷方式 Collie 自动化 · 收件箱"/);
 
+  const progressBeforeOverview = progressRequests;
   await wb.open("_/modules");
+  assert.equal(progressRequests, progressBeforeOverview);
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);
   assert.match(nodes["#wb-main"].innerHTML, /<a data-tone="" href="#\/auto\/inbox">未读会话 0<\/a>/);
   assert.match(nodes["#wb-main"].innerHTML, /href="#\/wb\/_\/messages">\s*.*>消息<\/span>[\s\S]*data-wb-count-label>4 待回</);
@@ -404,6 +441,14 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(nodes["#wb-nav"].innerHTML, /href="#\/wb\/_\/messages"[^>]*>[^\n]*>消息<\/span>[\s\S]*<h2>项目<\/h2>/);
   assert.match(nodes["#wb-main"].innerHTML, /wb-mobile-modules[^>]*>\s*<a class="wb-module" href="#\/wb\/_\/messages"/);
   assert.doesNotMatch(nodes["#wb-nav"].innerHTML + nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>/);
+
+  const progressBeforeDetail = progressRequests;
+  await wb.open("_/item/decision");
+  assert.equal(progressRequests, progressBeforeDetail + 1);
+  await new Promise(setImmediate);
+  assert.ok(nodes["#wb-main"].innerHTML.includes(progressDetail));
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /旧请求/);
+  assert.equal(summaryRequests, homeSummaries);
 });
 
 test("wb-edit close and cancel buttons have type=button and error banner is outside sheet-body", () => {

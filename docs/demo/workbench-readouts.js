@@ -35,7 +35,7 @@
   const readableView = (m) => m.kind === "extension" && !m.sensitive && m.ext_view?.state === "ready" &&
     m.ext_view.capabilities?.includes("render");
 
-  function mount({ api, snapshot, onChange, load, isToday = () => true }) {
+  function mount({ api, snapshot, onChange, load, isToday = (showHome) => showHome }) {
     const { inboxPath } = window.collieWorkbenchShell;
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
@@ -127,11 +127,11 @@
     async function loadWorkerProgress(request) {
       try {
         const { workers = {} } = await api("/api/wb/worker-progress", { signal: request.controller.signal });
-        if (active !== request || !isToday() || JSON.stringify(workerProgress) === JSON.stringify(workers)) return;
+        if (active !== request || !isToday(home) || JSON.stringify(workerProgress) === JSON.stringify(workers)) return;
         workerProgress = workers;
         onChange?.();
       } catch (err) {
-        if (active === request && isToday()) console.warn("读取工作台会话进展失败", err);
+        if (active === request && isToday(home)) console.warn("读取工作台会话进展失败", err);
       }
     }
 
@@ -154,13 +154,12 @@
       if (!cfg) return;
       config = cfg;
       home = showHomeSummaries;
-      if (!home) {
-        moduleSummaries = {};
-        workerProgress = {};
-      }
+      const today = isToday(home);
+      if (!home) moduleSummaries = {};
+      if (!today) workerProgress = {};
       if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config, home); }, FRESH_MS);
       const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
-      const key = JSON.stringify([home, ...ids.sort()]);
+      const key = JSON.stringify([home, today, ...ids.sort()]);
       const now = Date.now();
       if (active?.key === key && now - active.started < FRESH_MS) return;
       active?.controller.abort();
@@ -173,8 +172,8 @@
       if (home) {
         void loadHomeSummaries("extension", request);
         void loadHomeSummaries("feed", request);
-        if (isToday()) void loadWorkerProgress(request);
       }
+      if (today) void loadWorkerProgress(request);
       if (!ids.length) return;
       const pending = [...ids];
       void Promise.all(Array.from({ length: Math.min(CONCURRENCY, ids.length) }, () => queue(pending, request)))

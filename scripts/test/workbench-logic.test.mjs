@@ -94,37 +94,59 @@ test("Today keeps routine timers on the timeline and surfaces failures and decis
   assert.match(html, /定时执行出错/);
 });
 
-test("Today uses persisted progress outside chat history and prefers a newer report in the same run", () => {
+function loadWorkbenchActivity(globals) {
   const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
   const start = source.indexOf("  function workbenchActivity(");
   const end = source.indexOf("  function workbenchInboxAttention(", start);
   assert.ok(start >= 0 && end > start);
+  const ctx = vm.createContext(globals);
+  vm.runInContext(source.slice(start, end), ctx);
+  return ctx.workbenchActivity;
+}
+
+test("Today uses persisted progress outside chat history and prefers a newer report in the same run", () => {
   const created = "2026-11-30T08:00:00Z";
   const reportAt = "2026-11-30T09:00:00Z";
   const worker = { name: "check", created_at: created, status: "working" };
   const sup = { workers: [worker], entries: [] };
-  const ctx = vm.createContext({
+  const activity = loadWorkbenchActivity({
     sup, state: { agents: [] }, ext: [], STATUS_LABEL: { working: "工作中" },
     liveWorkerPane: () => ({ pane_id: "p1" }), workerStatus: (w) => w.status,
     workingStatus: (status) => status === "working", workerLabel: (w) => w.name,
     panePresentation: () => ({ sub: "会话" }), workerHref: (_, pane) => "#/p/" + pane,
   });
-  vm.runInContext(source.slice(start, end), ctx);
   const saved = { check: { created_at: created, task: "核对配置", last_report: "已通过首轮核对", report_at: reportAt } };
-  let [row] = ctx.workbenchActivity(saved);
+  let [row] = activity(saved);
   assert.equal(row.title, "核对配置");
   assert.equal(row.detail, "已通过首轮核对");
   assert.equal(row.at, reportAt);
   assert.equal(row.href, "#/p/p1");
 
   sup.entries = [{ role: "event", tone: "done", ref: "check", text: "check 回报：开始回归", at: "2026-11-30T10:00:00Z" }];
-  [row] = ctx.workbenchActivity(saved);
+  [row] = activity(saved);
   assert.equal(row.detail, "开始回归");
 
   worker.created_at = "2026-11-30T11:00:00Z";
-  [row] = ctx.workbenchActivity(saved);
+  [row] = activity(saved);
   assert.equal(row.title, "check");
   assert.equal(row.detail, "会话");
+});
+
+test("Today keeps running sessions with the same ID from different agent kinds", () => {
+  const activity = loadWorkbenchActivity({
+    sup: { workers: [{ name: "check", kind: "codex", session: "shared", status: "idle" }], entries: [] },
+    state: { agents: [] },
+    ext: [
+      { id: "duplicate", kind: "codex", session: "shared", status: "working", live: true },
+      { id: "other-agent", kind: "claude", session: "shared", status: "working", live: true, app: "桌面" },
+    ],
+    marks: {}, STATUS_LABEL: { working: "工作中" },
+    liveWorkerPane: () => null, workerStatus: (w) => w.status,
+    workingStatus: (status) => status === "working", readOnlyHidden: () => false,
+    markKey: (machine, kind, id) => `${machine || ""}|${kind}|${id}`,
+    extName: (session) => session.id,
+  });
+  assert.deepEqual(Array.from(activity(), (row) => row.href), ["#/x/other-agent"]);
 });
 
 test("Today distinguishes recorded outcomes from progress and a planned release", () => {
@@ -156,6 +178,25 @@ test("Today distinguishes recorded outcomes from progress and a planned release"
     ["结论", "#/collie?entry=e3"],
   ]);
   assert.equal(results[2].detail, "已由值班人归档。");
+});
+
+test("Today renders an empty archive and ignores outcomes without text", () => {
+  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const start = new Date(2026, 10, 30);
+  const end = new Date(2026, 11, 1);
+  const at = new Date(start.getTime() + hour).toISOString();
+  const state = {
+    pending: [],
+    workers: [{ name: "check", task: "旧任务提示", status: "done", created_at: start.toISOString() }],
+    entries: [
+      { id: "e1", role: "collie", at },
+      { id: "e2", role: "event", tone: "done", ref: "check", at, text: null },
+      { id: "e3", role: "event", tone: "done", ref: "check", at, text: "check 回报：验收已完成\n回归通过" },
+    ],
+  };
+  const files = [{ name: "tasks/done/empty.md", mod: at, text: null }];
+  assert.deepEqual(Array.from(collieWorkbenchTodayData.outcomeItems(state, files, start, end),
+    ({ title, detail }) => [title, detail]), [["empty", ""], ["验收已完成", "回归通过"]]);
 });
 
 test("snooze offers future times only", () => {

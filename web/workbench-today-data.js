@@ -98,7 +98,7 @@
   function outcomeItems(state, files, start, end) {
     const within = (at) => { const date = new Date(at); return date >= start && date < end; };
     const items = files.filter((file) => within(file.closed_at || file.mod)).map((file) => {
-      const lines = file.text.split("\n").map((line) => line.trim()).filter(Boolean);
+      const lines = String(file.text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
       const heading = lines.find((line) => /^#\s/.test(line));
       const task = file.name.split("/").at(-1).replace(/\.md$/, "");
       return { title: compact(heading || task, 72), detail: compact(file.detail || (lines.at(-1) === heading ? "" : lines.at(-1)), 135),
@@ -106,14 +106,15 @@
     });
     const pending = new Set(state.pending.map((item) => item.id));
     const workers = new Map(state.workers.map((worker) => [worker.name, worker]));
-    const reports = new Map(state.entries.filter((entry) => !entry.removed && entry.role === "event" &&
-      entry.tone === "done" && entry.ref && entry.text.startsWith(entry.ref + " 回报：")).map((entry) => [entry.ref, entry.id]));
+    const isReport = (entry) => entry.role === "event" && entry.tone === "done" && entry.ref &&
+      String(entry.text ?? "").startsWith(entry.ref + " 回报：");
+    const reports = new Map(state.entries.filter((entry) => !entry.removed && isReport(entry)).map((entry) => [entry.ref, entry.id]));
     for (const entry of state.entries) {
       if (entry.removed || !within(entry.at) || pending.has(entry.id)) continue;
-      const report = entry.role === "event" && entry.tone === "done" && entry.ref && entry.text.startsWith(entry.ref + " 回报：");
+      const report = isReport(entry);
       if (!report && entry.role !== "collie") continue;
-      const text = report ? entry.text.replace(/^.*? 回报：[ \t]*/, "") : entry.text;
-      const lines = text.split("\n").filter((line) => line.trim());
+      const text = String(entry.text ?? "");
+      const lines = (report ? text.slice(entry.ref.length + " 回报：".length) : text).split("\n").filter((line) => line.trim());
       const first = compact(lines[0], 140);
       const released = releaseTag(first);
       const concluded = /^(?:结论|验收结果|验证结果|排查结果)[：:]|^已查明/.test(first);
@@ -122,9 +123,7 @@
         new Date(entry.at) >= new Date(worker.created_at);
       if (!released && !concluded && !lastReport) continue;
       const tag = released || (concluded ? "结论" : "任务回报");
-      const title = lastReport && !released && !concluded ? compact(worker.task, 72) || first : first;
-      const detail = title !== first ? first : compact(lines[1], 135);
-      items.push({ title, detail, at: entry.at, tag,
+      items.push({ title: first, detail: compact(lines[1], 135), at: entry.at, tag,
         icon: released ? "package" : concluded ? "list-checks" : "circle-check",
         href: "#/collie?entry=" + encodeURIComponent(entry.id) });
     }
