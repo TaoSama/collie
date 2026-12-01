@@ -53,16 +53,18 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		last++
 		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●"))
 		api := strings.HasPrefix(strings.ToLower(body), "api error:")
+		// An unindented CLI stop can follow an indented tool result.
+		topLevel := raw == line
 		switch {
 		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠"):
-			if (!output || raw == line) && workerStopRe.MatchString(body) {
+			if (!output || topLevel) && workerStopRe.MatchString(body) {
 				msg = line
 				last = 0
 			}
-		case strings.HasPrefix(line, "⎿") && api && !tool:
+		case strings.HasPrefix(line, "⎿") && api && (!tool || topLevel):
 			msg = line
 			last = 0
-		case strings.HasPrefix(line, "● Please run /login") && strings.Contains(line, "API Error:") && !tool:
+		case strings.HasPrefix(line, "● Please run /login") && strings.Contains(line, "API Error:") && (!tool || topLevel):
 			msg = line
 			last = 0
 		case strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "●") || strings.HasPrefix(line, "•"):
@@ -71,7 +73,7 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		case strings.HasPrefix(line, "⎿") || strings.HasPrefix(line, "└") || strings.HasPrefix(line, "│"):
 			output, tool = true, true
 			msg = ""
-		case !output && (api || (!replied && (routerProviderStart.MatchString(line) ||
+		case (!output || topLevel) && (api || (!replied && (routerProviderStart.MatchString(line) ||
 			(strings.HasPrefix(strings.ToLower(line), "error:") && workerStopRe.MatchString(line))))):
 			msg = line
 			last = 0

@@ -328,6 +328,31 @@ func TestRouterScreenErrorSeparatesCLIStopsFromOutput(t *testing.T) {
 	}
 }
 
+func TestRouterScreenErrorAfterClaudeTool(t *testing.T) {
+	const tool = "⏺ Read(memory/instructions.md)\n  ⎿  Read 24 lines\n"
+	const footer = "\n────\n❯\n────\n  ? for shortcuts"
+	for _, tc := range []struct {
+		line    string
+		kind    agentStop
+		replied bool
+	}{
+		{"● Please run /login · API Error: 403 Forbidden", stopHandOff, true},
+		{"⎿  API Error: 529 overloaded", stopBlip, true},
+		{"API Error: 429 Too Many Requests", stopQuota, true},
+		{"You've hit your usage limit", stopQuota, false},
+		{"Error: invalid api key", stopHandOff, false},
+	} {
+		t.Run(tc.line, func(t *testing.T) {
+			if got, kind := routerScreenError(tool+tc.line+footer, tc.replied); got != tc.line || kind != tc.kind {
+				t.Fatalf("stop = %q (%d), want %q (%d)", got, kind, tc.line, tc.kind)
+			}
+			if got, _ := routerScreenError(tool+"    "+tc.line+footer, false); got != "" {
+				t.Fatalf("indented tool output reported a stop: %q", got)
+			}
+		})
+	}
+}
+
 func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 	isolateHistory(t)
 	for _, mode := range []string{"prompt unconfirmed", "restore journal", "upgrade failed handoff"} {
