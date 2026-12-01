@@ -17,20 +17,23 @@ import (
 
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
-	generation string
-	path       string
-	format     string // claude | codex | agy
-	offset     int64
-	msgs       []*Message
-	tools      map[string]*Message
-	pending    []*Message // agy: tool calls waiting for their output, in order
-	lastID     string
-	dropped    int       // messages trimmed off the front, so positions stay stable
-	partial    bool      // offset may be mid-line: skip to the next line first
-	began      int64     // where reading started (0: the top of the log)
-	lineAt     int64     // where the line being parsed starts
-	asked      time.Time // agy: when the turn being read began
-	limit      int64     // stop reading here (0: at the end)
+	generation     string
+	path           string
+	format         string // claude | codex | agy
+	offset         int64
+	msgs           []*Message
+	tools          map[string]*Message
+	pending        []*Message // agy: tool calls waiting for their output, in order
+	lastID         string
+	dropped        int        // messages trimmed off the front, so positions stay stable
+	partial        bool       // offset may be mid-line: skip to the next line first
+	began          int64      // where reading started (0: the top of the log)
+	lineAt         int64      // where the line being parsed starts
+	asked          time.Time  // agy: when the turn being read began
+	limit          int64      // stop reading here (0: at the end)
+	wbTurn         bool       // a private Workbench turn or leading rows without a user boundary
+	visibleOlder   []*Message // a private turn can push public messages out of the raw view
+	visibleDropped int        // public messages trimmed from visibleOlder
 }
 
 const (
@@ -161,6 +164,7 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		t.offset += int64(len(skip))
 		t.partial = false
 		t.began = t.offset
+		t.wbTurn = true
 	}
 	changed := false
 	for t.limit == 0 || t.offset < t.limit {
@@ -173,8 +177,18 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		changed = t.line(line) || changed
 	}
 	if len(t.msgs) > maxMessages*2 && t.limit == 0 { // a bounded read keeps all it reads
-		t.dropped += len(t.msgs) - maxMessages
-		t.msgs = append([]*Message(nil), t.msgs[len(t.msgs)-maxMessages:]...)
+		n := len(t.msgs) - maxMessages
+		for _, m := range t.msgs[:n] {
+			if !m.wbHidden {
+				t.visibleOlder = append(t.visibleOlder, m)
+			}
+		}
+		if extra := len(t.visibleOlder) - maxMessages; extra > 0 {
+			t.visibleDropped += extra
+			t.visibleOlder = append([]*Message(nil), t.visibleOlder[extra:]...)
+		}
+		t.dropped += n
+		t.msgs = append([]*Message(nil), t.msgs[n:]...)
 	}
 	return changed
 }
@@ -191,7 +205,8 @@ func (t *transcript) openTailFile(f *os.File, size int64) {
 		}
 		t.offset, t.partial = size-win, true
 		t.updateFile(f, size)
-		if len(t.msgs) >= maxMessages/2 {
+		page, _ := t.publicPage()
+		if len(page.Messages) >= maxMessages/2 {
 			return
 		}
 	}
@@ -204,6 +219,7 @@ func (t *transcript) openTailFile(f *os.File, size int64) {
 type msgSync struct {
 	sent       map[int]string // position → the message as last sent
 	generation string
+	earlier    int64
 }
 
 type msgPatch struct {
@@ -220,8 +236,8 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 		m.sent = nil
 		m.generation = t.generation
 	}
-	view := t.view()
-	base := t.dropped + len(t.msgs) - len(view)
+	page, base := t.publicPage()
+	view := page.Messages
 	enc := make([]string, len(view))
 	for i, msg := range view {
 		b, _ := json.Marshal(msg)
@@ -237,8 +253,8 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 				break
 			}
 		}
-		if from == base+len(view) && len(m.sent) == len(view) {
-			if _, ok := m.sent[base]; ok {
+		if from == base+len(view) && len(m.sent) == len(view) && m.earlier == page.Earlier {
+			if _, ok := m.sent[base]; ok || len(view) == 0 {
 				return nil
 			}
 		}
@@ -247,10 +263,42 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 	for i, s := range enc {
 		m.sent[base+i] = s
 	}
-	return &msgPatch{Generation: t.generation, Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: t.earlierCursor()}
+	m.earlier = page.Earlier
+	return &msgPatch{Generation: t.generation, Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: page.Earlier}
 }
 
-func (t *transcript) add(m *Message) { m.at = t.lineAt; t.msgs = append(t.msgs, m) }
+func (t *transcript) add(m *Message) {
+	if m.Kind == "user" {
+		t.wbTurn = isWBAskPrompt(m.Text)
+	}
+	m.at, m.wbHidden = t.lineAt, t.wbTurn
+	t.msgs = append(t.msgs, m)
+}
+
+func (t *transcript) publicMessages() []*Message {
+	view := append([]*Message{}, t.visibleOlder...)
+	for _, m := range t.msgs {
+		if !m.wbHidden {
+			view = append(view, m)
+		}
+	}
+	return view
+}
+
+func (t *transcript) publicPage() (transcriptPage, int) {
+	view := t.publicMessages()
+	skip := max(0, len(view)-maxMessages)
+	base := t.visibleDropped + skip
+	view = view[skip:]
+	earlier := int64(0)
+	if base > 0 || t.began > 0 {
+		earlier = t.offset
+		if len(view) > 0 {
+			earlier = view[0].at
+		}
+	}
+	return transcriptPage{view, earlier, t.generation}, base
+}
 
 // earlierCursor: where the messages before the view end, or 0 when the view
 // starts at the top of the log.
@@ -279,7 +327,7 @@ func earlierFile(f *os.File, format string, size, before int64, want int) ([]*Me
 		t.updateFile(f, size)
 		var keep []*Message
 		for _, m := range t.msgs {
-			if m.at < before {
+			if !m.wbHidden && m.at < before {
 				keep = append(keep, m)
 			}
 		}

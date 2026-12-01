@@ -160,7 +160,7 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 func (sp *Super) offlineReceiptsLocked(machines map[string]receiptMachine) []deliveryReceipt {
 	var out []deliveryReceipt
 	for _, t := range sp.st.Triggers {
-		if t.Receipt != nil && t.Status == "queued" {
+		if t.Source != wbAskSource && t.Receipt != nil && t.Status == "queued" {
 			if r := sp.receiptViewLocked(t, machines); r.State == "offline" {
 				out = append(out, *r)
 			}

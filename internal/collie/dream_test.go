@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,73 @@ import (
 	"testing"
 	"time"
 )
+
+func TestDreamInputOmitsPrivateWorkbenchTurn(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	root := filepath.Join(sp.s.home, ".claude")
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	project := filepath.Join(root, "projects", "router")
+	if err := os.MkdirAll(project, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	session := "router-dream-input"
+	ask := sp.wbAskDeliveryPrompt(&Trigger{ID: "t21", Source: wbAskSource, At: time.Now()}, "private question\nprivate snapshot", wbAskTestRef, true)
+	log := fmt.Sprintf(`{"type":"user","message":{"content":"ordinary question before"}}
+{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"ordinary answer before"}]}}
+{"type":"user","message":{"content":%q}}
+{"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"private answer one"},{"type":"tool_use","id":"call-private","name":"Bash","input":{"command":"private command"}}]}}
+{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-private","content":"private tool output"}]}}
+{"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"private answer two"}]}}
+{"type":"user","message":{"content":"ordinary question after"}}
+{"type":"assistant","message":{"id":"m4","content":[{"type":"text","text":"ordinary answer after"}]}}
+`, ask)
+	if err := os.WriteFile(filepath.Join(project, session+".jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	history.Lock()
+	oldList, oldLoaded := history.list, history.loaded
+	history.list, history.loaded = nil, true
+	history.Unlock()
+	t.Cleanup(func() {
+		history.Lock()
+		history.list, history.loaded = oldList, oldLoaded
+		history.Unlock()
+	})
+	sp.s.rememberRouter(&Ended{Kind: "claude", Session: session, Ended: time.Now(), Title: "Router before dream"})
+	if err := sp.writeDreamInput(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(sp.routerDir(), "dream", "input.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := string(b)
+	for _, text := range []string{"ordinary question before", "ordinary answer before", "ordinary question after", "ordinary answer after"} {
+		if !strings.Contains(got, text) {
+			t.Errorf("normal turn missing %q:\n%s", text, got)
+		}
+	}
+	for _, text := range []string{"private question", "private snapshot", "private answer", "private command", "private tool output", wbAskTestRef} {
+		if strings.Contains(got, text) {
+			t.Errorf("private turn leaked %q:\n%s", text, got)
+		}
+	}
+}
+
+func TestWithoutWBAskTurnsStartsAtKnownBoundary(t *testing.T) {
+	msgs := []*Message{
+		{Kind: "tool", Input: "unowned command"},
+		{Kind: "assistant", Text: "unowned answer", TurnMS: 1},
+		{Kind: "user", Text: "ordinary question about workbench-ask"},
+		{Kind: "assistant", Text: "ordinary answer"},
+	}
+	if got := withoutWBAskTurns(msgs, true); !slices.Equal(got, msgs[2:]) {
+		t.Errorf("truncated transcript = %+v, want only the known normal turn", got)
+	}
+	if got := withoutWBAskTurns(msgs, false); !slices.Equal(got, msgs) {
+		t.Errorf("full transcript = %+v, want all normal messages", got)
+	}
+}
 
 func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	sent := fakeLark(t)

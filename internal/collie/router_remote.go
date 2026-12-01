@@ -403,18 +403,16 @@ func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane
 
 // remoteMessages reads an ended session of Collie's on another computer, for
 // the dream's input.
-func (sp *Super) remoteMessages(ctx context.Context, e *Ended) []*Message {
+func (sp *Super) remoteMessages(ctx context.Context, e *Ended) transcriptPage {
 	client, err := sp.s.herdr.Client(e.Machine)
 	if err != nil {
-		return nil
+		return transcriptPage{}
 	}
 	q := url.Values{"kind": {e.Kind}, "session": {e.Session}, "cwd": {e.Cwd}}
-	var out struct {
-		Messages []*Message `json:"messages"`
-	}
+	var out transcriptPage
 	if err := nodeJSON(ctx, client, "GET", "/api/transcript?"+q.Encode(), nil, &out); err != nil {
 		log.Printf("dream input from %s: %v", e.Machine, err)
-		return nil
+		return transcriptPage{}
 	}
-	return out.Messages
+	return out
 }

@@ -376,7 +376,7 @@ func noticeNote(n notice) *pushNote {
 
 // dialogNotes are the pushes for panes that stopped on a dialog: what each
 // asks, read now, for the ones still asking that aren't a worker's (their
-// entries notify) and weren't just notified.
+// entries notify) or part of a private Workbench turn, and weren't just notified.
 func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	if len(panes) == 0 {
 		return nil
@@ -385,16 +385,16 @@ func (sp *Super) dialogNotes(ctx context.Context, panes []string) []pushNote {
 	for _, v := range sp.s.state(withCachedLists(ctx)).Agents {
 		views[v.PaneID] = v
 	}
-	workers := map[string]bool{}
+	skip := map[string]bool{}
 	sp.mu.Lock()
 	for _, pane := range panes {
-		workers[pane] = sp.workerByPaneLocked(pane) != ""
+		skip[pane] = pane == sp.privateAskPane || sp.workerByPaneLocked(pane) != ""
 	}
 	sp.mu.Unlock()
 	var out []pushNote
 	for _, pane := range panes {
 		v, ok := views[pane]
-		if !ok || v.Status != "blocked" || workers[pane] {
+		if !ok || v.Status != "blocked" || skip[pane] {
 			continue
 		}
 		var choices []string

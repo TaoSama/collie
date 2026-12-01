@@ -281,6 +281,7 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	req.Header.Set("X-Collie-Version", version)
 	req.Header.Set(nodeDiagnosticsHeader, "1")
 	req.Header.Set(nodeDiskScanHeader, "1")
+	req.Header.Set(nodeWBPrivateHeader, "1")
 	req.Header.Set("X-Collie-Agents", agentsHeader(localAgents(home, true)))
 	if nodeUI != "" {
 		req.Header.Set("X-Collie-UI", nodeUI)

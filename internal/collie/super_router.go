@@ -303,7 +303,7 @@ var agentErrRe = regexp.MustCompile(`(?i)(api error|please run /login|invalid ap
 func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	asked := sp.routerAskedAt
-	if asked.IsZero() || time.Since(asked) < 4*time.Second {
+	if sp.privateAskPane == pane || asked.IsZero() || time.Since(asked) < 4*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -400,7 +400,7 @@ func waitText(d time.Duration) string {
 func (sp *Super) retryRouter(wait time.Duration, msg string) {
 	time.Sleep(wait)
 	sp.mu.Lock()
-	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching
+	busy := !sp.routerAskedAt.IsZero() || sp.routerLaunching || sp.privateAskPane != ""
 	sp.mu.Unlock()
 	if busy {
 		return
@@ -412,7 +412,7 @@ func (sp *Super) retryRouter(wait time.Duration, msg string) {
 		return
 	}
 	sp.mu.Lock()
-	if sp.routerAskedAt.IsZero() {
+	if sp.routerAskedAt.IsZero() && sp.privateAskPane == "" {
 		sp.routerAskedAt = time.Now() // so this turn is checked like any other
 	}
 	sp.mu.Unlock()

@@ -14,11 +14,150 @@
     return options.filter(([, at]) => at > now.getTime());
   }
 
+  const askStorageKey = "collie.workbench.asks";
+  const answerWait = 90_000;
+  const deliveryLabel = {
+    queued: "已排队，等待 Collie 回答…", offline: "Collie 当前离线，已排队",
+    sending: "正在交给 Collie…", delivered: "已交给 Collie，等待回答…",
+    failed: "发送失败", unknown: "发送结果未确认",
+  };
+  const assistantMessage = (html, pending = false) =>
+    `<div class="say${pending ? " wb-ask-status" : ""}"${pending ? ' role="status"' : ""}><span class="avatar"><img src="icon.svg" alt=""></span><div class="msg assistant">${html}</div></div>`;
+
+  function mountAnswers({ api, $, esc }) {
+    const section = () => $("#wb-assistant-sent");
+    const list = () => $("#wb-assistant-turns");
+    const retries = new Map();
+    let known, active, epoch = 0, markdown;
+
+    function remembered() {
+      if (known) return known;
+      known = new Map();
+      try {
+        const stored = JSON.parse(window.sessionStorage?.getItem(askStorageKey) || "[]");
+        for (const [route, ids] of stored) {
+          if (typeof route === "string" && Array.isArray(ids)) known.set(route, ids.filter((id) => typeof id === "string" && id));
+        }
+      } catch (err) { console.warn("reading workbench question IDs:", err); }
+      return known;
+    }
+
+    function save() {
+      try { window.sessionStorage?.setItem(askStorageKey, JSON.stringify([...remembered()])); }
+      catch (err) { console.warn("saving workbench question IDs:", err); }
+    }
+
+    const isCurrent = (session) => active === session && !session.signal.aborted;
+    const timedOut = (turn) => turn.state === "delivered" && turn.deliveredAt && Date.now() - turn.deliveredAt >= answerWait;
+    function status(turn) {
+      const label = turn.after ? "" : timedOut(turn) ? "暂未收到回复"
+        : turn.readFailed ? "暂时无法读取回复…" : deliveryLabel[turn.state] || "正在读取问题…";
+      if (turn.statusText.textContent !== label) turn.statusText.textContent = label;
+      turn.status.hidden = !label;
+    }
+
+    async function poll(session, turn) {
+      let delay = 0;
+      try {
+        const data = await api(`/api/wb/asks/${encodeURIComponent(turn.id)}?after=${turn.after}`, { signal: session.signal });
+        if (!isCurrent(session)) return;
+        turn.readFailed = false;
+        if (turn.question.textContent !== data.question) turn.question.textContent = data.question;
+        turn.state = data.state;
+        turn.deliveredAt = Date.parse(data.delivered_at);
+        const scroller = $(".wb-assistant-body");
+        const follow = turn.el === list().lastElementChild && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24;
+        for (const reply of (data.replies || []).slice().sort((a, b) => a.seq - b.seq)) {
+          if (reply.seq <= turn.after) continue;
+          markdown ||= window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
+          turn.replies.insertAdjacentHTML("beforeend", assistantMessage(markdown(reply.text)));
+          turn.after = reply.seq;
+          if (follow) turn.replies.lastElementChild.scrollIntoView({ block: "nearest" });
+        }
+        turn.after = Math.max(turn.after, data.next || 0);
+        if (turn.state !== "failed") delay = turn.after || timedOut(turn) ? 5000 : 2000;
+      } catch (err) {
+        if ([401, 403, 404, 410].includes(err.status) && session.epoch === epoch) {
+          const ids = (remembered().get(session.route) || []).filter((id) => id !== turn.id);
+          if (ids.length) remembered().set(session.route, ids);
+          else remembered().delete(session.route);
+          save();
+          if (isCurrent(session)) { turn.el.remove(); session.turns.delete(turn.id); section().hidden = !session.turns.size; }
+          return;
+        }
+        if (!isCurrent(session)) return;
+        turn.readFailed = true;
+        delay = 5000;
+      }
+      status(turn);
+      if (delay) turn.timer = setTimeout(() => poll(session, turn), delay);
+    }
+
+    function add(session, id, question = "", state = "") {
+      if (session.turns.has(id)) return;
+      const el = document.createElement("div");
+      el.className = "wb-ask-turn";
+      el.innerHTML = `<div class="mine"><div class="msg user">${esc(question)}</div></div>${assistantMessage("", true)}<div class="wb-ask-replies" aria-live="polite"></div>`;
+      const turn = { id, el, state, after: 0, status: el.querySelector(".wb-ask-status"),
+        statusText: el.querySelector(".wb-ask-status .msg.assistant"),
+        question: el.querySelector(".msg.user"), replies: el.querySelector(".wb-ask-replies") };
+      session.turns.set(id, turn);
+      list().append(el);
+      section().hidden = false;
+      status(turn);
+      if (question) el.scrollIntoView({ block: "nearest" });
+      void poll(session, turn);
+    }
+
+    function open(route, signal) {
+      const session = active = { route, signal, epoch, turns: new Map() };
+      list().replaceChildren();
+      section().hidden = true;
+      signal.addEventListener("abort", () => {
+        for (const turn of session.turns.values()) clearTimeout(turn.timer);
+        if (active !== session) return;
+        active = null;
+        list().replaceChildren();
+        section().hidden = true;
+      }, { once: true });
+      for (const id of remembered().get(route) || []) add(session, id);
+      return session;
+    }
+
+    async function submit(session, question, module, summary) {
+      const key = JSON.stringify([session.route, module, question]);
+      const body = retries.get(key) || { client_id: Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join(""),
+        question, ...(module ? { module, summary } : {}) };
+      let data;
+      try { data = await api("/api/wb/asks", { body }); }
+      catch (err) {
+        if (session.epoch !== epoch) return;
+        if (err.status && err.status < 500 && err.status !== 408) { retries.delete(key); throw err; }
+        retries.set(key, body);
+        throw new Error("发送结果未确认，可再次发送同一问题以核对。", { cause: err });
+      }
+      if (session.epoch !== epoch) return;
+      retries.delete(key);
+      const ids = remembered().get(session.route) || [];
+      if (!ids.includes(data.id)) { remembered().set(session.route, [...ids, data.id]); save(); }
+      if (active?.route === session.route && isCurrent(active)) add(active, data.id, question, data.state);
+    }
+
+    return { open, submit, clear() {
+      epoch++;
+      known = new Map();
+      retries.clear();
+      try { window.sessionStorage?.removeItem(askStorageKey); }
+      catch (err) { console.warn("clearing workbench question IDs:", err); }
+    } };
+  }
+
   function mount({ api, $, esc, ico, toast, ask, busy, share, viewport, storage, item, module, readable, route, read, send, confirm, active, goHome, refresh }) {
     let records = storage.read() || {}, snoozing = "", assisting, sending = false;
     const delegating = new Set();
     const assistant = () => $("#wb-assistant");
     const snooze = () => $("#wb-snooze");
+    const answers = mountAnswers({ api, $, esc });
     const state = () => storage.read() || records;
     const dates = new Intl.DateTimeFormat("zh-CN", {
       month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -158,7 +297,8 @@
       for (const selector of ["#wb-assistant-read-mark", "#wb-assistant-sharing", "#wb-assistant-preview", "#wb-assistant-share", ".wb-assistant-suggestions"]) {
         $(selector).hidden = !current;
       }
-      $("#wb-assistant-time").hidden = $("#wb-assistant-sent").hidden = true;
+      $("#wb-assistant-time").hidden = true;
+      request.answers = answers.open(request.route, request.controller.signal);
       questionField().value = question;
       questionField().placeholder = current ? "问这个模块，或让 Collie 处理…" : "输入你的问题…";
       $("#wb-assistant-send").disabled = !!current;
@@ -195,17 +335,11 @@
       sending = true;
       busy(button, true);
       try {
-        await send(request.id ? module() : null, request.text, question);
+        await answers.submit(request.answers, question, request.id, request.text);
         if (currentRequest(request)) {
-          $("#wb-assistant-sent-question").textContent = question;
-          const sent = $("#wb-assistant-sent");
-          sent.hidden = false;
           if (questionField().value.trim() === question) questionField().value = "";
-          sent.scrollIntoView({ block: "nearest" });
-        } else {
-          toast("已发给 Collie");
         }
-      } catch (err) { toast(err.message, "attn"); }
+      } catch (err) { if (currentRequest(request)) toast(err.message, "attn"); }
       finally { sending = false; busy(button, false); }
     }
 
@@ -256,7 +390,9 @@
       snoozing = "";
       if (snooze().open) snooze().close();
     }
-    return { state, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze, close() {
+    return { state, handleReview, openAssistant, toggleAssistant, sendCurrent, syncPage, closeSnooze,
+      clearAnswers() { closeAssistant(); answers.clear(); },
+      close() {
       closeAssistant();
       closeSnooze();
     } };
@@ -327,5 +463,5 @@
       query.focus();
     } };
   }
-  window.collieWorkbenchTools = { mount, bindSearch, snoozeOptions };
+  window.collieWorkbenchTools = { mount, mountAnswers, bindSearch, snoozeOptions };
 })();

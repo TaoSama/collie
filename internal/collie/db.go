@@ -39,6 +39,15 @@ CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);
 CREATE INDEX IF NOT EXISTS ext_msgs_at ON ext_msgs(conv, at);
 CREATE TABLE IF NOT EXISTS ext_audit  (at INTEGER NOT NULL, ext TEXT NOT NULL, action TEXT NOT NULL, ms INTEGER NOT NULL, ok INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS wb_asks (
+    id TEXT PRIMARY KEY, owner BLOB NOT NULL, client_id TEXT NOT NULL, trigger_id TEXT NOT NULL UNIQUE,
+    reply_ref TEXT NOT NULL UNIQUE, question TEXT NOT NULL, module_title TEXT NOT NULL, summary TEXT NOT NULL,
+    UNIQUE (owner, client_id)
+);
+CREATE TABLE IF NOT EXISTS wb_ask_replies (
+    seq INTEGER PRIMARY KEY, ask_id TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS wb_ask_replies_ask_seq ON wb_ask_replies(ask_id, seq);
 `
 
 func openDB(path string) (*sql.DB, error) {

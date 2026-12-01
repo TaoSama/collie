@@ -161,9 +161,13 @@ func (sp *Super) tick(parent context.Context) {
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
+	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
+		}
+		if t.Source == wbAskSource && !privateDeliveryReady {
+			continue // wait without delaying the Router's other events
 		}
 		if r := t.Receipt; r != nil && r.Target != routerName && !r.RoutedBack {
 			if w := sp.st.Workers[r.Target]; w != nil && (w.CreatedAt.After(t.At) || w.Machine != r.Machine) && len(t.Deliveries) == 0 {
@@ -286,6 +290,12 @@ func (sp *Super) tick(parent context.Context) {
 				continue // a dedicated Feishu agent finishes its turn before the next request
 			}
 			if target == routerName {
+				sp.mu.Lock()
+				private := sp.privateAskPane == a.Pane
+				sp.mu.Unlock()
+				if private {
+					continue // finish the isolated Workbench turn first
+				}
 				list = fromHuman(list)
 			} else {
 				list = withoutLarkRequests(list)

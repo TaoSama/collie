@@ -156,7 +156,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 			v["name"] = p.name
 		}
 		if p.title != "" {
-			v["terminal_title"] = p.title
+			v["terminal_title_stripped"] = p.title
 		}
 		if p.log != "" {
 			v["agent_session"] = map[string]any{"kind": "id", "value": strings.TrimSuffix(filepath.Base(p.log), ".jsonl")}
@@ -541,6 +541,35 @@ func TestRouterIgnoresSameNameInOtherFolder(t *testing.T) {
 		if want := a.PaneID == got.Pane; a.IsRouter != want {
 			t.Errorf("pane %s is_router = %t, want %t", a.PaneID, a.IsRouter, want)
 		}
+	}
+}
+
+func TestRouterStateUsesPublicTitle(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	router := f.add("wRouter", routerLabel, routerName, "claude", sp.routerCwd(""))
+	worker := f.add("wWorker", "work", "worker", "claude", "/tmp")
+	shell := f.add("wShell", routerLabel, "", "", sp.routerCwd(""))
+	f.panes[router].title, f.panes[worker].title = "private question", "worker title"
+	f.panes[shell].title = "private shell title"
+	state := sp.s.state(context.Background())
+	if !state.OK || len(state.Agents) != 2 {
+		t.Fatalf("state = %+v", state)
+	}
+	for _, a := range state.Agents {
+		if a.PaneID == router && (a.Title != "Collie" || a.Topic != "") {
+			t.Errorf("Router title leaked into shared state: %+v", a)
+		}
+		if a.PaneID == worker && a.Title != "worker title" {
+			t.Errorf("worker title changed: %+v", a)
+		}
+	}
+	if len(state.Shells) != 1 || state.Shells[0].Title != "Collie" {
+		t.Fatalf("Router shell shared state: %+v", state.Shells)
+	}
+	sessions := sp.s.localSessions(t.Context())
+	if sessions[router].Title != "Collie" || sessions[worker].Title != "worker title" {
+		t.Fatalf("native session titles: %+v", sessions)
 	}
 }
 

@@ -38,6 +38,7 @@ type Super struct {
 	routerLaunchAt   time.Time
 	routerFresh      bool
 	routerAskedAt    time.Time // last delivery to the router not yet followed by a reply or check
+	privateAskPane   string    // latest prompt in this Router pane belongs to a private Workbench turn
 	routerRetries    int       // turns in a row that ended on an API error, each retried
 	routerNudged     bool      // the watchdog interrupted this turn once already
 	routerFails      int       // Router launches in a row that failed, each retried by a later tick
@@ -109,6 +110,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if sp.mainRead, err = loadMainChatRead(db); err != nil {
 		return nil, fmt.Errorf("load main chat read cursor: %w", err)
+	}
+	if err := sp.loadPrivateAskPane(); err != nil {
+		return nil, fmt.Errorf("load private Router turn: %w", err)
 	}
 	sp.recoverReceiptLaunches()
 	sp.wb = newWorkbench(db, dir, sp.routerDir())

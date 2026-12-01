@@ -70,9 +70,12 @@
   color: var(--wb-accent-ink);
 }
 .wb-assistant-sent { margin-top: 12px; padding-top: 12px; border-top: var(--bw) solid var(--line); }
-.wb-assistant-sent p { margin: 0 0 6px; overflow-wrap: anywhere; }
+#wb-assistant-turns, .wb-ask-turn, .wb-ask-replies { display: grid; gap: 12px; }
+#wb-assistant-turns { margin-block-end: 12px; }
+.wb-ask-turn .mine { display: flex; justify-content: flex-end; }
+.wb-ask-status .msg.assistant { color: var(--t-meta); }
+.wb-ask-replies:empty { display: none; }
 .wb-assistant-body .btn.ghost { margin-inline-start: calc(-12px - var(--bw)); text-decoration: none; }
-#wb-assistant-sent-question { color: var(--t-meta); font-size: var(--fs-meta); }
 #wb-assistant-share { margin-top: 4px; }
 .wb-assistant-suggestions { margin-top: 18px; }
 .wb-assistant-suggestions h4 {

@@ -466,13 +466,14 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 	for _, h := range sess {
 		var msgs []*Message
 		if h.Machine != "" {
-			msgs = sp.remoteMessages(ctx, h)
+			page := sp.remoteMessages(ctx, h)
+			msgs = withoutWBAskTurns(page.Messages, page.Earlier > 0)
 		} else if path, format := sp.s.findTranscript(h.Kind, "id", h.Session, "", ""); path != "" {
 			tr := newTranscript(transcriptPath(path, format), format)
 			if err := tr.load(ctx, nil, false); err != nil {
 				log.Printf("collie: read ended session: %v", err)
 			}
-			msgs = tr.msgs
+			msgs = tr.publicMessages()
 		}
 		if len(msgs) == 0 {
 			continue

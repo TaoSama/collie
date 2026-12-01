@@ -419,6 +419,7 @@
 
   // ───────────────────────────── auth
   function showLogin() {
+    if (view === "wb") workbench.close();
     resetTaskPanel();
     dropSnap();
     $("#app").hidden = true;
@@ -455,6 +456,7 @@
   $("#logout").addEventListener("click", async () => {
     await dropPush();
     await fetch("/api/logout", { method: "POST" });
+    workbench.clearAnswers();
     draftsSignedOut = true;
     signOutVersion++;
     $("#app").hidden = true; // nothing left for pagehide to save
@@ -13952,6 +13954,7 @@
 
   onDraftChange(({ key }) => {
     if (key == null) {
+      workbench.clearAnswers();
       draftsSignedOut = true;
       signOutVersion++;
       draftNotice++;

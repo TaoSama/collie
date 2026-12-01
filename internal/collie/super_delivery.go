@@ -101,8 +101,8 @@ func withoutLarkRequests(list []*Trigger) []*Trigger {
 
 const maxDeliveryBatch = 20
 
-// A Feishu request or a dedicated draft needs a turn of its own. Keep
-// receipt-backed prompts separate so other events retain their retry policy.
+// Give Feishu requests, private Workbench questions, and dedicated drafts
+// their own turns. Keep other receipt-backed prompts on their own retry policy.
 func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 	if target == routerName && slices.ContainsFunc(list, func(t *Trigger) bool {
 		return t.Source == "chat" && tracksDelivery(t, target)
@@ -129,8 +129,11 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 	}
 	tracked := tracksDelivery(list[0], target)
 	for i, t := range list {
-		if isLarkSource(t.Source) || (target != routerName && t.Source == inboxDraftSource) {
+		if isLarkSource(t.Source) || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
+				if t.Source == wbAskSource && target != routerName {
+					return nil, false
+				}
 				return list[:1], tracked
 			}
 			return list[:i], tracked
@@ -199,7 +202,7 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, t := range list {
-		if !sp.taskTriggerCurrentLocked(t) {
+		if t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) {
 			return larkDelivery{}, false, 0, false
 		}
 	}
@@ -244,11 +247,23 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if pane == "" || len(list) == 0 {
 		return
 	}
-	lark, fresh, words, ok := sp.prepareDelivery(target, pane, list)
-	if !ok {
-		return
+	private := list[0].Source == wbAskSource
+	var text string
+	var fresh, ok bool
+	if private {
+		text, fresh, ok = sp.prepareWBAskDelivery(pane, list[0])
+		if !ok {
+			return
+		}
+	} else {
+		var lark larkDelivery
+		var words int
+		lark, fresh, words, ok = sp.prepareDelivery(target, pane, list)
+		if !ok {
+			return
+		}
+		text = sp.deliveryPrompt(target, list, lark, fresh, words)
 	}
-	text := sp.deliveryPrompt(target, list, lark, fresh, words)
 	var evidence deliveryReceipt
 	var err error
 	if tracked {
@@ -262,14 +277,18 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		var he *HerdrError
 		switch {
 		case errors.As(err, &he) && he.Code == "prompt_unconfirmed":
-			sp.finishDeliveryLocked(target, list, false, he.Message, evidence)
+			reason := he.Message
+			if private {
+				reason = "未能确认 Collie 收到了问题"
+			}
+			sp.finishDeliveryLocked(target, list, false, reason, evidence)
 		case ctx.Err() != nil && he == nil:
 			// Shutdown or a deadline can interrupt the read-back after submission.
 			// Keep the journal intact so the next tick can check the terminal.
-			log.Printf("deliver to %s: %v", target, err)
+			logDeliveryError(target, list[0], err)
 		default:
 			if he == nil || (he.Code != "agent_blocked" && he.Code != "agent_not_ready") {
-				log.Printf("deliver to %s: %v", target, err)
+				logDeliveryError(target, list[0], err)
 			}
 			sp.finishDeliveryLocked(target, list, true, "")
 		}
@@ -282,8 +301,14 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if fresh {
 		sp.routerFresh = false
 	}
-	if target == routerName && sp.routerAskedAt.IsZero() {
-		sp.routerAskedAt = time.Now() // a message mid-turn keeps the turn's start
+	if target == routerName && !private {
+		if err := sp.setPrivateAskPaneLocked(""); err != nil {
+			log.Printf("clear private Router turn: %v", err)
+			return
+		}
+		if sp.routerAskedAt.IsZero() {
+			sp.routerAskedAt = time.Now() // a message mid-turn keeps the turn's start
+		}
 	}
 }
 

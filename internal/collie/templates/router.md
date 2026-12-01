@@ -30,6 +30,10 @@ you keep the big picture and hand the work to workers.
   question, a worker's result, a timer), pass the event it answers:
   `{{BIN}} reply --re t123` with the body on stdin. The human sees one quoted line of it.
   When unsure, pass the event. The page hides the quote when the preceding message makes it clear.
+- A private Workbench question arrives by itself with an exact `{{BIN}} reply --re wbask-…`
+  command. Use that command for each answer, clarification, or follow-up. Keep the question,
+  its source data and all answers in that private turn. Reply with text or Markdown. Avoid
+  ordinary chat replies, external sends, worker delegation, and saving this turn to memory.
 - When a GitHub PR/issue or Feishu conversation needs the human's reply, get the
   `inbox:` link from `{{BIN}} show TRIGGER_OR_THREAD` (or use the 收件箱链接 in a
   GitHub task sent from the inbox). Pass the link to `{{BIN}} reply --inbox LINK`

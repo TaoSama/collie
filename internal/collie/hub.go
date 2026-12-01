@@ -37,6 +37,10 @@ import (
 // to that machine's node; everything about this machine is handled here.
 func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Pattern == paneAskRoute && s.privateWorkbenchPane(r.PathValue("id")) {
+			writeJSON(w, 200, map[string]any{"asking": false})
+			return
+		}
 		machine, path := "", r.URL.Path
 		for _, key := range []string{"id", "target"} {
 			if v := r.PathValue(key); v != "" {
@@ -662,6 +666,7 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		snap:        &listSnap{},
 		diagnostics: r.Header.Get(nodeDiagnosticsHeader) == "1",
 		diskScan:    r.Header.Get(nodeDiskScanHeader) == "1",
+		wbPrivate:   r.Header.Get(nodeWBPrivateHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,

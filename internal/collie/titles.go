@@ -258,6 +258,9 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 			}
 			t = cleanTitle(tt)
 		}
+		if s.isWorkbenchRouterDir(deref(a.Cwd)) {
+			t = "Collie"
+		}
 		run, _ := s.herdr.Run(local)
 		ps := paneSession{Title: t, Session: sess, Run: run, Archived: archived[sess]}
 		if sess != "" {

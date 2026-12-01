@@ -12,7 +12,21 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api("GET /api/wb", s.wbGet)
 	api("GET /api/wb/home-summaries", s.wbHomeSummaries)
 	api("POST /api/wb", s.wbSave)
-	api("GET /api/wb/{id}/render", s.wbRender)
+	render := s.auth(s.wbOnly(s.wbRender))
+	readAsk := s.wbAskRoute(s.wbAskGet)
+	// A module ID of "asks" is valid, so preserve its existing render URL.
+	mux.HandleFunc("GET /api/wb/{id}/{part}", func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.PathValue("part") == "render":
+			render.ServeHTTP(w, r)
+		case r.PathValue("id") == "asks":
+			r.SetPathValue("id", r.PathValue("part"))
+			readAsk.ServeHTTP(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	mux.Handle("POST /api/wb/asks", s.wbAskRoute(s.wbAskPost))
 	api("POST /api/wb/{id}/prepare", s.wbPrepare)
 	api("POST /api/wb/{id}/execute", s.wbExecute)
 	api("POST /api/wb/token", s.wbToken)
@@ -107,6 +121,7 @@ func (s *Server) wbGet(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	s.wbAskBrowser(w, r, true)
 	// proxy: the hub can keep logins (it has a wb domain).
 	writeJSON(w, 200, map[string]any{"groups": groups, "modules": mods, "proxy": s.wbDomain != "", "extensions": s.ext.wbAvailable()})
 }

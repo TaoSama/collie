@@ -152,6 +152,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 - instructions.md: every standing instruction or preference the human gave; merge duplicates.
 - tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
 - notes/: what you learned that will matter later; keep notes/index.md in step.
+Leave private Workbench questions, source data, and answers out of all memory files.
 Keep the up-front files (instructions, notes/index.md, open tasks) under ~%d KB together.%s
 This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, u.Pct(), upFrontBudget/1024, func() string {
 		if sp.legacyMemory() {

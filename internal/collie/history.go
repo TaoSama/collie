@@ -17,14 +17,14 @@ import (
 // so they can be read and continued later.
 
 type Ended struct {
-	ID       string    `json:"id"`
-	Kind     string    `json:"kind"` // claude | codex | agy
-	Machine  string    `json:"machine,omitempty"`
-	Cwd      string    `json:"cwd"`
-	Title    string    `json:"title,omitempty"`
-	Name     string    `json:"name,omitempty"`
-	IsRouter *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
-	Session  string    `json:"session"`
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"` // claude | codex | agy
+	Machine   string    `json:"machine,omitempty"`
+	Cwd       string    `json:"cwd"`
+	Title     string    `json:"title,omitempty"`
+	Name      string    `json:"name,omitempty"`
+	IsRouter  *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
+	Session   string    `json:"session"`
 	Ended     time.Time `json:"ended"`
 	HumanAt   time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
 	Scheduled bool      `json:"scheduled,omitempty"`
@@ -265,7 +265,8 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "读取会话记录失败"})
 		return
 	}
-	writeJSON(w, 200, transcriptPage{tr.view(), tr.earlierCursor(), tr.generation})
+	page, _ := tr.publicPage()
+	writeJSON(w, 200, page)
 }
 
 type transcriptPage struct {
@@ -297,7 +298,8 @@ func (s *Server) streamTranscript(w http.ResponseWriter, r *http.Request, tr *tr
 		send(map[string]string{"error": "读取会话记录失败"})
 		return
 	}
-	send(transcriptPage{tr.view(), tr.earlierCursor(), tr.generation})
+	page, _ := tr.publicPage()
+	send(page)
 }
 
 // earlierPage is how many older messages one "load earlier" brings.

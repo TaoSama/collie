@@ -211,6 +211,9 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		body["progress"] = true
 	}
 	if len(files) > 0 {
+		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {
+			return nil, fmt.Errorf("工作台私有问答不支持 --file")
+		}
 		blobs, err := readReplyFiles(files)
 		if err != nil {
 			return nil, err

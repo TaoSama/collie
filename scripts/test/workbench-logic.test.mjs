@@ -253,7 +253,10 @@ test("triage records prune expired entries, restore prior marks and ignore stale
 });
 
 test("the assistant reads this page, suggests a question and sends only after submission", async () => {
-  const { collieWorkbenchTools } = loadWorkbench(["text", "tools"], { AbortController });
+  const { collieWorkbenchTools } = loadWorkbench(["text", "tools"], {
+    AbortController, crypto: globalThis.crypto, setTimeout: () => 0, clearTimeout() {},
+    document: { createElement: () => make() },
+  });
   const nodes = new Map();
   const make = () => ({
     listeners: new Map(),
@@ -263,7 +266,9 @@ test("the assistant reads this page, suggests a question and sends only after su
     close() { this.open = false; this.listeners.get("close")?.(); },
     focus() { this.focused = true; },
     scrollIntoView() {},
-    querySelector: () => select("time"),
+    replaceChildren() {},
+    append() {},
+    querySelector: (selector) => select(selector),
   });
   const select = (key) => {
     if (!nodes.has(key)) nodes.set(key, make());
@@ -279,13 +284,19 @@ test("the assistant reads this page, suggests a question and sends only after su
   let current = source;
   let response = { text: "旧接口全文", summary: "**本周读完两本**", read_at: "2026-11-30T13:00:00Z" };
   const tools = collieWorkbenchTools.mount({
-    $: select, viewport, share: { off: "不给" }, ico: () => "",
+    $: select, viewport, share: { off: "不给" }, ico: () => "", esc: (value) => String(value ?? ""),
     storage: { read: () => ({}) },
     module: () => current,
     readable: (m) => !!m,
     route: () => current?.id ?? "",
     read: async (id, signal) => { calls.push(["read", id, signal]); return response; },
-    send: async (m, summary, question) => calls.push(["send", m?.id ?? null, summary, question]),
+    api: async (path, { body }) => {
+      if (!body) return { question: "测试问题", state: "queued", replies: [] };
+      assert.equal(path, "/api/wb/asks");
+      assert.match(body.client_id, /^[a-f0-9]{32}$/);
+      calls.push(["send", body.module ?? null, body.summary, body.question]);
+      return { id: `test-ask-${calls.length}`, state: "queued" };
+    },
     toast: (message) => toasts.push(message),
     busy() {},
   });

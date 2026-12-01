@@ -353,6 +353,9 @@
     title: "示例面板", name: "示例扩展", group: "fav", state: "ready", capabilities: ["render", "read", "action"],
   };
   let wbFixtureValue = "初始", wbFixtureTicket = "", wbFixtureSequence = 0;
+  const wbAsks = new Map();
+  let wbAskSequence = 0;
+  const demoBookAnswer = "这周读完了 **2 本**，还有 **1 本**在读。摘要没有列出书名。\n\n建议先读完手头这本，再从想读清单里挑下一本。";
   const wb = {
     extensions: [wbFixture],
     groups: [{ id: "fav", title: "收藏" }, { id: "life", title: "生活" }, { id: "collie", title: "Collie" }],
@@ -1129,6 +1132,32 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json(memory);
     }
     if (p === "/api/super/say") return json({ ok: true, entry: collieSay(body.text || "", body.re, body.client_id) });
+    if (p === "/api/wb/asks" && method === "POST") {
+      let ask = [...wbAsks.values()].find((item) => item.clientID === body.client_id);
+      if (!ask) {
+        const id = "ask-demo-" + ++wbAskSequence;
+        ask = {
+          id, trigger: "t-demo-" + wbAskSequence, clientID: body.client_id, question: body.question,
+          at: Date.now(), answer: body.module === "books" ? demoBookAnswer : "这是本页助手的演示回复。",
+        };
+        wbAsks.set(id, ask);
+      }
+      return json({ id: ask.id, trigger: ask.trigger, state: "queued" });
+    }
+    if (p.startsWith("/api/wb/asks/") && method === "GET") {
+      const ask = wbAsks.get(decodeURIComponent(p.slice("/api/wb/asks/".length)));
+      if (!ask) return json({ error: "找不到这个问题" }, 404);
+      const delivered = Date.now() - ask.at >= 700;
+      const answered = Date.now() - ask.at >= 2500;
+      const replies = answered && Number(q.get("after") || 0) < 1 ? [
+        { id: ask.id + "-1", seq: 1, at: new Date(ask.at + 2500).toISOString(), text: ask.answer },
+      ] : [];
+      return json({
+        id: ask.id, question: ask.question, state: delivered ? "delivered" : "queued",
+        ...(delivered ? { delivered_at: new Date(ask.at + 700).toISOString() } : {}),
+        replies, next: answered ? 1 : 0,
+      });
+    }
     if (p === "/api/wb") {
       if (method === "POST") {
         wb.groups = body.groups;

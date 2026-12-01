@@ -59,16 +59,16 @@ func (s *Server) state(ctx context.Context) PaneState {
 	}
 	names := map[string]string{}
 	var routerPane string
-	var router, machine, cwd string
+	var router, machine, routerDir string
 	if s.sup != nil {
 		router = s.sup.routerAgent()
 		machine = s.sup.routerOn()
-		cwd = s.sup.routerCwd(machine)
+		routerDir = s.sup.routerCwd(machine)
 	}
 	for _, a := range agents {
 		names[a.PaneID] = deref(a.Name)
 		if s.sup != nil {
-			if isRouterAgent(a, router, machine, cwd) {
+			if isRouterAgent(a, router, machine, routerDir) {
 				routerPane = a.PaneID
 			}
 		} else if names[a.PaneID] == routerName {
@@ -118,6 +118,11 @@ func (s *Server) state(ctx context.Context) PaneState {
 				}
 				v.Run = &ran
 			}
+		}
+		if v.IsRouter || s.isWorkbenchRouterDir(cwd) || cwd != "" && v.Machine == machine && cwd == routerDir {
+			// A native title can be generated from the last prompt, including a
+			// browser-private question. The shared state uses the existing label.
+			v.Title, v.Topic = "Collie", ""
 		}
 		if v.Name == "" {
 			v.Name = v.WorkspaceLabel

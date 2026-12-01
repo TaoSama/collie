@@ -57,8 +57,9 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 // hangs again, it tells the human instead of looping.
 func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, stall time.Duration) {
 	a, ok := live[routerName]
-	if !ok || stall <= 0 || a.Status != "working" {
-		sp.mu.Lock()
+	sp.mu.Lock()
+	private := sp.privateAskPane == a.Pane && a.Pane != ""
+	if !ok || stall <= 0 || a.Status != "working" || private {
 		delete(sp.lastScreen, routerName)
 		if ok && (a.Status == "done" || a.Status == "idle") {
 			sp.routerNudged = false
@@ -66,6 +67,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		sp.mu.Unlock()
 		return
 	}
+	sp.mu.Unlock()
 	res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
 	if err != nil {
 		return
@@ -103,7 +105,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 			return
 		}
 		sp.mu.Lock()
-		if sp.routerAskedAt.IsZero() {
+		if sp.routerAskedAt.IsZero() && sp.privateAskPane == "" {
 			sp.routerAskedAt = time.Now()
 		}
 		sp.mu.Unlock()

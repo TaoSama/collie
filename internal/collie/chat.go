@@ -29,8 +29,9 @@ type Message struct {
 	ToolDone bool `json:"tool_done,omitempty"`
 	// TurnMS: this message ends a turn that took this long, so the
 	// steps before it can fold away once the turn is done.
-	TurnMS int64 `json:"turn_ms,omitempty"`
-	at     int64 // where in the log its line starts
+	TurnMS   int64 `json:"turn_ms,omitempty"`
+	at       int64 // where in the log its line starts
+	wbHidden bool  // private Workbench turn or unknown leading fragment of a log
 }
 
 // line parses one complete log line.
@@ -926,6 +927,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		beat              = time.Now()
 		ms                msgSync
 		woke              time.Time
+		routerPane        bool
 	)
 	wake, unsubscribe := s.wakes.subscribe(id)
 	defer unsubscribe()
@@ -951,6 +953,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		}
 		err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info)
 		kind, status := "", "shell"
+		cwd := deref(info.Agent.Cwd)
 		if err == nil && info.Agent.Agent != nil {
 			kind, status = *info.Agent.Agent, info.Agent.Status
 			// herdr says "idle" while a startup dialog is up (Codex's hooks
@@ -964,7 +967,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			// all: the latter is tried again, not shown as a shell.
 			e := err
 			if notFound(err) {
-				_, e = s.herdr.Read(ctx, id, "visible", "text", 1)
+				var pane Pane
+				pane, e = s.herdr.Pane(ctx, id)
+				cwd = deref(pane.Cwd)
 			}
 			if notFound(e) {
 				cancel()
@@ -980,6 +985,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// Router terminal scrollback can contain private Workbench prompts before
+		// its transcript is ready. Its structured view only uses parsed rows.
+		routerPane = routerPane || s.isWorkbenchRouterDir(cwd)
+		private := routerPane || s.privateWorkbenchPane(id) || cwd == "" && (s.node || s.sup != nil)
 		var nextTr *transcript
 		if err == nil && kind != "" {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
@@ -1015,18 +1024,22 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-		} else if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
+		} else if !private {
 			// No transcript (plain shell, unknown agent): fall back to the terminal log.
-			lastLog = res.Text
-			if !send("log", map[string]any{"text": res.Text}) {
-				cancel()
-				return
+			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog && !s.privateWorkbenchPane(id) {
+				lastLog = res.Text
+				if !send("log", map[string]any{"text": res.Text}) {
+					cancel()
+					return
+				}
 			}
 		}
 
 		// Live card: progress while working, the question while blocked.
 		live := map[string]any{"status": status}
-		if status == "blocked" {
+		if private || tr != nil && tr.wbTurn {
+			lastAsk = nil
+		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
 			if text, e := s.herdr.ReadAsk(ctx, id); e == nil {
@@ -1050,6 +1063,10 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		cancel()
+		if !private && s.privateWorkbenchPane(id) {
+			live = map[string]any{"status": status}
+			lastAsk = nil
+		}
 		sent, err := sse.sendChangedJSON("live", live, &lastLive)
 		if err != nil {
 			return
@@ -1078,8 +1095,10 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
-	screen := r.URL.Query().Get("screen") != "0"
+	screen := r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
+	var cwd string
 	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
+		cwd = deref(info.Agent.Cwd)
 		if info.Agent.Session == nil {
 			if sess := strings.TrimSpace(r.URL.Query().Get("session")); sess != "" {
 				info.Agent.Session = &agentSession{Kind: "id", Value: sess}
@@ -1089,12 +1108,17 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			if err := tr.load(r.Context(), nil, false); err != nil {
 				log.Printf("collie: read latest message: %v", err)
 			}
-			msgs := tr.view()
+			page, _ := tr.publicPage()
+			msgs := page.Messages
 			for i := len(msgs) - 1; i >= 0; i-- {
 				if msgs[i].Kind == "assistant" {
 					writeJSON(w, 200, map[string]any{"text": msgs[i].Text})
 					return
 				}
+			}
+			if tr.wbTurn {
+				writeJSON(w, 404, map[string]any{"error": "no transcript"})
+				return
 			}
 		}
 	}
@@ -1102,17 +1126,36 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no transcript"})
 		return
 	}
-	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil {
+	if cwd == "" {
+		pane, err := s.herdr.Pane(r.Context(), id)
+		if err != nil {
+			writeJSON(w, 404, map[string]any{"error": "pane not found"})
+			return
+		}
+		cwd = deref(pane.Cwd)
+	}
+	if s.isWorkbenchRouterDir(cwd) || cwd == "" && (s.node || s.sup != nil) {
+		writeJSON(w, 404, map[string]any{"error": "no transcript"})
+		return
+	}
+	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil && !s.privateWorkbenchPane(id) {
 		writeJSON(w, 200, map[string]any{"text": tailLines(res.Text, 14)})
 		return
 	}
 	writeJSON(w, 404, map[string]any{"error": "pane not found"})
 }
 
+const paneAskRoute = "GET /api/panes/{id}/ask"
+
 // paneAsk: the dialog a pane is showing, if any, so it can be answered from
 // Collie's conversation without opening the pane.
 func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
-	text, err := s.herdr.ReadAsk(r.Context(), r.PathValue("id"))
+	id := r.PathValue("id")
+	text, err := s.herdr.ReadAsk(r.Context(), id)
+	if s.privateWorkbenchPane(id) {
+		writeJSON(w, 200, map[string]any{"asking": false})
+		return
+	}
 	if err != nil {
 		fail(w, err)
 		return

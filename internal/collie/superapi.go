@@ -424,6 +424,25 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
 	}
+	ref := strings.TrimPrefix(strings.TrimSpace(body.Re), "#")
+	if strings.HasPrefix(ref, wbAskReplyPrefix) {
+		if (body.Thread != "" && body.Thread != mainThread) || body.To != "" || body.Check || len(body.Options) > 0 ||
+			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files) > 0 {
+			writeJSON(w, 400, map[string]any{"error": "工作台私有问答仅支持直接回复"})
+			return
+		}
+		s.wbAskReply(w, ref, strings.TrimSpace(body.Text))
+		return
+	}
+	private, err := s.sup.wbAskPublicRef(ref)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": "无法核对回复引用"})
+		return
+	}
+	if private || strings.HasPrefix(ref, wbAskIDPrefix) || body.Thread == wbAskThread {
+		writeJSON(w, 400, map[string]any{"error": "请用 Collie 投递时提供的私有引用回复工作台问题"})
+		return
+	}
 	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
