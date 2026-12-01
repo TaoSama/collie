@@ -214,6 +214,9 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 			v.Router.LaunchModel, v.Router.LaunchEffort = run[0], run[1]
 			v.Router.Pending = *run != [2]string{st.RouterModel, st.RouterEffort} || kinds[v.Router.Kind] != kinds[st.RouterKind] || l.Machine != st.RouterMachine || l.Alias != st.RouterAlias
 		}
+		if o := l.Options; o != nil {
+			v.Router.Pending = v.Router.Pending || !slices.Equal(o.Args, st.RouterArgs) || o.AskPermissions != st.AskPermissions
+		}
 		// What its latest reply used, when it says: an alias or the agent's
 		// own default may pick what the settings leave open.
 		if u.Model != "" {
@@ -1180,6 +1183,15 @@ func (s *Server) superSaveSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		if ns.WorkerCwd == "" {
 			ns.WorkerCwd = "~"
+		}
+		prev := sp.st.Settings
+		if !slices.Equal(prev.RouterArgs, ns.RouterArgs) || prev.AskPermissions != ns.AskPermissions {
+			// Older launch records lack these options. Use the saved values
+			// before the first edit until the next launch records fresh ones.
+			if launch := sp.routerLaunchLocked(); launch.Options == nil {
+				launch.Options = routerOptions(prev)
+				sp.saveRouterLaunchLocked(launch)
+			}
 		}
 		sp.st.Settings = ns
 	}

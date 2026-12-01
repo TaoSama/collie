@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -35,6 +36,7 @@ func TestSettingsRestartWithHandover(t *testing.T) {
 			sp := newRouterTestSuper(t, f)
 			sp.st.Settings.RouterModel = "new-model"
 			sp.st.Settings.RouterArgs = []string{"--permission-mode", "plan"}
+			sp.st.Settings.AskPermissions = true
 			if status != "stopped" {
 				pane := f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
 				f.panes[pane].status, f.panes[pane].sim = status, true
@@ -68,7 +70,67 @@ func TestSettingsRestartWithHandover(t *testing.T) {
 				strings.Join(sp.st.Settings.RouterArgs, " ") != "--permission-mode plan" {
 				t.Fatalf("saved launch options were not applied: %+v", sp.st.Settings)
 			}
+			if v := sp.s.superState(t.Context()).Router; !v.Alive || v.Pending {
+				t.Fatalf("router after restart = %+v, want alive and up to date", v)
+			}
 		})
+	}
+}
+
+func TestRouterPendingLaunchOptions(t *testing.T) {
+	isolateHistory(t)
+	for _, tc := range []struct {
+		name string
+		edit func(*Settings)
+		want bool
+	}{
+		{"arguments", func(s *Settings) { s.RouterArgs = []string{"--example"} }, true},
+		{"permissions", func(s *Settings) { s.AskPermissions = true }, true},
+		{"worker settings", func(s *Settings) { s.WorkerCwd = "~/projects" }, false},
+	} {
+		for _, legacy := range []bool{false, true} {
+			name := tc.name
+			if legacy {
+				name += " (legacy launch)"
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newFakeHerdr(t)
+				sp := newRouterTestSuper(t, f)
+				initial := sp.st.Settings
+				if legacy {
+					f.add("wOld", routerLabel, routerName, "claude", sp.routerDir())
+					sp.setRouterRun([2]string{initial.RouterModel, initial.RouterEffort})
+				} else {
+					launchRouter(t, sp)
+				}
+				save := func(settings Settings) {
+					t.Helper()
+					payload, err := json.Marshal(map[string]any{"settings": settings})
+					if err != nil {
+						t.Fatal(err)
+					}
+					req := httptest.NewRequest(http.MethodPost, "/api/super/settings", strings.NewReader(string(payload)))
+					w := httptest.NewRecorder()
+					sp.s.superSaveSettings(w, req)
+					if w.Code != http.StatusOK {
+						t.Fatalf("save status %d: %s", w.Code, w.Body)
+					}
+				}
+				edited := initial
+				tc.edit(&edited)
+				save(edited)
+				sp.mu.Lock()
+				sp.routerLaunched = nil // Reload the launch record as a new hub would.
+				sp.mu.Unlock()
+				if got := sp.s.superState(t.Context()).Router; !got.Alive || got.Pending != tc.want {
+					t.Fatalf("router after save = %+v, want alive and pending=%t", got, tc.want)
+				}
+				save(initial)
+				if sp.s.superState(t.Context()).Router.Pending {
+					t.Fatal("restoring the launched settings should clear pending")
+				}
+			})
+		}
 	}
 }
 

@@ -5410,6 +5410,8 @@
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
       } else {
         body.innerHTML = settingsHTML(r);
+        const form = $("#settings-form", body);
+        setTimeout(() => { if (form.isConnected) bindSettings(form, r.settings); });
         showLarkWho();
       }
       applyAfter();
@@ -5738,7 +5740,7 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who, refresh = false, selectionChanged) {
+  async function fillModels(form, who, refresh = false, selectionChanged = form._updateSettingsActions) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value;
@@ -5760,8 +5762,11 @@
     }
     const fillEffort = () => {
       const m = list.find((x) => x.id === (a ? aliasRuns(a) : modelSel.value));
-      const effs = effortsOf(info, m);
       const cur = effSel.dataset.value ?? effSel.value;
+      let effs = effortsOf(info, m);
+      if (form.id === "settings-form" && who === "router" && effSel.dataset.value && !effs.includes(cur)) {
+        effs = [...effs, cur];
+      }
       effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
         + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
@@ -5824,15 +5829,83 @@
   }
   // An alias brings its own arguments: Collie's extra ones apply only without one.
   const showRouterArgs = (form) => { const adv = form.querySelector(".set-adv"); if (adv) adv.hidden = !!form.router_alias.value; };
-  function bindSettings(form) {
+  function settingsValues(f, cur) {
+    return {
+      router_kind: f.router_kind.value, router_args: f.router_alias.value ? [] : f.router_args.value.split(/\s+/).filter(Boolean),
+      router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
+      router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
+      router_alias: f.router_alias.value,
+      ...workerAgentValues(f, cur),
+      reply_chars: +f.reply_chars.value, stall_minutes: +f.stall_minutes.value,
+      rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
+      notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
+      ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
+      auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
+    };
+  }
+  function routerSettingsChanged(s, cur) {
+    return s.router_kind !== cur.router_kind || s.router_machine !== (cur.router_machine || "") ||
+      s.router_model !== (cur.router_model || "") || s.router_effort !== (cur.router_effort || "") ||
+      s.router_alias !== (cur.router_alias || "") || s.router_args.join(" ") !== (cur.router_args || []).join(" ") ||
+      s.ask_permissions !== !!cur.ask_permissions;
+  }
+  function bindSettings(form, saved) {
     if (!form || form._bound) return;
     form._bound = true;
+    const [secondary, primary] = form.querySelectorAll(".set-actions button");
+    const values = () => settingsValues(form, saved);
+    let baseline = values();
+    const updateActions = form._updateSettingsActions = () => {
+      const relaunch = routerSettingsChanged(values(), saved);
+      secondary.textContent = relaunch ? "仅保存" : "重启 Collie";
+      primary.textContent = relaunch ? "保存并重启" : "保存";
+    };
+    const apply = async (submit) => {
+      if (primary.disabled) return;
+      const draft = values();
+      const relaunch = routerSettingsChanged(draft, saved);
+      const restart = submit ? relaunch : !relaunch;
+      const changes = Object.fromEntries(Object.entries(draft).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key])));
+      const save = submit || relaunch || Object.keys(changes).length > 0;
+      if (save && !form.reportValidity()) return;
+      primary.disabled = secondary.disabled = true;
+      try {
+        if (restart && !(await ask({
+          title: "重启 Collie？",
+          text: "当前会话会先整理记忆，重启后应用已保存的启动设置。",
+          ok: relaunch ? "保存并重启" : "重启",
+        }))) return;
+        if (save) {
+          const cur = (await api("/api/super/settings")).settings;
+          const result = await api("/api/super/settings", { body: { settings: { ...cur, ...(restart && !relaunch ? changes : draft) } } });
+          saved = result.settings;
+          baseline = draft;
+          invalidateSuperSettings();
+          renderTarget(true);
+          fetchAuto("settings").catch(() => {});
+          if (!restart) toast(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
+        }
+        if (restart) {
+          const result = await api("/api/super/router/restart-with-handover", { body: {} });
+          toast(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
+        }
+      } catch (err) { toast(err.message, "attn"); }
+      finally {
+        primary.disabled = secondary.disabled = false;
+        updateActions();
+      }
+    };
+    form.addEventListener("input", updateActions);
+    form.addEventListener("change", updateActions);
+    form.addEventListener("submit", (e) => { e.preventDefault(); apply(true); });
+    secondary.addEventListener("click", () => apply(false));
+    updateActions();
     for (const who of ["router", "worker"]) bindAgentSettings(form, who);
     form.auto_archive.addEventListener("change", () => {
       form.auto_archive_hours.disabled = !form.auto_archive.checked;
       syncPick(form.auto_archive_hours);
     });
-    renderAliasList();
+    renderAliasList().catch((err) => toast(err.message, "attn"));
   }
   function bindAgentSettings(form, who, { loading, onError, prepareKind, selectionChanged } = {}) {
     const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,
@@ -5933,7 +6006,6 @@
 
   function settingsHTML(r) {
     const s = r.settings;
-    setTimeout(() => bindSettings($("#settings-form")));
     return `<form class="settings" id="settings-form">
       <section class="card set-sec">
         <header><h4>${ico("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${esc(tilde(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
@@ -5988,7 +6060,7 @@
         <div id="alias-list" class="alias-list"><p class="muted alias-empty">正在读取各台电脑的 alias…</p></div>
       </section>
 
-      <div class="set-actions"><button type="button" class="btn small" data-act="router-restart-with-handover">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
+      <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
     </form>`;
   }
 
@@ -6091,27 +6163,6 @@
         memEditing = false;
         toast("已保存");
         loadAuto();
-      } else if (f.id === "settings-form") {
-        const cur = (await api("/api/super/settings")).settings;
-        const s = {
-          ...cur,
-          router_kind: f.router_kind.value, router_args: f.router_alias.value ? [] : f.router_args.value.split(/\s+/).filter(Boolean),
-          router_machine: f.router_machine ? f.router_machine.value : (cur.router_machine || ""),
-          router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
-          router_alias: f.router_alias.value,
-          ...workerAgentValues(f, cur),
-          reply_chars: +f.reply_chars.value, stall_minutes: +f.stall_minutes.value,
-          rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
-          notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
-          ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
-          auto_archive: f.auto_archive.checked, auto_archive_hours: +f.auto_archive_hours.value,
-        };
-        await api("/api/super/settings", { body: { settings: s } });
-        invalidateSuperSettings();
-        renderTarget(true);
-        const relaunch = s.router_kind !== cur.router_kind || s.router_machine !== (cur.router_machine || "") || s.router_model !== (cur.router_model || "") || s.router_effort !== (cur.router_effort || "") || s.router_alias !== (cur.router_alias || "") || s.router_args.join(" ") !== (cur.router_args || []).join(" ") || s.ask_permissions !== !!cur.ask_permissions;
-        toast(relaunch ? "已保存。Collie 自己的启动设置在重启 Collie 后生效" : "已保存");
-        fetchAuto("settings").catch(() => {});
       }
     } catch (err) { toast(err.message, "attn"); }
   });

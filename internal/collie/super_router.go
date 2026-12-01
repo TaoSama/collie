@@ -37,7 +37,7 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
 	sp.setRouterRun([2]string{sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort})
 	strictAlias := aliasName != "" && (explicit || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
-	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias})
+	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias, Options: routerOptions(sp.st.Settings)})
 	// keep: no new Router started; the record goes back to the running one's.
 	keep := func(name string) {
 		sp.mu.Lock()
@@ -314,19 +314,31 @@ func (sp *Super) setRouterRun(run [2]string) {
 	sp.db.Exec(`INSERT INTO kv(k,v) VALUES('router_run',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
 }
 
-// routerLaunch: where and through which alias the router was last started,
+// routerLaunch records where and with which options the Router last started,
 // kept across hub restarts. Older hubs stored the bare machine id.
 type routerLaunch struct {
-	Machine     string `json:"machine"`
-	Alias       string `json:"alias,omitempty"`
-	Name        string `json:"name,omitempty"`         // its herdr name when not routerName
-	StrictAlias bool   `json:"strict_alias,omitempty"` // a selected alias waiting for a successful launch
+	Machine     string               `json:"machine"`
+	Alias       string               `json:"alias,omitempty"`
+	Name        string               `json:"name,omitempty"`         // its herdr name when not routerName
+	StrictAlias bool                 `json:"strict_alias,omitempty"` // a selected alias waiting for a successful launch
+	Options     *routerLaunchOptions `json:"options,omitempty"`      // nil for launch records from older hubs
+}
+
+type routerLaunchOptions struct {
+	Args           []string `json:"args,omitempty"`
+	AskPermissions bool     `json:"ask_permissions,omitempty"`
+}
+
+func routerOptions(st Settings) *routerLaunchOptions {
+	return &routerLaunchOptions{Args: st.RouterArgs, AskPermissions: st.AskPermissions}
 }
 
 // setRouterOn keeps the Router's herdr name: the running one is still known
 // by it until a new launch has named its own.
 func (sp *Super) setRouterOn(machine, alias string) {
-	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: alias, Name: sp.routerLaunchLocked().Name})
+	launch := sp.routerLaunchLocked()
+	launch.Machine, launch.Alias, launch.StrictAlias = machine, alias, false
+	sp.saveRouterLaunchLocked(launch)
 }
 
 func (sp *Super) saveRouterLaunchLocked(l routerLaunch) {
