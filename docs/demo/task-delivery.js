@@ -10,6 +10,23 @@
   }
 
   const diffEndpoint = (path) => "/api/super/task/delivery/diff?" + new URLSearchParams({ path });
+  const artifactMachine = (file, machine) => file.machine ?? (file.snapshot ? "" : machine || "");
+
+  function artifactsForHead(artifacts, head, machine) {
+    if (!head || !artifacts) return artifacts;
+    const origin = (file) => JSON.stringify([artifactMachine(file, machine), file.path]);
+    const newest = new Map();
+    artifacts.forEach((file, index) => {
+      if (file.version && file.version !== head) return;
+      const key = origin(file), previous = newest.get(key), older = artifacts[previous];
+      const captured = Date.parse(file.captured) || 0, before = Date.parse(older?.captured) || 0;
+      if (!older || !file.version || (older.version && (captured > before || (captured === before && older.old)))) {
+        newest.set(key, index);
+      }
+    });
+    return artifacts.map((file, index) => file.version
+      ? { ...file, old: file.version !== head || newest.get(origin(file)) !== index } : file);
+  }
 
   function create(panel, { api, busy, esc, openPR, openDiff, openArtifact, reopenPanel }) {
     const sheet = document.querySelector("#task-delivery");
@@ -91,7 +108,7 @@
       const old = previous.length ? `<details class="task-delivery-history"><summary>旧版证据 <span class="muted">${previous.length} 项</span></summary>
         <ul>${previous.join("")}</ul></details>` : "";
       contents.innerHTML = summary + (rows || old ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
-        <h4 id="task-delivery-files">最新成果</h4><ul>${rows}</ul>
+        <h4 id="task-delivery-files">最新成果</h4>${rows ? `<ul>${rows}</ul>` : ""}
         ${old}
       </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
     }
@@ -149,7 +166,7 @@
       reader.observe(app, { attributes: true, attributeFilter: ["class"] });
       if (prRow) openPR(active.path, pr);
       else if (diffRow) openDiff(active.path, change);
-      else openArtifact(file.snapshot || file.path, file.machine ?? (file.snapshot ? "" : machine || ""));
+      else openArtifact(file.snapshot || file.path, artifactMachine(file, machine));
     });
 
     contents.addEventListener("submit", async (e) => {
@@ -165,7 +182,7 @@
         const result = await api(endpoint(entry.path), { hub: false, body: { url, version: entry.version }, signal: entry.abort.signal });
         if (active !== entry || !sheet.open) return;
         const head = result.pr?.head;
-        const artifacts = entry.result?.artifacts?.map((file) => head && file.version ? { ...file, old: file.version !== head } : file);
+        const artifacts = artifactsForHead(entry.result?.artifacts, head, entry.result?.machine);
         draw({ ...result, artifacts, machine: entry.result?.machine, change: entry.result?.change });
         contents.querySelector("[data-delivery-pr]")?.focus();
       } catch (err) {

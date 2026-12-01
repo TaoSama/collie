@@ -224,7 +224,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 		result.Version = next.revision()
 	} else {
-		result = sp.finishTaskDelivery(path, task, worker, binding, result, at)
+		result = sp.finishTaskDelivery(r.Context(), path, task, worker, binding, result, at)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -321,9 +321,12 @@ func sameTaskDeliveryRun(task TaskFollowup, worker *deliveryWorker, current Task
 		current.DeliveryCursor == task.DeliveryCursor && sameDeliveryWorker(currentWorker, worker)
 }
 
-func (sp *Super) finishTaskDelivery(path string, task TaskFollowup, worker *deliveryWorker, binding deliveryBinding, result taskDelivery, at time.Time) taskDelivery {
+func (sp *Super) finishTaskDelivery(ctx context.Context, path string, task TaskFollowup, worker *deliveryWorker, binding deliveryBinding, result taskDelivery, at time.Time) taskDelivery {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if ctx.Err() != nil {
+		return result
+	}
 	current, currentWorker, bound, err := sp.taskDeliverySnapshotLocked(path)
 	if err != nil || bound != binding || !deliveryTaskExists(sp, path) || !sameTaskDeliveryRun(task, worker, current, currentWorker) {
 		return taskDelivery{Status: "unknown"}
@@ -332,9 +335,11 @@ func (sp *Super) finishTaskDelivery(path string, task TaskFollowup, worker *deli
 	if result.PR != nil && result.PR.Head != "" {
 		head = result.PR.Head
 	}
-	files, err := sp.mergeDeliveryEvidence(path, head, result.Machine, result.Artifacts, at)
+	files, err := sp.mergeDeliveryEvidence(ctx, path, head, result.Machine, result.Artifacts, at)
 	if err != nil {
-		log.Printf("load task delivery evidence: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("load task delivery evidence: %v", err)
+		}
 	} else {
 		result.Artifacts = files
 	}

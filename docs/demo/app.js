@@ -11805,6 +11805,7 @@
   }
   async function openDeliveryDiff(task, change, fromHistory = false) {
     const body = $("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
     fvCur = null;

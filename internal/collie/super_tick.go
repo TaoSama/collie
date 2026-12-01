@@ -252,7 +252,7 @@ func (sp *Super) tick(parent context.Context) {
 		switch {
 		case len(f.evidence) > 0:
 			for _, job := range f.evidence {
-				go sp.captureWorkerDeliveryEvidence(parent, job, now)
+				dialogs.Go(func() { sp.captureWorkerDeliveryEvidence(ctx, job, now) })
 			}
 		case f.blocked:
 			dialogs.Go(func() { sp.workerSettled(ctx, f.w, true) })

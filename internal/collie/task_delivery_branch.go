@@ -62,7 +62,8 @@ func discoverDeliveryBranch(ctx context.Context, cwd string, pushes []deliveryPu
 		branch := &deliveryBranch{Name: push.Branch, SHA: sha, Title: clip(title, 200)}
 		prefix := "refs/remotes/" + remote + "/"
 		target, err := deliveryGit(ctx, push.Dir, "symbolic-ref", "--quiet", prefix+"HEAD")
-		if err != nil {
+		if err != nil || !strings.HasPrefix(target, prefix) {
+			target = ""
 			for _, name := range []string{"main", "master"} {
 				if _, err := deliveryGit(ctx, push.Dir, "show-ref", "--verify", "--quiet", prefix+name); err == nil {
 					target = prefix + name

@@ -114,6 +114,9 @@ func (a *deliveryArtifacts) captureEvidence(ctx context.Context, dir, delivered 
 		return ""
 	}
 	for _, item := range snapshots {
+		if ctx.Err() != nil {
+			return ""
+		}
 		file := &a.items[item.index]
 		digest := sha256Hex(item.body)
 		folder := filepath.Join(dir, digest)
@@ -167,11 +170,11 @@ type deliveryEvidenceKey struct {
 	machine, path, digest, version string
 }
 
-func (sp *Super) mergeDeliveryEvidence(path string, head string, machine string, files []deliveryArtifact, at time.Time) ([]deliveryArtifact, error) {
+func (sp *Super) mergeDeliveryEvidence(ctx context.Context, path string, head string, machine string, files []deliveryArtifact, at time.Time) ([]deliveryArtifact, error) {
 	key := "task-delivery-evidence:" + path
 	var index deliveryEvidenceIndex
 	var raw string
-	switch err := sp.db.QueryRow("SELECT v FROM kv WHERE k=?", key).Scan(&raw); {
+	switch err := sp.db.QueryRowContext(ctx, "SELECT v FROM kv WHERE k=?", key).Scan(&raw); {
 	case err == nil:
 		if err := json.Unmarshal([]byte(raw), &index); err != nil {
 			return files, err
@@ -207,7 +210,7 @@ func (sp *Super) mergeDeliveryEvidence(path string, head string, machine string,
 		return files, err
 	}
 	if len(index.Items) > 0 && string(buf) != raw {
-		if _, err := sp.db.Exec("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", key, string(buf)); err != nil {
+		if _, err := sp.db.ExecContext(ctx, "INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", key, string(buf)); err != nil {
 			return files, err
 		}
 	}
@@ -223,12 +226,13 @@ func (sp *Super) mergeDeliveryEvidence(path string, head string, machine string,
 	}
 	for i := range files {
 		file := &files[i]
-		file.Old = index.Head != "" && file.Version != "" && file.Version != index.Head
 		id := deliveryEvidenceKey{machine, file.Path, file.Digest, file.Version}
-		if !at.Before(index.At) {
-			newest[source{machine, file.Path}] = id
+		origin := source{machine, file.Path}
+		if _, known := newest[origin]; !at.Before(index.At) || !known {
+			newest[origin] = id
 		}
 		if file.Version != "" {
+			file.Old = (index.Head != "" && file.Version != index.Head) || newest[origin] != id
 			current[id] = true
 		}
 	}
@@ -262,6 +266,9 @@ func (sp *Super) deliveryEvidenceJobsLocked(w *Worker) []deliveryEvidenceJob {
 }
 
 func (sp *Super) captureWorkerDeliveryEvidence(ctx context.Context, job deliveryEvidenceJob, at time.Time) {
+	if sp.s == nil || ctx.Err() != nil {
+		return
+	}
 	task, worker, binding, err := sp.taskDeliverySnapshot(job.task.Path)
 	if err != nil || !sameTaskDeliveryRun(job.task, &job.worker, task, worker) {
 		return
@@ -282,5 +289,7 @@ func (sp *Super) captureWorkerDeliveryEvidence(ctx context.Context, job delivery
 	if binding.URL != "" {
 		result.Head = ""
 	}
-	sp.finishTaskDelivery(task.Path, task, worker, binding, result, at)
+	if ctx.Err() == nil {
+		sp.finishTaskDelivery(ctx, task.Path, task, worker, binding, result, at)
+	}
 }

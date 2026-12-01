@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const nodeTaskDeliveryDiffPath = "/api/task-delivery/diff"
@@ -129,7 +130,11 @@ func (s *Server) readTaskDeliveryDiff(ctx context.Context, req taskDeliveryReque
 	body, err := io.ReadAll(io.LimitReader(stdout, deliveryDiffLimit+1))
 	if len(body) > deliveryDiffLimit {
 		diff.Truncated = true
-		diff.Patch = string(body[:deliveryDiffLimit])
+		end := deliveryDiffLimit
+		for end > deliveryDiffLimit-(utf8.UTFMax-1) && !utf8.RuneStart(body[end]) {
+			end--
+		}
+		diff.Patch = string(body[:end])
 		killErr := cmd.Process.Kill()
 		waitErr := cmd.Wait()
 		if killErr != nil && waitErr != nil {

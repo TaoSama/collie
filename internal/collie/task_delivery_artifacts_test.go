@@ -142,8 +142,12 @@ func TestDeliveryBranchUsesPushAfterCheckoutChanges(t *testing.T) {
 		return out
 	}
 	git(root, "init", "--bare", remote)
-	git(root, "init", "-b", "work", checkout)
+	git(root, "init", "-b", "master", checkout)
 	git(checkout, "remote", "add", "origin", remote)
+	git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Base")
+	base := git(checkout, "rev-parse", "HEAD")
+	git(checkout, "push", "origin", "master")
+	git(checkout, "checkout", "-b", "work")
 	git(checkout, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "Deliver report")
 	sha := git(checkout, "rev-parse", "HEAD")
 	started := time.Now()
@@ -161,11 +165,25 @@ func TestDeliveryBranchUsesPushAfterCheckoutChanges(t *testing.T) {
 	if got == nil || got.Name != "work" || got.SHA != sha || got.Title != "Deliver report" || got.Merged != "" {
 		t.Fatalf("pushed branch = %+v", got)
 	}
-	git(checkout, "checkout", "-b", "master")
+	if err := os.WriteFile(filepath.Join(checkout, ".git", "refs", "remotes", "origin", "HEAD"), []byte("ref: --all\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got = discoverDeliveryBranch(ctx, checkout, pushes)
+	if got == nil || got.target != "refs/remotes/origin/master" {
+		t.Fatalf("invalid remote HEAD did not fall back to master: %+v", got)
+	}
+	if change := findDeliveryChange(ctx, checkout, &deliveryCursor{}, got); change == nil || change.Base != base || change.Head != sha {
+		t.Fatalf("pushed change = %+v", change)
+	}
+	git(checkout, "checkout", "master")
+	git(checkout, "merge", "--ff-only", "work")
 	git(checkout, "push", "origin", "master")
 	got = discoverDeliveryBranch(ctx, checkout, pushes)
 	if got == nil || got.SHA != sha || got.Merged != "master" {
 		t.Fatalf("merged task branch = %+v", got)
+	}
+	if change := findDeliveryChange(ctx, checkout, &deliveryCursor{}, got); change == nil || change.Base != base || change.Head != sha {
+		t.Fatalf("merged change = %+v", change)
 	}
 	alias := filepath.Join(root, "remote alias.git")
 	if err := os.Symlink(remote, alias); err != nil {

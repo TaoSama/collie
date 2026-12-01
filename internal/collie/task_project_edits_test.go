@@ -74,7 +74,7 @@ func TestTaskEditProjectsCrossRepoAndExclusions(t *testing.T) {
 	write("user", cwd, result("old", false))
 	s := &Server{home: home}
 	req := taskDeliveryRequest{Kind: "claude", Cwd: cwd, Session: "session"}
-	req.Cursor = s.captureDeliveryCursor(req)
+	req.Cursor = s.captureDeliveryCursor(ctx, req)
 	if req.Cursor == nil {
 		t.Fatal("assignment cursor was not captured")
 	}
