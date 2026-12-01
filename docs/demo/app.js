@@ -3956,7 +3956,7 @@
     return null;
   }
   const MSG_HOLD_MS = 480;
-  const MSG_HOLD_IGNORE = "a, button, input, textarea, select, summary, .thumb, img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
+  const MSG_HOLD_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
   let msgHold = null;
   const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };
   document.addEventListener("pointerdown", (ev) => {

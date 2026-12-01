@@ -85,6 +85,7 @@ function matches(el, sel) {
       if (el.classList.contains("re-btn") && el.dataset.re) return true;
       continue;
     }
+    if (raw === ".msg img" && el.tagName === "IMG" && el.parentElement?.closest(".msg")) return true;
     if (raw.startsWith("#") && el.id === raw.slice(1)) return true;
     if (raw.startsWith(".") && el.classList.contains(raw.slice(1))) return true;
     if (/^[a-z]+$/i.test(raw) && el.tagName === raw.toUpperCase()) return true;
@@ -296,21 +297,33 @@ test("touch quote uses the full chat row and the point between controls", () => 
   const thread = makeEl("super-thread");
   const row = makeEl("", { classes: ["say"], parent: thread });
   const msg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, parent: row });
+  const avatar = makeEl("", { classes: ["avatar"], parent: row });
+  const avatarImage = makeEl("", { tag: "IMG", parent: avatar });
   const thumbs = makeEl("", { classes: ["thumbs"], parent: msg });
   const thumb = makeEl("", { classes: ["thumb"], parent: thumbs });
+  const image = makeEl("", { tag: "IMG", parent: msg });
+  const opts = makeEl("", { classes: ["reply-opts"], parent: msg });
+  const opt = makeEl("", { tag: "BUTTON", classes: ["reply-opt"], parent: opts });
+  const mine = makeEl("", { classes: ["mine"], parent: thread });
+  makeEl("", { classes: ["msg", "user"], dataset: { id: "e2" }, parent: mine });
 
-  doc.emit("pointerdown", { target: row, pointerType: "mouse" });
-  advance(480);
-  assert.equal(supUI.draft.reply, null);
-
-  doc.emit("pointerdown", { target: row, pointerType: "touch" });
-  advance(480);
-  assert.equal(supUI.draft.reply.entry, "e1");
-  supUI.cancel.emit("click");
-
-  doc.emit("pointerdown", { target: thumb, hitTarget: thumbs, pointerType: "touch" });
-  advance(480);
-  assert.equal(supUI.draft.reply.entry, "e1");
+  for (const { target, hitTarget, pointerType = "touch", entry } of [
+    { target: row, pointerType: "mouse" },
+    { target: row, entry: "e1" },
+    { target: avatarImage, pointerType: "mouse" },
+    { target: avatarImage, entry: "e1" },
+    { target: thumb, hitTarget: thumbs, entry: "e1" },
+    { target: image },
+    { target: opt, hitTarget: opts, entry: "e1" },
+    { target: opt },
+    { target: mine, pointerType: "mouse" },
+    { target: mine, entry: "e2" },
+  ]) {
+    doc.emit("pointerdown", { target, hitTarget, pointerType });
+    advance(480);
+    assert.equal(supUI.draft.reply?.entry, entry);
+    supUI.cancel.emit("click");
+  }
 });
 
 test("conflict guards: drag selection, scroll, interactive elements, active selection, and inbox do not trigger", () => {
