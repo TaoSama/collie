@@ -2352,6 +2352,7 @@
   });
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
   const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr),
+    openDiff: (path, change) => openDeliveryDiff(path, change),
     openArtifact: (path, machine) => openFile(path, false, { machine, inPane: true }), reopenPanel: () => toggleTaskPanel(true) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
@@ -11802,6 +11803,39 @@
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
     }
   }
+  async function openDeliveryDiff(task, change, fromHistory = false) {
+    const body = $("#fv-body"), seq = ++fileSeq;
+    quoteSelection.clear();
+    closeFeedbackMenu();
+    fvCur = null;
+    body.classList.remove("is-code");
+    syncFileBar("fv", {});
+    $("#fv-name").textContent = change?.title || "代码改动";
+    $("#fv-path").textContent = "";
+    body.innerHTML = '<p class="fv-note muted">读取中…</p>';
+    showFilePane(task, fromHistory, { deliveryTask: task, deliveryDiff: true, inPane: true });
+    try {
+      const { change: actual, patch, truncated } = await api(collieTaskDelivery.diffEndpoint(task), { hub: false });
+      if (seq !== fileSeq) return;
+      $("#fv-name").textContent = actual.title || "代码改动";
+      $("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
+      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: "复制改动" });
+      if (!patch) {
+        body.innerHTML = '<p class="fv-note">当前提交范围没有文件改动。</p>';
+        return;
+      }
+      body.classList.add("is-code");
+      const lines = patch.split("\n").map((line) => {
+        const role = line.startsWith("@@") || /^(diff |index |--- |\+\+\+ )/.test(line) ? "meta" :
+          line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "";
+        return role ? `<span class="fv-diff-${role}">${esc(line)}</span>` : esc(line);
+      });
+      body.innerHTML = `<pre class="fv-pre fv-large" id="fv-code-src">${lines.join("\n")}</pre>` +
+        (truncated ? '<p class="fv-note muted">改动较长，仅显示前 1 MB。</p>' : "");
+    } catch (err) {
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
+    }
+  }
   async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
@@ -12926,13 +12960,13 @@
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask, imageURL, alt } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt } = {}) {
     clearTimeout(paneTimer);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
-    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, imageURL, alt, start };
+    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else layerStep({ file: fileEntry });
@@ -12996,9 +13030,10 @@
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
     const stepped = navCur !== fileIdx && (f.scrollTop != null || fileHistory.has(navCur));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
-        fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || stepped) {
+        fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
       fileIdx = navCur;
-      if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
+      if (f.deliveryDiff) openDeliveryDiff(f.deliveryTask, null, true);
+      else if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
       else openFile(f.path, true, f);
     }
   }

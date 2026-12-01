@@ -175,6 +175,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+restrictedWorkerPath, s.nodeRestrictedWorkerDir)
 	mux.HandleFunc("POST "+nodeTaskDeliveryPath, s.nodeTaskDelivery)
 	mux.HandleFunc("POST "+nodeTaskProjectsPath, s.nodeTaskProjects)
+	mux.HandleFunc("POST "+nodeTaskDeliveryDiffPath, s.nodeTaskDeliveryDiff)
 	mux.HandleFunc("POST "+nodePreviewPath, s.nodeMintPreview)
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)

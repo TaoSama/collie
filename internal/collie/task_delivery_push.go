@@ -17,6 +17,7 @@ const deliveryTranscriptLimit = 8 << 20
 type deliveryPush struct {
 	Dir, Repo, Branch, Head string
 	Destination             string
+	Previous                string
 	Started, Finished       time.Time
 }
 
@@ -25,7 +26,7 @@ type deliveryPushCall struct {
 	at  time.Time
 }
 
-var deliveryPushResult = regexp.MustCompile(`^(?:[[:space:]]*\*[[:space:]]+\[new branch\]|[[:space:]+]*[0-9a-f]{7,64}\.{2,3}([0-9a-f]{7,64}))[[:space:]]+\S+[[:space:]]+->[[:space:]]+(\S+)(?:[[:space:]]+\(forced update\))?[[:space:]]*$`)
+var deliveryPushResult = regexp.MustCompile(`^(?:[[:space:]]*\*[[:space:]]+\[new branch\]|[[:space:]+]*([0-9a-f]{7,64})\.{2,3}([0-9a-f]{7,64}))[[:space:]]+\S+[[:space:]]+->[[:space:]]+(\S+)(?:[[:space:]]+\(forced update\))?[[:space:]]*$`)
 var deliveryExitSuccess = regexp.MustCompile(`(?m)^Process exited with code 0\r?$`)
 
 func deliveryPushDir(command, cwd string) string {
@@ -99,7 +100,8 @@ func deliveryResultPushes(call deliveryPushCall, finished time.Time, output stri
 			destination = strings.TrimSpace(remote)
 			repo, seenRemote = deliveryGitHubRepo(destination), true
 		} else if match := deliveryPushResult.FindStringSubmatch(line); seenRemote && match != nil {
-			pushes = append(pushes, deliveryPush{Dir: call.dir, Repo: repo, Branch: match[2], Head: match[1], Destination: destination, Started: call.at, Finished: finished})
+			pushes = append(pushes, deliveryPush{Dir: call.dir, Repo: repo, Branch: match[3], Head: match[2],
+				Destination: destination, Previous: match[1], Started: call.at, Finished: finished})
 		}
 	}
 	if seenRemote && len(pushes) == 0 {
@@ -114,7 +116,8 @@ type deliveryCursor struct {
 	Generation string `json:"generation"`
 	Offset     int64  `json:"offset"`
 	// FromStart is reserved for the first transcript of a fresh worker.
-	FromStart bool `json:"from_start,omitempty"`
+	FromStart bool   `json:"from_start,omitempty"`
+	Head      string `json:"head,omitempty"`
 }
 
 func (s *Server) deliveryTranscript(req taskDeliveryRequest) (string, string) {
@@ -124,7 +127,18 @@ func (s *Server) deliveryTranscript(req taskDeliveryRequest) (string, string) {
 	return s.findTranscript(req.Kind, "id", req.Session, "", s.expand(req.Cwd))
 }
 
-func (s *Server) captureDeliveryCursor(req taskDeliveryRequest) *deliveryCursor {
+func (s *Server) captureDeliveryCursor(ctx context.Context, req taskDeliveryRequest) *deliveryCursor {
+	cwd := s.expand(req.Cwd)
+	if req.Cwd == "" || s.isWorkbenchRouterDir(cwd) {
+		return nil
+	}
+	if req.Session == "" {
+		head := localDeliveryHead(ctx, cwd)
+		if head == "" {
+			return nil
+		}
+		return &deliveryCursor{FromStart: true, Head: head}
+	}
 	path, _ := s.deliveryTranscript(req)
 	if path == "" || compressedCodex(path, req.Kind) {
 		return nil
@@ -148,7 +162,7 @@ func (s *Server) captureDeliveryCursor(req taskDeliveryRequest) *deliveryCursor 
 	if anchor == "" {
 		return nil
 	}
-	return &deliveryCursor{Session: req.Session, Generation: generation, Anchor: anchor, Offset: info.Size()}
+	return &deliveryCursor{Session: req.Session, Generation: generation, Anchor: anchor, Offset: info.Size(), Head: localDeliveryHead(ctx, cwd)}
 }
 
 func deliveryCursorAnchor(f *os.File, offset int64) string {
@@ -164,7 +178,12 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 	calls := map[string]deliveryPushCall{}
 	var pushes []deliveryPush
 	complete := s.scanDeliveryTranscript(ctx, req, func(row []byte, format string) {
-		pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
+		for _, push := range deliveryPushLine(row, format, cwd, calls) {
+			if dir, err := filepath.EvalSymlinks(push.Dir); err == nil {
+				push.Dir = dir
+			}
+			pushes = append(pushes, push)
+		}
 		if artifacts != nil {
 			artifacts.read(row, format, cwd)
 		}

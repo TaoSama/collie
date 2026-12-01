@@ -14,9 +14,16 @@ import (
 const maxDeliveryArtifacts = 50
 
 type deliveryArtifact struct {
-	Path string `json:"path"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+	Path     string    `json:"path"`
+	Name     string    `json:"name"`
+	Kind     string    `json:"kind"`
+	Version  string    `json:"version,omitempty"`
+	Digest   string    `json:"digest,omitempty"`
+	Snapshot string    `json:"snapshot,omitempty"`
+	Machine  string    `json:"machine,omitempty"`
+	Old      bool      `json:"old,omitempty"`
+	Captured time.Time `json:"captured,omitzero"`
+	observed time.Time
 }
 
 type deliveryArtifactCall struct {
@@ -33,6 +40,7 @@ type deliveryArtifacts struct {
 	calls  map[string]deliveryArtifactCall
 	seen   map[string]bool
 	items  []deliveryArtifact
+	at     time.Time
 }
 
 var deliveryFileLink = regexp.MustCompile(`\[[^\]\n]+\]\((<[^>\n]+>|[^)\n]+)\)`)
@@ -161,7 +169,7 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 		return
 	}
 	path, err := filepath.EvalSymlinks(path)
-	if err != nil || a.seen[path] || !filepath.IsAbs(path) || a.privatePath(path) {
+	if err != nil || !filepath.IsAbs(path) || a.privatePath(path) {
 		return
 	}
 	checkout, err := filepath.EvalSymlinks(cwd)
@@ -171,6 +179,15 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.ModTime().Before(writtenAfter) {
+		return
+	}
+	if a.seen[path] {
+		for i := range a.items {
+			if a.items[i].Path == path && a.at.After(a.items[i].observed) {
+				a.items[i].observed = a.at
+				break
+			}
+		}
 		return
 	}
 	name := filepath.Base(path)
@@ -184,7 +201,7 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 		kind = "document"
 	}
 	a.seen[path] = true
-	a.items = append(a.items, deliveryArtifact{path, name, kind})
+	a.items = append(a.items, deliveryArtifact{Path: path, Name: name, Kind: kind, observed: a.at})
 	if len(a.items) > maxDeliveryArtifacts {
 		delete(a.seen, a.items[0].Path)
 		a.items = a.items[1:]
@@ -301,6 +318,7 @@ func (a *deliveryArtifacts) read(row []byte, format, cwd string) {
 	if json.Unmarshal(row, &entry) != nil || entry.Private || entry.Compact || entry.Meta.Compaction {
 		return
 	}
+	a.at = entry.At
 	if filepath.IsAbs(entry.Cwd) {
 		cwd = entry.Cwd
 	}

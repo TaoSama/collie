@@ -207,6 +207,9 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 				before != nil && before.Session == "" && before.CreatedAt.Equal(worker.CreatedAt)
 			if identity != nil && starting {
 				next.DeliveryCursor = &deliveryCursor{FromStart: true}
+				if update.deliveryCursor != nil && update.deliveryCursor.FromStart && before != nil && before.CreatedAt.Equal(worker.CreatedAt) {
+					next.DeliveryCursor.Head = update.deliveryCursor.Head
+				}
 			}
 			next.Worker, next.WorkerCreated = worker.Name, worker.CreatedAt
 			next.OfflineAt, next.Missed = time.Time{}, 0

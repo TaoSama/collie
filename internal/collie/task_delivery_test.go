@@ -296,7 +296,7 @@ func TestDeliveryCursorUsesClaudeTranscriptOrder(t *testing.T) {
 	}
 	s := &Server{home: t.TempDir()}
 	req := taskDeliveryRequest{Session: "session", Kind: "claude", Cwd: "/project"}
-	req.Cursor = s.captureDeliveryCursor(req)
+	req.Cursor = s.captureDeliveryCursor(context.Background(), req)
 	if req.Cursor == nil {
 		t.Fatal("missing cursor")
 	}

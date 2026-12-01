@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,16 +30,20 @@ type taskDelivery struct {
 	Branch    *deliveryBranch    `json:"branch,omitempty"`
 	Artifacts []deliveryArtifact `json:"artifacts,omitempty"`
 	Machine   string             `json:"machine,omitempty"`
+	Head      string             `json:"head,omitempty"`
+	Change    *deliveryChange    `json:"change,omitempty"`
 }
 
 type taskDeliveryRequest struct {
-	PR       string          `json:"pr,omitempty"`
-	Cwd      string          `json:"cwd,omitempty"`
-	Session  string          `json:"session,omitempty"`
-	Kind     string          `json:"kind,omitempty"`
-	Capture  bool            `json:"capture,omitempty"`
-	WorkOnly bool            `json:"work_only,omitempty"`
-	Cursor   *deliveryCursor `json:"cursor,omitempty"`
+	PR           string          `json:"pr,omitempty"`
+	Cwd          string          `json:"cwd,omitempty"`
+	Session      string          `json:"session,omitempty"`
+	Kind         string          `json:"kind,omitempty"`
+	Capture      bool            `json:"capture,omitempty"`
+	WorkOnly     bool            `json:"work_only,omitempty"`
+	Cursor       *deliveryCursor `json:"cursor,omitempty"`
+	Versions     bool            `json:"versions,omitempty"`
+	EvidenceHead string          `json:"evidence_head,omitempty"`
 }
 
 func (s *Server) nodeTaskDelivery(w http.ResponseWriter, r *http.Request) {
@@ -111,13 +116,21 @@ func lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryReq
 
 // Resolve task and worker on the hub. The browser supplies neither a directory
 // nor a node address. A manually linked PR stays with the task on reassignment.
-func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
+func (s *Server) authorizeTaskDelivery(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Cache-Control", "no-store")
 	if master, device := s.identity(r); !master && (device == nil || device.Kind != "browser") {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "请在 Collie 网页中查看交付"})
+		return false
+	}
+	return true
+}
+
+func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
+	if !s.authorizeTaskDelivery(w, r) {
 		return
 	}
 	path := r.URL.Query().Get("path")
+	at := time.Now()
 	var manual string
 	var version uint64
 	if r.Method == http.MethodPost {
@@ -158,6 +171,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	if worker != nil {
 		machine = worker.Machine
 		req = worker.request(task.DeliveryCursor)
+		req.Versions = true
 	}
 	if manual != "" {
 		req = taskDeliveryRequest{PR: manual}
@@ -182,9 +196,13 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	// The manual PR can live on a different node from the worker's files.
 	if manual == "" && binding.URL != "" && worker != nil {
 		work := worker.request(task.DeliveryCursor)
-		work.WorkOnly = true
+		work.WorkOnly, work.Versions = true, true
+		if result.PR != nil {
+			work.EvidenceHead = result.PR.Head
+		}
 		if files, _, readErr := s.lookupTaskDelivery(r.Context(), worker.Machine, work); readErr == nil {
 			result.Artifacts = files.Artifacts
+			result.Head, result.Change = files.Head, files.Change
 		}
 	}
 	if worker != nil && len(result.Artifacts) > 0 {
@@ -206,12 +224,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		}
 		result.Version = next.revision()
 	} else {
-		// Discard results if the task was reassigned or rebound during lookup.
-		current, currentWorker, bound, err := sp.taskDeliverySnapshot(path)
-		if err != nil || bound != binding || current.Worker != task.Worker || !current.WorkerCreated.Equal(task.WorkerCreated) ||
-			current.DeliveryCursor != task.DeliveryCursor || !sameDeliveryWorker(currentWorker, worker) {
-			result = taskDelivery{Status: "unknown"}
-		}
+		result = sp.finishTaskDelivery(path, task, worker, binding, result, at)
 	}
 	writeJSON(w, http.StatusOK, result)
 }
@@ -243,9 +256,10 @@ func sameDeliveryWorker(a, b *deliveryWorker) bool {
 func (w *deliveryWorker) request(cursor *deliveryCursor) taskDeliveryRequest {
 	if cursor != nil && cursor.FromStart {
 		// Only the first session belongs to an assignment made before launch.
+		head := cursor.Head
 		cursor = nil
 		if w.Session != "" && w.Session == w.FirstSession {
-			cursor = &deliveryCursor{Session: w.Session, FromStart: true}
+			cursor = &deliveryCursor{Session: w.Session, FromStart: true, Head: head}
 		}
 	}
 	return taskDeliveryRequest{Cwd: w.Cwd, Session: w.Session, Kind: w.Kind, Cursor: cursor}
@@ -265,9 +279,6 @@ func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
 		return
 	}
 	update.deliveryWorker = worker
-	if worker.Session == "" {
-		return
-	}
 	req := worker.request(nil)
 	req.Capture = true
 	ctx, cancel := context.WithTimeout(ctx, deliveryCursorTimeout)
@@ -281,6 +292,10 @@ func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
 func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorker, deliveryBinding, error) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	return sp.taskDeliverySnapshotLocked(path)
+}
+
+func (sp *Super) taskDeliverySnapshotLocked(path string) (TaskFollowup, *deliveryWorker, deliveryBinding, error) {
 	var task TaskFollowup
 	var worker *deliveryWorker
 	if t := sp.st.TaskFollowups[path]; t != nil {
@@ -299,6 +314,31 @@ func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorke
 		err = json.Unmarshal([]byte(raw), &binding)
 	}
 	return task, worker, binding, err
+}
+
+func sameTaskDeliveryRun(task TaskFollowup, worker *deliveryWorker, current TaskFollowup, currentWorker *deliveryWorker) bool {
+	return current.Worker == task.Worker && current.WorkerCreated.Equal(task.WorkerCreated) &&
+		current.DeliveryCursor == task.DeliveryCursor && sameDeliveryWorker(currentWorker, worker)
+}
+
+func (sp *Super) finishTaskDelivery(path string, task TaskFollowup, worker *deliveryWorker, binding deliveryBinding, result taskDelivery, at time.Time) taskDelivery {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	current, currentWorker, bound, err := sp.taskDeliverySnapshotLocked(path)
+	if err != nil || bound != binding || !deliveryTaskExists(sp, path) || !sameTaskDeliveryRun(task, worker, current, currentWorker) {
+		return taskDelivery{Status: "unknown"}
+	}
+	head := result.Head
+	if result.PR != nil && result.PR.Head != "" {
+		head = result.PR.Head
+	}
+	files, err := sp.mergeDeliveryEvidence(path, head, result.Machine, result.Artifacts, at)
+	if err != nil {
+		log.Printf("load task delivery evidence: %v", err)
+	} else {
+		result.Artifacts = files
+	}
+	return result
 }
 
 func (sp *Super) saveDeliveryBinding(path string, before, binding deliveryBinding) error {

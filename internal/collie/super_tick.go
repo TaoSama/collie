@@ -250,6 +250,10 @@ func (sp *Super) tick(parent context.Context) {
 	var dialogs sync.WaitGroup
 	for _, f := range fin {
 		switch {
+		case len(f.evidence) > 0:
+			for _, job := range f.evidence {
+				go sp.captureWorkerDeliveryEvidence(parent, job, now)
+			}
 		case f.blocked:
 			dialogs.Go(func() { sp.workerSettled(ctx, f.w, true) })
 		case f.draft != "":

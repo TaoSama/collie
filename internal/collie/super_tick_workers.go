@@ -10,6 +10,7 @@ type workerTickResult struct {
 	blocked     bool
 	draft       string
 	interrupted bool
+	evidence    []deliveryEvidenceJob
 }
 
 func (w *Worker) setSession(session string) {
@@ -141,6 +142,11 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			draft := w.DraftTrigger
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
 				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
+			if completed {
+				if jobs := sp.deliveryEvidenceJobsLocked(w); len(jobs) > 0 {
+					fin = append(fin, workerTickResult{evidence: jobs})
+				}
+			}
 			switch {
 			case draft != "" && (completed || prev == "blocked" || a.CompletionSeq > prevComp):
 				if !sp.clearDraftTurnLocked(w, *w) {

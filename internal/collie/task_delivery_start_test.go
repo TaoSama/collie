@@ -53,7 +53,7 @@ func testDeliveryStartupPR(t *testing.T, tickDuringCapture bool) {
 	} else if r := call("POST", "/api/super/task", update); r.Code != 200 {
 		t.Fatalf("bind before session: %d %s", r.Code, r.Body)
 	}
-	if cursor := restoreTasks(t, db).TaskFollowups[taskPath].DeliveryCursor; cursor == nil || !cursor.FromStart {
+	if cursor := restoreTasks(t, db).TaskFollowups[taskPath].DeliveryCursor; cursor == nil || !cursor.FromStart || cursor.Head != head {
 		t.Fatalf("missing persisted first-session cursor: %+v", cursor)
 	}
 	assertPR := func(want string) {
@@ -122,7 +122,7 @@ func TestDeliveryCursorDoesNotCertifySkippedTranscript(t *testing.T) {
 			}
 			s := &Server{}
 			req := taskDeliveryRequest{Kind: "claude", Session: "session", Cwd: "/project"}
-			req.Cursor = s.captureDeliveryCursor(req)
+			req.Cursor = s.captureDeliveryCursor(context.Background(), req)
 			if req.Cursor == nil || req.Cursor.Offset != int64(len(tt.before)) {
 				t.Fatalf("capture cursor = %+v", req.Cursor)
 			}

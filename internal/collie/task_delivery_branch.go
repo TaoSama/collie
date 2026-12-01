@@ -13,6 +13,8 @@ type deliveryBranch struct {
 	SHA    string `json:"sha"`
 	Title  string `json:"title"`
 	Merged string `json:"merged,omitempty"` // verified target branch containing SHA
+	push   deliveryPush
+	target string
 }
 
 // Use the last verifiable push in the bound run. A later checkout change
@@ -73,6 +75,7 @@ func discoverDeliveryBranch(ctx context.Context, cwd string, pushes []deliveryPu
 				branch.Merged = strings.TrimPrefix(target, prefix)
 			}
 		}
+		branch.push, branch.target = push, target
 		return branch
 	}
 	return nil

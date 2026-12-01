@@ -9,7 +9,9 @@
     return '<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">交付</button>';
   }
 
-  function create(panel, { api, busy, esc, openPR, openArtifact, reopenPanel }) {
+  const diffEndpoint = (path) => "/api/super/task/delivery/diff?" + new URLSearchParams({ path });
+
+  function create(panel, { api, busy, esc, openPR, openDiff, openArtifact, reopenPanel }) {
     const sheet = document.querySelector("#task-delivery");
     const close = sheet.querySelector("[data-delivery-close]");
     const contents = sheet.querySelector(".task-delivery-body");
@@ -47,7 +49,7 @@
         contents.innerHTML = '<p class="task-delivery-state muted" role="status">正在读取交付…</p>';
         return;
       }
-      const { pr, branch, artifacts = [] } = result;
+      const { pr, branch, change, artifacts = [] } = result;
       let summary = "";
       if (pr) {
         const title = pr.title || "GitHub PR";
@@ -67,16 +69,30 @@
       }
       const kinds = {
         html: ["交互稿", "presentation"], image: ["图片", "smartphone"],
-        document: ["文档", "file-text"], file: ["文件", "file"],
+        document: ["文档", "file-text"], file: ["文件", "file"], change: ["改动", "file-text"],
+        report: ["验收报告", "list-checks"], screenshot: ["截图", "smartphone"],
       };
-      const rows = [...artifacts].reverse().map((file, index) => {
+      function row(file, attr) {
         const [kind, icon] = kinds[file.kind] || kinds.file;
-        return `<li><button type="button" class="task-delivery-row task-delivery-artifact" data-delivery-file="${artifacts.length - index - 1}" title="${esc(file.path)}">
-          ${glyph(icon)}<span><small>${kind}</small><strong>${esc(file.name)}</strong></span>${svg("chevron-right")}
+        const name = file.version ? file.name.replace(/\.[^.]+$/, "") : file.name;
+        const version = file.version ? `<code title="${esc(file.version)}">${esc(file.version.slice(0, 7))}</code>` : "";
+        return `<li><button type="button" class="task-delivery-row task-delivery-artifact" ${attr} title="${esc(file.path || file.name)}">
+          ${glyph(icon)}<span><small>${kind}</small><span class="task-delivery-artifact-title"><strong>${esc(name)}</strong>
+          ${version}${file.old ? '<span class="task-delivery-old">旧</span>' : ""}</span></span>${svg("chevron-right")}
         </button></li>`;
-      }).join("");
-      contents.innerHTML = summary + (rows ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
+      }
+      const current = [], evidence = [], previous = [];
+      artifacts.forEach((file, index) => {
+        const group = file.old ? previous : file.version ? evidence : current;
+        group.unshift(row(file, `data-delivery-file="${index}"`));
+      });
+      if (change) current.unshift(row({ kind: "change", name: change.title || "代码改动" }, "data-delivery-diff"));
+      const rows = [...current, ...evidence].join("");
+      const old = previous.length ? `<details class="task-delivery-history"><summary>旧版证据 <span class="muted">${previous.length} 项</span></summary>
+        <ul>${previous.join("")}</ul></details>` : "";
+      contents.innerHTML = summary + (rows || old ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
         <h4 id="task-delivery-files">最新成果</h4><ul>${rows}</ul>
+        ${old}
       </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
     }
 
@@ -122,16 +138,18 @@
         if (!form.hidden) form.querySelector("input").focus();
       }
       if (!active?.result) return;
-      const { pr, artifacts = [], machine } = active.result;
+      const { pr, change, artifacts = [], machine } = active.result;
       const prRow = e.target.closest("[data-delivery-pr]");
       const fileRow = e.target.closest("[data-delivery-file]");
+      const diffRow = e.target.closest("[data-delivery-diff]");
       const file = artifacts[fileRow?.dataset.deliveryFile];
-      if (!(prRow && pr) && !file) return;
-      reading = prRow || fileRow;
+      if (!(prRow && pr) && !(diffRow && change) && !file) return;
+      reading = prRow || diffRow || fileRow;
       sheet.close();
       reader.observe(app, { attributes: true, attributeFilter: ["class"] });
       if (prRow) openPR(active.path, pr);
-      else openArtifact(file.path, machine || "");
+      else if (diffRow) openDiff(active.path, change);
+      else openArtifact(file.snapshot || file.path, file.machine ?? (file.snapshot ? "" : machine || ""));
     });
 
     contents.addEventListener("submit", async (e) => {
@@ -146,7 +164,9 @@
         const url = form.querySelector("input").value.trim();
         const result = await api(endpoint(entry.path), { hub: false, body: { url, version: entry.version }, signal: entry.abort.signal });
         if (active !== entry || !sheet.open) return;
-        draw({ ...result, artifacts: entry.result?.artifacts, machine: entry.result?.machine });
+        const head = result.pr?.head;
+        const artifacts = entry.result?.artifacts?.map((file) => head && file.version ? { ...file, old: file.version !== head } : file);
+        draw({ ...result, artifacts, machine: entry.result?.machine, change: entry.result?.change });
         contents.querySelector("[data-delivery-pr]")?.focus();
       } catch (err) {
         if (active === entry && sheet.open) {
@@ -189,5 +209,5 @@
       ${body ? `<hr><section class="description" aria-label="说明"><h2>说明</h2>${body}</section>` : ""}</body></html>`;
   }
 
-  window.collieTaskDelivery = { action, create, prHTML };
+  window.collieTaskDelivery = { action, create, diffEndpoint, prHTML };
 })();

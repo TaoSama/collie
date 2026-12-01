@@ -212,7 +212,7 @@ func (s *Server) readDeliveryPull(ctx context.Context, ref deliveryPRRef) (taskD
 
 func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) (taskDelivery, error) {
 	if req.Capture {
-		return taskDelivery{Cursor: s.captureDeliveryCursor(req)}, nil
+		return taskDelivery{Cursor: s.captureDeliveryCursor(ctx, req)}, nil
 	}
 	if req.PR != "" {
 		ref := parseDeliveryPR(req.PR)
@@ -226,23 +226,55 @@ func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) 
 	if req.Cwd == "" || s.isWorkbenchRouterDir(cwd) {
 		return unknown, nil
 	}
+	if dir, err := filepath.EvalSymlinks(cwd); err == nil {
+		cwd = dir
+	}
 	files := newDeliveryArtifacts(s)
 	pushes, complete := s.deliveryPushes(ctx, req, cwd, files)
 	unknown.Artifacts = files.items
-	if req.WorkOnly {
+	if req.WorkOnly && !req.Versions {
 		return unknown, nil
 	}
 	// Collect the branch before querying GitHub so a slow or unavailable
 	// forge does not erase evidence verified on the worker node.
 	branch := discoverDeliveryBranch(ctx, cwd, pushes)
-	forge, done := context.WithTimeout(ctx, deliveryRemotePRTimeout)
-	defer done()
-	pr, err := s.discoverDeliveryCheckouts(forge, cwd, pushes, complete)
-	if err != nil {
-		pr = unknown
+	pr := unknown
+	if !req.WorkOnly {
+		forge, done := context.WithTimeout(ctx, deliveryRemotePRTimeout)
+		result, err := s.discoverDeliveryCheckouts(forge, cwd, pushes, complete)
+		done()
+		if err == nil {
+			pr = result
+		}
+		if pr.PR == nil {
+			pr.Branch = branch
+		}
 	}
-	if pr.PR == nil {
-		pr.Branch = branch
+	if req.Versions && req.Cursor != nil {
+		desired, dir := req.EvidenceHead, cwd
+		if branch != nil {
+			dir = branch.push.Dir
+			if desired == "" {
+				desired = branch.SHA
+			}
+		}
+		if pr.PR != nil {
+			desired = pr.PR.Head
+		}
+		pr.Head = desired
+		if len(files.items) > 0 {
+			if captured := files.captureEvidence(ctx, dir, desired); captured != "" {
+				pr.Head = captured
+			}
+		}
+		if complete || branch != nil {
+			if change := findDeliveryChange(ctx, cwd, req.Cursor, branch); change != nil && !files.privatePath(change.dir) {
+				pr.Change = change
+			}
+		}
+		if pr.Head == "" && pr.Change != nil {
+			pr.Head = pr.Change.Head
+		}
 	}
 	pr.Artifacts = files.items
 	return pr, nil
