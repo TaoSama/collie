@@ -1,0 +1,213 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get drawInboxSearchRows() { return drawInboxSearchRows; },
+    get refreshInboxSearch() { return refreshInboxSearch; },
+    get setInboxQuery() { return setInboxQuery; },
+  };
+
+  function drawInboxSearchRows(r = shared.inboxList.present(shared.autoData.inbox), syncFilters = false) {
+    const ul = (0, shared.$)("#inbox-rows");
+    if (!ul || !r) return;
+    const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
+    ul.innerHTML = collieExt.inboxListRowsHTML(r, shared.inboxCur, channel, sub, shared.inboxQuery, shared.inboxSearchMatches, (0, shared.workbenchInbox)());
+    const shown = (0, shared.shownInboxConvs)(r);
+    const root = (0, shared.inboxControls)();
+    root.querySelector(".inbox-search-cnt").textContent = String(shown.length);
+    root.querySelector(".inbox-search-meta").hidden = !shared.inboxQuery.trim();
+    root.querySelector("[data-inbox-read-all]").disabled = !shown.some((c) => c.unread > 0);
+    if ((0, shared.workbenchInbox)()) return;
+    const filtersHTML = syncFilters && collieExt.inboxFiltersHTML(collieExt.inboxPlace(r, channel, sub));
+    const filters = filtersHTML && (0, shared.$)("#auto-body .inbox-chips");
+    if (filters) {
+      const position = shared.inboxFilters.capture();
+      filters.outerHTML = filtersHTML;
+      shared.inboxFilters.mount(position);
+    }
+  }
+  async function refreshInboxSearch() {
+    const query = shared.inboxQuery.trim();
+    if (!query) return;
+    const request = shared.inboxSearchRequest = new AbortController();
+    try {
+      const r = await (0, shared.api)("/api/inbox/search?q=" + encodeURIComponent(query), { hub: false, signal: request.signal });
+      if (request.signal.aborted || (0, shared.showGitHubInbox)()) return;
+      const matches = new Set(r.matches);
+      if (matches.size === shared.inboxSearchMatches.size && r.matches.every((id) => shared.inboxSearchMatches.has(id))) return;
+      shared.inboxSearchMatches = matches;
+      if ((0, shared.inboxOpen)()) drawInboxSearchRows();
+    } catch (err) {
+      if (!request.signal.aborted && (0, shared.inboxOpen)() && !(0, shared.showGitHubInbox)()) (0, shared.toast)(err.message, "attn");
+    } finally {
+      if (shared.inboxSearchRequest === request) shared.inboxSearchRequest = null;
+    }
+  }
+  function setInboxQuery(query) {
+    shared.inboxQuery = query;
+    shared.inboxSearchRequest?.abort();
+    clearTimeout(shared.inboxSearchTimer);
+    shared.inboxSearchTimer = null;
+    shared.inboxSearchMatches = new Set();
+    drawInboxSearchRows();
+    if (query.trim()) {
+      shared.inboxSearchTimer = setTimeout(() => {
+        shared.inboxSearchTimer = null;
+        refreshInboxSearch();
+      }, 200);
+    }
+  }
+
+  // A setting changed and not yet saved: the save button says so, and the
+  // page is not redrawn under it.
+  (0, shared.$)("#auto-body").addEventListener("click", (e) => {
+    const retry = e.target.closest("[data-bot-agent-retry]");
+    if (!retry) return;
+    shared.botAgents.delete(retry.dataset.botAgentRetry);
+    (0, shared.drawAuto)(shared.autoData.settings);
+  });
+  (0, shared.$)("#auto-body").addEventListener("input", (e) => {
+    e.target.closest("[data-bot-profile], [data-bot-agent]")?.classList.add("dirty");
+    if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
+    if (shared.botWizard && e.target.closest("[data-bot-wizard-form]")) {
+      const key = e.target.name || e.target.dataset.extConfig;
+      if (key && Object.hasOwn(shared.botWizard.config, key)) shared.botWizard.config[key] = e.target.value;
+    }
+    if (e.target.matches("[data-ext-proxy-manual]")) {
+      const dirty = e.target.value !== e.target.defaultValue, section = e.target.closest(".lark-bot-runtime");
+      section.classList.toggle("dirty", dirty);
+      section.querySelector("[data-ext-proxy-action]").hidden = !dirty;
+    }
+    if (e.target.matches("[data-inbox-search]")) setInboxQuery(e.target.value);
+    if (e.target.matches("[data-conv-input]")) {
+      if (shared.activeInboxLink) shared.activeInboxLink.edited = true;
+      shared.inboxInput = e.target.value;
+      e.target.style.height = "auto";
+      e.target.style.height = Math.min(112, e.target.scrollHeight) + "px";
+    }
+    if (e.target.matches("[data-conv-draft-text]") && shared.inboxDraft) {
+      shared.inboxDraft.text = e.target.value;
+    }
+  });
+  (0, shared.$)("#auto-body").addEventListener("cancel", (e) => {
+    if (!e.target.matches(".lark-bot-wizard")) return;
+    e.preventDefault();
+    (0, shared.closeBotWizard)();
+    (0, shared.drawAuto)(shared.autoData.settings);
+  }, true);
+  (0, shared.$)("#auto-body").addEventListener("keydown", (e) => {
+    if (!e.target.matches("[data-conv-input], [data-conv-draft-text]") || !(0, shared.isSendKey)(e)) return;
+    const button = (0, shared.$)(".conv-act-btn.primary:not(:disabled), [data-conv-draft-send]:not(:disabled)", e.target.closest(".conv-cbox"));
+    if (button) { e.preventDefault(); button.click(); }
+  });
+  (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
+    if (e.target.matches("[data-conv-draft-footer]") && shared.inboxDraft) {
+      shared.inboxDraft.footer = e.target.checked;
+      return;
+    }
+    const sel = e.target.closest("[data-ext-machine]");
+    if (sel) { (0, shared.extConfigure)(sel.closest("[data-ext]").dataset.ext, { machine: sel.value }, "已换电脑"); return; }
+    const proxy = e.target.closest("[data-ext-proxy]");
+    if (proxy) {
+      if (!proxy.hasAttribute("data-ext-proxy-manual")) (0, shared.extConfigure)(proxy.closest("[data-ext]").dataset.ext, { proxy: proxy.value }, "已改网络代理");
+      return;
+    }
+    const signup = e.target.closest("[data-signup-avatar-input]");
+    if (signup) {
+      const file = signup.files?.[0], id = signup.closest("[data-ext]").dataset.ext;
+      signup.value = "";
+      if (!file) return;
+      if (file.size > 25 * 1024 * 1024) { (0, shared.toast)("请选择不超过 25 MiB 的图片", "attn"); return; }
+      const src = URL.createObjectURL(file);
+      try {
+        const result = await window.collieImageEditor.openAvatar(src, (msg) => (0, shared.toast)(msg, "attn"));
+        if (result?.blob) (0, shared.setSignupAvatar)(id, result.blob);
+      } finally { URL.revokeObjectURL(src); }
+      return;
+    }
+    const input = e.target.closest("[data-ext-avatar-input]");
+    if (!input) return;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const card = input.closest("[data-ext]"), id = card?.dataset.ext;
+    if (!id) return;
+    const btn = card.querySelector("[data-ext-avatar-pick]");
+    if (btn) (0, shared.busy)(btn, true, "上传中…");
+    try {
+      const body = await (0, shared.shrinkImage)(file, file.name || "avatar.png");
+      const res = await fetch(`/api/ext/${encodeURIComponent(id)}/avatar`, { method: "POST", body, credentials: "same-origin" });
+      if (res.status === 401) { (0, shared.showLogin)(); throw new Error("unauthorized"); }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(d.error || res.statusText);
+      (0, shared.toast)("已更新头像");
+      await (0, shared.refreshExtAvatar)(id);
+    } catch (err) { (0, shared.toast)(err.message, "attn"); }
+    if (btn) (0, shared.busy)(btn, false);
+  });
+
+  (0, shared.$)("#auto-body").addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    if (t.dataset.act === "mem-edit" || t.dataset.act === "mem-cancel") {
+      const box = t.closest("[data-path]");
+      shared.memEditing = t.dataset.act === "mem-edit";
+      box.querySelector(".mem-edit").hidden = !shared.memEditing;
+      box.querySelector("[data-view]").hidden = shared.memEditing;
+      box.querySelector(".mem-tools").hidden = shared.memEditing;
+      if (shared.memEditing) box.querySelector("textarea").focus();
+      else { (0, shared.$)("#auto-body")._memSig = ""; (0, shared.loadAuto)(); }
+      return;
+    }
+    if (t.dataset.act === "mem-del") {
+      const path = t.closest("[data-path]").dataset.path;
+      const note = /^notes\/[^/]+\.md$/.test(path) && path !== "notes/index.md";
+      if (!(await (0, shared.ask)({ title: `删除「${path}」？`, text: note ? "notes/index.md 里对应的那一行也会删掉。" : "", ok: "删除", warn: true }))) return;
+      try {
+        await (0, shared.api)("/api/super/memory/delete", { body: { path } });
+        (0, shared.taskMemoryChanged)(path);
+        (0, shared.toast)("已删除");
+        (0, shared.loadAuto)();
+      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+      return;
+    }
+    if (t.dataset.act === "alias-refresh") {
+      t.disabled = true; t.textContent = "读取中…";
+      await (0, shared.renderAliasList)(true);
+      const f = (0, shared.$)("#settings-form");
+      if (f) for (const who of ["router", "worker"]) {
+        if (await (0, shared.fillAliases)(f, who)) await (0, shared.fillModels)(f, who);
+      }
+      t.disabled = false; t.textContent = "重新读取";
+      return;
+    }
+    if (t.dataset.act === "dream-now") {
+      t.disabled = true; t.textContent = "开始中…";
+      try { await (0, shared.api)("/api/super/dream", { body: {} }); (0, shared.toast)("Collie 去做梦了"); }
+      catch (err) { (0, shared.toast)(err.message, "attn"); }
+      (0, shared.loadAuto)();
+      return;
+    }
+    if (t.dataset.delTimer) {
+      await (0, shared.api)(`/api/super/timers/${t.dataset.delTimer}/delete`, { method: "POST", body: {} }).catch((err) => (0, shared.toast)(err.message));
+      (0, shared.loadAuto)();
+    } else if (t.dataset.copy) {
+      await (0, shared.copy)(t.dataset.copy); (0, shared.toast)("已复制");
+    } else if (t.id === "add-policy") {
+      (0, shared.$)("#policies").insertAdjacentHTML("beforeend", (0, shared.policyRow)());
+    } else if (t.hasAttribute("data-del-policy")) {
+      t.closest(".policy").remove();
+    } else if (t.id === "save-policies") {
+      const policies = (0, shared.$$)(".policy").map((row) => ({
+        source: (0, shared.$)("[data-f=source]", row).value.trim(), action: (0, shared.$)("[data-f=action]", row).value,
+        allow: (0, shared.$)("[data-f=allow]", row).value.split(",").map((x) => x.trim()).filter(Boolean),
+      })).filter((p) => p.source);
+      try {
+        await (0, shared.api)("/api/super/settings", { body: { policies } });
+        (0, shared.invalidateSuperSettings)();
+        (0, shared.toast)("策略已保存");
+        (0, shared.fetchAuto)("settings").catch(() => {});
+      } catch (err) { (0, shared.toast)(err.message, "attn"); }
+    }
+  });
+
+});

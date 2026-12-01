@@ -1,0 +1,182 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get lastSideRow() { return lastSideRow; }, set lastSideRow(value) { lastSideRow = value; },
+    get sessionRowHTML() { return sessionRowHTML; },
+    get sideSessionHTML() { return sideSessionHTML; },
+    get panePresentation() { return panePresentation; },
+    get machineName() { return machineName; },
+    get machineUp() { return machineUp; },
+    get machineChoices() { return machineChoices; },
+    get machineOptions() { return machineOptions; },
+    get isCollieOwned() { return isCollieOwned; },
+    get renderSide() { return renderSide; },
+    get dragGrip() { return dragGrip; },
+    get MAIN_MIN() { return MAIN_MIN; },
+    get besideW() { return besideW; },
+    get roomFor() { return roomFor; },
+    get sidebarToggle() { return sidebarToggle; },
+  };
+
+  // ───────────────────────────── sidebar
+  let lastSideRow = "";
+  const schedIco = (on) => on ? `<span class="row-slot sched-ico" title="有定时任务">${collieIcons.svg("clock")}</span>` : "";
+  const itemEnd = (dot, scheduled) => {
+    const slots = (dot ? `<span class="row-slot">${dot}</span>` : "") + schedIco(scheduled);
+    return slots ? `<span class="item-end">${slots}</span>` : "";
+  };
+  const rowActsHTML = (id, key, pinned, archived, canPin = true) => {
+    if (!key) return "";
+    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${shared.ICON_PIN}</button>`;
+    const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${shared.CTX_ICONS.archive}</button>`;
+    return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
+  };
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, end = itemEnd(row.dot, row.scheduled) }) {
+    const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">Collie 派出</span>` : nameHTML;
+    const tag = href ? "a" : "button";
+    const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}`;
+    return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
+      ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
+      <span class="body"><div class="name">${name}</div><div class="sub">${(0, shared.esc)(sub)}</div></span>
+      ${end}</${tag}>`;
+  }
+  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin }) {
+    const acts = rowActsHTML(id, key, pinned, archived, canPin);
+    return `<li class="${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}">${sessionRowHTML(row, { href, attrs, active })}${acts}</li>`;
+  }
+  function panePresentation(v) {
+    const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
+    const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!(0, shared.isWorker)(v.name) || (0, shared.byTopic)()) && v.name && !(0, shared.autoName)(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
+    const sub = (0, shared.isLocalRouter)(v) ? "Collie 停在一个对话框上"
+      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${(0, shared.base)((0, shared.tilde)(v.cwd))}` : where + (0, shared.tilde)(v.cwd);
+    const name = v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
+    const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
+    const worker = v.is_agent && shared.sup.workers.find((w) => (0, shared.workerOwnsPane)(w, v));
+    const status = worker ? (0, shared.workerStatus)(worker, v) : v.status;
+    const label = shared.STATUS_LABEL[status] || status;
+    const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
+    return { name, sub: (0, shared.recoveryStatus)(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
+  }
+
+  const machineName = (id) => (shared.state.machines || []).find((m) => m.id === (id || ""))?.name || id || "本机";
+  // Every computer picker offers and draws its list the same way (machines.js).
+  collieMachines.init({ esc:shared.esc });
+  const machineUp = (m) => m.local ? shared.state.ok !== false : !!m.online;
+  const machineChoices = (keep, others) => collieMachines.choices(shared.state.machines || [{ id: "", name: "本机", local: true }], { keep, others, isUp: machineUp });
+  const machineOptions = (list, cur, def) => collieMachines.options(list, { cur, def, isUp: machineUp });
+  const isCollieOwned = (v) => (0, shared.isLocalRouter)(v) || (0, shared.isWorker)(v.name);
+
+  // "09:00", "明天 09:00", "11月24日 09:00".
+  function whenShort(at) {
+    const d = new Date(at), hm = d.toTimeString().slice(0, 5);
+    const days = Math.round((new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5);
+    return days === 0 ? hm : days === 1 ? "明天 " + hm : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
+  }
+  function renderSide() {
+    const blocked = shared.state.agents.filter((a) => a.status === "blocked");
+    const machines = (shared.state.machines || [{ id: "", name: "本机", local: true, online: shared.state.ok }]);
+    const multi = machines.length > 1;
+
+    const online = machines.filter((m) => m.local ? shared.state.ok : m.online).length;
+    const waiting = shared.localState === shared.initialPaneState;
+    (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    (0, shared.$)("#herdr-status").textContent = waiting ? "正在同步电脑…" : !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${shared.state.agents.length} 个 agent`;
+    (0, shared.$)("#herdr-status").title = !shared.state.ok && shared.state.error ? shared.state.error : "";
+    if (shared.view !== "file") document.title = blocked.length ? `(${blocked.length}) Collie` : "Collie";
+
+    const r = shared.sup.router || {};
+    const active = shared.sup.workers.filter((w) => !w.ended);
+    (0, shared.$)("#nav-collie-sub").textContent = [(0, shared.collieStatus)(r.status), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    // The next time Collie set itself to look again, under 自动化 where its
+    // timers are: "明天 09:00 再看：复查 paper_df…".
+    const f = shared.sup.follow;
+    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? `${whenShort(f.next)} 再看：${f.next_text || ""}` : "收件箱 · 定时 · 接入";
+    (0, shared.$)("#nav-auto-sub").title = f?.next ? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）` : "";
+    (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
+    (0, shared.$)("#nav-collie-dot").className = "dot " + (0, shared.collieDot)(r.status);
+    const pend = (0, shared.activePending)();
+    const np = (0, shared.$)("#nav-pending");
+    if (np) {
+      np.hidden = pend.length === 0;
+      np.textContent = pend.length || "";
+      np.title = pend.length ? `${pend.length} 条待你确认` : "";
+    }
+    (0, shared.$)("#nav-queue").hidden = !shared.sup.queued;
+    (0, shared.$)("#nav-queue").textContent = shared.sup.queued;
+    (0, shared.$)("#nav-collie").classList.toggle("active", shared.view === "collie");
+    (0, shared.$)("#nav-auto").classList.toggle("active", shared.view === "auto");
+    (0, shared.$)("#nav-devices").classList.toggle("active", shared.view === "devices");
+    (0, shared.$)("#nav-prefs").classList.toggle("active", shared.view === "prefs");
+    (0, shared.$)("#nav-wb").classList.toggle("active", shared.view === "wb");
+    (0, shared.renderSessions)();
+  }
+
+  // A column edge dragged with mouse, finger or pen. onStart measures the
+  // layout once (reading it while the width changes would reflow on every
+  // move); onMove gets x and that, at most once a frame; onEnd runs once the
+  // pointer lets go (or the system takes it away).
+  function dragGrip(grip, { onStart, onMove, onEnd }) {
+    grip.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 || grip.classList.contains("on")) return;
+      const bounds = onStart();
+      if (bounds === null) return;
+      e.preventDefault();
+      grip.setPointerCapture(e.pointerId);
+      document.body.classList.add("dragging"); grip.classList.add("on");
+      let x = null, raf = 0, moved = false;
+      const apply = () => { raf = 0; if (x !== null) { moved = true; onMove(x, bounds); } };
+      const move = (ev) => { if (ev.pointerId !== e.pointerId) return; x = ev.clientX; raf ||= requestAnimationFrame(apply); };
+      grip.addEventListener("pointermove", move);
+      grip.addEventListener("lostpointercapture", () => {
+        grip.removeEventListener("pointermove", move);
+        if (raf) cancelAnimationFrame(raf), apply();
+        document.body.classList.remove("dragging"); grip.classList.remove("on");
+        if (moved) onEnd();
+      }, { once: true });
+    });
+  }
+  // The conversation keeps at least this much beside the sidebar and a file.
+  const MAIN_MIN = 420;
+  // What is open to the right of the conversation, but one of them.
+  const BESIDE = { file: "#file-view", run: "#run-view" };
+  const besideW = (but) => Object.entries(BESIDE).reduce((w, [k, sel]) => w + (k !== but && (0, shared.$)("#app").classList.contains("has-" + k) ? (0, shared.$)(sel).offsetWidth : 0), 0);
+  // Opening one: the other closes if the conversation would be left too narrow.
+  const roomFor = (k, min) => !shared.wideMQ.matches || innerWidth - (0, shared.$)(".side").offsetWidth - besideW(k) - min >= MAIN_MIN;
+  // The sidebar's edge drags wider or narrower (not on a phone, where the
+  // sidebar is the whole screen); a double-click puts it back.
+  const SIDE_MIN = 220, SIDE_MAX = 520;
+  const sideMax = () => {
+    return Math.max(SIDE_MIN, Math.min(SIDE_MAX, innerWidth - MAIN_MIN - besideW()));
+  };
+  function setSideW(w, max = sideMax()) {
+    const root = document.documentElement.style;
+    if (!w) return root.removeProperty("--side-w");
+    root.setProperty("--side-w", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
+  }
+  setSideW(shared.store.get("sideW", 0));
+  addEventListener("resize", () => setSideW(shared.store.get("sideW", 0)));
+  let sideDragW = 0;
+  dragGrip((0, shared.$)("#side-grip"), {
+    onStart: () => (0, shared.narrow)() ? null : sideMax(),
+    onMove: (x, max) => { sideDragW = Math.round(Math.max(SIDE_MIN, Math.min(x, max))); setSideW(sideDragW, max); },
+    onEnd: () => { shared.store.set("sideW", sideDragW); (0, shared.fitTerm)(); },
+  });
+  (0, shared.$)("#side-grip").addEventListener("dblclick", () => { shared.store.set("sideW", 0); setSideW(0); (0, shared.fitTerm)(); });
+
+  const sidebarToggle = (0, shared.$)(".sidebar-toggle");
+  const appLayout = (0, shared.$)("#app");
+  function setSidebarCollapsed(collapsed) {
+    appLayout.classList.toggle("sidebar-collapsed", collapsed);
+    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+    sidebarToggle.title = collapsed ? "展开会话列表" : "收起会话列表";
+    sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
+  }
+  sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
+  setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
+  sidebarToggle.addEventListener("click", () => {
+    const collapsed = !appLayout.classList.contains("sidebar-collapsed");
+    setSidebarCollapsed(collapsed);
+    shared.store.set("sidebarCollapsed", collapsed);
+  });
+
+});

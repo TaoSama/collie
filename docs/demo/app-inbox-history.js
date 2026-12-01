@@ -1,0 +1,350 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get convName() { return convName; },
+    get wechatThreadName() { return wechatThreadName; },
+    get resolveInboxUnread() { return resolveInboxUnread; },
+    get refreshInboxUnread() { return refreshInboxUnread; },
+    get maybeLoadInboxOlder() { return maybeLoadInboxOlder; },
+    get loadInboxOlder() { return loadInboxOlder; },
+    get jumpToInboxUnread() { return jumpToInboxUnread; },
+    get highlightInboxMessage() { return highlightInboxMessage; },
+    get inboxLoading() { return inboxLoading; }, set inboxLoading(value) { inboxLoading = value; },
+    get loadConv() { return loadConv; },
+    get setConv() { return setConv; },
+    get extConfigure() { return extConfigure; },
+    get refreshExtAvatar() { return refreshExtAvatar; },
+    get clearInboxDetails() { return clearInboxDetails; },
+    get forgetInboxExtension() { return forgetInboxExtension; },
+    get hooksSub() { return hooksSub; },
+    get botSettingsOpen() { return botSettingsOpen; },
+    get refreshBotAgent() { return refreshBotAgent; },
+    get botAgentHTML() { return botAgentHTML; },
+    get saveBotAgent() { return saveBotAgent; },
+  };
+
+  // ───────────────────────────── extensions: 收件箱 and the 接入 cards
+  const convName = (thread) => {
+    const c = (shared.autoData.inbox?.convs || []).find((x) => "ext:" + x.id === thread);
+    return c ? `${c.label} · ${c.name || c.chat}` : thread.replace(/^ext:/, "");
+  };
+  const wechatThreadName = (thread) => thread?.startsWith("ext:wechat:") ? convName(thread) : thread;
+  function resolveInboxUnread(detail, entering = false) {
+    const u = shared.inboxUnread;
+    if (!detail || !u || u.conv !== shared.inboxCur) return;
+    if (!u.anchorId && detail.history) {
+      u.anchorId = collieInboxHistory.firstUnread(detail, u);
+      u.exact = !!u.anchorId;
+      if (entering && !u.exact) u.jump = false;
+    } else if (!u.anchorId && entering) {
+      const msgs = detail.lark?.topic_mode ? (detail.msgs || []).filter(collieInboxLark.isRoot) : (detail.msgs || []);
+      u.anchorId = msgs[Math.max(0, msgs.length - u.count)]?.id || "";
+    }
+    const { id, more } = collieInboxHistory.unreadMention(detail, u, shared.inboxOlder?.next);
+    u.mentionId = id || "";
+    u.mentionMore = !!more;
+  }
+  function refreshInboxUnread(detail) {
+    const u = shared.inboxUnread, source = detail.conv.read_source, through = detail.conv.read_through;
+    if (!u?.exact || u.conv !== detail.conv.id || !source) return;
+    const point = detail.msgs?.find((m) => m.id === u.anchorId)?.inbox_position;
+    const covered = Math.max(source.badge, through?.stream === source.stream ? through.badge : 0);
+    if (point?.stream !== source.stream || point.badge > covered) return;
+    u.count = detail.conv.unread || 0;
+    u.anchorId = u.count ? collieInboxHistory.firstUnread(detail, {
+      appUnread: detail.conv.app_unread, base: detail.conv.read_base,
+    }) : "";
+    u.jump = false;
+  }
+  const inboxHistoryURL = (id, before) => "/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(before);
+  function maybeLoadInboxOlder(list) {
+    if (!shared.inboxCur || !shared.inboxOlder?.next || shared.inboxOlder.loading || shared.inboxOlder.error) return;
+    const more = list.querySelector("[data-inbox-older]");
+    if (!more) return;
+    if (list.scrollTop <= 1) {
+      loadInboxOlder();
+      return;
+    }
+    const button = more.getBoundingClientRect(), viewport = list.getBoundingClientRect();
+    if (button.bottom >= viewport.top - list.clientHeight && button.top <= viewport.bottom + list.clientHeight) {
+      shared.inboxOlderPrefetch.prime(inboxHistoryURL(shared.inboxCur, shared.inboxOlder.next));
+    }
+  }
+  async function loadInboxOlder() {
+    const history = shared.inboxOlder, id = shared.inboxCur;
+    if (!history?.next || history.loading || !shared.inboxDetail) return;
+    history.loading = true;
+    history.paged = true;
+    history.pages = collieInboxHistory.merge(history.pages, shared.inboxDetail.msgs || []);
+    history.error = "";
+    (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
+    try {
+      const url = inboxHistoryURL(id, history.next), primed = shared.inboxOlderPrefetch.get(url);
+      const page = (primed && await primed) || await (0, shared.api)(url);
+      if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
+      history.next = page.history?.next || "";
+      const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
+      history.pages = collieInboxHistory.merge(older, history.pages);
+      shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
+      resolveInboxUnread(shared.inboxDetail);
+      if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
+    } catch (err) {
+      if (shared.inboxOlder === history) {
+        history.error = err.message;
+        if (err.code === "history_cursor" || err.status === 409) history.next = "";
+      }
+    } finally {
+      history.loading = false;
+      if (shared.inboxOlder === history && (0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
+    }
+  }
+  async function jumpToInboxUnread(button) {
+    const u = shared.inboxUnread;
+    if (!u || u.mentionLoading) return;
+    const wantsMention = button.hasAttribute("data-conv-jump-mention");
+    const searching = wantsMention && u.mentionMore;
+    if (searching) {
+      u.mentionLoading = true;
+      try {
+        while (shared.inboxUnread === u && u.mentionMore && shared.inboxOlder?.next && !shared.inboxOlder.loading) {
+          const cursor = shared.inboxOlder.next;
+          await loadInboxOlder();
+          if (shared.inboxOlder?.error || shared.inboxOlder?.next === cursor) break;
+        }
+      } finally {
+        u.mentionLoading = false;
+      }
+      if (shared.inboxUnread !== u || shared.inboxTopicContext || !(0, shared.inboxOpen)()) return;
+      resolveInboxUnread(shared.inboxDetail);
+    }
+    const mentionSelector = wantsMention && !u.mentionMore && u.mentionId ? `[data-msg-id="${CSS.escape(u.mentionId)}"]` : "";
+    const hasMention = mentionSelector && (0, shared.$)("#inbox-detail .conv-msgs")?.querySelector(mentionSelector);
+    if (hasMention) {
+      u.mentionVisited = true;
+      u.mentionId = "";
+    }
+    if (searching || hasMention) {
+      (0, shared.drawAuto)(shared.autoData.inbox, null, true, true, true);
+      if (u.mentionMore) { (0, shared.syncConvJumps)(); return; }
+    }
+    const msgs = (0, shared.$)("#inbox-detail .conv-msgs");
+    const anchor = (hasMention && msgs?.querySelector(mentionSelector)) || msgs?.querySelector("[data-unread-anchor]");
+    if (!anchor) return;
+    const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
+    highlightInboxMessage(msgs, anchor, firstMsg);
+    if (hasMention) {
+      (0, shared.syncConvJumps)();
+      if (button === document.activeElement || document.activeElement === document.body) {
+        const next = (0, shared.$)("#inbox-detail [data-conv-jump-unread]:not([hidden])") ||
+          (0, shared.$)("#inbox-detail [data-conv-jump-bottom]:not([hidden])");
+        next?.focus({ preventScroll: true });
+      }
+    }
+  }
+  function highlightInboxMessage(msgs, anchor, row = anchor) {
+    msgs.scrollTo({ top: (0, shared.inboxUnreadTop)(msgs, anchor),
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    if (row) { row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1600); }
+    setTimeout(shared.syncConvJumps, 360);
+  }
+  async function refreshOlderPreviews(id, history, url, messages) {
+    const originals = new Map(messages.map((m) => [m.id, m]));
+    const active = () => shared.inboxCur === id && shared.inboxOlder === history && shared.inboxDetail?.conv?.id === id;
+    for (const delay of [1000, 2000, 4000, 8000, 15000, 30000]) {
+      await (0, shared.sleep)(delay);
+      if (!active()) return;
+      try {
+        const page = await (0, shared.api)(url);
+        if (!active()) return;
+        const refreshed = new Map((page.msgs || []).filter((m) => m.view?.kind === "post").map((m) => [m.id, m.view]));
+        let changed = false;
+        history.pages = history.pages.map((m) => {
+          const fresh = refreshed.get(m.id);
+          const original = originals.get(m.id);
+          // A receipt can replace the row while leaving its preview unchanged.
+          if (!original || original.view !== m.view || !fresh || JSON.stringify(m.view) === JSON.stringify(fresh)) return m;
+          const row = { ...m, view: fresh };
+          originals.set(m.id, row);
+          changed = true;
+          return row;
+        });
+        if (changed) {
+          shared.inboxDetail = { ...shared.inboxDetail, msgs: history.pages };
+          if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
+        }
+        if (!page.history?.preview_pending) return;
+      } catch (err) {
+        if (err.code === "history_cursor" || err.status === 409) return;
+        console.debug("refreshing older link previews:", err.message);
+      }
+    }
+  }
+  let inboxLoading = null;
+  function loadConv(preview = false) {
+    const id = shared.inboxCur;
+    if (!id) return Promise.resolve();
+    if (inboxLoading?.id === id) return inboxLoading.promise;
+    const request = { id };
+    inboxLoading = request;
+    const url = "/api/inbox/conv?id=" + encodeURIComponent(id);
+    const fresh = (0, shared.api)(url);
+    // The list preview paints immediately. A small local window can arrive
+    // next while the history request waits for the extension.
+    if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {
+      (0, shared.api)(url + "&preview=1").then((d) => {
+        if (id !== shared.inboxCur || inboxLoading !== request || shared.inboxDetail || !d.local_preview || d.conv?.id !== id) return;
+        shared.inboxPreview = d;
+        if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
+      }).catch((err) => console.debug("loading local inbox preview:", err.message));
+    }
+    request.promise = fresh.then(async (d) => {
+      if (id !== shared.inboxCur || inboxLoading !== request) return;
+      if (d.conv?.id !== id) throw new Error("读取会话失败");
+      if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
+        shared.inboxNeedBottom = true;
+      }
+      d.msgs = collieInboxHistory.applyReceipts(d.msgs || [], d.history);
+      shared.inboxDetails.delete(id);
+      if (!d.history_unavailable) {
+        shared.inboxDetails.set(id, { detail: d, until: Date.now() + shared.INBOX_DETAIL_TTL_MS });
+        if (shared.inboxDetails.size > shared.INBOX_DETAIL_CACHE_SIZE) shared.inboxDetails.delete(shared.inboxDetails.keys().next().value);
+      }
+      if (!shared.inboxOlder?.paged && !shared.inboxOlder?.loading && !d.history_unavailable && shared.inboxOlder?.next !== d.history?.next) {
+        shared.inboxOlderPrefetch.cancel();
+        shared.inboxOlder = d.history ? { ...d.history, pages: [] } : null;
+      } else if (shared.inboxOlder?.paged) {
+        const shown = shared.inboxDetail?.msgs;
+        if (shared.inboxOlder.pages !== shown) shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, shown || []);
+        shared.inboxOlder.pages = collieInboxHistory.merge(shared.inboxOlder.pages, d.msgs || []);
+        shared.inboxOlder.pages = collieInboxHistory.applyReceipts(shared.inboxOlder.pages, d.history);
+        d = { ...d, msgs: shared.inboxOlder.pages };
+      }
+      shared.inboxDetail = d;
+      shared.inboxPreview = null;
+      refreshInboxUnread(d);
+      resolveInboxUnread(d);
+      await shared.inboxLark.refreshTopic();
+    }).catch((err) => {
+      if (id === shared.inboxCur && inboxLoading === request) {
+        shared.inboxDetails.delete(id);
+        shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxLark.reset(); (0, shared.toast)(err.message, "attn");
+        if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox);
+      }
+    }).finally(() => {
+      if (inboxLoading === request) inboxLoading = null;
+    });
+    return request.promise;
+  }
+  async function setConv(body) {
+    const id = shared.inboxCur;
+    try {
+      await (0, shared.api)("/api/inbox/conv", { body: { id, ...body } });
+      shared.inboxDetails.delete(id);
+      if (id === shared.inboxCur) inboxLoading = null;
+      await Promise.all([id === shared.inboxCur && loadConv(), (0, shared.fetchAuto)("inbox")]);
+      if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(shared.autoData.inbox, null, id !== shared.inboxCur);
+    } catch (err) { (0, shared.toast)(err.message, "attn"); }
+  }
+  async function extConfigure(id, body, done) {
+    try {
+      const result = await (0, shared.api)("/api/ext/" + encodeURIComponent(id), { body });
+      clearInboxDetails(id);
+      if (body.enabled === false && result.webhook_cleanup?.length) (0, shared.toast)("已关闭，部分 GitHub Webhook 待手动清理", "attn");
+      else if (done) (0, shared.toast)(done);
+      await Promise.all([(0, shared.fetchAuto)("ext"), (0, shared.fetchAuto)("inbox").catch(() => {})]);
+      if (shared.inboxDetail?.conv?.ext === id) { inboxLoading = null; loadConv().catch(() => {}); }
+      (0, shared.fetchHeaderStatus)({ fresh: true });
+      if (shared.view === "auto" && shared.autoTab === "hooks") (0, shared.drawAuto)(shared.autoData.settings);
+      return true;
+    } catch (err) { (0, shared.toast)(err.message, "attn"); return false; }
+  }
+  async function refreshExtAvatar(id) {
+    clearInboxDetails(id);
+    await Promise.all([(0, shared.fetchAuto)("ext"), (0, shared.fetchAuto)("inbox").catch(() => {})]);
+    if (shared.inboxDetail?.conv?.ext === id) { inboxLoading = null; await loadConv().catch(() => {}); }
+    if (shared.view !== "auto" || shared.autoTab !== "hooks") return;
+    const dirty = (0, shared.$)("#auto-body .ext-config.dirty");
+    if (dirty) {
+      const v = (shared.autoData.ext?.extensions || []).find((x) => x.manifest.id === id);
+      const box = dirty.querySelector(".ext-avatar");
+      if (v && box) box.outerHTML = collieExt.wechatAvatarField(v);
+      return;
+    }
+    (0, shared.drawAuto)(shared.autoData.settings);
+  }
+  function clearInboxDetails(ext) {
+    for (const [id, cached] of shared.inboxDetails) {
+      if (cached.detail.conv.ext === ext) shared.inboxDetails.delete(id);
+    }
+  }
+  function forgetInboxExtension(ext) {
+    clearInboxDetails(ext);
+    if (inboxLoading?.id.startsWith(ext + ":")) inboxLoading = null;
+    if (shared.inboxCur.startsWith(ext + ":")) (0, shared.closeInboxConv)(true);
+  }
+  // The 接入 page open: "" the list, ext/<id>, reply, markets or webhooks.
+  const hooksSub = () => (shared.current && shared.current.startsWith("hooks/") ? shared.current.slice(6) : "");
+  const botSettingsOpen = () => shared.view === "auto" && shared.autoTab === "hooks" && /^ext\/lark-bot(?:\/|$)/.test(hooksSub());
+  const botAgentPath = "/api/ext/lark-bot/agent";
+  function refreshBotAgent(bot) {
+    const id = bot.id, binding = bot.binding.id;
+    if (shared.botAgents.get(id)?.binding === binding) return;
+    const entry = { binding };
+    shared.botAgents.set(id, entry);
+    (0, shared.api)(`${botAgentPath}?bot_id=${encodeURIComponent(id)}`).then((data) => {
+      entry.data = data;
+    }, (err) => {
+      entry.data = { error: err.message };
+    }).finally(() => {
+      if (botSettingsOpen() && shared.botAgents.get(id) === entry) (0, shared.drawAuto)(shared.autoData.settings);
+    });
+  }
+  function botAgentHTML(bot, view) {
+    const entry = shared.botAgents.get(bot.id);
+    const data = entry?.binding === bot.binding?.id ? entry?.data : null;
+    const head = '<header><h4>专属 Agent</h4><p>启用后，这只机器人的请求由专属 Agent 处理，各会话保留自己的上下文。更改启动配置后，新请求会开始新会话。</p></header>';
+    if (!view.setting.enabled || view.proc?.state !== "running" || !bot.binding?.id || bot.state !== "ok") {
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">连接机器人后可配置。</p></section>`;
+    }
+    if (!data || data.error) {
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || "正在读取配置…")}</p>
+        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">重试</button></div>` : ""}</section>`;
+    }
+    return `<form class="set-sec lark-bot-agent" data-bot-agent="${(0, shared.esc)(bot.id)}" data-binding="${(0, shared.esc)(data.binding)}">
+      ${head}
+      <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>为此机器人配置专属 Agent</label>
+      ${(0, shared.workerAgentFields)(data, { showMachine: true, machineTitle: "Agent 在哪台电脑上运行" })}
+      <p class="ext-desc">目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。</p>
+      <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>提示 Agent 只访问工作目录
+        <small>这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。</small></span></label>
+      <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
+      <div class="form-actions"><button class="btn primary small">保存</button></div>
+    </form>`;
+  }
+  async function saveBotAgent(form) {
+    const button = form.querySelector('button[type="submit"], .form-actions button');
+    if (button.hasAttribute("aria-busy")) return;
+    const id = form.dataset.botAgent, entry = shared.botAgents.get(id);
+    const body = {
+      ...(0, shared.workerAgentValues)(form, entry?.data || {}),
+      bot_id: id, binding: form.dataset.binding, enabled: form.enabled.checked,
+      limit_to_cwd: form.limit_to_cwd.checked, instructions: form.instructions.value,
+    };
+    let editedWhileSaving = false;
+    const markEdited = () => { editedWhileSaving = true; };
+    form.addEventListener("input", markEdited);
+    (0, shared.busy)(button, true, "保存中…");
+    try {
+      const data = await (0, shared.api)(botAgentPath, { body });
+      if (entry && shared.botAgents.get(id) === entry) entry.data = data;
+      if (!editedWhileSaving) {
+        form.classList.remove("dirty");
+        if (form.isConnected && botSettingsOpen()) (0, shared.drawAuto)(shared.autoData.settings);
+      }
+      (0, shared.toast)("已保存专属 Agent 配置");
+    } finally {
+      form.removeEventListener("input", markEdited);
+      (0, shared.busy)(button, false, "保存");
+    }
+  }
+});

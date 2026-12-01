@@ -1,0 +1,318 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get bindTabs() { return bindTabs; },
+    get markTab() { return markTab; },
+    get autoTab() { return autoTab; }, set autoTab(value) { autoTab = value; },
+    get eventsSub() { return eventsSub; }, set eventsSub(value) { eventsSub = value; },
+    get autoTimer() { return autoTimer; }, set autoTimer(value) { autoTimer = value; },
+    get larkThreadOpen() { return larkThreadOpen; }, set larkThreadOpen(value) { larkThreadOpen = value; },
+    get inboxCur() { return inboxCur; }, set inboxCur(value) { inboxCur = value; },
+    get inboxDetail() { return inboxDetail; }, set inboxDetail(value) { inboxDetail = value; },
+    get inboxPreview() { return inboxPreview; }, set inboxPreview(value) { inboxPreview = value; },
+    get extLogin() { return extLogin; }, set extLogin(value) { extLogin = value; },
+    get inboxPreviewSelection() { return inboxPreviewSelection; }, set inboxPreviewSelection(value) { inboxPreviewSelection = value; },
+    get botWizard() { return botWizard; }, set botWizard(value) { botWizard = value; },
+    get botPersonal() { return botPersonal; },
+    get botAgents() { return botAgents; },
+    get signupAvatar() { return signupAvatar; }, set signupAvatar(value) { signupAvatar = value; },
+    get inboxDetails() { return inboxDetails; },
+    get inboxOlder() { return inboxOlder; }, set inboxOlder(value) { inboxOlder = value; },
+    get INBOX_DETAIL_CACHE_SIZE() { return INBOX_DETAIL_CACHE_SIZE; },
+    get INBOX_DETAIL_TTL_MS() { return INBOX_DETAIL_TTL_MS; },
+    get inboxQuery() { return inboxQuery; }, set inboxQuery(value) { inboxQuery = value; },
+    get inboxHelpOpen() { return inboxHelpOpen; }, set inboxHelpOpen(value) { inboxHelpOpen = value; },
+    get inboxCfgOpen() { return inboxCfgOpen; }, set inboxCfgOpen(value) { inboxCfgOpen = value; },
+    get inboxSearchTimer() { return inboxSearchTimer; }, set inboxSearchTimer(value) { inboxSearchTimer = value; },
+    get inboxSearchRequest() { return inboxSearchRequest; }, set inboxSearchRequest(value) { inboxSearchRequest = value; },
+    get inboxSearchMatches() { return inboxSearchMatches; }, set inboxSearchMatches(value) { inboxSearchMatches = value; },
+    get inboxMode() { return inboxMode; }, set inboxMode(value) { inboxMode = value; },
+    get inboxDraft() { return inboxDraft; }, set inboxDraft(value) { inboxDraft = value; },
+    get inboxInput() { return inboxInput; }, set inboxInput(value) { inboxInput = value; },
+    get inboxSentBanner() { return inboxSentBanner; }, set inboxSentBanner(value) { inboxSentBanner = value; },
+    get inboxModePicked() { return inboxModePicked; }, set inboxModePicked(value) { inboxModePicked = value; },
+    get inboxUnread() { return inboxUnread; }, set inboxUnread(value) { inboxUnread = value; },
+    get inboxNeedBottom() { return inboxNeedBottom; }, set inboxNeedBottom(value) { inboxNeedBottom = value; },
+    get inboxNeedTop() { return inboxNeedTop; }, set inboxNeedTop(value) { inboxNeedTop = value; },
+    get inboxTopicContext() { return inboxTopicContext; }, set inboxTopicContext(value) { inboxTopicContext = value; },
+    get inboxJumpBack() { return inboxJumpBack; }, set inboxJumpBack(value) { inboxJumpBack = value; },
+    get inboxJumping() { return inboxJumping; },
+    get inboxParentScroll() { return inboxParentScroll; }, set inboxParentScroll(value) { inboxParentScroll = value; },
+    get inboxTopicFocus() { return inboxTopicFocus; }, set inboxTopicFocus(value) { inboxTopicFocus = value; },
+    get inboxFilterFocus() { return inboxFilterFocus; }, set inboxFilterFocus(value) { inboxFilterFocus = value; },
+    get inboxFilterScrolls() { return inboxFilterScrolls; },
+    get inboxTopicDrafts() { return inboxTopicDrafts; },
+    get inboxChannel() { return inboxChannel; }, set inboxChannel(value) { inboxChannel = value; },
+    get inboxSubs() { return inboxSubs; }, set inboxSubs(value) { inboxSubs = value; },
+    get wbMessagesPage() { return wbMessagesPage; },
+    get legacyInboxPath() { return legacyInboxPath; },
+    get wbMessages() { return wbMessages; },
+    get workbenchInbox() { return workbenchInbox; },
+    get inboxOpen() { return inboxOpen; },
+    get shownAutoTab() { return shownAutoTab; },
+    get wbInboxChannel() { return wbInboxChannel; }, set wbInboxChannel(value) { wbInboxChannel = value; },
+    get wbInboxFilter() { return wbInboxFilter; }, set wbInboxFilter(value) { wbInboxFilter = value; },
+    get wbInboxSelectFirst() { return wbInboxSelectFirst; }, set wbInboxSelectFirst(value) { wbInboxSelectFirst = value; },
+    get wbInboxSearchOpen() { return wbInboxSearchOpen; }, set wbInboxSearchOpen(value) { wbInboxSearchOpen = value; },
+    get selectedInboxChannel() { return selectedInboxChannel; },
+    get selectedInboxFilter() { return selectedInboxFilter; },
+    get workbenchNeedsAttention() { return workbenchNeedsAttention; },
+    get inboxControls() { return inboxControls; },
+    get shownInboxConvs() { return shownInboxConvs; },
+    get inboxFilters() { return inboxFilters; },
+    get wbInboxFilters() { return wbInboxFilters; },
+    get inboxList() { return inboxList; },
+    get scheduleInboxReads() { return scheduleInboxReads; },
+    get resetInboxReads() { return resetInboxReads; },
+    get engageInboxPreview() { return engageInboxPreview; },
+    get showGitHubInbox() { return showGitHubInbox; },
+    get githubInbox() { return githubInbox; },
+    get inboxFileBox() { return inboxFileBox; }, set inboxFileBox(value) { inboxFileBox = value; },
+    get inboxLark() { return inboxLark; },
+    get inboxReferenceOnly() { return inboxReferenceOnly; },
+    get selectInboxFiles() { return selectInboxFiles; },
+    get bindInboxComposer() { return bindInboxComposer; },
+    get syncInboxChrome() { return syncInboxChrome; },
+  };
+
+  // ───────────────────────────── tabs in a page
+  // Picking a tab keeps where the last one was scrolled and opens the new one
+  // where it was left; get/set hold which tab is open.
+  function bindTabs(bar, page, body, get, set, open) {
+    (0, shared.$)(bar).addEventListener("click", (e) => {
+      const t = e.target.closest("button")?.dataset.tab;
+      if (!t || t === get()) return;
+      if (shared.view === page) (0, shared.captureViewScroll)(page, null, shared.navCur);
+      set(t);
+      const saved = shared.scrollByRoute.get(page + ":" + t) || null;
+      if (!saved) { (0, shared.markProgrammaticScroll)(); (0, shared.$)(body).scrollTop = 0; }
+      open(saved);
+    });
+  }
+  const markTab = (bar, cur) => (0, shared.$$)(bar + " button").forEach((b) => b.classList.toggle("on", b.dataset.tab === cur));
+
+  // ───────────────────────────── automation view
+  // 事件 holds what were two tabs (the trigger log and threads); the old
+  // names open it at the right part.
+  let autoTab = shared.store.get("autoTab", "inbox");
+  let eventsSub = shared.store.get("eventsSub", "events");
+  if (autoTab === "threads") { autoTab = "events"; eventsSub = "threads"; shared.store.set("autoTab", autoTab); }
+  let autoTimer;
+  let larkThreadOpen = null;
+  // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
+  let inboxCur = "", inboxDetail = null, inboxPreview = null, extLogin = null;
+  let inboxPreviewSelection = false;
+  let botWizard = null;
+  const botPersonal = new Map(), botAgents = new Map();
+  let signupAvatar = null;
+  const inboxDetails = new Map();
+  let inboxOlder = null;
+  const INBOX_DETAIL_CACHE_SIZE = 20;
+  const INBOX_DETAIL_TTL_MS = 5 * 60_000;
+  let inboxQuery = "", inboxHelpOpen = false, inboxCfgOpen = false;
+  let inboxSearchTimer, inboxSearchRequest, inboxSearchMatches = new Set();
+  let inboxMode = "reply", inboxDraft = null, inboxInput = "", inboxSentBanner = "";
+  let inboxModePicked = false;
+  let inboxUnread = null; // { conv, anchorId, count, jump } captured when opening a chat with unread messages
+  let inboxNeedBottom = false, inboxNeedTop = false, inboxTopicContext = "";
+  let inboxJumpBack = null;
+  const inboxJumping = new WeakMap();
+  let inboxParentScroll = null, inboxTopicFocus = null, inboxFilterFocus = "";
+  const inboxFilterScrolls = new Map();
+  const inboxTopicDrafts = new Map();
+  function switchInboxTopic(threadID) {
+    if (threadID === inboxTopicContext) return;
+    const draft = inboxDraft?.loading ? (inboxDraft.text ? { ...inboxDraft, loading: false } : null) : inboxDraft;
+    inboxTopicDrafts.set(inboxTopicContext, { input: inboxInput, draft });
+    shared.inboxDraftSeq++;
+    const next = inboxTopicDrafts.get(threadID);
+    inboxInput = next?.input || "";
+    inboxDraft = next?.draft || null;
+    inboxTopicContext = threadID;
+    inboxJumpBack = null;
+  }
+  // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
+  let inboxChannel = shared.store.get("inboxChannel", ""), inboxSubs = shared.store.get("inboxSubs", {});
+  const { messagesPage: wbMessagesPage, inboxPath: legacyInboxPath } = window.collieWorkbenchShell;
+  const wbMessages = window.collieWorkbenchMessages;
+  const workbenchInbox = () => shared.view === "wb" && shared.current === wbMessagesPage;
+  const inboxOpen = () => workbenchInbox() ? !(0, shared.$)("#wb-messages").hidden
+    : shared.view === "auto" && autoTab === "inbox";
+  const shownAutoTab = () => workbenchInbox() ? "inbox" : autoTab;
+  let wbInboxChannel = wbMessages.channel, wbInboxFilter = "need", wbInboxSelectFirst = false;
+  let wbInboxSearchOpen = false;
+  const selectedInboxChannel = () => workbenchInbox() ? wbInboxChannel : inboxChannel;
+  const selectedInboxFilter = (channel = selectedInboxChannel()) => workbenchInbox() ? wbInboxFilter : inboxSubs[channel];
+  const workbenchNeedsAttention = () => workbenchInbox() && wbInboxChannel === wbMessages.channel && wbInboxFilter === "need";
+  const inboxControls = () => workbenchInbox() ? (0, shared.$)("#wb-messages-overview") : (0, shared.$)("#auto-body");
+  const shownInboxConvs = (r, channel = selectedInboxChannel()) =>
+    collieExt.inboxShown(r, channel, selectedInboxFilter(channel), inboxQuery, inboxSearchMatches, workbenchInbox());
+  async function commitInboxConv(id, change) {
+    if (shared.autoInflight.inbox) {
+      try { await shared.autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
+    }
+    const r = shared.autoData.inbox;
+    if (r?.convs) shared.autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
+    if (shared.view === "wb") shared.workbench.refreshInboxCount();
+  }
+  const inboxFilters = collieInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
+  const wbInboxFilters = collieInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
+  const inboxList = collieInboxList.bind((0, shared.$)("#auto-body"), {
+    data: () => shared.autoData.inbox, api:shared.api, toast:shared.toast,
+    active: () => inboxOpen() ? inboxCur : "",
+    draw: (fromPoll = false) => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox, null, fromPoll); },
+    commit: commitInboxConv,
+  });
+  function inboxReadView() {
+    if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
+    const list = (0, shared.$)("#inbox-detail .conv-msgs");
+    return list && inboxDetail ? { detail: inboxDetail, list } : null;
+  }
+  async function writeInboxRead(id, message) {
+    const { conv } = await (0, shared.api)("/api/inbox/read-through", { body: { id, message_id: message.id, position: message.inbox_position } });
+    const apply = (current) => collieInboxReadProgress.apply(current, conv);
+    if (inboxDetail?.conv.id === id) {
+      inboxDetail = { ...inboxDetail, conv: apply(inboxDetail.conv) };
+      (0, shared.refreshInboxUnread)(inboxDetail);
+      (0, shared.resolveInboxUnread)(inboxDetail);
+    }
+    await commitInboxConv(id, (current) => collieInboxReadProgress.apply(current, conv, false));
+    if (inboxOpen()) {
+      const listed = inboxList.present(shared.autoData.inbox)?.convs?.find((c) => c.id === id);
+      const listChanged = listed && !listed.unread && !message.inbox_position.stream.startsWith("r:");
+      if (listChanged) (0, shared.drawAuto)(shared.autoData.inbox, null, true);
+      else {
+        if (listed) collieExt.syncInboxUnreadBadge((0, shared.$)("#auto-body"), listed);
+        if (id === inboxCur) (0, shared.drawAuto)(shared.autoData.inbox, null, true, true);
+      }
+    }
+    return conv;
+  }
+  const inboxReadProgress = collieInboxReadProgress.bind({ current: inboxReadView, write: writeInboxRead, notify: shared.toast });
+  const inboxCommentProgress = collieInboxReadProgress.bind({
+    current: () => {
+      const view = inboxReadView();
+      if (!view) return null;
+      const { topicRoot, topicMsgs } = inboxLark.opts();
+      const source = topicMsgs?.find((m) => m.id === (topicRoot?.source_id || topicRoot?.id))?.comment_boundary;
+      const conv = view.detail.conv;
+      if (!source || source.account !== conv.read_source?.account) return null;
+      return { list: view.list, detail: { conv: { id: conv.id, read_source: source, read_through: conv.read_topics?.[source.stream] }, msgs: topicMsgs } };
+    },
+    write: writeInboxRead, notify: shared.toast,
+  });
+  function scheduleInboxReads() {
+    inboxReadProgress.schedule();
+    inboxCommentProgress.schedule();
+  }
+  function resetInboxReads() {
+    inboxReadProgress.reset();
+    inboxCommentProgress.reset();
+  }
+  function engageInboxPreview() {
+    if (!inboxPreviewSelection) return;
+    inboxPreviewSelection = false;
+    if (inboxDetail && !inboxDetail.history_unavailable &&
+        (!inboxDetail.history?.read || !inboxDetail.conv.read_source)) inboxList.seen(inboxCur);
+    scheduleInboxReads();
+  }
+  const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!shared.autoData.inbox?.channels?.github;
+  const githubInbox = collieGitHubInbox.bind((0, shared.$)("#auto-body"), {
+    api:shared.api, esc:shared.esc, shortTime: collieExt.shortTime, toast:shared.toast, busy:shared.busy, ask:shared.ask, active: showGitHubInbox,
+    redraw: () => { if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox); },
+    refresh: async () => { await (0, shared.loadAuto)(); },
+    leaveLink: shared.leaveInboxLink,
+    useDraft: shared.markInboxReminderUsed,
+  });
+  const inboxFileDrafts = new Map();
+  let inboxFileBox = null;
+  collieInboxLark.init(shared.esc);
+  const inboxLark = collieInboxLark.bind((0, shared.$)("#auto-body"), {
+    detail: () => inboxOpen() ? inboxDetail : null,
+    convs: () => shared.autoData.inbox?.convs || [],
+    draw: () => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox); },
+    action: (body) => (0, shared.api)("/api/inbox/lark-action", { body }),
+    narrow:shared.narrow,
+    reload: async () => {
+      inboxDetails.delete(inboxCur);
+      shared.inboxLoading = null;
+      await (0, shared.loadConv)();
+      if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox);
+    },
+    replyMode: () => { inboxMode = "reply"; },
+    topicScroll: (previous, next) => {
+      inboxJumpBack = null;
+      inboxFilterScrolls.set(previous, (0, shared.captureInboxMessagePosition)((0, shared.$)("#inbox-detail .lark-topic-feed")));
+      inboxParentScroll = inboxFilterScrolls.get(next) || null;
+      inboxFilterFocus = next;
+      inboxNeedBottom = true;
+    },
+    topicChanged: (threadID, fromHistory, rootID, opener) => {
+      if (threadID && !inboxTopicContext) {
+        inboxParentScroll = (0, shared.captureInboxMessagePosition)((0, shared.$)("#inbox-detail .lark-topic-feed"));
+        inboxTopicFocus = { id: rootID, opener };
+      }
+      switchInboxTopic(threadID);
+      inboxNeedTop = !!threadID;
+      inboxNeedBottom = !threadID;
+      if (threadID && !fromHistory && (0, shared.narrow)()) (0, shared.layerStep)({ inboxTopic: threadID });
+    },
+    topicBack: (threadID) => {
+      if (shared.activeInboxLink?.topic && threadID === shared.activeInboxLink.topicThread) {
+        (0, shared.leaveInboxLink)();
+        return false;
+      }
+      if (!threadID || !(0, shared.narrow)() || history.state?.inboxTopic !== threadID || shared.navCur <= 0) return false;
+      history.back();
+      return true;
+    },
+    busy:shared.busy, toast:shared.toast, copy: shared.copyText,
+    readThrough: (message) => (message.inbox_position.stream.startsWith("r:") ? inboxCommentProgress : inboxReadProgress).through(message),
+  });
+  function inboxReferenceOnly() {
+    return inboxMode === "ai" && inboxDetail?.conv?.send_media === "none";
+  }
+  function selectInboxFiles() {
+    const forCollie = inboxMode === "collie";
+    const machine = forCollie ? (0, shared.targetNow)().machine : "";
+    const key = `${inboxCur}:${inboxTopicContext}:${forCollie ? "collie:" + machine : inboxReferenceOnly() ? "reference" : "ext"}`;
+    let d = inboxFileDrafts.get(key);
+    if (!d) {
+      d = { key, machine, hub: forCollie ? (0, shared.hubOf)(machine) : null, files: [] };
+      inboxFileDrafts.set(key, d);
+    }
+    return d;
+  }
+  function syncInboxMediaWarn() {
+    const box = (0, shared.$)("#inbox-detail .conv-cbox");
+    const warn = box?.querySelector("[data-conv-media-warn]");
+    if (!warn) return;
+    const files = inboxCur ? selectInboxFiles().files : [];
+    const unsupported = files.length > 0 && box.dataset.sendMedia === "none";
+    const reference = files.length > 0 && inboxReferenceOnly();
+    warn.hidden = !unsupported && !reference;
+    if (reference) {
+      warn.textContent = "附件仅供 AI 起草参考，确认时只发送文字";
+    } else if (unsupported) {
+      const ch = inboxDetail?.conv?.label || "该扩展";
+      warn.textContent = `${ch}扩展目前只发文字，图片或文件暂不能直接发回${ch}（可切到「发给 Collie」携带附件分析）`;
+    } else {
+      warn.textContent = "";
+    }
+  }
+  function bindInboxComposer() {
+    const box = (0, shared.$)("#inbox-detail .conv-cbox");
+    if (!box) { inboxFileBox = null; return; }
+    if (!box._filesBound) {
+      box._filesBound = true;
+      box._fileBox = (0, shared.bindFiles)(box, selectInboxFiles, () => selectInboxFiles().files, syncInboxMediaWarn);
+    }
+    inboxFileBox = box._fileBox;
+    inboxFileBox.draw();
+  }
+  function syncInboxChrome() {
+    const opened = inboxOpen() && !!(showGitHubInbox() ? githubInbox.current() : inboxCur);
+    (0, shared.$)("#v-auto")?.classList.toggle("inbox-detail-open", !workbenchInbox() && opened);
+    (0, shared.$)("#v-wb")?.classList.toggle("inbox-detail-open", workbenchInbox() && opened);
+  }
+});

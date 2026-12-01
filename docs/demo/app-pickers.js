@@ -1,0 +1,224 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get pickPop() { return pickPop; },
+    get pickOpen() { return pickOpen; }, set pickOpen(value) { pickOpen = value; },
+    get syncPick() { return syncPick; },
+    get enhance() { return enhance; },
+    get openPick() { return openPick; },
+    get closePick() { return closePick; },
+    get syncToastPos() { return syncToastPos; },
+    get toast() { return toast; },
+  };
+
+  // ───────────────────────────── pickers
+  // Every <select> keeps its value (forms read it as before) but shows a quiet
+  // button and a menu that matches the app; on a phone the menu is a sheet.
+  // Options may carry data-glyph (agent icon), data-dot (status) and data-sub.
+  const pickPop = document.createElement("div");
+  pickPop.className = "pick-pop"; pickPop.hidden = true; pickPop.setAttribute("role", "listbox");
+  const pickBack = document.createElement("div");
+  pickBack.className = "pick-back"; pickBack.hidden = true;
+  document.body.append(pickBack, pickPop);
+  let pickOpen = null;
+  const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
+    : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
+  function syncPick(sel) {
+    const b = sel._pick;
+    if (!b) return;
+    const o = sel.selectedOptions[0];
+    b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${(0, shared.esc)(o.dataset.short || o.textContent)}</span>` : "";
+    b.disabled = sel.disabled;
+    b.hidden = sel.hidden;
+    if (sel.title) b.title = sel.title;
+  }
+  function enhance(sel) {
+    if (sel._pick || "native" in sel.dataset) return;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "pick" + (sel.dataset.pick ? " " + sel.dataset.pick : "");
+    if (sel.title) b.title = sel.title;
+    b.setAttribute("aria-haspopup", "listbox");
+    b.setAttribute("aria-expanded", "false");
+    b.innerHTML = `<span class="pv"></span><svg class="pc" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5"/></svg>`;
+    sel._pick = b;
+    sel.classList.add("picked");
+    sel.tabIndex = -1;
+    sel.setAttribute("aria-hidden", "true");
+    sel.after(b);
+    sel.addEventListener("focus", () => b.focus({ preventScroll: true }));
+    b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); pickOpen === sel ? closePick() : openPick(sel); });
+    b.addEventListener("keydown", (e) => {
+      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && pickOpen !== sel) { e.preventDefault(); openPick(sel); }
+    });
+    syncPick(sel);
+  }
+  function openPick(sel) {
+    closePick();
+    (0, shared.closeAttach)();
+    pickOpen = sel;
+    // A modal <dialog> sits in the top layer, above any z-index: the menu has
+    // to live inside it to show.
+    const host = sel.closest("dialog[open]") || document.body;
+    if (pickPop.parentNode !== host) host.append(pickBack, pickPop);
+    // Options without an icon keep its place when others have one, so the names line up.
+    const iconGap = [...sel.options].some((o) => o.dataset.glyph || o.dataset.dot) ? `<span class="pi"></span>` : "";
+    const row = (o) => `<button type="button" class="po${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
+      ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
+      <svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
+    let html = sel.dataset.title ? `<div class="ph">${(0, shared.esc)(sel.dataset.title)}</div>` : "";
+    for (const c of sel.children) {
+      html += c.tagName === "OPTGROUP" ? `<div class="ph">${(0, shared.esc)(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
+    }
+    if (sel._modelRetry) {
+      html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
+        <span class="pl"><span>重试加载模型</span><small>${sel._modelRetry.hasModels ? "正显示上次可用的模型" : "没读到模型列表"}</small></span></button>`;
+    }
+    pickPop.innerHTML = html;
+    const sheet = (0, shared.narrow)();
+    pickPop.classList.toggle("sheet", sheet);
+    pickBack.hidden = !sheet;
+    pickPop.hidden = false;
+    sel._pick.setAttribute("aria-expanded", "true");
+    if (sheet) {
+      pickPop.style.cssText = "";
+    } else {
+      const r = sel._pick.getBoundingClientRect();
+      const rich = [...sel.options].some((o) => o.dataset.sub);
+      pickPop.style.minWidth = Math.max(r.width, rich ? 180 : 108) + "px";
+      const w = pickPop.offsetWidth, h = pickPop.offsetHeight;
+      const left = Math.min(Math.max(8, r.left), innerWidth - w - 8);
+      const below = innerHeight - r.bottom - 8;
+      const top = below >= h + 6 || below > r.top ? r.bottom + 6 : r.top - h - 6;
+      pickPop.style.left = left + "px";
+      pickPop.style.top = Math.max(8, top) + "px";
+    }
+    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
+    (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
+  }
+  function closePick(refocus) {
+    if (!pickOpen) return;
+    const sel = pickOpen;
+    pickOpen = null;
+    pickPop.hidden = true;
+    pickBack.hidden = true;
+    sel._pick.setAttribute("aria-expanded", "false");
+    if (refocus) sel._pick.focus({ preventScroll: true });
+  }
+  pickPop.addEventListener("click", async (e) => {
+    const o = e.target.closest(".po");
+    if (!o || !pickOpen) return;
+    const sel = pickOpen;
+    if (o.hasAttribute("data-model-retry")) {
+      if (!sel._modelRetry) return;
+      o.disabled = true;
+      o.querySelector(".pl > span").textContent = "正在加载模型…";
+      await sel._modelRetry.load();
+      if (pickOpen === sel) {
+        if (sel.isConnected && !sel.hidden && !sel.disabled) openPick(sel);
+        else closePick();
+      }
+      return;
+    }
+    closePick(true);
+    // By position: a placeholder may share its value with a real option.
+    if (sel.selectedIndex === +o.dataset.i) return;
+    sel.selectedIndex = +o.dataset.i;
+    syncPick(sel);
+    sel.dispatchEvent(new Event("input", { bubbles: true }));
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  pickPop.addEventListener("keydown", (e) => {
+    const items = (0, shared.$$)(".po:not([disabled])", pickPop);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closePick(true); }
+  });
+  pickBack.addEventListener("click", () => closePick());
+  document.addEventListener("mousedown", (e) => {
+    if (pickOpen && !pickPop.contains(e.target) && !pickOpen._pick.contains(e.target)) closePick();
+  });
+  addEventListener("resize", () => closePick());
+  document.addEventListener("scroll", (e) => {
+    if (pickOpen && !pickPop.classList.contains("sheet") && !pickPop.contains(e.target)) closePick();
+  }, true);
+  document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
+  new MutationObserver((ms) => {
+    for (const m of ms) {
+      for (const n of m.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        if (n.tagName === "SELECT") enhance(n); else n.querySelectorAll?.("select").forEach(enhance);
+      }
+      const s = m.target.closest?.("select");
+      if (s) syncPick(s);
+    }
+  }).observe(document.body, { childList: true, subtree: true });
+  (0, shared.$$)("select").forEach(enhance);
+
+
+  function syncToastPos() {
+    const host = (0, shared.$)("#toasts");
+    if (!host) return;
+    let bottom = 0, centerX = null, maxW = null;
+    if ((0, shared.narrow)()) {
+      const sel = document.body.classList.contains("show-main")
+        ? ".view:not([hidden]) .composer, .runpane.open .composer, .view:not([hidden]) .keys"
+        : ".side-foot";
+      for (const el of (0, shared.$$)(sel)) {
+        if (!el.offsetParent) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height > 0 && r.top < innerHeight) bottom = Math.max(bottom, Math.round(innerHeight - r.top));
+      }
+    } else {
+      let mainComp = null;
+      for (const el of (0, shared.$$)(".view:not([hidden]) .composer, .runpane.open .composer")) {
+        if (!el.offsetParent) continue;
+        const r = el.getBoundingClientRect();
+        if (r.height <= 0 || r.top >= innerHeight) continue;
+        bottom = Math.max(bottom, Math.round(innerHeight - r.top));
+        if (!mainComp && !el.closest(".runpane")) mainComp = r;
+      }
+      const area = mainComp || (!(0, shared.$)("#app")?.hidden ? (0, shared.$)(".main")?.getBoundingClientRect() : null);
+      if (area && area.width > 0) {
+        centerX = Math.round(area.left + area.width / 2);
+        maxW = Math.max(288, Math.round(area.width - 32));
+      }
+    }
+    if (bottom > 0) host.style.setProperty("--toast-bottom", `${bottom + 12}px`);
+    else host.style.removeProperty("--toast-bottom");
+    if (centerX != null) host.style.setProperty("--toast-x", `${centerX}px`);
+    else host.style.removeProperty("--toast-x");
+    if (maxW != null) host.style.setProperty("--toast-max", `${maxW}px`);
+    else host.style.removeProperty("--toast-max");
+  }
+
+  function toast(msg, kind = "", { action, ms, nearFile } = {}) {
+    const t = document.createElement("div");
+    t.className = ["toast", kind, action ? "has-act" : "", nearFile ? "for-file" : ""].filter(Boolean).join(" ");
+    let timer = null;
+    const close = () => { clearTimeout(timer); t.remove(); };
+    if (action) {
+      const span = document.createElement("span");
+      span.className = "toast-msg";
+      span.textContent = msg;
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "toast-act";
+      btn.textContent = action.label;
+      btn.addEventListener("click", () => {
+        close();
+        Promise.resolve(action.onClick()).catch((err) => toast(err.message, "attn"));
+      }, { once: true });
+      t.append(span, btn);
+    } else {
+      t.textContent = msg;
+    }
+    (0, shared.$)("#toasts").append(t);
+    syncToastPos();
+    timer = setTimeout(close, ms ?? (action ? 6000 : kind === "attn" ? 5000 : 2600));
+    return close;
+  }
+
+});

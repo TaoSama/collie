@@ -1,0 +1,307 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get hideSearchPanel() { return hideSearchPanel; },
+  };
+
+  // ───────────────────────────── Collie conversation search
+  let searchTimer = 0, searchAbort = null, searchSeq = 0;
+  let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
+  {
+    const btn = (0, shared.$)("#super-search-btn"), wrap = (0, shared.$)("#super-search"), input = (0, shared.$)("#super-search-input");
+    const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
+    const metaEl = (0, shared.$)("#super-search-meta"), panel = (0, shared.$)("#super-search-panel");
+    const headEl = (0, shared.$)("#super-search-head"), listEl = (0, shared.$)("#super-search-list");
+    const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
+    if (btn && matchMedia("(pointer: fine)").matches) {
+      btn.title = `搜索对话或任务 (${isMac ? "⌘K" : "Ctrl+K"})`;
+    }
+    const highlightSnippet = (snippet, q) => {
+      const text = String(snippet || "");
+      const terms = [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
+      if (!terms.length || !text) return (0, shared.esc)(text);
+      const re = new RegExp("(" + terms.map(shared.reEsc).join("|") + ")", "gi");
+      let out = "", pos = 0;
+      for (const m of text.matchAll(re)) {
+        if (m.index > pos) out += (0, shared.esc)(text.slice(pos, m.index));
+        if (!m[0]) continue;
+        out += `<mark>${(0, shared.esc)(m[0])}</mark>`;
+        pos = m.index + m[0].length;
+      }
+      if (pos < text.length) out += (0, shared.esc)(text.slice(pos));
+      return out;
+    };
+    const syncSearchActive = (scrollInto = true) => {
+      if (!listEl || !input) return;
+      const items = (0, shared.$$)(".ss-item", listEl);
+      items.forEach((el, idx) => {
+        const on = idx === searchIdx;
+        el.classList.toggle("active", on);
+        el.setAttribute("aria-selected", String(on));
+        if (on && scrollInto) el.scrollIntoView({ block: "nearest" });
+      });
+      const activeId = searchIdx >= 0 && items[searchIdx] ? items[searchIdx].id : "";
+      if (activeId) input.setAttribute("aria-activedescendant", activeId);
+      else input.removeAttribute("aria-activedescendant");
+    };
+    function showSearchPanel() {
+      if (!panel || !input) return;
+      panel.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+    }
+    window.__collieHideSearchPanel = () => {
+      if (!panel || !input) return;
+      panel.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    };
+    const localTaskMatches = (q) => {
+      const words = q.toLowerCase().split(/\s+/);
+      return shared.sup.workers.flatMap((w) => {
+        if (!w.searchable) return [];
+        const live = (0, shared.liveWorkerPane)(w);
+        if (!live) return [];
+        const label = live.topic || w.name;
+        const text = (label + " " + w.name).toLowerCase();
+        return words.every((word) => text.includes(word))
+          ? [{ name: w.name, title: label, at: w.created_at, snippet: w.name, pane_id: live.pane_id, session: live.session }]
+          : [];
+      });
+    };
+    const taskHits = (workers) => {
+      const panes = new Map(shared.state.agents.filter((a) => !a.hub).map((a) => [a.pane_id, a]));
+      const active = new Map(shared.sup.workers.filter((w) => !w.ended).map((w) => [w.name, w]));
+      const seen = new Set();
+      return workers.flatMap((w) => {
+        const live = panes.get(w.pane_id);
+        if (!w.history_id && (!live || live.name !== w.name || (w.session && live.session && w.session !== live.session))) return [];
+        const href = w.history_id ? "#/h/" + encodeURIComponent(w.history_id) : "#/p/" + encodeURIComponent(w.pane_id);
+        if (seen.has(href)) return [];
+        seen.add(href);
+        const worker = active.get(w.name), status = worker && (0, shared.workerStatus)(worker, live);
+        return [{ ...w, href, status: w.history_id ? "已结束" : (0, shared.recoveryStatus)(status) ? shared.STATUS_LABEL[status] : "会话打开中" }];
+      });
+    };
+    const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
+      const tasks = taskHits(q ? [...workers, ...localTaskMatches(q)] : []);
+      const hits = [...tasks, ...messages];
+      const prior = q === searchQuery ? searchHits[searchIdx] : null;
+      searchQuery = q;
+      searchHits = hits;
+      searchSettled = !loading && !failed;
+      if (!q) {
+        metaEl.hidden = true;
+        metaEl.textContent = "";
+        headEl.hidden = true;
+        listEl.innerHTML = "";
+        searchIdx = -1;
+        window.__collieHideSearchPanel();
+        return;
+      }
+      metaEl.hidden = loading || failed;
+      const count = tasks.length + total;
+      metaEl.textContent = hasMore ? `${hits.length}/${count} 条` : `${count} 条`;
+      if (!hits.length) {
+        headEl.hidden = true;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : failed ? "搜索失败，请重试" : `没有找到包含「${(0, shared.esc)(q)}」的对话或任务`}</div>`;
+        searchIdx = -1;
+        showSearchPanel();
+        input.removeAttribute("aria-activedescendant");
+        return;
+      }
+      headEl.hidden = false;
+      headEl.innerHTML = `<span>${tasks.length ? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}` : hasMore ? `找到 ${total} 条，显示最近 ${messages.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
+      searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
+      listEl.innerHTML = hits.map((h, i) => {
+        const who = h.role === "user" ? "你" : "Collie";
+        if (h.href) {
+          return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">任务 · ${(0, shared.esc)(h.status)}</span></div>
+            <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+          </button>`;
+        }
+        const at = +new Date(h.at) || 0;
+        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${(0, shared.esc)(h.id)}">
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
+          <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+        </button>`;
+      }).join("");
+      showSearchPanel();
+      syncSearchActive(false);
+    };
+    const cancelSearch = () => {
+      clearTimeout(searchTimer);
+      searchAbort?.abort();
+      searchAbort = null;
+      return ++searchSeq;
+    };
+    const runSuperSearch = async (raw) => {
+      const q = String(raw || "").trim();
+      const seq = cancelSearch();
+      if (!q) {
+        renderSearchResults("", [], 0, false);
+        return;
+      }
+      renderSearchResults(q, [], 0, false, { loading: true });
+      const ctrl = new AbortController();
+      searchAbort = ctrl;
+      try {
+        const res = await fetch(`/api/super/search?q=${encodeURIComponent(q)}&limit=30&workers=1`, {
+          credentials: "same-origin",
+          signal: ctrl.signal,
+        });
+        (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
+        if (res.status === 401) { (0, shared.showLogin)(); return; }
+        if (!res.ok) throw new Error(res.statusText);
+        const data = await res.json();
+        if (seq !== searchSeq || shared.view !== "collie" || input.value.trim() !== q) return;
+        renderSearchResults(q, data.results || [], data.total || 0, !!data.has_more, { workers: data.workers || [] });
+      } catch (err) {
+        if (err?.name === "AbortError" || seq !== searchSeq || shared.view !== "collie" || input.value.trim() !== q) return;
+        renderSearchResults(q, [], 0, false, { failed: true });
+      } finally {
+        if (searchAbort === ctrl) searchAbort = null;
+      }
+    };
+    const restoreSearch = () => {
+      const q = input.value.trim();
+      if (!q || wrap.hidden) return;
+      if (q === searchQuery && (searchSettled || searchAbort)) {
+        showSearchPanel();
+        syncSearchActive(false);
+      } else {
+        runSuperSearch(q);
+      }
+    };
+    const openSuperSearch = (selectExisting = false) => {
+      if (!wrap || !input || !btn) return;
+      const wasHidden = wrap.hidden;
+      wrap.hidden = false;
+      btn.classList.add("on");
+      btn.setAttribute("aria-expanded", "true");
+      if (document.activeElement === input) restoreSearch();
+      else input.focus({ preventScroll: true });
+      if (selectExisting && !wasHidden && input.value) input.select();
+    };
+    const closeSuperSearch = (refocus = false) => {
+      if (!wrap || !input || !btn) return;
+      cancelSearch();
+      window.__collieHideSearchPanel();
+      wrap.hidden = true;
+      btn.classList.remove("on");
+      btn.setAttribute("aria-expanded", "false");
+      if (refocus && shared.view === "collie") {
+        if (!(0, shared.narrow)()) (0, shared.$)("#super-input")?.focus({ preventScroll: true });
+        else btn.focus({ preventScroll: true });
+      }
+    };
+    const selectSearchHit = (hit) => {
+      if (!hit || input.value.trim() !== searchQuery) return;
+      cancelSearch();
+      if (hit.href) {
+        window.__collieHideSearchPanel();
+        input.blur();
+        location.hash = hit.href;
+        return;
+      }
+      window.__collieHideSearchPanel();
+      if ((0, shared.narrow)()) input?.blur();
+      (0, shared.jumpToEntry)(hit.id);
+    };
+    btn?.addEventListener("click", (e) => {
+      e.preventDefault();
+      if (wrap.hidden) openSuperSearch(false);
+      else closeSuperSearch(true);
+    });
+    clearBtn?.addEventListener("click", () => {
+      cancelSearch();
+      input.value = "";
+      clearBtn.hidden = true;
+      renderSearchResults("", [], 0, false);
+      input.focus({ preventScroll: true });
+    });
+    closeBtn?.addEventListener("click", () => closeSuperSearch(true));
+    const onSearchInput = (event) => {
+      if (event.isComposing) return;
+      const raw = input.value;
+      clearBtn.hidden = !raw.length;
+      cancelSearch();
+      if (raw.trim() !== searchQuery) window.__collieHideSearchPanel();
+      if (!raw.trim()) {
+        renderSearchResults("", [], 0, false);
+        return;
+      }
+      searchTimer = setTimeout(() => runSuperSearch(raw), 180);
+    };
+    input?.addEventListener("input", onSearchInput);
+    input?.addEventListener("compositionend", onSearchInput);
+    input?.addEventListener("focus", restoreSearch);
+    input?.addEventListener("keydown", (e) => {
+      if ((0, shared.composing)(e)) return;
+      const currentHits = input.value.trim() === searchQuery && searchHits.length;
+      if (e.key === "ArrowDown" && currentHits) {
+        e.preventDefault();
+        if (panel.hidden) showSearchPanel();
+        searchIdx = (searchIdx + 1) % searchHits.length;
+        syncSearchActive(true);
+      } else if (e.key === "ArrowUp" && currentHits) {
+        e.preventDefault();
+        if (panel.hidden) showSearchPanel();
+        searchIdx = (searchIdx - 1 + searchHits.length) % searchHits.length;
+        syncSearchActive(true);
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        const q = input.value.trim();
+        if (!q) return;
+        if (q === searchQuery && searchSettled && searchHits.length) {
+          const hit = searchHits[Math.max(0, searchIdx)];
+          selectSearchHit(hit);
+        } else {
+          runSuperSearch(q);
+        }
+      }
+    });
+    listEl?.addEventListener("mousemove", (e) => {
+      const item = e.target.closest(".ss-item");
+      if (!item) return;
+      const idx = (0, shared.$$)(".ss-item", listEl).indexOf(item);
+      if (idx >= 0 && idx !== searchIdx) {
+        searchIdx = idx;
+        syncSearchActive(false);
+      }
+    });
+    listEl?.addEventListener("click", (e) => {
+      const item = e.target.closest(".ss-item");
+      if (item) {
+        e.preventDefault();
+        selectSearchHit(searchHits[(0, shared.$$)(".ss-item", listEl).indexOf(item)]);
+      }
+    });
+    document.addEventListener("mousedown", (e) => {
+      if (!wrap || wrap.hidden) return;
+      if (wrap.contains(e.target) || btn?.contains(e.target)) return;
+      if (!input.value.trim()) closeSuperSearch(false);
+      else {
+        cancelSearch();
+        window.__collieHideSearchPanel();
+      }
+    });
+    document.addEventListener("keydown", (e) => {
+      if (shared.view !== "collie" || document.querySelector("dialog[open]")) return;
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        openSuperSearch(true);
+        return;
+      }
+      if (e.key === "Escape" && wrap && !wrap.hidden && !(0, shared.composing)(e)) {
+        if (shared.pickOpen || shared.pendingOpen || !(0, shared.$)("#file-view")?.hidden) return;
+        e.preventDefault();
+        closeSuperSearch(true);
+      }
+    });
+  }
+  function hideSearchPanel() {
+    window.__collieHideSearchPanel?.();
+  }
+
+});

@@ -1,0 +1,432 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get openInboxConv() { return openInboxConv; },
+    get closeInboxConv() { return closeInboxConv; },
+    get syncInboxConv() { return syncInboxConv; },
+    get inboxDraftSeq() { return inboxDraftSeq; }, set inboxDraftSeq(value) { inboxDraftSeq = value; },
+    get syncInboxDraftProgress() { return syncInboxDraftProgress; },
+    get generateInboxDraft() { return generateInboxDraft; },
+    get AUTO_API() { return AUTO_API; },
+    get autoData() { return autoData; }, set autoData(value) { autoData = value; },
+    get autoErr() { return autoErr; },
+    get autoInflight() { return autoInflight; },
+    get autoSources() { return autoSources; },
+    get fetchAuto() { return fetchAuto; },
+    get activeInboxLink() { return activeInboxLink; }, set activeInboxLink(value) { activeInboxLink = value; },
+    get endInboxLink() { return endInboxLink; },
+    get leaveInboxLink() { return leaveInboxLink; },
+    get markInboxReminderUsed() { return markInboxReminderUsed; },
+    get openInboxLink() { return openInboxLink; },
+    get updateWorkbenchInboxHeader() { return updateWorkbenchInboxHeader; },
+    get selectWorkbenchInboxFirst() { return selectWorkbenchInboxFirst; },
+    get advanceAfterInboxAction() { return advanceAfterInboxAction; },
+    get handleInboxToolbar() { return handleInboxToolbar; },
+  };
+
+  function openInboxConv(id, pushStep = true, preview = false) {
+    shared.inboxList.cancelRead(id);
+    shared.inboxPreviewSelection = preview;
+    const prevConv = shared.inboxList.forOpen(shared.inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id));
+    const hadUnread = prevConv?.unread > 0 ? prevConv.unread : 0;
+    const switching = id !== shared.inboxCur;
+    shared.inboxCur = id;
+    shared.inboxCfgOpen = false;
+    shared.inboxSentBanner = "";
+    if (switching) {
+      shared.inboxJumpBack = null;
+      const cached = shared.inboxDetails.get(id), previous = cached?.detail.conv;
+      // Both endpoints expose the same conversation fields. Use the entire
+      // list row so optional fields that disappeared cannot survive a reopen.
+      shared.inboxDetail = previous && cached.until > Date.now() && prevConv && !hadUnread &&
+        previous.last_at === prevConv.last_at && previous.preview === prevConv.preview &&
+        !!previous.on === !!prevConv.on && !!previous.owner === !!prevConv.owner
+        ? { ...cached.detail, conv: previous.read_topics ? { ...prevConv, read_topics: previous.read_topics } : prevConv } : null;
+      shared.inboxPreview = !shared.inboxDetail && prevConv ? { conv: prevConv } : null;
+      inboxDraftSeq++;
+      shared.inboxInput = "";
+      shared.inboxDraft = null;
+      shared.inboxUnread = hadUnread > 0 ? { conv: id, anchorId: "", count: hadUnread, jump: true,
+        appUnread: prevConv.app_unread, base: prevConv.read_base, atMe: !!prevConv.at_me } : null;
+      shared.inboxLark.reset(id);
+      (0, shared.resetInboxReads)();
+      shared.inboxOlderPrefetch.cancel();
+      shared.inboxOlder = shared.inboxDetail?.history ? { ...shared.inboxDetail.history, pages: [] } : null;
+      shared.inboxTopicDrafts.clear();
+      shared.inboxTopicContext = "";
+      shared.inboxParentScroll = shared.inboxTopicFocus = null;
+      shared.inboxFilterFocus = "";
+      shared.inboxFilterScrolls.clear();
+      shared.inboxNeedTop = false;
+      shared.inboxNeedBottom = true;
+      if (!shared.inboxModePicked) shared.inboxMode = (0, shared.workbenchInbox)() && prevConv && shared.wbMessages.alert(prevConv) ? "collie" : "reply";
+      if (shared.inboxMode === "ai" && prevConv && (prevConv.owner || prevConv.ext === "wechat" || prevConv.send_as === "bot")) {
+        shared.inboxMode = "reply";
+      }
+    }
+    if (pushStep && (0, shared.narrow)() && history.state?.inboxConv !== id) (0, shared.layerStep)({ inboxConv: id });
+    const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
+    if (legacySeen) shared.inboxList.seen(id);
+    (0, shared.drawAuto)(autoData.inbox);
+    return (0, shared.loadConv)(!activeInboxLink?.topic).then(() => {
+      if (shared.inboxCur !== id || !(0, shared.inboxOpen)()) return;
+      (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
+      if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && !shared.inboxDetail.history_unavailable &&
+          (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
+      if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
+      (0, shared.drawAuto)(autoData.inbox, null, true);
+    });
+  }
+  function refreshInboxAfterBlur(e) {
+    const dock = e.target.closest(".conv-dock");
+    if (!dock || dock.contains(e.relatedTarget)) return;
+    const id = shared.inboxCur;
+    requestAnimationFrame(() => {
+      if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);
+    });
+  }
+  (0, shared.$)("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);
+  function closeInboxConv(fromHistory = false, redraw = true) {
+    if (!shared.inboxCur) return;
+    if (!fromHistory && (0, shared.narrow)() && history.state?.inboxConv === shared.inboxCur && shared.navCur > 0) {
+      history.back();
+      return;
+    }
+    inboxDraftSeq++;
+    shared.inboxPreviewSelection = false;
+    shared.inboxJumpBack = null;
+    shared.inboxCur = ""; shared.inboxDetail = shared.inboxPreview = null; shared.inboxCfgOpen = false; shared.inboxSentBanner = ""; shared.inboxDraft = null; shared.inboxInput = "";
+    shared.inboxLark.reset();
+    (0, shared.resetInboxReads)();
+    shared.inboxOlderPrefetch.cancel();
+    shared.inboxOlder = null;
+    shared.inboxTopicDrafts.clear();
+    shared.inboxTopicContext = "";
+    shared.inboxParentScroll = shared.inboxTopicFocus = null;
+    shared.inboxFilterFocus = "";
+    shared.inboxFilterScrolls.clear();
+    (0, shared.syncInboxChrome)();
+    if (redraw && (0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+  }
+  function syncInboxConv() {
+    if (activeInboxLink) {
+      if ((0, shared.narrow)()) shared.inboxLark.syncTopic(history.state?.inboxTopic || activeInboxLink.topicThread || "");
+      return;
+    }
+    if (!(0, shared.narrow)() || !(0, shared.inboxOpen)()) return;
+    const want = history.state?.inboxConv || "";
+    if (!want && shared.inboxCur) closeInboxConv(true);
+    else if (want && want !== shared.inboxCur) openInboxConv(want, false);
+    else if (want) shared.inboxLark.syncTopic(history.state?.inboxTopic || "");
+  }
+  let inboxDraftSeq = 0;
+  const draftDeliveryLabels = {
+    submitting: "正在提交起草请求",
+    queued: "等待投递",
+    delivered: "已交给 AI，等待草稿",
+    failed: "未能确认投递",
+    ignored: "请求未继续投递",
+  };
+  function syncInboxDraftProgress() {
+    const draft = shared.inboxDraft;
+    if (!draft?.loading || draft.conv !== shared.inboxCur) return;
+    const label = draftDeliveryLabels[draft.deliveryStatus];
+    const stage = (0, shared.$)("#inbox-detail [data-draft-stage]");
+    const elapsed = (0, shared.$)("#inbox-detail [data-draft-elapsed]");
+    const title = label || (draft.text ? "改写中…" : "正在起草回复…");
+    const wait = `已等待 ${Math.floor((performance.now() - draft.startedAt) / 1000)} 秒`;
+    if (stage && stage.textContent !== title) stage.textContent = title;
+    if (elapsed && elapsed.textContent !== wait) elapsed.textContent = wait;
+  }
+  async function generateInboxDraft(hint, tone) {
+    const id = shared.inboxCur;
+    if (!id) return;
+    const seq = ++inboxDraftSeq;
+    const current = () => inboxDraftSeq === seq && shared.inboxCur === id;
+    const curConv = shared.inboxDetail?.conv;
+    const keepFooter = curConv?.no_footer || curConv?.owner ? false : (shared.inboxDraft?.conv === id ? !!shared.inboxDraft.footer : true);
+    const currentDraft = tone && shared.inboxDraft?.conv === id ? (shared.inboxDraft.text || "") : "";
+    const draftFiles = (0, shared.selectInboxFiles)().files;
+    let filePaths = [];
+    if (draftFiles.length && shared.inboxFileBox) {
+      try {
+        await shared.inboxFileBox.ready(draftFiles);
+        if (!current()) return;
+        if (draftFiles.some((f) => f.err)) { (0, shared.toast)("有附件没传上去，点 ↻ 重传或移除后再起草", "attn"); return; }
+        filePaths = draftFiles.map((f) => f.path).filter(Boolean);
+      } catch (err) { if (current()) (0, shared.toast)(err.message, "attn"); return; }
+    }
+    const startedAt = performance.now();
+    const draft = { conv: id, text: currentDraft, loading: true, footer: keepFooter, startedAt, deliveryStatus: "submitting" };
+    const active = () => current() && shared.inboxDraft === draft;
+    const restoreDraft = (via) => {
+      const text = draft.text || currentDraft;
+      shared.inboxDraft = text ? { conv: id, text, loading: false, footer: draft.footer, via } : null;
+      if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+    };
+    shared.inboxDraft = draft;
+    if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+    const clock = setInterval(() => {
+      if (active()) syncInboxDraftProgress();
+      else clearInterval(clock);
+    }, 250);
+    try {
+      let res = await (0, shared.api)("/api/inbox/draft", { body: { id, hint, tone, current_draft: currentDraft, files: filePaths } });
+      while (res.status === "pending" && res.id) {
+        if (!active()) return;
+        draft.deliveryStatus = res.delivery_status;
+        syncInboxDraftProgress();
+        await new Promise((r) => setTimeout(r, 1000));
+        if (!active()) return;
+        res = await (0, shared.api)("/api/inbox/draft?id=" + encodeURIComponent(res.id));
+      }
+      if (!active()) return;
+      if (res.status === "error" || res.error) {
+        restoreDraft(res.via);
+        (0, shared.toast)(res.error || "起草失败", "attn");
+        return;
+      }
+      shared.inboxDraft = { conv: id, id: res.id || "", text: res.draft || "", loading: false, footer: draft.footer, via: res.via || "" };
+      if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+    } catch (err) {
+      if (!active()) return;
+      restoreDraft();
+      (0, shared.toast)(err.message, "attn");
+    } finally {
+      clearInterval(clock);
+    }
+  }
+  // A chat's picture that won't load leaves the icon under it.
+  document.addEventListener("error", (e) => { if (e.target.classList?.contains("inbox-pic")) e.target.remove(); }, true);
+  document.addEventListener("scroll", (e) => {
+    const el = e.target;
+    if (!el.classList?.contains("inbox-list")) return;
+    el.classList.add("scrolling");
+    clearTimeout(el._idle);
+    el._idle = setTimeout(() => el.classList.remove("scrolling"), shared.INBOX_SCROLLBAR_MS);
+  }, true);
+  collieExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, md: (t) => (0, shared.md)(t), workerHref: (n) => { const p = (0, shared.paneOf)(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  (0, shared.bindTabs)("#auto-tabs", "auto", "#auto-body", () => shared.autoTab, (t) => {
+    shared.autoTab = t; shared.store.set("autoTab", t);
+    shared.memReveal = "";
+    if (activeInboxLink) endInboxLink();
+    if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/auto"); } // leaving an automation subpage
+  }, (saved) => (0, shared.openAuto)(saved));
+
+  // The follow-up line under 自动化 opens the open tasks (top of 记忆).
+  (0, shared.$)("#nav-auto-sub").addEventListener("click", () => { if (shared.sup.follow?.next) (0, shared.openTaskFile)(""); });
+
+  // Each tab draws from the last answer to its request at once; the request
+  // only refreshes it. The answers ride in the startup snapshot.
+  const AUTO_API = { inbox: "inbox", events: "triggers", timers: "timers", memory: "memory", hooks: "settings", settings: "settings" };
+  const AUTO_PATH = { inbox: "/api/inbox", ext: "/api/ext", markets: "/api/ext-markets" };
+  let autoData = {}, autoErr = {};
+  const autoInflight = {};
+  function autoSources(tab, sub) {
+    if (tab === "events") return ["triggers", "inbox"];
+    if (tab !== "hooks") return [AUTO_API[tab]];
+    if (sub.startsWith("ext/")) return ["ext", "inbox"];
+    if (sub === "reply") return ["ext"];
+    if (sub === "markets") return autoData.ext ? ["markets"] : ["markets", "ext"];
+    if (sub === "webhooks") return ["settings"];
+    return ["settings", "ext", "inbox"];
+  }
+  function fetchAuto(src) {
+    if (autoInflight[src]) return autoInflight[src];
+    const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
+    const p = request.then((r) => {
+      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
+      autoData[src] = r;
+      delete autoErr[src];
+      if (src === "ext" || src === "inbox") collieExt.learn(r);
+      if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
+      if (src === "memory") (window.requestIdleCallback || setTimeout)(() => (0, shared.memHTML)(r));
+      return r;
+    }, (err) => {
+      if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
+      autoErr[src] = err?.message || "加载失败";
+      if (src === "inbox" && shared.view === "wb") shared.workbench.refreshInboxCount();
+      throw err;
+    }).finally(() => {
+      if (autoInflight[src] === p) delete autoInflight[src];
+    });
+    autoInflight[src] = p;
+    return p;
+  }
+
+  let activeInboxLink = null;
+
+  function endInboxLink() {
+    activeInboxLink = null;
+    shared.githubInbox.endLink();
+    closeInboxConv(true);
+  }
+
+  function leaveInboxLink() {
+    if (!activeInboxLink) return;
+    activeInboxLink = null;
+    shared.githubInbox.endLink();
+    shared.current = null;
+    (0, shared.replaceHash)("#/auto");
+  }
+
+  const usedInboxReminders = () => shared.store.get("usedInboxReminders", []);
+  function markInboxReminderUsed(id) {
+    const used = usedInboxReminders();
+    if (!used.includes(id)) shared.store.set("usedInboxReminders", [...used, id].slice(-300));
+  }
+
+  async function openInboxLink(link) {
+    activeInboxLink = link;
+    shared.store.set("autoTab", shared.autoTab = "inbox");
+    shared.store.set("inboxChannel", shared.inboxChannel = link.channel);
+    shared.inboxQuery = "";
+    shared.inboxSubs = { ...shared.inboxSubs, [link.channel]: "" };
+    const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
+    const active = () => activeInboxLink === link;
+    if (github) {
+      closeInboxConv(true);
+      shared.githubInbox.openLink(link.id);
+    } else {
+      if (link.topic) closeInboxConv(true);
+      shared.inboxMode = "reply";
+      const loaded = openInboxConv(conv, false);
+      if (link.topic) {
+        try {
+          await loaded;
+          if (!active() || shared.inboxCur !== conv) return;
+          if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error("找不到这个飞书话题");
+          if (!active()) return;
+          link.topicThread = shared.inboxTopicContext;
+        } catch (err) {
+          if (active()) {
+            link.topicError = err.message;
+            (0, shared.drawAuto)(autoData.inbox);
+          }
+          return;
+        }
+      }
+    }
+    if (!link.draft || usedInboxReminders().includes(link.draft)) return;
+    const seq = inboxDraftSeq;
+    try {
+      const res = await (0, shared.api)("/api/inbox/reminder?id=" + link.draft, { hub: false });
+      if (!active() || usedInboxReminders().includes(link.draft)) return;
+      if (res.href !== link.href || !res.draft) throw new Error("找不到这个收件箱链接对应的草稿");
+      if (github) shared.githubInbox.prefillLink(res.draft, link.draft);
+      else if (shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&
+          inboxDraftSeq === seq && shared.inboxMode === "reply" && !shared.inboxInput && !link.edited) {
+        shared.inboxInput = res.draft;
+        link.prefilled = true;
+        (0, shared.drawAuto)(autoData.inbox);
+      } else {
+        (0, shared.toast)("回复框已变化，草稿未填入。可从聊天再次打开草稿。", "attn");
+      }
+    } catch (err) {
+      if (active() && err.message !== "unauthorized") (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  function updateWorkbenchInboxHeader(r) {
+    const el = (0, shared.$)("#wb-messages-overview");
+    const html = shared.wbMessages.header(r, shared.wbInboxFilter, { esc:shared.esc, when: shared.fullTime }, {
+      scope: shared.wbInboxChannel, query: shared.inboxQuery, matches: shared.inboxSearchMatches, helpOpen: shared.inboxHelpOpen,
+      searchOpen: shared.wbInboxSearchOpen, menuOpen: !!el.querySelector(".wb-messages-tools[open]"),
+    });
+    if (el._markup === html || shared.wbInboxFilters.dragging() || el.querySelector("[data-inbox-search]:focus")) return;
+    const saved = shared.wbInboxFilters.capture();
+    el.innerHTML = el._markup = html;
+    shared.wbInboxFilters.mount(saved);
+  }
+  function selectWorkbenchInboxFirst(r) {
+    if (!shared.wbInboxSelectFirst || !r) return;
+    shared.wbInboxSelectFirst = false;
+    const first = (0, shared.shownInboxConvs)(r)[0];
+    if (first && !shared.inboxCur && !(0, shared.showGitHubInbox)()) void openInboxConv(first.id, false, true);
+  }
+  function advanceAfterInboxAction(id) {
+    if (!(0, shared.workbenchNeedsAttention)() || shared.inboxCur !== id) return;
+    const r = shared.inboxList.present(autoData.inbox);
+    const shown = (0, shared.shownInboxConvs)(r);
+    if (shown.some((c) => c.id === id)) return; // e.g. a newer message arrived while sending
+    shared.wbInboxSelectFirst = !(0, shared.narrow)();
+    closeInboxConv();
+  }
+  function chooseInboxChannel(channel) {
+    if ((0, shared.workbenchInbox)()) shared.wbInboxChannel = channel;
+    else { shared.inboxChannel = channel; shared.store.set("inboxChannel", channel); }
+    const r = shared.inboxList.present(autoData.inbox);
+    if ((0, shared.workbenchInbox)()) shared.wbInboxFilter = shared.wbMessages.filterFor(r, shared.wbInboxFilter, channel);
+    const shown = (0, shared.shownInboxConvs)(r, channel);
+    if (shared.inboxCur && ((0, shared.showGitHubInbox)() || !shown.some((c) => c.id === shared.inboxCur))) closeInboxConv(true, false);
+    (0, shared.drawAuto)(r);
+  }
+  function toggleWorkbenchInboxSearch() {
+    shared.wbInboxSearchOpen = !shared.wbInboxSearchOpen;
+    const root = (0, shared.inboxControls)();
+    if (!shared.wbInboxSearchOpen) {
+      root.querySelector("[data-inbox-search]").blur();
+      (0, shared.setInboxQuery)("");
+    }
+    (0, shared.drawAuto)(autoData.inbox);
+    root.querySelector(shared.wbInboxSearchOpen ? "[data-inbox-search]" : "[data-wb-inbox-search-toggle]").focus();
+  }
+  function clearInboxSearch() {
+    (0, shared.setInboxQuery)("");
+    const input = (0, shared.inboxControls)().querySelector("[data-inbox-search]");
+    if (input) { input.value = ""; input.blur(); }
+    (0, shared.$)("#auto-body")._sig = "";
+    (0, shared.drawAuto)(autoData.inbox);
+  }
+  async function markInboxShownRead(button) {
+    const r = shared.inboxList.present(autoData.inbox);
+    const convs = (0, shared.shownInboxConvs)(r).filter((c) => c.unread > 0);
+    const back = [...new Set(convs.filter((c) => r?.read_back?.[c.ext]).map((c) => c.label))];
+    if (back.length && !(await (0, shared.ask)({ title: `把 ${convs.length} 个会话标为已读？`, text: `${back.join("、")}里也会标为已读（接入里开着「同步为已读」）。`, ok: "全部已读" }))) return;
+    (0, shared.busy)(button);
+    try { const res = await (0, shared.api)("/api/inbox/read", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)(`${res.read} 个会话已读`); }
+    catch (err) { (0, shared.toast)(err.message, "attn"); }
+    await fetchAuto("inbox").catch(() => {});
+    if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);
+    (0, shared.busy)(button, false);
+  }
+  function handleInboxToolbar(button) {
+    if (button.hasAttribute("data-inbox-help")) {
+      shared.inboxHelpOpen = !shared.inboxHelpOpen;
+      (0, shared.drawAuto)(autoData.inbox);
+    } else if (button.hasAttribute("data-inbox-search-clear")) clearInboxSearch();
+    else if (button.dataset.inboxChannel != null) {
+      leaveInboxLink();
+      chooseInboxChannel(button.dataset.inboxChannel);
+    } else if (button.hasAttribute("data-inbox-read-all")) void markInboxShownRead(button);
+    else return false;
+    return true;
+  }
+  const wbInboxOverview = (0, shared.$)("#wb-messages-overview");
+  wbInboxOverview.addEventListener("click", (e) => {
+    const button = e.target.closest("button");
+    if (!button) return;
+    if (button.dataset.wbInboxFilter) {
+      shared.wbInboxFilter = button.dataset.wbInboxFilter;
+      shared.wbInboxSelectFirst = !(0, shared.narrow)();
+      chooseInboxChannel(shared.wbInboxChannel);
+      return;
+    }
+    if (button.hasAttribute("data-wb-inbox-search-toggle")) { toggleWorkbenchInboxSearch(); return; }
+    if (button.dataset.inboxChannel != null) {
+      button.closest("details").open = false;
+      handleInboxToolbar(button);
+      wbInboxOverview.querySelector(".wb-messages-tools > summary").focus({ preventScroll: true });
+      return;
+    }
+    handleInboxToolbar(button);
+  });
+  wbInboxOverview.addEventListener("input", (e) => {
+    if (e.target.matches("[data-inbox-search]")) (0, shared.setInboxQuery)(e.target.value);
+  });
+  wbInboxOverview.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !e.target.matches("[data-inbox-search]")) return;
+    e.preventDefault();
+    toggleWorkbenchInboxSearch();
+  });
+});

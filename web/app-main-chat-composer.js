@@ -1,0 +1,348 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get withQuotePrefix() { return withQuotePrefix; },
+    get superDraft() { return superDraft; },
+    get drawPaneReply() { return drawPaneReply; },
+    get drawExtReply() { return drawExtReply; },
+    get drawRunReply() { return drawRunReply; },
+    get setReply() { return setReply; },
+    get receiptHTML() { return receiptHTML; },
+    get sendSuper() { return sendSuper; },
+  };
+
+  const QUOTE_MAX = 160;
+  const reLine = (t) => (0, shared.plainLine)(t);
+  const clipQuote = (t) => {
+    const s = reLine(t).trim();
+    return s.length > QUOTE_MAX ? s.slice(0, QUOTE_MAX - 1) + "…" : s;
+  };
+  const withQuotePrefix = (text, re) => {
+    if (!re || !re.text) return text;
+    const head = `> 引用 ${re.who || "对方"}：${clipQuote(re.text)}`;
+    return text.trim() ? `${head}\n\n${text}` : head;
+  };
+  const drawDraftQuote = (box, draft) => {
+    if (!box) return;
+    const reply = draft?.reply;
+    box.hidden = !reply;
+    if (reply) {
+      (0, shared.$)(".re-who", box).textContent = reply.who || "Collie";
+      (0, shared.$)(".re-t", box).textContent = reLine(reply.text);
+    }
+  };
+  const superDraft = () => (0, shared.$)("#super-composer")._selectDraft();
+  const drawReply = (draft) => drawDraftQuote((0, shared.$)("#re-draft"), draft);
+  const drawPaneReply = (draft) => drawDraftQuote((0, shared.$)("#pane-re-draft"), draft);
+  const drawExtReply = (draft) => drawDraftQuote((0, shared.$)("#x-re-draft"), draft);
+  const drawRunReply = (draft) => drawDraftQuote((0, shared.$)("#run-re-draft"), draft);
+  const focusComposerInput = (input) => {
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    const end = input.value.length;
+    try { input.setSelectionRange?.(end, end); } catch {}
+  };
+  const setReply = (e) => {
+    const draft = superDraft();
+    draft.reply = e ? { entry: e.id || e.entry || "", who: e.who || (e.role === "user" ? "你" : "Collie"), text: e.text } : null;
+    drawReply(draft);
+    (0, shared.$)("#super-composer")._saveDraft();
+    if (e) focusComposerInput((0, shared.$)("#super-input"));
+  };
+  const setComposerReply = (formSel, boxSel, inputSel, q) => {
+    const draft = (0, shared.$)(formSel)._selectDraft();
+    draft.reply = q ? { entry: q.entry || "", who: q.who || "对方", text: q.text } : null;
+    drawDraftQuote((0, shared.$)(boxSel), draft);
+    (0, shared.$)(formSel)._saveDraft();
+    if (q) focusComposerInput((0, shared.$)(inputSel));
+  };
+  (0, shared.$)("#re-draft button").addEventListener("click", () => setReply(null));
+  (0, shared.$)("#pane-re-draft button").addEventListener("click", () => setComposerReply("#composer", "#pane-re-draft", "#input", null));
+  (0, shared.$)("#x-re-draft button").addEventListener("click", () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", null));
+  (0, shared.$)("#run-re-draft button").addEventListener("click", () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", null));
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest(".re-btn[data-re]");
+    if (!b) return;
+    const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.re);
+    if (e) setReply(e);
+  });
+
+  // Long-press a message in Collie's own conversations: quote straight into the composer and focus it.
+  const QUOTE_AGENT_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
+  function extractMsgText(msgEl) {
+    const clone = msgEl.cloneNode(true);
+    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar").forEach((n) => n.remove());
+    return (clone.innerText || clone.textContent || "").trim();
+  }
+  function quoteInfoFor(msgEl) {
+    const th = msgEl.closest("#super-thread, #run-thread, #thread, #x-thread");
+    if (!th) return null;
+    if (th.id === "super-thread" || th.id === "run-thread") {
+      const id = msgEl.dataset.id || "";
+      const e = id && (0, shared.chatEntries)().find((x) => x.id === id);
+      const who = e ? (e.role === "user" ? "你" : "Collie") : (msgEl.classList.contains("user") ? "你" : "Collie");
+      const text = e ? e.text : extractMsgText(msgEl);
+      if (!text.trim()) return null;
+      if (th.id === "run-thread") {
+        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
+      }
+      return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text }) };
+    }
+    if (th.id === "x-thread") {
+      if ((0, shared.$)("#x-composer")?.hidden) return null;
+      const extItem = shared.ext.find((x) => x.id === shared.extCur);
+      const agentWho = extItem ? (QUOTE_AGENT_NAME[extItem.kind] || extItem.name || "Agent") : "Agent";
+      const who = msgEl.classList.contains("user") ? "你" : agentWho;
+      const text = extractMsgText(msgEl);
+      if (!text.trim()) return null;
+      return { input: (0, shared.$)("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
+    }
+    if (th.id === "thread") {
+      const v = (0, shared.find)(shared.current);
+      const agentWho = v ? (QUOTE_AGENT_NAME[v.kind] || (0, shared.title)(v) || "Agent") : "Agent";
+      const who = msgEl.classList.contains("user") ? "你" : agentWho;
+      const text = extractMsgText(msgEl);
+      if (!text.trim()) return null;
+      return { input: (0, shared.$)("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
+    }
+    return null;
+  }
+  const MSG_HOLD_MS = 480;
+  const MSG_HOLD_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
+  let msgHold = null;
+  const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };
+  document.addEventListener("pointerdown", (ev) => {
+    msgHold = null;
+    if (!ev.isPrimary) return;
+    if (ev.pointerType === "mouse" && ev.button !== 0) return;
+    const isTouch = ev.pointerType === "touch";
+    // Touch targeting can snap a press in a gap to a nearby image or button.
+    const target = isTouch ? document.elementFromPoint(ev.clientX, ev.clientY) : ev.target;
+    const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
+      || (isTouch && target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg"));
+    if (!msgEl || target.closest(MSG_HOLD_IGNORE)) return;
+    if (window.getSelection?.()?.toString().trim()) return;
+    const info = quoteInfoFor(msgEl);
+    if (!info) return;
+    const slop = isTouch ? 10 : 6;
+    const sc = msgEl.closest(".viewer, .thread");
+    const holdState = msgHold = { x: ev.clientX, y: ev.clientY, slop, isTouch, sc, scrollTop: sc ? sc.scrollTop : 0, fired: false, focusInput: null, t: 0 };
+    holdState.t = setTimeout(() => {
+      if (msgHold !== holdState) return;
+      if (!isTouch && window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
+      holdState.fired = true;
+      holdState.focusInput = info.input;
+      if (isTouch) window.getSelection?.()?.removeAllRanges?.();
+      info.apply();
+    }, MSG_HOLD_MS);
+  }, true);
+  document.addEventListener("pointermove", (ev) => {
+    if (msgHold && !msgHold.fired && Math.hypot(ev.clientX - msgHold.x, ev.clientY - msgHold.y) > msgHold.slop) {
+      dropMsgHold(); msgHold = null;
+    }
+  }, true);
+  document.addEventListener("pointerup", () => {
+    const h = msgHold;
+    dropMsgHold();
+    if (h?.fired) setTimeout(() => { if (msgHold === h) msgHold = null; }, 80);
+  }, true);
+  document.addEventListener("pointercancel", () => { dropMsgHold(); msgHold = null; }, true);
+  document.addEventListener("scroll", (ev) => {
+    if (msgHold && !msgHold.fired && msgHold.sc && ev.target === msgHold.sc && Math.abs(ev.target.scrollTop - msgHold.scrollTop) > 8) {
+      dropMsgHold(); msgHold = null;
+    }
+  }, true);
+  document.addEventListener("touchend", (ev) => {
+    if (!msgHold?.fired) return;
+    ev.preventDefault();
+    focusComposerInput(msgHold.focusInput);
+  }, { capture: true, passive: false });
+  document.addEventListener("click", (ev) => {
+    if (msgHold?.fired) {
+      ev.preventDefault();
+      ev.stopPropagation();
+      msgHold = null;
+    }
+  }, true);
+
+  function receiptSession(e) {
+    const r = e.receipt;
+    if (!r) return "";
+    const target = r.target || shared.ROUTER;
+    const pane = r.pane_id || (0, shared.paneOf)(target);
+    if (pane && (0, shared.find)(pane)) return "#/p/" + encodeURIComponent(pane);
+    const past = target === shared.ROUTER ? (0, shared.routerHist)(e.at) : (0, shared.workerHist)(target, e.at);
+    return past ? "#/h/" + encodeURIComponent(past.id) : "";
+  }
+  const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e));
+  const receiptDialog = (0, shared.$)("#receipt-dialog");
+  const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+  });
+  const receiptActions = new Set();
+  async function onReceiptAction(ev) {
+    const b = ev.target.closest("[data-receipt-action]");
+    if (!b) return;
+    const { receiptAction: action, receiptId: id } = b.dataset;
+    const entry = id && (0, shared.chatEntries)().find((e) => (e.id || e.client_id) === id);
+    if (action === "detail" && entry) {
+      collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
+      return;
+    }
+    if (action === "check" && entry) {
+      const href = receiptSession(entry);
+      if (href) {
+        if (receiptDialog.open) receiptDialog.close();
+        location.hash = href.slice(1);
+      }
+      return;
+    }
+    if (!entry && action !== "cancel-all" || receiptActions.has(id)) return;
+    receiptActions.add(id);
+    b.disabled = true;
+    try {
+      if (entry && !entry.id) {
+        if (action === "delete") shared.pendingSays.splice(shared.pendingSays.indexOf(entry), 1);
+        else await submitSuperSay(entry);
+        (0, shared.renderSide)();
+        (0, shared.renderSuper)();
+      } else {
+        const ids = action === "cancel-all" ? shared.sup.offline_receipts.map((r) => r.entry_id) : [id];
+        const res = await (0, shared.api)("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
+        const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
+        shared.older = shared.older.map((e) => changed.has(e.id) ? { ...e, receipt: changed.get(e.id) } : e);
+        (0, shared.renderSuper)();
+      }
+      if (receiptDialog.open) receiptDialog.close();
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+    } finally {
+      b.disabled = false;
+      receiptActions.delete(id);
+    }
+  }
+  for (const parent of [(0, shared.$)("#super-thread"), (0, shared.$)("#receipt-banner"), receiptDialog]) {
+    parent.addEventListener("click", onReceiptAction);
+  }
+  receiptDialog.addEventListener("click", (ev) => { if (ev.target === receiptDialog) receiptDialog.close(); });
+
+  async function submitSuperSay(mine, renderOptions) {
+    mine.client_id ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+    mine.pending = true;
+    mine.receipt = { state: "sending" };
+    (0, shared.renderSuper)(renderOptions);
+    try {
+      const r = await (0, shared.api)("/api/super/say", {
+        body: { ...mine.body, text: mine.text, client_id: mine.client_id },
+        signal: AbortSignal.timeout(60_000),
+      });
+      mine.id = r.entry;
+      mine.receipt = { state: "queued", received: new Date().toISOString() };
+    } catch (err) {
+      mine.pending = false;
+      const rejected = err.status >= 400 && err.status < 500 || err.code === "queue_write_failed";
+      mine.receipt = {
+        state: rejected ? "failed" : "unknown", retry: true,
+        reason: err.code === "queue_write_failed" ? "Hub 没能保存这条消息" : rejected ? err.message : "没有收到 Hub 的确认",
+        finished: new Date().toISOString(),
+      };
+    }
+    (0, shared.renderSide)();
+    (0, shared.renderSuper)(renderOptions);
+  }
+
+  async function sendSuper(text, re, ready = text, attachmentMachine, restore = null) {
+    // The hub fills its defaults in, except files must follow the machine that has them.
+    const t = (0, shared.targetNow)(), p = shared.target || {};
+    const { model, effort } = (0, shared.modelNow)(t);
+    const body = { re: re?.entry || "",
+      machine: attachmentMachine ?? ("machine" in p ? (t.machine || "local") : ""),
+      kind: "kind" in p ? t.kind : "",
+      model: "model" in p || "kind" in p ? model : "",
+      effort: "effort" in p || "kind" in p ? effort : "",
+      ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
+    const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, body, receipt: { state: "sending" } };
+    shared.pendingSays.push(mine);
+    shared.activeCollieRestore = null;
+    (0, shared.renderSide)();
+    (0, shared.renderSuper)(restore ? { force: true, restore } : { force: true, scrollBottom: true });
+    if (!restore) (0, shared.markSuperRead)();
+    try {
+      mine.text = await ready;
+    } catch (err) {
+      shared.pendingSays.splice(shared.pendingSays.indexOf(mine), 1);
+      (0, shared.renderSide)();
+      (0, shared.renderSuper)();
+      throw err;
+    }
+    await submitSuperSay(mine, restore ? { restore } : undefined);
+    if (!restore) (0, shared.markSuperRead)();
+  }
+
+  async function onReplyOpt(ev) {
+    const ack = ev.target.closest(".reply-ack[data-ack]");
+    if (ack) { ev.preventDefault(); (0, shared.dismissPending)(ack.dataset.ack); return; }
+    const b = ev.target.closest(".reply-opt[data-opt]");
+    if (!b) return;
+    const grp = b.closest(".reply-opts[data-entry]");
+    if (!grp || grp.dataset.busy) return;
+    grp.dataset.busy = "1";
+    grp.querySelectorAll("button").forEach((x) => { x.disabled = true; });
+    const id = grp.dataset.entry, text = b.dataset.opt;
+    const sc = (0, shared.viewScroller)("collie");
+    const restore = shared.view === "collie" && !(0, shared.superAtBottom)(sc) ? {
+      ...(0, shared.captureCollieAnchor)(sc), scrollTop: sc.scrollTop, atBottom: false,
+    } : null;
+    if (restore) shared.readPlacement++;
+    if (superDraft().reply?.entry === id) setReply(null);
+    const e = (0, shared.chatEntries)().find((x) => x.id === id);
+    try {
+      await sendSuper(text, e ? { entry: e.id, who: "Collie", text: e.text } : { entry: id, who: "Collie", text: "" }, text, undefined, restore);
+    } catch (err) {
+      // Not sent: the choices must work again even if the thread was not redrawn.
+      delete grp.dataset.busy;
+      grp.querySelectorAll("button").forEach((x) => { x.disabled = false; });
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+  (0, shared.$)("#super-thread").addEventListener("click", onReplyOpt);
+  (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
+
+  (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
+    const dis = ev.target.closest("[data-dismiss]");
+    if (dis) { ev.preventDefault(); ev.stopPropagation(); (0, shared.dismissPending)(dis.dataset.dismiss); return; }
+    const unpin = ev.target.closest("[data-unpin]");
+    if (unpin) { ev.preventDefault(); ev.stopPropagation(); (0, shared.togglePin)(unpin.dataset.unpin, false); return; }
+    if (ev.target.closest("[data-toggle-pending]")) { ev.preventDefault(); shared.pendingOpen = !shared.pendingOpen; (0, shared.renderPendingBar)(); return; }
+    const go = ev.target.closest("[data-goto-pending]");
+    if (go) { ev.preventDefault(); (0, shared.jumpToEntry)(go.dataset.gotoPending); return; }
+    const reply = ev.target.closest("a[data-goto-reply]");
+    if (reply && !ev.ctrlKey && !ev.metaKey && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      shared.pendingOpen = false;
+      (0, shared.renderPendingBar)();
+      location.hash = reply.hash;
+    }
+  });
+  document.addEventListener("click", (ev) => {
+    if (shared.pendingOpen && !ev.composedPath().includes((0, shared.$)("#pending-wrap"))) { shared.pendingOpen = false; (0, shared.renderPendingBar)(); }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && shared.pendingOpen && !document.querySelector("dialog[open]")) { shared.pendingOpen = false; (0, shared.renderPendingBar)(); }
+  });
+
+  (0, shared.$$)(".composer-editor textarea").forEach(shared.bindComposerLinkPreview);
+  (0, shared.bindComposer)((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles) => {
+    const re = owner.reply;
+    owner.reply = null;
+    drawReply(owner);
+    try {
+      await sendSuper(draft, re, ready, hasFiles ? owner.machine || "local" : undefined);
+    } catch (err) {
+      owner.reply ||= re;
+      if (superDraft() === owner) drawReply(owner);
+      throw err;
+    }
+  }, () => (0, shared.targetNow)().machine, null, () => { const t = (0, shared.targetNow)(); return (0, shared.slashCtx)(t.machine, t.kind, "", false); }, undefined, drawReply);
+
+});

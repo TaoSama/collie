@@ -1,0 +1,422 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get superSig() { return superSig; }, set superSig(value) { superSig = value; },
+    get lastRouter() { return lastRouter; }, set lastRouter(value) { lastRouter = value; },
+    get lastRouterModel() { return lastRouterModel; }, set lastRouterModel(value) { lastRouterModel = value; },
+    get renderRouterModel() { return renderRouterModel; },
+    get workerChatter() { return workerChatter; },
+    get routerQueueSummary() { return routerQueueSummary; },
+    get pendingSays() { return pendingSays; },
+    get talkKey() { return talkKey; },
+    get runs() { return runs; }, set runs(value) { runs = value; },
+    get runOpen() { return runOpen; }, set runOpen(value) { runOpen = value; },
+    get drawn() { return drawn; }, set drawn(value) { drawn = value; },
+    get dismissedLocal() { return dismissedLocal; },
+    get ICON_PIN() { return ICON_PIN; },
+    get pendingOpen() { return pendingOpen; }, set pendingOpen(value) { pendingOpen = value; },
+    get flashEntry() { return flashEntry; }, set flashEntry(value) { flashEntry = value; },
+    get jumpSeq() { return jumpSeq; }, set jumpSeq(value) { jumpSeq = value; },
+    get superJumpBack() { return superJumpBack; }, set superJumpBack(value) { superJumpBack = value; },
+    get superJumping() { return superJumping; }, set superJumping(value) { superJumping = value; },
+    get scrollToAsync() { return scrollToAsync; },
+    get superJumpBackTop() { return superJumpBackTop; },
+    get superJumpStage() { return superJumpStage; },
+    get superJumpPointsUp() { return superJumpPointsUp; },
+    get updateSuperJump() { return updateSuperJump; },
+    get superAtBottom() { return superAtBottom; },
+    get markSuperRead() { return markSuperRead; },
+    get saveSuperRead() { return saveSuperRead; },
+    get superMessage() { return superMessage; },
+    get loadSuperReadAnchor() { return loadSuperReadAnchor; },
+    get openSuperRead() { return openSuperRead; },
+    get activePending() { return activePending; },
+    get clientPinSummary() { return clientPinSummary; },
+    get activePinned() { return activePinned; },
+    get togglePin() { return togglePin; },
+    get panePrompts() { return panePrompts; },
+    get replyHref() { return replyHref; },
+    get renderPendingBar() { return renderPendingBar; },
+    get dismissPending() { return dismissPending; },
+  };
+
+  // ───────────────────────────── Collie (super-agent) view
+  let superSig = "", lastRouter = null, lastRouterModel = "";
+  // Which model Collie itself runs with, next to its status.
+  async function renderRouterModel(r) {
+    const el = (0, shared.$)("#router-model");
+    lastRouter = r;
+    const apply = (0, shared.$)("#router-apply");
+    apply.hidden = !r.pending;
+    apply.disabled = !!(r.switch_to || r.handover);
+    const key = [r.kind, r.model, r.effort, r.machine, r.alias, shared.modelGen].join("|");
+    if (el._key === key) return;
+    el._key = key;
+    let model = r.model, effort = r.effort;
+    if (!model || !effort) {
+      if (r.alias) {
+        const alias = await (0, shared.aliasNamed)(r.machine, r.alias);
+        const pinned = (0, shared.aliasRuns)(alias);
+        model ||= pinned;
+        if (model === pinned) effort ||= alias.effort;
+      } else if (r.kind) {
+        const info = await (0, shared.modelsFor)((0, shared.shortKind)(r.kind), r.machine || "");
+        model ||= info.default;
+        effort ||= info.default_effort;
+      }
+    }
+    if (el._key !== key) return;
+    lastRouterModel = model || "";
+    const parts = [];
+    if (model) parts.push((0, shared.esc)((0, shared.modelName)(model)) + (r.model || r.alias ? "" : "（默认）"));
+    if (effort) parts.push("思考 " + (0, shared.esc)(shared.EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : "（默认）"));
+    el.innerHTML = parts.join(" · ");
+    el.title = `Collie 自己用的模型${model ? "：" + model : ""}${effort ? "，思考强度 " + effort : ""}（自动化 → 设置 → Collie 自己）`;
+    if (shared.view === "collie") (0, shared.maybeRefreshHeaderStatus)();
+  }
+  // A worker's comings and goings: its spawn line shows where it stands, and
+  // a dialog waiting on the human shows as a card below. Reports and errors stay.
+  const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
+  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
+  // Messages waiting for Collie itself (an older hub only counts them all).
+  const routerQueued = () => shared.sup.queued_router ?? shared.sup.queued;
+  function routerQueueSummary(active) {
+    const queued = routerQueued();
+    return shared.sup.paused ? "已暂停投递" : queued > 0 ? `${queued} 条事件排队中` : (0, shared.activeWorkerSummary)(active);
+  }
+  // Messages you sent that the hub's stream hasn't shown yet.
+  const pendingSays = [];
+  // A message's key for runs of replies: its id, or a stand-in until it has one.
+  let talkSeq = 0;
+  const talkKey = (e) => e.id || (e._k ||= "l" + ++talkSeq);
+  // Runs of replies as last drawn (threads.js).
+  let runs = collieThreads.group([], talkKey);
+  // The run open beside the chat: its first message, and the one it was
+  // opened at, which finds the run again when an earlier first message loads.
+  let runOpen = null;
+  // The messages, pins and quick replies the chat was last drawn from.
+  let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "" };
+  // Items dismissed locally via × before the hub's next stream frame lands.
+  const dismissedLocal = new Set();
+  const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
+  const ICON_PIN = collieIcons.svg("pin");
+  let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0;
+  let superJumpBack = null, superJumping = null;
+  const SUPER_JUMP_DIST = 160;
+
+  function scrollToAsync(sc, top, behavior = "smooth") {
+    const res = sc.scrollTo({ top, behavior });
+    if (res instanceof Promise) return res;
+    if (behavior !== "smooth" || Math.abs(sc.scrollTop - top) < 2) return Promise.resolve();
+    return new Promise((resolve) => {
+      let tid;
+      const done = () => {
+        clearTimeout(tid);
+        sc.removeEventListener("scrollend", done);
+        sc.removeEventListener("scroll", onScroll);
+        resolve();
+      };
+      const onScroll = () => { clearTimeout(tid); tid = setTimeout(done, 110); };
+      sc.addEventListener("scrollend", done, { once: true });
+      sc.addEventListener("scroll", onScroll, { passive: true });
+      tid = setTimeout(done, 120);
+    });
+  }
+  function superJumpBackTop(sc) {
+    if (!superJumpBack) return null;
+    const anchor = (0, shared.collieAnchorElement)(superJumpBack);
+    if (!anchor) {
+      superJumpBack = null;
+      return null;
+    }
+    const top = Math.max(0, (0, shared.collieAnchorTop)(sc, superJumpBack, anchor));
+    return top < sc.scrollHeight - sc.clientHeight - 4 ? top : null;
+  }
+  function superJumpStage(sc, backTop) {
+    if (shared.superRead.stage() === "unread") return "unread";
+    if (backTop !== null && superAtBottom(sc) && backTop < sc.scrollTop - 4) return "return";
+    return "bottom";
+  }
+  function superJumpPointsUp(sc, stage) {
+    if (stage === "return") return true;
+    if (stage !== "unread") return false;
+    const divider = (0, shared.$)("#super-unread-separator");
+    return !divider || divider.getBoundingClientRect().top < sc.getBoundingClientRect().top + 16;
+  }
+  function updateSuperJump() {
+    const btn = (0, shared.$)("#super-jump"), sc = (0, shared.$)("#super-thread")?.parentElement;
+    if (!btn || !sc) return;
+    const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
+    const backTop = superJumpBackTop(sc);
+    const stage = superJumping?.stage || superJumpStage(sc, backTop);
+    const unread = shared.superRead.unread;
+    const label = stage === "unread" ? "跳到未读起点" : stage === "return" ? "返回上次阅读位置" : "跳到最新消息";
+    btn.dataset.stage = stage;
+    btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
+    btn.title = label;
+    btn.setAttribute("aria-label", unread ? `${label}，${unread} 条未读` : label);
+    const badge = (0, shared.$)("#super-unread-count");
+    badge.hidden = !unread;
+    badge.textContent = unread > 99 ? "99+" : String(unread);
+    const show = shared.view === "collie" && !pendingOpen &&
+      (superJumping || unread > 0 || stage === "return" || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
+    if (btn.hidden === !show) return;
+    const hadFocus = !show && document.activeElement === btn;
+    btn.hidden = !show;
+    if (hadFocus) sc.focus({ preventScroll: true });
+  }
+
+  function superAtBottom(sc = (0, shared.viewScroller)("collie")) {
+    return !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
+  }
+  function markSuperRead() {
+    const latest = shared.superRead.read?.latest;
+    if (!latest || shared.view !== "collie" || document.hidden || !superAtBottom() ||
+        !shared.sup.entries.some((entry) => entry.id === latest)) return;
+    if (shared.superRead.seeLatest()) (0, shared.renderSuper)({ scrollBottom: true });
+    saveSuperRead();
+  }
+  async function saveSuperRead() {
+    const id = shared.superRead.pending;
+    if (!id || shared.readSending) return;
+    shared.readSending = true;
+    try {
+      const next = await (0, shared.api)("/api/super/read", { body: { id } });
+      if (shared.superRead.receive(next) && shared.view === "collie") {
+        const bottom = superAtBottom();
+        (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom });
+      }
+    } catch (err) {
+      console.warn("saving chat read position:", err);
+    } finally {
+      shared.readSending = false;
+    }
+    if (shared.superRead.pending !== id) saveSuperRead();
+  }
+  function superMessage(id) {
+    return id && (0, shared.$)(`#super-thread .msg[data-id="${CSS.escape(id)}"]`);
+  }
+  function superReadAnchor(id) {
+    const exact = superMessage(id);
+    if (exact) return exact;
+    const box = (0, shared.$)("#super-thread");
+    const rows = [...box.querySelectorAll(".msg[data-id]")];
+    return rows.find((row) => collieChatUnread.atOrAfter(row.dataset.id, id)) || rows.at(-1);
+  }
+  async function loadSuperReadAnchor(id, current) {
+    while (id && !superMessage(id) && !runs.folded.has(id) && (0, shared.canLoadOlder)()) {
+      const first = (0, shared.chatEntries)().find((e) => e.id)?.id;
+      if (!first || collieChatUnread.atOrAfter(id, first)) break;
+      while (shared.olderBusy && current()) await (0, shared.sleep)(35);
+      if (!current()) return;
+      if ((0, shared.chatEntries)().find((e) => e.id)?.id !== first) continue;
+      if (!await (0, shared.loadOlder)(true, id)) break;
+    }
+  }
+  async function openSuperRead(saved = shared.scrollByRoute.get("collie")) {
+    const read = shared.superRead.read;
+    if (!read) return;
+    shared.readOpenPending = false;
+    const seq = ++shared.readPlacement, jump = jumpSeq;
+    const current = () => shared.view === "collie" && seq === shared.readPlacement && jump === jumpSeq;
+    shared.activeCollieRestore = null;
+    const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
+    if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
+      (0, shared.renderSuper)({ force: true, restore: saved });
+      return;
+    }
+    if (!shared.superRead.unread) {
+      (0, shared.renderSuper)({ force: true, scrollBottom: true });
+      return;
+    }
+    (0, shared.renderSuper)({ force: true });
+    const id = read.id || read.first_unread;
+    await loadSuperReadAnchor(id, current);
+    if (!current()) return;
+    const target = superReadAnchor(id);
+    if (!target) return;
+    const sc = (0, shared.viewScroller)("collie");
+    cancelAnimationFrame(shared.superScrollRAF);
+    (0, shared.markProgrammaticScroll)();
+    sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    markSuperRead();
+    updateSuperJump();
+  }
+
+  function optimisticallyResolved({ id, explicit, check }, list) {
+    if (dismissedLocal.has(id)) return true;
+    const sending = pendingSays.filter((m) => m.pending);
+    if (sending.some((m) => m.re?.entry === id)) return true;
+    if (explicit || check) return false;
+    if (!sending.some((m) => !m.re?.entry)) return false;
+    const idx = list.findIndex((e) => e.id === id);
+    if (idx < 0) return false;
+    for (let j = idx + 1; j < list.length; j++) {
+      if (list[j].role === "collie") return false;
+    }
+    return true;
+  }
+  function activePending() {
+    const list = shared.sup.pending || [];
+    if (!list.length) return [];
+    const entries = pendingSays.length ? (0, shared.chatEntries)() : shared.sup.entries;
+    return list.filter((p) => p?.id && !optimisticallyResolved(p, entries));
+  }
+  function clientPinSummary(e) {
+    if (!e) return "";
+    let t = String(e.text || "");
+    if (e.role === "user") {
+      const cut = t.indexOf("\n\n[The human picked");
+      if (cut >= 0) t = t.slice(0, cut);
+      const att = t.lastIndexOf("附件：\n");
+      if (att >= 0) t = (t.slice(0, att).trim() + " 📎").trim();
+    }
+    return (0, shared.plainLine)(t.replace(/```[\s\S]*?```/g, " ").replace(/\[image:[^\]]+\]/g, " ")).slice(0, 120) || (0, shared.plainLine)(t).slice(0, 120);
+  }
+  function activePinned() {
+    const base = (shared.sup.pinned || []).filter((p) => p?.id && shared.pinnedLocal.get(p.id)?.pinned !== false);
+    const have = new Set(base.map((p) => p.id));
+    const added = [];
+    for (const [id, loc] of shared.pinnedLocal) {
+      if (loc.pinned && !have.has(id) && loc.item) added.push(loc.item);
+    }
+    return added.length ? [...base, ...added] : base;
+  }
+  const pinDisplaySummary = (p) => (p.role === "user" && p.summary && !p.summary.startsWith("你：") ? "你：" + p.summary : p.summary || "");
+  async function togglePin(id, forceVal) {
+    if (!id) return;
+    const cur = activePinned().some((p) => p.id === id);
+    const next = typeof forceVal === "boolean" ? forceVal : !cur;
+    if (next === cur) return;
+    const e = (0, shared.chatEntries)().find((x) => x.id === id);
+    shared.pinnedLocal.set(id, {
+      pinned: next,
+      item: next ? { id, at: e?.at || new Date().toISOString(), role: e?.role || "collie", summary: clientPinSummary(e) } : null,
+    });
+    if (shared.view === "collie") (0, shared.renderSuper)();
+    try {
+      await (0, shared.api)("/api/super/pin", { body: { id, pinned: next } });
+    } catch (err) {
+      shared.pinnedLocal.delete(id);
+      if (shared.view === "collie") (0, shared.renderSuper)();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+  function panePrompts() {
+    return shared.state.agents.filter((a) => a.status === "blocked").map((a) => ({
+      pane: a.pane_id, summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
+    }));
+  }
+  const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
+  function renderPendingBar() {
+    const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
+    if (!wrap) return;
+    const pend = activePending(), pinsAll = activePinned();
+    const pendIds = new Set(pend.map((p) => p.id));
+    const pinIds = new Set(pinsAll.map((p) => p.id));
+    const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
+    const replies = panePrompts();
+    const total = pend.length + replies.length + pinsOnly.length;
+    if (total < 2) pendingOpen = false;
+    if (!total) {
+      wrap.hidden = true;
+      wrap.classList.remove("open", "pin-only");
+      listEl.hidden = true;
+      pendingBarSig = pendingListSig = "";
+      updateSuperJump();
+      return;
+    }
+    wrap.hidden = false;
+    wrap.classList.toggle("open", pendingOpen);
+    wrap.classList.toggle("pin-only", !pend.length && !replies.length);
+    const lastPend = pend.at(-1), firstReply = replies[0], lastPin = pinsAll.at(-1);
+    const sum = lastPend?.summary ?? firstReply?.summary ?? pinDisplaySummary(lastPin);
+    const countLabel = (label, count) => count ? (total === 1 ? label : `${label} (${count})`) : "";
+    const label = [
+      countLabel("待你确认", pend.length),
+      countLabel("待你回复", replies.length),
+      countLabel("已钉住", pinsAll.length),
+    ].filter(Boolean).join(" · ");
+    const barSig = JSON.stringify([total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
+    if (barSig !== pendingBarSig) {
+      pendingBarSig = barSig;
+      const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
+      if (total === 1 && firstReply) {
+        bar.innerHTML = `<a class="pending-main" data-goto-reply href="${replyHref(firstReply)}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
+          </a>`;
+      } else if (total === 1) {
+        const onlyId = lastPend ? lastPend.id : lastPin.id;
+        const xBtn = lastPend
+          ? `<button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
+          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>`;
+        bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
+          </button>${xBtn}`;
+      } else {
+        bar.innerHTML = `<button type="button" class="pending-main" data-toggle-pending aria-expanded="${pendingOpen}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
+            <svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg>
+          </button>`;
+      }
+    } else {
+      bar.querySelector("[data-toggle-pending]")?.setAttribute("aria-expanded", String(pendingOpen));
+    }
+    if (total >= 2 && pendingOpen) {
+      const listSig = JSON.stringify([
+        pend.map((p) => [p.id, p.summary, p.at, pinIds.has(p.id), p.check, !!p.options?.length]),
+        replies,
+        pinsOnly.map((p) => [p.id, p.summary, p.at, p.role]),
+      ]);
+      if (listSig !== pendingListSig) {
+        pendingListSig = listSig;
+        const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
+          <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
+            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
+        </div>`);
+        const pinRows = [...pinsOnly].reverse().map((p) => {
+          const ps = pinDisplaySummary(p);
+          return `<div class="pending-item is-pin">
+          <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
+            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span><span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
+        </div>`;
+        });
+        const replyRows = replies.map((p) => `<div class="pending-item">
+          <a class="pending-jump" data-goto-reply href="${replyHref(p)}" title="${(0, shared.esc)(p.summary)}">
+            <span class="pending-dot"></span><span class="pending-sum">${(0, shared.esc)(p.summary)}</span><span class="pending-time">${(0, shared.esc)(p.context)}</span>
+          </a>
+        </div>`);
+        const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${label}">
+          <div class="pending-group-title">${label}<span>${rows.length}</span></div>${rows.join("")}</section>` : "";
+        const pending = replies.length ? group("待你确认", pendRows) + group("待你回复", replyRows) : pendRows.join("");
+        listEl.innerHTML = pending + pinRows.join("");
+      }
+      listEl.hidden = false;
+    } else {
+      listEl.hidden = true;
+      listEl.innerHTML = "";
+      pendingListSig = "";
+    }
+    updateSuperJump();
+  }
+  async function dismissPending(id) {
+    if (!id || dismissedLocal.has(id)) return;
+    dismissedLocal.add(id);
+    if ((0, shared.superDraft)().reply?.entry === id) (0, shared.setReply)(null);
+    (0, shared.renderSide)();
+    if (shared.view === "collie") (0, shared.renderSuper)();
+    try {
+      await (0, shared.api)("/api/super/dismiss", { body: { id } });
+    } catch (err) {
+      dismissedLocal.delete(id);
+      (0, shared.renderSide)();
+      if (shared.view === "collie") (0, shared.renderSuper)();
+      (0, shared.toast)(err.message, "attn");
+    }
+  }
+
+  // Older chat, loaded a page at a time when you ask: the hub only sends the
+  // latest 200 lines. olderMore: whether there is more before that.
+});
