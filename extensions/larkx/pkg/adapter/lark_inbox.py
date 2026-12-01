@@ -424,16 +424,19 @@ class Inbox:
                 raise ValueError("只能在话题群发布话题")
             req.isThreadGroupTopic = True
             return
-        if mode not in ("quote", "create_topic", "comment"):
+        if mode not in ("", "quote", "create_topic", "comment"):
             raise ValueError("无效的飞书回复方式")
         raw = self.message(chat, mid)
         topic_mode = require_client(adapter).is_thread_chat(chat)
         root = raw_id(raw.get("rootId"))
+        M = adapter.U.L.entities.Message
+        in_topic = raw.get("threadMessageType") in (M.THREAD_ROOT_MESSAGE, M.THREAD_REPLY_MESSAGE)
+        if not mode:
+            mode = "comment" if topic_mode or (raw.get("chatType") != M.P2P and in_topic) else "quote"
         if mode == "create_topic":
-            M = adapter.U.L.entities.Message
             if topic_mode or raw.get("chatType") == M.P2P:
                 raise ValueError("请在普通群消息上创建话题")
-            if root or raw.get("threadMessageType") in (M.THREAD_ROOT_MESSAGE, M.THREAD_REPLY_MESSAGE):
+            if root or in_topic:
                 raise ValueError("该消息已属于话题，请进入话题发表评论")
         # PutMessage accepts message ids rather than the separately assigned thread id.
         req.rootId = root or mid
