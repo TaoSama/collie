@@ -37,12 +37,12 @@
 .event-delivery .delivery-receipt { margin-top: 2px; justify-content: flex-start; }
 
 .receipt-banner {
-  min-height: var(--chat-banner-height); margin-bottom: 6px;
+  height: var(--chat-banner-height); margin-bottom: 6px;
   background: var(--bg-2); border: var(--bw) solid var(--line);
 }
 .receipt-banner svg, .receipt-banner .btn { flex: none; }
 .receipt-banner svg { width: 13px; height: 13px; color: var(--t-icon); }
-.receipt-banner > span { min-width: 0; line-height: 1.25; overflow-wrap: anywhere; }
+.receipt-banner > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .receipt-banner b { color: var(--fg); font-weight: var(--fw-medium); }
 .receipt-banner .btn.small {
   height: calc(var(--chat-banner-height) - 2 * var(--bw));
