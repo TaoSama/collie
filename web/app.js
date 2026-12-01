@@ -7587,8 +7587,6 @@
     hereSeen = here?.id || "";
     if (here?.mark?.unread) setMark(here.key, { unread: false }).catch((err) => toast(err.message, "attn"));
   }
-  // Narrowed to a kind, the status groups show open.
-  const sideFoldable = () => !(sideView === "status" && sideKind);
   function renderSessions() {
     const all = sideRows().filter((r) => !isCollieArchived(r));
     readOnOpen(all);
@@ -7629,8 +7627,8 @@
       let shown = extAll || g.key === "pinned" ? ended : ended.slice(0, RECENT_N);
       const cur = view === "ext" && extCur && ended.find((r) => r.id === extCur && !shown.includes(r));
       if (cur) shown = [...shown, cur];
-      const fk = (g.project ? "p:" : "status:") + g.key, dflt = !g.project && g.key === "term";
-      const folded = sideFoldable() && (fk in sideFold ? sideFold[fk] : dflt);
+      const fk = (g.project ? "p:" : "status:") + g.key, dflt = !g.project && g.key === "term" && sideKind !== "term";
+      const folded = fk in sideFold ? sideFold[fk] : dflt;
       const busy = g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
       const count = busy ? `${busy} 个在跑` : g.rows.length || "";
       const empty = g.key === "going" && !g.rows.length
@@ -7854,7 +7852,6 @@
       // Re-rendered on every update: the open state lives here, not in the
       // DOM; only what differs from the default is kept.
       ev.preventDefault();
-      if (!sideFoldable()) return;
       const folded = det.open;
       if (folded === (det.dataset.dflt === "1")) delete sideFold[fold]; else sideFold[fold] = folded;
       store.set("sideFold", sideFold);
