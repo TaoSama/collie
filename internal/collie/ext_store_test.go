@@ -203,6 +203,7 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name, kind, topic     string
 		requestAge, turnAge   time.Duration
+		afterTimer            bool
 		replyTo, mode, footer string
 	}{
 		{name: "forward to DM", kind: "dm", turnAge: 2*time.Hour + 4*time.Minute, footer: "2小时4分"},
@@ -216,26 +217,34 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 		{name: "reply in a topic with no known query start", kind: chatGroup, topic: "333", replyTo: "333", footer: "—"},
 		{name: "reply to a specific topic message", kind: chatGroup, topic: "333", requestAge: 5 * time.Minute, replyTo: "222", footer: "5分"},
 		{name: "no known query start", kind: "dm", footer: "—"},
+		{name: "direct to self", kind: chatSelf, footer: "—"},
+		{name: "group result with an explicit reply after a timer", kind: chatGroup, requestAge: 5 * time.Minute, afterTimer: true, footer: "—"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := InboxConv{ID: "larkx:c1", Ext: larkxID, Chat: "c1", Kind: tc.kind}
 			c.setAsk(tc.topic, func(a *ConvAsk) {
-				a.AskMsg, a.AskAt = "111", time.Now().Add(-24*time.Hour)
+				a.AskMsg, a.AskAt, a.AskBy = "111", time.Now().Add(-24*time.Hour), "previous sender"
 			})
 			h.store.mu.Lock()
 			h.store.convs[c.ID] = &c
 			h.store.mu.Unlock()
 			thread := c.threadOf(tc.topic)
 			var re string
+			wantBy, wantKind := "—", extproto.KindAnswer
 			if tc.requestAge != 0 {
-				request := sp.Ingest(larkSource, thread, "owner", "question", "", routerName, "222")
+				request := sp.Ingest(larkSource, thread, "request sender", "question", "", routerName, "222")
 				sp.mu.Lock()
 				request.At = time.Now().Add(-tc.requestAge)
 				sp.mu.Unlock()
 				re = request.ID
+				wantBy = request.From
+			}
+			if tc.afterTimer {
+				sp.Ingest("timer", thread, "timer", "timer result requested", "", routerName, "timer1")
+				wantBy, wantKind = "—", extproto.KindResult
 			}
 			sp.mu.Lock()
-			sp.st.Settings.ExtFooter = "Elapsed {elapsed}"
+			sp.st.Settings.ExtFooter = "Elapsed {elapsed} by {by}"
 			sp.routerAskedAt = time.Time{}
 			if tc.turnAge != 0 {
 				sp.routerAskedAt = time.Now().Add(-tc.turnAge)
@@ -253,8 +262,9 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 				t.Fatalf("reply status %d: %s (%v)", rec.Code, rec.Body, err)
 			}
 			o := h.store.out(response.Sent)
-			if o == nil || o.ReplyTo != tc.replyTo || o.ReplyMode != tc.mode || o.Footer != "Elapsed "+tc.footer {
-				t.Fatalf("outbox = %+v, want reply_to %q, mode %q and elapsed %q", o, tc.replyTo, tc.mode, tc.footer)
+			wantFooter := "Elapsed " + tc.footer + " by " + wantBy
+			if o == nil || o.Kind != wantKind || o.ReplyTo != tc.replyTo || o.ReplyMode != tc.mode || o.Footer != wantFooter {
+				t.Fatalf("outbox = %+v, want kind %q, reply_to %q, mode %q and footer %q", o, wantKind, tc.replyTo, tc.mode, wantFooter)
 			}
 		})
 	}

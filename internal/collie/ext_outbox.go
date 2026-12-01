@@ -110,11 +110,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	topic := topicOf(thread)
 	ask := conv.askOf(topic)
-	larkxDM := conv.Ext == larkxID && conv.Kind == "dm"
-	if larkxDM {
-		// A direct send has no request in the destination unless one is specified.
-		ask = ConvAsk{}
-	} else if conv.Ext == larkxID && conv.Kind == chatGroup && trig == "" {
+	if conv.Ext == larkxID {
 		ask = ConvAsk{AskMsg: topic}
 	}
 	var anchorErr error
@@ -136,7 +132,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			ask.AskMsg, ask.AskAt = t.Ref, t.At
-			if larkxDM {
+			if conv.Ext == larkxID {
 				ask.AskBy = t.From
 			}
 		}
@@ -216,7 +212,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	if larkxDM && o.ReplyTo != "" {
+	if conv.Ext == larkxID && conv.Kind == "dm" && o.ReplyTo != "" {
 		o.ReplyMode = "quote"
 	}
 	if err := h.store.putOut(o); err != nil {
