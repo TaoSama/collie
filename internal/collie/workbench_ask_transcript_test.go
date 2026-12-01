@@ -37,6 +37,7 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 	writeAssistant(0, "early normal answer")
 	privatePrompt := sp.wbAskDeliveryPrompt(&Trigger{ID: "t24", Source: wbAskSource, At: time.Now()}, "private question and summary", wbAskTestRef, false)
 	writeUser(privatePrompt)
+	log.WriteString(`{"type":"user","isCompactSummary":true,"message":{"content":"private compaction summary"}}` + "\n")
 	// More than one read window and message page, split well after the marker.
 	for i := range 170 {
 		writeAssistant(i+1, "private answer "+strings.Repeat("x", 26<<10))
@@ -45,6 +46,7 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 	quoted := "Show me how to recognize this quoted example:\n" + strings.NewReplacer(wbAskTestRef, wbAskReplyPrefix+"EXAMPLEREFERENCEEXAMPLEREF", "private question and summary", "example question").Replace(privatePrompt)
 	writeUser(quoted)
 	writeAssistant(171, "quoted example answer")
+	log.WriteString(`{"type":"user","isCompactSummary":true,"message":{"content":[{"type":"text","text":"private later summary"}]}}` + "\n")
 	for i := range 90 {
 		writeUser(fmt.Sprintf("later normal prompt %d", i))
 		writeAssistant(172+i, fmt.Sprintf("later normal answer %d", i))
@@ -60,7 +62,7 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("read %s: %d: %s", query, w.Code, w.Body.String())
 		}
-		for _, text := range []string{wbAskTestRef, "private question and summary", "private answer"} {
+		for _, text := range []string{wbAskTestRef, "private question and summary", "private answer", "private compaction summary", "private later summary"} {
 			if strings.Contains(w.Body.String(), text) {
 				t.Fatalf("read %s exposed %q", query, text)
 			}
@@ -127,8 +129,9 @@ func TestWorkbenchAskTranscriptPatchesKeepPublicContinuity(t *testing.T) {
 	sync.patch(tr)
 	ask := sp.wbAskDeliveryPrompt(&Trigger{ID: "t17", Source: wbAskSource, At: time.Now()}, "private body", wbAskTestRef, true)
 	addUser(ask)
+	tr.line([]byte(`{"type":"user","isCompactSummary":true,"message":{"content":"private compaction summary"}}`))
 	tr.line([]byte(`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"private answer"}]}}`))
-	if !tr.wbTurn || len(tr.view()) != 3 || sync.patch(tr) != nil {
+	if !tr.wbTurn || len(tr.view()) != 4 || sync.patch(tr) != nil {
 		t.Fatal("private turn should remain available for delivery read-back without emitting an SSE patch")
 	}
 	addUser("normal prompt after private")
@@ -137,6 +140,55 @@ func TestWorkbenchAskTranscriptPatchesKeepPublicContinuity(t *testing.T) {
 	}
 	if tr.wbTurn {
 		t.Fatal("normal turn should restore terminal-derived live details")
+	}
+}
+
+func TestWorkbenchAskCodexCompactionKeepsTurnPrivate(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	ask := sp.wbAskDeliveryPrompt(&Trigger{ID: "t39", Source: wbAskSource, At: time.Now()}, "private question", wbAskTestRef, false)
+	tr := newTranscript("", "codex")
+	user := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":%q}]}}`
+	for _, line := range []string{
+		fmt.Sprintf(user, ask),
+		`{"type":"compacted","payload":{"message":"private checkpoint","replacement_history":[{"type":"message","role":"user","content":[{"text":"private replacement"}]}]}}`,
+		`{"type":"event_msg","payload":{"type":"context_compacted"}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"private synthetic"}]},"metadata":{"compaction_output":true}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"private continuation"}]}}`,
+		fmt.Sprintf(user, "public question"),
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"private later compaction"}]},"metadata":{"compaction_output":true}}`,
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"public answer"}]}}`,
+	} {
+		tr.line([]byte(line))
+	}
+	page, _ := tr.publicPage()
+	if len(page.Messages) != 2 || page.Messages[0].Text != "public question" || page.Messages[1].Text != "public answer" {
+		t.Fatalf("Codex public transcript = %+v", page.Messages)
+	}
+}
+
+func TestWorkbenchAskLongTranscriptBoundsTailRead(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "one-long-turn.jsonl")
+	var lines strings.Builder
+	lines.WriteString(`{"type":"user","message":{"content":"initial prompt"}}` + "\n")
+	for i := range 75 {
+		fmt.Fprintf(&lines, `{"type":"assistant","message":{"id":"m%d","content":[{"type":"text","text":%q}]}}`+"\n", i, strings.Repeat("x", 28<<10))
+	}
+	if err := os.WriteFile(path, []byte(lines.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, ordinary := range []bool{true, false} {
+		tr := newTranscript(path, "claude")
+		tr.ordinary = ordinary
+		if err := tr.load(t.Context(), nil, true); err != nil {
+			t.Fatal(err)
+		}
+		if tr.began == 0 {
+			t.Fatalf("tail reader consumed the full log (ordinary=%v)", ordinary)
+		}
+		page, _ := tr.publicPage()
+		if ordinary && len(page.Messages) < maxMessages/2 || !ordinary && len(page.Messages) != 0 || page.Earlier == 0 {
+			t.Fatalf("unexpected leading fragment (ordinary=%v, visible=%d, earlier=%d)", ordinary, len(page.Messages), page.Earlier)
+		}
 	}
 }
 
@@ -172,6 +224,7 @@ func TestWorkbenchAskNodeRouterUsesOnlyStructuredChat(t *testing.T) {
 	t.Setenv("COLLIE_HOME", t.TempDir())
 	s, f, pane := chatServer(t, 0, "claude")
 	s.node = true
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	a := f.panes[pane]
 	a.cwd = nodeRouterDir()
 	a.status = "working"
@@ -197,13 +250,43 @@ func TestWorkbenchAskNodeRouterUsesOnlyStructuredChat(t *testing.T) {
 			t.Fatalf("Router %q latest reply = %d %s", kind, last.Code, last.Body)
 		}
 	}
-	a.cwd = nodeRouterDir() + "-other"
 	a.kind = "claude"
+	a.status = "blocked"
+	a.screen = testDialog
+	a.log = filepath.Join(claudeRoot(s.home), "projects", "router", "known-turn.jsonl")
+	if err := os.MkdirAll(filepath.Dir(a.log), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(a.log, []byte(`{"type":"user","message":{"content":"public Router prompt"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if body := get("chat", 150*time.Millisecond).Body.String(); !strings.Contains(body, `"approval":`) || !strings.Contains(body, "public Router prompt") {
+		t.Fatalf("public Router turn lost its approval card: %s", body)
+	}
+	if last := get("last", time.Second); last.Code != http.StatusOK || !strings.Contains(last.Body.String(), "unique node terminal progress") {
+		t.Fatalf("public Router turn lost its latest-message fallback = %d %s", last.Code, last.Body)
+	}
+	a.cwd = nodeRouterDir() + "-other"
+	a.status = "working"
+	a.screen = "unique node terminal details"
+	a.log = ""
 	if body := get("chat", 150*time.Millisecond).Body.String(); !strings.Contains(body, "unique node terminal details") || !strings.Contains(body, "unique node terminal progress") {
 		t.Fatalf("ordinary Node pane lost its terminal fallback: %s", body)
 	}
 	if last := get("last", time.Second); last.Code != http.StatusOK || !strings.Contains(last.Body.String(), "unique node terminal progress") {
 		t.Fatalf("ordinary Node pane latest reply = %d %s", last.Code, last.Body)
+	}
+}
+
+func TestWorkbenchAskPaneAskDoesNotReadPrivateTerminal(t *testing.T) {
+	const id = "router:p1"
+	s := &Server{sup: &Super{privateAskPane: id}}
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/panes/"+id+"/ask", nil)
+	req.SetPathValue("id", id)
+	s.paneAsk(w, req)
+	if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != `{"asking":false}` {
+		t.Fatalf("private Router dialog = %d %s", w.Code, w.Body)
 	}
 }
 

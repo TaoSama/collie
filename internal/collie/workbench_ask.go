@@ -47,6 +47,7 @@ type wbAskView struct {
 	Question    string       `json:"question"`
 	State       string       `json:"state"`
 	DeliveredAt *time.Time   `json:"delivered_at,omitempty"`
+	WaitedMS    int64        `json:"waited_ms,omitempty"`
 	Replies     []wbAskReply `json:"replies"`
 	Next        int64        `json:"next"`
 }
@@ -260,6 +261,9 @@ func (s *Server) readWBAsk(owner [32]byte, id string, after int64) (wbAskView, e
 	view.State, view.DeliveredAt, err = sp.wbAskStateLocked(trigger, machines)
 	if err != nil {
 		return wbAskView{}, err
+	}
+	if view.DeliveredAt != nil {
+		view.WaitedMS = max(0, time.Since(*view.DeliveredAt).Milliseconds())
 	}
 	rows, err := sp.db.Query(`SELECT seq, at, text FROM wb_ask_replies WHERE ask_id=? AND seq>? ORDER BY seq`, id, after)
 	if err != nil {

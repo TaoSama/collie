@@ -70,7 +70,7 @@
   color: var(--wb-accent-ink);
 }
 .wb-assistant-sent { margin-top: 12px; padding-top: 12px; border-top: var(--bw) solid var(--line); }
-#wb-assistant-turns, .wb-ask-turn, .wb-ask-replies { display: grid; gap: 12px; }
+#wb-assistant-turns, .wb-ask-turn { display: grid; gap: 12px; }
 #wb-assistant-turns { margin-block-end: 12px; }
 .wb-ask-turn .mine { display: flex; justify-content: flex-end; }
 .wb-ask-status .msg.assistant { color: var(--t-meta); }

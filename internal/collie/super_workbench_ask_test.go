@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -48,14 +49,13 @@ func TestWBAskRouterDelivery(t *testing.T) {
 		t.Fatal("private turn inherited an ordinary error scan")
 	}
 
-	// A stale idle result or a wedged private turn cannot put pane errors
-	// into the public timeline or prompt Collie to carry on out of context.
+	// A stale idle result cannot put private pane errors into the public
+	// timeline or arm the ordinary provider retry.
 	before := len(f.calls)
 	sp.routerAskedAt = time.Now().Add(-time.Minute)
 	sp.routerSettled(t.Context(), pane)
-	sp.watchRouter(t.Context(), map[string]liveAgent{routerName: {Pane: pane, Status: "working"}}, time.Minute)
 	if len(f.calls) != before || len(sp.st.Entries) != 0 {
-		t.Fatal("generic error or stall checker inspected a private turn")
+		t.Fatal("generic error checker inspected a private turn")
 	}
 	restarted := &Super{db: sp.db}
 	if err := restarted.loadPrivateAskPane(); err != nil || restarted.privateAskPane != pane {
@@ -68,6 +68,53 @@ func TestWBAskRouterDelivery(t *testing.T) {
 	}
 	if err := restarted.loadPrivateAskPane(); err != nil || restarted.privateAskPane != "" {
 		t.Fatalf("released private Router turn remained durable: %q, %v", restarted.privateAskPane, err)
+	}
+}
+
+func TestWBAskRouterStallLetsChatThrough(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("wb-ask-stall", "router", routerName, "claude", sp.routerCwd(""))
+	router := f.panes[pane]
+	router.sim = true
+	router.onKeys = func(keys []string) {
+		if slices.Equal(keys, []string{"esc"}) {
+			router.status = "idle"
+		}
+	}
+	const secret = "私有问题与模块摘要"
+	ack, err := sp.s.createWBAsk([32]byte{}, wbAskRequest{ClientID: "stuck", Question: secret}, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := sp.st.trigger(ack.Trigger)
+	sp.deliver(t.Context(), routerName, []*Trigger{ask})
+	if len(router.said) != 1 || router.status != "working" {
+		t.Fatal("private turn did not start")
+	}
+	chat := sp.Ingest("chat", mainThread, "you", "继续普通对话", "", routerName, "")
+	sp.lastScreen[routerName] = screenMark{
+		hash: progressHash(router.simScreen()), since: time.Now().Add(-time.Hour),
+	}
+
+	sp.tick(t.Context())
+	if !slices.Equal(router.sentKeys, []string{"esc"}) || len(router.said) != 1 ||
+		chat.Status != "queued" || sp.privateAskPane != pane || !sp.routerAskedAt.IsZero() {
+		t.Fatal("private stall should interrupt without a prompt or clearing its privacy marker")
+	}
+	if len(sp.st.Entries) != 1 {
+		t.Fatalf("expected one ordinary event after the interrupt, got %d", len(sp.st.Entries))
+	}
+	e := sp.st.Entries[0]
+	if e.Role != "event" || e.Thread != mainThread || !strings.Contains(e.Text, "已自动打断") ||
+		strings.Contains(e.Text, secret) || strings.Contains(e.Text, wbAskReplyPrefix) {
+		t.Fatal("the timeline must show a generic stall event")
+	}
+
+	sp.tick(t.Context())
+	if len(router.said) != 2 || !strings.Contains(router.said[1], chat.Text) ||
+		chat.Status != "delivered" || sp.privateAskPane != "" {
+		t.Fatal("queued chat did not resume after the private turn interrupted")
 	}
 }
 

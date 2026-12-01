@@ -32,6 +32,9 @@ type transcript struct {
 	asked          time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
 	wbTurn         bool       // a private Workbench turn or leading rows without a user boundary
+	wbBoundary     bool       // the start of the current turn was parsed
+	wbSeen         bool       // this log has included a private Workbench turn
+	ordinary       bool       // the pane is known to be outside the managed Router folder
 	visibleOlder   []*Message // a private turn can push public messages out of the raw view
 	visibleDropped int        // public messages trimmed from visibleOlder
 }
@@ -105,6 +108,12 @@ func newTranscript(path, format string) *transcript {
 	return &transcript{path: path, format: format, tools: map[string]*Message{}}
 }
 
+func (t *transcript) reset() {
+	ordinary := t.ordinary
+	*t = *newTranscript(t.path, t.format)
+	t.ordinary = ordinary
+}
+
 func clip(s string, n int) string {
 	s = strings.TrimSpace(s)
 	if len(s) <= n {
@@ -145,7 +154,7 @@ func (t *transcript) update() bool {
 	generation := transcriptGeneration(t.path, f, fi)
 	replaced := t.generation != "" && t.generation != generation || fi.Size() < t.offset
 	if replaced {
-		*t = *newTranscript(t.path, t.format)
+		t.reset()
 	}
 	t.generation = generation
 	if !replaced && fi.Size() == t.offset {
@@ -164,7 +173,7 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		t.offset += int64(len(skip))
 		t.partial = false
 		t.began = t.offset
-		t.wbTurn = true
+		t.wbTurn = !t.ordinary
 	}
 	changed := false
 	for t.limit == 0 || t.offset < t.limit {
@@ -198,15 +207,14 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 // 40 MB Claude session otherwise takes most of a second to open.
 func (t *transcript) openTailFile(f *os.File, size int64) {
 	for win := int64(1 << 20); ; win *= 4 {
-		*t = *newTranscript(t.path, t.format)
+		t.reset()
 		if win >= size {
 			t.updateFile(f, size)
 			return
 		}
 		t.offset, t.partial = size-win, true
 		t.updateFile(f, size)
-		page, _ := t.publicPage()
-		if len(page.Messages) >= maxMessages/2 {
+		if len(t.msgs) >= maxMessages/2 {
 			return
 		}
 	}
@@ -268,10 +276,16 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 }
 
 func (t *transcript) add(m *Message) {
-	if m.Kind == "user" {
+	if m.Kind == "user" && !m.compact {
 		t.wbTurn = isWBAskPrompt(m.Text)
+		t.wbBoundary = true
+		t.wbSeen = t.wbSeen || t.wbTurn
 	}
-	m.at, m.wbHidden = t.lineAt, t.wbTurn
+	if m.compact && !t.wbBoundary && !t.ordinary {
+		t.wbTurn = true
+	}
+	m.at = t.lineAt
+	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
 }
 
@@ -312,7 +326,7 @@ func (t *transcript) earlierCursor() int64 {
 
 // earlierFile returns the last want messages before the byte cursor. It reads
 // past the cursor so a tool call immediately before it can get its output.
-func earlierFile(f *os.File, format string, size, before int64, want int) ([]*Message, int64) {
+func earlierFile(f *os.File, format string, size, before int64, want int, ordinary bool) ([]*Message, int64) {
 	before = min(before, size)
 	if before <= 0 {
 		return nil, 0
@@ -320,6 +334,7 @@ func earlierFile(f *os.File, format string, size, before int64, want int) ([]*Me
 	end := before + min(size-before, 1<<20)
 	for win := int64(4 << 20); ; win *= 4 {
 		t := newTranscript("", format)
+		t.ordinary = ordinary
 		if start := before - win; start > 0 {
 			t.offset, t.partial = start, true
 		}
@@ -386,7 +401,7 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 	return nil
 }
 
-func readEarlier(ctx context.Context, path, format string, before int64, want int) ([]*Message, int64, error) {
+func readEarlier(ctx context.Context, path, format string, before int64, want int, ordinary bool) ([]*Message, int64, error) {
 	if before <= 0 {
 		return nil, 0, nil
 	}
@@ -399,6 +414,6 @@ func readEarlier(ctx context.Context, path, format string, before int64, want in
 	if err != nil {
 		return nil, 0, err
 	}
-	msgs, cursor := earlierFile(f, format, fi.Size(), before, want)
+	msgs, cursor := earlierFile(f, format, fi.Size(), before, want, ordinary)
 	return msgs, cursor, nil
 }

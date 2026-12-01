@@ -60,7 +60,7 @@ test("workbench answers use explicit private submission and append late, safe re
   const starts = [], reads = [];
   const delivered = "2026-12-01T00:00:00Z";
   const questions = new Map([["qa", "问题 A"], ["qb", "问题 B"]]);
-  const states = new Map([["qa", { state: "delivered", delivered_at: delivered, replies: [], next: 0 }],
+  const states = new Map([["qa", { state: "delivered", delivered_at: delivered, waited_ms: 89_999, replies: [], next: 0 }],
     ["qb", { state: "offline", replies: [], next: 0 }]]);
   const ui = harness(async (path, { body, signal }) => {
     if (body) {
@@ -88,15 +88,20 @@ test("workbench answers use explicit private submission and append late, safe re
   assert.match(a.innerHTML, /class="say wb-ask-status" role="status"><span class="avatar"><img src="icon\.svg"/);
   assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Collie，等待回答…");
   assert.equal(b.querySelector(".wb-ask-status .msg.assistant").textContent, "Collie 当前离线，已排队");
-  await ui.poll(90_000);
+  await ui.poll(24 * 60 * 60 * 1000);
+  assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "已交给 Collie，等待回答…");
+  states.get("qa").waited_ms = 90_000;
+  await ui.poll();
   assert.equal(a.querySelector(".wb-ask-status .msg.assistant").textContent, "暂未收到回复");
   assert.match(b.querySelector(".wb-ask-status .msg.assistant").textContent, /离线/);
-  states.set("qa", { state: "delivered", delivered_at: delivered, next: 2, replies: [
+  states.set("qa", { state: "delivered", delivered_at: delivered, waited_ms: 90_000, next: 2, replies: [
     { seq: 2, text: "**第二条** ![外部图](https://example.invalid/a.png)" },
     { seq: 1, text: "第一条\n\n```js\n<script>x</script>\n```" },
   ] });
   await ui.poll();
   const replies = a.querySelector(".wb-ask-replies");
+  assert.match(replies.html[0], /^<div class="say"><span class="avatar"><img /);
+  assert.match(replies.html[1], /^<div class="say cont"><span class="avatar"><\/span>/);
   assert.match(replies.html[0], /第一条[\s\S]*&lt;script&gt;x/);
   assert.match(replies.html[1], /<strong>第二条<\/strong> 外部图/);
   assert.doesNotMatch(replies.html[1], /example\.invalid|\.msg-acts/);
@@ -108,6 +113,27 @@ test("workbench answers use explicit private submission and append late, safe re
   life.abort();
   assert.equal(ui.timers.size, 0);
   assert.equal(ui.turnNodes().length, 0);
+});
+
+test("workbench answers explain failed delivery, unknown delivery, offline, and read failure", async () => {
+  const storage = new Map([[storageKey, '[["books",["failed","unknown","offline","read"]]]']]);
+  const states = { failed: "failed", unknown: "unknown", offline: "offline", read: "queued" };
+  let readFails = true;
+  const ui = harness(async (path) => {
+    const [, id] = /\/asks\/(\w+)\?after=\d+$/.exec(path);
+    if (id === "read" && readFails) throw Object.assign(new Error("unavailable"), { status: 503 });
+    return { question: id, state: states[id], replies: [], next: 0 };
+  }, storage);
+  const life = new AbortController();
+  ui.answers.open("books", life.signal);
+  await settle();
+  const labels = () => ui.turnNodes().map((turn) => turn.querySelector(".wb-ask-status .msg.assistant").textContent);
+  assert.deepEqual(labels(), ["发送失败", "发送结果未确认", "Collie 当前离线，已排队", "暂时无法读取回复…"]);
+  assert.equal(ui.timers.size, 3);
+  readFails = false;
+  await ui.poll();
+  assert.equal(labels()[3], "已排队，等待 Collie 回答…");
+  life.abort();
 });
 
 test("workbench answers cancel stale reads and clear unauthorized or signed-out references", async () => {

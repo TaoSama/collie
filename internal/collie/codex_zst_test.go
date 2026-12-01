@@ -244,8 +244,8 @@ func TestCodexOversizedReplayMatchesPlainPages(t *testing.T) {
 		t.Fatal("compressed snapshot differs from plain JSONL")
 	}
 	for cursor := got.earlierCursor(); cursor > 0; {
-		msgs, next := earlierFile(f, "codex", fi.Size(), cursor, earlierPage)
-		expected, expectedNext, err := readEarlier(context.Background(), plain, "codex", cursor, earlierPage)
+		msgs, next := earlierFile(f, "codex", fi.Size(), cursor, earlierPage, true)
+		expected, expectedNext, err := readEarlier(context.Background(), plain, "codex", cursor, earlierPage, true)
 		must(t, err)
 		if !reflect.DeepEqual(msgs, expected) || next != expectedNext || next >= cursor {
 			t.Fatalf("page before %d differs from plain JSONL", cursor)
@@ -322,7 +322,7 @@ func TestEarlierPageUsesCompressedSourceGeneration(t *testing.T) {
 	must(t, tr.load(t.Context(), nil, true))
 	req := httptest.NewRequest("GET", "/?generation="+tr.generation, nil)
 	w := httptest.NewRecorder()
-	writeEarlier(w, req, path, "codex", int64(strings.LastIndex(zstRollout, "\n")))
+	writeEarlier(w, req, path, "codex", int64(strings.LastIndex(zstRollout, "\n")), true)
 	var page transcriptPage
 	must(t, json.Unmarshal(w.Body.Bytes(), &page))
 	if w.Code != 200 || page.Generation == "" || page.Generation != tr.generation || len(page.Messages) == 0 {

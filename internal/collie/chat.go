@@ -32,6 +32,7 @@ type Message struct {
 	TurnMS   int64 `json:"turn_ms,omitempty"`
 	at       int64 // where in the log its line starts
 	wbHidden bool  // private Workbench turn or unknown leading fragment of a log
+	compact  bool  // synthetic context summary, not a new user turn
 }
 
 // line parses one complete log line.
@@ -117,12 +118,13 @@ func textOf(raw json.RawMessage) string {
 
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
-		Type       string `json:"type"`
-		Subtype    string `json:"subtype"`
-		DurationMS int64  `json:"durationMs"`
-		IsMeta     bool   `json:"isMeta"`
-		Sidechain  bool   `json:"isSidechain"`
-		Message    struct {
+		Type             string `json:"type"`
+		Subtype          string `json:"subtype"`
+		DurationMS       int64  `json:"durationMs"`
+		IsMeta           bool   `json:"isMeta"`
+		Sidechain        bool   `json:"isSidechain"`
+		IsCompactSummary bool   `json:"isCompactSummary"`
+		Message          struct {
 			ID      string          `json:"id"`
 			Content json.RawMessage `json:"content"`
 		} `json:"message"`
@@ -165,6 +167,14 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return true
 	}
 	if len(e.Message.Content) == 0 {
+		return false
+	}
+	if e.Type == "user" && e.IsCompactSummary {
+		if text := textOf(e.Message.Content); !noise(text) {
+			t.add(&Message{Kind: "user", Text: text, compact: true})
+			t.lastID = ""
+			return true
+		}
 		return false
 	}
 	if e.IsMeta {
@@ -272,7 +282,10 @@ func (t *transcript) claudeLine(line []byte) bool {
 
 func (t *transcript) codexLine(line []byte) bool {
 	var e struct {
-		Type    string `json:"type"`
+		Type     string `json:"type"`
+		Metadata struct {
+			CompactionOutput bool `json:"compaction_output"`
+		} `json:"metadata"`
 		Payload struct {
 			Type       string          `json:"type"`
 			Role       string          `json:"role"`
@@ -315,14 +328,14 @@ func (t *transcript) codexLine(line []byte) bool {
 		if len(parts) == 0 {
 			return false
 		}
-		t.add(&Message{Kind: p.Role, Text: strings.Join(parts, "\n\n")})
+		t.add(&Message{Kind: p.Role, Text: strings.Join(parts, "\n\n"), compact: e.Metadata.CompactionOutput})
 		return true
 	case "function_call", "custom_tool_call", "local_shell_call":
 		args := p.Arguments
 		if len(args) == 0 {
 			args = p.Input
 		}
-		m := &Message{Kind: "tool", Name: p.Name, Input: toolSummary(p.Name, args)}
+		m := &Message{Kind: "tool", Name: p.Name, Input: toolSummary(p.Name, args), compact: e.Metadata.CompactionOutput}
 		if m.Name == "" {
 			m.Name = "shell"
 		}
@@ -475,6 +488,8 @@ type agentDetail struct {
 // transcriptFor resolves (and caches) the transcript for the agent in a pane.
 func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string]*transcript) *transcript {
 	kind := deref(a.Agent)
+	cwd := deref(a.Cwd)
+	ordinary := cwd != "" && !s.isWorkbenchRouterDir(cwd)
 	sessKind, value := "", ""
 	if a.Session != nil {
 		sessKind, value = a.Session.Kind, a.Session.Value
@@ -482,7 +497,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 	if kind == "agy" {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		path, _ := s.agyPaneSession(ctx, pane, deref(a.Cwd), sessKind, value)
+		path, _ := s.agyPaneSession(ctx, pane, cwd, sessKind, value)
 		ck := key + "|agy"
 		path = transcriptPath(path, kind)
 		if path == "" {
@@ -493,11 +508,12 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 			return tr
 		}
 		tr := newTranscript(path, kind)
+		tr.ordinary = ordinary
 		cache[ck] = tr
 		return tr
 	}
 	if kind == "codex" && value == "" {
-		value = s.codexIDByTitle(cmp.Or(a.TerminalTitleStripped, a.TerminalTitle), deref(a.Cwd))
+		value = s.codexIDByTitle(cmp.Or(a.TerminalTitleStripped, a.TerminalTitle), cwd)
 	}
 	ck := key + "|" + kind + "|" + sessKind + ":" + value
 	if tr := cache[ck]; tr != nil {
@@ -505,11 +521,12 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 			return tr
 		}
 	}
-	path, format := s.findTranscript(kind, sessKind, value, pane, deref(a.Cwd))
+	path, format := s.findTranscript(kind, sessKind, value, pane, cwd)
 	if path == "" {
 		return nil
 	}
 	tr := newTranscript(path, format)
+	tr.ordinary = ordinary
 	cache[ck] = tr
 	return tr
 }
@@ -985,10 +1002,9 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Router terminal scrollback can contain private Workbench prompts before
-		// its transcript is ready. Its structured view only uses parsed rows.
 		routerPane = routerPane || s.isWorkbenchRouterDir(cwd)
-		private := routerPane || s.privateWorkbenchPane(id) || cwd == "" && (s.node || s.sup != nil)
+		private := s.privateWorkbenchPane(id)
+		needBoundary := routerPane || cwd == "" && (s.node || s.sup != nil)
 		var nextTr *transcript
 		if err == nil && kind != "" {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
@@ -1024,7 +1040,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-		} else if !private {
+		} else if !private && !needBoundary {
 			// No transcript (plain shell, unknown agent): fall back to the terminal log.
 			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog && !s.privateWorkbenchPane(id) {
 				lastLog = res.Text
@@ -1037,7 +1053,8 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 
 		// Live card: progress while working, the question while blocked.
 		live := map[string]any{"status": status}
-		if private || tr != nil && tr.wbTurn {
+		// Wait for evidence of a public Router turn before showing terminal details.
+		if private || tr != nil && tr.wbTurn || needBoundary && (tr == nil || !tr.wbBoundary) {
 			lastAsk = nil
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
@@ -1097,6 +1114,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	screen := r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
 	var cwd string
+	knownPublic := false
 	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
 		cwd = deref(info.Agent.Cwd)
 		if info.Agent.Session == nil {
@@ -1120,6 +1138,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 404, map[string]any{"error": "no transcript"})
 				return
 			}
+			knownPublic = tr.wbBoundary
 		}
 	}
 	if !screen {
@@ -1134,7 +1153,7 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		cwd = deref(pane.Cwd)
 	}
-	if s.isWorkbenchRouterDir(cwd) || cwd == "" && (s.node || s.sup != nil) {
+	if !knownPublic && (s.isWorkbenchRouterDir(cwd) || cwd == "" && (s.node || s.sup != nil)) {
 		writeJSON(w, 404, map[string]any{"error": "no transcript"})
 		return
 	}
@@ -1151,6 +1170,10 @@ const paneAskRoute = "GET /api/panes/{id}/ask"
 // Collie's conversation without opening the pane.
 func (s *Server) paneAsk(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
+	if s.privateWorkbenchPane(id) {
+		writeJSON(w, 200, map[string]any{"asking": false})
+		return
+	}
 	text, err := s.herdr.ReadAsk(r.Context(), id)
 	if s.privateWorkbenchPane(id) {
 		writeJSON(w, 200, map[string]any{"asking": false})

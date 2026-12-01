@@ -87,7 +87,7 @@ func (sp *Super) wbAskDeliveryPrompt(t *Trigger, question, ref string, fresh boo
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "[collie] 1 new event\n\n#%s · %s · %s\n", t.ID, t.Source, t.At.Format("15:04"))
-	fmt.Fprintf(&b, "Private Workbench question. Send each answer with `collie reply --re %s` and its text on stdin. Keep the question, its source data, and any answers in this turn. Do not use ordinary replies, send this content externally, delegate it, or save it to memory.\n\n", ref)
+	fmt.Fprintf(&b, "%s%s` and its text on stdin. Keep the question, its source data, and any answers in this turn. Do not use ordinary replies, send this content externally, delegate it, or save it to memory.\n\n", wbAskPromptIntro, ref)
 	b.WriteString(indent(strings.TrimSpace(question), "  "))
 	b.WriteByte('\n')
 	return b.String()

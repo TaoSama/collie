@@ -283,7 +283,7 @@ func TestEarlierMessagesWalkBack(t *testing.T) {
 		if pages > 100 {
 			t.Fatal("never reached the top")
 		}
-		msgs, next, err := readEarlier(context.Background(), p, "claude", cursor, earlierPage)
+		msgs, next, err := readEarlier(context.Background(), p, "claude", cursor, earlierPage, true)
 		must(t, err)
 		if len(msgs) == 0 || next >= cursor {
 			t.Fatalf("page %d: %d msgs, cursor %d → %d", pages, len(msgs), cursor, next)

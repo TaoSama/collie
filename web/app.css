@@ -924,7 +924,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .avatar { width: 26px; height: 26px; border-radius: calc(8px * var(--round)); border: var(--bw) solid var(--line); display: grid; place-items: center; background: var(--bg); margin-top: 2px; }
 .avatar img { width: 20px; height: 20px; }
 
-.thread > .say.cont { margin-top: 10px; }
+:is(.thread, .wb-ask-replies) > .say.cont { margin-top: 10px; }
 .say.cont .avatar { border-color: transparent; background: none; }
 
 /* system events in the super-agent conversation: one quiet row each,

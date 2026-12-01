@@ -1147,14 +1147,15 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p.startsWith("/api/wb/asks/") && method === "GET") {
       const ask = wbAsks.get(decodeURIComponent(p.slice("/api/wb/asks/".length)));
       if (!ask) return json({ error: "找不到这个问题" }, 404);
-      const delivered = Date.now() - ask.at >= 700;
-      const answered = Date.now() - ask.at >= 2500;
+      const age = Date.now() - ask.at;
+      const delivered = age >= 700;
+      const answered = age >= 2500;
       const replies = answered && Number(q.get("after") || 0) < 1 ? [
         { id: ask.id + "-1", seq: 1, at: new Date(ask.at + 2500).toISOString(), text: ask.answer },
       ] : [];
       return json({
         id: ask.id, question: ask.question, state: delivered ? "delivered" : "queued",
-        ...(delivered ? { delivered_at: new Date(ask.at + 700).toISOString() } : {}),
+        ...(delivered ? { delivered_at: new Date(ask.at + 700).toISOString(), waited_ms: age - 700 } : {}),
         replies, next: answered ? 1 : 0,
       });
     }

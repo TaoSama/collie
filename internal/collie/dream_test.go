@@ -27,9 +27,11 @@ func TestDreamInputOmitsPrivateWorkbenchTurn(t *testing.T) {
 {"type":"user","message":{"content":%q}}
 {"type":"assistant","message":{"id":"m2","content":[{"type":"text","text":"private answer one"},{"type":"tool_use","id":"call-private","name":"Bash","input":{"command":"private command"}}]}}
 {"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-private","content":"private tool output"}]}}
+{"type":"user","isCompactSummary":true,"message":{"content":"private compaction summary"}}
 {"type":"assistant","message":{"id":"m3","content":[{"type":"text","text":"private answer two"}]}}
 {"type":"user","message":{"content":"ordinary question after"}}
 {"type":"assistant","message":{"id":"m4","content":[{"type":"text","text":"ordinary answer after"}]}}
+{"type":"user","isCompactSummary":true,"message":{"content":[{"type":"text","text":"private later compaction"}]}}
 `, ask)
 	if err := os.WriteFile(filepath.Join(project, session+".jsonl"), []byte(log), 0o600); err != nil {
 		t.Fatal(err)
@@ -57,7 +59,7 @@ func TestDreamInputOmitsPrivateWorkbenchTurn(t *testing.T) {
 			t.Errorf("normal turn missing %q:\n%s", text, got)
 		}
 	}
-	for _, text := range []string{"private question", "private snapshot", "private answer", "private command", "private tool output", wbAskTestRef} {
+	for _, text := range []string{"private question", "private snapshot", "private answer", "private command", "private tool output", "private compaction", "private later compaction", wbAskTestRef} {
 		if strings.Contains(got, text) {
 			t.Errorf("private turn leaked %q:\n%s", text, got)
 		}

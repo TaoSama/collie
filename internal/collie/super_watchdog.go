@@ -53,13 +53,12 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 
 // watchRouter catches Collie itself hanging mid-turn (a stream that never
 // ends, a tool that never returns): nothing but the timer moves on its screen.
-// The first time it interrupts and tells Collie to carry on; if that turn
-// hangs again, it tells the human instead of looping.
+// A private turn gets a bare interrupt. For other turns, the first interrupt
+// asks Collie to carry on and a second stall tells the human.
 func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, stall time.Duration) {
 	a, ok := live[routerName]
-	sp.mu.Lock()
-	private := sp.privateAskPane == a.Pane && a.Pane != ""
-	if !ok || stall <= 0 || a.Status != "working" || private {
+	if !ok || stall <= 0 || a.Status != "working" {
+		sp.mu.Lock()
 		delete(sp.lastScreen, routerName)
 		if ok && (a.Status == "done" || a.Status == "idle") {
 			sp.routerNudged = false
@@ -67,7 +66,6 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		sp.mu.Unlock()
 		return
 	}
-	sp.mu.Unlock()
 	res, err := sp.s.herdr.Read(ctx, a.Pane, "detection", "text", 0)
 	if err != nil {
 		return
@@ -87,6 +85,21 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 	m.flag = true
 	sp.lastScreen[routerName] = m
 	mins := int(time.Since(m.since).Minutes())
+	if sp.privateAskPane == a.Pane {
+		sp.mu.Unlock()
+		// Keep the private transcript boundary intact and let the next queued
+		// message go through once herdr sees the Router idle again.
+		interrupted := "已自动打断"
+		tone := "info"
+		if err := sp.s.herdr.SendKeys(ctx, a.Pane, "esc"); err != nil {
+			log.Printf("interrupt private Router turn: %T", err)
+			interrupted, tone = "未能自动打断", "error"
+		}
+		sp.mu.Lock()
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 卡住了 %d 分钟没有动静，%s", mins, interrupted), "", tone)
+		sp.mu.Unlock()
+		return
+	}
 	if sp.routerNudged {
 		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 又卡住了（%d 分钟没有动静，自动打断过一次没好）；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
 		sp.mu.Unlock()
@@ -100,6 +113,9 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		defer cancel()
 		sp.s.herdr.SendKeys(ctx, a.Pane, "esc")
 		time.Sleep(2 * time.Second)
+		if sp.s.privateWorkbenchPane(a.Pane) {
+			return // a new private turn may have started after the interrupt
+		}
 		if err := sp.s.herdr.Prompt(ctx, sp.routerAgent(), fmt.Sprintf("%s: nothing on your screen changed for %d min, so Collie interrupted it. Carry on with what you were doing; the events you had are still yours to handle. A command that hangs is a job for a worker: hand it over.", routerRetryMark, mins)); err != nil {
 			log.Printf("router nudge: %v", err)
 			return

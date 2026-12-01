@@ -21,8 +21,8 @@
     sending: "正在交给 Collie…", delivered: "已交给 Collie，等待回答…",
     failed: "发送失败", unknown: "发送结果未确认",
   };
-  const assistantMessage = (html, pending = false) =>
-    `<div class="say${pending ? " wb-ask-status" : ""}"${pending ? ' role="status"' : ""}><span class="avatar"><img src="icon.svg" alt=""></span><div class="msg assistant">${html}</div></div>`;
+  const assistantMessage = (html, { pending = false, cont = false } = {}) =>
+    `<div class="say${cont ? " cont" : ""}${pending ? " wb-ask-status" : ""}"${pending ? ' role="status"' : ""}><span class="avatar">${cont ? "" : '<img src="icon.svg" alt="">'}</span><div class="msg assistant">${html}</div></div>`;
 
   function mountAnswers({ api, $, esc }) {
     const section = () => $("#wb-assistant-sent");
@@ -48,7 +48,7 @@
     }
 
     const isCurrent = (session) => active === session && !session.signal.aborted;
-    const timedOut = (turn) => turn.state === "delivered" && turn.deliveredAt && Date.now() - turn.deliveredAt >= answerWait;
+    const timedOut = (turn) => turn.state === "delivered" && turn.waitedMS >= answerWait;
     function status(turn) {
       const label = turn.after ? "" : timedOut(turn) ? "暂未收到回复"
         : turn.readFailed ? "暂时无法读取回复…" : deliveryLabel[turn.state] || "正在读取问题…";
@@ -64,13 +64,13 @@
         turn.readFailed = false;
         if (turn.question.textContent !== data.question) turn.question.textContent = data.question;
         turn.state = data.state;
-        turn.deliveredAt = Date.parse(data.delivered_at);
+        turn.waitedMS = data.waited_ms;
         const scroller = $(".wb-assistant-body");
         const follow = turn.el === list().lastElementChild && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 24;
         for (const reply of (data.replies || []).slice().sort((a, b) => a.seq - b.seq)) {
           if (reply.seq <= turn.after) continue;
           markdown ||= window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
-          turn.replies.insertAdjacentHTML("beforeend", assistantMessage(markdown(reply.text)));
+          turn.replies.insertAdjacentHTML("beforeend", assistantMessage(markdown(reply.text), { cont: turn.after > 0 }));
           turn.after = reply.seq;
           if (follow) turn.replies.lastElementChild.scrollIntoView({ block: "nearest" });
         }
@@ -97,7 +97,7 @@
       if (session.turns.has(id)) return;
       const el = document.createElement("div");
       el.className = "wb-ask-turn";
-      el.innerHTML = `<div class="mine"><div class="msg user">${esc(question)}</div></div>${assistantMessage("", true)}<div class="wb-ask-replies" aria-live="polite"></div>`;
+      el.innerHTML = `<div class="mine"><div class="msg user">${esc(question)}</div></div>${assistantMessage("", { pending: true })}<div class="wb-ask-replies" aria-live="polite"></div>`;
       const turn = { id, el, state, after: 0, status: el.querySelector(".wb-ask-status"),
         statusText: el.querySelector(".wb-ask-status .msg.assistant"),
         question: el.querySelector(".msg.user"), replies: el.querySelector(".wb-ask-replies") };

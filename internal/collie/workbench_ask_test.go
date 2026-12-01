@@ -244,7 +244,7 @@ func TestWorkbenchAskPrivateRepliesAndLateDelivery(t *testing.T) {
 	replies(ref, "too soon", http.StatusNotFound)
 	replies(ack.Trigger, "wrong reference", http.StatusBadRequest)
 	replies(ack.ID, "public reference", http.StatusBadRequest)
-	if got := read(ack.ID, 0); got.Question != question || got.State != "queued" || got.DeliveredAt != nil || got.Replies == nil || len(got.Replies) != 0 {
+	if got := read(ack.ID, 0); got.Question != question || got.State != "queued" || got.DeliveredAt != nil || got.WaitedMS != 0 || got.Replies == nil || len(got.Replies) != 0 {
 		t.Fatalf("not a queued ask: %+v", got)
 	}
 
@@ -260,7 +260,7 @@ func TestWorkbenchAskPrivateRepliesAndLateDelivery(t *testing.T) {
 	// The ask uses the durable trigger once the recent in-memory window moves on.
 	sp.st.Triggers = slices.DeleteFunc(sp.st.Triggers, func(t *Trigger) bool { return t.ID == ack.Trigger })
 	sp.mu.Unlock()
-	if got := read(ack.ID, 0); got.State != "delivered" || got.DeliveredAt == nil || !got.DeliveredAt.Equal(past) {
+	if got := read(ack.ID, 0); got.State != "delivered" || got.DeliveredAt == nil || !got.DeliveredAt.Equal(past) || got.WaitedMS < (3*time.Minute).Milliseconds() {
 		t.Fatalf("missing durable delivery timestamp: %+v", got)
 	}
 
