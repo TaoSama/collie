@@ -108,11 +108,14 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if !ok {
 		return nil, fmt.Errorf("no conversation %s", convID)
 	}
-	ask := conv.askOf(topicOf(thread))
+	topic := topicOf(thread)
+	ask := conv.askOf(topic)
 	larkxDM := conv.Ext == larkxID && conv.Kind == "dm"
 	if larkxDM {
 		// A direct send has no request in the destination unless one is specified.
 		ask = ConvAsk{}
+	} else if conv.Ext == larkxID && conv.Kind == chatGroup && trig == "" {
+		ask = ConvAsk{AskMsg: topic}
 	}
 	var anchorErr error
 	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress) {

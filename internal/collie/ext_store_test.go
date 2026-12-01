@@ -206,11 +206,15 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 		replyTo, mode, footer string
 	}{
 		{name: "forward to DM", kind: "dm", turnAge: 2*time.Hour + 4*time.Minute, footer: "2小时4分"},
-		{name: "reply in an ordinary group", kind: chatGroup, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "111", footer: "2小时4分"},
+		{name: "direct to an ordinary group", kind: chatGroup, turnAge: 2*time.Hour + 4*time.Minute, footer: "2小时4分"},
+		{name: "direct to an ordinary group with no known query start", kind: chatGroup, footer: "—"},
 		{name: "quote a DM", kind: "dm", requestAge: 3*time.Hour + 7*time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", mode: "quote", footer: "2小时4分"},
 		{name: "quote a DM received during the turn", kind: "dm", requestAge: 5 * time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", mode: "quote", footer: "5分"},
-		{name: "reply to a specific group message", kind: chatGroup, requestAge: 3*time.Hour + 7*time.Minute, replyTo: "222", footer: "3小时7分"},
-		{name: "reply in a topic", kind: chatGroup, topic: "333", turnAge: 2*time.Hour + 4*time.Minute, replyTo: "111", footer: "2小时4分"},
+		{name: "reply to a specific group message", kind: chatGroup, requestAge: 3*time.Hour + 7*time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", footer: "2小时4分"},
+		{name: "reply to a group message received during the turn", kind: chatGroup, requestAge: 5 * time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", footer: "5分"},
+		{name: "reply in a topic", kind: chatGroup, topic: "333", turnAge: 2*time.Hour + 4*time.Minute, replyTo: "333", footer: "2小时4分"},
+		{name: "reply in a topic with no known query start", kind: chatGroup, topic: "333", replyTo: "333", footer: "—"},
+		{name: "reply to a specific topic message", kind: chatGroup, topic: "333", requestAge: 5 * time.Minute, replyTo: "222", footer: "5分"},
 		{name: "no known query start", kind: "dm", footer: "—"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
