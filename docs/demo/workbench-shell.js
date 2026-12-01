@@ -250,7 +250,6 @@
         ${mobileMenu("模块操作", `${tool(`data-wb-edit="${esc(m.id)}"`, shareable ? `设置 · ${share[m.share]}${m.sensitive ? " · 敏感" : ""}` : "设置", "settings-2")}
           ${open ? tool("data-wb-open", "在新标签页打开", "maximize-2") : ""}
           ${refresh ? tool("data-wb-reload", "刷新", "refresh-cw") : ""}
-          ${search ? tool("data-wb-switch", "搜索或执行", "search") : ""}
           ${send ? tool("data-wb-send", "发给 Collie", "send") : ""}`)}
         ${send ? `<span class="wb-mobile-only">${assistant}</span>` : ""}`
         : cur === messagesPage ? `<div class="wb-head-tools wb-desktop-only">

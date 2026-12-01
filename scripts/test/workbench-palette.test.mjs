@@ -3,9 +3,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 
-test("workbench shortcuts share the palette and only prefill a question for unmatched input", () => {
+test("workbench shortcuts share the palette and pass the query to the question editor", () => {
   let active = false, editing = false, anotherDialog = false;
-  const questions = [], clicks = [];
+  const questions = [], clicks = [], commands = [];
   const element = () => ({
     events: new Map(), hidden: false,
     addEventListener(type, handler) { this.events.set(type, handler); },
@@ -34,7 +34,8 @@ test("workbench shortcuts share the palette and only prefill a question for unma
   const ctx = { window: {}, document };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-tools.js", import.meta.url), "utf8"), ctx);
   const palette = ctx.window.collieWorkbenchTools.bindSearch(dialog, {
-    enabled: () => active, open: () => palette.open("contents"), ask: (text) => questions.push(text), command() {},
+    enabled: () => active, open: () => palette.open("contents"), ask: (text) => questions.push(text),
+    command: (row, query) => commands.push([row.dataset.wbSearchResult, query]),
   });
   function key(target, key, modifiers = {}) {
     const event = { key, ...modifiers, preventDefault() { this.defaultPrevented = true; } };
@@ -78,6 +79,15 @@ test("workbench shortcuts share the palette and only prefill a question for unma
   assert.equal(key(document, "k", { metaKey: true }), true);
   assert.equal(dialog.open, true);
   assert.equal(input.value, "");
+  const askRow = results[0];
+  askRow.hasAttribute = (name) => name === "data-wb-command";
+  askRow.closest = (selector) => selector === "[data-wb-search-result]" ? askRow : null;
+  askRow.click = () => dialog.events.get("click")({ target: askRow, button: 0 });
+  change("  CoLLIe  ");
+  assert.equal(key(input, "Enter"), true);
+  assert.deepEqual(commands, [["问 Collie 助手", "CoLLIe"]]);
+  assert.equal(dialog.open, false);
+  assert.equal(key(document, "k", { ctrlKey: true }), true);
   assert.equal(key(document, "k", { ctrlKey: true }), true);
   assert.equal(dialog.open, false);
 });

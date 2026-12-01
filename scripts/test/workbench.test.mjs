@@ -416,18 +416,19 @@ test("wb-edit close and cancel buttons have type=button and error banner is outs
   assert.ok(dlg.indexOf('id="wb-edit-error"') < dlg.indexOf('<footer class="sheet-foot"'));
 });
 
-test("an extension action replaces an in-flight view refresh and announces the result immediately", async () => {
+test("a palette action only executes after confirmation and announces the result immediately", async () => {
   const deferred = () => {
     let resolve;
     const promise = new Promise((done) => { resolve = done; });
     return { promise, resolve };
   };
-  const opened = deferred();
+  let opened = deferred();
   const dialog = {
     open: false,
     querySelector() { return {}; },
     showModal() { this.open = true; opened.resolve(); },
-    addEventListener(type, handler) { this[type] = handler; },
+    addEventListener(type, handler) { this["on" + type] = handler; },
+    close(value = "") { this.returnValue = value; this.open = false; this.onclose(); },
   };
   const message = { hidden: true };
   const actionButton = { dataset: { wbAction: "update" }, setAttribute() {}, removeAttribute() {}, focus() {} };
@@ -476,14 +477,21 @@ test("an extension action replaces an in-flight view refresh and announces the r
 
     assert.equal(JSON.stringify(views.paletteActions()), JSON.stringify([{ id: "update", title: "切换 · 示例设备", module: "模块" }]));
     assert.equal(views.paletteAction("skip"), undefined);
-    const execution = views.paletteAction("update");
+    const cancelled = views.paletteAction("update");
     await opened.promise;
     assert.deepEqual(operations, ["update"], "selection only prepares the operation");
-    dialog.returnValue = "ok";
-    dialog.open = false;
     dialog.close();
+    await cancelled;
+    assert.deepEqual(operations, ["update"], "closing the confirmation never executes the operation");
+    assert.equal(renders[1].signal.aborted, false);
+
+    opened = deferred();
+    const execution = views.paletteAction("update");
+    await opened.promise;
+    assert.deepEqual(operations, ["update", "update"]);
+    dialog.close("ok");
     await new Promise(setImmediate);
-    assert.deepEqual(operations, ["update", "operation"]);
+    assert.deepEqual(operations, ["update", "update", "operation"]);
     assert.equal(message.textContent, "Confirmed");
     assert.equal(message.hidden, false);
     assert.equal(renders[1].signal.aborted, true);

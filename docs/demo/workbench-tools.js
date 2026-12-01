@@ -306,7 +306,7 @@
       const row = e.target.closest("[data-wb-search-result]");
       if (!row || e.button || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       switcher.close();
-      if (row.hasAttribute("data-wb-command")) command(row);
+      if (row.hasAttribute("data-wb-command")) command(row, query.value.trim());
     });
     document.addEventListener("keydown", (e) => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.repeat || e.altKey || !enabled()) return;
