@@ -266,3 +266,30 @@ test("stopped labels preserve confirmed errors and Collie ownership", () => {
   assert.equal(label({ owned: true, stopped_at: "time", stop_reason: "runtime_error" }), "异常退出");
   assert.equal(label({ stopped_at: "time" }), "会话已退出");
 });
+
+test("existing and cold sidebar rows show the same engine names", () => {
+  const render = vm.runInNewContext([
+    sliceBetween("  const KIND_LABEL =", "  const STATUS_LABEL ="),
+    sliceBetween("  function panePresentation(", "  const machineName ="),
+    sliceBetween("  function lifecycleRow(", "  function sideRows()"),
+    `(kind, archived) => ({
+      pane: panePresentation({ is_agent: true, kind, cwd: "/project", status: "idle" }).sub,
+      cold: lifecycleRow({ kind, id: "session", archived_at: archived }).html,
+    })`,
+  ].join("\n"), {
+    state: {}, sup: { workers: [] },
+    isLocalRouter: () => false, isWorker: () => false, isCollieOwned: () => false,
+    title: () => "Session", base: (path) => path, tilde: (path) => path,
+    STATUS_LABEL: { idle: "Idle" }, esc: String, recoveryStatus: () => false, glyph: () => "",
+    marks: {}, markKey: () => "key", histName: () => "Session", isArchivedHistory: (h) => !!h.archived_at,
+    sessionGlyph: () => "", archiveLabel: () => "", machineName: () => "Local",
+    sideSessionHTML: (row) => row.sub, view: "collie", ENDED_RANK: 10,
+  });
+  for (const [kind, expected] of [["claude", "claude"], ["codex", "codex"], ["agy", "antigravity"], ["antigravity", "antigravity"], ["other", "other"]]) {
+    for (const archived of [false, true]) {
+      const { pane, cold } = render(kind, archived);
+      assert.equal(pane.split(" · ")[0], expected);
+      assert.equal(cold.split(" · ")[0], expected);
+    }
+  }
+});

@@ -7622,7 +7622,7 @@
     const archived = isArchivedHistory(h);
     const t = h.ended;
     const row = { name, glyph: sessionGlyph(h.kind, h.surface || "cli"), ended: true,
-      sub: [AGENT_LABEL[h.kind], archiveLabel(h), machineName(h.machine), t ? ago(t) : ""].filter(Boolean).join(" · ") };
+      sub: [KIND_LABEL[h.kind] || h.kind, archiveLabel(h), machineName(h.machine), t ? ago(t) : ""].filter(Boolean).join(" · ") };
     const html = sideSessionHTML(row, { id, key: archived && !h.archived_at ? "" : key, archived, canPin: false,
       href: "#/h/" + encodeURIComponent(h.id), attrs: ` data-row="${esc(id)}"`, active: view === "ext" && extCur === id });
     return { id, html, key, mark, machine: h.machine || "", kind: h.kind, src: "hist", session: h.session,
