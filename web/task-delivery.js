@@ -66,7 +66,7 @@
         summary += bind(result.status === "none");
       }
       const kinds = {
-        html: ["交互稿", "presentation"], image: ["图片", "monitor"],
+        html: ["交互稿", "presentation"], image: ["图片", "smartphone"],
         document: ["文档", "file-text"], file: ["文件", "file"],
       };
       const rows = [...artifacts].reverse().map((file, index) => {
@@ -77,8 +77,7 @@
       }).join("");
       contents.innerHTML = summary + (rows ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
         <h4 id="task-delivery-files">最新成果</h4><ul>${rows}</ul>
-      </section>` : (!branch && !pr ? '<p class="task-delivery-empty">本轮暂无可打开的成果</p>' : ""));
-
+      </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
     }
 
     async function open(path, title) {
@@ -133,7 +132,6 @@
       reader.observe(app, { attributes: true, attributeFilter: ["class"] });
       if (prRow) openPR(active.path, pr);
       else openArtifact(file.path, machine || "");
-
     });
 
     contents.addEventListener("submit", async (e) => {

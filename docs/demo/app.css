@@ -1527,7 +1527,7 @@ button.task-delivery-state {
 .task-delivery-artifact { color: var(--fg); }
 .task-delivery-artifact > span:nth-child(2) { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
 .task-delivery-artifact small { min-width: 3.1em; flex: none; }
-.task-delivery-empty { margin: 6px 4px 2px; color: var(--t-meta); font-size: var(--fs-meta); }
+.task-delivery-empty { margin-bottom: 2px; padding-inline: 4px; color: var(--t-meta); font-size: var(--fs-meta); }
 .task-delivery-link:not([hidden]) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; margin: 4px 4px 0;
 }

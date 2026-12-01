@@ -226,7 +226,7 @@ func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) 
 	if req.Cwd == "" || s.isWorkbenchRouterDir(cwd) {
 		return unknown, nil
 	}
-	files := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}}
+	files := newDeliveryArtifacts(s)
 	pushes, complete := s.deliveryPushes(ctx, req, cwd, files)
 	unknown.Artifacts = files.items
 	if req.WorkOnly {

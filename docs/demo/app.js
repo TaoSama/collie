@@ -2338,7 +2338,7 @@
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
   const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr),
-    openArtifact: (path, machine) => openFile(path, false, { machine, relative: true }), reopenPanel: () => toggleTaskPanel(true) });
+    openArtifact: (path, machine) => openFile(path, false, { machine, inPane: true }), reopenPanel: () => toggleTaskPanel(true) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
@@ -11717,9 +11717,9 @@
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
     }
   }
-  async function openFile(path, fromHistory = false, { machine, origin, relative = false, scrollTop = 0 } = {}) {
+  async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0 } = {}) {
     const sameMachine = machine !== undefined;
-    if (!relative && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
+    if (!relative && !inPane && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
     const body = $("#fv-body"), seq = ++fileSeq;
     quoteSelection.clear();
     fvCur = null;
@@ -11734,7 +11734,7 @@
     $("#fv-name").textContent = path.split("/").pop();
     $("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    showFilePane(path, fromHistory, { machine, origin, relative });
+    showFilePane(path, fromHistory, { machine, origin, relative, inPane });
     const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : fileTries();
     let f = null;
     try {
@@ -13024,13 +13024,13 @@
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, origin, relative, deliveryTask } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask } = {}) {
     clearTimeout(paneTimer);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
-    fileEntry = { path, machine, origin, relative, deliveryTask, start };
+    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else layerStep({ file: fileEntry });
@@ -13071,7 +13071,10 @@
   function syncFile() {
     let f = history.state?.file;
     if (typeof f === "string") f = { path: f };
-    if (f && (f.start ?? navCur) === fileShut) {
+    // Returning from a delivery artifact should skip entries from the viewer
+    // it replaced, including any links opened inside that viewer.
+    const replaced = f && fileEntry?.inPane && !f.inPane && f.start === fileEntry.start && navCur < fileIdx;
+    if (f && (replaced || (f.start ?? navCur) === fileShut)) {
       history.replaceState({ ...history.state, file: undefined }, "");
       f = null;
     }

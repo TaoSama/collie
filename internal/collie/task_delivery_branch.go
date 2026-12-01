@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,9 +61,14 @@ func discoverDeliveryBranch(ctx context.Context, cwd string, pushes []deliveryPu
 		prefix := "refs/remotes/" + remote + "/"
 		target, err := deliveryGit(ctx, push.Dir, "symbolic-ref", "--quiet", prefix+"HEAD")
 		if err != nil {
-			target = prefix + "main"
+			for _, name := range []string{"main", "master"} {
+				if _, err := deliveryGit(ctx, push.Dir, "show-ref", "--verify", "--quiet", prefix+name); err == nil {
+					target = prefix + name
+					break
+				}
+			}
 		}
-		if target != prefix+push.Branch {
+		if target != "" && target != prefix+push.Branch {
 			if _, err := deliveryGit(ctx, push.Dir, "merge-base", "--is-ancestor", sha, target); err == nil {
 				branch.Merged = strings.TrimPrefix(target, prefix)
 			}
@@ -77,16 +83,49 @@ func deliveryBranchRemote(ctx context.Context, push deliveryPush) string {
 	if err != nil {
 		return ""
 	}
+	destination := deliveryRemoteIdentity(push.Dir, push.Destination)
 	for line := range strings.SplitSeq(out, "\n") {
 		name, entry, ok := strings.Cut(line, "\t")
 		remote, pushURL := strings.CutSuffix(entry, " (push)")
 		if !ok || !pushURL {
 			continue
 		}
-		if push.Repo != "" && push.Repo == deliveryGitHubRepo(remote) || push.Destination != "" &&
-			(push.Destination == remote || filepath.IsAbs(push.Destination) && filepath.Clean(push.Destination) == filepath.Clean(remote)) {
+		if (push.Repo != "" && push.Repo == deliveryGitHubRepo(remote)) ||
+			(destination != "" && destination == deliveryRemoteIdentity(push.Dir, remote)) {
 			return name
 		}
 	}
 	return ""
+}
+
+func deliveryRemoteIdentity(cwd, remote string) string {
+	if remote == "" {
+		return ""
+	}
+	if strings.Contains(remote, "://") {
+		u, err := url.Parse(remote)
+		if err != nil {
+			return remote
+		}
+		if u.Scheme != "file" || (u.Host != "" && u.Host != "localhost") {
+			u.User = nil
+			u.Host = strings.ToLower(u.Host)
+			u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), ".git")
+			return u.String()
+		}
+		remote = u.Path
+	}
+	if host, path, ok := strings.Cut(remote, ":"); ok && !strings.Contains(host, "/") {
+		if _, name, ok := strings.Cut(host, "@"); ok {
+			host = name
+		}
+		return strings.ToLower(host) + ":" + strings.TrimSuffix(strings.TrimRight(path, "/"), ".git")
+	}
+	if !filepath.IsAbs(remote) {
+		remote = filepath.Join(cwd, remote)
+	}
+	if resolved, err := filepath.EvalSymlinks(remote); err == nil {
+		return resolved
+	}
+	return filepath.Clean(remote)
 }

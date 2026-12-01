@@ -13,10 +13,11 @@ import (
 
 const nodeTaskDeliveryPath = "/api/task-delivery"
 const (
-	taskDeliveryTimeout     = 15 * time.Second
-	deliveryRemotePRTimeout = 8 * time.Second
-	deliveryHubPRTimeout    = 7 * time.Second
-	deliveryCursorTimeout   = 2 * time.Second
+	taskDeliveryTimeout      = 15 * time.Second
+	deliveryRemotePRTimeout  = 8 * time.Second
+	deliveryHubPRTimeout     = 7 * time.Second
+	deliveryCursorTimeout    = 2 * time.Second
+	deliveryArtifactsTimeout = 3 * time.Second
 )
 
 type taskDelivery struct {
@@ -84,7 +85,9 @@ func (s *Server) lookupTaskDelivery(ctx context.Context, machine string, req tas
 
 func lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryRequest, on func(context.Context, string, taskDeliveryRequest) (taskDelivery, error)) (taskDelivery, string, error) {
 	timeout := taskDeliveryTimeout
-	if machine != "" && req.PR != "" {
+	if req.WorkOnly {
+		timeout = deliveryArtifactsTimeout
+	} else if machine != "" && req.PR != "" {
 		timeout = deliveryRemotePRTimeout
 	}
 	first, cancel := context.WithTimeout(ctx, timeout)

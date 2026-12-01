@@ -27,6 +27,9 @@ type deliveryArtifactCall struct {
 
 type deliveryArtifacts struct {
 	server *Server
+	roots  []string
+	data   []string
+	secret []string
 	calls  map[string]deliveryArtifactCall
 	seen   map[string]bool
 	items  []deliveryArtifact
@@ -36,12 +39,86 @@ var deliveryFileLink = regexp.MustCompile(`\[[^\]\n]+\]\((<[^>\n]+>|[^)\n]+)\)`)
 var deliveryInlinePath = regexp.MustCompile("\x60((?:file://|~/|/)[^\x60\n]+)\x60")
 var deliveryFileLocation = regexp.MustCompile(`(?::[0-9]+(?::[0-9]+)?|#L[0-9]+(?:-L?[0-9]+)?)$`)
 
-func (a *deliveryArtifacts) add(cwd, path string) {
-	a.addFile(cwd, path, time.Time{})
+func newDeliveryArtifacts(s *Server) *deliveryArtifacts {
+	a := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}}
+	data := []string{collieDir()}
+	if s.home != "" {
+		data = append(data, filepath.Join(s.home, ".collie"))
+	}
+	if s.sup != nil {
+		data = append(data, s.sup.dir)
+	}
+	roots := []string{s.home, os.TempDir()}
+	for _, dir := range data {
+		absolute, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		a.data = append(a.data, absolute)
+		if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+			a.data = append(a.data, resolved)
+		}
+		roots = append(roots, filepath.Join(absolute, "uploads"))
+	}
+	for _, dir := range roots {
+		if dir == "" {
+			continue
+		}
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil && filepath.IsAbs(resolved) && resolved != filepath.Dir(resolved) {
+			a.roots = append(a.roots, resolved)
+		}
+	}
+	if dir := s.workbenchRouterDir(); dir != "" {
+		if absolute, err := filepath.Abs(dir); err == nil {
+			a.secret = append(a.secret, absolute)
+			if resolved, err := filepath.EvalSymlinks(absolute); err == nil {
+				a.secret = append(a.secret, resolved)
+			}
+		}
+	}
+	if s.home != "" {
+		for _, name := range []string{".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets", ".netrc",
+			".docker", ".config/gh", ".config/gcloud", ".local/share/keyrings", ".codex/auth.json",
+			".claude/.credentials.json", ".claude/projects", ".codex/sessions", ".codex/archived_sessions"} {
+			path := filepath.Join(s.home, name)
+			a.secret = append(a.secret, path)
+			if resolved, err := filepath.EvalSymlinks(path); err == nil {
+				a.secret = append(a.secret, resolved)
+			}
+		}
+	}
+	return a
 }
 
-func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
-	path = strings.Trim(strings.TrimSpace(path), "<>\"`")
+func deliveryPathWithin(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func (a *deliveryArtifacts) privatePath(path string) bool {
+	for _, dir := range a.data {
+		if deliveryPathWithin(dir, path) && !deliveryPathWithin(filepath.Join(dir, "uploads"), path) {
+			return true
+		}
+	}
+	if slices.ContainsFunc(a.secret, func(root string) bool { return deliveryPathWithin(root, path) }) {
+		return true
+	}
+	for part := range strings.SplitSeq(path, string(filepath.Separator)) {
+		switch part {
+		case ".git", ".ssh", ".aws", ".kube", ".gnupg", ".credentials", ".secrets", ".docker",
+			".netrc", "_netrc", ".git-credentials", ".npmrc", ".pypirc":
+			return true
+		}
+		if part == ".env" || strings.HasPrefix(part, ".env.") {
+			return true
+		}
+	}
+	return false
+}
+
+func (a *deliveryArtifacts) addReference(cwd, path string, markdown bool) {
+	path = strings.Trim(strings.TrimSpace(path), "<>")
 	if strings.HasPrefix(path, "file://") {
 		u, err := url.Parse(path)
 		if err != nil || (u.Host != "" && u.Host != "localhost") || u.User != nil {
@@ -53,42 +130,50 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 			return
 		}
 		path = deliveryFileLocation.ReplaceAllString(path, "")
-		if decoded, err := url.PathUnescape(path); err == nil {
-			path = decoded
+		if markdown {
+			if decoded, err := url.PathUnescape(path); err == nil {
+				path = decoded
+			}
 		}
 	}
+	a.add(cwd, path)
+}
+
+func (a *deliveryArtifacts) add(cwd, path string) {
+	a.addFile(cwd, path, time.Time{})
+}
+
+func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 	if path == "" || strings.ContainsAny(path, "\x00\r\n") || strings.HasPrefix(path, "#") {
 		return
 	}
 	if strings.HasPrefix(path, "~/") {
 		path = a.server.expand(path)
 	}
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+	relative := !filepath.IsAbs(path)
+	if relative {
+		path = cwd + string(filepath.Separator) + path
+		if !deliveryPathWithin(cwd, path) {
+			return
+		}
 	}
-	path, err := filepath.EvalSymlinks(path)
-	if err != nil || a.seen[path] || !filepath.IsAbs(path) {
+	if a.privatePath(filepath.Clean(path)) {
 		return
 	}
-	// References are rendered automatically on the task panel. Keep private
-	// configuration and the Workbench Router's files out of its file list.
-	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
-		if a.server.isWorkbenchRouterDir(dir) {
-			return
-		}
-		switch filepath.Base(dir) {
-		case ".git", ".ssh", ".credentials", ".secrets":
-			return
-		}
+	path, err := filepath.EvalSymlinks(path)
+	if err != nil || a.seen[path] || !filepath.IsAbs(path) || a.privatePath(path) {
+		return
 	}
-	name := filepath.Base(path)
-	if name == ".env" || strings.HasPrefix(name, ".env.") {
+	checkout, err := filepath.EvalSymlinks(cwd)
+	insideCheckout := err == nil && filepath.IsAbs(checkout) && checkout != filepath.Dir(checkout) && deliveryPathWithin(checkout, path)
+	if !insideCheckout && (relative || !slices.ContainsFunc(a.roots, func(root string) bool { return deliveryPathWithin(root, path) })) {
 		return
 	}
 	info, err := os.Stat(path)
 	if err != nil || !info.Mode().IsRegular() || info.ModTime().Before(writtenAfter) {
 		return
 	}
+	name := filepath.Base(path)
 	kind := "file"
 	switch {
 	case isHTMLPath(path):
@@ -108,10 +193,10 @@ func (a *deliveryArtifacts) addFile(cwd, path string, writtenAfter time.Time) {
 
 func (a *deliveryArtifacts) references(cwd, text string) {
 	for _, match := range deliveryFileLink.FindAllStringSubmatch(text, maxDeliveryArtifacts) {
-		a.add(cwd, match[1])
+		a.addReference(cwd, match[1], true)
 	}
 	for _, match := range deliveryInlinePath.FindAllStringSubmatch(text, maxDeliveryArtifacts) {
-		a.add(cwd, match[1])
+		a.addReference(cwd, match[1], false)
 	}
 }
 
@@ -121,6 +206,18 @@ func (a *deliveryArtifacts) completed(call deliveryArtifactCall, output string) 
 	}
 	switch call.tool {
 	case "apply_patch":
+		var wrapped struct {
+			Output string `json:"output"`
+			Meta   struct {
+				ExitCode int `json:"exit_code"`
+			} `json:"metadata"`
+		}
+		if json.Unmarshal([]byte(output), &wrapped) == nil {
+			if wrapped.Meta.ExitCode != 0 {
+				return
+			}
+			output = wrapped.Output
+		}
 		_, changed, ok := strings.Cut(output, "Success. Updated the following files:")
 		if !ok {
 			return
@@ -153,7 +250,7 @@ func deliveryShellArtifact(cwd, command string, started time.Time) deliveryArtif
 		return deliveryArtifactCall{}
 	}
 	switch words[0].text {
-	case "cat", "echo", "printf", "tee":
+	case "cat", "echo", "printf":
 	default:
 		return deliveryArtifactCall{}
 	}
@@ -269,8 +366,9 @@ func (a *deliveryArtifacts) read(row []byte, format, cwd string) {
 		Error                bool            `json:"is_error"`
 		Content              json.RawMessage `json:"content"`
 		Input                struct {
-			Path    string `json:"file_path"`
-			Command string `json:"command"`
+			Path         string `json:"file_path"`
+			NotebookPath string `json:"notebook_path"`
+			Command      string `json:"command"`
 		} `json:"input"`
 	}
 	if json.Unmarshal(entry.Message.Content, &blocks) != nil {
@@ -291,7 +389,11 @@ func (a *deliveryArtifacts) read(row []byte, format, cwd string) {
 				}
 			case "Write", "Edit", "MultiEdit", "NotebookEdit":
 				if block.ID != "" {
-					a.calls[block.ID] = deliveryArtifactCall{cwd: cwd, paths: []string{block.Input.Path}}
+					path := block.Input.Path
+					if block.Name == "NotebookEdit" {
+						path = block.Input.NotebookPath
+					}
+					a.calls[block.ID] = deliveryArtifactCall{cwd: cwd, paths: []string{path}}
 				}
 			}
 		case entry.Type == "user" && block.Type == "tool_result":

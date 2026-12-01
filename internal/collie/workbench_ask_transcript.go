@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -47,14 +48,37 @@ func (s *Server) privateWorkbenchPane(id string) bool {
 	return s.sup.privateAskPane == id
 }
 
+func (s *Server) workbenchRouterDir() string {
+	if s.node {
+		return nodeRouterDir()
+	}
+	if s.sup != nil {
+		return s.sup.routerDir()
+	}
+	return ""
+}
+
 func (s *Server) isWorkbenchRouterDir(cwd string) bool {
-	if cwd == "" {
+	router := s.workbenchRouterDir()
+	if cwd == "" || router == "" {
 		return false
 	}
-	if s.node {
-		return cwd == nodeRouterDir()
+	if cwd == router {
+		return true
 	}
-	return s.sup != nil && cwd == s.sup.routerDir()
+	router, err := filepath.Abs(router)
+	if err != nil {
+		return false
+	}
+	canonical, err := filepath.EvalSymlinks(router)
+	if err != nil {
+		return false
+	}
+	if cwd == canonical {
+		return true
+	}
+	dir, err := filepath.EvalSymlinks(cwd)
+	return err == nil && dir == canonical
 }
 
 // Tool calls and results belong to the preceding user message. A truncated
