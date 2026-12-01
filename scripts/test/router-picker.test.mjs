@@ -48,3 +48,29 @@ test("an alias owns the model field used for both the label and submission", () 
   assert.equal(selection.effort, "");
   assert.equal(routerPickerLabel(router, "switch", selection), "交接并换新会话");
 });
+
+test("only the chat menu shows the force restart label and warning", async () => {
+  const html = readFileSync(new URL("../../web/index.html", import.meta.url), "utf8");
+  const menu = html.match(/<div class="menu" id="collie-menu" hidden>([\s\S]*?)<\/div>/)?.[1];
+  assert.match(menu, /<button data-act="router-restart">强制重启 Collie<\/button>/);
+
+  const start = app.indexOf('      if (act === "router-restart" ||');
+  const restart = vm.runInNewContext(`(async (act, e, ask, api, toast) => {${app.slice(start, app.indexOf('      if (act === "pause")', start))}})`);
+  const cases = [
+    { act: "router-restart", menu: true, title: "强制重启 Collie？", ok: "强制重启", text: /不会让当前会话交接记忆.*排队消息不会丢/, path: "restart" },
+    { act: "router-restart", menu: false, title: "重启 Collie？", ok: "重启", text: /读自己的记忆/, path: "restart" },
+    { act: "router-restart-with-handover", menu: false, title: "重启 Collie？", ok: "重启", text: /先整理记忆/, path: "restart-with-handover" },
+  ];
+  for (const tc of cases) {
+    const e = { target: { closest: (selector) => tc.menu && selector === "#collie-menu" } };
+    const prompts = [], calls = [];
+    for (const confirm of [false, true]) {
+      await restart(tc.act, e, (opts) => { prompts.push(opts); return confirm; },
+        (path, opts) => { calls.push([path, opts.method]); return {}; }, () => {});
+      assert.equal(prompts.at(-1)?.title, tc.title);
+      assert.equal(prompts.at(-1)?.ok, tc.ok);
+      assert.match(prompts.at(-1)?.text, tc.text);
+      assert.deepEqual(calls, confirm ? [["/api/super/router/" + tc.path, "POST"]] : []);
+    }
+  }
+});

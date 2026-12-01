@@ -14075,8 +14075,11 @@
       }
       if (act === "router-restart" || act === "router-restart-with-handover") {
         const handover = act === "router-restart-with-handover";
-        const text = handover ? "当前会话会先整理记忆，重启后应用已保存的启动设置。" : "它会读自己的记忆恢复上下文，排队的消息不会丢。";
-        if (!(await ask({ title: "重启 Collie？", text, ok: "重启" }))) return;
+        const force = !handover && !!e.target.closest("#collie-menu");
+        const text = handover ? "当前会话会先整理记忆，重启后应用已保存的启动设置。"
+          : force ? "不会让当前会话交接记忆，直接关闭终端重开（仅卡死或异常时用）。会读取磁盘上已有的记忆，排队消息不会丢。"
+          : "它会读自己的记忆恢复上下文，排队的消息不会丢。";
+        if (!(await ask({ title: force ? "强制重启 Collie？" : "重启 Collie？", text, ok: force ? "强制重启" : "重启" }))) return;
         const path = handover ? "/api/super/router/restart-with-handover" : "/api/super/router/restart";
         const result = await api(path, { method: "POST", body: {} });
         toast(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
