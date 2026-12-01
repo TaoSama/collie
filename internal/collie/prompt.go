@@ -114,10 +114,11 @@ func (v promptVerdict) why() string {
 // promptLook is one read of an agent: its state and how often the message's
 // first words show on its screen outside the input box.
 type promptLook struct {
+	kind   string
 	status string
 	seq    uint64
-	seen   int    // probe occurrences above the input box
-	typed  string // the input box, when it holds the probe or a collapsed paste
+	seen   int // probe occurrences above the input box
+	typed  int // probe and collapsed paste occurrences in the input box
 }
 
 // lookPrompt reads the agent's state and screen, and finds probe on it.
@@ -135,13 +136,13 @@ func (h *Herdr) lookPrompt(ctx context.Context, pane, probe string) (promptLook,
 	if err != nil {
 		return promptLook{}, "", false
 	}
-	l := promptLook{status: info.Agent.AgentStatus, seq: info.Agent.StateSeq}
+	l := promptLook{kind: deref(info.Agent.Agent), status: info.Agent.AgentStatus, seq: info.Agent.StateSeq}
 	return l.with(res.Text, probe), res.Text, true
 }
 
 // with is l counting probe on screen.
 func (l promptLook) with(screen, probe string) promptLook {
-	on := screenPrompt(screen, probe)
+	on := screenPrompt(screen, probe, l.kind)
 	l.seen, l.typed = on.seen, on.typed
 	return l
 }
@@ -188,9 +189,9 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 			if !noBaseline {
 				v, last = judgePrompt(before, now), now
 				if v == promptIn {
-					return v, last, now.seen > before.seen && now.typed == ""
+					return v, last, now.seen > before.seen && now.typed == 0
 				}
-			} else if now.typed == "" && now.seen > 0 {
+			} else if now.typed == 0 && now.seen > 0 {
 				return promptIn, now, true
 			}
 		}
@@ -210,7 +211,7 @@ func judgePrompt(before, now promptLook) promptVerdict {
 	switch {
 	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
 		return promptIn
-	case now.typed != "" && now.typed != before.typed:
+	case now.typed > before.typed:
 		return promptTyped
 	case now.seen > before.seen:
 		return promptIn
@@ -225,33 +226,43 @@ func judgePrompt(before, now promptLook) promptVerdict {
 // box, and a message taken for one left in it.
 var emptyBoxRe = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[❯›>]\s*$`)
 
+func isPromptLine(line string) bool {
+	return (promptLineRe.MatchString(line) || emptyBoxRe.MatchString(line)) && !menuLineRe.MatchString(line)
+}
+
 // screenPrompt finds the input box and whether it, or the lines above it,
 // show probe. In Claude the event ID or paste badge can be on a continuation
 // line between the rules.
-func screenPrompt(screen, probe string) promptLook {
+func screenPrompt(screen, probe, kind string) promptLook {
 	lines := strings.Split(screen, "\n")
-	top, bottom, ruled := claudePromptRules(lines)
-	above := lines
-	var in string
-	if ruled && top+1 < bottom && strings.HasPrefix(strings.TrimSpace(lines[top+1]), "❯") {
-		in, above = strings.Join(lines[top+1:bottom], "\n"), lines[:top]
-	} else {
-		for i := len(lines) - 1; i >= 0; i-- {
-			if (promptLineRe.MatchString(lines[i]) || emptyBoxRe.MatchString(lines[i])) && !menuLineRe.MatchString(lines[i]) {
-				in, above = lines[i], lines[:i]
-				break
-			}
+	box := len(lines)
+	for i := len(lines) - 1; i >= 0; i-- {
+		if isPromptLine(lines[i]) {
+			box = i
+			break
 		}
 	}
-	var l promptLook
-	if (probe != "" && strings.Contains(in, probe)) ||
-		strings.Contains(in, "[Pasted text") || strings.Contains(in, "[Pasted Content") {
-		l.typed = in
+	above := lines
+	var in string
+	if box < len(lines) {
+		in, above = lines[box], lines[:box]
 	}
+	if kind == "claude" {
+		top, bottom, ruled := claudePromptRules(lines)
+		if ruled && top < box && box < bottom && isPromptLine(lines[top+1]) &&
+			strings.HasPrefix(strings.TrimSpace(lines[top+1]), "❯") {
+			in, above = strings.Join(lines[top+1:bottom], "\n"), lines[:top]
+		}
+	}
+	l := promptLook{typed: strings.Count(in, "[Pasted text") + strings.Count(in, "[Pasted Content")}
 	if probe != "" {
+		l.typed += strings.Count(in, probe)
 		for _, s := range above {
 			l.seen += strings.Count(s, probe)
 		}
+	}
+	if kind != "claude" {
+		l.typed = min(l.typed, 1)
 	}
 	return l
 }

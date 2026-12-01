@@ -164,7 +164,7 @@ func TestPromptTakenMidTurnIsNotLeftInTheBox(t *testing.T) {
 	if len(p.said) != 1 || f.count("pane.send_keys") != 0 {
 		t.Errorf("said %d times, %d extra keys", len(p.said), f.count("pane.send_keys"))
 	}
-	if l := screenPrompt("❯ [collie] 1 new event\n  #t7 · chat:main\n────\n❯\n────\n", "[collie] 1 new e"); l.typed != "" || l.seen != 1 {
+	if l := screenPrompt("❯ [collie] 1 new event\n  #t7 · chat:main\n────\n❯\n────\n", "[collie] 1 new e", "claude"); l.typed != 0 || l.seen != 1 {
 		t.Errorf("empty box read as %+v", l)
 	}
 }
@@ -234,16 +234,49 @@ func TestPromptPressesEnterForPasteOnContinuation(t *testing.T) {
 
 func TestPromptDistinguishesNewPasteFromPreexistingDraft(t *testing.T) {
 	const probe = "#t7 · "
-	before := screenPrompt("────\n❯ [collie] 1 new event\n\n  [Pasted text #1 +3 lines]\n────", probe)
-	after := screenPrompt("────\n❯ [collie] 1 new event\n\n  [Pasted text #1 +3 lines][Pasted text #2 +3 lines]\n────", probe)
-	if got := judgePrompt(before, after); got != promptTyped {
-		t.Fatalf("new paste judged %v, want promptTyped", got)
+	const existing = "[Pasted text #1 +3 lines]"
+	const added = "[Pasted text #2 +3 lines]"
+	draft := func(body string) promptLook {
+		return screenPrompt("────\n❯ "+body+"\n────", probe, "claude")
 	}
-	if got := judgePrompt(before, before); got == promptTyped {
-		t.Fatal("unchanged input judged promptTyped")
+	before := draft("draft\n  " + existing)
+	for _, tc := range []struct {
+		name string
+		text string
+		want promptVerdict
+	}{
+		{"new paste", "draft\n  " + existing + added, promptTyped},
+		{"new event ID", "draft\n  #t7 · chat:main\n  > quoted text\n  " + existing, promptTyped},
+		{"edited draft", "edited\n  " + existing, promptMissing},
+		{"rewrapped draft", "draft " + existing, promptMissing},
+		{"removed paste", "draft", promptMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			after := draft(tc.text)
+			if got := judgePrompt(before, after); got != tc.want || after.seen != 0 {
+				t.Fatalf("draft read as %+v, verdict %v, want %v", after, got, tc.want)
+			}
+		})
 	}
-	if l := screenPrompt("────\n❯ [collie] 1 new event\n\n  #t7 · chat:main\n  > quoted text\n────", probe); l.typed == "" || l.seen != 0 {
-		t.Fatalf("expanded draft read as %+v", l)
+}
+
+func TestScreenPromptKeepsTheCurrentInputBox(t *testing.T) {
+	const probe = "#t7 · "
+	const history = "────\n❯ [Pasted text #1 +3 lines]\n────\n#t7 · chat:main\n"
+	for _, tc := range []struct {
+		kind, screen string
+		seen, typed  int
+	}{
+		{"codex", history + "›", 1, 0},
+		{"codex", history + "› #t7 · draft", 1, 1},
+		{"agy", history + "╭────╮\n│ > draft\n╰────╯", 1, 0},
+		{"agy", history + "╭────╮\n│ > #t7 · draft\n╰────╯", 1, 1},
+		{"claude", history + "❯ another input", 1, 0},
+		{"claude", "────\n❯ 1. Yes [Pasted text #1 +3 lines]\n  2. No\n────", 0, 0},
+	} {
+		if got := screenPrompt(tc.screen, probe, tc.kind); got.seen != tc.seen || got.typed != tc.typed {
+			t.Errorf("%s screen %q read as %+v, want seen=%d typed=%d", tc.kind, tc.screen, got, tc.seen, tc.typed)
+		}
 	}
 }
 

@@ -234,13 +234,18 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		if ctx.Err() != nil {
 			return
 		}
+		agent := live[dest.target]
+		var kind string
+		if agent.Pane == dest.pane {
+			kind = agent.Kind
+		}
 		var confirmed, uncertain []*Trigger
 		for _, t := range triggers {
-			if err != nil && live[dest.target].Pane == dest.pane && time.Since(t.Deliveries[dest.target].At) < awayGrace {
+			if err != nil && agent.Pane == dest.pane && time.Since(t.Deliveries[dest.target].At) < awayGrace {
 				continue // the pane is still present, so try reading it again next tick
 			}
 			probe := "#" + t.ID + " · "
-			if (err == nil && screenPrompt(res.Text, probe).seen > 0) || sp.inLog(ctx, dest.pane, probe) {
+			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, probe) {
 				confirmed = append(confirmed, t)
 			} else {
 				uncertain = append(uncertain, t)
