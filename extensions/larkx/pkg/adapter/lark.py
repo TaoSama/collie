@@ -231,7 +231,8 @@ class Feishu:
         self._emoji_lock = threading.Lock()
         self._set_client(None)
         self._pushes = PushStream(U, self._mu, lambda: self.client, self._deliver, self._deliver_doc_comments,
-                                  self.signed_out, on_calendar_change=lambda: self.history.invalidate_calendars())
+                                  self.signed_out, on_calendar_change=lambda: self.history.invalidate_calendars(),
+                                  on_read_change=lambda pairs: self.history.changed_receipts(pairs))
         self._react_pool = ThreadPoolExecutor(max_workers=2)  # reactions never wait behind a push
         self.trigger = ""  # Collie's trigger word (channel.settings): your own request is marked at once
         self.defer_group = False
@@ -540,13 +541,13 @@ class Feishu:
         return other[1] if other else ""
 
     def chatters(self, chat):
-        """A direct chat's people, {user id: (name, picture, is a bot)}, looked up an hour; {} when not known."""
+        """A direct chat's people, {user id: (name, picture, bot flag or None)}, cached for an hour."""
         if self.client is None:
             return {}
 
         def look():
             r = self.client.api("chats.PullChatChattersRequest", {"chatId": chat, "needChatters": True, "limit": 10}) or {}
-            people = {k: [v.get("localizedName") or v.get("name") or "", picture_url(v.get("avatar") or {}), v.get("type") == CHATTER_BOT]
+            people = {k: [v.get("localizedName") or v.get("name") or "", picture_url(v.get("avatar") or {}), v["type"] == CHATTER_BOT if v.get("type") in (CHATTER_USER, CHATTER_BOT) else None]
                       for k, v in (r.get("chatters") or {}).items()}
             return json.dumps(people, ensure_ascii=False) if people else ""
 

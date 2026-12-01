@@ -685,12 +685,14 @@
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
       const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id })
         : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? collieInboxMessage.plainText(text) : esc(text);
+      const quote = c.ext === "larkx" ? collieInboxLark.messageQuote(m.reply_quote, list, topicRoot) : "";
+      const receipt = c.ext === "larkx" ? collieInboxLark.messageReceipt(c, m) : "";
       const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
       const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : "";
       return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
         ${mine || workbench ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
         <div class="conv-body">${metaInBubble ? "" : meta}
-          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${body}${lark ? reactions(m) : ""}</div>
+          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${quote}${body}${lark ? reactions(m) : ""}${receipt}</div>
           ${lark && !topicRoot && !topicFeed ? collieInboxLark.openButton(m) : ""}${o ? outLine(o) : ""}</div></li>`;
     };
 

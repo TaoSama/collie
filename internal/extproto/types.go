@@ -324,6 +324,7 @@ type InboxRecentRequest struct {
 }
 
 type InboxHistory struct {
+	PeerReads      map[string]*bool   `json:"peer_reads,omitempty"` // native direct-chat receipts, nil when unknown
 	Next           string             `json:"next,omitempty"`
 	Read           *InboxReadBoundary `json:"read,omitempty"`
 	PreviewPending bool               `json:"preview_pending,omitempty"`

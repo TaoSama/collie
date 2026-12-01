@@ -46,7 +46,14 @@ type InboxPosition struct {
 	Proof    string `json:"proof,omitempty"`
 }
 
+type LarkReplyQuote struct {
+	MessageID  string `json:"message_id"`
+	SenderName string `json:"sender_name"`
+	Summary    string `json:"summary"`
+}
+
 type LarkMessage struct {
+	ReplyQuote      *LarkReplyQuote    `json:"reply_quote,omitempty"`
 	InboxPosition   *InboxPosition     `json:"inbox_position,omitempty"`
 	CommentBoundary *InboxReadBoundary `json:"comment_boundary,omitempty"`
 	UnreadComments  bool               `json:"unread_comments,omitempty"`

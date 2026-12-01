@@ -9,8 +9,10 @@ import uuid
 from requests import HTTPError
 
 import actions
+from inbox_receipts import Receipts
 from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, recallable, require_client
 import message_view
+import reply_view
 from peer import Error
 
 RECENT_COUNT = 12
@@ -95,6 +97,7 @@ class History:
         self.cache = collections.OrderedDict()
         self.older_previews = collections.OrderedDict()
         self.active = {}
+        self.receipts = Receipts(adapter)
         # Replies inside a topic (position < 0) live in the topic, not in the chat's
         # own positions: the ones pushed since this run, by chat, newest last.
         self.topic_replies = {}
@@ -116,6 +119,10 @@ class History:
                 for key in list(self.older_previews):
                     if key[0] == chat:
                         del self.older_previews[key]
+
+    def changed_receipts(self, pairs):
+        for chat in self.receipts.affected(pairs):
+            self.invalidate(chat)
 
     def invalidate_calendars(self):
         with self.lock:
@@ -309,6 +316,8 @@ class History:
         if boundary := history.get("read"):
             boundary.update(sample)
         window = self._render(chat, raws, topic_counts=not topic_mode)
+        if receipts := self.receipts.fetch(chat, info, window, bool(before)):
+            history["peer_reads"] = receipts
         if topic_mode or before:
             return window, topic_mode, history
         with self.lock:
@@ -344,6 +353,7 @@ class History:
         messages = []
         authors = []
         cal_pairs = []
+        links = {}
         for raw in raws:
             msg = message_view.decode(adapter.U, raw, chat)
             if not msg["msg_id"] or str(msg["chat_id"]) != chat:
@@ -363,6 +373,8 @@ class History:
                          sender_name="",
                          owner=not is_system and bool(adapter.me) and sender == adapter.me,
                          at=message_at(msg), view=view)
+            if not recalled and not is_system and (parent := reply_view.parent_id(msg, raw, adapter.U.L.entities.Message)):
+                links[entry["id"]] = parent
             link_msg = msg if not recalled and msg["msg_type"] in (message_view.TEXT, message_view.POST) else None
             if link_msg and sender and not entry["owner"] and adapter._at_me(msg["content_data"] or {}):
                 entry["at_me"] = True
@@ -402,6 +414,7 @@ class History:
             entry["sender_name"] = adapter.user_name(sender, chat)
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
+        reply_view.enrich(adapter, chat, links, messages)
         if calendars is not None:
             calendars.result()
         if topics is not None:

@@ -16,7 +16,10 @@ import richtext
 ME = "u_me"
 ACCOUNT = "示例账号"
 TOPICS = "c_topics"
-CHAT_NAMES = {"c_group": "示例群", TOPICS: "示例话题群"}
+DM = "c_dm"
+DM_NAME = "示例联系人"
+DM_QUESTION = "周五的会改到几点？"
+CHAT_NAMES = {DM: DM_NAME, "c_group": "示例群", TOPICS: "示例话题群"}
 EMOJI = dict(THUMBSUP="👍", HEART="❤️", LAUGH="😂", THANKS="🙏", EYES="👀", PARTY="🎉", OK="👌",
              CLAP="👏", MUSCLE="💪", FIRE="🔥", SMILE="🙂", CRY="😭", STAR="⭐", ROCKET="🚀")
 
@@ -36,7 +39,16 @@ class Fake:
         self.history = self
         self.lock = threading.RLock()
         self.inbox = list(inbox_example.messages(U))
+        now = int(time.time())
         self.inbox.extend([
+            self._message(DM, "m1", DM_QUESTION, chat_kind="dm",
+                          sender="u_a", sender_name=DM_NAME, at=lark.history.message_at({"create_time": now - 180})),
+            self._message(DM, "9201", "改到下午三点，我更新一下日程。", chat_kind="dm",
+                          owner=True, sender=ME, sender_name=ACCOUNT, at=lark.history.message_at({"create_time": now - 120}),
+                          reply_quote={"message_id": "m1", "sender_name": DM_NAME, "summary": DM_QUESTION}),
+            self._message(DM, "9202", "会议链接稍后发给你。", chat_kind="dm",
+                          owner=True, sender=ME, sender_name=ACCOUNT, at=lark.history.message_at({"create_time": now - 60})),
+
             self._message("c_group", "m2", "@示例账号 大家好"),
             self._message("c_group", "9001", "今天优先回归弱网切换、识别纠错和蓝牙连接。请把复测结果补到同一条记录里。",
                           reactions=[{"key": "THUMBSUP", "count": 2, "names": ["林同学", "陈同学"], "mine": False},
@@ -98,8 +110,7 @@ class Fake:
         on_link("up")
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         for m in (
-            {"id": "m1", "chat_id": "c_dm", "chat": "示例联系人", "chat_kind": "dm", "sender": "u_a",
-             "sender_name": "示例联系人", "owner": False, "text": "周五的会改到几点？", "at": now},
+            self._find(DM, "m1"),
             {"id": "m2", "chat_id": "c_group", "chat": "示例群", "chat_kind": "group", "sender": "u_b",
              "sender_name": "示例同事", "owner": False, "text": "@示例账号 大家好", "at_me": True, "at": now},
             {"id": "m3", "chat_id": "c_self", "chat": ACCOUNT, "chat_kind": "self", "sender": ME,
@@ -120,6 +131,7 @@ class Fake:
 
     def inbox_recent(self, chat, before=""):
         return {"messages": self.recent(chat),
+                **({"history": {"peer_reads": {"9201": True, "9202": False}}} if chat == DM else {}),
                 "lark": {"topic_mode": chat == TOPICS,
                          "emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
                          "recent_emoji": list(EMOJI)[:6]}}

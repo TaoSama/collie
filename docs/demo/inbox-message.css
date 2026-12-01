@@ -484,9 +484,26 @@
 .lark-topic-link { display: inline-flex; gap: 4px; align-items: center; margin-top: 3px; }
 .lark-topic-link .ico { width: 14px; height: 14px; }
 .lark-publish-row { display: flex; justify-content: end; }
+.lark-inbox-quote, .lark-message-quote {
+  border-inline-start: 2px solid var(--line-2); color: var(--t-secondary); font-size: var(--fs-small);
+}
+.lark-message-quote {
+  display: block; max-inline-size: 100%; padding: 0 0 0 8px; margin-block: 0 5px;
+  border-block: 0; border-inline-end: 0; background: transparent; text-align: start;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+button.lark-message-quote:hover { text-decoration: underline; }
+.conv-msg.me:has(.lark-message-receipt) { padding-inline-end: 18px; }
+.conv-bubble:has(> .lark-message-receipt) { position: relative; }
+.lark-message-receipt {
+  position: absolute; inset-inline-start: calc(100% + 4px); inset-block-end: 0;
+  display: flex; color: var(--t-icon);
+}
+.lark-message-receipt.read { color: var(--ok); }
+.lark-message-receipt .ico { width: 14px; height: 14px; }
 .lark-inbox-quote {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px;
-  border-inline-start: 2px solid var(--info); background: var(--bg-2); color: var(--t-secondary); font-size: var(--fs-small);
+  border-inline-start-color: var(--info); background: var(--bg-2);
 }
 .lark-inbox-quote div { display: grid; gap: 2px; min-width: 0; }
 .lark-inbox-quote span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

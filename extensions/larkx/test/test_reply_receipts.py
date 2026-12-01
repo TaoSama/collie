@@ -1,0 +1,140 @@
+"""Quotations and private read receipts through the pinned Feishu protobufs."""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+UPSTREAM = os.environ.get("LARKX_UPSTREAM")
+if not UPSTREAM:
+    raise unittest.SkipTest("LARKX_UPSTREAM not set")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
+
+import lark  # noqa: E402
+from inbox_receipts import READ_PUSH, READ_PUSH_CMD, READ_REQUEST  # noqa: E402
+from lark_ws import CMD_PUSH_SID  # noqa: E402
+
+
+class ReplyReceiptsTest(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.U = lark.load_upstream(UPSTREAM, work.name, "feishu")
+        self.adapter = lark.Feishu(self.U, "feishu", lambda _: None)
+        self.history = self.adapter.history
+        self.adapter.me = "12"
+        self.adapter.client = SimpleNamespace(api=Mock())
+        self.api = self.adapter.client.api
+        self.adapter.user_name = lambda uid, chat: {"12": "甲", "19": "乙"}.get(uid, "")
+        self.adapter.user_pictures = lambda chat, uids: {}
+        self.adapter.cache_chat_profiles = Mock()
+        self.adapter.chatters = Mock(return_value={"12": ("甲", "", False), "19": ("乙", "", False)})
+        self.info = {"type": self.U.L.entities.Chat.P2P}
+
+    def raw(self, mid, text="原文", sender="19", **fields):
+        return dict(id=mid, chatId="31", fromId=sender, type=4, createTime=1796112000,
+                    content=self.U.L.entities.TextContent(text=text).SerializeToString(), **fields)
+
+    def test_reply_reuses_loaded_original_and_batches_missing_parents_in_same_chat(self):
+        self.api.return_value = {"messages": {
+            "70": self.raw("70", "另一行\n原文"),
+            "71": {**self.raw("71"), "chatId": "32"},
+            "72": self.raw("72", status=self.U.L.entities.Message.DELETED),
+        }}
+        rows = self.history.render_rows("31", [
+            self.raw("80", "窗口中的原文"),
+            self.raw("81", "回复 A", parentId="80", rootId="79"),
+            self.raw("82", "回复 B", parentId="70"),
+            self.raw("83", "回复 C", parentId="70"),
+            self.raw("84", parentId="71"),
+            self.raw("85", parentId="72"),
+            self.raw("86", rootId="80"),
+            self.raw("87", parentId="87"),
+            self.raw("88", parentId="80", rootId="80", threadMessageType=self.U.L.entities.Message.THREAD_REPLY_MESSAGE),
+        ])
+        self.api.assert_called_once_with("messages.PullMessagesByIdsRequest", {"messageIds": ["70", "71", "72"]})
+        self.assertEqual({m["id"]: m["reply_quote"] for m in rows if "reply_quote" in m}, {
+            "81": {"message_id": "80", "sender_name": "乙", "summary": "窗口中的原文"},
+            "82": {"message_id": "70", "sender_name": "乙", "summary": "另一行 原文"},
+            "83": {"message_id": "70", "sender_name": "乙", "summary": "另一行 原文"},
+        })
+
+    def test_lookup_failure_leaves_reply_body_intact(self):
+        self.api.side_effect = OSError("gateway unavailable")
+        with self.assertLogs("larkx", "WARNING"):
+            row, = self.history.render_rows("31", [self.raw("82", "保留正文", parentId="70")])
+        self.assertEqual(row["text"], "保留正文")
+        self.assertNotIn("reply_quote", row)
+
+    def receipt_response(self, pairs):
+        cmd, request, response = self.U.gateway.resolve_cmd(READ_REQUEST)
+        self.assertEqual(cmd, 12)
+        proto = self.U.gateway.request_from_dict(request, pairs)
+        self.assertTrue(proto.needUsers)
+        out = response()
+        out.readStates["81"].readUserIds.append("19")
+        out.readStates["82"].unreadUserIds.append("19")
+        out.readStates["83"].readCount = 1
+        out.readStates["83"].readUserIds.append("12")
+        out.readStates["84"].lastUserReadInfo.CopyFrom(
+            response.ReadState.UserReadInfo(userId="19", readTime=1796112000))
+        out.readStates["85"].readUserIds.append("19")
+        out.readStates["85"].unreadUserIds.append("19")
+        return self.U.gateway.response_to_dict(response, out.SerializeToString())
+
+    def test_only_explicit_peer_receipts_on_own_private_messages(self):
+        rows = [self.raw(mid, sender="12") for mid in ("81", "82", "83", "84", "85")]
+        rows += [self.raw("86"), self.raw("87", sender="12", status=self.U.L.entities.Message.DELETED)]
+        self.api.side_effect = lambda method, payload: self.receipt_response(payload)
+        window = self.history._render("31", rows)
+        fetch = self.history.receipts.fetch
+        self.assertEqual(fetch("31", self.info, window, False),
+                         {"81": True, "82": False, "83": None, "84": True, "85": None})
+        self.api.assert_called_once_with(READ_REQUEST, {"needUsers": True, "pairs": [
+            {"chatId": "31", "messageId": mid} for mid in ("81", "82", "83", "84", "85")
+        ]})
+        self.api.reset_mock()
+        self.assertEqual(fetch("31", {"type": self.U.L.entities.Chat.GROUP}, window, False), {})
+        for bot in (True, None):
+            self.adapter.chatters.return_value["19"] = ("乙", "", bot)
+            self.assertEqual(fetch("31", self.info, window, False), {})
+        self.adapter.self_chat = "31"
+        self.assertEqual(fetch("31", self.info, window, False), {})
+        self.api.assert_not_called()
+
+    def test_existing_history_refresh_updates_watched_older_receipts_after_direct_or_sid_push(self):
+        window = self.history._render("31", [self.raw("82", sender="12")])
+        read = False
+
+        def answer(method, params):
+            if method == "improto.PullPacketsBySidsRequest":
+                return {"packets": {"5": {"cmd": READ_PUSH_CMD, "payload": payload}}}
+            self.assertEqual(method, READ_REQUEST)
+            return {"readStates": {"82": {("readUserIds" if read else "unreadUserIds"): ["19"]}}}
+
+        self.api.side_effect = answer
+        receipts = self.history.receipts
+        self.assertEqual(receipts.fetch("31", self.info, window, True), {"82": False})
+        push = self.U.gateway.resolve_type(READ_PUSH)()
+        push.pairs.add(chatId="31", messageId="82")
+        payload = push.SerializeToString()
+
+        def refresh(chat):
+            self.assertEqual(chat, "31")
+            return [], False, {"peer_reads": receipts.fetch(chat, self.info, [], False)}
+
+        self.history._read = Mock(side_effect=refresh)
+        page = lambda: self.history.page("31")[1]["peer_reads"]
+        self.assertEqual(page(), {"82": False})
+        read = True
+        self.assertEqual(page(), {"82": False})
+        self.adapter._pushes._push(READ_PUSH_CMD, payload, None, None)
+        self.assertEqual(page(), {"82": True})
+        self.history._read.assert_called_with("31")
+        self.assertEqual(self.history._read.call_count, 2)
+
+        self.adapter._pushes._push(CMD_PUSH_SID, b"", SimpleNamespace(sid="5", compactedSids=[]), None)
+        self.assertEqual(page(), {"82": True})
+        self.assertEqual(self.history._read.call_count, 3)

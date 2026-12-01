@@ -554,3 +554,36 @@ test("Feishu signup avatar keeps link settings under the optional upload", () =>
   assert.match(preview, /src="blob:test\/avatar"/);
   assert.match(preview, /data-signup-avatar-pick disabled>更换/);
 });
+
+test("Feishu replies show one escaped quotation and jump only to a loaded native message", () => {
+  const conv = { id: "larkx:31", ext: "larkx", chat: "31", kind: "dm" };
+  const at = "2026-11-27T15:00:00+08:00";
+  const parent = { id: "out:local", source_id: "80", at, text: "原文" };
+  const reply = { id: "81", at, text: "回复正文", reply_quote: { message_id: "80", sender_name: "甲<&", summary: '"原文"' } };
+  const detail = { conv, msgs: [parent, reply], lark: {} };
+  assert.match(ext.convHTML(detail, "/ai"), /data-conv-jump-quote="out:local"[^>]*>回复 甲&lt;&amp;：&quot;原文&quot;<\/button>回复正文/);
+  assert.match(ext.convHTML({ ...detail, msgs: [reply] }, "/ai"), /<div class="lark-message-quote"[^>]*>回复 甲&lt;&amp;：&quot;原文&quot;<\/div>回复正文/);
+  assert.doesNotMatch(ext.convHTML({ ...detail, msgs: [reply] }, "/ai"), /data-conv-jump-quote/);
+  assert.doesNotMatch(ext.convHTML({ ...detail, conv: { ...conv, ext: "wechat" } }, "/ai"), /lark-message-quote/);
+});
+
+test("Feishu receipts render only confirmed outgoing human DM messages", () => {
+  const conv = { id: "larkx:31", ext: "larkx", chat: "31", kind: "dm" };
+  const at = "2026-11-27T15:00:00+08:00";
+  const msgs = [
+    { id: "81", at, text: "读过的", mine: true, peer_read: true },
+    { id: "82", at, text: "尚未读", mine: true, peer_read: false },
+    { id: "83", at, text: "无状态", mine: true, peer_read: null },
+    { id: "84", at, text: "对方发出", peer_read: false },
+    { id: "85", at, text: "撤回了", mine: true, peer_read: true, view: { kind: "recalled" } },
+    { id: "out:pending", at, text: "尚未确认发送", mine: true, peer_read: false },
+  ];
+  const detail = { conv, msgs, lark: {} };
+  const html = ext.convHTML(detail, "/ai");
+  assert.match(html, /读过的<span class="lark-message-receipt read" role="img" aria-label="已读" title="已读">/);
+  assert.match(html, /尚未读<span class="lark-message-receipt" role="img" aria-label="未读" title="未读">/);
+  assert.equal([...html.matchAll(/class="lark-message-receipt/g)].length, 2);
+  for (const fields of [{ ext: "wechat" }, { kind: "group" }, { kind: "self" }, { tags: ["bot"] }]) {
+    assert.doesNotMatch(ext.convHTML({ ...detail, conv: { ...conv, ...fields } }, "/ai"), /lark-message-receipt/);
+  }
+});

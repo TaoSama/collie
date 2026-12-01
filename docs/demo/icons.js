@@ -60,6 +60,7 @@
     "hard-drive": '<path d="M10 16h.01M6 16h.01M2 16l3.7-7.4A1 1 0 0 1 6.6 8h10.8a1 1 0 0 1 .9.6L22 16"/><rect x="2" y="14" width="20" height="6" rx="2"/>',
     "snowflake": '<path d="m10 20-2-2 2-2M14 4l2 2-2 2M6 11l2-2 2 2M18 13l-2 2-2-2M20 16l-2 2-2-2M4 8l2-2 2 2"/><path d="m4 12 16 0M8 4l8 16M16 4 8 20"/>',
     "chevron-right": '<path d="m9 18 6-6-6-6"/>',
+    "circle": '<circle cx="12" cy="12" r="10"/>',
     "circle-check": '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
     "circle-x": '<circle cx="12" cy="12" r="10"/><path d="m15 9-6 6m0-6 6 6"/>',
     "circle-dot": '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="1"/>',

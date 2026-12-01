@@ -1,0 +1,62 @@
+"""Resolve native message replies to a short, same-chat quotation."""
+import logging
+
+from lark_inbox import _matches_chat, raw_id, require_client
+import message_view
+
+log = logging.getLogger("larkx")
+SUMMARY_LIMIT = 160
+
+
+def enrich(adapter, chat, links, rows):
+    if not links:
+        return
+    by_id = {row["id"]: row for _, row in rows}
+    missing = sorted(set(links.values()) - by_id.keys())
+    if missing:
+        try:
+            reply = require_client(adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": missing}) or {}
+        except Exception as exc:
+            log.warning("reply quotation lookup: %s", exc)
+        else:
+            originals = reply.get("messages") or {}
+            authors = {}
+            for mid in missing:
+                raw = originals.get(mid)
+                if not raw or str(raw.get("id")) != mid or not _matches_chat(raw, chat):
+                    continue
+                msg = message_view.decode(adapter.U, raw)
+                if (raw.get("status") == adapter.U.L.entities.Message.DELETED or raw.get("isRemoved")
+                        or raw.get("isNoTraceRemoved") or not msg["from_id"]):
+                    continue
+                _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me)
+                text = (msg["content_data"] or {}).get("text", "")
+                by_id[mid] = {"preview": preview, "text": text}
+                authors[mid] = str(msg["from_id"])
+            if authors:
+                adapter.cache_chat_profiles(chat, set(authors.values()))
+                names = {uid: adapter.user_name(uid, chat) for uid in set(authors.values())}
+                for mid, uid in authors.items():
+                    by_id[mid]["sender_name"] = names[uid]
+    for _, row in rows:
+        mid = links.get(row["id"])
+        original = by_id.get(mid)
+        if not original or (original.get("view") or {}).get("kind") == "recalled":
+            continue
+        name = original["sender_name"]
+        summary = " ".join((original["preview"] or original["text"]).split())
+        if name and summary:
+            if len(summary) > SUMMARY_LIMIT:
+                summary = summary[:SUMMARY_LIMIT - 1] + "…"
+            row["reply_quote"] = {"message_id": mid, "sender_name": name, "summary": summary}
+
+
+def parent_id(msg, raw, message_type):
+    mid = raw_id(msg["parent_id"])
+    # A direct child of a topic is an ordinary comment on the root. A reply
+    # to another comment can still quote that comment.
+    if (not mid or mid == str(msg["msg_id"]) or
+            (raw.get("threadMessageType") == message_type.THREAD_REPLY_MESSAGE or raw.get("_thread"))
+            and mid == str(raw.get("_root") or msg["root_id"])):
+        return ""
+    return mid

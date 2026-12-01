@@ -405,3 +405,26 @@ test("engaging the workbench preview before legacy history loads marks it read o
   await opening;
   assert.deepEqual(f.seen, ["one"]);
 });
+
+test("existing detail refresh updates a peer receipt on a paginated outbox row", async () => {
+  const f = fixture();
+  const open = f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, "最近消息"), history: { next: "m:10" } });
+  await open;
+  const older = f.loadInboxOlder();
+  const sent = { id: "out:older", source_id: "82", at: "2026-11-27T13:00:00Z", mine: true };
+  f.reads[1].resolve({ msgs: [sent], history: { peer_reads: { "82": false } } });
+  await older;
+  assert.equal(f.draws.at(-1).detail.msgs.find((m) => m.id === sent.id).peer_read, false);
+
+  const refresh = f.loadConv();
+  f.reads[2].resolve({ ...f.detail(0, "最近消息"), history: { peer_reads: { "82": true } } });
+  await refresh;
+  const updated = f.history().pages.find((m) => m.id === sent.id);
+  assert.equal(updated.peer_read, true);
+
+  const missing = f.loadConv();
+  f.reads[3].resolve({ ...f.detail(0, "最近消息"), history: { peer_reads: { "82": null } } });
+  await missing;
+  assert.equal(f.history().pages.find((m) => m.id === sent.id).peer_read, undefined);
+});

@@ -107,6 +107,23 @@
     </ul>`;
   }
 
+  function messageQuote(quote, messages, topicRoot) {
+    if (!quote) return "";
+    const label = esc(`回复 ${quote.sender_name}：${quote.summary}`);
+    const original = rawID(topicRoot || {}) === quote.message_id ? topicRoot
+      : messages.find((m) => rawID(m) === quote.message_id);
+    return original
+      ? `<button type="button" class="lark-message-quote" data-conv-jump-quote="${esc(original.id)}" title="${label}">${label}</button>`
+      : `<div class="lark-message-quote" title="${label}">${label}</div>`;
+  }
+
+  function messageReceipt(c, m) {
+    if (c.kind !== "dm" || c.tags?.includes("bot") || !m.mine || typeof m.peer_read !== "boolean" ||
+        !availableMessage(m)) return "";
+    const label = m.peer_read ? "已读" : "未读";
+    return `<span class="lark-message-receipt${m.peer_read ? " read" : ""}" role="img" aria-label="${label}" title="${label}">${ico(m.peer_read ? "circle-check" : "circle")}</span>`;
+  }
+
   function quoteHTML(reply) {
     return reply?.message ? `<div class="lark-inbox-quote"><div><b>${reply.mode === "create_topic" ? "创建话题" : "回复"}${reply.message.sender_name ? ` · ${esc(reply.message.mine ? "你" : reply.message.sender_name)}` : ""}</b>
       <span>${esc(summary(reply.message) || title(reply.message))}</span></div>
@@ -516,5 +533,5 @@
     return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down };
   }
 
-  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, quoteHTML, title, subscribeButton };
+  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };
 })();

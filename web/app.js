@@ -5976,7 +5976,8 @@
       const page = (primed && await primed) || await api(url);
       if (inboxCur !== id || inboxOlder !== history) return;
       history.next = page.history?.next || "";
-      history.pages = collieInboxHistory.merge(page.msgs || [], history.pages);
+      const older = collieInboxHistory.applyPeerReads(page.msgs || [], page.history?.peer_reads);
+      history.pages = collieInboxHistory.merge(older, history.pages);
       inboxDetail = { ...inboxDetail, msgs: history.pages };
       resolveInboxUnread(inboxDetail);
       if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, page.msgs || []);
@@ -6022,16 +6023,19 @@
     const msgs = $("#inbox-detail .conv-msgs");
     const anchor = (hasMention && msgs?.querySelector(mentionSelector)) || msgs?.querySelector("[data-unread-anchor]");
     if (!anchor) return;
-    msgs.scrollTo({ top: inboxUnreadTop(msgs, anchor),
-      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
-    if (firstMsg) { firstMsg.classList.add("flash"); setTimeout(() => firstMsg.classList.remove("flash"), 1600); }
+    highlightInboxMessage(msgs, anchor, firstMsg);
     if (hasMention) {
       syncConvJumps();
       if (button === document.activeElement || document.activeElement === document.body) {
         $("#inbox-detail [data-conv-jump-unread]:not([hidden])")?.focus({ preventScroll: true });
       }
     }
+  }
+  function highlightInboxMessage(msgs, anchor, row = anchor) {
+    msgs.scrollTo({ top: inboxUnreadTop(msgs, anchor),
+      behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    if (row) { row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 1600); }
     setTimeout(syncConvJumps, 360);
   }
   async function refreshOlderPreviews(id, history, url, messages) {
@@ -6088,6 +6092,8 @@
       if (!!inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         inboxNeedBottom = true;
       }
+      const peerReads = d.history?.peer_reads;
+      if (peerReads) d = { ...d, msgs: collieInboxHistory.applyPeerReads(d.msgs || [], peerReads) };
       inboxDetails.delete(id);
       if (!d.history_unavailable) {
         inboxDetails.set(id, { detail: d, until: Date.now() + INBOX_DETAIL_TTL_MS });
@@ -6100,6 +6106,7 @@
         const shown = inboxDetail?.msgs;
         if (inboxOlder.pages !== shown) inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, shown || []);
         inboxOlder.pages = collieInboxHistory.merge(inboxOlder.pages, d.msgs || []);
+        inboxOlder.pages = collieInboxHistory.applyPeerReads(inboxOlder.pages, peerReads);
         d = { ...d, msgs: inboxOlder.pages };
       }
       inboxDetail = d;
@@ -6614,6 +6621,15 @@
         store.set("inboxChannel", channel);
       }
       inboxSubs = { ...inboxSubs, [channel]: b.dataset.inboxSub }; store.set("inboxSubs", inboxSubs); drawAuto(autoData.inbox); return;
+    }
+    if (b.dataset.convJumpQuote) {
+      const msgs = b.closest(".conv-msgs");
+      const original = msgs?.querySelector(`[data-msg-id="${CSS.escape(b.dataset.convJumpQuote)}"]`);
+      if (original) {
+        markProgrammaticScroll(400);
+        highlightInboxMessage(msgs, original);
+      }
+      return;
     }
     if (inboxLark.click(b)) return;
     if (b.hasAttribute("data-wb-inbox-done")) {
