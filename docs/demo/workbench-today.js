@@ -100,6 +100,7 @@
   }
 
   function mount({ api, esc, ico, snapshot, arrange }) {
+    const { inboxPath } = window.collieWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     const safeSnapshot = () => {
@@ -250,7 +251,7 @@
       const hasInboxCount = live && Number.isFinite(state.inbox?.unread);
       const currentWork = live ? `Collie 当前有 ${activeCount(state)} 项任务在运行` : "";
       const unread = hasInboxCount
-        ? `<a href="#/auto" data-wb-link="auto:inbox">收件箱</a>有 ${state.inbox.unread} 个未读会话` : "";
+        ? `<a href="${inboxPath}">收件箱</a>有 ${state.inbox.unread} 个未读会话` : "";
       const activitySentence = [currentWork, unread, alerts ? `时间线记录了 ${alerts} 条运行异常` : ""].filter(Boolean).join("，");
       const sources = ["待确认", timerState === "ready" ? "定时" : "", "任务状态", hasInboxCount ? "收件箱" : ""].filter(Boolean).join("、");
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="Collie 概况">

@@ -9,7 +9,7 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
-  const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [];
+  const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [], progress = [];
   let messages = null;
   const unreadButton = { hasAttribute: () => false, classList: { toggle() {} } };
   const context = {
@@ -25,6 +25,7 @@ function fixture(ids = ["one", "two"]) {
     inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, forOpen: (c) => c, seen: (id) => seen.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
     resetInboxReads() {},
+    scheduleInboxReads: () => progress.push(true),
     collieInboxLark: { isRoot: () => true },
     api: (path, options) => {
       if (options?.body) return new Promise((resolve) => writes.push(resolve));
@@ -58,16 +59,17 @@ function fixture(ids = ["one", "two"]) {
     section("    topicChanged: (", "    topicBack:"),
     "};",
     section("  const inboxBottomDistance =", "  function bindConvMsgs("),
+    section("  function engageInboxPreview(", "  const showGitHubInbox"),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll, inboxPreview); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, unreadButton,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton,
     showMessages: (element) => { messages = element; },
   };
 }
@@ -374,5 +376,32 @@ test("Feishu history without an authoritative read boundary keeps opening-as-rea
   f.openInboxConv("one");
   f.reads[0].resolve({ ...f.detail(0, "history"), history: { next: "m:10" } });
   await f.loaded();
+  assert.deepEqual(f.seen, ["one"]);
+});
+
+test("engaging the workbench preview resumes positional reading without marking the whole conversation read", async () => {
+  const f = fixture();
+  const opening = f.openInboxConv("one", false, true);
+  const detail = f.detail(0, "history");
+  detail.conv.read_source = { stream: "chat" };
+  detail.history = { read: true };
+  f.reads[0].resolve(detail);
+  await opening;
+  assert.deepEqual(f.seen, []);
+  assert.deepEqual(f.progress, []);
+  f.engageInboxPreview();
+  f.engageInboxPreview();
+  assert.deepEqual(f.seen, []);
+  assert.deepEqual(f.progress, [true]);
+});
+
+test("engaging the workbench preview before legacy history loads marks it read once available", async () => {
+  const f = fixture();
+  f.convs[0].ext = "wechat";
+  const opening = f.openInboxConv("one", false, true);
+  f.engageInboxPreview();
+  assert.deepEqual(f.seen, []);
+  f.reads[0].resolve(f.detail(0, "history"));
+  await opening;
   assert.deepEqual(f.seen, ["one"]);
 });

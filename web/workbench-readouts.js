@@ -36,6 +36,7 @@
     m.ext_view.capabilities?.includes("render");
 
   function mount({ api, snapshot, onChange, load }) {
+    const { inboxPath } = window.collieWorkbenchShell;
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
     let home = false, moduleSummaries = {};
@@ -56,7 +57,7 @@
         !entry.removed && entry.role === "event" && entry.tone === "error" && onDay(entry.at)).length;
       const due = timers?.filter((timer) => timer.enabled && onDay(timer.next_run)).length;
       const builtin = {
-        "auto:inbox": Number.isFinite(unread) ? metric("未读会话", unread, undefined, "#/auto", "auto:inbox") : null,
+        "auto:inbox": Number.isFinite(unread) ? metric("未读会话", unread, undefined, inboxPath) : null,
         "auto:timers": due !== undefined ? metric("今日定时", due, undefined, "#/auto", "auto:timers") : null,
         "auto:events": errors > 0 ? metric("今日错误", errors, "bad", "#/auto", "auto:events") : null,
         "devices:machines": fetchedMachines?.length

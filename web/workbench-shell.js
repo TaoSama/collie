@@ -2,6 +2,7 @@
 (() => {
   const messagesPage = "_/messages";
   const messagesPath = "#/wb/" + messagesPage;
+  const inboxPath = "#/auto/inbox";
   const pages = Object.freeze(Object.assign(Object.create(null), {
     "": "今天",
     "_/modules": "概览",
@@ -70,40 +71,46 @@
       </a>`;
     }
 
-    const favoriteGroup = (groups) => groups.find((group) => group.title === "收藏")?.id;
-    const messageEntry = (cur, forSearch) => routeLink(messagesPath, "消息", "message-square-text",
-      cur === messagesPage, forSearch ? 'data-wb-search-result="收藏 消息 收件箱"' : "");
+    const inboxEntry = (attrs = "", badge = "") => routeLink(inboxPath, "收件箱", "inbox", false, attrs, badge);
+    const messageEntry = (cur, attrs = "", badge = "") =>
+      routeLink(messagesPath, "消息", "message-square-text", cur === messagesPage, attrs, badge);
+    const favoriteGroup = (groups) => groups.find((group) => group.id === "fav") || groups.find((group) => group.title === "收藏");
 
-    function moduleList(groups, cur, forSearch = false) {
+    function moduleList(groups, cur, { forSearch = false, message = "" } = {}) {
       const favorite = favoriteGroup(groups);
-      const message = messageEntry(cur, forSearch);
-      const fallback = favorite ? "" : `<section ${forSearch ? "data-wb-search-group" : ""}>
-        <div class="wb-group"><h2>收藏</h2></div>${message}</section>`;
-      return fallback + groups.map((group) => {
+      return (favorite ? "" : message) + groups.map((group) => {
         const add = action(`data-wb-add-module data-wb-group-target="${esc(group.id)}"`, "添加到" + group.title, "plus");
         return `<section ${forSearch ? "data-wb-search-group" : ""}>
           <div class="wb-group"><h2>${esc(group.title)}</h2>${forSearch ? "" : add}</div>
-          ${group.id === favorite ? message : ""}${group.modules.map((m) => navModule(m, cur, forSearch ? group.title : "")).join("")}
+          ${group === favorite ? message : ""}
+          ${group.modules.map((m) => navModule(m, cur, forSearch ? group.title : "")).join("")}
         </section>`;
       }).join("");
     }
 
     function pickerHTML(cfg, cur) {
+      const groups = arrange(cfg);
+      const pinnedInbox = groups.some((group) => group.modules.some((m) => m.kind === "link" && m.url === "auto:inbox" && m.title === "收件箱"));
       return `<label class="wb-pick-search">${ico("search")}<input type="search" id="wb-module-query" aria-label="搜索模块" placeholder="搜索模块" autocomplete="off" autofocus>${keyboardHint}</label>
         ${routeLink(homePath, "工作台首页", "layout-dashboard", cur === "", 'data-wb-home data-wb-search-result="工作台首页 今天"')}
-        ${moduleList(arrange(cfg), cur, true)}
+        ${pinnedInbox ? "" : inboxEntry('data-wb-search-result="收件箱 自动化"')}
+        ${messageEntry(cur, 'data-wb-search-result="消息"')}
+        ${moduleList(groups, cur, { forSearch: true })}
         <p class="wb-empty" data-wb-search-empty hidden>没有匹配的模块</p>`;
     }
 
     const isToday = (cur) => !cur || cur.startsWith("_/item/");
     const isOverview = (cur) => cur === "_/modules" || cur === "_/overview";
     const inboxCount = (total) => `<span class="wb-nav-count" data-wb-inbox-count${total > 0 ? "" : " hidden"}>${total > 0 ? Number(total) : ""}</span>`;
+    const messageCountText = (total, withLabel) => Number.isFinite(total) ? `${total}${withLabel ? " 待回" : ""}` : "";
+    const messageCount = (total, withLabel = false) =>
+      `<span class="${withLabel ? "wb-module-status" : "wb-nav-count"}" title="需要看" data-wb-message-count${withLabel ? " data-wb-count-label" : ""}>${messageCountText(total, withLabel)}</span>`;
     function navHTML(cfg, cur, options) {
       return `<button type="button" class="wb-item" data-wb-switch ${cfg ? "" : "disabled"}><span class="wb-ico">${ico("search")}</span><span>搜索</span>${keyboardHint}</button>
         ${routeLink(modulesPath, "概览", "layout-dashboard", isOverview(cur))}
         ${routeLink(homePath, "今天", "sun", isToday(cur), "data-wb-home", `<span class="wb-nav-count" data-wb-today-count ${options.todayCount ? "" : "hidden"}>${options.todayCount || ""}</span>`)}
-        ${routeLink(messagesPath, "收件箱", "inbox", false, "", inboxCount(options.inboxCount))}
-        ${cfg ? moduleList(arrange(cfg), cur) : ""}`;
+        ${inboxEntry("", inboxCount(options.inboxUnread))}
+        ${cfg ? moduleList(arrange(cfg), cur, { message: messageEntry(cur, "", messageCount(options.messageCount)) }) : ""}`;
     }
 
     function moduleMeta(m) {
@@ -139,7 +146,7 @@
       }).join("");
       return `<section class="wb-sec"><div class="wb-sec-h"><h2>${esc(group.title)}</h2>
         ${settings ? action(`data-wb-group="${esc(group.id)}"`, "管理分组 " + group.title, "ellipsis") : ""}</div>
-        <div class="wb-module-list">${extra + rows || '<p class="wb-empty">还没有模块</p>'}</div>
+        <div class="wb-module-list">${extra || rows ? extra + rows : '<p class="wb-empty">还没有模块</p>'}</div>
       </section>`;
     }
 
@@ -198,15 +205,17 @@
       </div>`;
       if (cur !== "_/modules") return `<div class="wb-page wb-overview">${overviewHTML(groups, pages[cur], options)}</div>`;
       const favorite = favoriteGroup(groups);
-      const messageRow = `<a class="wb-module" href="${messagesPath}"><span class="wb-ico">${ico("message-square-text")}</span><span class="wb-module-title">消息</span>${chevron}</a>`;
+      const message = `<a class="wb-module" href="${messagesPath}">
+        <span class="wb-ico">${ico("message-square-text")}</span><span class="wb-module-copy"><span class="wb-module-title">消息</span></span>
+        ${messageCount(options.messageCount, true)}${chevron}</a>`;
       return `<div class="wb-page wb-overview wb-desktop-only">${overviewHTML(groups, "概览", options)}</div>
         <div class="wb-page wb-mobile-modules wb-mobile-only">
-          ${favorite ? "" : groupHTML({ title: "收藏", modules: [] }, false, null, messageRow)}
-          ${groups.map((group) => groupHTML(group, false, options.moduleMetrics, group.id === favorite ? messageRow : "")).join("")}
+          ${favorite ? "" : message}
+          ${groups.map((group) => groupHTML(group, false, options.moduleMetrics, group === favorite ? message : "")).join("")}
         </div>`;
     }
 
-    function head(m, cur, ready) {
+    function head(m, cur, ready, messageMeta) {
       const title = esc(m?.title || pages[cur] || "工作台");
       const mobileTitle = cur === "_/modules" ? "模块" : title;
       const shareable = m?.kind === "web" || canRead(m);
@@ -217,7 +226,7 @@
       $("#wb-meta").textContent = m ? [
         ...(m.kind === "extension" ? [m.ext_view?.name || m.extension, m.ext_view?.machine] : [host(m.url), m.embed === "iframe" ? "嵌入" : "新标签打开"]),
         ...(m.hub_login ? ["hub 保管登录"] : []),
-      ].filter(Boolean).join(" · ") : "";
+      ].filter(Boolean).join(" · ") : messageMeta;
       const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="搜索模块" title="搜索模块">${ico("search")}<span>搜索或执行</span>${keyboardHint}</button>` : "";
       const send = m?.feed || (canRead(m) && m.ext_view?.state === "ready");
       const refresh = m?.embed === "iframe" || m?.kind === "extension";
@@ -238,6 +247,9 @@
           ${refresh ? tool("data-wb-reload", "刷新", "refresh-cw") : ""}
           ${send ? tool("data-wb-send", "发给 Collie", "send") : ""}`)}
         ${send ? `<span class="wb-mobile-only">${assistant}</span>` : ""}`
+        : cur === messagesPage ? `<div class="wb-head-tools wb-desktop-only">
+          ${action("data-wb-refresh-messages", "刷新消息", "refresh-cw")}${search}</div>
+          ${mobileMenu("消息操作", tool("data-wb-refresh-messages", "刷新", "refresh-cw") + tool("data-wb-switch", "搜索模块", "search"))}`
         : `${search}${ready && cur === "_/modules" ? `
           <span class="wb-mobile-only">${action("data-wb-add-module", "添加模块", "plus")}</span>
           ${mobileMenu("更多", routeLink(overviewPath, "概览", "layout-dashboard", false) + routeLink(settingsPath, "设置", "settings-2", false))}` : ""}`;
@@ -254,10 +266,10 @@
       $("#wb-side-foot").innerHTML = routeLink(settingsPath, "设置", "settings-2", cur === "_/settings") +
         `<button type="button" class="wb-item" data-wb-switch aria-haspopup="dialog" ${cfg ? "" : "disabled"}><span class="wb-ico">${ico("command")}</span><span>快捷键</span></button>`;
       $("#wb-tabs").innerHTML = routeLink(homePath, "今天", "sun", isToday(cur), "data-wb-home") +
-        routeLink(messagesPath, "收件箱", "inbox", cur === messagesPage, "", inboxCount(options.inboxCount)) +
-        routeLink(modulesPath, "模块", "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings") +
+        inboxEntry("", inboxCount(options.inboxUnread)) +
+        routeLink(modulesPath, "模块", "layout-dashboard", !!m || isOverview(cur) || cur === "_/settings" || cur === messagesPage) +
         routeLink("#/collie", "Collie", "wb-collie", false, "data-wb-exit");
-      head(m, cur, !!cfg);
+      head(m, cur, !!cfg, options.messageMeta || "");
     }
 
     function updateTodayCount(total) {
@@ -265,15 +277,18 @@
       if (badge) { badge.textContent = total || ""; badge.hidden = !total; }
     }
 
-    function updateInboxCount(total) {
+    function updateInboxCounts(unread, need) {
       for (const badge of document.querySelectorAll("#v-wb [data-wb-inbox-count]")) {
-        badge.textContent = total || "";
-        badge.hidden = !total;
+        badge.textContent = unread || "";
+        badge.hidden = !unread;
+      }
+      for (const badge of document.querySelectorAll("#v-wb [data-wb-message-count]")) {
+        badge.textContent = messageCountText(need, badge.hasAttribute("data-wb-count-label"));
       }
     }
 
-    return { update, updateTodayCount, updateInboxCount, pickerHTML, pageHTML };
+    return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta: (text) => { $("#wb-meta").textContent = text; }, pickerHTML, pageHTML };
   }
 
-  window.collieWorkbenchShell = { messagesPage, messagesPath, pages, shell };
+  window.collieWorkbenchShell = { inboxPath, messagesPage, messagesPath, pages, shell };
 })();

@@ -76,7 +76,7 @@
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
-    const { messagesPage, messagesPath, pages, shell } = window.collieWorkbenchShell;
+    const { inboxPath, messagesPage, pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
@@ -93,8 +93,8 @@
       return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
     }
     const href = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
-      : m.url === "auto:inbox" ? messagesPath : "#/" + (LINKS[m.url]?.[0] || "collie");
-    const linkAttr = (m) => (m.kind === "link" ? ` data-wb-link="${esc(m.url)}"` : "");
+      : m.url === "auto:inbox" ? inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
+    const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.collieWorkbenchReadouts.mount({
@@ -119,9 +119,9 @@
     const onAgenda = () => !cur || !!detailID();
     function updateShell(m) {
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
-      const data = snapshot();
       layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount(),
-        inboxCount: data.inbox?.unread, moduleMetrics: data.moduleMetrics });
+        inboxUnread: snapshot().inbox.unread, messageCount: app.inboxCount(),
+        messageMeta: cur === messagesPage ? app.messageMeta() : "" });
     }
     // A module kept by the hub opens through a ticket (workbench_proxy.go):
     // the frame, or a new tab, gets its address when it opens.
@@ -169,7 +169,7 @@
       if (m?.kind === "extension") {
         views.showExtension(m, main, prefetched);
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, data);
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...data, messageCount: app.inboxCount() });
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
       }
     }
@@ -422,6 +422,14 @@
       }
       const addModule = e.target.closest("[data-wb-add-module]");
       if (addModule) { add.open(addModule.dataset.wbGroupTarget); return; }
+      const refresh = e.target.closest("[data-wb-refresh-messages]");
+      if (refresh) {
+        if (!refresh.hasAttribute("aria-busy")) guard(async () => {
+          busy(refresh, true);
+          try { await app.refreshMessages(); } finally { busy(refresh, false); }
+        })();
+        return;
+      }
       const triage = e.target.closest("[data-wb-triage-action]");
       if (triage) { guard(review.handleReview)(triage); return; }
       if (e.target.closest("[data-wb-assist]")) { guard(review.openAssistant)(); return; }
@@ -498,7 +506,11 @@
       if (onAgenda()) agenda.refresh();
       else if (cfg && (cur === "_/modules" || cur === "_/overview")) render();
     }
-    return { open, close, reset, current: () => cur, refreshAgenda, refreshInboxCount: () => layout.updateInboxCount(snapshot().inbox?.unread) };
+    function refreshInboxCount() {
+      layout.updateInboxCounts(snapshot().inbox.unread, app.inboxCount());
+      if (cur === messagesPage) layout.updateMessagesMeta(app.messageMeta());
+    }
+    return { open, close, reset, current: () => cur, refreshAgenda, refreshInboxCount };
   }
 
   window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };
