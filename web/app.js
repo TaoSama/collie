@@ -1055,7 +1055,7 @@
   const markProgrammaticScroll = (ms = 90) => {
     programmaticScrollUntil = Math.max(programmaticScrollUntil, performance.now() + ms);
   };
-  function routeKeyFor(v, id) {
+  function routeKeyFor(v, id, paneView) {
     if (v === "collie") return "collie";
     if (v === "auto") return "auto:" + autoTab;
     if (v === "devices") return "devices:" + devTab;
@@ -1063,7 +1063,7 @@
     if (v === "wb") return "wb:" + (id || "");
     if (v === "file") return "file:" + (id || "");
     if (v === "ext") return "ext:" + (id || "");
-    if (v === "pane") return "pane:" + (id || "") + ":" + ($("#viewer")?.dataset.mode || curMode());
+    if (v === "pane") return "pane:" + (id || "") + ":" + (paneView || $("#viewer")?.dataset.mode || curMode());
     return "";
   }
   function viewScroller(v = view) {
@@ -1334,7 +1334,8 @@
     if (next === "pane" || next === "ext") lastSideRow = id || "";
     if (next === "auto" && h === legacyInboxPath && autoTab !== "inbox") store.set("autoTab", autoTab = "inbox");
     if (next === "auto" && hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
-    const nextKey = routeKeyFor(next, id);
+    if (next === "pane" && current) rememberPaneMode(current);
+    const nextKey = routeKeyFor(next, id, next === "pane" ? curMode() : undefined);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
     const saved = (byIdx && byIdx.routeKey === nextKey ? byIdx : null)
       || (next === "collie" || next === "auto" || next === "devices" || next === "prefs" || next === "file" ? scrollByRoute.get(nextKey) : null);
@@ -4951,7 +4952,7 @@
 
   function updateWorkbenchInboxHeader(r) {
     const el = $("#wb-messages-overview");
-    const html = wbMessages.header(r, wbInboxFilter, { esc, when }, {
+    const html = wbMessages.header(r, wbInboxFilter, { esc, when: fullTime }, {
       scope: wbInboxChannel, query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen,
       searchOpen: wbInboxSearchOpen, menuOpen: !!el.querySelector(".wb-messages-tools[open]"),
     });
@@ -6785,7 +6786,10 @@
     if (thread) {
       const link = e.target.closest("a");
       if (link) {
-        if (link.hash.startsWith("#/p/") && mode !== "chat" && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) setMode("chat");
+        if (link.hash.startsWith("#/p/") && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+          const pane = decodeURIComponent(link.hash.slice(4));
+          if (pane && paneMode(pane) !== "chat") rememberPaneMode(pane, "chat");
+        }
       } else if (!e.target.closest(".lark-thread-detail")) {
         thread.querySelector("button").focus({ preventScroll: true });
         await toggleLarkThread(thread.dataset.larkThread);
@@ -9450,6 +9454,36 @@
 
   // ───────────────────────────── one agent: streams
   const defaultMode = () => store.get("mode2", "chat");
+  const PANE_MODE_LIMIT = 200;
+  const paneModes = () => new Map(store.get("paneModes", []));
+  const paneMode = (pane) => paneModes().get(pane) || defaultMode();
+  function rememberPaneMode(pane, mode) {
+    const modes = paneModes();
+    const choice = mode || modes.get(pane);
+    if (!choice) return;
+    modes.delete(pane);
+    modes.set(pane, choice);
+    store.set("paneModes", [...modes].slice(-PANE_MODE_LIMIT));
+  }
+  function migratePaneModes() {
+    const prefix = "collie.paneMode:";
+    try {
+      const keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+      if (!keys.length) return;
+      const old = new Map();
+      for (const key of keys) {
+        const pane = key.slice(prefix.length), mode = store.get(key.slice("collie.".length));
+        if (pane && pane !== "null" && ["chat", "screen", "log"].includes(mode)) old.set(pane, mode);
+      }
+      for (const [pane, mode] of paneModes()) {
+        old.delete(pane);
+        old.set(pane, mode);
+      }
+      localStorage.setItem("collie.paneModes", JSON.stringify([...old].slice(-PANE_MODE_LIMIT)));
+      for (const key of keys) localStorage.removeItem(key);
+    } catch (err) { console.warn("migrating pane view preferences:", err); }
+  }
+  migratePaneModes();
   let stream = null;
   let term = null;
   let size = { cols: 0, rows: 0 };
@@ -9523,7 +9557,8 @@
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   const curMode = () => {
     const fallback = defaultMode();
-    return isShell() ? (shellMode || (fallback === "chat" ? "screen" : fallback)) : store.get("paneMode:" + current, fallback);
+    if (view !== "pane" || !current) return fallback;
+    return isShell() ? (shellMode || (fallback === "chat" ? "screen" : fallback)) : paneMode(current);
   };
   function applyMode() {
     const m = curMode();
@@ -9537,9 +9572,10 @@
     });
   }
   function setMode(m) {
-    if (isShell()) shellMode = m; else store.set("paneMode:" + current, m);
+    if (view !== "pane" || !current) return;
+    if (isShell()) shellMode = m; else rememberPaneMode(current, m);
     applyMode();
-    if (view === "pane" && current) { closeStream(); resetChat(); resetScreen(); openStream(); }
+    closeStream(); resetChat(); resetScreen(); openStream();
   }
   $$("#mode-seg button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
