@@ -30,7 +30,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
       { id: "asked", ref: "worker", role: "event", text: "Worker 请求确认", at: at(-3), ask: { pane: "p1" } },
       { id: "settled", role: "collie", text: "可以继续吗？", options: ["可以"], at: at(-2) },
       { id: "answer", role: "user", at: at(-1), re: { entry: "settled" } },
-      { id: "err", role: "event", text: "部署失败", tone: "error", at: at(0) },
+      { id: "e42", role: "event", text: "部署失败", tone: "error", at: at(0) },
       { id: "removed", role: "event", text: "已删除的错误", tone: "error", at: at(0), removed: true },
     ],
     workers: [{ name: "worker", status: "blocked" }],
@@ -57,6 +57,7 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     ["snoozed", "最近部署"],
     ["event", "定时检查"],
   ]);
+  assert.equal(result.ordered.find((row) => row.kind === "alert").href, "#/collie?entry=e42");
   const due = result.ordered.find((row) => row.id === "due");
   assert.equal(due.href, "#/wb/_/item/due");
   assert.equal(due.actionHref, "#/d/due");
