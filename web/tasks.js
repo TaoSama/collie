@@ -37,5 +37,92 @@
     return { slug, title: title || slug, next, goal: goal.startsWith(title) ? "" : goal, phase };
   }
 
-  window.collieTasks = { parse };
+  const donePath = (name) => /^tasks\/done\/[^/]+\.md$/.test(name);
+  const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
+  // A project ID, never the visible name, determines group membership.
+  function projectLabels(tasks) {
+    const names = new Map();
+    for (const { projects } of tasks) {
+      for (const { id, name } of projects || []) {
+        if (!names.has(name)) names.set(name, new Set());
+        names.get(name).add(id);
+      }
+    }
+    return ({ name, context }) => names.get(name)?.size > 1 && context ? name + " · " + context : name;
+  }
+
+  function groupsHTML(tasks, tab, folded, row, esc) {
+    const projectLabel = projectLabels(tasks);
+    const groups = new Map();
+    for (const task of tasks) {
+      const projects = task.projects || [];
+      const first = projects[0];
+      const key = projects.length > 1 ? "multi" : first ? "project:" + first.id : "unknown";
+      if (!groups.has(key)) groups.set(key, { name: key === "multi" ? "跨项目" : first ? projectLabel(first) : "未识别项目", tasks: [] });
+      groups.get(key).tasks.push(task);
+    }
+    const order = (key) => key === "unknown" ? 2 : key === "multi" ? 1 : 0;
+    return [...groups].sort(([a, x], [b, y]) => order(a) - order(b) || x.name.localeCompare(y.name) || a.localeCompare(b))
+      .map(([key, group], index) => {
+        const fold = tab + ":" + key, open = !folded.has(fold), id = "tp-group-" + tab + "-" + index;
+        return `<section class="tp-group">
+          <div class="tp-group-head"><button type="button" data-task-group="${esc(fold)}" aria-expanded="${open}" aria-controls="${id}"><span aria-hidden="true">${open ? "▾" : "▸"}</span> ${esc(group.name)} <small>${group.tasks.length}</small></button></div>
+          <div id="${id}"${open ? "" : " hidden"}>${group.tasks.map((task) => row(task, key === "multi" ? task.projects.map(projectLabel).sort((a, b) => a.localeCompare(b)) : [])).join("")}</div>
+        </section>`;
+      }).join("");
+  }
+
+  function tabsHTML(tab, activeCount, doneCount) {
+    return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="任务视图">
+      ${[["active", "进行中", activeCount], ["done", "今日完成", doneCount]].map(([key, label, count]) => {
+        const selected = tab === key;
+        return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
+      }).join("")}
+    </div></div>`;
+  }
+
+  function doneRow({ path, title, at }, projectNames, esc) {
+    return `<div class="tp-item tp-result" data-task="${esc(path)}">
+      <div class="tp-top"><button type="button" class="tp-name" title="打开归档">${esc(title)}</button><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
+      ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
+    </div>`;
+  }
+
+  // Start/end use the same browser-local calendar as the Workbench agenda.
+  // In particular the next midnight is computed on the calendar, so DST days
+  // may be shorter or longer than 24 hours.
+  function completionSource(api, maxAge, onChange) {
+    let day = "", snapshot = null, at = -Infinity, request = null;
+    const midnight = (now, offset = 0) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+    function clear() {
+      request?.abort();
+      request = snapshot = null;
+      at = -Infinity;
+      day = "";
+    }
+    async function refresh() {
+      const now = new Date(), start = midnight(now).toISOString();
+      if (day !== start) { clear(); day = start; }
+      if (request || now.getTime() - at < maxAge) return;
+      const controller = request = new AbortController();
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(maxAge)]);
+      const params = new URLSearchParams({ from: start, to: midnight(now, 1).toISOString() });
+      try {
+        const r = await api("/api/super/tasks/completed?" + params, { signal, hub: false });
+        if (request !== controller) return;
+        signal.throwIfAborted();
+        snapshot = { tasks: r.tasks || [] };
+      } catch (err) {
+        if (request !== controller) return;
+        snapshot = { tasks: snapshot?.tasks, error: err.message };
+      }
+      request = null;
+      at = Date.now();
+      onChange();
+    }
+    return { clear, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
+  }
+
+  window.collieTasks = { parse, donePath, projectLabels, groupsHTML, tabsHTML, doneRow, completionSource };
 })();

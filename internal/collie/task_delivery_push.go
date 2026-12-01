@@ -161,22 +161,44 @@ func deliveryCursorAnchor(f *os.File, offset int64) string {
 }
 
 func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cwd string, artifacts *deliveryArtifacts) ([]deliveryPush, bool) {
+	calls := map[string]deliveryPushCall{}
+	var pushes []deliveryPush
+	complete := s.scanDeliveryTranscript(ctx, req, func(row []byte, format string) {
+		pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
+		if artifacts != nil {
+			artifacts.read(row, format, cwd)
+		}
+	}, func() {
+		clear(calls)
+		if artifacts != nil {
+			clear(artifacts.calls)
+		}
+	})
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	return pushes, complete && len(calls) == 0
+}
+
+// scanDeliveryTranscript visits complete records from the verified assignment
+// window and drops pending calls at a private Workbench turn.
+func (s *Server) scanDeliveryTranscript(ctx context.Context, req taskDeliveryRequest, visit func([]byte, string), reset func()) bool {
 	cursor := req.Cursor
 	if cursor == nil || cursor.Session != req.Session {
-		return nil, false
+		return false
 	}
 	path, format := s.deliveryTranscript(req)
 	if path == "" || compressedCodex(path, format) {
-		return nil, false
+		return false
 	}
 	f, release, err := openTranscript(ctx, path, format, nil)
 	if err != nil {
-		return nil, false
+		return false
 	}
 	defer release()
 	fi, err := f.Stat()
 	if err != nil || cursor.Offset < 0 || cursor.Offset > fi.Size() {
-		return nil, false
+		return false
 	}
 	if !cursor.FromStart {
 		generation := transcriptGeneration(path, f, fi)
@@ -184,12 +206,12 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 			generation = "file:" + sha256Hex(transcriptFileKey(path, fi))
 		}
 		if generation != cursor.Generation || deliveryCursorAnchor(f, cursor.Offset) != cursor.Anchor {
-			return nil, false
+			return false
 		}
 	}
 	offset := max(0, fi.Size()-deliveryTranscriptLimit)
 	if _, err := f.Seek(offset, 0); err != nil {
-		return nil, false
+		return false
 	}
 
 	// Read only the captured file extent. A partial record at EOF is left
@@ -198,7 +220,7 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 	if offset > 0 {
 		row, err := lines.ReadBytes('\n')
 		if err != nil {
-			return nil, false
+			return false
 		}
 		offset += int64(len(row))
 	}
@@ -206,12 +228,10 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 	tr := newTranscript(path, format)
 	tr.ordinary = true
 	tr.wbTurn = offset > 0
-	calls := map[string]deliveryPushCall{}
-	var pushes []deliveryPush
 	for ctx.Err() == nil {
 		row, err := lines.ReadBytes('\n')
 		if err != nil {
-			return pushes, complete && err == io.EOF && len(row) == 0 && offset == fi.Size() && len(calls) == 0
+			return complete && err == io.EOF && len(row) == 0 && offset == fi.Size()
 		}
 		start := offset
 		offset += int64(len(row))
@@ -220,23 +240,17 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 		}
 		tr.line(row)
 		if tr.wbTurn {
-			clear(calls)
-			if artifacts != nil {
-				clear(artifacts.calls)
-			}
+			reset()
 			if start >= cursor.Offset {
 				complete = false
 			}
 		} else if start >= cursor.Offset {
-			pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
-			if artifacts != nil {
-				artifacts.read(row, format, cwd)
-			}
+			visit(row, format)
 		} else if offset > cursor.Offset {
 			complete = false
 		}
 	}
-	return nil, false
+	return false
 }
 
 type deliveryShellArgs struct {

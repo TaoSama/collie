@@ -177,8 +177,9 @@ EOF
   Record a confirmed answer with `{{BIN}} task resolve SLUG --detail "decision"`.
   Routine reminders for the same open question follow the existing daily batch.
 - Verify the result or the human's explicit cancellation. Run
-  `{{BIN}} task close SLUG --detail "result or reason"` before moving the memory file to
-  `tasks/done/`. Deliver the result as usual. Leave a task open when it still needs a decision,
+  `{{BIN}} task close SLUG --outcome done --detail "verified result"` for completed work, or
+  `task close SLUG --outcome abandoned --detail "reason"` for cancellation, before moving
+  the memory file to `tasks/done/`. Deliver the result as usual. Leave a task open when it still needs a decision,
   a fix or a follow-up.
 
 ## Events

@@ -14,11 +14,12 @@
   const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
   const { agendaItems, outcomeItems } = window.collieWorkbenchTodayData;
 
-  function mount({ api, esc, ico, snapshot, arrange }) {
+  function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { inboxPath } = window.collieWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let files = [], filesRequest = null, filesState = "loading";
+    let completionsFirst = false;
     const safeSnapshot = () => {
       const state = snapshot() || {};
       return { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
@@ -177,12 +178,32 @@
       </section>`;
     }
 
+    function completedTasksHTML(summary) {
+      if (!summary) return "";
+      const tasks = summary.tasks || [];
+      const projectLabel = window.collieTasks.projectLabels(tasks);
+      const rows = tasks.map((task) => rowHTML({
+        title: task.title, date: new Date(task.at), kind: "done", href: "#/auto",
+        source: (task.projects || []).map(projectLabel).sort((a, b) => a.localeCompare(b)).join(" / "),
+        attrs: ` data-wb-task-file="${esc(task.path)}"`,
+      })).join("");
+      const notice = summary.error ? "读取失败：" + esc(summary.error) : summary.tasks ? "今天还没有完成的任务" : "加载中…";
+      return `<section class="wb-agenda-task-results" aria-labelledby="wb-agenda-task-heading">
+        <div class="wb-agenda-section"><h2 id="wb-agenda-task-heading" tabindex="-1">今日完成的任务${summary.tasks ? " " + tasks.length : ""}</h2></div>
+        ${rows ? `<div class="wb-agenda-timeline">${rows}</div>` : `<p class="wb-agenda-empty" role="status">${notice}</p>`}
+      </section>`;
+    }
+
     function content(now, state) {
       const { ordered, pending, active } = agendaItems(state, state.timers || timers, now);
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const rows = ordered.filter((row) => row.date >= start && row.date < end);
       const future = day === 0 ? ordered.filter((row) => row.date >= end && row.date < dayStart(now, 8)) : [];
       const glance = glanceData(state, active);
+      const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
+      const taskResults = completedTasksHTML(taskSummary);
+      const shownTasks = new Set(taskSummary?.tasks?.map((task) => task.path));
+      const outcomeFiles = shownTasks.size ? files.filter((file) => !shownTasks.has(file.name)) : files;
       const needs = rows.filter((row) => row.kind === "need").length;
       const sub = needs ? `还有 ${needs} 件事需要你确认` : ["昨天 · 已记录", "今天 · 无待确认条目", "明天 · 已知安排"][day + 1];
       return `<div class="wb-agenda${detail ? " is-detail" : ""}">
@@ -194,9 +215,10 @@
             </header>
             <p class="wb-agenda-sub">${sub}</p>
             ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="打开 Collie 对话">${ico("plus")}<span>记一笔、加个待办，或者问 Collie</span></a>` : ""}
+            ${taskResults}
             ${briefHTML(rows, active, now, future, state)}
             ${day === 0 ? window.collieWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
-              outcomes: outcomeItems(state, files, start, end), filesState }) : ""}
+              outcomes: outcomeItems(state, outcomeFiles, start, end), filesState }) : ""}
             ${timelineHTML(rows, now)}
             ${future.length ? `<section class="wb-agenda-later">
               <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
@@ -234,6 +256,8 @@
         return () => target.querySelector(`.${nav} [data-wb-agenda-day="${day}"]`);
       }
       if (active.matches(".wb-agenda-search")) return () => target.querySelector(".wb-agenda-search");
+      if (active.id === "wb-agenda-task-heading") return () => target.querySelector("#wb-agenda-task-heading");
+      if (active.dataset.wbTaskFile) return () => target.querySelector(`[data-wb-task-file="${CSS.escape(active.dataset.wbTaskFile)}"]`);
       if (active.matches("[data-wb-agenda-done]")) return () => target.querySelector("[data-wb-agenda-done]");
       if (active.matches("[data-wb-agenda-later]")) return () => target.querySelector("[data-wb-agenda-later]");
       if (active.matches("[data-wb-agenda-panel] > summary")) {
@@ -250,7 +274,7 @@
       return () => [...target.querySelectorAll(`${selector} a[href]`)].filter((link) => link.getAttribute("href") === href)[index];
     }
 
-    function paint({ resetDay = false, focusDetail = false } = {}) {
+    function paint({ resetDay = false, focusDetail = false, focusTasks = false } = {}) {
       if (!target) return;
       const html = content(new Date(), safeSnapshot());
       if (html === lastHTML) return;
@@ -283,15 +307,26 @@
       }
       updateMore();
       if (focusDetail) target.querySelector(".wb-triage")?.focus({ preventScroll: true });
-      else focused?.()?.focus({ preventScroll: true });
+      else if (focusTasks) {
+        const heading = target.querySelector("#wb-agenda-task-heading");
+        heading?.scrollIntoView({ block: "start" });
+        heading?.focus({ preventScroll: true });
+      } else focused?.()?.focus({ preventScroll: true });
     }
 
     function handleClick(event) {
+      const task = event.target.closest("[data-wb-task-file]");
+      if (task && event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        openTaskFile(task.dataset.wbTaskFile);
+        return;
+      }
       const nav = event.target.closest("[data-wb-agenda-day]");
       if (nav) {
         day = Number(nav.dataset.wbAgendaDay);
         briefOpen = false;
         paint({ resetDay: true });
+        if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
         hideDone = !hideDone;
         paint();
@@ -341,7 +376,7 @@
       paint();
     }
 
-    function show(main, config, detailID = "") {
+    function show(main, config, detailID = "", focusCompleted = false) {
       if (target && target !== main) hide();
       const newTarget = !target;
       if (newTarget) {
@@ -353,12 +388,17 @@
           paint();
           loadTimers();
           loadClosed();
+          if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
         }, 60_000);
       }
       const focusDetail = !!detailID && detailID !== detail;
+      const focusTasks = focusCompleted && !completionsFirst;
+      completionsFirst = focusCompleted;
+      if (focusTasks) day = 0;
       cfg = config;
       detail = detailID;
-      paint({ focusDetail });
+      paint({ focusDetail, focusTasks });
+      if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       if (newTarget) {
         loadTimers();
         loadClosed();
@@ -378,6 +418,7 @@
       clock = null;
       target = cfg = null;
       lastHTML = detail = "";
+      completionsFirst = false;
       day = 0;
       briefOpen = false;
       hideDone = true;
@@ -387,7 +428,10 @@
     }
 
     return {
-      show, hide, refresh: () => paint(),
+      show, hide, refresh() {
+        paint();
+        if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
+      },
       pendingCount: () => agendaItems(safeSnapshot(), []).active,
       item: (id) => agendaItems(safeSnapshot(), []).pending.get(id),
     };

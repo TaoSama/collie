@@ -29,16 +29,19 @@ type taskDelivery struct {
 	Branch    *deliveryBranch    `json:"branch,omitempty"`
 	Artifacts []deliveryArtifact `json:"artifacts,omitempty"`
 	Machine   string             `json:"machine,omitempty"`
+	Projects  []taskProject      `json:"projects,omitempty"`
 }
 
 type taskDeliveryRequest struct {
-	PR       string          `json:"pr,omitempty"`
-	Cwd      string          `json:"cwd,omitempty"`
-	Session  string          `json:"session,omitempty"`
-	Kind     string          `json:"kind,omitempty"`
-	Capture  bool            `json:"capture,omitempty"`
-	WorkOnly bool            `json:"work_only,omitempty"`
-	Cursor   *deliveryCursor `json:"cursor,omitempty"`
+	PR             string          `json:"pr,omitempty"`
+	Cwd            string          `json:"cwd,omitempty"`
+	Session        string          `json:"session,omitempty"`
+	Kind           string          `json:"kind,omitempty"`
+	ProjectMode    string          `json:"project_mode,omitempty"`
+	ProjectMachine string          `json:"project_machine,omitempty"`
+	Capture        bool            `json:"capture,omitempty"`
+	WorkOnly       bool            `json:"work_only,omitempty"`
+	Cursor         *deliveryCursor `json:"cursor,omitempty"`
 }
 
 func (s *Server) nodeTaskDelivery(w http.ResponseWriter, r *http.Request) {

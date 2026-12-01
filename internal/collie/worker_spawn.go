@@ -94,6 +94,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		dir, err = sp.s.resolveDirOn(m, cwd)
 		dir, fallback = orHome(m.Home, dir, err)
 	}
+	var project *taskProject
+	if fallback == "" && !spec.Restricted && spec.Conv == "" {
+		project = sp.s.workerTaskProject(m.ID, dir)
+	}
 	sp.mu.Lock()
 	// takenLocked: herdr wants each agent's name its own, so one another
 	// agent has (a session of the human's, an old worker's pane) goes to a
@@ -147,7 +151,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		log.Printf("spawn: %q is taken in herdr; the worker is %q", name, n)
 		name = n
 	}
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback

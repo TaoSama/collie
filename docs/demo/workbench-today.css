@@ -85,6 +85,8 @@
 }
 .wb-agenda-section button { font-size: 12px; }
 .wb-agenda-section button:hover { color: var(--fg); }
+.wb-agenda-task-results { margin: 14px 0 20px; }
+.wb-agenda-task-results h2 { font-size: var(--fs-body); }
 
 .wb-agenda-row, .wb-agenda-now {
   display: grid;

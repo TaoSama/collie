@@ -14,6 +14,8 @@
   const overviewPath = "#/wb/_/overview";
   const settingsPath = "#/wb/_/settings";
   const homePath = "#/wb";
+  const completedTasksPage = "_/completed/all";
+  const completedTasksPath = homePath + "/" + completedTasksPage;
 
   function moduleReading(m, metric) {
     const { label, kind } = metric;
@@ -104,7 +106,7 @@
       ]) + `<p class="wb-command-empty" data-wb-search-empty hidden>没有匹配，回车编辑要问 Collie 的问题</p>`;
     }
 
-    const isToday = (cur) => !cur || cur.startsWith("_/item/");
+    const isToday = (cur) => !cur || cur === completedTasksPage || cur.startsWith("_/item/");
     const isOverview = (cur) => cur === "_/modules" || cur === "_/overview";
     const inboxCount = (total) => `<span class="wb-nav-count" data-wb-inbox-count${total > 0 ? "" : " hidden"}>${total > 0 ? Number(total) : ""}</span>`;
     const messageCountText = (total, withLabel) => Number.isFinite(total) ? `${total}${withLabel ? " 待回" : ""}` : "";
@@ -295,5 +297,5 @@
     return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta: (text) => { $("#wb-meta").textContent = text; }, pickerHTML, pageHTML };
   }
 
-  window.collieWorkbenchShell = { inboxPath, messagesPage, messagesPath, pages, shell };
+  window.collieWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };
 })();

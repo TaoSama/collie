@@ -2344,6 +2344,12 @@
   const TASK_REFRESH_MS = 10e3;
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
+  let taskTab = "active";
+  const foldedTaskGroups = new Set();
+  const taskCompletions = window.collieTasks.completionSource(api, TASK_REFRESH_MS, () => {
+    renderTaskPanel();
+    if (view === "wb" && sup.workbench === true) workbench.refreshAgenda();
+  });
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
   const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr),
     openArtifact: (path, machine) => openFile(path, false, { machine, inPane: true }), reopenPanel: () => toggleTaskPanel(true) });
@@ -2357,23 +2363,39 @@
       const followup = taskFollowup[f.name];
       const state = followup?.decision || ws.some((w) => workerStatus(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(workerBusy) ? "work"
         : t.phase === "ask" && !(followup?.waiting && followup.last_decision) ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
-      return { f, t, ws, state, followup };
+      return { f, t, ws, state, followup, projects: f.projects };
     }).sort((a, b) => TASK_ORDER.indexOf(a.state) - TASK_ORDER.indexOf(b.state));
-    const row = ({ f, t, ws, state, followup }) => {
+    const row = ({ f, t, ws, state, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const sum = t.next ? ["下一步", t.next] : t.goal ? ["目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${esc(t.slug)}</span>` : "";
       return `<div class="tp-item" data-task="${esc(f.name)}">
         <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${esc(f.name)}">${esc(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
+        ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
         ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${esc(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}
         ${taskFollowupHTML(followup)}</div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
-    return `<div class="tp-h">进行中的任务${taskFiles ? `<span class="count">${tasks.length}</span>` : ""}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join(" · ")}</span>` : ""}</div>
-      ${!taskFiles ? `<div class="tp-empty">${taskErr ? "读取失败：" + esc(taskErr) : "加载中…"}</div>`
-        : tasks.length ? tasks.map(row).join("") : `<div class="tp-empty">没有进行中的任务<span>Collie 接下的活会列在这里，一件事一条。</span></div>`}
-      ${taskFiles ? `<button type="button" class="tp-more" data-task="">在「记忆」里查看全部，包括已完成的</button>` : ""}`;
+    const done = taskCompletions.snapshot(), isDone = taskTab === "done";
+    const header = `<div class="tp-header">
+      <div class="tp-h">任务${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join(" · ")}</span>` : ""}</div>
+      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
+    </div>`;
+    const activeHTML = () => {
+      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? "读取失败：" + esc(taskErr) : "加载中…"}</div>`;
+      const groups = window.collieTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, esc);
+      return (groups || `<div class="tp-empty">没有进行中的任务<span>Collie 接下的活会列在这里，一件事一条。</span></div>`) +
+        `<button type="button" class="tp-more" data-task="">在「记忆」里查看全部，包括已完成的</button>`;
+    };
+    const doneHTML = () => {
+      const link = sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">在工作台「今天」查看<span aria-hidden="true">→</span></a>` : "";
+      const groups = window.collieTasks.groupsHTML(done?.tasks || [], taskTab, foldedTaskGroups,
+        (item, projects) => window.collieTasks.doneRow(item, projects, esc), esc);
+      const notice = done?.error ? "读取失败：" + esc(done.error) : done ? "今天还没有完成的任务" : "加载中…";
+      return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
+    };
+    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? doneHTML() : activeHTML()}</div>`;
   }
   function taskFollowupHTML(f) {
     const delivery = collieTaskDelivery.action();
@@ -2405,9 +2427,10 @@
     if (location.hash !== "#/auto") location.hash = "#/auto";
     else { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; openAuto(); }
   }
-  // Once, on the first draw after: a file gone by then is not unfolded later.
-  function revealMem() {
+  // The archive may have appeared after the cached memory snapshot.
+  function revealMem(fresh = false) {
     const d = memReveal && $("#auto-body").querySelector(`details[data-path="${CSS.escape(memReveal)}"]`);
+    if (!d && !fresh && window.collieTasks.donePath(memReveal)) return;
     memReveal = "";
     if (!d) return;
     const group = d.parentElement.closest("details");
@@ -2420,8 +2443,15 @@
   function renderTaskPanel() {
     if (taskPanel.hidden) return;
     const html = taskPanelHTML();
-    if (taskPanel._html !== html) taskPanel.innerHTML = taskPanel._html = html;
+    if (taskPanel._html !== html) {
+      const focused = document.activeElement;
+      const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup;
+      taskPanel.innerHTML = taskPanel._html = html;
+      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : "";
+      if (selector) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
+    }
     if (Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
+    if (taskAuthenticated) taskCompletions.refresh();
   }
   setInterval(renderTaskPanel, TASK_REFRESH_MS);
   function prefetchTasks() {
@@ -2434,7 +2464,13 @@
     taskTimezone = taskErr = "";
   }
   function taskMemoryChanged(path) {
+    if (window.collieTasks.donePath(path)) {
+      taskCompletions.clear();
+      renderTaskPanel();
+      return;
+    }
     if (!isOpenTask({ name: path })) return;
+    taskCompletions.clear();
     clearTaskSnapshot();
     prefetchTasks();
     renderTaskPanel();
@@ -2442,6 +2478,7 @@
   function resetTaskPanel() {
     taskAuthenticated = false;
     taskDelivery.reset();
+    taskCompletions.clear();
     clearTaskSnapshot();
     taskPanel.innerHTML = taskPanel._html = "";
     taskReminderEdit = null;
@@ -2515,7 +2552,13 @@
     if (!taskPanel.hidden) taskPanel.querySelector(`[data-task="${CSS.escape(path)}"] [data-task-remind]`)?.focus({ preventScroll: true });
   });
   function toggleTaskPanel(open) {
+    const opening = open && taskPanel.hidden;
     taskPanel.hidden = !open;
+    if (opening) {
+      taskTab = "active";
+      foldedTaskGroups.clear();
+      taskPanel.scrollTop = 0;
+    }
     taskBtn.setAttribute("aria-expanded", String(open));
     taskBtn.classList.toggle("on", open);
     if (open) {
@@ -2524,7 +2567,33 @@
     }
   }
   taskBtn.addEventListener("click", () => toggleTaskPanel(taskPanel.hidden));
+  function selectTaskTab(tab) {
+    taskTab = tab;
+    taskPanel.scrollTop = 0;
+    renderTaskPanel();
+    $("#tp-tab-" + tab)?.focus({ preventScroll: true });
+  }
+  taskPanel.addEventListener("keydown", (e) => {
+    if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+    e.preventDefault();
+    selectTaskTab(e.key === "Home" ? "active" : e.key === "End" ? "done" : taskTab === "active" ? "done" : "active");
+  });
   taskPanel.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-task-tab]");
+    const group = e.target.closest("[data-task-group]");
+    if (tab || group) {
+      // Rendering replaces the clicked control before the outside-click handler.
+      e.stopPropagation();
+      if (tab) selectTaskTab(tab.dataset.taskTab);
+      else {
+        const key = group.dataset.taskGroup;
+        if (foldedTaskGroups.has(key)) foldedTaskGroups.delete(key);
+        else foldedTaskGroups.add(key);
+        renderTaskPanel();
+        taskPanel.querySelector(`[data-task-group="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+      }
+      return;
+    }
     const decision = e.target.closest("[data-task-decision]");
     if (decision) {
       toggleTaskPanel(false);
@@ -5442,7 +5511,7 @@
       } else if (restore) {
         restoreSimpleScroll(body, restore);
       }
-      revealMem();
+      revealMem(fromPoll);
     } else {
       const sig = JSON.stringify(r);
       if (sig === body._sig) { if (restore) restoreSimpleScroll(body, restore); return; }
@@ -8783,7 +8852,7 @@
   function workbenchAgenda(workerProgress) {
     const snapshot = { pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers,
       machines: localState.machines, inbox: autoData.inbox };
-    if (view !== "wb" || (current && !current.startsWith("_/item/"))) return snapshot;
+    if (view !== "wb" || (current && current !== window.collieWorkbenchShell.completedTasksPage && !current.startsWith("_/item/"))) return snapshot;
     return {
       ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
       inboxState: autoErr.inbox ? "error" : autoData.inbox ? "ready" : "loading",
@@ -8795,7 +8864,9 @@
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
     narrowViewport: narrowMQ,
-    api, toast, esc, ask, busy, goHome: goWbHome, agenda: workbenchAgenda,
+    api, toast, esc, ask, busy, goHome: goWbHome, agenda: workbenchAgenda, openTaskFile,
+    completedTasks: () => sup.workbench === true ? taskCompletions.snapshot() || {} : null,
+    loadCompletedTasks: () => { if (taskAuthenticated && sup.workbench === true) taskCompletions.refresh(); },
     inboxCount: () => wbMessages.countNeed(inboxList.present(autoData.inbox)),
     messageMeta: () => wbMessages.meta(autoData.inbox),
     refreshMessages: () => loadAuto(),

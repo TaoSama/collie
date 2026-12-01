@@ -52,18 +52,19 @@ type Thread struct {
 }
 
 type Worker struct {
-	Name        string    `json:"name"`
-	Kind        string    `json:"kind"`
-	Machine     string    `json:"machine,omitempty"` // "" = the hub's own machine
-	Cwd         string    `json:"cwd"`
-	Task        string    `json:"task"`
-	Thread      string    `json:"thread"`
-	PaneID      string    `json:"pane_id,omitempty"`
-	WorkspaceID string    `json:"workspace_id,omitempty"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	Model       string    `json:"model,omitempty"`  // asked for when spawned (empty: the default)
-	Effort      string    `json:"effort,omitempty"` // likewise
+	Name        string       `json:"name"`
+	Kind        string       `json:"kind"`
+	Machine     string       `json:"machine,omitempty"` // "" = the hub's own machine
+	Cwd         string       `json:"cwd"`
+	Project     *taskProject `json:"project,omitempty"`
+	Task        string       `json:"task"`
+	Thread      string       `json:"thread"`
+	PaneID      string       `json:"pane_id,omitempty"`
+	WorkspaceID string       `json:"workspace_id,omitempty"`
+	CreatedBy   string       `json:"created_by"`
+	CreatedAt   time.Time    `json:"created_at"`
+	Model       string       `json:"model,omitempty"`  // asked for when spawned (empty: the default)
+	Effort      string       `json:"effort,omitempty"` // likewise
 	// Alias is the shell alias it was launched through ("" none; nil for
 	// workers from before). A resume goes through it again: an alias may
 	// point the agent at another config directory, where its conversation is.

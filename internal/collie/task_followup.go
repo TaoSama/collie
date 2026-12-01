@@ -54,10 +54,13 @@ type TaskFollowup struct {
 	ReviewAt       time.Time `json:"review_at,omitempty"`
 	ReviewRetried  bool      `json:"review_retried,omitempty"`
 
+	Outcome        string          `json:"outcome,omitempty"`
+	Projects       []taskProject   `json:"projects,omitempty"`
 	DeliveryCursor *deliveryCursor `json:"delivery_cursor,omitempty"`
 }
 
 type TaskUpdate struct {
+	Outcome  string    `json:"outcome,omitempty"`
 	Action   string    `json:"action"`
 	Path     string    `json:"path"`
 	Worker   string    `json:"worker,omitempty"`
@@ -68,6 +71,8 @@ type TaskUpdate struct {
 	At       time.Time `json:"at,omitzero"`
 	Version  uint64    `json:"version,omitempty"`
 
+	projects       []taskProject
+	projectVersion uint64
 	deliveryWorker *deliveryWorker
 	deliveryCursor *deliveryCursor
 }
@@ -159,6 +164,9 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 	if !validTaskPath(update.Path) {
 		return nil, taskInvalid("expected tasks/<name>.md")
 	}
+	if update.Outcome != "" && (update.Action != "close" || update.Outcome != taskOutcomeDone && update.Outcome != "abandoned") {
+		return nil, taskInvalid("outcome must be done or abandoned on close")
+	}
 	if !update.At.IsZero() && !update.At.After(now) {
 		return nil, taskInvalid("time must be in the future")
 	}
@@ -187,6 +195,9 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			return nil, taskInvalid("worker is not active")
 		}
 		identity := workerDeliveryIdentity(worker)
+		if identity != nil && worker.Project != nil {
+			next.Projects = mergeTaskProjects(next.Projects, []taskProject{*worker.Project})
+		}
 		if !worker.CreatedAt.Equal(next.WorkerCreated) || next.Worker != worker.Name {
 			next.DeliveryCursor = nil
 			// The tick may fill in the first session between the capture
@@ -245,6 +256,10 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 	case "close":
 		if detail == "" {
 			return nil, taskInvalid("closing needs a result or a reason")
+		}
+		next.Outcome = update.Outcome
+		if current.Version == update.projectVersion {
+			next.Projects = mergeTaskProjects(next.Projects, update.projects)
 		}
 		next.ClosedAt, next.NextAt, next.OfflineAt = now, time.Time{}, time.Time{}
 		next.clearReview()

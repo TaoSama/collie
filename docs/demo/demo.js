@@ -25,8 +25,8 @@
     }
     const minute = Math.floor(end / 60) * 60, recent = Array.from({ length: 60 }, (_, i) => i > 54 ? 0 : Math.round(rnd() * 600e3 + 300e3));
     return {
-      system: mac ? { os: "macOS 26.4.1", kernel: "Darwin 25.4.0", model: "Demo Mac", cpu: "Apple Apple silicon", cores: 14, boot: end - 86400 * 19 }
-        : { os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-28-amd64", model: "QEMU Standard PC", cpu: "Virtual x86-64", cores: 32, boot: end - 86400 * 41 },
+      system: mac ? { os: "macOS 26.4.1", kernel: "Darwin 25.4.0", model: "Demo Mac", cpu: "Apple silicon", cores: 8, boot: end - 86400 * 19 }
+        : { os: "Debian GNU/Linux 12 (bookworm)", kernel: "6.1.0-28-amd64", model: "Demo VM", cpu: "Virtual x86-64", cores: 16, boot: end - 86400 * 41 },
       samples: samples.filter((x) => x.t > since),
       disks: mac ? [{ mount: "/", used: diskTotal * 0.86, total: diskTotal }] : [{ mount: "/", used: 14e9, total: 135e9 }, { mount: "/data", used: diskTotal * 0.14 - 14e9, total: diskTotal - 135e9 }],
       tokens: { per_minute: mac ? 0 : 412e3, today: mac ? 31e6 : 139e6, recent: mac ? recent.map(() => 0) : recent, minute },
@@ -413,6 +413,17 @@
       memFile("messages.md", "# What Collie recently told the human (written by the hub, oldest first)\n\n- 11-19 09:45 [chat:main] 好，分两路并行：fix-flaky-test 查分页测试，release-notes 写发布说明。\n- 11-19 09:53 [chat:main] shop-api/migrations 整理完了（41 → 33 个文件），那 3 个旧回滚脚本怎么处理？\n- 11-19 09:54 [chat:main] 发布说明写好了：6 条改动，要我直接开 PR 吗？", 5, 2867),
     ],
   };
+  const shopAPI = { id: "shop-api", name: "shop-api" }, shopWeb = { id: "shop-web", name: "shop-web" };
+  const demoTaskProjects = {
+    "tasks/v1.4-release.md": [shopAPI, shopWeb],
+    "tasks/e2e-linux.md": [shopWeb],
+    "tasks/orders-index.md": [shopAPI],
+    "tasks/db-cleanup.md": [shopAPI],
+  };
+  const demoCompletedTasks = [
+    { path: "tasks/done/dark-mode-fix.md", title: "首页暗色模式修复", projects: [shopWeb], at: ago(5) },
+    { path: "tasks/done/ci-cache.md", title: "CI 缓存提速", projects: [shopAPI], at: ago(10) },
+  ];
   const taskDecision = entries.find((e) => e.options?.includes("直接开 PR"));
   const taskFollowup = {
     "tasks/v1.4-release.md": { status: "waiting", detail: "确认是否直接开 PR", next_at: later(60 * 18), version: 1 },
@@ -435,7 +446,7 @@
   const aliasMachines = [
     { id: "", name: "devbox", shell: "zsh", rc: "~/.zshrc", synced_at: ago(1), stale: false, aliases: zshrc },
     { id: "macbook", name: "macbook", shell: "zsh", rc: "~/.zshrc", synced_at: ago(60 * 26), stale: true, error: "读取 alias 超时", aliases: zshrc.slice(0, 3) },
-    { id: "sample-linux", name: "sample-linux", shell: "bash", rc: "~/.bashrc", synced_at: ago(60 * 50), stale: true, aliases: [al("cc-demo", "claude", "demo-model[1m]", "", "$DEMO_API_URL", "ANTHROPIC_BASE_URL=\"$DEMO_API_URL\" claude --model 'demo-model[1m]'")] },
+    { id: "linux-demo", name: "linux-demo", shell: "bash", rc: "~/.bashrc", synced_at: ago(60 * 50), stale: true, aliases: [al("cc-demo", "claude", "demo-model", "", "$DEMO_API_URL", "DEMO_API_URL=\"$DEMO_API_URL\" claude --model demo-model")] },
   ];
   const aliases = () => {
     const by = new Map();
@@ -1222,6 +1233,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       f.version++;
       return json({ ok: true });
     }
+    if (p === "/api/super/tasks/completed") {
+      const from = Date.parse(q.get("from")), to = Date.parse(q.get("to"));
+      return json({ tasks: demoCompletedTasks.filter((task) => Date.parse(task.at) >= from && Date.parse(task.at) < to) });
+    }
     if (p === "/api/super/memory") {
       if (method === "GET" && q.get("area") === "closed-tasks") {
         return json({ files: memory.files.filter((f) => f.name.startsWith("tasks/done/")) });
@@ -1229,7 +1244,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (method === "GET" && q.get("area") === "tasks") {
         const release = taskFollowup["tasks/v1.4-release.md"];
         release.decision = computePending().some((e) => e.id === taskDecision.id) ? taskDecision.id : "";
-        return json({ files: memory.files.filter((f) => /^tasks\/[^/]+\.md$/.test(f.name)), followup: taskFollowup, timezone: "UTC" });
+        return json({ files: memory.files.filter((f) => /^tasks\/[^/]+\.md$/.test(f.name)).map((file) => ({ ...file, projects: demoTaskProjects[file.name] })), followup: taskFollowup, timezone: "UTC" });
       }
       if (method === "POST" && body.path) {
         const f = memory.files.find((x) => x.name === body.path);

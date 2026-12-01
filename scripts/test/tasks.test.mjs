@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const ctx = { window: {} };
+const ctx = { window: {}, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
   vm.runInNewContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), ctx);
 }
@@ -75,6 +75,9 @@ test("task cards distinguish answerable decisions, decision history and new Mark
     collieTaskDelivery: ctx.window.collieTaskDelivery,
     taskFiles: [file],
     taskFollowup: {},
+    taskTab: "active",
+    foldedTaskGroups: new Set(),
+    taskCompletions: { snapshot: () => null },
     activePending: () => [],
     isOpenTask: () => true,
     taskWorkers: () => [{ name: "a", status: "idle" }],
@@ -135,6 +138,10 @@ function taskLoader() {
   const requests = [], timeouts = [];
   const panel = vm.createContext({
     Date: { now: () => now },
+    document: {},
+    window: ctx.window,
+    foldedTaskGroups: new Set(),
+    taskCompletions: { clear() {}, refresh() {} },
     AbortSignal: { timeout(ms) {
       const controller = new AbortController();
       timeouts.push({ ms, controller });
@@ -174,8 +181,12 @@ test("task prefetch shares the first click and serves a fresh reopen without fet
   panel.taskAuthenticated = true;
   panel.prefetchTasks();
   panel.toggleTaskPanel(true);
+  panel.taskTab = "done";
+  panel.foldedTaskGroups.add("done:multi");
   panel.toggleTaskPanel(false);
   panel.toggleTaskPanel(true);
+  assert.equal(panel.taskTab, "active");
+  assert.equal(panel.foldedTaskGroups.size, 0);
   assert.deepEqual(requests.map(r => r.path), ["/api/super/memory?area=tasks"]);
   advance(20000);
   panel.renderTaskPanel();
@@ -282,4 +293,64 @@ test("an active task edit invalidates the snapshot and detaches an older refresh
   requests[2].resolve({ files: ["after edit"] });
   await panel.taskLoad;
   assert.equal(panel.taskPanel.innerHTML, "after edit");
+});
+
+
+test("completed task links remain usable when only the Workbench link is gated", () => {
+  const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };
+  const panel = vm.createContext({
+    window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    sup: {}, activePending: () => [], isOpenTask: () => true, taskFiles: [], taskTab: "done",
+    foldedTaskGroups: new Set(), taskCompletions: { snapshot: () => ({ tasks: [result] }) },
+    esc: String,
+  });
+  vm.runInContext(appSection("  const TASK_STATE =", "  // A worker on a task"), panel);
+  for (const status of [undefined, false, true]) {
+    panel.sup.workbench = status;
+    const html = panel.taskPanelHTML();
+    assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>今日完成 1/);
+    assert.match(html, /data-task="tasks\/done\/docs.md"/);
+    assert.equal(html.includes('href="#/wb/_/completed/all"'), status === true);
+  }
+});
+
+test("group identity keeps same-named repositories distinct and a cross-project task appears once", () => {
+  const first = { id: "first", name: "docs", context: "hub" };
+  const second = { id: "second", name: "docs", context: "devbox" };
+  const tasks = [
+    { title: "A", projects: [first] },
+    { title: "B", projects: [second] },
+    { title: "C", projects: [first, second] },
+  ];
+  const html = ctx.window.collieTasks.groupsHTML(tasks, "active", new Set(["active:multi"]),
+    ({ title }, labels) => `<p>${title} ${labels.join(" / ")}</p>`, String);
+  assert.match(html, /docs · hub <small>1/);
+  assert.match(html, /docs · devbox <small>1/);
+  assert.match(html, /data-task-group="active:multi" aria-expanded="false"/);
+  assert.equal(html.match(/<p>C docs · devbox \/ docs · hub<\/p>/g).length, 1);
+});
+
+test("completion summary shares requests, follows the local day and ignores a cleared response", async () => {
+  const { completionSource } = ctx.window.collieTasks;
+  const requests = [];
+  let updates = 0;
+  const source = completionSource((path, { signal }) => new Promise((resolve) => requests.push({ path, signal, resolve })),
+    10_000, () => updates++);
+  const older = source.refresh();
+  await source.refresh();
+  assert.equal(requests.length, 1);
+  const params = new URLSearchParams(requests[0].path.split("?")[1]);
+  const now = new Date();
+  assert.equal(params.get("from"), new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString());
+  assert.equal(params.get("to"), new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).toISOString());
+  source.clear();
+  assert.equal(requests[0].signal.aborted, true);
+  const fresh = source.refresh();
+  requests[0].resolve({ tasks: ["older"] });
+  await older;
+  assert.equal(source.snapshot(), null);
+  requests[1].resolve({ tasks: ["fresh"] });
+  await fresh;
+  assert.equal(source.snapshot().tasks[0], "fresh");
+  assert.equal(updates, 1);
 });

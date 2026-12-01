@@ -44,6 +44,7 @@ type Server struct {
 	diskScanRunning atomic.Bool // this machine's filesystem walker
 
 	deliveryGitHubCache deliveryGitHubCache
+	taskProjectScan     sync.Mutex
 
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has

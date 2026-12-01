@@ -76,7 +76,7 @@
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
-    const { inboxPath, messagesPage, pages, shell } = window.collieWorkbenchShell;
+    const { inboxPath, messagesPage, completedTasksPage, pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     $("#wb-switcher [data-wb-close-switcher]").innerHTML = ico("x");
@@ -99,7 +99,7 @@
     const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
-    const onAgenda = () => !cur || !!detailID();
+    const onAgenda = () => !cur || !!detailID() || cur === completedTasksPage;
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.collieWorkbenchReadouts.mount({
       api, snapshot: rawSnapshot, load: app.load, isToday: onAgenda, onChange: () => { if (cfg) render(); },
@@ -109,7 +109,10 @@
       return { ...state, ...readouts.project(cfg, state) };
     };
     const agendaAPI = (path, options) => path === "/api/super/timers" && app.load ? app.load("timers") : api(path, options);
-    const agenda = window.collieWorkbenchToday.mount({ api: agendaAPI, esc, ico, snapshot, arrange, href, linkAttr });
+    const agenda = window.collieWorkbenchToday.mount({
+      api: agendaAPI, esc, ico, snapshot, arrange, href, linkAttr,
+      completedTasks: app.completedTasks, loadCompletedTasks: app.loadCompletedTasks, openTaskFile: app.openTaskFile,
+    });
     const review = window.collieWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,
       storage: app.review, item: (id) => agenda.item(id),
@@ -156,7 +159,7 @@
       }
       if (onAgenda()) {
         if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
-        agenda.show(main, cfg, detailID());
+        agenda.show(main, cfg, detailID(), cur === completedTasksPage);
         return;
       }
       const data = m ? null : snapshot();
@@ -205,7 +208,7 @@
         const next = await api("/api/wb");
         if (mine === seq) {
           cfg = next;
-          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg, cur === "");
+          if (onAgenda() || cur === "_/modules" || cur === "_/overview") readouts.open(cfg, cur === "" || cur === completedTasksPage);
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();

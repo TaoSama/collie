@@ -59,6 +59,8 @@ func cliTask(args []string) error {
 		fs.BoolVar(&update.Long, "long", false, "use the long-task check schedule")
 	case "review":
 		fs.BoolVar(&update.Activity, "activity", false, "confirmed ongoing activity with no new verified result")
+	case "close":
+		fs.StringVar(&update.Outcome, "outcome", "", "closure outcome: done or abandoned")
 	case "wait":
 		fs.StringVar(&update.Decision, "decision", "", "ID of the open decision (entry returned by collie reply)")
 	}

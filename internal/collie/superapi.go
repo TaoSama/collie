@@ -45,6 +45,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("GET /api/super/show/{id}", s.superShow)
 	api("GET /api/super/list", s.superList)
 	api("GET /api/super/task", s.superTaskList)
+	api("GET /api/super/tasks/completed", s.superCompletedTasks)
 	api("POST /api/super/task", s.superTask)
 	api("POST /api/super/task/remind", s.superTaskRemind)
 	api("GET /api/super/task/delivery", s.superTaskDelivery)

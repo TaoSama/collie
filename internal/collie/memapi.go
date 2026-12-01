@@ -16,10 +16,11 @@ import (
 // Collie's memory files, readable and editable from the web UI.
 
 type memFile struct {
-	Name string    `json:"name"`
-	Text string    `json:"text"`
-	Size int64     `json:"size"`
-	Mod  time.Time `json:"mod"`
+	Name     string        `json:"name"`
+	Text     string        `json:"text"`
+	Size     int64         `json:"size"`
+	Mod      time.Time     `json:"mod"`
+	Projects []taskProject `json:"projects,omitempty"`
 	// The old single-file memory, waiting to be moved into memory/.
 	Legacy bool `json:"legacy,omitempty"`
 }
@@ -51,6 +52,7 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Query().Get("area") {
 	case "tasks":
 		files, followup := sp.taskPanel()
+		s.enrichTaskPanelProjects(r.Context(), files)
 		writeJSON(w, 200, map[string]any{"files": files, "followup": followup, "timezone": time.Local.String()})
 		return
 	case "closed-tasks":

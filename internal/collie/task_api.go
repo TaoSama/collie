@@ -44,6 +44,7 @@ func (s *Server) superTaskRemind(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) writeTaskUpdate(w http.ResponseWriter, r *http.Request, update TaskUpdate) {
 	s.captureTaskDelivery(r.Context(), &update)
+	s.captureClosingTaskProjects(r.Context(), &update)
 	task, err := s.sup.updateTask(update)
 	switch {
 	case err == nil:
