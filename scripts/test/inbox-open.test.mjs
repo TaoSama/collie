@@ -10,6 +10,7 @@ const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a
 function fixture(ids = ["one", "two"]) {
   const convs = ids.map((id) => ({ id, ext: "larkx", on: true, last_at: "now", preview: "latest" }));
   const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [], progress = [];
+  const previewDelays = [];
   let messages = null;
   const unreadButton = { hasAttribute: () => false, classList: { toggle() {} } };
   const context = {
@@ -40,6 +41,7 @@ function fixture(ids = ["one", "two"]) {
       return null;
     },
     fetchAuto: async () => {},
+    sleep: () => new Promise((resolve) => previewDelays.push(resolve)),
     requestAnimationFrame: (fn) => frames.push(fn),
     narrow: () => false,
     syncInboxChrome() {},
@@ -69,7 +71,7 @@ function fixture(ids = ["one", "two"]) {
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, previewDelays,
     showMessages: (element) => { messages = element; },
   };
 }
@@ -427,4 +429,34 @@ test("existing detail refresh updates a peer receipt on a paginated outbox row",
   f.reads[3].resolve({ ...f.detail(0, "最近消息"), history: { peer_reads: { "82": null } } });
   await missing;
   assert.equal(f.history().pages.find((m) => m.id === sent.id).peer_read, undefined);
+});
+
+
+test("older link previews resolve before and after a peer receipt changes", async () => {
+  const f = fixture();
+  const open = f.openInboxConv("one");
+  f.reads[0].resolve({ ...f.detail(0, "最新消息"), history: { next: "m:10" } });
+  await open;
+  const sent = { id: "82", at: "2026-11-27T13:00:00Z", mine: true, view: { kind: "post", nodes: [] } };
+  const older = f.loadInboxOlder();
+  f.reads[1].resolve({ msgs: [sent], history: { preview_pending: true, peer_reads: { "82": false } } });
+  await older;
+
+  const row = () => f.history().pages.find((m) => m.id === sent.id);
+  const resolvePreview = async (requestIndex, title, pending) => {
+    f.previewDelays.shift()();
+    await new Promise(setImmediate);
+    const view = { ...sent.view, title };
+    f.reads[requestIndex].resolve({ msgs: [{ ...sent, view }], history: { preview_pending: pending } });
+    await new Promise(setImmediate);
+    assert.equal(row().view.title, title);
+  };
+
+  await resolvePreview(2, "第一张链接卡片", true);
+  assert.equal(row().peer_read, false);
+  const refresh = f.loadConv();
+  f.reads[3].resolve({ ...f.detail(0, "最新消息"), history: { peer_reads: { "82": true } } });
+  await refresh;
+  await resolvePreview(4, "两张链接卡片已补齐", false);
+  assert.equal(row().peer_read, true);
 });

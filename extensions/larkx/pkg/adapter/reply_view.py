@@ -16,6 +16,8 @@ def enrich(adapter, chat, links, rows):
     if missing:
         try:
             reply = require_client(adapter).api("messages.PullMessagesByIdsRequest", {"messageIds": missing}) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
         except Exception as exc:
             log.warning("reply quotation lookup: %s", exc)
         else:
@@ -27,12 +29,16 @@ def enrich(adapter, chat, links, rows):
                     continue
                 msg = message_view.decode(adapter.U, raw)
                 if (raw.get("status") == adapter.U.L.entities.Message.DELETED or raw.get("isRemoved")
-                        or raw.get("isNoTraceRemoved") or not msg["from_id"]):
+                        or raw.get("isNoTraceRemoved") or msg["msg_type"] == message_view.SYSTEM
+                        or not msg["from_id"]):
                     continue
                 _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me)
-                text = (msg["content_data"] or {}).get("text", "")
+                sender = str(msg["from_id"])
+                text = ""
+                if not preview and msg["msg_type"] in (message_view.TEXT, message_view.POST):
+                    text = adapter._written(sender, msg["content_data"] or {})[0]
                 by_id[mid] = {"preview": preview, "text": text}
-                authors[mid] = str(msg["from_id"])
+                authors[mid] = sender
             if authors:
                 adapter.cache_chat_profiles(chat, set(authors.values()))
                 names = {uid: adapter.user_name(uid, chat) for uid in set(authors.values())}

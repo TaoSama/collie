@@ -5980,7 +5980,7 @@
       history.pages = collieInboxHistory.merge(older, history.pages);
       inboxDetail = { ...inboxDetail, msgs: history.pages };
       resolveInboxUnread(inboxDetail);
-      if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, page.msgs || []);
+      if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
     } catch (err) {
       if (inboxOlder === history) {
         history.error = err.message;
@@ -6051,7 +6051,9 @@
         let changed = false;
         history.pages = history.pages.map((m) => {
           const fresh = refreshed.get(m.id);
-          if (originals.get(m.id) !== m || !fresh || JSON.stringify(m.view) === JSON.stringify(fresh)) return m;
+          const original = originals.get(m.id);
+          // A receipt can replace the row while leaving its preview unchanged.
+          if (!original || original.view !== m.view || !fresh || JSON.stringify(m.view) === JSON.stringify(fresh)) return m;
           const row = { ...m, view: fresh };
           originals.set(m.id, row);
           changed = true;

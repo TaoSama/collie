@@ -13,7 +13,8 @@ if not UPSTREAM:
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
 import lark  # noqa: E402
-from inbox_receipts import READ_PUSH, READ_PUSH_CMD, READ_REQUEST  # noqa: E402
+import richtext  # noqa: E402
+from inbox_receipts import READ_PUSH, READ_PUSH_CMD, READ_REQUEST, WATCH_MESSAGES  # noqa: E402
 from lark_ws import CMD_PUSH_SID  # noqa: E402
 
 
@@ -42,6 +43,7 @@ class ReplyReceiptsTest(unittest.TestCase):
             "70": self.raw("70", "另一行\n原文"),
             "71": {**self.raw("71"), "chatId": "32"},
             "72": self.raw("72", status=self.U.L.entities.Message.DELETED),
+            "73": {**self.raw("73"), "type": self.U.L.entities.Message.SYSTEM},
         }}
         rows = self.history.render_rows("31", [
             self.raw("80", "窗口中的原文"),
@@ -53,13 +55,28 @@ class ReplyReceiptsTest(unittest.TestCase):
             self.raw("86", rootId="80"),
             self.raw("87", parentId="87"),
             self.raw("88", parentId="80", rootId="80", threadMessageType=self.U.L.entities.Message.THREAD_REPLY_MESSAGE),
+            self.raw("89", parentId="73"),
         ])
-        self.api.assert_called_once_with("messages.PullMessagesByIdsRequest", {"messageIds": ["70", "71", "72"]})
+        self.api.assert_called_once_with("messages.PullMessagesByIdsRequest", {"messageIds": ["70", "71", "72", "73"]})
         self.assertEqual({m["id"]: m["reply_quote"] for m in rows if "reply_quote" in m}, {
             "81": {"message_id": "80", "sender_name": "乙", "summary": "窗口中的原文"},
             "82": {"message_id": "70", "sender_name": "乙", "summary": "另一行 原文"},
             "83": {"message_id": "70", "sender_name": "乙", "summary": "另一行 原文"},
         })
+
+    def test_rich_text_only_parent_has_the_same_summary_outside_the_window(self):
+        original = self.raw("70")
+        content = self.U.L.entities.TextContent(richText=richtext.build(self.U.L, "只有富文本的原文"))
+        self.assertFalse(content.HasField("text"))
+        original["content"] = content.SerializeToString()
+        reply = self.raw("82", parentId="70")
+        self.api.return_value = {"messages": {"70": original}}
+
+        expected = {"message_id": "70", "sender_name": "乙", "summary": "只有富文本的原文"}
+        self.assertEqual(self.history.render_rows("31", [original, reply])[-1]["reply_quote"], expected)
+        self.api.assert_not_called()
+        self.assertEqual(self.history.render_rows("31", [reply])[0]["reply_quote"], expected)
+        self.api.assert_called_once_with("messages.PullMessagesByIdsRequest", {"messageIds": ["70"]})
 
     def test_lookup_failure_leaves_reply_body_intact(self):
         self.api.side_effect = OSError("gateway unavailable")
@@ -93,7 +110,7 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.assertEqual(fetch("31", self.info, window, False),
                          {"81": True, "82": False, "83": None, "84": True, "85": None})
         self.api.assert_called_once_with(READ_REQUEST, {"needUsers": True, "pairs": [
-            {"chatId": "31", "messageId": mid} for mid in ("81", "82", "83", "84", "85")
+            {"chatId": "31", "messageId": mid} for mid in ("85", "84", "83", "82", "81")
         ]})
         self.api.reset_mock()
         self.assertEqual(fetch("31", {"type": self.U.L.entities.Chat.GROUP}, window, False), {})
@@ -138,3 +155,40 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.adapter._pushes._push(CMD_PUSH_SID, b"", SimpleNamespace(sid="5", compactedSids=[]), None)
         self.assertEqual(page(), {"82": True})
         self.assertEqual(self.history._read.call_count, 3)
+
+
+    def test_nonzero_gateway_status_warns_without_replacing_body_or_guessing_receipts(self):
+        self.api.return_value = {"status": 403}
+        with self.assertLogs("larkx", "WARNING") as logs:
+            window = self.history._render("31", [self.raw("82", "保留正文", sender="12", parentId="70")])
+            receipts = self.history.receipts.fetch("31", self.info, window, False)
+        self.assertEqual(window[0][1]["text"], "保留正文")
+        self.assertNotIn("reply_quote", window[0][1])
+        self.assertEqual(receipts, {"82": None})
+        self.assertIn("reply quotation lookup: gateway status 403", logs.output[0])
+        self.assertIn("outgoing read receipts: gateway status 403", logs.output[1])
+
+    def test_paging_beyond_watch_limit_keeps_latest_page_pushes_working(self):
+        def window(start):
+            return [(None, {"id": str(mid), "owner": True}) for mid in range(start, start + 12)]
+
+        self.api.return_value = {}
+        receipts = self.history.receipts
+        self.history._read = Mock(side_effect=lambda chat: (
+            [], False, {"peer_reads": receipts.fetch(chat, self.info, window(100), False)}))
+        self.history.page("31")
+        for start in (88, 76, 64, 52, 40):
+            older_page = receipts.fetch("31", self.info, window(start), True)
+            self.assertEqual(set(older_page), {row["id"] for _, row in window(start)})
+        self.assertEqual(len(receipts.watched["31"]), WATCH_MESSAGES)
+        self.assertEqual(receipts.watched["31"][:12], [str(mid) for mid in range(111, 99, -1)])
+        self.assertNotIn("51", receipts.watched["31"])
+        self.history.page("31")
+        self.history._read.assert_called_once_with("31")
+
+        notice = self.U.gateway.resolve_type(READ_PUSH)()
+        notice.pairs.add(chatId="31", messageId="100")
+        self.adapter._pushes._push(READ_PUSH_CMD, notice.SerializeToString(), None, None)
+        self.history.page("31")
+        self.assertEqual(self.history._read.call_count, 2)
+        self.assertEqual(len(self.api.call_args.args[1]["pairs"]), WATCH_MESSAGES)

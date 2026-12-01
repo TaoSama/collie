@@ -43,7 +43,11 @@ class Receipts:
             return {}
         other = others[0]
         with self.lock:
-            watched = list(dict.fromkeys([*ids, *self.watched.get(chat, ())]))[:WATCH_MESSAGES]
+            existing = self.watched.get(chat, ())
+            # Pages are fetched backwards. Appending their IDs keeps the live
+            # window subscribed when browsing beyond the watch limit.
+            priority = [*existing, *reversed(ids)] if older else [*reversed(ids), *existing]
+            watched = list(dict.fromkeys(priority))[:WATCH_MESSAGES]
             self.watched[chat] = watched
             self.watched.move_to_end(chat)
             if len(self.watched) > WATCH_CHATS:
@@ -54,6 +58,8 @@ class Receipts:
                 "pairs": [{"chatId": chat, "messageId": mid} for mid in batch],
                 "needUsers": True,
             }) or {}
+            if reply.get("status"):
+                raise ValueError("gateway status %s" % reply["status"])
             states = reply.get("readStates") or {}
             return {mid: peer_state(states.get(mid) or {}, other) for mid in batch}
         except Exception as exc:
