@@ -789,14 +789,8 @@
   const wbOn = () => sup.workbench !== false;
   function applyWorkbench() {
     $("#nav-wb").hidden = !wbOn();
-    const link = inboxLink(current || "");
-    if (view === "auto" && link && wbOn()) {
-      route();
-      return;
-    }
     if (view !== "wb") return;
     if (wbOn()) workbench.refreshAgenda();
-    else if (link) route();
     else if (workbenchInbox()) {
       replaceHash(legacyInboxPath);
       route();
@@ -1248,7 +1242,7 @@
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie") next = "collie";
     else if (h === "#/auto") next = "auto";
-    else if (inboxLink(h)) { next = wbOn() ? "wb" : "auto"; id = h; }
+    else if (inboxLink(h)) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
@@ -1287,7 +1281,7 @@
     if (view === "file" && next !== "file") $("#rv-body > .fv-html-sandbox")?.remove();
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
-    if (activeInboxLink && (next !== view || id !== current)) endInboxLink();
+    if (activeInboxLink && id !== current) endInboxLink();
     if (view === "auto" && next !== "auto") {
       clearInterval(autoTimer); inboxLark.close(); closeBotWizard();
     }
@@ -1296,7 +1290,7 @@
       machineDetail = null;
       machineDisk.detach();
     }
-    if (workbenchInbox() && (next !== "wb" || !isWorkbenchInbox(id))) closeWorkbenchInbox();
+    if (workbenchInbox() && (next !== "wb" || id !== wbMessagesPage)) closeWorkbenchInbox();
     if (view === "wb" && next !== "wb") workbench.close();
     if (next !== "collie") {
       readPlacement++;
@@ -1345,7 +1339,7 @@
     if (next === "devices") openDevices(saved);
     if (next === "prefs") renderPrefs(saved);
     if (next === "wb") {
-      workbench.open(workbenchInbox() ? wbMessagesPage : id);
+      workbench.open(id);
       if (workbenchInbox()) openWorkbenchInbox(saved);
     }
     if (next === "file") openWideFile(id, saved);
@@ -4066,10 +4060,9 @@
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
   let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
-  const { messagesPage: wbMessagesPage, messagesPath: wbMessagesPath, inboxPath: legacyInboxPath } = window.collieWorkbenchShell;
+  const { messagesPage: wbMessagesPage, inboxPath: legacyInboxPath } = window.collieWorkbenchShell;
   const wbMessages = window.collieWorkbenchMessages;
-  const isWorkbenchInbox = (id) => id === wbMessagesPage || !!inboxLink(id || "");
-  const workbenchInbox = () => view === "wb" && isWorkbenchInbox(current);
+  const workbenchInbox = () => view === "wb" && current === wbMessagesPage;
   const inboxOpen = () => workbenchInbox() ? !$("#wb-messages").hidden
     : view === "auto" && autoTab === "inbox";
   const shownAutoTab = () => workbenchInbox() ? "inbox" : autoTab;
@@ -4403,7 +4396,7 @@
       msgs.scrollTop = msgs.scrollHeight;
     }
   }
-  function openInboxConv(id, pushStep = true, preview = false, prefill = false) {
+  function openInboxConv(id, pushStep = true, preview = false) {
     inboxList.cancelRead(id);
     inboxPreviewSelection = preview;
     const prevConv = inboxList.forOpen(inboxList.present(autoData.inbox)?.convs?.find((x) => x.id === id));
@@ -4442,7 +4435,6 @@
         inboxMode = "reply";
       }
     }
-    if (prefill) inboxMode = "reply";
     if (pushStep && narrow() && history.state?.inboxConv !== id) layerStep({ inboxConv: id });
     const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
     if (legacySeen) inboxList.seen(id);
@@ -4642,9 +4634,8 @@
     if (!activeInboxLink) return;
     activeInboxLink = null;
     githubInbox.endLink();
-    const embedded = workbenchInbox();
-    current = embedded ? wbMessagesPage : null;
-    replaceHash(embedded ? wbMessagesPath : "#/auto");
+    current = null;
+    replaceHash("#/auto");
   }
 
   const usedInboxReminders = () => store.get("usedInboxReminders", []);
@@ -4655,25 +4646,19 @@
 
   async function openInboxLink(link) {
     activeInboxLink = link;
-    if (workbenchInbox()) {
-      wbInboxChannel = link.channel;
-      wbInboxFilter = "all";
-      wbInboxSelectFirst = false;
-    } else {
-      store.set("autoTab", autoTab = "inbox");
-      store.set("inboxChannel", inboxChannel = link.channel);
-    }
+    store.set("autoTab", autoTab = "inbox");
+    store.set("inboxChannel", inboxChannel = link.channel);
     inboxQuery = "";
     inboxSubs = { ...inboxSubs, [link.channel]: "" };
     const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
-    const draft = link.draft && !usedInboxReminders().includes(link.draft);
     const active = () => activeInboxLink === link;
     if (github) {
       closeInboxConv(true);
       githubInbox.openLink(link.id);
     } else {
       if (link.topic) closeInboxConv(true);
-      const loaded = openInboxConv(conv, false, false, !!draft || !workbenchInbox());
+      inboxMode = "reply";
+      const loaded = openInboxConv(conv, false);
       if (link.topic) {
         try {
           await loaded;
@@ -4690,7 +4675,7 @@
         }
       }
     }
-    if (!draft) return;
+    if (!link.draft || usedInboxReminders().includes(link.draft)) return;
     const seq = inboxDraftSeq;
     try {
       const res = await api("/api/inbox/reminder?id=" + link.draft, { hub: false });
@@ -4792,7 +4777,6 @@
     if (button.dataset.wbInboxFilter) {
       wbInboxFilter = button.dataset.wbInboxFilter;
       wbInboxSelectFirst = !narrow();
-      leaveInboxLink();
       chooseInboxChannel(wbInboxChannel);
       return;
     }
@@ -6905,7 +6889,7 @@
     drawAuto(autoData.settings);
   }, true);
   $("#auto-body").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing
+    if (workbenchInbox() && e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing
         && e.target.matches("[data-conv-draft-text]")) {
       e.preventDefault();
       $("#inbox-detail [data-conv-draft-send]:not(:disabled)")?.click();
