@@ -218,6 +218,7 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 		{name: "reply to a specific topic message", kind: chatGroup, topic: "333", requestAge: 5 * time.Minute, replyTo: "222", footer: "5分"},
 		{name: "no known query start", kind: "dm", footer: "—"},
 		{name: "direct to self", kind: chatSelf, footer: "—"},
+		{name: "quote a message to self", kind: chatSelf, requestAge: 5 * time.Minute, replyTo: "222", mode: "quote", footer: "5分"},
 		{name: "group result with an explicit reply after a timer", kind: chatGroup, requestAge: 5 * time.Minute, afterTimer: true, footer: "—"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
