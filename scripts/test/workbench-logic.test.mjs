@@ -262,6 +262,7 @@ test("the assistant reads this page, suggests a question and sends only after su
     showModal() { this.open = true; this.presentation = "modal"; },
     close() { this.open = false; this.listeners.get("close")?.(); },
     focus() { this.focused = true; },
+    scrollIntoView() {},
     querySelector: () => select("time"),
   });
   const select = (key) => {
@@ -269,9 +270,12 @@ test("the assistant reads this page, suggests a question and sends only after su
     return nodes.get(key);
   };
   const dialog = select("#wb-assistant");
+  const trigger = select("[data-wb-assist]");
+  trigger.setAttribute = (name, value) => { trigger[name] = String(value); };
+  select("#wb-acts").querySelectorAll = () => [trigger];
   const viewport = { matches: false, addEventListener: (type, fn) => select("viewport").listeners.set(type, fn) };
   const source = { id: "books", title: "读书", kind: "web", sensitive: true, share: "off" };
-  const calls = [];
+  const calls = [], toasts = [];
   let current = source;
   let response = { text: "旧接口全文", summary: "**本周读完两本**", read_at: "2026-11-30T13:00:00Z" };
   const tools = collieWorkbenchTools.mount({
@@ -280,13 +284,15 @@ test("the assistant reads this page, suggests a question and sends only after su
     module: () => current,
     read: async (id, signal) => { calls.push(["read", id, signal]); return response; },
     send: async (m, summary, question) => calls.push(["send", m.id, summary, question]),
-    toast() {}, busy() {},
+    toast: (message) => toasts.push(message),
+    busy() {},
   });
   await tools.openAssistant();
   assert.equal(dialog.presentation, "side");
+  assert.equal(trigger["aria-expanded"], "true");
   assert.equal(calls.length, 1);
   assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
-  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给 · 敏感模块");
+  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给（你仍可手动发送） · 敏感模块：只在你和 Collie 的对话里可读");
   assert.match(select("time").textContent, /^读取于 /);
   const suggestion = select("#wb-assistant-suggestion");
   suggestion.listeners.get("click")({ currentTarget: suggestion });
@@ -297,8 +303,25 @@ test("the assistant reads this page, suggests a question and sends only after su
   assert.deepEqual(calls[1], ["send", "books", "本周读完两本", "总结一下读书"]);
   assert.equal(dialog.open, true);
   assert.equal(select("#wb-assistant-sent").hidden, false);
-  tools.close();
+  assert.deepEqual(toasts, []);
+  current = { ...source, id: "other", title: "其他模块" };
+  response = { summary: "", data_at: "2026-11-30T08:00:00Z" };
+  await tools.syncPage(current);
+  assert.equal(dialog.open, true);
+  assert.equal(select("#wb-assistant-source").textContent, current.title);
+  assert.equal(select("#wb-assistant-sent").hidden, true);
+  assert.equal(select("#wb-assistant-question").value, "");
+  assert.equal(select("#wb-assistant-send").disabled, true);
+  assert.match(select("time").textContent, /^数据时间 /);
   assert.equal(calls[0][2].aborted, true);
+  assert.deepEqual(calls[2].slice(0, 2), ["read", "other"]);
+  await tools.syncPage(current);
+  assert.equal(calls.length, 3);
+  tools.syncPage(null);
+  assert.equal(dialog.open, false);
+  assert.equal(trigger["aria-expanded"], "false");
+  assert.equal(calls[2][2].aborted, true);
+  tools.close();
   viewport.matches = true;
   response = { text: "旧接口全文", summary: "", data_at: "2026-11-30T08:00:00Z" };
   await tools.openAssistant();

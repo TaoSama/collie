@@ -91,43 +91,66 @@
     const questionField = () => $("#wb-assistant-question");
     const currentRequest = (request) => assisting === request && assistant().open && module()?.id === request.id;
 
+    function markAssistant(open) {
+      for (const button of $("#wb-acts").querySelectorAll("[data-wb-assist]")) button.setAttribute("aria-expanded", open);
+    }
+
     function showAssistant() {
       if (viewport.matches) assistant().showModal();
       else {
         assistant().show();
         questionField().focus({ preventScroll: true });
       }
+      markAssistant(true);
     }
 
     function closeAssistant() {
       assisting?.controller.abort();
       assisting = null;
       if (assistant().open) assistant().close();
+      markAssistant(false);
     }
 
-    async function openAssistant(prefill = "") {
+    async function openAssistant() {
       const current = module();
       const dialog = assistant();
       if (!current) return;
       if (dialog.open) {
-        if (prefill) questionField().value = prefill;
         questionField().focus({ preventScroll: true });
         return;
       }
-      assisting?.controller.abort();
-      const request = { id: current.id, controller: new AbortController() };
-      assisting = request;
       $("#wb-assistant-title").innerHTML = ico("sparkles") + "本页助手";
       $("#wb-assistant-close").innerHTML = ico("x");
       $("#wb-assistant-send").innerHTML = ico("send");
+      showAssistant();
+      await loadAssistant(current);
+    }
+
+    function syncPage(current) {
+      if (!assistant().open) return;
+      if (!current) { closeAssistant(); return; }
+      if (assisting.id !== current.id) return loadAssistant(current);
+      else showSharing(current);
+    }
+
+    function showSharing(current) {
+      const manual = current.share === "off" ? "（你仍可手动发送）" : "";
+      const sensitive = current.sensitive ? " · 敏感模块：只在你和 Collie 的对话里可读" : "";
+      $("#wb-assistant-sharing").textContent = `给 Agent · ${share[current.share]}${manual}${sensitive}`;
+    }
+
+    async function loadAssistant(current) {
+      assisting?.controller.abort();
+      const request = { id: current.id, controller: new AbortController() };
+      assisting = request;
       $("#wb-assistant-source").textContent = current.title;
-      $("#wb-assistant-sharing").textContent = ["给 Agent · " + share[current.share], current.sensitive ? "敏感模块" : ""].filter(Boolean).join(" · ");
+      showSharing(current);
       $("#wb-assistant-time").hidden = $("#wb-assistant-sent").hidden = true;
       $("#wb-assistant-suggestion").textContent = `总结一下${current.title}`;
-      questionField().value = prefill;
+      questionField().value = "";
       $("#wb-assistant-preview").textContent = "正在读取模块摘要…";
       $("#wb-assistant-send").disabled = $("#wb-assistant-share").disabled = true;
-      showAssistant();
+      $(".wb-assistant-body").scrollTop = 0;
       try {
         const data = await read(current.id, request.controller.signal);
         if (!currentRequest(request)) return;
@@ -158,11 +181,13 @@
         await send(module(), request.text, question);
         if (currentRequest(request)) {
           $("#wb-assistant-sent-question").textContent = question;
-          $("#wb-assistant-sent").hidden = false;
+          const sent = $("#wb-assistant-sent");
+          sent.hidden = false;
           if (questionField().value.trim() === question) questionField().value = "";
-          $(".wb-assistant-body").scrollTop = 0;
+          sent.scrollIntoView({ block: "nearest" });
+        } else {
+          toast("已发给 Collie");
         }
-        toast("已发给 Collie");
       } catch (err) { toast(err.message, "attn"); }
       finally { sending = false; busy(button, false); }
     }
@@ -210,10 +235,13 @@
     viewport.addEventListener("change", () => {
       if (assistant().open) { assistant().close(); showAssistant(); }
     });
-    return { state, handleReview, openAssistant, sendCurrent, close() {
-      closeAssistant();
+    function closeSnooze() {
       snoozing = "";
       if (snooze().open) snooze().close();
+    }
+    return { state, handleReview, openAssistant, sendCurrent, syncPage, closeSnooze, close() {
+      closeAssistant();
+      closeSnooze();
     } };
   }
   function bindSearch(switcher) {

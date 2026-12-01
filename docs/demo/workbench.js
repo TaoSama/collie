@@ -80,6 +80,7 @@
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
+    const readable = (m) => !!(m?.feed || (canRead(m) && m.ext_view.state === "ready"));
     async function load() {
       cfg = await api("/api/wb");
       return cfg;
@@ -95,7 +96,7 @@
     const href = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
       : m.url === "auto:inbox" ? inboxPath : "#/" + (LINKS[m.url]?.[0] || "collie");
     const linkAttr = (m) => m.kind === "link" && m.url !== "auto:inbox" ? ` data-wb-link="${esc(m.url)}"` : "";
-    const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
+    const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.collieWorkbenchReadouts.mount({
       api, snapshot: rawSnapshot, load: app.load, onChange: () => { if (cfg) render(); },
@@ -120,6 +121,7 @@
     const detailID = () => cur.match(/^_\/item\/([a-z0-9-]+)$/)?.[1] || "";
     const onAgenda = () => !cur || !!detailID();
     function updateShell(m) {
+      review.syncPage(readable(m) ? m : null);
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
       layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount(),
         inboxUnread: snapshot().inbox.unread, messageCount: app.inboxCount(),
@@ -185,7 +187,7 @@
     async function open(id) {
       if (switcher.open) switcher.close();
       add.close();
-      review.close();
+      review.closeSnooze();
       cur = id || "";
       const mine = ++seq;
       coldView?.controller.abort();
@@ -213,7 +215,7 @@
         }
       } catch (err) {
         prefetched?.controller.abort();
-        if (mine === seq) { unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; }
+        if (mine === seq) { review.syncPage(null); unmountView(); $("#wb-main")._key = ""; $("#wb-main").innerHTML = `<p class="panel-intro">${esc(err.message)}</p>`; }
       } finally {
         if (coldView === prefetched) coldView = null;
       }

@@ -65,8 +65,13 @@
   font-size: var(--fs-body);
   line-height: 1.65;
 }
-.wb-assistant-sent { margin-top: 16px; }
+#v-wb .wb-assist[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--wb-accent) 9%, transparent);
+  color: var(--wb-accent-ink);
+}
+.wb-assistant-sent { margin-top: 12px; padding-top: 12px; border-top: var(--bw) solid var(--line); }
 .wb-assistant-sent p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.wb-assistant-body .btn.ghost { margin-inline-start: calc(-12px - var(--bw)); text-decoration: none; }
 #wb-assistant-sent-question { color: var(--t-meta); font-size: var(--fs-meta); }
 #wb-assistant-share { margin-top: 4px; }
 .wb-assistant-suggestions { margin-top: 18px; }
@@ -153,6 +158,7 @@
   .wb-assistant::backdrop { background: var(--scrim); backdrop-filter: none; }
   .wb-assistant-foot { padding-bottom: max(16px, env(safe-area-inset-bottom)); }
   .wb-assistant-composer { padding-inline-end: 0; }
+  #wb-assistant-send:hover:not(:focus-visible) { background: transparent; }
   .wb-assistant-composer textarea { font-size: max(16px, var(--fs-body)); }
   .wb-assistant :is(.icon-btn, .wb-assistant-suggestions button, .btn.small) { min-height: 44px; }
   .wb-assistant .icon-btn { min-width: 44px; }
