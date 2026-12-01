@@ -451,12 +451,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
-	if _, _, ok := channelOf(body.Thread); ok && s.ext != nil {
+	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
 		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
-		if strings.HasPrefix(body.Thread, larkBotSource+":") && body.Re != "" && kind == extproto.KindResult {
+		if isLarkExtension(ext) && body.Re != "" && kind == extproto.KindResult {
 			kind = extproto.KindAnswer
 		}
-		if strings.HasPrefix(body.Thread, larkBotSource+":") && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && body.Re == "" {
+		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && body.Re == "" {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}

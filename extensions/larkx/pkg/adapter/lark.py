@@ -767,23 +767,16 @@ class Feishu:
         req.isNotified = True
         req.version = 1
         req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer))
-        if reply_mode:
+        if reply_to or reply_mode:
             try:
                 self.native_inbox.prepare_reply(req, chat, reply_to, reply_mode)
             except Exception as e:
                 raise NotSent(str(e)) from e
-        elif reply_to:
-            with self._mu:
-                root = (self.recent.get(reply_to) or ("",))[0] or reply_to
-            req.rootId = req.parentId = root
-            # A topic group refuses isReplyInThread; elsewhere a reply without it lands in the main chat.
-            if not self.client.is_thread_chat(chat):
-                req.isReplyInThread = True
         self._record_own_cid(req.cid)
         try:
             return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()))
         finally:
-            if reply_mode:
+            if reply_to or reply_mode:
                 self.history.invalidate(chat)
                 self.native_inbox.invalidate(chat)
 

@@ -23,9 +23,10 @@ import (
 
 const outboxGiveUp = time.Hour
 
-// runInfo is who answered, for the footer.
+// runInfo supplies the footer with information about the answering turn.
 type runInfo struct {
 	Agent, Model, Effort, Machine, Worker, Ctx string
+	StartedAt                                  time.Time
 }
 
 var footerVarRe = regexp.MustCompile(`\{[a-z]+\}`)
@@ -78,7 +79,7 @@ func newRef() (string, error) {
 
 // sendOut sends a dedicated worker's reply to its conversation.
 func (h *extHost) sendOut(thread, text, kind string, ri runInfo, trig string) (*OutboxItem, error) {
-	return h.sendOutMessage(thread, text, kind, ri, trig, nil, true)
+	return h.sendOutMessage(thread, text, kind, ri, trig, nil)
 }
 
 // sendFile is a picture or file to send: in the request (Data, base64), or
@@ -95,10 +96,10 @@ type sendFile struct {
 // extension goes as a download link: in the text, before the footer, or as
 // the result's link.
 func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig string, files []sendFile) (*OutboxItem, error) {
-	return h.sendOutMessage(thread, text, kind, ri, trig, files, false)
+	return h.sendOutMessage(thread, text, kind, ri, trig, files)
 }
 
-func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, workerReply bool) (*OutboxItem, error) {
+func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile) (*OutboxItem, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -107,7 +108,15 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if !ok {
 		return nil, fmt.Errorf("no conversation %s", convID)
 	}
-	ask := conv.askOf(topicOf(thread))
+	topic := topicOf(thread)
+	ask := conv.askOf(topic)
+	if conv.Ext == larkxID {
+		// The destination's previous request says nothing about this turn.
+		ask = ConvAsk{}
+		if conv.Kind == chatGroup {
+			ask.AskMsg = topic
+		}
+	}
 	var anchorErr error
 	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress) {
 		h.sp.mu.Lock()
@@ -118,7 +127,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			anchorErr = err
 		case t == nil || t.Thread != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case conv.Ext == larkBotID && t.Source == "timer":
+		case isLarkExtension(conv.Ext) && t.Source == "timer":
 			ask.AskMsg, ask.AskAt = "", t.At
 			if kind == extproto.KindAnswer {
 				kind = extproto.KindResult
@@ -127,6 +136,9 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			ask.AskMsg, ask.AskAt = t.Ref, t.At
+			if conv.Ext == larkxID {
+				ask.AskBy = t.From
+			}
 		}
 	}
 	if text = strings.TrimSpace(text); text == "" {
@@ -144,8 +156,12 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			}
 		}
 	}
-	if !ask.AskAt.IsZero() {
-		vars["elapsed"] = elapsedText(time.Since(ask.AskAt))
+	started := ask.AskAt
+	if conv.Ext == larkxID && !ri.StartedAt.IsZero() {
+		started = ri.StartedAt
+	}
+	if !started.IsZero() {
+		vars["elapsed"] = elapsedText(time.Since(started))
 	}
 	ref, err := newRef()
 	if err != nil {
@@ -200,7 +216,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	if workerReply && conv.Ext == larkxID && conv.Kind == "dm" {
+	if o.ReplyTo != "" && conv.Ext == larkxID && conv.Kind != chatGroup {
 		o.ReplyMode = "quote"
 	}
 	if err := h.store.putOut(o); err != nil {
@@ -537,7 +553,7 @@ func (sp *Super) machineLabel(id string) string {
 // routerRunInfo is Collie itself, for the footer of its replies.
 func (sp *Super) routerRunInfo() runInfo {
 	sp.mu.Lock()
-	ri := runInfo{Agent: agentLabel(sp.st.Settings.RouterKind), Worker: "Collie"}
+	ri := runInfo{Agent: agentLabel(sp.st.Settings.RouterKind), Worker: "Collie", StartedAt: sp.routerAskedAt}
 	if run := sp.routerRunLocked(); run != nil {
 		ri.Model, ri.Effort = modelLabel(run[0]), run[1]
 	}

@@ -198,6 +198,62 @@ func TestOutboxWakeRetriesNotReadySend(t *testing.T) {
 	})
 }
 
+func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	for _, tc := range []struct {
+		name, kind, topic     string
+		quote, activeTurn     bool
+		replyTo, mode, footer string
+	}{
+		{name: "forward to DM", kind: "dm", activeTurn: true, footer: "2小时4分"},
+		{name: "direct to ordinary group", kind: chatGroup, activeTurn: true, footer: "2小时4分"},
+		{name: "quote a DM", kind: "dm", quote: true, activeTurn: true, replyTo: "222", mode: "quote", footer: "2小时4分"},
+		{name: "quote a group message", kind: chatGroup, quote: true, replyTo: "222", footer: "3小时7分"},
+		{name: "reply in a topic", kind: chatGroup, topic: "333", activeTurn: true, replyTo: "333", footer: "2小时4分"},
+		{name: "no known query start", kind: "dm", footer: "—"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := InboxConv{ID: "larkx:c1", Ext: larkxID, Chat: "c1", Kind: tc.kind}
+			c.setAsk(tc.topic, func(a *ConvAsk) {
+				a.AskMsg, a.AskAt = "111", time.Now().Add(-24*time.Hour)
+			})
+			h.store.mu.Lock()
+			h.store.convs[c.ID] = &c
+			h.store.mu.Unlock()
+			thread := c.threadOf(tc.topic)
+			var re string
+			if tc.quote {
+				request := sp.Ingest(larkSource, thread, "owner", "question", "", routerName, "222")
+				sp.mu.Lock()
+				request.At = time.Now().Add(-3*time.Hour - 7*time.Minute)
+				sp.mu.Unlock()
+				re = request.ID
+			}
+			sp.mu.Lock()
+			sp.st.Settings.ExtFooter = "Elapsed {elapsed}"
+			if tc.activeTurn {
+				sp.routerAskedAt = time.Now().Add(-2*time.Hour - 4*time.Minute)
+			}
+			sp.mu.Unlock()
+
+			payload, err := json.Marshal(map[string]string{"thread": thread, "text": "answer", "re": re})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := httptest.NewRecorder()
+			sp.s.superReply(rec, httptest.NewRequest("POST", "/api/super/reply", strings.NewReader(string(payload))))
+			var response struct{ Sent string }
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); rec.Code != 200 || err != nil {
+				t.Fatalf("reply status %d: %s (%v)", rec.Code, rec.Body, err)
+			}
+			o := h.store.out(response.Sent)
+			if o == nil || o.ReplyTo != tc.replyTo || o.ReplyMode != tc.mode || o.Footer != "Elapsed "+tc.footer {
+				t.Fatalf("outbox = %+v, want reply_to %q, mode %q and elapsed %q", o, tc.replyTo, tc.mode, tc.footer)
+			}
+		})
+	}
+}
+
 func TestRouterReplyToClosedExtThreadWithSubscriberRetriesAfterNotReady(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := fakeManifest(larkxID, "receive")
