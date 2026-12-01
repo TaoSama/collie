@@ -83,8 +83,11 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			if target == routerName {
 				who = "Collie"
 			}
-			notice = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: list[0].Thread, At: time.Now(), Ref: target, Tone: "error",
-				Text: fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)}
+			text := fmt.Sprintf("没能把消息送进 %s 的终端（%s）：%s", who, strings.Join(ids, " "), failure)
+			if target == routerName && isRouterHandoff(list[0]) {
+				text = "无法确认新会话收到了交接清单。未结算事件已保留，可以点「换 Agent 重试」。"
+			}
+			notice = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: list[0].Thread, At: time.Now(), Ref: target, Tone: "error", Text: text}
 		}
 	}
 	var worker *Worker
@@ -94,8 +97,14 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		worker = &next
 	}
 	var progress *routerProgress
-	if target == routerName && !retry && failure == "" {
-		progress = sp.deliveredRouterProgressLocked(list)
+	if target == routerName && !retry {
+		t := list[0]
+		if failure == "" {
+			progress = sp.deliveredRouterProgressLocked(list)
+		} else if turn := sp.routerTurn; turn != nil && turn.Handoff == t.ID {
+			pane := t.Deliveries[target].Pane
+			progress = &routerProgress{turn: failedRouterHandoff(turn, pane, failure), fresh: sp.routerFresh}
+		}
 	}
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
 		attempt := t.Deliveries[target]
@@ -131,6 +140,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}) {
 		return
+	}
+	if progress != nil && progress.turn != nil && progress.turn.HandoffUnconfirmed {
+		sp.routerProblem = progress.turn.problem()
 	}
 	if notice != nil {
 		sp.appendEntryLocked(notice)

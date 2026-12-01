@@ -13,17 +13,19 @@ import (
 // A delivery acknowledges receipt by the terminal. The turn stays open until
 // the Router finishes without a provider error.
 type routerTurn struct {
-	Pane        string    `json:"pane"`
-	StartedAt   time.Time `json:"started_at"`
-	LastAt      time.Time `json:"last_at"`
-	Triggers    []string  `json:"triggers"`
-	Failed      bool      `json:"failed,omitempty"`
-	FailReason  string    `json:"fail_reason,omitempty"`
-	Retries     int       `json:"retries,omitempty"`
-	RetryAt     time.Time `json:"retry_at,omitzero"`
-	Handoff     string    `json:"handoff,omitempty"`
-	HandoffPane string    `json:"handoff_pane,omitempty"`
-	RedactError bool      `json:"redact_error,omitempty"`
+	Pane               string    `json:"pane"`
+	StartedAt          time.Time `json:"started_at"`
+	LastAt             time.Time `json:"last_at"`
+	Triggers           []string  `json:"triggers"`
+	Failed             bool      `json:"failed,omitempty"`
+	FailReason         string    `json:"fail_reason,omitempty"`
+	Retries            int       `json:"retries,omitempty"`
+	RetryAt            time.Time `json:"retry_at,omitzero"`
+	Handoff            string    `json:"handoff,omitempty"`
+	HandoffPane        string    `json:"handoff_pane,omitempty"`
+	RedactError        bool      `json:"redact_error,omitempty"`
+	HandoffUnconfirmed bool      `json:"handoff_unconfirmed,omitempty"`
+	Alerted            bool      `json:"alerted,omitempty"`
 }
 
 func (sp *Super) routerStartedAtLocked() time.Time {
@@ -76,7 +78,13 @@ func (sp *Super) loadRouterTurn() error {
 			return err
 		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if sp.routerTurn != nil {
+		sp.routerProblem = sp.routerTurn.problem()
+	}
+	return nil
 }
 
 func (sp *Super) saveRouterProgressLocked(turn *routerTurn, fresh bool) bool {
@@ -108,13 +116,17 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		next := routerTurn{Pane: attempt.Pane, StartedAt: attempt.At}
 		if turn := progress.turn; turn != nil {
 			next.Triggers = slices.Clone(turn.Triggers)
+			next.StartedAt = turn.StartedAt
+			next.RedactError = turn.RedactError
 			if turn.Pane == attempt.Pane {
-				next.StartedAt = turn.StartedAt
 				next.Handoff, next.HandoffPane = turn.Handoff, turn.HandoffPane
+				next.LastAt = turn.LastAt
 			}
 		}
-		next.LastAt = time.Now()
-		next.RedactError = privateRouterEvent(t)
+		if attempt.At.After(next.LastAt) {
+			next.LastAt = attempt.At
+		}
+		next.RedactError = next.RedactError || privateRouterEvent(t)
 		if !isRouterHandoff(t) && !slices.Contains(next.Triggers, t.ID) {
 			next.Triggers = append(next.Triggers, t.ID)
 		}
@@ -149,6 +161,26 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 
 const routerHandoffRef = "router-turn-handoff"
 
+func (turn *routerTurn) problem() string {
+	switch {
+	case turn.HandoffUnconfirmed:
+		return "无法确认新会话收到了交接清单。可以换 Agent 重试。"
+	case turn.Alerted:
+		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
+	default:
+		return ""
+	}
+}
+
+func failedRouterHandoff(turn *routerTurn, pane, reason string) *routerTurn {
+	next := *turn
+	next.Pane, next.Handoff, next.HandoffPane = pane, "", ""
+	next.Failed, next.HandoffUnconfirmed, next.FailReason = true, true, reason
+	next.Retries, next.RetryAt = 0, time.Time{}
+	next.Alerted = false
+	return &next
+}
+
 func isRouterHandoff(t *Trigger) bool {
 	return t.Source == "system" && t.Ref == routerHandoffRef
 }
@@ -157,7 +189,21 @@ func isRouterHandoff(t *Trigger) bool {
 // together, so a hub restart cannot generate a second copy of the same brief.
 func (sp *Super) queueRouterHandoffLocked(pane string) error {
 	turn := sp.routerTurn
-	if pane == "" || turn == nil || len(turn.Triggers) == 0 || turn.Pane == pane || turn.HandoffPane == pane {
+	if pane == "" || turn == nil || len(turn.Triggers) == 0 || turn.Pane == pane {
+		return nil
+	}
+	if turn.HandoffPane == pane {
+		// Older hubs could save a failed envelope without advancing the turn.
+		existing, err := sp.deliveryTriggerLocked(turn.Handoff)
+		if err != nil {
+			return err
+		}
+		if existing != nil && existing.Status == "failed" {
+			next := failedRouterHandoff(turn, pane, "无法确认交接清单已送达")
+			if sp.saveRouterProgressLocked(next, sp.routerFresh) {
+				sp.routerProblem = next.problem()
+			}
+		}
 		return nil
 	}
 	next := *turn
@@ -199,7 +245,9 @@ func (sp *Super) routerHandoffTextLocked(turn *routerTurn) (string, error) {
 	if len(workers) != 0 {
 		fmt.Fprintf(&b, " (%s)", clip(strings.Join(workers, ", "), 95))
 	}
-	if turn.Failed {
+	if turn.HandoffUnconfirmed {
+		b.WriteString(". Receipt of the previous handoff could not be confirmed")
+	} else if turn.Failed {
 		b.WriteString(". The agent reported an error")
 	}
 	b.WriteString(".\n")

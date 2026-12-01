@@ -25,13 +25,13 @@ func TestRouterScreenErrors(t *testing.T) {
 		{"stream disconnected", stopBlip},
 	} {
 		t.Run(tc.line, func(t *testing.T) {
-			msg, kind := routerScreenError("Reply with `collie reply`\n" + tc.line + "\n────\n❯\n────")
+			msg, kind := routerScreenError("Reply with `collie reply`\n"+tc.line+"\n────\n❯\n────", false)
 			if msg != tc.line || kind != tc.kind {
 				t.Fatalf("got %q (%d), want %q (%d)", msg, kind, tc.line, tc.kind)
 			}
 		})
 	}
-	if msg, _ := routerScreenError("429\n❯ " + routerRetryMark + " on an API error\nDone\n❯"); msg != "" {
+	if msg, _ := routerScreenError("429\n❯ "+routerRetryMark+" on an API error\nDone\n❯", false); msg != "" {
 		t.Fatalf("counted an earlier attempt's error: %q", msg)
 	}
 }
@@ -102,6 +102,7 @@ func TestRouterTurnSurvivesLateChatErrorAndHubRestart(t *testing.T) {
 	old.sim, old.status = false, "idle"
 	old.screen = old.simScreen() + "\n429\n❯"
 	ageRouterTurn(t, sp, false)
+	reply.At = sp.routerTurn.LastAt.Add(-time.Second)
 	_, queued, err := sp.sayLocked("wait for recovery", "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +213,7 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 				if err := os.WriteFile(old.log, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
-				old.sim, old.screen = false, "Not logged in"
+				old.sim, old.screen = false, "■ Not logged in"
 				ageRouterTurn(t, sp, false)
 				sp.routerSettled(t.Context(), pane)
 				if !sp.routerTurn.Failed || !sp.routerTurn.RetryAt.IsZero() {
@@ -289,10 +290,158 @@ func TestRouterUnsettledHandoff(t *testing.T) {
 			}
 			launchRouter(t, sp)
 			sp.tick(t.Context())
-			if second := sp.routerTurn; second == nil || second.Pane == turn.Pane ||
+			second := sp.routerTurn
+			if second == nil || second.Pane == turn.Pane || !second.StartedAt.Equal(turn.StartedAt) ||
 				!slices.Equal(second.Triggers, []string{event.ID}) {
-				t.Fatalf("second handoff nested the previous envelope: %+v", second)
+				t.Fatalf("second handoff lost the original turn: %+v", second)
+			}
+			brief = f.panes[second.Pane].said[0]
+			if !strings.Contains(brief, "1 Collie replies") || !strings.Contains(brief, "partly-started") {
+				t.Fatalf("second handoff lost facts from the original turn: %q", brief)
 			}
 		})
+	}
+}
+
+func TestRouterScreenErrorSeparatesCLIStopsFromOutput(t *testing.T) {
+	const codexFooter = "\n\n› Ask Codex to do anything\n\n  GPT-6.2 Astra low fast · Context 4% used · 23.1K used · 258K window\n  ← for agents · ? for shortcuts"
+	const claudeFooter = "\n────\n❯\n────\n  ? for shortcuts"
+	for _, tc := range []struct {
+		name, screen, want string
+		replied            bool
+	}{
+		{"Codex rate limit", "› [collie] Delivered event\n\n■ unexpected status 429 Too Many Requests" + codexFooter, "■ unexpected status 429 Too Many Requests", false},
+		{"Codex login after reply", "• Sent the first reply.\n\n■ Not logged in" + codexFooter, "■ Not logged in", true},
+		{"Codex tool output", "• Ran curl /test\n  └ 429\n    Error: 401 forbidden\n    API Error: 403 authentication" + codexFooter, "", false},
+		{"Claude tool wrapper", "⏺ Bash(test command)\n  ⎿  API Error: 429 Too Many Requests\n     401\n     Error: authentication" + claudeFooter, "", false},
+		{"Claude assistant explanation", "⏺ Error cause found.\n  The server returned 401 and 403.\n  Authentication is required." + claudeFooter, "", false},
+		{"Completed reply followed by plain status", "429" + codexFooter, "", true},
+		{"Plain auth terms", "401\n403\nauthentication\nforbidden" + codexFooter, "", false},
+		{"Old failure followed by successful output", "■ unexpected status 429\n• Verified the fix." + codexFooter, "", false},
+		{"Footer only", "• Finished." + codexFooter + " · 429", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if msg, _ := routerScreenError(tc.screen, tc.replied); msg != tc.want {
+				t.Fatalf("stop line = %q, want %q", msg, tc.want)
+			}
+		})
+	}
+}
+
+func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
+	isolateHistory(t)
+	for _, mode := range []string{"prompt unconfirmed", "restore journal", "upgrade failed handoff"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			pane := f.add("replacement", routerLabel, routerName, "claude", sp.routerDir())
+			f.panes[pane].sim = true
+			f.onCreate = func(p *fakePane) { p.sim = true }
+			_, event, err := sp.sayLocked("original work", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !sp.beginDeliveryLocked(routerName, "closed:p1", []*Trigger{event}, false) {
+				t.Fatal("journal original delivery")
+			}
+			sp.finishDeliveryLocked(routerName, []*Trigger{event}, false, "")
+			if err := sp.queueRouterHandoffLocked(pane); err != nil {
+				t.Fatal(err)
+			}
+			id := sp.routerTurn.Handoff
+			handoff := sp.st.trigger(id)
+			switch mode {
+			case "prompt unconfirmed":
+				f.promptError = &HerdrError{Code: "prompt_unconfirmed", Message: "test unconfirmed"}
+				sp.deliver(t.Context(), routerName, []*Trigger{handoff})
+				f.promptError = nil
+			case "upgrade failed handoff":
+				if !sp.updateDeliveryLocked([]*Trigger{handoff}, nil, func(t *Trigger) {
+					t.Status = "failed"
+				}) {
+					t.Fatal("simulate older failed handoff")
+				}
+			case "restore journal":
+				if !sp.beginDeliveryLocked(routerName, pane, []*Trigger{handoff}, true) {
+					t.Fatal("journal interrupted submission")
+				}
+			}
+			sp = reopenRouterHub(t, sp)
+			sp.tick(t.Context())
+			turn := sp.routerTurn
+			failed, err := triggerByID(sp.db, id)
+			if err != nil || failed == nil || failed.Status != "failed" ||
+				turn == nil || turn.Pane != pane || !turn.Failed || !turn.HandoffUnconfirmed ||
+				turn.Handoff != "" || turn.HandoffPane != "" ||
+				!slices.Equal(turn.Triggers, []string{event.ID}) || sp.routerProblem == "" {
+				t.Fatalf("handoff failure did not advance to recoverable state: turn=%+v trigger=%+v err=%v", turn, failed, err)
+			}
+			sp = reopenRouterHub(t, sp)
+			_, queued, err := sp.sayLocked("work waiting for recovery", "", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.tick(t.Context())
+			sp.routerSettled(t.Context(), pane)
+			if queued.Status != "queued" || sp.routerTurn == nil || sp.routerProblem == "" {
+				t.Fatal("an idle screen silently cleared uncertain work or its recovery action")
+			}
+			w := httptest.NewRecorder()
+			sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
+				`{"kind":"claude","model":"replacement-model","machine":"","confirm":true}`)))
+			if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":false`) {
+				t.Fatalf("manual recovery is blocked: %d %s", w.Code, w.Body)
+			}
+			sp.tick(t.Context())
+			launchRouter(t, sp)
+			sp.tick(t.Context())
+			if next := sp.routerTurn; next == nil || next.Failed || next.Pane == pane ||
+				!slices.Equal(next.Triggers, []string{event.ID}) || !strings.Contains(f.panes[next.Pane].said[0], event.ID) {
+				t.Fatalf("replacement did not get the original work: %+v", next)
+			}
+			if event.Status != "delivered" || failed.Status != "failed" {
+				t.Fatal("a recovery resubmitted an old trigger")
+			}
+			f.panes[sp.routerTurn.Pane].status = "idle"
+			ageRouterTurn(t, sp, false)
+			sp.tick(t.Context())
+			if queued.Status != "delivered" {
+				t.Fatal("queued chat did not resume after the replacement accepted the handoff")
+			}
+		})
+	}
+}
+
+func TestRouterTurnRedactionAndTerminalAlertSurviveHubRestart(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("router", routerLabel, routerName, "claude", sp.routerDir())
+	p := f.panes[pane]
+	p.sim = true
+	ext := sp.Ingest("system", "ext:private:room", "fixture", "private work", "", routerName, "")
+	sp.tick(t.Context())
+	_, chat, err := sp.sayLocked("follow-up from the human", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.tick(t.Context())
+	if chat.Status != "delivered" || ext.Status != "delivered" || sp.routerTurn == nil || !sp.routerTurn.RedactError {
+		t.Fatalf("interleaved public chat cleared redaction: %+v", sp.routerTurn)
+	}
+	p.sim, p.status, p.screen = false, "idle", "■ API Error: 401 (private provider details)\n❯"
+	ageRouterTurn(t, sp, false)
+	sp.routerSettled(t.Context(), pane)
+	entries := chatEvents(sp)
+	if !strings.Contains(entries, "换 Agent 重试") || strings.Contains(entries, "private provider details") {
+		t.Fatalf("unexpected terminal alert: %q", entries)
+	}
+	sp = reopenRouterHub(t, sp)
+	if !strings.Contains(chatEvents(sp), "换 Agent 重试") {
+		t.Fatal("the first alert was not persisted with its turn")
+	}
+	before := len(sp.st.Entries)
+	sp.routerSettled(t.Context(), pane)
+	if sp.routerProblem == "" || len(sp.st.Entries) != before || sp.routerTurn.FailReason != "Agent API error" {
+		t.Fatalf("terminal error did not restore without another alert: %+v", sp.routerTurn)
 	}
 }

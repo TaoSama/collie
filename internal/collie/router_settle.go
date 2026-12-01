@@ -9,11 +9,16 @@ import (
 	"time"
 )
 
-var routerErrorPrefix = regexp.MustCompile(`(?i)^[\W]*(⚠|■|error\b)`)
+// Plain provider messages have recognizable starts. Standalone HTTP codes,
+// auth terms and generic tool errors require a CLI error prefix (except 429).
+var routerToolStart = regexp.MustCompile(`^(?:[⏺●] [[:alpha:]][[:alnum:]_]*\(|• (?:Ran|Explored|Called)\b)`)
 
-// Scan the output after the last prompt boundary. Prompts can include
-// quoted error messages, and an earlier attempt can still be on screen.
-func routerScreenError(screen string) (string, agentStop) {
+var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?(?:hit your|reached your) (?:\w+ )?limit\b|usage limit\b|limit reached\b|quota exceeded\b|exceeded your (?:current )?quota\b|resource.?exhausted\b|daily limit\b|rate.?limit(ed)?\b|too many requests\b|please run /login\b|not logged in\b|log ?in again\b|invalid api key\b|token (?:has )?expired\b|(?:your )?credit balance\b|out of credits\b|unexpected status \d{3}\b|stream (?:error|disconnected)\b|connection (?:dropped|reset|refused|closed|error)\b|overloaded\b|(?:econnreset|econnrefused|etimedout|socket hang up|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout)\b)`)
+
+// Scan the end of the current turn above the active input box, including
+// Codex's placeholder. A completed reply resolves ambiguous plain text;
+// an explicit CLI stop after the reply can still be a real failure.
+func routerScreenError(screen string, replied bool) (string, agentStop) {
 	lines := strings.Split(screen, "\n")
 	top, bottom, framed := claudePromptRules(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -22,7 +27,7 @@ func routerScreenError(screen string) (string, agentStop) {
 		}
 		if framed && top < i && i < bottom && isPromptLine(lines[top+1]) {
 			lines = lines[:top]
-		} else if emptyBoxRe.MatchString(lines[i]) {
+		} else {
 			lines = lines[:i]
 		}
 		break
@@ -30,17 +35,50 @@ func routerScreenError(screen string) (string, agentStop) {
 	start := 0
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Reply with `collie reply`") ||
-			(strings.Contains(line, routerRetryMark) && !strings.HasPrefix(line, "⎿")) ||
+		if strings.HasPrefix(line, "Reply with `collie reply`") || strings.HasPrefix(line, routerRetryMark) ||
 			strings.HasPrefix(line, "❯ ") || strings.HasPrefix(line, "› ") {
 			start = i + 1
 		}
 	}
-	for i := len(lines) - 1; i >= start; i-- {
-		line := strings.TrimSpace(lines[i])
-		if workerStopRe.MatchString(line) || routerErrorPrefix.MatchString(line) {
-			return clip(line, 240), classifyStop(line)
+
+	const tailLines = 12
+	output, tool := false, false
+	var msg string
+	last := 0
+	for _, raw := range lines[start:] {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
 		}
+		last++
+		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●"))
+		api := strings.HasPrefix(strings.ToLower(body), "api error:")
+		switch {
+		case strings.HasPrefix(line, "■") || strings.HasPrefix(line, "⚠"):
+			if (!output || raw == line) && workerStopRe.MatchString(body) {
+				msg = line
+				last = 0
+			}
+		case strings.HasPrefix(line, "⎿") && api && !tool:
+			msg = line
+			last = 0
+		case strings.HasPrefix(line, "● Please run /login") && strings.Contains(line, "API Error:") && !tool:
+			msg = line
+			last = 0
+		case strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "●") || strings.HasPrefix(line, "•"):
+			output, tool = true, routerToolStart.MatchString(line)
+			msg = "" // newer assistant output supersedes an earlier stop
+		case strings.HasPrefix(line, "⎿") || strings.HasPrefix(line, "└") || strings.HasPrefix(line, "│"):
+			output, tool = true, true
+			msg = ""
+		case !output && (api || (!replied && (routerProviderStart.MatchString(line) ||
+			(strings.HasPrefix(strings.ToLower(line), "error:") && workerStopRe.MatchString(line))))):
+			msg = line
+			last = 0
+		}
+	}
+	if msg != "" && last < tailLines {
+		return clip(msg, 240), classifyStop(msg)
 	}
 	return "", stopBlip
 }
@@ -49,7 +87,7 @@ func routerScreenError(screen string) (string, agentStop) {
 func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
-	if turn == nil || turn.Pane != pane || sp.privateAskPane == pane ||
+	if turn == nil || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
 		sp.routerRestarting || sp.routerSwitch != nil || sp.routerSending || time.Since(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return
@@ -60,15 +98,23 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	if err != nil {
 		return // an unavailable screen can't settle this turn
 	}
-	msg, kind := routerScreenError(rr.Text)
-	if msg != "" && (turn.RedactError || sp.s.privateWorkbenchScrollback(ctx, pane)) {
-		msg = "Agent API error"
-	}
+	private := turn.RedactError || sp.s.privateWorkbenchScrollback(ctx, pane)
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if sp.routerTurn != turn || sp.routerRestarting || sp.routerSwitch != nil || sp.routerSending || sp.privateAskPane == pane {
 		return
+	}
+	replied := false
+	for i := len(sp.st.Entries) - 1; i >= 0 && sp.st.Entries[i].At.After(turn.LastAt); i-- {
+		if sp.st.Entries[i].Role == routerName {
+			replied = true
+			break
+		}
+	}
+	msg, kind := routerScreenError(rr.Text, replied)
+	if msg != "" && private {
+		msg = "Agent API error"
 	}
 	if msg == "" {
 		if sp.saveRouterProgressLocked(nil, sp.routerFresh) {
@@ -84,11 +130,12 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 	canRetry := kind != stopHandOff && turn.Retries < len(routerRetryWait)
-	if !canRetry && turn.Failed && turn.FailReason == msg && sp.routerProblem != "" {
+	if !canRetry && turn.Alerted && turn.FailReason == msg {
 		return
 	}
 	next := *turn
 	next.Failed, next.FailReason = true, msg
+	next.Alerted = !canRetry
 	if canRetry {
 		wait := routerRetryWait[turn.Retries]
 		next.RetryAt = time.Now().Add(wait)
@@ -97,10 +144,16 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		return
 	}
-	if sp.saveRouterProgressLocked(&next, sp.routerFresh) {
-		sp.routerProblem = "Agent 的请求失败。可以检查登录、额度和网络，或换一个 Agent。"
-		sp.addEntryLocked("event", mainThread, "Collie 出错了："+msg+"。可以在终端里让它继续，或在 自动化 → 设置 里给 Collie 换一个 Agent。", routerName, "error")
+	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: time.Now(), Ref: routerName, Tone: "error",
+		Text: "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"}
+	progress := routerProgress{turn: &next, fresh: sp.routerFresh}
+	if err := sp.saveDeliveryProgressLocked(nil, notice, nil, &progress); err != nil {
+		log.Printf("save Router failure: %v", err)
+		return
 	}
+	progress.publish(sp)
+	sp.routerProblem = next.problem()
+	sp.appendEntryLocked(notice)
 }
 
 var routerRetryWait = []time.Duration{20 * time.Second, time.Minute, 3 * time.Minute}

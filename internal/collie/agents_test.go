@@ -46,9 +46,9 @@ func TestAgentErrRe(t *testing.T) {
 		"⚠ Credit balance is too low":          true,
 		"○ Thought for 8.0s (The backup has failed twice, so I'm considering a different route)":        false,
 		"sample-import is waiting for the logs of the sample dataset comparison and the failed backup.": false,
-		"sample-import is pulling the comparison job's latest error output (python.stderr).":      false,
+		"sample-import is pulling the comparison job's latest error output (python.stderr).":            false,
 	} {
-		if msg, _ := routerScreenError(l); (msg != "") != want {
+		if msg, _ := routerScreenError(l, false); (msg != "") != want {
 			t.Errorf("%q: got %q, want match=%v", l, msg, want)
 		}
 	}
@@ -56,7 +56,7 @@ func TestAgentErrRe(t *testing.T) {
 
 func TestHasBackground(t *testing.T) {
 	for screen, want := range map[string]bool{
-		// Detection snapshots from Linux host, with each agent's live footer.
+		// Terminal fixtures with each agent's footer.
 		"  Sonnet 5.5 │ 44k/1000k │ claude\n  +0/-0\n  Claude Code 78% · 80% │ Codex 64% · 61% (0m ago)\n  ⏵⏵ bypass permissions on · 1 shell":                                             true,
 		"  ⏵⏵ bypass permissions on (shift+tab to cycle)\n  ● main\n  ◯ general-purpose  Running sleep 95 command                                                  1m 5s · ↓ 30.9k tokens": true,
 		"  ● [12:21:13] 1m 30s timer running\n───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\n? for shortcuts                                                         auto · Gemini 4 Neon · low · 1 task(s) · /tasks":     true,

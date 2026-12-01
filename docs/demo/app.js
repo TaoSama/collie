@@ -13971,12 +13971,16 @@
     };
   }
 
-  function routerPickerLabel(router, mode, selected) {
-    if (!router.alive) return mode === "recovery" ? "重试启动" : "启动";
-    const same = mode === "switch" && shortKind(selected.kind) === shortKind(router.kind)
+  function routerPickerSame(router, selected) {
+    return router.alive && shortKind(selected.kind) === shortKind(router.kind)
       && selected.machine === (router.machine || "") && selected.alias === (router.alias || "")
       && selected.model === (router.launch_model || "") && selected.effort === (router.launch_effort || "");
-    return same ? "交接并换新会话" : "交接并切换";
+  }
+
+  function routerPickerLabel(router, mode, selected) {
+    if (!router.alive) return mode === "recovery" ? "重试启动" : "启动";
+    if (mode === "recovery" && router.problem) return "换会话重试";
+    return !router.pending && mode === "switch" && routerPickerSame(router, selected) ? "交接并换新会话" : "交接并切换";
   }
 
   async function openRouterPicker(opener) {
@@ -13988,32 +13992,38 @@
     const currentKind = aliasKind(shortKind(router.kind || "claude"));
     const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
     $("#router-picker-title").textContent = title;
-    $("#router-picker-note").textContent = router.alive
-      ? "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。"
-      : "Collie 会按所选选项启动，并读取已有的记忆。";
+    const note = !router.alive ? "Collie 会按所选选项启动，并读取已有的记忆。"
+      : mode === "recovery" && router.problem ? "Collie 会同步已有记忆，再按所选选项开启新会话。旧对话仍可翻看。"
+      : "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。";
+    $("#router-picker-note").textContent = note + (router.alive && router.pending
+      ? " 有已保存的设置尚未生效，请点「重启后生效」或选择不同的配置。" : "");
     $("#router-picker-fields").innerHTML = `
       ${agentKindHTML("router", currentKind, "Collie 自己用的 agent")}
       ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
       ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${esc(currentMachine)}">`}`;
     $$("#router-picker-fields select").forEach(enhance);
     const kind = routerPickerForm.elements.router_kind;
+    let loading = true;
     const selectionChanged = () => {
       if (!kind.isConnected) return;
-      routerPickerGo.textContent = routerPickerLabel(router, mode, routerPickerSelection(routerPickerForm));
+      const selected = routerPickerSelection(routerPickerForm);
+      routerPickerGo.textContent = routerPickerLabel(router, mode, selected);
+      routerPickerGo.disabled = loading || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled
+        || (router.pending && routerPickerSame(router, selected));
     };
     routerPickerForm.onchange = selectionChanged;
     selectionChanged();
     const error = $("#router-picker-error");
     const showError = (message) => { error.textContent = message; error.hidden = !message; };
     showError("");
-    routerPickerGo.disabled = true;
     routerPicker.showModal();
     await bindAgentSettings(routerPickerForm, "router", {
       prepareKind: prepareRouterKind,
       selectionChanged,
       loading(active) {
         if (active) showError("");
-        routerPickerGo.disabled = active || routerPickerSubmitting || !!kind.selectedOptions[0]?.disabled;
+        loading = active;
+        selectionChanged();
       },
       onError: (err) => showError(err.message),
     });
@@ -14036,7 +14046,7 @@
       error.textContent = err.message;
     } finally {
       routerPickerSubmitting = false;
-      routerPickerGo.disabled = false;
+      routerPickerForm.onchange();
     }
   });
 

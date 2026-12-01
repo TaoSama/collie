@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -293,12 +294,23 @@ func TestRouterSwitchSameRunningSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp.setRouterRun([2]string{"running-model", "medium"})
-	sp.st.Settings.RouterModel = "unapplied-model"
-	w := httptest.NewRecorder()
+	sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort = "unapplied-model", "medium"
+	sp.st.Settings.RouterArgs = []string{"--verbose"}
 	body := `{"kind":"claude","machine":"","model":"running-model","effort":"medium","confirm":true}`
-	sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	request := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+		return w
+	}
+	if w := request(); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "重启后生效") ||
+		sp.routerSwitch != nil || sp.st.Settings.RouterModel != "unapplied-model" ||
+		!slices.Equal(sp.st.Settings.RouterArgs, []string{"--verbose"}) {
+		t.Fatalf("same selection replaced pending settings: %d %s", w.Code, w.Body)
+	}
+	sp.st.Settings.RouterModel = "running-model"
+	w := request()
 	if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":true`) ||
-		sp.routerSwitch == nil || !sp.routerSwitch.restart {
+		sp.routerSwitch == nil || !sp.routerSwitch.restart || !sp.routerSwitch.useSavedSettings {
 		t.Fatalf("same running options did not request a fresh session: %d %s", w.Code, w.Body)
 	}
 	queued := sp.Ingest("chat", mainThread, "you", "wait for new Router", "", routerName, "")

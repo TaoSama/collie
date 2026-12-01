@@ -93,8 +93,9 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	defer sp.mu.Unlock()
 	idle := a.Status == "idle" || a.Status == "done"
 	target.skipHandover = alive && ((sp.routerTurn != nil && sp.routerTurn.Failed) || (idle && a.Session == ""))
-	if alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target) {
-		target.restart = true
+	same := alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target)
+	if same && target.matchesSaved() {
+		target.restart, target.useSavedSettings = true, true
 	}
 	switch {
 	case sp.routerSending || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
@@ -102,6 +103,9 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		return
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
+		return
+	case same && !target.useSavedSettings:
+		fail(http.StatusConflict, "有已保存的启动设置尚未生效。请点「重启后生效」，或明确选择不同的启动配置。")
 		return
 	case alive && !target.skipHandover && (!idle || sp.routerTurn != nil):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
@@ -164,6 +168,12 @@ func (sp *Super) sameRouterSelectionLocked(target routerSelection) bool {
 	}
 	return target.source.Machine == target.Machine && target.source.Alias == target.Alias &&
 		*run == [2]string{target.Model, target.Effort}
+}
+
+func (target routerSelection) matchesSaved() bool {
+	saved := target.configured
+	return kinds[target.Kind] == kinds[saved.kind] && target.Machine == saved.machine &&
+		target.Alias == saved.alias && target.Model == saved.model && target.Effort == saved.effort
 }
 
 func (sp *Super) selectAgentLocked(target routerSelection) {

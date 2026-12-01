@@ -74,3 +74,11 @@ test("only the chat menu shows the force restart label and warning", async () =>
     }
   }
 });
+
+test("pending settings hide the fresh-session label and recovery describes its actual action", () => {
+  const router = { alive: true, kind: "claude", pending: true, launch_model: "sonnet" };
+  const selected = { kind: "claude", machine: "", alias: "", model: "sonnet", effort: "" };
+  assert.equal(routerPickerLabel(router, "switch", selected), "交接并切换");
+  assert.equal(routerPickerLabel({ ...router, problem: "unconfirmed" }, "recovery", selected), "换会话重试");
+  assert.equal(routerPickerLabel({ ...router, problem: "" }, "recovery", selected), "交接并切换");
+});
