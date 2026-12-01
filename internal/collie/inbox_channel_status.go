@@ -54,19 +54,46 @@ func channelHealth(enabled bool, proc *extProcState, status *extproto.Status, pr
 	return channelError
 }
 
-func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (string, time.Time) {
+func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (state string, recovered, checked time.Time) {
 	run := h.runs[id]
 	enabled := h.cat[id] != nil && h.settingLocked(id).Enabled
 	if run == nil || !enabled {
-		return channelHealth(enabled, nil, nil, "", now), time.Time{}
+		return channelHealth(enabled, nil, nil, "", now), time.Time{}, time.Time{}
 	}
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	var status *extproto.Status
-	if !run.statusAt.Before(run.channelAttachedAt) {
+	if !run.statusAt.Before(run.channelAttachedAt) && run.status.State != "" {
 		status = &run.status
+		checked = run.statusAt
 	}
-	return channelHealth(true, &run.proc, status, run.dialErr, now), run.channelHealthyAt
+	return channelHealth(true, &run.proc, status, run.dialErr, now), run.channelHealthyAt, checked
+}
+
+type inboxChannelSyncView struct {
+	State     string    `json:"state"`
+	CheckedAt time.Time `json:"checked_at,omitzero"` // most recent connector status check on this connection
+	Machine   string    `json:"machine,omitempty"`
+}
+
+func (h *extHost) inboxChannelSync(now time.Time) map[string]inboxChannelSyncView {
+	sync := make(map[string]inboxChannelSyncView, len(inboxStatusChannels))
+	machines := make(map[string]string, len(inboxStatusChannels))
+	h.mu.Lock()
+	for _, id := range inboxStatusChannels {
+		state, _, checked := h.inboxChannelHealthLocked(id, now)
+		sync[id] = inboxChannelSyncView{State: state, CheckedAt: checked}
+		if run := h.runs[id]; state != channelOff && run != nil {
+			machines[id] = run.set.Machine
+		}
+	}
+	h.mu.Unlock()
+	for id, machine := range machines {
+		view := sync[id]
+		view.Machine = h.sp.machineLabel(machine)
+		sync[id] = view
+	}
+	return sync
 }
 
 func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
@@ -78,7 +105,7 @@ func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 		if outage == nil || !outage.settled(now) {
 			continue
 		}
-		state, recovered := h.inboxChannelHealthLocked(id, now)
+		state, recovered, _ := h.inboxChannelHealthLocked(id, now)
 		if (state == channelLogin || state == channelError) && !recovered.After(outage.lastRecovery) {
 			issues[id] = state
 		}
@@ -91,7 +118,7 @@ func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 func (h *extHost) inboxChannelStillDown(id string, detected time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state, recovered := h.inboxChannelHealthLocked(id, time.Now())
+	state, recovered, _ := h.inboxChannelHealthLocked(id, time.Now())
 	return (state == channelLogin || state == channelError) && !recovered.After(detected)
 }
 
@@ -146,7 +173,7 @@ func (h *extHost) watchInboxChannels(ctx context.Context) {
 func (h *extHost) observeInboxChannel(id string, now time.Time) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state, recovered := h.inboxChannelHealthLocked(id, now)
+	state, recovered, _ := h.inboxChannelHealthLocked(id, now)
 	key := inboxOutageKey(id)
 	o := h.inboxOutages[id]
 	if o == nil {

@@ -20,6 +20,8 @@ function fixture(ids = ["one", "two"]) {
     view: "auto",
     activeInboxLink: null,
     autoTab: "inbox",
+    workbenchInbox: () => false,
+    inboxOpen: () => context.view === "auto" && context.autoTab === "inbox",
     inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, forOpen: (c) => c, seen: (id) => seen.push(id) },
     inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
     resetInboxReads() {},

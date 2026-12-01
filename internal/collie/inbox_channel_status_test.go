@@ -1,11 +1,65 @@
 package collie
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
+
+func TestInboxChannelSync(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	sp.s.herdr.attach(&Machine{ID: "node-a", Name: "Test computer", Online: true})
+	id := larkxID
+	set := ExtSetting{ID: id, Enabled: true, Machine: "node-a"}
+	run := &extRun{h: h, man: fakeManifest(id, "receive"), set: set, proc: extProcState{State: extRunning}}
+	h.mu.Lock()
+	h.cat[id], h.runs[id], h.sets[id] = run.man, run, set
+	h.mu.Unlock()
+
+	list := func() map[string]map[string]string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		sp.s.inboxList(w, httptest.NewRequest(http.MethodGet, "/api/inbox", nil))
+		var res struct {
+			Sync   map[string]map[string]string `json:"channel_sync"`
+			Issues map[string]string            `json:"channel_issues"`
+		}
+		err := json.Unmarshal(w.Body.Bytes(), &res)
+		if w.Code != http.StatusOK || err != nil {
+			t.Fatalf("GET inbox: status %d, %s (%v)", w.Code, w.Body, err)
+		}
+		if len(res.Issues) != 0 {
+			t.Fatalf("status strip changed unsettled channel issues: %v", res.Issues)
+		}
+		return res.Sync
+	}
+
+	checked := time.Now().UTC().Truncate(time.Second)
+	run.rememberStatus(extproto.Status{State: extproto.StateOK}, checked)
+	got := list()
+	if v := got[id]; v["state"] != channelHealthy || v["checked_at"] != checked.Format(time.RFC3339) || v["machine"] != "Test computer" {
+		t.Fatalf("healthy channel: %v", v)
+	}
+	if v := got[wechatBuiltin]; len(v) != 1 || v["state"] != channelOff {
+		t.Fatalf("disabled channel: %v", v)
+	}
+
+	reconnect := checked.Add(time.Second)
+	run.mu.Lock()
+	run.channelAttachedAt = reconnect
+	run.mu.Unlock()
+	if v := list()[id]; len(v) != 2 || v["state"] != channelPending || v["machine"] != "Test computer" {
+		t.Fatalf("channel awaiting a fresh sample: %v", v)
+	}
+	run.rememberStatus(extproto.Status{State: extproto.StateNotSignedIn}, reconnect)
+	if v := list()[id]; v["state"] != channelLogin || v["checked_at"] != reconnect.Format(time.RFC3339) {
+		t.Fatalf("channel needing login: %v", v)
+	}
+}
 
 func TestInboxChannelHealth(t *testing.T) {
 	now := time.Now()

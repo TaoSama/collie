@@ -264,6 +264,7 @@ test("confirming an AI draft retains the selected topic reply or publish payload
       api: async (path, opts) => { calls.push({ path, body: { ...opts.body, files: [...opts.body.files] } }); return { state: "sent" }; },
       inboxUnread: null, inboxNeedBottom: false, inboxNeedTop: false, inboxLoading: null,
       loadConv() {}, fetchAuto() {}, view: "auto", autoTab: "inbox", autoData: {}, drawAuto() {},
+      inboxOpen: () => ctx.view === "auto" && ctx.autoTab === "inbox",
     };
     await vm.runInNewContext(app.slice(start, end) + "\nsendInboxReply({}, true)", ctx);
     assert.deepEqual(calls, [{

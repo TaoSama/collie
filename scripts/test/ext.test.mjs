@@ -206,7 +206,7 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
       capture: () => ({ left: filters.scrollLeft, channel: "larkx" }),
       mount: (position) => assert.deepEqual(position, { left: 4, channel: "larkx" }),
     },
-    collieExt: ext, inboxChannel: "larkx", inboxSubs: {}, inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
+    collieExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
   });
   const chat = { id: "1", chat: "1", ext: "larkx", name: "匹配", unread: 1 };
   draw({ convs: [chat] }, true);

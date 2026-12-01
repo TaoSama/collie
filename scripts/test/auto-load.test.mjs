@@ -8,7 +8,7 @@ const start = app.indexOf("  function openAuto(");
 const end = app.indexOf("  async function loadAuto(", start);
 assert.ok(start >= 0 && end > start);
 
-function fixture(tab) {
+function fixture(tab, { moved = false, workbench = false } = {}) {
   const body = { innerHTML: "", _memSig: "" };
   const autoData = {};
   const autoErr = {};
@@ -16,20 +16,26 @@ function fixture(tab) {
   let pendingLoad;
   let pendingIcon;
   let icons = 0;
+  let loads = 0;
   const finishedLoading = new Promise((resolve) => { pendingLoad = resolve; });
   const finishedIcons = new Promise((resolve) => { pendingIcon = resolve; });
-  const source = tab === "inbox" ? "inbox" : "triggers";
+  const source = workbench || tab === "inbox" ? "inbox" : "triggers";
   const runtime = {
-    $: () => body, view: "auto", autoTab: tab, autoData, autoErr, current: null,
+    $: () => body, view: workbench ? "wb" : "auto", autoTab: tab, autoData, autoErr, current: null,
     inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
-    syncInboxChrome() {}, markTab() {}, loadAuto: () => finishedLoading,
+    shownAutoTab: () => workbench ? "inbox" : runtime.autoTab,
+    workbenchInbox: () => workbench, inboxMoved: () => moved,
+    inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox" && !moved),
+    wbMessagesPath: "#/wb/_/messages", ico: () => "",
+    syncInboxChrome() {}, markTab() {},
+    loadAuto() { loads++; return finishedLoading; },
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
     drawAuto: (r) => draws.push(r),
     fetchAuto() { icons++; return finishedIcons; },
     autoTimer: null, clearInterval() {}, setInterval() {},
   };
   const open = vm.runInNewContext(app.slice(start, end) + "\nopenAuto;", runtime);
-  return { open, pendingLoad, pendingIcon, source, autoData, autoErr, body, draws, icons: () => icons };
+  return { open, pendingLoad, pendingIcon, source, autoData, autoErr, body, draws, icons: () => icons, loads: () => loads };
 }
 
 for (const tab of ["inbox", "events"]) {
@@ -79,4 +85,20 @@ test("inbox logos from its response need no extension list request", async () =>
   f.pendingLoad();
   await Promise.resolve();
   assert.equal(f.icons(), 0);
+});
+
+test("automation leaves a link when the inbox is available in workbench", () => {
+  const f = fixture("inbox", { moved: true });
+  f.open();
+  assert.match(f.body.innerHTML, /href="#\/wb\/_\/messages">工作台 → 消息<\/a>/);
+  assert.equal(f.loads(), 0);
+  assert.deepEqual(f.draws, []);
+});
+
+test("workbench loads the inbox even when another automation tab is selected", () => {
+  const f = fixture("events", { workbench: true });
+  const inbox = f.autoData.inbox = { convs: [], icon_urls: {} };
+  f.open();
+  assert.equal(f.loads(), 1);
+  assert.deepEqual(f.draws, [inbox]);
 });
