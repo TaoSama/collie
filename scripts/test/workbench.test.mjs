@@ -300,6 +300,9 @@ test("workbench separates domain overview from module settings and keeps all con
     "#wb-edit": makeEl("wb-edit"), "#wb-side-foot": makeEl("wb-side-foot"),
     "#wb-tabs": makeEl("wb-tabs"), "#wb-switcher": makeEl("wb-switcher"), "#wb-mobile-nav": makeEl("wb-mobile-nav"),
   };
+  const commandQuery = { ...makeEl("wb-module-query"), focus() {} };
+  nodes["#wb-switcher"].querySelector = (s) => s === "#wb-module-query" ? commandQuery : nodes[s];
+  nodes["#wb-mobile-nav"].querySelector = () => makeEl();
   const inboxBadges = [makeEl(), makeEl()];
   const messageBadges = [
     { ...makeEl(), hasAttribute: () => false },
@@ -369,8 +372,10 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.ok(inboxBadges.every((badge) => badge.hidden));
   click("[data-wb-switch]", {});
   const picker = nodes["#wb-mobile-nav"].innerHTML;
+  assert.match(picker, /<h2[^>]*>动作<\/h2>[\s\S]*问 Collie…[\s\S]*添加模块[\s\S]*<h2[^>]*>跳转<\/h2>/);
+  assert.doesNotMatch(picker, /data-wb-command="module"/);
   assert.equal((picker.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
-  assert.match(picker, /href="#\/wb\/_\/messages" data-wb-search-result="消息"/);
+  assert.match(picker, /href="#\/wb\/_\/messages" aria-current="page" class="wb-command-row" data-wb-search-result="消息"/);
   assert.equal((picker.match(/href="#\/auto\/inbox"/g) || []).length, 1);
   assert.doesNotMatch(picker, /data-wb-search-result="收件箱 自动化"/);
   assert.match(picker, /data-wb-search-result="收件箱快捷方式 Collie 自动化 · 收件箱"/);
@@ -425,11 +430,12 @@ test("an extension action replaces an in-flight view refresh and announces the r
     addEventListener(type, handler) { this[type] = handler; },
   };
   const message = { hidden: true };
+  const actionButton = { dataset: { wbAction: "update" }, setAttribute() {}, removeAttribute() {}, focus() {} };
   const main = {
     innerHTML: "",
     contains: () => false,
     querySelector: () => message,
-    querySelectorAll: () => [],
+    querySelectorAll: () => [{ ...actionButton, disabled: true }, actionButton],
   };
   const viewCtx = {
     window: {}, document: { querySelector: () => dialog }, AbortController,
@@ -437,32 +443,47 @@ test("an extension action replaces an in-flight view refresh and announces the r
   };
   vm.runInNewContext(readFileSync(new URL("../../web/workbench-views.js", import.meta.url), "utf8"), viewCtx);
 
-  const renders = [];
+  const renders = [], operations = [];
   const views = viewCtx.window.collieWorkbenchViews.mount({
     esc: (x) => String(x ?? ""),
     api(path, opt) {
       assert.match(path, /^\/api\/wb\/example%3Apanel\//);
-      if (path.endsWith("/prepare")) return Promise.resolve({ title: "Confirm", detail: "Sample", ticket: "operation" });
-      if (path.endsWith("/execute")) return Promise.resolve({ message: "Confirmed" });
+      if (path.endsWith("/prepare")) {
+        operations.push(opt.body.action);
+        return Promise.resolve({ title: "Confirm", detail: "Sample", ticket: "operation" });
+      }
+      if (path.endsWith("/execute")) {
+        operations.push(opt.body.ticket);
+        return Promise.resolve({ message: "Confirmed" });
+      }
       const response = deferred();
       renders.push({ ...response, signal: opt.signal });
       return response.promise;
     },
   });
-  const show = (status) => ({ state: "ready", view: { status } });
+  const show = (status) => ({ state: "ready", view: { status, sections: [{ rows: [
+    { label: "重复的停用行", action: { id: "update", label: "切换", disabled: true } },
+    { label: "示例设备", action: { id: "update", label: "切换" } },
+    { label: "暂不可用", action: { id: "skip", label: "切换", disabled: true } },
+  ] }] } });
   try {
-    views.showExtension({ id: "example:panel" }, main);
+    views.showExtension({ id: "example:panel", title: "模块" }, main);
+    assert.equal(views.paletteActions().length, 0);
     renders[0].resolve(show("Initial"));
     await new Promise(setImmediate);
     const old = views.reload();
     assert.equal(renders.length, 2);
 
-    const execution = views.action({ dataset: { wbAction: "update" }, setAttribute() {}, removeAttribute() {} });
+    assert.equal(JSON.stringify(views.paletteActions()), JSON.stringify([{ id: "update", title: "切换 · 示例设备", module: "模块" }]));
+    assert.equal(views.paletteAction("skip"), undefined);
+    const execution = views.paletteAction("update");
     await opened.promise;
+    assert.deepEqual(operations, ["update"], "selection only prepares the operation");
     dialog.returnValue = "ok";
     dialog.open = false;
     dialog.close();
     await new Promise(setImmediate);
+    assert.deepEqual(operations, ["update", "operation"]);
     assert.equal(message.textContent, "Confirmed");
     assert.equal(message.hidden, false);
     assert.equal(renders[1].signal.aborted, true);
