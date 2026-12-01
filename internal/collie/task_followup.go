@@ -32,6 +32,7 @@ type TaskFollowup struct {
 	Path           string    `json:"path"`
 	Worker         string    `json:"worker,omitempty"`
 	WorkerCreated  time.Time `json:"worker_created,omitempty"`
+	DeliverySince  time.Time `json:"delivery_since,omitzero"`
 	Long           bool      `json:"long,omitempty"`
 	Waiting        bool      `json:"waiting,omitempty"`
 	Decision       string    `json:"decision,omitempty"`
@@ -181,6 +182,7 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			return nil, taskInvalid("worker is not active")
 		}
 		if !worker.CreatedAt.Equal(next.WorkerCreated) || next.Worker != worker.Name {
+			next.DeliverySince = now
 			next.Worker, next.WorkerCreated = worker.Name, worker.CreatedAt
 			next.OfflineAt, next.Missed = time.Time{}, 0
 		}

@@ -917,6 +917,16 @@
     <footer class="sheet-foot"><button class="btn" value="cancel">取消</button><button class="btn primary" value="save">保存</button></footer>
   </form>
 </dialog>
+<dialog class="sheet task-delivery" id="task-delivery" aria-labelledby="task-delivery-title" aria-describedby="task-delivery-name">
+  <header class="sheet-head">
+    <h3 id="task-delivery-title">交付</h3>
+    <button type="button" class="icon-btn" data-delivery-close aria-label="关闭" autofocus>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m18 6-12 12M6 6l12 12"/></svg>
+    </button>
+  </header>
+  <p class="sheet-note muted" id="task-delivery-name"></p>
+  <div class="sheet-body task-delivery-body"></div>
+</dialog>
 <div class="toasts" id="toasts"></div>
 
 <script src="demo.js"></script>
@@ -925,6 +935,7 @@
 <script src="icons.js"></script>
 <script src="threads.js"></script>
 <script src="tasks.js"></script>
+<script src="task-delivery.js"></script>
 <script src="machines.js"></script>
 <script src="diagnostics.js"></script>
 <script src="machine-disk.js"></script>

@@ -6,7 +6,9 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const ctx = { window: {} };
-vm.runInNewContext(readFileSync(new URL("../../web/tasks.js", import.meta.url), "utf8"), ctx);
+for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
+  vm.runInNewContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), ctx);
+}
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
@@ -70,6 +72,7 @@ test("task cards distinguish answerable decisions, decision history and new Mark
   const file = { name: "tasks/a.md", text: "# a\n- 18:34 已问人" };
   const panel = vm.createContext({
     window: ctx.window,
+    collieTaskDelivery: ctx.window.collieTaskDelivery,
     taskFiles: [file],
     taskFollowup: {},
     activePending: () => [],
@@ -89,6 +92,7 @@ test("task cards distinguish answerable decisions, decision history and new Mark
   // The demo provides an answerable decision without the redundant waiting flag.
   const live = render({ status: "waiting", decision: "e1" });
   assert.match(live, /tp-st wait/);
+  assert.match(live, /data-task-delivery/);
   assert.match(live, /data-task-decision="e1">打开原问题/);
 
   const history = render({ status: "waiting", waiting: true, last_decision: "e1" });
@@ -148,6 +152,7 @@ function taskLoader() {
     taskPanel: { hidden: true },
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskReminder: { open: false },
+    taskDelivery: { reset() {} },
     setInterval: () => {},
     taskPanelHTML: () => panel.taskFiles?.[0] ?? panel.taskErr ?? "",
     api: (path, { signal }) => new Promise((resolve, reject) => {

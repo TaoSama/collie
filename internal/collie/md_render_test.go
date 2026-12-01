@@ -336,6 +336,7 @@ function loadApp(expose, extra = {}) {
   // The scripts app.js uses go first, as on the page.
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(root, "web/icons.js"), "utf8"), ctx, { filename: "web/icons.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/task-delivery.js"), "utf8"), ctx, { filename: "web/task-delivery.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/threads.js"), "utf8"), ctx, { filename: "web/threads.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/machines.js"), "utf8"), ctx, { filename: "web/machines.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/machine-disk.js"), "utf8"), ctx, { filename: "web/machine-disk.js" });

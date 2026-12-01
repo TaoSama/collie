@@ -2305,6 +2305,7 @@
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
+  const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr), reopenPanel: () => toggleTaskPanel(true) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
@@ -2334,7 +2335,8 @@
       ${taskFiles ? `<button type="button" class="tp-more" data-task="">在「记忆」里查看全部，包括已完成的</button>` : ""}`;
   }
   function taskFollowupHTML(f) {
-    if (!f) return `<div class="tp-followup">待补跟进</div>`;
+    const delivery = collieTaskDelivery.action();
+    if (!f) return `<div class="tp-followup">待补跟进</div><div class="tp-actions">${delivery}</div>`;
     const owner = f.owner || "Collie";
     const state = { review: `${owner} 核查中`, stalled: `${owner} 核查中 · 疑似卡住`, offline: `${owner} 跟进 · 离线待核`, waiting: f.decision ? "等你处理" : `${owner} 跟进` };
     const question = f.decision || (f.waiting && f.last_decision);
@@ -2344,7 +2346,7 @@
     return `<div class="tp-followup">${esc(line.join(" · "))}</div>
       <div class="tp-actions">
         ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${esc(question)}">${f.decision ? "打开原问题" : "查看原问题"}</button>` : ""}
-        <button type="button" class="chip tp-chip" data-task-remind>改提醒时间</button>
+        <button type="button" class="chip tp-chip" data-task-remind>改提醒时间</button>${delivery}
       </div>`;
   }
   // A worker on a task by the name the file uses, its session title after.
@@ -2396,6 +2398,7 @@
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
+    taskDelivery.reset();
     clearTaskSnapshot();
     taskPanel.innerHTML = taskPanel._html = "";
     taskReminderEdit = null;
@@ -2487,15 +2490,16 @@
     }
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
     if (!item) return;
-    if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
+    if (e.target.closest("[data-task-delivery]")) taskDelivery.open(item.dataset.task, item.querySelector(".tp-name").textContent);
+    else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
     else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task);
   });
   document.addEventListener("click", (e) => {
     // Outside it, or a worker in it opened.
-    if (!taskPanel.hidden && (!e.target.closest(".task-wrap") || e.target.closest("#task-panel a[href]"))) toggleTaskPanel(false);
+    if (!taskPanel.hidden && !e.target.closest("#task-delivery") && (!e.target.closest(".task-wrap") || e.target.closest("#task-panel a[href]"))) toggleTaskPanel(false);
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !composing(e)) toggleTaskPanel(false);
+    if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !$("#task-delivery").open && !composing(e)) toggleTaskPanel(false);
   });
 
   // ───────────────────────────── generic header status slots (extensions)
@@ -11411,6 +11415,29 @@
     frame.src = "html-viewer.html";
     body.replaceChildren(frame);
   }
+  async function openDeliveryPR(task, pr, fromHistory = false) {
+    const body = $("#fv-body"), seq = ++fileSeq;
+    quoteSelection.clear();
+    closeFeedbackMenu();
+    fvCur = null;
+    body.classList.remove("is-code");
+    syncFileBar("fv", {});
+    $("#fv-name").textContent = pr?.title || "GitHub PR";
+    $("#fv-path").textContent = "";
+    body.innerHTML = '<p class="fv-note muted">读取中…</p>';
+    showFilePane(task, fromHistory, { deliveryTask: task });
+    try {
+      pr ||= (await api(taskDelivery.endpoint(task), { hub: false })).pr;
+      if (seq !== fileSeq) return;
+      if (!pr) throw new Error("暂时无法读取此 PR");
+      $("#fv-name").textContent = pr.title;
+      $("#fv-path").textContent = `${pr.repository} #${pr.number}`;
+      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: "在 GitHub 上打开" });
+      renderHTMLFile(body, collieTaskDelivery.prHTML(pr, esc, document.documentElement.dataset.theme === "dark"), {});
+    } catch (err) {
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
+    }
+  }
   async function openFile(path, fromHistory = false, { machine, origin, relative = false, scrollTop = 0 } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
@@ -12718,13 +12745,13 @@
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, origin, relative } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, deliveryTask } = {}) {
     clearTimeout(paneTimer);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
-    fileEntry = { path, machine, origin, relative, start };
+    fileEntry = { path, machine, origin, relative, deliveryTask, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else layerStep({ file: fileEntry });
@@ -12773,7 +12800,8 @@
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || (f.scrollTop != null && navCur !== fileIdx)) {
       fileIdx = navCur;
-      openFile(f.path, true, f);
+      if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
+      else openFile(f.path, true, f);
     }
   }
   pane.addEventListener("click", (e) => {
