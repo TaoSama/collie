@@ -284,6 +284,17 @@ class Post(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(asked, ["1"])
 
+    def test_reply_in_topic(self):
+        f = self.feishu(answer("7002"))
+        f.recent["m_child"] = ("m_root", "问")
+        f.post("oc_1", "答", "", "m_child")
+        _, req = self.sent(f)
+        self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), ("m_root", "m_root", True))
+        f.client.thread = True
+        f.post("oc_1", "答", "", "m_new")
+        _, req = self.sent(f)
+        self.assertEqual((req.rootId, req.isReplyInThread), ("m_new", False))
+
     def test_outcomes(self):
         import requests
 
