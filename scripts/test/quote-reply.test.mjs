@@ -55,6 +55,10 @@ function makeEl(id = "", { classes = [], dataset = {}, text = "", parent = null,
         querySelectorAll: () => [],
       };
     },
+    querySelector(sel) {
+      assert.equal(sel, ":scope > .msg");
+      return children.find((child) => child.classList.contains("msg")) || null;
+    },
     closest(sel) {
       let cur = el;
       while (cur) {
@@ -71,6 +75,10 @@ function makeEl(id = "", { classes = [], dataset = {}, text = "", parent = null,
 function matches(el, sel) {
   if (sel.trim() === ":is(#super-thread, #run-thread, #thread, #x-thread) .msg") {
     return el.classList.contains("msg") && !!el.closest("#super-thread, #run-thread, #thread, #x-thread");
+  }
+  if (sel === ":is(#super-thread, #run-thread) > :is(.say, .mine)") {
+    return ["super-thread", "run-thread"].includes(el.parentElement?.id)
+      && (el.classList.contains("say") || el.classList.contains("mine"));
   }
   for (const raw of sel.split(",").map((s) => s.trim())) {
     if (raw === ".re-btn[data-re]") {
@@ -138,11 +146,14 @@ function createHarness() {
     { id: "e2", role: "user", text: "好的，按这个来" },
   ];
 
+  let hitTarget;
   const doc = {
+    elementFromPoint: () => hitTarget,
     addEventListener(type, cb) {
       docListeners.set(type, [...(docListeners.get(type) || []), cb]);
     },
     emit(type, ev = {}) {
+      hitTarget = ev.hitTarget ?? ev.target;
       const event = {
         isPrimary: true,
         pointerType: "mouse",
@@ -278,6 +289,28 @@ test("long-pressing an agent session message quotes into pane composer, and read
   assert.equal(extUI.box.hidden, false);
   assert.equal(extUI.who.textContent, "Codex");
   assert.equal(extUI.input.focused, 1);
+});
+
+test("touch quote uses the full chat row and the point between controls", () => {
+  const { doc, advance, supUI } = createHarness();
+  const thread = makeEl("super-thread");
+  const row = makeEl("", { classes: ["say"], parent: thread });
+  const msg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, parent: row });
+  const thumbs = makeEl("", { classes: ["thumbs"], parent: msg });
+  const thumb = makeEl("", { classes: ["thumb"], parent: thumbs });
+
+  doc.emit("pointerdown", { target: row, pointerType: "mouse" });
+  advance(480);
+  assert.equal(supUI.draft.reply, null);
+
+  doc.emit("pointerdown", { target: row, pointerType: "touch" });
+  advance(480);
+  assert.equal(supUI.draft.reply.entry, "e1");
+  supUI.cancel.emit("click");
+
+  doc.emit("pointerdown", { target: thumb, hitTarget: thumbs, pointerType: "touch" });
+  advance(480);
+  assert.equal(supUI.draft.reply.entry, "e1");
 });
 
 test("conflict guards: drag selection, scroll, interactive elements, active selection, and inbox do not trigger", () => {

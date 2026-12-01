@@ -3963,12 +3963,15 @@
     msgHold = null;
     if (!ev.isPrimary) return;
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
-    const msgEl = ev.target.closest?.(":is(#super-thread, #run-thread, #thread, #x-thread) .msg");
-    if (!msgEl || ev.target.closest?.(MSG_HOLD_IGNORE)) return;
+    const isTouch = ev.pointerType === "touch";
+    // Touch targeting can snap a press in a gap to a nearby image or button.
+    const target = isTouch ? document.elementFromPoint(ev.clientX, ev.clientY) : ev.target;
+    const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
+      || (isTouch && target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg"));
+    if (!msgEl || target.closest(MSG_HOLD_IGNORE)) return;
     if (window.getSelection?.()?.toString().trim()) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
-    const isTouch = ev.pointerType === "touch";
     const slop = isTouch ? 10 : 6;
     const sc = msgEl.closest(".viewer, .thread");
     const holdState = msgHold = { x: ev.clientX, y: ev.clientY, slop, isTouch, sc, scrollTop: sc ? sc.scrollTop : 0, fired: false, focusInput: null, t: 0 };
