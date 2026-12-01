@@ -238,19 +238,27 @@ func (s *Server) wbReadModule(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 403, map[string]any{"error": err.Error()})
 		return
 	}
-	var head, body string
+	var result wbReadResult
 	if m.Kind == wbKindExtension {
 		purpose := "agent"
 		if human {
 			purpose = "human"
 		}
-		head, body, err = target.read(r.Context(), m, purpose)
+		result, err = target.read(r.Context(), m, purpose)
 	} else {
-		head, body, err = s.sup.wb.read(r.Context(), m)
+		result, err = s.sup.wb.read(r.Context(), m)
 	}
 	if err != nil {
 		writeJSON(w, 502, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"id": m.ID, "title": m.Title, "text": head + body})
+	response := map[string]any{"id": m.ID, "title": m.Title, "text": result.head + result.body}
+	if human {
+		response["summary"] = result.body
+		response["read_at"] = result.readAt
+		if !result.dataAt.IsZero() {
+			response["data_at"] = result.dataAt
+		}
+	}
+	writeJSON(w, 200, response)
 }

@@ -77,11 +77,11 @@ func (wb *workbench) homeFeedSummaries(ctx context.Context, modules []WBModule) 
 				if ctx.Err() != nil {
 					return
 				}
-				_, body, err := wb.read(ctx, m)
+				result, err := wb.read(ctx, m)
 				if err != nil {
 					continue
 				}
-				if summary, ok := parseHomeFeedSummary(body); ok {
+				if summary, ok := parseHomeFeedSummary(result.body); ok {
 					mu.Lock()
 					summaries[m.ID] = summary
 					mu.Unlock()

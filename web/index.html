@@ -293,6 +293,36 @@
         <div class="wb-messages-overview" id="wb-messages-overview"></div>
       </div>
       <nav class="wb-tabs" id="wb-tabs" aria-label="工作台页签"></nav>
+      <dialog class="wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
+        <form class="wb-assistant-form">
+          <header class="wb-assistant-head">
+            <div class="wb-assistant-title"><h3 id="wb-assistant-title">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" aria-label="关闭本页助手"></button></div>
+          </header>
+          <div class="wb-assistant-context">
+            <p>上下文 · <b id="wb-assistant-source"></b> · workbench.read <span id="wb-assistant-time" hidden>· <time></time></span></p>
+            <p id="wb-assistant-sharing"></p>
+          </div>
+          <div class="wb-assistant-body">
+            <div id="wb-assistant-sent" class="wb-assistant-sent" hidden>
+              <p id="wb-assistant-sent-question"></p>
+              <p role="status">已发给 Collie</p>
+              <a class="btn small ghost" href="#/collie" data-wb-exit>在 Collie 里继续</a>
+            </div>
+            <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
+            <button class="btn small ghost" id="wb-assistant-share" type="button">发送摘要</button>
+            <section class="wb-assistant-suggestions">
+              <h4>可以问</h4>
+              <button id="wb-assistant-suggestion" type="button"></button>
+            </section>
+          </div>
+          <footer class="wb-assistant-foot">
+            <div class="wb-assistant-composer">
+              <textarea id="wb-assistant-question" rows="1" placeholder="问这个模块，或让 Collie 处理…" aria-label="问 Collie" required></textarea>
+              <button class="icon-btn" id="wb-assistant-send" type="submit" aria-label="发给 Collie" title="发给 Collie"></button>
+            </div>
+          </footer>
+        </form>
+      </dialog>
     </section>
 
     <!-- ── an agent running in another terminal: read-only, can be taken over ── -->
@@ -588,20 +618,6 @@
   <form method="dialog">
     <div class="sheet-head"><h3 id="wb-snooze-title">稍后再提醒</h3><button class="btn small ghost" value="cancel">关闭</button></div>
     <div class="sheet-body" id="wb-snooze-options"></div>
-  </form>
-</dialog>
-
-<dialog class="sheet wb-assistant" id="wb-assistant" aria-labelledby="wb-assistant-title">
-  <form>
-    <div class="sheet-head"><h3 id="wb-assistant-title">本页助手</h3><button class="btn small ghost" id="wb-assistant-close" type="button">关闭</button></div>
-    <div class="sheet-body">
-      <p class="sheet-note muted">上下文 · <span id="wb-assistant-source"></span></p>
-      <p class="wb-assistant-preview" id="wb-assistant-preview" role="status"></p>
-      <div class="field"><label for="wb-assistant-question">问 Collie</label>
-        <textarea id="wb-assistant-question" rows="3" required></textarea></div>
-    </div>
-    <div class="sheet-foot"><button class="btn ghost" id="wb-assistant-share" type="button">发送摘要</button>
-      <button class="btn primary" id="wb-assistant-send" type="submit">发给 Collie</button></div>
   </form>
 </dialog>
 

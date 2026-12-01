@@ -227,6 +227,7 @@ test("triage records prune expired entries, restore prior marks and ignore stale
   const undo = [];
   const tools = collieWorkbenchTools.mount({
     $: () => ({ addEventListener() {} }),
+    viewport: { addEventListener() {} },
     storage: { read: () => records, write: (next) => { records = next; } },
     item: (id) => ({ id }),
     active: () => true,
@@ -249,4 +250,63 @@ test("triage records prune expired entries, restore prior marks and ignore stale
   await done("new");
   staleUndo();
   assert.equal(records.new.at, now);
+});
+
+test("the assistant reads this page, suggests a question and sends only after submission", async () => {
+  const { collieWorkbenchTools } = loadWorkbench(["text", "tools"], { AbortController });
+  const nodes = new Map();
+  const make = () => ({
+    listeners: new Map(),
+    addEventListener(type, fn) { this.listeners.set(type, fn); },
+    show() { this.open = true; this.presentation = "side"; },
+    showModal() { this.open = true; this.presentation = "modal"; },
+    close() { this.open = false; this.listeners.get("close")?.(); },
+    focus() { this.focused = true; },
+    querySelector: () => select("time"),
+  });
+  const select = (key) => {
+    if (!nodes.has(key)) nodes.set(key, make());
+    return nodes.get(key);
+  };
+  const dialog = select("#wb-assistant");
+  const viewport = { matches: false, addEventListener: (type, fn) => select("viewport").listeners.set(type, fn) };
+  const source = { id: "books", title: "读书", kind: "web", sensitive: true, share: "off" };
+  const calls = [];
+  let current = source;
+  let response = { text: "旧接口全文", summary: "**本周读完两本**", read_at: "2026-11-30T13:00:00Z" };
+  const tools = collieWorkbenchTools.mount({
+    $: select, viewport, share: { off: "不给" }, ico: () => "",
+    storage: { read: () => ({}) },
+    module: () => current,
+    read: async (id, signal) => { calls.push(["read", id, signal]); return response; },
+    send: async (m, summary, question) => calls.push(["send", m.id, summary, question]),
+    toast() {}, busy() {},
+  });
+  await tools.openAssistant();
+  assert.equal(dialog.presentation, "side");
+  assert.equal(calls.length, 1);
+  assert.equal(select("#wb-assistant-preview").textContent, "本周读完两本");
+  assert.equal(select("#wb-assistant-sharing").textContent, "给 Agent · 不给 · 敏感模块");
+  assert.match(select("time").textContent, /^读取于 /);
+  const suggestion = select("#wb-assistant-suggestion");
+  suggestion.listeners.get("click")({ currentTarget: suggestion });
+  assert.equal(select("#wb-assistant-question").value, "总结一下读书");
+  assert.equal(calls.length, 1);
+  const submit = dialog.listeners.get("submit");
+  await submit({ preventDefault() {} });
+  assert.deepEqual(calls[1], ["send", "books", "本周读完两本", "总结一下读书"]);
+  assert.equal(dialog.open, true);
+  assert.equal(select("#wb-assistant-sent").hidden, false);
+  tools.close();
+  assert.equal(calls[0][2].aborted, true);
+  viewport.matches = true;
+  response = { text: "旧接口全文", summary: "", data_at: "2026-11-30T08:00:00Z" };
+  await tools.openAssistant();
+  assert.equal(dialog.presentation, "modal");
+  assert.match(select("time").textContent, /^数据时间 /);
+  assert.equal(select("#wb-assistant-send").disabled, true);
+  current = { id: "other" };
+  select("#wb-assistant-question").value = "继续";
+  await submit({ preventDefault() {} });
+  assert.equal(calls.filter(([method]) => method === "send").length, 1);
 });
