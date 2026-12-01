@@ -895,10 +895,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         else t = t.replace(/\[([^\]\n]+)\]\(([^)\n]+)\)/g, "$1 ($2)") + (e.options?.length ? " " + e.options.join(" / ") : "");
         return t.split("\n").map((l) => l.replace(/^\s*(?:[#>*•]+|-\s)\s*/, "").replace(/\*\*|__|`/g, "").trim()).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
       };
-      const snipOf = (text) => {
+      const snipOf = (text, words = terms) => {
         const low = text.toLowerCase();
-        for (const tm of terms) if (!low.includes(tm)) return null;
-        const i0 = low.indexOf(terms[0]);
+        for (const tm of words) if (!low.includes(tm)) return null;
+        const i0 = words.length ? low.indexOf(words[0]) : 0;
         if (text.length <= 140) return text;
         let s = Math.max(0, i0 - 36), end = Math.min(text.length, s + 140);
         s = Math.max(0, end - 140);
@@ -917,7 +917,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         const title = live?.topic || ended?.title || w.name;
         const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
         if (!snipOf([title, brief].join(" · "))) return [];
-        const snippet = snipOf(brief) || brief.slice(0, 140);
+        const snippet = snipOf(brief, terms.filter((term) => brief.toLowerCase().includes(term))) || brief.slice(0, 140);
         return [{ name: w.name, title, snippet, at: w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
       });
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim, workers: tasks });

@@ -353,12 +353,13 @@ func (sp *Super) Report(name, text string) error {
 	}
 	updated := *w
 	updated.LastReport, updated.ReportAt = text, time.Now()
+	updated.clearResume()
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: "done"}
 	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
 		return err
 	}
-	w.LastReport, w.ReportAt = updated.LastReport, updated.ReportAt
+	*w = updated
 	return nil
 }
 

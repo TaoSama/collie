@@ -95,6 +95,7 @@ test("worker recovery is visible and chat search opens live and historical tasks
         await input.fill("分页");
         await page.locator("#super-search-list [data-hit-id]").first().waitFor();
         assert.match(await options.first().innerText(), /任务 ·/);
+        await verifySearchRestarts(page);
         assert.deepEqual(errors, []);
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
       } finally {
@@ -105,3 +106,70 @@ test("worker recovery is visible and chat search opens live and historical tasks
     await browser.close();
   }
 });
+
+async function verifySearchRestarts(page) {
+  await page.evaluate(() => {
+    const fetchDemo = window.fetch;
+    window.searchAttempts = {};
+    window.fetch = (input, opts) => {
+      const query = new URL(input, location.href);
+      if (query.pathname !== "/api/super/search") return fetchDemo(input, opts);
+      const q = query.searchParams.get("q");
+      const attempt = window.searchAttempts[q] = (window.searchAttempts[q] || 0) + 1;
+      if (attempt !== 1) return fetchDemo(input, opts);
+      if (q === "TestOrdersPagination" || q === "修复订单分页") return Promise.resolve(new Response(null, { status: 500 }));
+      return new Promise((resolve, reject) => {
+        opts.signal.addEventListener("abort", () => reject(opts.signal.reason), { once: true });
+      });
+    };
+  });
+  const input = page.locator("#super-search-input");
+  const panel = page.locator("#super-search-panel");
+  const outside = page.locator("#v-collie .d-name");
+  const ended = panel.getByRole("option").filter({ hasText: "任务 · 已结束" });
+  const calls = (q) => page.evaluate((q) => window.searchAttempts[q], q);
+
+  await input.fill("verify-pagination");
+  await panel.getByText("正在搜索…").waitFor();
+  await outside.click();
+  await panel.waitFor({ state: "hidden" });
+  await input.click();
+  await ended.waitFor();
+  assert.equal(await calls("verify-pagination"), 2);
+  // A finished result can be reopened without sending the same query again.
+  await outside.click();
+  await input.click();
+  await ended.waitFor();
+  assert.equal(await calls("verify-pagination"), 2);
+
+  await input.fill("分页");
+  await page.waitForFunction(() => window.searchAttempts["分页"] === 1);
+  await page.locator("#super-search-close").click();
+  await input.waitFor({ state: "hidden" });
+  await page.locator("#super-search-btn").click();
+  await ended.waitFor();
+  assert.equal(await calls("分页"), 2);
+
+  await input.fill("订单分页");
+  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).click();
+  await page.waitForURL((url) => url.hash === "#/p/w5%3Ap1");
+  await page.goBack();
+  await page.waitForURL((url) => url.hash === "#/collie");
+  await input.click();
+  await ended.waitFor();
+  assert.equal(await calls("订单分页"), 2);
+
+  await input.fill("TestOrdersPagination");
+  await panel.getByText("搜索失败，请重试").waitFor();
+  await outside.click();
+  await input.click();
+  await panel.getByRole("option").filter({ hasText: "任务 · 重试中" }).waitFor();
+  assert.equal(await calls("TestOrdersPagination"), 2);
+
+  await input.fill("修复订单分页");
+  await panel.getByText("消息搜索失败", { exact: false }).waitFor();
+  await input.press("Enter");
+  await panel.getByText(/1 个任务 · \d+ 条消息/).waitFor();
+  assert.equal(await calls("修复订单分页"), 2);
+  assert.equal(new URL(page.url()).hash, "#/collie");
+}

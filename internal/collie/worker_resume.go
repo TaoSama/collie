@@ -124,6 +124,15 @@ func (w *Worker) recovery() string {
 	return ""
 }
 
+func (sp *Super) clearWorkerRecovery(w *Worker) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Workers[w.Name] == w && (w.RuntimeError || !w.ResumeAt.IsZero() || w.Resumed != 0) {
+		w.clearResume()
+		sp.changed()
+	}
+}
+
 func (sp *Super) markWorkerRuntimeError(w *Worker) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

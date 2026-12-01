@@ -1977,7 +1977,7 @@
 
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
-  let searchQuery = "", searchHits = [], searchIdx = -1;
+  let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
   {
     const btn = $("#super-search-btn"), wrap = $("#super-search"), input = $("#super-search-input");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
@@ -2059,6 +2059,7 @@
       const prior = q === searchQuery ? searchHits[searchIdx] : null;
       searchQuery = q;
       searchHits = hits;
+      searchSettled = !loading && !failed;
       if (!q) {
         metaEl.hidden = true;
         metaEl.textContent = "";
@@ -2102,6 +2103,7 @@
     const cancelSearch = () => {
       clearTimeout(searchTimer);
       searchAbort?.abort();
+      searchAbort = null;
       return ++searchSeq;
     };
     const runSuperSearch = async (raw) => {
@@ -2128,6 +2130,18 @@
       } catch (err) {
         if (err?.name === "AbortError" || seq !== searchSeq || view !== "collie" || input.value.trim() !== q) return;
         renderSearchResults(q, [], 0, false, { failed: true });
+      } finally {
+        if (searchAbort === ctrl) searchAbort = null;
+      }
+    };
+    const restoreSearch = () => {
+      const q = input.value.trim();
+      if (!q || wrap.hidden) return;
+      if (q === searchQuery && (searchSettled || searchAbort)) {
+        showSearchPanel();
+        syncSearchActive(false);
+      } else {
+        runSuperSearch(q);
       }
     };
     const openSuperSearch = (selectExisting = false) => {
@@ -2136,13 +2150,9 @@
       wrap.hidden = false;
       btn.classList.add("on");
       btn.setAttribute("aria-expanded", "true");
-      input.focus({ preventScroll: true });
+      if (document.activeElement === input) restoreSearch();
+      else input.focus({ preventScroll: true });
       if (selectExisting && !wasHidden && input.value) input.select();
-      const q = input.value.trim();
-      if (q) {
-        if (q === searchQuery && (searchHits.length || !panel.hidden)) showSearchPanel();
-        else runSuperSearch(q);
-      }
     };
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
@@ -2196,10 +2206,7 @@
     };
     input?.addEventListener("input", onSearchInput);
     input?.addEventListener("compositionend", onSearchInput);
-    input?.addEventListener("focus", () => {
-      const q = input.value.trim();
-      if (q && q === searchQuery && panel.hidden) showSearchPanel();
-    });
+    input?.addEventListener("focus", restoreSearch);
     input?.addEventListener("keydown", (e) => {
       if (composing(e)) return;
       const currentHits = input.value.trim() === searchQuery && searchHits.length;
@@ -2217,7 +2224,7 @@
         e.preventDefault();
         const q = input.value.trim();
         if (!q) return;
-        if (q === searchQuery && searchHits.length) {
+        if (q === searchQuery && searchSettled && searchHits.length) {
           const hit = searchHits[Math.max(0, searchIdx)];
           selectSearchHit(hit);
         } else {

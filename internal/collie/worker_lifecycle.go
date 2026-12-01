@@ -122,6 +122,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), trigger); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
+		} else {
+			sp.clearWorkerRecovery(w)
 		}
 		return
 	}
@@ -366,8 +368,8 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		h.completeDraft(t.Ref, "", "agent 出错："+msg)
 	} else if strings.TrimSpace(text) == "" {
 		h.completeDraft(t.Ref, "", "没取到 agent 生成的草稿")
-	} else {
-		h.completeDraft(t.Ref, text, "")
+	} else if h.completeDraft(t.Ref, text, "") {
+		sp.clearWorkerRecovery(w)
 	}
 }
 

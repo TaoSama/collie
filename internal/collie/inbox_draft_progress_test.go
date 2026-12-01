@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -49,4 +50,28 @@ func TestInboxDraftPollReportsItsTriggerStatus(t *testing.T) {
 		t.Fatal("could not complete draft")
 	}
 	poll("")
+}
+
+func TestWorkerDraftClearsRecoveryOnSuccess(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/panes/pane/last" {
+			writeJSON(w, http.StatusOK, map[string]string{"text": "Draft reply"})
+			return
+		}
+		http.NotFound(w, r)
+	})
+	_, terminal, _ := chatServer(t, 0, "codex")
+	sp.s.herdr, _ = remoteNode(t, terminal, node, true)
+	draft, err := h.newDraft("fake:chat", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &Worker{Name: "quick-draft", PaneID: "pane@mac", Status: "done", RuntimeError: true}
+	sp.st.Workers[w.Name] = w
+	trig := sp.Ingest(inboxDraftSource, draftThreadPrefix+draft.ID, "you", "write a draft", "", w.Name, draft.ID)
+	sp.finishDraftTurn(t.Context(), w, trig.ID, false)
+	if got, ok := h.getDraft(draft.ID); !ok || got.Status != "done" || got.Draft != "Draft reply" || w.RuntimeError {
+		t.Fatalf("draft completion left recovery: %+v, worker %+v", got, w)
+	}
 }

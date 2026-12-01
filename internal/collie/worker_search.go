@@ -65,19 +65,7 @@ func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
 		default:
 			continue
 		}
-		brief := oneLine(w.Task)
-		if hit.Title != w.Name {
-			brief = strings.Join([]string{w.Name, brief}, " · ")
-		}
-		snippet, matched := matchTermsSnippet(brief, terms)
-		if !matched {
-			snippet, matched = matchTermsSnippet(hit.Title+" "+brief, terms)
-			if matched && brief != "" {
-				// The title is already shown above the snippet.
-				snippet = clip(brief, searchSnippetRunes)
-			}
-		}
-		if matched {
+		if snippet, matched := workerSearchSnippet(hit.Title, w.Name, w.Task, terms); matched {
 			hit.Snippet = snippet
 			hits = append(hits, hit)
 		}
@@ -89,6 +77,37 @@ func (s *Server) searchWorkerTasks(q string) []WorkerSearchHit {
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return hits[:min(len(hits), maxSearchLimit)]
+}
+
+func workerSearchSnippet(title, name, task string, terms [][]rune) (string, bool) {
+	brief := oneLine(task)
+	if title != name {
+		if brief == "" {
+			brief = name
+		} else {
+			brief = name + " · " + brief
+		}
+	}
+	if snippet, ok := matchTermsSnippet(brief, terms); ok {
+		return snippet, true
+	}
+	if _, ok := matchTermsSnippet(title+" "+brief, terms); !ok {
+		return "", false
+	}
+
+	// The title is already displayed. Locate the snippet using terms that
+	// also appear in the brief, so a title match cannot mask a late task match.
+	var briefTerms [][]rune
+	lower := toLowerRunes(brief)
+	for _, term := range terms {
+		if runesIndexFold(lower, term) >= 0 {
+			briefTerms = append(briefTerms, term)
+		}
+	}
+	if len(briefTerms) > 0 {
+		return matchTermsSnippet(brief, briefTerms)
+	}
+	return clip(brief, searchSnippetRunes), true
 }
 
 // Reuse titles seen by the pane list without asking all machines to refresh

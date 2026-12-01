@@ -123,7 +123,8 @@ func TestLarkBotSettledTurnDoesNotReuseAnchor(t *testing.T) {
 	f.sp.s.herdr, _ = remoteNode(t, f.terminal, node, true)
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "ask", Sender: botOwner, Text: "hello"})
 	tg := f.sp.st.Triggers[0]
-	w := &Worker{Name: "bot-dm", Thread: tg.Thread, PaneID: "pane@mac", Conv: convID(larkBotID, botDM), ConvTrigger: tg.ID}
+	w := &Worker{Name: "bot-dm", Thread: tg.Thread, PaneID: "pane@mac", Conv: convID(larkBotID, botDM), ConvTrigger: tg.ID,
+		Status: "done", RuntimeError: true, ResumeAt: time.Now().Add(time.Minute), Resumed: 1}
 	f.sp.st.Workers[w.Name] = w
 	f.sp.workerSettled(t.Context(), w, false)
 	if w.ConvTrigger != "" {
@@ -137,8 +138,8 @@ func TestLarkBotSettledTurnDoesNotReuseAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if persisted.Workers[w.Name].ConvTrigger != "" {
-		t.Fatal("completed turn retained its durable anchor")
+	if got := persisted.Workers[w.Name]; got.ConvTrigger != "" || got.RuntimeError || !got.ResumeAt.IsZero() || got.Resumed != 0 {
+		t.Fatalf("completed turn retained its durable anchor or recovery: %+v", got)
 	}
 }
 

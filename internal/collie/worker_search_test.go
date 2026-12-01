@@ -39,7 +39,7 @@ func TestSuperSearchWorkerTasks(t *testing.T) {
 
 	sp.mu.Lock()
 	sp.st.Workers = map[string]*Worker{
-		"current":       {Name: "current", Task: strings.Repeat("背景 ", 80) + "订单分页修复", PaneID: "pane", Session: "current-session", Kind: "codex", CreatedAt: now, Thread: mainThread, LastReport: "REPORT-SECRET"},
+		"current":       {Name: "current", Task: strings.Repeat("背景 ", 80) + "订单分页修复 极限页码", PaneID: "pane", Session: "current-session", Kind: "codex", CreatedAt: now, Thread: mainThread, LastReport: "REPORT-SECRET"},
 		"verify-orders": {Name: "verify-orders", Task: "订单分页回归", Machine: "node-a", Session: "session-a", Kind: "claude", Ended: true, CreatedAt: created, Thread: mainThread},
 		"gone":          {Name: "gone", Task: "订单分页", Session: "missing", Ended: true},
 		"external":      {Name: "external", Task: "订单分页", PaneID: "external-pane", Thread: "ext:test"},
@@ -77,9 +77,20 @@ func TestSuperSearchWorkerTasks(t *testing.T) {
 	if hits := read("分页修复", "&workers=1").Workers; len(hits) != 1 || !strings.Contains(hits[0].Snippet, "分页修复") || len([]rune(hits[0].Snippet)) > searchSnippetRunes+2 {
 		t.Fatalf("query-specific bounded snippet: %+v", hits)
 	}
+	if hits := read("修复订单分页 极限页码", "&workers=1").Workers; len(hits) != 1 ||
+		!strings.Contains(hits[0].Snippet, "极限页码") {
+		t.Fatalf("title and late task match: %+v", hits)
+	}
 	for _, more := range []string{"", "&workers=1&thread=ext:test"} {
 		if hits := read("订单分页", more).Workers; len(hits) != 0 {
 			t.Fatalf("workers requested outside main chat search: %+v", hits)
 		}
+	}
+}
+
+func TestWorkerSearchSnippetWithEmptyBrief(t *testing.T) {
+	terms := [][]rune{toLowerRunes("分页")}
+	if snippet, ok := workerSearchSnippet("分页检查", "verify-orders", "  ", terms); !ok || snippet != "verify-orders" {
+		t.Fatalf("empty task should show its worker name: %q, %v", snippet, ok)
 	}
 }

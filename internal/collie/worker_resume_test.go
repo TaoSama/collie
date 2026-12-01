@@ -276,3 +276,22 @@ func TestResumeSendFails(t *testing.T) {
 		t.Error("an ended worker is left alone")
 	}
 }
+
+func TestWorkerReportClearsRecovery(t *testing.T) {
+	sp, db, _ := newPendingTestEnv(t)
+	w := &Worker{Name: "quick-report", Thread: mainThread, Status: "done",
+		ResumeAt: time.Now().Add(time.Minute), Resumed: 1, RuntimeError: true}
+	sp.st.Workers[w.Name] = w
+	if err := sp.Report(w.Name, "Finished"); err != nil {
+		t.Fatal(err)
+	}
+	persisted, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []*Worker{w, persisted.Workers[w.Name]} {
+		if got.RuntimeError || !got.ResumeAt.IsZero() || got.Resumed != 0 || got.LastReport != "Finished" {
+			t.Fatalf("report did not clear recovery: %+v", got)
+		}
+	}
+}
