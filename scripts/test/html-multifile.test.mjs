@@ -19,6 +19,7 @@ const fixture = `<!doctype html>
 <script type="module" src="mod.mjs"></script>
 <h1>Prototype</h1>
 <img id="icon" src="assets/icon.svg" alt="">
+<input type="range" aria-label="Prototype slider">
 <button id="action">Run</button><output id="classic"></output><output id="module"></output>
 <button id="probe">Check isolation</button><output id="result"></output>
 <button id="leave" onclick="location.href = 'https://outside.invalid/preview-check'">Leave</button>
@@ -60,6 +61,7 @@ async function setup(t) {
   const prototype = join(temp, "prototype"), assets = join(prototype, "assets");
   await mkdir(assets, { recursive: true });
   const files = {
+    "review.md": "# Reader history\n\n[Open report](report.html)",
     "report.html": fixture,
     "style.css": `@import "./assets/theme.css"; h1 { color: rgb(1, 67, 120); }`,
     "app.js": `document.querySelector("#action").onclick = () => document.querySelector("#classic").textContent = "classic clicked";`,
@@ -162,19 +164,31 @@ test("the live Collie HTML reader loads a scoped multi-file prototype", { skip: 
         });
         const api = (route, data) => context.request.post(origin + route, { data, headers: { Origin: origin } });
         assert.equal((await api("/api/login", { token })).status(), 200);
-        assert.equal((await api("/api/super/say", { text: report })).status(), 200);
+        const review = join(report, "..", "review.md");
+        assert.equal((await api("/api/super/say", { text: report + "\n" + review })).status(), 200);
         const another = await api("/api/file/preview", { path: report });
         assert.equal(another.status(), 200);
         const { url: other } = await another.json();
 
         const page = await context.newPage();
         const modalErrors = watchPreview(page);
+        await page.addInitScript(() => {
+          addEventListener("message", ({ data }) => {
+            if (data?.type === "collie-file-swipe-state") {
+              document.documentElement.dataset.swipes = data.back + ":" + data.forward;
+            }
+          });
+        });
+        const horizontalWheelClaimed = (locator, deltaX) => locator.evaluate((el, dx) =>
+          !el.dispatchEvent(new WheelEvent("wheel", { deltaX: dx, bubbles: true, cancelable: true })), deltaX);
         await page.goto(origin + "/#/collie");
         await page.locator("a.fpath").filter({ hasText: report }).last().click();
         const modal = page.frameLocator("#fv-body > iframe[sandbox='allow-scripts']");
         const reportFrame = reader => reader.frameLocator("iframe[sandbox='allow-scripts']");
         await assertPrototype(reportFrame(modal));
         const heading = reportFrame(modal).locator("h1");
+        await reportFrame(modal).locator('html[data-swipes="false:false"]').waitFor({ state: "attached" });
+        assert.equal(await horizontalWheelClaimed(heading, -100), false, "a standalone report has no reader back gesture");
         await heading.evaluate((el) => {
           const range = el.ownerDocument.createRange();
           range.selectNodeContents(el);
@@ -233,6 +247,15 @@ test("the live Collie HTML reader loads a scoped multi-file prototype", { skip: 
         await page.locator("#file-view [data-fv-close]:visible").first().click();
         await page.locator("#file-view").waitFor({ state: "hidden" });
         assert.equal(await page.locator("#fv-body iframe").count(), 0);
+
+        await page.locator("a.fpath").filter({ hasText: review }).last().click();
+        await page.locator("#fv-body").getByRole("link", { name: "Open report" }).click();
+        await reportFrame(modal).locator('html[data-swipes="true:false"]').waitFor({ state: "attached" });
+        const slider = reportFrame(modal).getByRole("slider");
+        assert.equal(await horizontalWheelClaimed(slider, -100), false, "the report slider keeps its own input");
+        assert.equal(await horizontalWheelClaimed(heading, -100), true, "the linked report can go back");
+        await page.locator("#fv-body").getByText("Reader history").waitFor();
+        assert.deepEqual(modalErrors, []);
         t.diagnostic((mobile ? "Mobile" : "Desktop") + ": modal, new tab, direct capability, download and scope checks passed");
       } finally {
         await context.close();

@@ -139,7 +139,7 @@ test("back and forward restore the scroll snapshot for the destination pane mode
     keepFeedbackFile: false, activeInboxLink: false, lastSideRow: "", workbenchInbox: () => false,
     taskDelivery: { reset: noop }, readPlacement: 0, readOpenPending: false, pendingOpen: false,
     document: { body: { classList: { toggle: noop } } }, renderSide: noop, narrow: () => true,
-    hideSearchPanel: noop, closeRun: noop, renderHead: noop, syncFile: noop, hdrStatus: {},
+    hideSearchPanel: noop, closeRun: noop, renderHead: noop, syncFile: noop, syncFileSwipeState: noop, hdrStatus: {},
     fitHeaderStatus: noop, maybeRefreshHeaderStatus: noop, scroller: (el) => el, AT_BOTTOM_PX: 40, performance,
   });
   const $ = ctx.$;

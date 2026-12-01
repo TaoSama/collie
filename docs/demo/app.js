@@ -1242,6 +1242,7 @@
     discardForwardFiles();
     history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
     navTrail.set(navCur, navHash);
+    syncFileSwipeState();
   }
   function goBack(replaceAtRoot = false) {
     if (navCur > 0) {
@@ -1266,6 +1267,7 @@
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
+    syncFileSwipeState();
     let h = location.hash;
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
@@ -11695,7 +11697,7 @@
       const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
       if (report) {
         cur.report = report;
-        report.srcdoc = collieHTMLSelection.reportDocument(text, cur.version ? collieHTMLSelection.bridge(true, pane) : "");
+        report.srcdoc = collieHTMLSelection.reportDocument(text, collieHTMLSelection.bridge(true, pane, Boolean(cur.version)));
       } else body.innerHTML = '<p class="fv-note">无法加载 HTML 阅读器</p>';
     }, { once: true });
     frame.src = "html-viewer.html";
@@ -12922,7 +12924,8 @@
     const open = $("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
     const stepped = navCur !== fileIdx && (f.scrollTop != null || fileHistory.has(navCur));
-    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || fileEntry.deliveryTask !== f.deliveryTask || stepped) {
+    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
+        fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || stepped) {
       fileIdx = navCur;
       if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
       else openFile(f.path, true, f);
@@ -12939,6 +12942,11 @@
     return (direction === -1 || direction === 1) && start != null && navCur === fileIdx &&
       $("#app").classList.contains("has-file") && fileHistory.get(navCur + direction) === start;
   };
+  function syncFileSwipeState() {
+    fvCur?.report?.contentWindow?.postMessage({
+      type: "collie-file-swipe-state", back: canSwipeFile(-1), forward: canSwipeFile(1),
+    }, "*");
+  }
   function swipeFile(direction) {
     if (canSwipeFile(direction)) stepFileHistory(direction);
   }
@@ -12948,6 +12956,7 @@
   addEventListener("message", (e) => {
     if (e.origin !== "null" || !fvCur?.report || e.source !== fvCur.report.contentWindow ||
         !$("#app").classList.contains("has-file")) return;
+    if (e.data?.type === "collie-file-swipe-ready") syncFileSwipeState();
     if (e.data?.type === "collie-file-swipe") swipeFile(e.data.direction);
     if (e.data?.type === "collie-file-image" && fvCur.scopedHTML) {
       const url = collieHTMLSelection.scopedImage(e.data.url, fvCur.frame.src);

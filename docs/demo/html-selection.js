@@ -73,12 +73,13 @@
 
     let touch;
     root.addEventListener("touchstart", (ev) => {
-      if (ev.touches.length !== 1 || blocked(ev.target, ev)) { touch = null; return; }
+      if (ev.defaultPrevented || ev.touches.length !== 1 || blocked(ev.target, ev)) { touch = null; return; }
       const { clientX: x, clientY: y } = ev.touches[0];
       touch = { x, y, dir: 0 };
     }, { passive: true });
     root.addEventListener("touchmove", (ev) => {
       if (!touch) return;
+      if (ev.defaultPrevented || (touch.dir && !canGo(touch.dir))) { touch = null; return; }
       const dx = ev.touches[0].clientX - touch.x, dy = ev.touches[0].clientY - touch.y;
       if (!touch.dir) {
         if (Math.hypot(dx, dy) < 8) return;
@@ -91,7 +92,7 @@
     root.addEventListener("touchend", (ev) => {
       const swipe = touch;
       touch = null;
-      if (!swipe?.dir) return;
+      if (ev.defaultPrevented || !swipe?.dir || !canGo(swipe.dir)) return;
       const dx = ev.changedTouches[0].clientX - swipe.x, dy = ev.changedTouches[0].clientY - swipe.y;
       if (direction(dx) === swipe.dir && Math.abs(dx) > threshold && horizontal(dx, dy)) navigate(swipe.dir);
     });
@@ -101,15 +102,14 @@
     root.addEventListener("wheel", (ev) => {
       const dx = ev.deltaX * (ev.deltaMode === 1 ? 16 : 1);
       const dy = ev.deltaY * (ev.deltaMode === 1 ? 16 : 1);
-      if (!horizontal(dx, dy) || ev.ctrlKey) return;
+      if (ev.defaultPrevented || blocked(ev.target, ev) || !horizontal(dx, dy) || ev.ctrlKey) return;
       const now = performance.now();
       if (now - wheelAt > 160) { wheelX = 0; wheelClaimed = null; }
       wheelAt = now;
       if (wheelClaimed === null) {
-        wheelClaimed = !ev.defaultPrevented &&
-          !blocked(ev.target, ev) && !canScroll(ev.target, -dx) && canGo(direction(-dx));
+        wheelClaimed = !canScroll(ev.target, -dx) && canGo(direction(-dx));
       }
-      if (!wheelClaimed) return;
+      if (!wheelClaimed || !canGo(direction(-dx))) return;
       ev.preventDefault();
       if (!Number.isFinite(wheelX)) return;
       wheelX += dx;
@@ -133,7 +133,16 @@
 
   function reportInteractions(bind, resolveImage, singleFile) {
     const target = singleFile ? parent.parent : parent;
-    bind(document, () => true, (direction) => target.postMessage({ type: "collie-file-swipe", direction }, "*"));
+    let back = false, forward = false;
+    addEventListener("message", (e) => {
+      if (e.source !== target || e.data?.type !== "collie-file-swipe-state") return;
+      back = e.data.back === true;
+      forward = e.data.forward === true;
+    });
+    bind(document, (direction) => direction === -1 ? back : forward,
+      (direction) => target.postMessage({ type: "collie-file-swipe", direction }, "*"),
+      (el) => Boolean(el.closest("input, textarea, select, [contenteditable], button")));
+    target.postMessage({ type: "collie-file-swipe-ready" }, "*");
     if (singleFile) return;
     document.addEventListener("click", (e) => {
       if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
@@ -178,7 +187,8 @@
     return source.slice(0, doctype) + boot + source.slice(doctype) + selection;
   }
 
-  const bridge = (singleFile, pane) => `<script>(${reportSelection.toString()})(${MAX}, ${singleFile});` +
+  const bridge = (singleFile, pane, selection = true) => !pane && !selection ? "" : "<script>" +
+    (selection ? `(${reportSelection.toString()})(${MAX}, ${singleFile});` : "") +
     (pane ? `(${reportInteractions.toString()})(${bindSwipe.toString()}, ${scopedImage.toString()}, ${singleFile});` : "") +
     "<\/script>";
   const validSelection = (s) => s && typeof s.text === "string" && s.text.trim() && s.text.length <= MAX &&
@@ -193,8 +203,18 @@
     const source = frame.getAttribute("srcdoc");
     const version = template.dataset.version;
     if (parent !== self) {
+      const pane = window.name === "collie-file-pane";
       addEventListener("message", (e) => {
+        if (pane && e.source === parent && e.data?.type === "collie-file-swipe-state") {
+          frame.contentWindow?.postMessage({ type: "collie-file-swipe-state",
+            back: e.data.back === true, forward: e.data.forward === true }, "*");
+          return;
+        }
         if (e.source !== frame.contentWindow || e.origin !== "null") return;
+        if (pane && e.data?.type === "collie-file-swipe-ready") {
+          parent.postMessage({ type: "collie-file-swipe-ready" }, "*");
+          return;
+        }
         if (e.data?.type === "collie-file-swipe" && (e.data.direction === -1 || e.data.direction === 1)) {
           parent.postMessage({ type: "collie-file-swipe", direction: e.data.direction }, "*");
           return;
@@ -212,7 +232,7 @@
         parent.postMessage({ type: "collie-file-selection", selection }, "*");
       });
       parent.postMessage({ type: "collie-file-version", version }, "*");
-      frame.srcdoc = reportDocument(source, bridge(false, window.name === "collie-file-pane"));
+      frame.srcdoc = reportDocument(source, bridge(false, pane));
     } else frame.srcdoc = reportDocument(source);
     template.replaceWith(template.content);
   }

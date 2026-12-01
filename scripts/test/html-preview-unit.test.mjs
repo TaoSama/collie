@@ -214,6 +214,23 @@ test("report bytes go only to the scripts-only sandbox of the trusted viewer", (
   assert.equal(body.innerHTML, undefined);
 });
 
+test("a versionless fallback report in the file pane still installs reader interactions", () => {
+  const calls = [];
+  const { ctx } = viewer({
+    collieHTMLSelection: {
+      bridge: (...args) => { calls.push(args); return "<script>interactions</script>"; },
+      reportDocument: (source, bridge) => source + bridge,
+    },
+  });
+  const body = ctx.$("#fv-body"), report = {};
+  body.id = "fv-body";
+  ctx.renderHTMLFile(body, html, {});
+  body.frame.contentDocument = { querySelector: () => report };
+  body.frame.load();
+  assert.deepEqual(calls, [[true, true, false]]);
+  assert.equal(report.srcdoc, html + "<script>interactions</script>");
+});
+
 test("a new hub uses the single-file route when its node lacks preview leases", async () => {
   const { ctx, requests } = viewer();
   ctx.findReport = (url) => url === "/api/file/preview"
