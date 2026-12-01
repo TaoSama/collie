@@ -842,7 +842,9 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		local, m := split(wk.PaneID)
 		if ps := s.titlesFor(m, ctx)[local]; ps.Session != "" {
 			sp.mu.Lock()
-			wk.Session = ps.Session
+			if wk.Session == "" {
+				wk.setSession(ps.Session)
+			}
 			sp.mu.Unlock()
 		}
 	}

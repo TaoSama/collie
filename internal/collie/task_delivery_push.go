@@ -111,6 +111,8 @@ type deliveryCursor struct {
 	Anchor     string `json:"anchor"`
 	Generation string `json:"generation"`
 	Offset     int64  `json:"offset"`
+	// FromStart is reserved for the first transcript of a fresh worker.
+	FromStart bool `json:"from_start,omitempty"`
 }
 
 func (s *Server) deliveryTranscript(req taskDeliveryRequest) (string, string) {
@@ -135,8 +137,13 @@ func (s *Server) captureDeliveryCursor(req taskDeliveryRequest) *deliveryCursor 
 		return nil
 	}
 	generation := transcriptGeneration(path, f, info)
+	if generation == "" {
+		// The first line may still be in flight. Match the open file and
+		// anchor the bytes already written at assignment.
+		generation = "file:" + sha256Hex(transcriptFileKey(path, info))
+	}
 	anchor := deliveryCursorAnchor(f, info.Size())
-	if generation == "" || anchor == "" {
+	if anchor == "" {
 		return nil
 	}
 	return &deliveryCursor{Session: req.Session, Generation: generation, Anchor: anchor, Offset: info.Size()}
@@ -166,8 +173,17 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 	}
 	defer release()
 	fi, err := f.Stat()
-	if err != nil || cursor.Offset < 0 || cursor.Offset > fi.Size() || transcriptGeneration(path, f, fi) != cursor.Generation || deliveryCursorAnchor(f, cursor.Offset) != cursor.Anchor {
+	if err != nil || cursor.Offset < 0 || cursor.Offset > fi.Size() {
 		return nil, false
+	}
+	if !cursor.FromStart {
+		generation := transcriptGeneration(path, f, fi)
+		if strings.HasPrefix(cursor.Generation, "file:") {
+			generation = "file:" + sha256Hex(transcriptFileKey(path, fi))
+		}
+		if generation != cursor.Generation || deliveryCursorAnchor(f, cursor.Offset) != cursor.Anchor {
+			return nil, false
+		}
 	}
 	offset := max(0, fi.Size()-deliveryTranscriptLimit)
 	if _, err := f.Seek(offset, 0); err != nil {
@@ -203,6 +219,9 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 		tr.line(row)
 		if tr.wbTurn {
 			clear(calls)
+			if start >= cursor.Offset {
+				complete = false
+			}
 		} else if start >= cursor.Offset {
 			pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
 		} else if offset > cursor.Offset {

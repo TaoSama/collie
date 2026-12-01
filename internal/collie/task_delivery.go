@@ -150,8 +150,7 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	var machine string
 	if worker != nil {
 		machine = worker.Machine
-		req = worker.request()
-		req.Cursor = task.DeliveryCursor
+		req = worker.request(task.DeliveryCursor)
 	}
 	if manual != "" {
 		req = taskDeliveryRequest{PR: manual}
@@ -206,15 +205,15 @@ func deliveryTaskExists(sp *Super, path string) bool {
 }
 
 type deliveryWorker struct {
-	Machine, Cwd, Session, Kind string
-	CreatedAt                   time.Time
+	Machine, Cwd, Session, Kind, FirstSession string
+	CreatedAt                                 time.Time
 }
 
 func workerDeliveryIdentity(w *Worker) *deliveryWorker {
 	if w == nil || w.Restricted || w.Conv != "" {
 		return nil
 	}
-	return &deliveryWorker{w.Machine, w.Cwd, w.Session, w.Kind, w.CreatedAt}
+	return &deliveryWorker{w.Machine, w.Cwd, w.Session, w.Kind, w.FirstSession, w.CreatedAt}
 }
 
 func sameDeliveryWorker(a, b *deliveryWorker) bool {
@@ -224,8 +223,15 @@ func sameDeliveryWorker(a, b *deliveryWorker) bool {
 	return *a == *b
 }
 
-func (w *deliveryWorker) request() taskDeliveryRequest {
-	return taskDeliveryRequest{Cwd: w.Cwd, Session: w.Session, Kind: w.Kind}
+func (w *deliveryWorker) request(cursor *deliveryCursor) taskDeliveryRequest {
+	if cursor != nil && cursor.FromStart {
+		// Only the first session belongs to an assignment made before launch.
+		cursor = nil
+		if w.Session != "" && w.Session == w.FirstSession {
+			cursor = &deliveryCursor{Session: w.Session, FromStart: true}
+		}
+	}
+	return taskDeliveryRequest{Cwd: w.Cwd, Session: w.Session, Kind: w.Kind, Cursor: cursor}
 }
 
 func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
@@ -236,18 +242,22 @@ func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
 	sp.mu.Lock()
 	worker := workerDeliveryIdentity(sp.st.Workers[update.Worker])
 	current := sp.st.TaskFollowups[update.Path]
-	assigned := current != nil && current.Worker == update.Worker && worker != nil && current.WorkerCreated.Equal(worker.CreatedAt) && current.DeliveryCursor != nil && current.DeliveryCursor.Session == worker.Session
+	assigned := current != nil && current.Worker == update.Worker && worker != nil && current.WorkerCreated.Equal(worker.CreatedAt) && current.DeliveryCursor != nil && (current.DeliveryCursor.FromStart || current.DeliveryCursor.Session == worker.Session)
 	sp.mu.Unlock()
-	if worker == nil || worker.Session == "" || assigned {
+	if worker == nil || assigned {
 		return
 	}
-	req := worker.request()
+	update.deliveryWorker = worker
+	if worker.Session == "" {
+		return
+	}
+	req := worker.request(nil)
 	req.Capture = true
 	ctx, cancel := context.WithTimeout(ctx, deliveryCursorTimeout)
 	defer cancel()
 	result, err := s.taskDeliveryOn(ctx, worker.Machine, req)
-	if err == nil && result.Cursor != nil {
-		update.deliveryWorker, update.deliveryCursor = worker, result.Cursor
+	if err == nil {
+		update.deliveryCursor = result.Cursor
 	}
 }
 

@@ -12,6 +12,13 @@ type workerTickResult struct {
 	interrupted bool
 }
 
+func (w *Worker) setSession(session string) {
+	if w.Session == "" {
+		w.FirstSession = session
+	}
+	w.Session = session
+}
+
 func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool) (fin []workerTickResult, dead, resumes []*Worker) {
 	for _, w := range sp.st.Workers {
 		if w.Ended {
@@ -95,7 +102,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			continue
 		}
 		if a.Session != "" && a.Session != w.Session {
-			w.Session = a.Session
+			w.setSession(a.Session)
 			sp.dirty = true
 		}
 		prev, prevComp := w.Status, w.CompletionSeq

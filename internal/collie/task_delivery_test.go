@@ -86,9 +86,10 @@ func quoteForDeliveryTest(t *testing.T, value string) string {
 	return string(raw)
 }
 
-func TestDeliveryPullDiscoveryRequiresSameHeadAndPush(t *testing.T) {
+func deliveryTestRepo(t *testing.T) (dir, head, pr string) {
+	t.Helper()
 	ctx := context.Background()
-	dir := t.TempDir()
+	dir = t.TempDir()
 	for _, args := range [][]string{
 		{"init", "-b", "work"}, {"remote", "add", "origin", "https://github.com/example/project.git"},
 		{"-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "first"},
@@ -122,7 +123,13 @@ esac
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	pr := strings.ReplaceAll(`{"number":12,"title":"Deliver project","html_url":"https://github.com/example/project/pull/12","state":"open","head":{"sha":"@HEAD@","ref":"work","repo":{"full_name":"example/project"}},"base":{"ref":"main","repo":{"full_name":"example/project"}}}`, "@HEAD@", head)
+	pr = strings.ReplaceAll(`{"number":12,"title":"Deliver project","html_url":"https://github.com/example/project/pull/12","state":"open","head":{"sha":"@HEAD@","ref":"work","repo":{"full_name":"example/project"}},"base":{"ref":"main","repo":{"full_name":"example/project"}}}`, "@HEAD@", head)
+	return dir, head, pr
+}
+
+func TestDeliveryPullDiscoveryRequiresSameHeadAndPush(t *testing.T) {
+	ctx := context.Background()
+	dir, head, pr := deliveryTestRepo(t)
 	push := deliveryPush{Dir: dir, Repo: "example/project", Branch: "work", Head: head[:8]}
 	for _, test := range []struct {
 		name, list, pr, status string

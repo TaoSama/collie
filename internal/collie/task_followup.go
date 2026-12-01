@@ -186,12 +186,22 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 		if worker == nil || worker.Ended {
 			return nil, taskInvalid("worker is not active")
 		}
+		identity := workerDeliveryIdentity(worker)
 		if !worker.CreatedAt.Equal(next.WorkerCreated) || next.Worker != worker.Name {
 			next.DeliveryCursor = nil
+			// The tick may fill in the first session between the capture
+			// snapshot and this write. That binding still starts at byte zero.
+			before := update.deliveryWorker
+			starting := worker.Session == "" || worker.Session == worker.FirstSession &&
+				before != nil && before.Session == "" && before.CreatedAt.Equal(worker.CreatedAt)
+			if identity != nil && starting {
+				next.DeliveryCursor = &deliveryCursor{FromStart: true}
+			}
 			next.Worker, next.WorkerCreated = worker.Name, worker.CreatedAt
 			next.OfflineAt, next.Missed = time.Time{}, 0
 		}
-		if update.deliveryCursor != nil && sameDeliveryWorker(workerDeliveryIdentity(worker), update.deliveryWorker) {
+		if update.deliveryCursor != nil && (next.DeliveryCursor == nil || !next.DeliveryCursor.FromStart) &&
+			sameDeliveryWorker(identity, update.deliveryWorker) {
 			next.DeliveryCursor = update.deliveryCursor
 		}
 	}

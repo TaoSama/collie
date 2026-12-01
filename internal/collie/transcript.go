@@ -82,9 +82,12 @@ func transcriptGeneration(path string, f *os.File, fi os.FileInfo) string {
 			return "" // the first record is still being written
 		}
 	}
+	return fmt.Sprintf("%x", sha256.Sum256(append(transcriptFileKey(path, fi), head...)))
+}
+
+func transcriptFileKey(path string, fi os.FileInfo) []byte {
 	st := fi.Sys().(*syscall.Stat_t)
-	key := fmt.Appendf(nil, "%s:%d:%d\x00", path, st.Dev, st.Ino)
-	return fmt.Sprintf("%x", sha256.Sum256(append(key, head...)))
+	return fmt.Appendf(nil, "%s:%d:%d\x00", path, st.Dev, st.Ino)
 }
 
 func sourceGeneration(path, format string) string {
