@@ -3342,13 +3342,15 @@
     const q = new URLSearchParams({ kind });
     if (machine) q.set("machine", machine);
     if (refresh) q.set("refresh", "1");
-    const p = api("/api/models?" + q).catch(() => null).then((info) => {
+    const p = api("/api/models?" + q).catch((error) => ({
+      error, models: [], efforts: ["low", "medium", "high", "xhigh", "max"],
+    })).then((info) => {
       if (entry.pending !== p) return entry.pending || entry.info;
       if (!info?.models?.length || info.stale) {
         const last = entry.info;
         info = !info?.cached && last?.models?.length && (!last.stale || last.cached)
-          ? { ...last, stale: true, cached: true }
-          : { ...(info || { models: [], efforts: ["low", "medium", "high", "xhigh", "max"] }), stale: true };
+          ? { ...last, error: info?.error, stale: true, cached: true }
+          : { ...info, stale: true };
       }
       entry.pending = null;
       entry.info = info;
@@ -3684,6 +3686,11 @@
   async function renderModelChips(refresh = false) {
     const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const mSel = $("#t-model"), eSel = $("#t-effort");
+    const context = JSON.stringify([t.machine, t.kind, t.alias]);
+    if (mSel._modelContext !== context) {
+      mSel._modelContext = context;
+      setModelRetry(mSel, null);
+    }
     const [info, a] = await Promise.all([modelsFor(t.kind, t.machine, refresh), aliasNamed(t.machine, t.alias)]);
     if (seq !== chipSeq) return;
     setModelRetry(mSel, info, () => renderModelChips(true));
@@ -5638,6 +5645,7 @@
       const current = ++generation;
       const device = formMachine(form, who);
       model._seq = (model._seq || 0) + 1;
+      if (field) setModelRetry(model, null);
       loading?.(true);
       try {
         if (prepareKind?.(kind, device)) {
@@ -9002,6 +9010,7 @@
     eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${esc(e)}"`)).join("");
     mSel.value = model; eSel.value = effort;
     eSel.hidden = !effs.length;
+    for (const s of [mSel, eSel]) syncPick(s);
     sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], tip: own ? "agent 自己的设置" : modelName(run[0]) + (run[1] ? "，思考 " + (EFFORT_LABEL[run[1]] || run[1]) : ""),
       fixed: kind === "agy" ? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示"
         : remote ? "另一个 hub 上的会话，到那边去换"
@@ -13742,7 +13751,7 @@
         const model = $("#l-model").value, effort = $("#l-effort").value;
         Object.assign(body, { name: nameInput.value.trim(), prompt: $("#l-prompt").value, model: "", effort: "", alias: "" });
         if (alias || model || effort) {
-          const ready = launchInfo?.error ? refreshLaunchModels() : launchModels;
+          const ready = launchInfo?.error ? refreshLaunchModels(false, true) : launchModels;
           await ready;
           if (!sheet.open || opening !== launchOpen) return;
           if (edit !== launchEdit || ready !== launchModels || machine !== pickMachine || kind !== launchKind() ||

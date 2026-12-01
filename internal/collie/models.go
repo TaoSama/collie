@@ -140,7 +140,7 @@ func (c *modelCache) get(ctx context.Context, kind string, refresh bool, probe f
 		c.entries[kind] = mk
 	}
 	p := mk.pending
-	if p == nil && !refresh && mk.info != nil && time.Since(mk.at) < modelCacheTTL {
+	if p == nil && !refresh && mk.info != nil && !mk.info.Stale && time.Since(mk.at) < modelCacheTTL {
 		info := mk.info
 		c.Unlock()
 		return info, nil

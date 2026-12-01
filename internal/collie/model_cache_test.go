@@ -64,8 +64,8 @@ func TestModelCatalogRefreshKeepsLastAgyList(t *testing.T) {
 		t.Fatalf("agy failures should not affect Claude: %+v", got)
 	}
 	setProbe("printf 'gemini-next-high\\tGemini Next (High)\\n'")
-	if got := read(s, "kind=agy&refresh=1"); got.Stale || got.Cached || len(got.Models) != 1 || got.Models[0].ID != "gemini-next" {
-		t.Fatalf("successful refresh: %+v", got)
+	if got := read(s, "kind=agy"); got.Stale || got.Cached || len(got.Models) != 1 || got.Models[0].ID != "gemini-next" {
+		t.Fatalf("ordinary request after failed refresh should re-probe: %+v", got)
 	}
 }
 

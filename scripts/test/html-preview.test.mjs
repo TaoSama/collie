@@ -316,12 +316,15 @@ async function verifyLauncherEdits(page, name, mobile) {
     let modelCalls = 0;
     localStorage.setItem("collie.machine", JSON.stringify("launch-test"));
     window.launchPosts = [];
+    window.launchModelRefreshes = [];
     window.fetch = (input, opts) => {
       const url = new URL(input, location.href);
       if (url.pathname === "/api/models" && url.searchParams.get("kind") === "claude" && url.searchParams.get("machine") === "launch-test") {
-        if (++modelCalls === 1) return Promise.resolve(Response.json({ error: "暂时无法核对模型" }, { status: 502 }));
+        window.launchModelRefreshes.push(url.searchParams.get("refresh"));
+        const denied = () => Response.json({ error: "暂时无法核对模型" }, { status: 502 });
+        if (++modelCalls !== 2) return Promise.resolve(denied());
         return new Promise(resolve => {
-          window.releaseLaunchModels = () => resolve(Response.json({ models: [], efforts: ["high"] }));
+          window.releaseLaunchModels = () => resolve(denied());
         });
       }
       if (url.pathname === "/api/agents") {
@@ -342,6 +345,7 @@ async function verifyLauncherEdits(page, name, mobile) {
     });
     await page.locator("#launch-go").click();
     await page.waitForFunction(() => !!window.releaseLaunchModels, null, { timeout: 5000 });
+    assert.deepEqual(await page.evaluate(() => window.launchModelRefreshes), [null, "1"]);
     await page.locator("#l-cwd").fill("~/edited-during-check");
     await page.evaluate(() => window.releaseLaunchModels());
     await page.locator("#launch-error").filter({ hasText: "启动选项已更改，请确认后重新启动" }).waitFor();
@@ -351,6 +355,11 @@ async function verifyLauncherEdits(page, name, mobile) {
       await mkdir(screenshots, { recursive: true });
       await page.screenshot({ path: join(screenshots, `${name}-launcher-edited.png`), animations: "disabled" });
     }
+
+    await page.locator("#launch-go").click();
+    await page.locator("#launch-error").filter({ hasText: "无法核对这台电脑的模型和档位，请重试：暂时无法核对模型" }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.launchModelRefreshes), [null, "1", "1"]);
+    assert.deepEqual(await page.evaluate(() => window.launchPosts), []);
 
     await page.locator('#launch label.kind-card').filter({ hasText: "终端" }).click();
     await page.locator("#launch-go").click();
