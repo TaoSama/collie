@@ -20,11 +20,12 @@ type Machine struct {
 	Name string `json:"name"`
 	OS   string `json:"os,omitempty"`
 	// Version of collie it runs; "" for nodes from before v0.2.5.
-	Version        string `json:"version,omitempty"`
-	diagnostics    bool
-	diskScan       bool
-	nativeArchives bool
-	wbPrivate      bool // node can filter private Router questions from its structured transcript responses
+	Version          string `json:"version,omitempty"`
+	diagnostics      bool
+	diskScan         bool
+	nativeArchives   bool
+	autoArchiveCheck bool
+	wbPrivate        bool // node can filter private Router questions from its structured transcript responses
 	// Agents it has installed (herdr kinds); nil when not known.
 	Agents []string  `json:"agents"`
 	Home   string    `json:"home,omitempty"`

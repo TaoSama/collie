@@ -97,40 +97,49 @@ func (s *Server) agyScheduledIDs() map[string]bool {
 	if time.Since(agySchedCache.at) < 5*time.Second && agySchedCache.ids != nil {
 		return agySchedCache.ids
 	}
-	ids := map[string]bool{}
-	if ls := agyDesktopServer(); ls != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		out, err := ls.call(ctx, "ListBackgroundTasks", map[string]any{})
-		cancel()
-		if err != nil {
-			var api *agyError
-			if !errors.As(err, &api) || api.authFailed() {
-				forgetAgyServer()
-			}
-		} else {
-			var resp struct {
-				Tasks []struct {
-					ConversationID      string `json:"conversationId"`
-					ConversationIDSnake string `json:"conversation_id"`
-					Task                struct {
-						ToolName      string `json:"toolName"`
-						ToolNameSnake string `json:"tool_name"`
-					} `json:"task"`
-				} `json:"tasks"`
-			}
-			if json.Unmarshal(out, &resp) == nil {
-				for _, t := range resp.Tasks {
-					cid := cmp.Or(t.ConversationID, t.ConversationIDSnake)
-					tool := cmp.Or(t.Task.ToolName, t.Task.ToolNameSnake)
-					if cid != "" && tool == "schedule" {
-						ids[cid] = true
-					}
-				}
-			}
+	server := agyDesktopServer()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ids, err := readAgyScheduled(ctx, server)
+	if err != nil {
+		var api *agyError
+		if !errors.As(err, &api) || api.authFailed() {
+			forgetAgyServer()
 		}
 	}
 	agySchedCache.at, agySchedCache.ids = time.Now(), ids
 	return ids
+}
+
+func readAgyScheduled(ctx context.Context, ls *agyServer) (map[string]bool, error) {
+	ids := map[string]bool{}
+	if ls == nil {
+		return ids, nil
+	}
+	out, err := ls.call(ctx, "ListBackgroundTasks", map[string]any{})
+	if err != nil {
+		return ids, err
+	}
+	var resp struct {
+		Tasks []struct {
+			ConversationID      string `json:"conversationId"`
+			ConversationIDSnake string `json:"conversation_id"`
+			Task                struct {
+				ToolName      string `json:"toolName"`
+				ToolNameSnake string `json:"tool_name"`
+			} `json:"task"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(out, &resp); err != nil {
+		return ids, err
+	}
+	for _, task := range resp.Tasks {
+		cid := cmp.Or(task.ConversationID, task.ConversationIDSnake)
+		if cid != "" && cmp.Or(task.Task.ToolName, task.Task.ToolNameSnake) == "schedule" {
+			ids[cid] = true
+		}
+	}
+	return ids, nil
 }
 
 func forgetAgyScheduled() {
@@ -142,28 +151,39 @@ func forgetAgyScheduled() {
 // claudeScheduledIn reads durable Claude Code scheduled tasks from
 // <dir>/.claude/scheduled_tasks.json and returns their createdBySessionId set.
 func claudeScheduledIn(dir string) map[string]bool {
+	ids, _ := readClaudeSchedules(dir)
+	return ids
+}
+
+func readClaudeSchedules(dir string) (map[string]bool, error) {
 	if dir == "" {
-		return nil
+		return nil, nil
 	}
 	b, err := os.ReadFile(filepath.Join(dir, ".claude", "scheduled_tasks.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var doc struct {
 		Tasks []struct {
 			CreatedBySessionID string `json:"createdBySessionId"`
 		} `json:"tasks"`
 	}
-	if json.Unmarshal(b, &doc) != nil || len(doc.Tasks) == 0 {
-		return nil
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return nil, err
+	}
+	if len(doc.Tasks) == 0 {
+		return nil, nil
 	}
 	ids := map[string]bool{}
-	for _, t := range doc.Tasks {
-		if t.CreatedBySessionID != "" {
-			ids[t.CreatedBySessionID] = true
+	for _, task := range doc.Tasks {
+		if task.CreatedBySessionID != "" {
+			ids[task.CreatedBySessionID] = true
 		}
 	}
-	return ids
+	return ids, nil
 }
 
 // scheduledList returns active Codex automation thread IDs plus durable Claude

@@ -232,6 +232,18 @@ func forgetExternal() {
 	externalCache.Unlock()
 }
 
+func claudeProcessRegistrations(ps map[int]*proc, regs map[int]*claudeReg) map[int]*claudeReg {
+	regOf := map[int]*claudeReg{}
+	for pid, r := range regs {
+		for q, n := ps[pid], 0; q != nil && n < 4; q, n = ps[q.ppid], n+1 {
+			if externalKinds[q.name] == "claude" {
+				regOf[q.pid] = r
+			}
+		}
+	}
+	return regOf
+}
+
 // externalSessions finds interactive agents on this machine outside herdr.
 func (s *Server) externalSessions() []*External {
 	externalCache.Lock()
@@ -275,14 +287,7 @@ func (s *Server) externalSessions() []*External {
 	list := []*External{}
 	// Claude registers each interactive process (maybe a wrapper's child).
 	regs := s.claudeRegs()
-	regOf := map[int]*claudeReg{}
-	for pid, r := range regs {
-		for q, n := ps[pid], 0; q != nil && n < 4; q, n = ps[q.ppid], n+1 {
-			if externalKinds[q.name] == "claude" {
-				regOf[q.pid] = r
-			}
-		}
-	}
+	regOf := claudeProcessRegistrations(ps, regs)
 	for _, p := range cands {
 		app, inHerdr := terminalApp(ps, p)
 		if inHerdr {

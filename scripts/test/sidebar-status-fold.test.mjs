@@ -293,3 +293,22 @@ test("existing and cold sidebar rows show the same engine names", () => {
     }
   }
 });
+
+test("unarchiving an automatic archive also restores its native mark when present", async () => {
+  const actions = [];
+  const restore = vm.runInNewContext(
+    sliceBetween("  async function unarchiveLifecycle(", "  // workerHist:") + "\nunarchiveLifecycle", {
+      api: async (path) => actions.push(path),
+      setMark: async (_key, mark) => actions.push(mark.expected_version),
+      markKey: () => "key", sessionPath: (h) => h.session, toast() {},
+      lifecycleChanged: async () => actions.push("refresh"),
+    });
+  const automatic = { id: "s-auto", session: "native-id", kind: "codex", auto_reason: "stopped", version: 7 };
+  await restore({ ...automatic, native_at: "date" });
+  assert.deepEqual(actions.splice(0), ["/api/sessions/native-id/unarchive", 7, "refresh"]);
+  await restore(automatic);
+  assert.deepEqual(actions, [7, "refresh"]);
+  const label = vm.runInNewContext(labelCode + "\narchiveLabel");
+  assert.equal(label({ archived_at: "date", auto_reason: "task_closed" }), "任务完成");
+  assert.equal(label({ archived_at: "date", auto_reason: "stopped" }), "自动归档");
+});

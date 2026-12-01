@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 func (s *Server) nodeSessionAutoArchiveCheck(w http.ResponseWriter, r *http.Request) {
@@ -51,17 +52,12 @@ func (s *Server) sessionAutoArchiveCheck(ctx context.Context, check autoArchiveC
 	if err != nil || json.Unmarshal(raw, &listed) != nil || listed.Agents == nil {
 		return uncertain
 	}
-	for _, agent := range listed.Agents {
-		if externalKinds[deref(agent.Agent)] != check.Kind {
-			continue
-		}
-		if agent.Session != nil && agent.Session.Kind == "id" && agent.Session.Value != "" {
-			if agent.Session.Value == check.Session {
-				return uncertain
-			}
-		} else if agent.Cwd == nil || archiveWorkspaceContains(check.Cwd, *agent.Cwd) {
-			return uncertain
-		}
+	if archiveAgentUncertain(check, listed.Agents) {
+		return uncertain
+	}
+	before, err := os.Stat(path)
+	if err != nil || !before.Mode().IsRegular() {
+		return uncertain
 	}
 	ps, err := listProcsContext(ctx)
 	if err != nil || ctx.Err() != nil || s.hasAutoArchiveProcess(ctx, check, ps) {
@@ -69,19 +65,120 @@ func (s *Server) sessionAutoArchiveCheck(ctx context.Context, check autoArchiveC
 	}
 	switch check.Kind {
 	case "codex":
-		if s.codexScheduledIDs()[check.Session] || !s.confirmCodexArchiveIdle(ctx, check.Session, ps) {
+		if s.codexPinnedIDs()[check.Session] || s.codexScheduledIDs()[check.Session] ||
+			!s.confirmCodexArchiveIdle(ctx, check.Session, ps) || codexTurnRunning(path) {
 			return uncertain
 		}
 	case "claude":
-		if claudeScheduledIn(filepath.Dir(filepath.Dir(filepath.Dir(path))))[check.Session] {
+		ids, err := readClaudeSchedules(check.Cwd)
+		if err != nil || ids[check.Session] || s.claudeSessionLive(check.Session, claudeConfigDirForPath(path)) {
+			return uncertain
+		}
+	case "agy":
+		if !s.confirmAgyArchiveIdle(ctx, check.Session, ps) {
 			return uncertain
 		}
 	}
 	info, err := os.Stat(path)
-	if err != nil || !info.Mode().IsRegular() || ctx.Err() != nil {
+	if err != nil || !os.SameFile(before, info) || !before.ModTime().Equal(info.ModTime()) ||
+		before.Size() != info.Size() || ctx.Err() != nil || s.headless.running(check.Session) {
 		return uncertain
 	}
-	return autoArchiveResult{Safe: true, ActivityAt: info.ModTime().UnixMilli()}
+	return autoArchiveResult{Safe: true, ActivityAt: info.ModTime().UnixMilli(), CheckedAt: time.Now().UnixMilli()}
+}
+
+func archiveAgentUncertain(check autoArchiveCheck, agents []Agent) bool {
+	for _, agent := range agents {
+		kind := externalKinds[deref(agent.Agent)]
+		if kind == "" {
+			kind = externalKinds[deref(agent.DisplayAgent)]
+		}
+		if kind != "" && kind != check.Kind {
+			continue
+		}
+		if agent.Session != nil && (agent.Session.Kind == "id" || agent.Session.Kind == "path") {
+			if id := sessionID(agent.Session.Kind, agent.Session.Value); validLifecycleSession(id) {
+				if id == check.Session {
+					return true
+				}
+				if kind != "" {
+					continue
+				}
+			}
+		}
+		if agent.Cwd == nil {
+			return true
+		}
+		cwd, err := filepath.EvalSymlinks(*agent.Cwd)
+		if err != nil || archiveWorkspaceContains(check.Cwd, cwd) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) confirmAgyArchiveIdle(ctx context.Context, id string, ps map[int]*proc) bool {
+	if locked, err := s.agyPresenceStatus(id); err != nil || locked {
+		return false
+	}
+	roots := s.agyArchiveRoots()
+	found := false
+	for _, root := range roots {
+		if agyPinned(root, id) {
+			return false
+		}
+		present, idle := agyArchiveIndexIdle(ctx, root, id)
+		if !idle {
+			return false
+		}
+		found = found || present
+	}
+	if !found {
+		return false
+	}
+	desktop := agyDesktopServer()
+	if desktop == nil {
+		for _, p := range ps {
+			if strings.HasPrefix(p.name, "language_server") {
+				return false
+			}
+		}
+	}
+	ids, err := readAgyScheduled(ctx, desktop)
+	return err == nil && !ids[id]
+}
+
+func agyArchiveIndexIdle(ctx context.Context, root, id string) (present, idle bool) {
+	path := filepath.Join(root, "conversation_summaries.db")
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, true
+	} else if err != nil {
+		return false, false
+	}
+	db, err := archiveReadDB(path)
+	if err != nil {
+		return false, false
+	}
+	defer db.Close()
+	var status string
+	var pending bool
+	err = db.QueryRowContext(ctx, `SELECT status, not_fully_idle FROM conversation_summaries WHERE conversation_id=?`, id).Scan(&status, &pending)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, true
+	}
+	if err != nil || pending {
+		return false, false
+	}
+	switch status {
+	case "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_DONE", "CASCADE_RUN_STATUS_COMPLETED":
+		return true, true
+	default:
+		return true, false
+	}
+}
+
+func (s *Server) agyArchiveRoots() []string {
+	return slices.Compact([]string{s.agyCLIHome(), filepath.Join(s.home, ".gemini", "antigravity")})
 }
 
 // Check just this session so automatic Collie marking never refreshes the
@@ -98,7 +195,7 @@ func (s *Server) autoArchiveNativeClear(ctx context.Context, check autoArchiveCh
 		}
 		return noNativeArchiveRow(ctx, path, `SELECT 1 FROM threads WHERE id=? AND archived=1`, check.Session)
 	case "agy":
-		roots := slices.Compact([]string{s.agyCLIHome(), filepath.Join(s.home, ".gemini", "antigravity")})
+		roots := s.agyArchiveRoots()
 		for _, root := range roots {
 			path := filepath.Join(root, "conversation_summaries.db")
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -142,6 +239,8 @@ func (s *Server) hasAutoArchiveProcess(ctx context.Context, check autoArchiveChe
 	if ctx.Err() != nil || len(pids) != 0 && len(cwds) == 0 {
 		return true
 	}
+	children := map[int][]int{}
+	shared := map[string]int{}
 	for _, pid := range pids {
 		p := ps[pid]
 		if cwd := cwds[pid]; cwd != "" && archiveWorkspaceContains(check.Cwd, cwd) {
@@ -152,14 +251,31 @@ func (s *Server) hasAutoArchiveProcess(ctx context.Context, check autoArchiveChe
 		if externalKinds[p.name] != check.Kind || codexDaemonProcess(p) {
 			continue
 		}
+		if parent := ps[p.ppid]; parent != nil && externalKinds[parent.name] == check.Kind && !codexDaemonProcess(parent) {
+			children[p.ppid] = append(children[p.ppid], pid)
+		} else {
+			shared[cwds[pid]]++
+		}
+	}
+	var regs map[int]*claudeReg
+	if check.Kind == "claude" {
+		regs = claudeProcessRegistrations(ps, s.claudeRegs())
+	}
+	now := time.Now()
+	for _, pid := range pids {
+		p := ps[pid]
+		if externalKinds[p.name] != check.Kind || codexDaemonProcess(p) || slices.Contains(children[p.ppid], pid) {
+			continue
+		}
 		// A resumed session can run on a different terminal and directory.
 		launch := readLaunch(p.pid)
 		if launch == nil {
 			return true
 		}
-		external := &External{Kind: check.Kind, Cwd: cwds[pid], launch: launch}
-		s.locateExternal(external, p)
-		if external.Session == "" || external.Session == check.Session {
+		external := &External{Kind: check.Kind, Cwd: cwds[pid], launch: launch, reg: regs[pid],
+			Started: now.Add(-p.age), agySharedWorkspace: shared[cwds[pid]] > 1}
+		s.locateExternal(external, p, children[pid]...)
+		if external.Session == "" || external.Session == check.Session || external.agyCandidate {
 			return true
 		}
 	}

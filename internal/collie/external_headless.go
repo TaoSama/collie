@@ -135,20 +135,30 @@ func (m *headlessManager) stop(session string) bool {
 // agyPresenceLocked reports whether an interactive agy CLI currently holds the
 // per-conversation presence lock without creating a lock file.
 func (s *Server) agyPresenceLocked(id string) bool {
+	locked, _ := s.agyPresenceStatus(id)
+	return locked
+}
+
+func (s *Server) agyPresenceStatus(id string) (bool, error) {
 	if !conversationRe.MatchString(id) {
-		return false
+		return false, errors.New("invalid Antigravity session ID")
 	}
 	path := filepath.Join(s.agyCLIHome(), "presence", id+".lock")
 	f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, err
 	}
 	defer f.Close()
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return errors.Is(err, syscall.EWOULDBLOCK)
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return true, nil
+		}
+		return false, err
 	}
-	syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	return false
+	return false, syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 }
 
 // claudeConfigDirForPath extracts <configDir> from <configDir>/projects/<proj>/<id>.jsonl.
