@@ -1049,6 +1049,7 @@
   let navCur = typeof history.state?.collieIdx === "number" ? history.state.collieIdx : 0;
   let navHash = normHash(location.hash);
   const navTrail = new Map([[navCur, navHash]]);
+  const fileHistory = new Map();
   let booted = false;
   // Saved reading position per history entry (collieIdx) and per logical route.
   const scrollByIdx = new Map();
@@ -1176,11 +1177,15 @@
     });
   }, { capture: true, passive: true });
 
+  function discardForwardFiles() {
+    for (const idx of fileHistory.keys()) if (idx > navCur) fileHistory.delete(idx);
+  }
   function syncHistoryIndex() {
     if (typeof history.state?.collieIdx === "number") {
       navCur = history.state.collieIdx;
     } else {
       const prev = booted ? navHash : "";
+      discardForwardFiles();
       navCur = booted ? navCur + 1 : 0;
       for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
       history.replaceState({ ...(history.state || {}), collieIdx: navCur, ...(prev ? { colliePrev: prev } : {}) }, "");
@@ -1234,6 +1239,7 @@
     if (!(inboxOpen() && inboxCur)) delete st.inboxConv;
     if (!st.inboxConv || !inboxLark.opts().topicRoot) delete st.inboxTopic;
     const prev = navHash;
+    discardForwardFiles();
     history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
     navTrail.set(navCur, navHash);
   }
@@ -11414,6 +11420,7 @@
     }
     if (res.status === 404) return null;
     const data = json ? await res.json() : {};
+    if (res.status === 413) return oversizedHTML(path, machine);
     if (!res.ok) throw new Error(data.error || "打不开这个文件");
     const previewPath = /^\/preview\/[a-f0-9]{48}\/[^/\\?#]+\.html?$/i;
     if (typeof data.url !== "string" || !previewPath.test(data.url) || typeof data.path !== "string" ||
@@ -11423,6 +11430,7 @@
     const previewURL = new URL(data.url, new URL(r.url, location.href)).href;
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
   }
+  const oversizedHTML = (path, machine, size) => ({ kind: "html", path, machine, size, oversized: true });
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
   async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
@@ -11446,13 +11454,14 @@
       return res.ok && (kind === "text" || kind === "html") && /^[0-9a-f]{7}$/.test(version) ? { version } : null;
     }
     if (res.status === 404) return null;
+    if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
     if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || "打不开这个文件"); }
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     // A computer on an older Collie doesn't know as=thumb: ask it for the original.
     if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine }); }
     if (isHTML && size > FILE_HTML_MAX) {
       await res.body?.cancel();
-      throw new Error("HTML 文件超过 5 MB，无法预览");
+      return oversizedHTML(path, machine, size);
     }
     if (isHTML && kind !== "html") {
       await res.body?.cancel();
@@ -11522,7 +11531,7 @@
     } finally { ctl.abort(); }
   }
   let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
-  let fvCur = null, rvCur = null;
+  let fvCur = null, rvCur = null, fileImageZoom = null;
   const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
   function relativeFilePath(source, path) {
     const parts = source.split("/");
@@ -11669,6 +11678,8 @@
     const frame = document.createElement("iframe");
     frame.className = "fv-html-sandbox";
     frame.title = "HTML 报告";
+    const pane = body.id === "fv-body";
+    if (pane) frame.name = "collie-file-pane";
     cur.frame = frame;
     if (previewURL) {
       cur.report = frame;
@@ -11684,7 +11695,7 @@
       const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
       if (report) {
         cur.report = report;
-        report.srcdoc = text + (cur.version ? collieHTMLSelection.bridge(true) : "");
+        report.srcdoc = collieHTMLSelection.reportDocument(text, cur.version ? collieHTMLSelection.bridge(true, pane) : "");
       } else body.innerHTML = '<p class="fv-note">无法加载 HTML 阅读器</p>';
     }, { once: true });
     frame.src = "html-viewer.html";
@@ -11692,6 +11703,7 @@
   }
   async function openDeliveryPR(task, pr, fromHistory = false) {
     const body = $("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
     fvCur = null;
@@ -11717,10 +11729,11 @@
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
     }
   }
-  async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0 } = {}) {
+  async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
     const body = $("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
     quoteSelection.clear();
     fvCur = null;
     closeFeedbackMenu();
@@ -11731,10 +11744,15 @@
     body.classList.remove("is-code");
     const isHTML = HTML_EXT.test(path), initMachine = machine ?? fileContextMachine();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine) });
-    $("#fv-name").textContent = path.split("/").pop();
+    $("#fv-name").textContent = alt || baseFileName(path);
     $("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    showFilePane(path, fromHistory, { machine, origin, relative, inPane });
+    showFilePane(path, fromHistory, { machine, origin, relative, inPane, imageURL, alt });
+    if (imageURL) {
+      syncFileBar("fv", {});
+      showFileImage(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
+      return;
+    }
     const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : fileTries();
     let f = null;
     try {
@@ -11748,11 +11766,16 @@
     if (seq !== fileSeq) return;
     if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
-    $("#fv-path").textContent = where + f.path + " · " + fmtSize(f.size);
+    $("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
-    const canDl = f.size <= FILE_DL_MAX;
+    const canDl = f.size == null || f.size <= FILE_DL_MAX;
     const wHref = feedbackFileLink(path, f.machine || "", sameMachine);
     fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false, sameMachine };
+    if (f.oversized) {
+      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl });
+      body.innerHTML = '<p class="fv-note">HTML 文件超过 5 MB，无法预览。</p>';
+      return;
+    }
     if (isHTML) {
       const cur = fvCur, { text, version } = await readQuoteFile(f);
       if (seq !== fileSeq) return;
@@ -11764,9 +11787,8 @@
     }
     if (f.kind === "image") {
       syncFileBar("fv", { downloadable: canDl, wideHref: wHref });
-      const ext = path.split(".").pop().toLowerCase();
-      fileUrl = URL.createObjectURL(new Blob([f.blob], { type: IMG_TYPE[ext] || "image/" + ext }));
-      body.innerHTML = `<div class="fv-img"><img src="${fileUrl}" alt=""></div>`;
+      fileUrl = URL.createObjectURL(new Blob([f.blob], { type: imgMime(path) }));
+      showFileImage(fileUrl, baseFileName(path), imgMime(path) === "image/svg+xml");
       return;
     }
     if (f.kind !== "text") {
@@ -11828,10 +11850,15 @@
     if (seq !== wideSeq || view !== "file") return;
     if (!f) { body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
-    $("#rv-path").textContent = where + f.path + " · " + fmtSize(f.size);
+    $("#rv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
     if (wideFileUrl) URL.revokeObjectURL(wideFileUrl), wideFileUrl = "";
-    const canDl = f.size <= FILE_DL_MAX;
+    const canDl = f.size == null || f.size <= FILE_DL_MAX;
     rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
+    if (f.oversized) {
+      syncFileBar("rv", { langLabel: "HTML", downloadable: canDl });
+      body.innerHTML = '<p class="fv-note">HTML 文件超过 5 MB，无法预览。</p>';
+      return;
+    }
     if (isHTML) {
       const cur = rvCur, { text, version } = await readQuoteFile(f);
       if (seq !== wideSeq || view !== "file") return;
@@ -12015,6 +12042,7 @@
     }
     if (location.hash !== t.hash) {
       const path = $("#app").classList.contains("has-file") ? fvCur?.reqPath : "";
+      discardForwardFiles();
       history.pushState({ collieIdx: navCur + 1, colliePrev: navHash }, "", t.hash);
       keepFeedbackFile = !!path;
       try { route(); } finally { keepFeedbackFile = false; }
@@ -12386,7 +12414,7 @@
   const lbZoomBtn = $("#lb-zoom"), lbZoomPct = $("#lb-zoom-pct"), lbOpenLink = $("#lb-open"), lbDlLink = $("#lb-dl");
   const lbPrevBtn = $("#lb-prev"), lbNextBtn = $("#lb-next"), lbCloseBtn = $("#lb-close"), lbEditBtn = $("#lb-edit");
   let lbItems = [], lbIdx = 0, lbSeq = 0, lbTempUrl = "", lbCurMeta = null, lbEditRefocus = false;
-  let lbScale = 1, lbX = 0, lbY = 0, lbSavedScroll = null;
+  let lbSavedScroll = null;
   const lbTabProtected = new Set();
 
   let supportsDisplayTransition;
@@ -12460,72 +12488,6 @@
       else lbDlLink.removeAttribute("download");
     }
   }
-  function lbOrigin() {
-    const r = lbStage.getBoundingClientRect();
-    return {
-      x: r.left + lbImg.offsetLeft + lbImg.offsetWidth / 2,
-      y: r.top + lbImg.offsetTop + lbImg.offsetHeight / 2,
-    };
-  }
-  function clampLbPan() {
-    if (lbScale <= 1.005) { lbScale = 1; lbX = 0; lbY = 0; return; }
-    const st = lbStage.getBoundingClientRect();
-    const bw = lbImg.offsetWidth || 0, bh = lbImg.offsetHeight || 0;
-    const maxX = Math.max(0, (bw * lbScale - Math.min(bw, st.width)) / 2);
-    const maxY = Math.max(0, (bh * lbScale - Math.min(bh, st.height)) / 2);
-    lbX = Math.min(maxX, Math.max(-maxX, lbX));
-    lbY = Math.min(maxY, Math.max(-maxY, lbY));
-  }
-  function applyLbTransform(immediate = false) {
-    clampLbPan();
-    const zoomed = lbScale > 1.005;
-    lightbox.classList.toggle("is-zoomed", zoomed);
-    lightbox.classList.toggle("no-anim", immediate);
-    lbImg.style.transform = zoomed ? `translate3d(${lbX.toFixed(1)}px, ${lbY.toFixed(1)}px, 0) scale(${lbScale.toFixed(3)})` : "";
-    if (lbZoomBtn) {
-      lbZoomBtn.classList.toggle("zoomed", zoomed);
-      lbZoomBtn.setAttribute("aria-pressed", String(zoomed));
-      const label = zoomed ? "缩回适屏 (1x)" : "放大查看细节";
-      lbZoomBtn.title = label;
-      lbZoomBtn.setAttribute("aria-label", label);
-    }
-    if (lbZoomPct) {
-      lbZoomPct.textContent = !zoomed ? "1x" : (Math.abs(lbScale - Math.round(lbScale)) < 0.06 ? `${Math.round(lbScale)}x` : `${lbScale.toFixed(1)}x`);
-    }
-  }
-  function targetLbZoomScale() {
-    const bw = lbImg.offsetWidth || 0, nw = lbImg.naturalWidth || 0;
-    if (bw > 0 && nw > 0 && !lbImg.classList.contains("is-svg")) {
-      const ratio = nw / bw;
-      if (narrow()) return Math.max(2, Math.min(ratio > 1.2 ? ratio : 2.4, 3));
-      return ratio >= 1.35 ? Math.min(ratio, 4) : 2;
-    }
-    return 2;
-  }
-  function zoomLbTo(nextScale, clientX, clientY, immediate = false) {
-    const clamped = Math.min(6, Math.max(1, nextScale));
-    if (clamped <= 1.005) {
-      lbScale = 1; lbX = 0; lbY = 0;
-      applyLbTransform(immediate);
-      return;
-    }
-    const factor = clamped / lbScale;
-    let ox = 0, oy = 0;
-    if (typeof clientX === "number" && typeof clientY === "number") {
-      const c = lbOrigin();
-      ox = clientX - c.x;
-      oy = clientY - c.y;
-    }
-    lbX = ox - (ox - lbX) * factor;
-    lbY = oy - (oy - lbY) * factor;
-    lbScale = clamped;
-    applyLbTransform(immediate);
-  }
-  function toggleLbZoom(clientX, clientY) {
-    if (lbImg.hidden || lbZoomBtn?.disabled) return;
-    if (lbScale > 1.005) zoomLbTo(1);
-    else zoomLbTo(targetLbZoomScale(), clientX, clientY);
-  }
   const thumbItem = ({ dataset }) => ({ path: dataset.img, machine: dataset.imgMachine, alt: dataset.imgAlt || "" });
   function collectGallery(triggerEl, fallbackItem) {
     const message = triggerEl?.closest(".msg");
@@ -12565,14 +12527,17 @@
     return { items, index };
   }
   const lbHasSlide = (idx) => idx >= 0 && idx < lbItems.length;
-  const LB_EDGE_RESISTANCE = 0.23, LB_EDGE_TRAVEL = 48;
+  const lbZoom = lightbox && collieImageZoom.create({
+    root: lightbox, stage: lbStage, image: lbImg, button: lbZoomBtn, percent: lbZoomPct, narrow, singleClick: true,
+    canSwipe: () => lbItems.length > 1, canGo: (dir) => lbHasSlide(lbIdx + dir),
+    onSwipe: (dir) => showLbSlide(lbIdx + dir), onBackdrop: closeLightbox,
+  });
   async function showLbSlide(idx) {
     if (!lbHasSlide(idx)) return;
     lbIdx = idx;
     const item = lbItems[lbIdx], seq = ++lbSeq;
     releaseLbTempUrl();
-    lbScale = 1; lbX = 0; lbY = 0;
-    applyLbTransform(true);
+    lbZoom.reset(true);
     const multi = lbItems.length > 1;
     lbEditBtn.hidden = !item.edit;
     lbPrevBtn.hidden = !multi;
@@ -12733,8 +12698,6 @@
       }
     });
     let lbWheelX = 0, lbWheelLast = 0, lbWheelLock = 0;
-    const ptrs = new Map();
-    let gesture = null, lastTap = null;
     lightbox.addEventListener("close", () => {
       lightbox.returnValue = "";
       lightbox.removeAttribute("data-closing");
@@ -12745,9 +12708,8 @@
       lbImg.removeAttribute("src");
       lbImg.hidden = true;
       lbStatus.hidden = true;
-      lbScale = 1; lbX = 0; lbY = 0;
+      lbZoom.reset();
       lbWheelX = 0; lbWheelLast = 0; lbWheelLock = 0;
-      ptrs.clear(); gesture = null; lastTap = null;
       if (lbSavedScroll?.sc && lbSavedScroll.sc.scrollTop !== lbSavedScroll.top) {
         markProgrammaticScroll(120);
         lbSavedScroll.sc.scrollTop = lbSavedScroll.top;
@@ -12762,7 +12724,6 @@
       Object.assign(item, shown);
       showLbSlide(lbItems.indexOf(item));
     });
-    lbZoomBtn?.addEventListener("click", () => toggleLbZoom());
     lbOpenLink?.addEventListener("click", (ev) => {
       if (lbOpenLink.getAttribute("aria-disabled") === "true") { ev.preventDefault(); return; }
       if (lbTempUrl && lbOpenLink.href === lbTempUrl) lbTabProtected.add(lbTempUrl);
@@ -12776,9 +12737,7 @@
       if (!lightbox.open || lightbox.hasAttribute("data-closing") || window.collieImageEditor?.isOpen() || ev.metaKey || ev.ctrlKey || ev.altKey) return;
       if (ev.key === "ArrowLeft" && lbItems.length > 1) { ev.preventDefault(); showLbSlide(lbIdx - 1); }
       else if (ev.key === "ArrowRight" && lbItems.length > 1) { ev.preventDefault(); showLbSlide(lbIdx + 1); }
-      else if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); if (!lbImg.hidden) zoomLbTo(lbScale * 1.35); }
-      else if (ev.key === "-") { ev.preventDefault(); if (!lbImg.hidden) zoomLbTo(lbScale / 1.35); }
-      else if (ev.key === "0") { ev.preventDefault(); zoomLbTo(1); }
+      else lbZoom.key(ev);
     });
     lightbox.addEventListener("wheel", (ev) => {
       if (lbImg.hidden || lbZoomBtn?.disabled) return;
@@ -12786,7 +12745,7 @@
       const now = performance.now();
       const dx = ev.deltaMode === 1 ? ev.deltaX * 16 : ev.deltaX;
       const dy = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
-      if (!ev.ctrlKey && lbScale <= 1.005) {
+      if (!ev.ctrlKey && lbZoom.scale <= 1.005) {
         if (now < lbWheelLock) return;
         if (lbItems.length > 1 && Math.abs(dx) > Math.abs(dy)) {
           if (now - lbWheelLast > 160) lbWheelX = 0;
@@ -12801,151 +12760,10 @@
           return;
         }
       }
-      if (!dy) return;
-      const factor = Math.exp(-dy * (ev.ctrlKey ? 0.008 : 0.0022));
-      zoomLbTo(lbScale * factor, ev.clientX, ev.clientY, true);
+      lbZoom.wheel(ev, dy);
     }, { passive: false });
 
-    // Pointer gestures on stage: backdrop light-dismiss, click/double-tap zoom, 1-finger pan, 2-finger pinch & 1x swipe.
-    const captureLbPointer = (ev) => {
-      try {
-        lbStage.setPointerCapture(ev.pointerId);
-        return true;
-      } catch (err) {
-        endPtr(ev, true);
-        if (err.name !== "NotFoundError") throw err;
-        return false;
-      }
-    };
-    const startPinch = () => {
-      if (gesture?.swiping) applyLbTransform(true);
-      const [a, b] = [...ptrs.values()];
-      const c = lbOrigin();
-      const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
-      gesture = {
-        kind: "pinch", moved: true,
-        dist: Math.hypot(b.x - a.x, b.y - a.y) || 1,
-        scale0: lbScale,
-        ux: (midX - c.x - lbX) / lbScale,
-        uy: (midY - c.y - lbY) / lbScale,
-      };
-      lastTap = null;
-      lightbox.classList.add("is-dragging");
-    };
-    lbStage.addEventListener("pointerdown", (ev) => {
-      if (ev.button !== 0 && ev.pointerType === "mouse") return;
-      ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (ptrs.size === 2) { startPinch(); return; }
-      if (ptrs.size > 2) return;
-      gesture = {
-        kind: "single", pointerId: ev.pointerId, pointerType: ev.pointerType,
-        startX: ev.clientX, startY: ev.clientY,
-        panX0: lbX, panY0: lbY, zoomed0: lbScale > 1.005,
-        target: ev.target, moved: false, swiping: false,
-      };
-      if (gesture.zoomed0 && ev.target === lbImg) captureLbPointer(ev);
-    });
-    lbStage.addEventListener("pointermove", (ev) => {
-      if (!ptrs.has(ev.pointerId)) return;
-      ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (ptrs.size === 2 && gesture?.kind === "pinch" && !lbImg.hidden) {
-        const [a, b] = [...ptrs.values()];
-        const dist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
-        const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
-        const nextScale = Math.min(6, Math.max(1, gesture.scale0 * (dist / gesture.dist)));
-        if (nextScale <= 1.005) {
-          lbScale = 1; lbX = 0; lbY = 0;
-        } else {
-          const c = lbOrigin();
-          lbScale = nextScale;
-          lbX = (midX - c.x) - gesture.ux * lbScale;
-          lbY = (midY - c.y) - gesture.uy * lbScale;
-        }
-        applyLbTransform(true);
-        return;
-      }
-      if (!gesture || gesture.kind !== "single" || gesture.pointerId !== ev.pointerId) return;
-      const dx = ev.clientX - gesture.startX, dy = ev.clientY - gesture.startY;
-      if (!gesture.moved && Math.hypot(dx, dy) > 5) {
-        gesture.moved = true;
-        lastTap = null;
-        if (gesture.zoomed0) {
-          lightbox.classList.add("is-dragging");
-        } else if (lbItems.length > 1 && Math.abs(dx) > Math.abs(dy)) {
-          if (!captureLbPointer(ev)) return;
-          gesture.swiping = true;
-          lightbox.classList.add("no-anim");
-        }
-      }
-      if (!gesture.moved) return;
-      if (gesture.zoomed0) {
-        lbX = gesture.panX0 + dx;
-        lbY = gesture.panY0 + dy;
-        applyLbTransform(true);
-      } else if (gesture.swiping && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-        const offset = lbHasSlide(lbIdx + (dx < 0 ? 1 : -1))
-          ? dx : Math.sign(dx) * Math.min(Math.abs(dx) * LB_EDGE_RESISTANCE, LB_EDGE_TRAVEL);
-        lbImg.style.transform = `translate3d(${offset.toFixed(1)}px, 0, 0)`;
-      }
-    });
-    const endPtr = (ev, cancelled = false) => {
-      ptrs.delete(ev.pointerId);
-      if (ptrs.size === 0) lightbox.classList.remove("is-dragging");
-      if (!gesture) return;
-      if (cancelled) {
-        if (!ptrs.size) {
-          gesture = null;
-          applyLbTransform(false);
-        }
-        return;
-      }
-      if (gesture.kind === "pinch") {
-        if (ptrs.size === 1 && lbScale > 1.005) {
-          const [[id, p]] = [...ptrs.entries()];
-          gesture = {
-            kind: "single", pointerId: id, pointerType: ev.pointerType,
-            startX: p.x, startY: p.y, panX0: lbX, panY0: lbY, zoomed0: true,
-            target: lbImg, moved: true, swiping: false,
-          };
-        } else if (ptrs.size === 0) {
-          gesture = null;
-        }
-        return;
-      }
-      if (gesture.kind === "single" && gesture.pointerId === ev.pointerId) {
-        const g = gesture;
-        gesture = null;
-        const dx = ev.clientX - g.startX, dy = ev.clientY - g.startY;
-        if (!g.moved) {
-          if (g.target === lbImg && !lbImg.hidden) {
-            if (g.pointerType === "mouse") {
-              toggleLbZoom(ev.clientX, ev.clientY);
-            } else {
-              const now = performance.now();
-              if (lastTap && now - lastTap.t < 320 && Math.hypot(ev.clientX - lastTap.x, ev.clientY - lastTap.y) < 36) {
-                lastTap = null;
-                toggleLbZoom(ev.clientX, ev.clientY);
-              } else {
-                lastTap = { t: now, x: ev.clientX, y: ev.clientY };
-              }
-            }
-          } else if (g.target === lbStage && ev.target === lbStage) {
-            lastTap = null;
-            closeLightbox();
-          }
-        } else if (g.swiping) {
-          const next = lbIdx + (dx < 0 ? 1 : -1);
-          if (lbHasSlide(next) && Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4) showLbSlide(next);
-          else applyLbTransform(false);
-        }
-      }
-    };
-    lbStage.addEventListener("pointerup", (ev) => endPtr(ev, false));
-    lbStage.addEventListener("pointercancel", (ev) => endPtr(ev, true));
-    lbStage.addEventListener("lostpointercapture", (ev) => {
-      // A touch starts captured by the image. Ignore the loss when the stage takes over.
-      if (ev.target === lbStage && ptrs.has(ev.pointerId)) endPtr(ev, true);
-    });
+
   }
 
   document.addEventListener("click", (e) => {
@@ -12958,6 +12776,10 @@
     const t = e.target.closest(".thumb[data-img]");
     if (t) {
       e.preventDefault();
+      if (t.closest("#fv-body")) {
+        openReaderLink(t.dataset.img, t.dataset.imgMachine);
+        return;
+      }
       const { items, index } = collectGallery(t, thumbItem(t));
       openLightbox(items, index);
       return;
@@ -12965,6 +12787,10 @@
     const mb = e.target.closest(".md-img-btn[data-img-url]");
     if (mb) {
       e.preventDefault();
+      if (mb.closest("#fv-body")) {
+        openReaderLink(mb.dataset.imgUrl, undefined, { imageURL: mb.dataset.imgUrl, alt: mb.dataset.imgAlt });
+        return;
+      }
       const { items, index } = collectGallery(mb, { url: mb.dataset.imgUrl, alt: mb.dataset.imgAlt || "" });
       openLightbox(items, index);
       return;
@@ -12979,15 +12805,14 @@
         if (wide) {
           captureViewScroll();
           location.hash = wideFileHash(path, source.machine, wideFeedback.from ? wideFeedback : null, true);
-        } else {
-          history.replaceState({ ...history.state, file: {
-            ...fileEntry, machine: source.machine, scrollTop: $("#fv-body").scrollTop,
-          } }, "");
-          openFile(path, false, { machine: source.machine, origin: feedbackOrigin, relative: true });
-        }
+        } else openReaderLink(path, source.machine);
         return;
       }
       const path = a.dataset.path || "";
+      if (a.closest("#fv-body")) {
+        openReaderLink(path, fvCur?.machine);
+        return;
+      }
       if (IMG_EXT.test(path)) {
         const { items, index } = collectGallery(a, { path });
         openLightbox(items, index);
@@ -13011,6 +12836,10 @@
       const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
       if (u) {
         e.preventDefault();
+        if (rawImg.closest("#fv-body")) {
+          openReaderLink(u, undefined, { imageURL: u, alt: rawImg.alt });
+          return;
+        }
         const { items, index } = collectGallery(rawImg, { url: u, alt: rawImg.getAttribute("alt") || "" });
         openLightbox(items, index);
       }
@@ -13024,18 +12853,19 @@
   const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask, imageURL, alt } = {}) {
     clearTimeout(paneTimer);
     const previous = $("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
-    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, start };
+    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, imageURL, alt, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else layerStep({ file: fileEntry });
       fileIdx = navCur; fileShut = -1;
     }
+    fileHistory.set(navCur, start);
     if (!roomFor("file", 360)) dismissRun();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
@@ -13045,21 +12875,32 @@
   function closeFilePane() {
     $("#app").classList.remove("has-file");
     fileSeq++;
+    fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
-    $("#fv-body > .fv-html-sandbox")?.remove();
+    $("#fv-body > :is(.fv-html-sandbox, .fv-img)")?.remove();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {
       pane.hidden = true;
       if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     }, 360);
   }
+  function stepFileHistory(steps) {
+    // history.go also counts a report iframe's own navigation. Traverse
+    // by the app's entry when the browser exposes the Navigation API.
+    const nav = window.navigation, current = nav?.currentEntry;
+    const target = current && nav.entries()[current.index + steps];
+    if (target) {
+      nav.traverseTo(target.key).finished.catch((err) => {
+        if (err.name !== "AbortError") console.warn("切换文件：", err);
+      });
+    } else history.go(steps);
+  }
   // The back button and system gesture step through linked files. Close and
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
     if (history.state?.file && navCur === fileIdx) {
-      if (back) history.back();
-      else history.go(fileEntry.start - navCur - 1);
+      stepFileHistory(back ? -1 : fileEntry.start - navCur - 1);
       return;
     }
     closeFilePane();
@@ -13080,12 +12921,65 @@
     }
     const open = $("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
-    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || fileEntry.deliveryTask !== f.deliveryTask || (f.scrollTop != null && navCur !== fileIdx)) {
+    const stepped = navCur !== fileIdx && (f.scrollTop != null || fileHistory.has(navCur));
+    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || fileEntry.deliveryTask !== f.deliveryTask || stepped) {
       fileIdx = navCur;
       if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
       else openFile(f.path, true, f);
     }
   }
+  function openReaderLink(path, machine, image = {}) {
+    history.replaceState({ ...history.state, file: {
+      ...fileEntry, machine: fvCur?.machine ?? fileEntry.machine, scrollTop: $("#fv-body").scrollTop,
+    } }, "");
+    openFile(path, false, { machine, origin: feedbackOrigin, relative: true, ...image });
+  }
+  const canSwipeFile = (direction) => {
+    const start = history.state?.file?.start;
+    return (direction === -1 || direction === 1) && start != null && navCur === fileIdx &&
+      $("#app").classList.contains("has-file") && fileHistory.get(navCur + direction) === start;
+  };
+  function swipeFile(direction) {
+    if (canSwipeFile(direction)) stepFileHistory(direction);
+  }
+  collieHTMLSelection.bindSwipe(pane, canSwipeFile, swipeFile, (target, event) =>
+    Boolean(target.closest("button, .fv-grip, .fv-img.is-zoomed") ||
+      (event.type === "touchstart" && target.closest(".fv-img-stage"))));
+  addEventListener("message", (e) => {
+    if (e.origin !== "null" || !fvCur?.report || e.source !== fvCur.report.contentWindow ||
+        !$("#app").classList.contains("has-file")) return;
+    if (e.data?.type === "collie-file-swipe") swipeFile(e.data.direction);
+    if (e.data?.type === "collie-file-image" && fvCur.scopedHTML) {
+      const url = collieHTMLSelection.scopedImage(e.data.url, fvCur.frame.src);
+      if (url) openReaderLink(baseFileName(url.href), undefined, { imageURL: url.href });
+    }
+  });
+
+  function showFileImage(url, alt, svg = false) {
+    const body = $("#fv-body");
+    body.innerHTML = `<div class="fv-img">
+      <div class="fv-img-stage" tabindex="0" aria-label="图片预览"><img alt="${esc(alt)}" draggable="false"></div>
+      <button type="button" class="btn small fv-zoom" aria-pressed="false"><span>1x</span></button>
+    </div>`;
+    const root = $(".fv-img", body), stage = $(".fv-img-stage", root), image = $("img", stage), button = $(".fv-zoom", root);
+    image.classList.toggle("is-svg", svg);
+    image.src = url;
+    fileImageZoom = collieImageZoom.create({ root, stage, image, button, percent: $("span", button), narrow,
+      canSwipe: () => canSwipeFile(-1) || canSwipeFile(1), canGo: canSwipeFile, onSwipe: swipeFile });
+    fileImageZoom.render();
+    stage.addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey && Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      ev.preventDefault();
+      fileImageZoom.wheel(ev, ev.deltaY * (ev.deltaMode === 1 ? 16 : 1));
+    }, { passive: false });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey ||
+        e.target.closest("input, textarea, select, [contenteditable], dialog[open]") ||
+        (!pane.contains(e.target) && e.target !== document.body) || !$("#app").classList.contains("has-file") ||
+        !$(".fv-img", pane) || $("dialog[open]")) return;
+    fileImageZoom.key(e);
+  });
   pane.addEventListener("click", (e) => {
     const button = e.target.closest("[data-fv-close]");
     if (button) dismissFile(button.classList.contains("fv-back"));

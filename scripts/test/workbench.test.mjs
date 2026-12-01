@@ -134,7 +134,7 @@ test("returning from a workbench module pops its parent route or replaces the de
   assert.ok(start > 0 && end > start, "expected routing helpers in web/app.js");
   // Extract only the history helpers we need.
   const normBlock = src.slice(start, src.indexOf("let booted = false;") + "let booted = false;".length);
-  const helperBlock = src.slice(src.indexOf("function syncHistoryIndex()"), end);
+  const helperBlock = src.slice(src.indexOf("function discardForwardFiles()"), end);
 
   function createHarness(initialEntries, initialPos, bootedInit = true) {
     const entries = initialEntries.map((e) => ({ hash: e.hash, state: e.state ? { ...e.state } : null }));

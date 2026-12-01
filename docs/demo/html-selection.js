@@ -52,7 +52,135 @@
     document.addEventListener("scroll", report, { capture: true, passive: true });
   }
 
-  const bridge = (singleFile) => `<script>(${reportSelection.toString()})(${MAX}, ${singleFile});<\/script>`;
+  function bindSwipe(root, canGo, navigate, blocked = () => false) {
+    const threshold = 52;
+    const direction = (dx) => dx < 0 ? 1 : -1;
+    const horizontal = (dx, dy) => Math.abs(dx) > Math.abs(dy) * 1.4;
+    function canScroll(target, dx) {
+      for (let el = target; el; el = el.parentElement) {
+        if (el.tagName === "IFRAME") return true;
+        const width = el.scrollWidth - el.clientWidth;
+        const style = getComputedStyle(el);
+        if (width > 1 && (el === document.scrollingElement || /^(auto|scroll)$/.test(style.overflowX))) {
+          const left = style.direction === "rtl" ? -width : 0;
+          const right = style.direction === "rtl" ? 0 : width;
+          if (dx > 0 ? el.scrollLeft > left + 1 : el.scrollLeft < right - 1) return true;
+        }
+        if (el === root) break;
+      }
+      return false;
+    }
+
+    let touch;
+    root.addEventListener("touchstart", (ev) => {
+      if (ev.touches.length !== 1 || blocked(ev.target, ev)) { touch = null; return; }
+      const { clientX: x, clientY: y } = ev.touches[0];
+      touch = { x, y, dir: 0 };
+    }, { passive: true });
+    root.addEventListener("touchmove", (ev) => {
+      if (!touch) return;
+      const dx = ev.touches[0].clientX - touch.x, dy = ev.touches[0].clientY - touch.y;
+      if (!touch.dir) {
+        if (Math.hypot(dx, dy) < 8) return;
+        const dir = direction(dx);
+        if (!ev.cancelable || !horizontal(dx, dy) || canScroll(ev.target, dx) || !canGo(dir)) { touch = null; return; }
+        touch.dir = dir;
+      }
+      if (ev.cancelable) ev.preventDefault();
+    }, { passive: false });
+    root.addEventListener("touchend", (ev) => {
+      const swipe = touch;
+      touch = null;
+      if (!swipe?.dir) return;
+      const dx = ev.changedTouches[0].clientX - swipe.x, dy = ev.changedTouches[0].clientY - swipe.y;
+      if (direction(dx) === swipe.dir && Math.abs(dx) > threshold && horizontal(dx, dy)) navigate(swipe.dir);
+    });
+    root.addEventListener("touchcancel", () => { touch = null; });
+
+    let wheelAt = -Infinity, wheelX = 0, wheelClaimed = null;
+    root.addEventListener("wheel", (ev) => {
+      const dx = ev.deltaX * (ev.deltaMode === 1 ? 16 : 1);
+      const dy = ev.deltaY * (ev.deltaMode === 1 ? 16 : 1);
+      if (!horizontal(dx, dy) || ev.ctrlKey) return;
+      const now = performance.now();
+      if (now - wheelAt > 160) { wheelX = 0; wheelClaimed = null; }
+      wheelAt = now;
+      if (wheelClaimed === null) {
+        wheelClaimed = !ev.defaultPrevented &&
+          !blocked(ev.target, ev) && !canScroll(ev.target, -dx) && canGo(direction(-dx));
+      }
+      if (!wheelClaimed) return;
+      ev.preventDefault();
+      if (!Number.isFinite(wheelX)) return;
+      wheelX += dx;
+      if (Math.abs(wheelX) > threshold) {
+        navigate(direction(-wheelX));
+        wheelX = NaN;
+      }
+    }, { passive: false });
+  }
+
+  function scopedImage(raw, source) {
+    const scope = new URL(source);
+    const prefix = scope.pathname.split("/", 3).join("/") + "/";
+    if (!prefix.startsWith("/preview/") || typeof raw !== "string") return null;
+    let url;
+    try { url = new URL(raw, scope); }
+    catch (err) { if (!(err instanceof TypeError)) throw err; return null; }
+    return url.origin === scope.origin && url.pathname.startsWith(prefix) &&
+      /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(url.pathname) ? url : null;
+  }
+
+  function reportInteractions(bind, resolveImage, singleFile) {
+    const target = singleFile ? parent.parent : parent;
+    bind(document, () => true, (direction) => target.postMessage({ type: "collie-file-swipe", direction }, "*"));
+    if (singleFile) return;
+    document.addEventListener("click", (e) => {
+      if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const link = e.target.closest("a[href]:not([download])");
+      if (!(link instanceof HTMLAnchorElement)) return;
+      const url = resolveImage(link.href, document.baseURI);
+      if (!url) return;
+      e.preventDefault();
+      target.postMessage({ type: "collie-file-image", url: url.href }, "*");
+    });
+  }
+
+  function prepareSandbox() {
+    // An opaque document cannot use service workers. Older self-contained
+    // reports expect reading the unavailable API to return undefined.
+    try { void navigator.serviceWorker; }
+    catch (err) {
+      if (err.name !== "SecurityError") throw err;
+      Object.defineProperty(navigator, "serviceWorker", { value: undefined });
+    }
+    // srcdoc inherits a base for resources but has an about: URL. Use
+    // the inherited base for URL resolution and keep fragment history local.
+    const srcdoc = "about:srcdoc";
+    if (location.href === srcdoc || location.href.startsWith(srcdoc + "#")) {
+      for (const method of ["replaceState", "pushState"]) {
+        const update = history[method].bind(history);
+        history[method] = (state, title, url) => update(state, title,
+          typeof url === "string" && url.startsWith("#") ? srcdoc + url : url);
+      }
+      window.URL = new Proxy(URL, {
+        construct(target, args, newTarget) {
+          if (typeof args[1] === "string" && (args[1] === srcdoc || args[1].startsWith(srcdoc + "#"))) args[1] = document.baseURI;
+          return Reflect.construct(target, args, newTarget);
+        },
+      });
+    }
+  }
+
+  function reportDocument(source, selection = "") {
+    const boot = `<script>(${prepareSandbox.toString()})();<\/script>`;
+    const doctype = source.match(/^\s*(?:<!--[\s\S]*?-->\s*)*<!doctype[^>]*>/i)?.[0].length || 0;
+    return source.slice(0, doctype) + boot + source.slice(doctype) + selection;
+  }
+
+  const bridge = (singleFile, pane) => `<script>(${reportSelection.toString()})(${MAX}, ${singleFile});` +
+    (pane ? `(${reportInteractions.toString()})(${bindSwipe.toString()}, ${scopedImage.toString()}, ${singleFile});` : "") +
+    "<\/script>";
   const validSelection = (s) => s && typeof s.text === "string" && s.text.trim() && s.text.length <= MAX &&
     [s.left, s.top, s.right, s.bottom].every(Number.isFinite);
   const headingOf = (s) => typeof s.heading === "string" ? s.heading.slice(0, 180).replace(/[\r\n]+/g, " ") : "";
@@ -66,7 +194,16 @@
     const version = template.dataset.version;
     if (parent !== self) {
       addEventListener("message", (e) => {
-        if (e.source !== frame.contentWindow || e.origin !== "null" || e.data?.type !== "collie-file-selection") return;
+        if (e.source !== frame.contentWindow || e.origin !== "null") return;
+        if (e.data?.type === "collie-file-swipe" && (e.data.direction === -1 || e.data.direction === 1)) {
+          parent.postMessage({ type: "collie-file-swipe", direction: e.data.direction }, "*");
+          return;
+        }
+        if (e.data?.type === "collie-file-image" && typeof e.data.url === "string") {
+          parent.postMessage({ type: "collie-file-image", url: e.data.url }, "*");
+          return;
+        }
+        if (e.data?.type !== "collie-file-selection") return;
         const s = e.data.selection;
         if (s && !validSelection(s)) return;
         const heading = s ? headingOf(s) : "";
@@ -75,10 +212,10 @@
         parent.postMessage({ type: "collie-file-selection", selection }, "*");
       });
       parent.postMessage({ type: "collie-file-version", version }, "*");
-      frame.srcdoc = source + bridge(false);
-    }
+      frame.srcdoc = reportDocument(source, bridge(false, window.name === "collie-file-pane"));
+    } else frame.srcdoc = reportDocument(source);
     template.replaceWith(template.content);
   }
 
-  window.collieHTMLSelection = { bridge, headingOf, matchHTML, startScopedReader, validSelection };
+  window.collieHTMLSelection = { bindSwipe, bridge, headingOf, matchHTML, reportDocument, scopedImage, startScopedReader, validSelection };
 })();

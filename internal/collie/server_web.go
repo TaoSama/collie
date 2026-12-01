@@ -32,7 +32,7 @@ var shellFiles = []string{
 	"/vendor/katex/katex.min.js",
 	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/task-delivery.js", "/machines.js", "/diagnostics.js", "/machine-disk.js", "/ext.js", "/lark-bot-settings.js",
 	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-shell.js", "/workbench-views.js", "/workbench-today.js", "/workbench-triage.js", "/workbench-add.js", "/workbench-text.js", "/workbench-readouts.js", "/workbench-tools.js", "/workbench-messages.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
-	"/inbox-message.js", "/inbox-group-receipts.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-filters.js", "/inbox-history.js", "/inbox-read-progress.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
+	"/inbox-message.js", "/inbox-group-receipts.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-filters.js", "/inbox-history.js", "/inbox-read-progress.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/image-zoom.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
 	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 	"/workbench-today-data.js", "/workbench-today-status.js", "/workbench-today-status.css",
 }

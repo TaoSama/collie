@@ -23,6 +23,9 @@ const fixture = `<!doctype html>
 <button id="probe">Check isolation</button><output id="result"></output>
 <button id="leave" onclick="location.href = 'https://outside.invalid/preview-check'">Leave</button>
 <script>
+const localURL = new URL("./assets/data.json", location.href);
+history.replaceState(null, "", "#prototype");
+document.querySelector("h1").dataset.boot = String(!navigator.serviceWorker && localURL.pathname.endsWith("/assets/data.json"));
 document.querySelector("#probe").onclick = async () => {
   const denied = read => {
     try { return read() === ""; }
@@ -45,7 +48,7 @@ document.querySelector("#probe").onclick = async () => {
   };
   document.querySelector("#result").textContent = JSON.stringify(probe);
 };
-</script>`;
+</script><!-- ${" ".repeat(4_700_000)} -->`;
 
 async function setup(t) {
   const temp = await mkdtemp(join(tmpdir(), "collie-preview-"));
@@ -116,6 +119,7 @@ function watchPreview(page) {
 
 async function assertPrototype(frame) {
   await frame.locator("#module").filter({ hasText: "module: loaded JSON" }).waitFor();
+  assert.equal(await frame.locator("h1").getAttribute("data-boot"), "true");
   await frame.locator("#action").click();
   assert.equal(await frame.locator("#classic").textContent(), "classic clicked");
   assert.equal(await frame.locator("h1").evaluate(el => getComputedStyle(el).color), "rgb(1, 67, 120)");

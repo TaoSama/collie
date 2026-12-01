@@ -25,7 +25,7 @@ function viewer(options = {}) {
     feedbackFileLink: (path, machine) => ctx.wideFileHash(path, machine),
     drawFeedback() {}, initQuoteFile() {}, loadTargetDefault() {},
     readQuoteFile: async (f) => ({ text: f.blob ? await f.blob.text() : "", version: "" }),
-    collieHTMLSelection: { bridge: () => '<script>bridge</script>' },
+    collieHTMLSelection: { bridge: () => '<script>bridge</script>', reportDocument: (source, bridge) => source + bridge },
     state: { machines: [{ id: "other", online: true }] },
     URLSearchParams, AbortController, URL, IMG_FIXED: /$^/,
     window: {}, location: { href: "https://local.example/" },
@@ -154,12 +154,30 @@ test("legacy HTML fallback preserves the original bounded attachment reader", as
   assert.equal(await (await ctx.fetchFile(path, "")).blob.text(), html);
   for (const [options, error] of [
     [{ kind: "text" }, /暂不支持/],
-    [{ size: (5 << 20) + 1 }, /超过 5 MB/],
     [{ size: Buffer.byteLength(html) + 1 }, /读取不完整/],
   ]) {
     ctx.findReport = () => documentReport(options);
     await assert.rejects(ctx.fetchFile(path, ""), error);
   }
+});
+
+test("oversized HTML keeps a download route in both viewers", async () => {
+  const { ctx, nodes, requests } = viewer({
+    findReport: () => Response.json({ error: "too large" }, { status: 413 }),
+  });
+  await ctx.openFile(path);
+  assert.match(nodes.get("#fv-body").innerHTML, /超过 5 MB/);
+  assert.equal(nodes.get("#fv-dl").hidden, false);
+  assert.equal(nodes.get("#fv-body").frame, undefined);
+  ctx.view = "file";
+  await ctx.openWideFile(new URLSearchParams({ path }).toString());
+  assert.match(nodes.get("#rv-body").innerHTML, /超过 5 MB/);
+  assert.equal(nodes.get("#rv-dl").hidden, false);
+  assert.ok(requests.every(({ url }) => url.pathname === "/api/file/preview"));
+  ctx.findReport = () => new Response(null, { status: 413 });
+  assert.equal((await ctx.fetchFile(path, "", { singleHTML: true })).oversized, true);
+  ctx.findReport = () => documentReport({ size: (5 << 20) + 1 });
+  assert.equal((await ctx.fetchFile(path, "", { singleHTML: true })).oversized, true);
 });
 
 test("the preview API cannot choose an executable or foreign frame URL", async () => {

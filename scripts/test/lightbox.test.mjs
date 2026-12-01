@@ -9,6 +9,8 @@ const end = app.indexOf('  document.addEventListener("click", (e) => {\n    cons
 assert.ok(start >= 0 && end > start, "lightbox section");
 const thumbKeySource = app.match(/^  const thumbKey = .*;$/m);
 assert.ok(thumbKeySource, "thumbnail cache key");
+const zoomSource = readFileSync(new URL("../../web/image-zoom.js", import.meta.url), "utf8")
+  .replace("}, reset, render, key, wheel", "}, get x() { return x; }, get y() { return y; }, zoomTo, reset, render, key, wheel");
 const source = thumbKeySource[0] + "\n" + app.slice(start, end);
 
 function el(props = {}) {
@@ -91,8 +93,10 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     machineName: String,
   });
   ctx.HTMLDialogElement.prototype.closedBy = "any";
+  vm.runInContext(zoomSource, ctx);
+  ctx.collieImageZoom = ctx.window.collieImageZoom;
   vm.runInContext(
-    source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo, get state() { return { scale: lbScale, x: lbX, y: lbY, idx: lbIdx }; } };",
+    source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
     ctx,
   );
   const api = ctx.__lb;
@@ -334,4 +338,32 @@ test("losing stage capture cancels the swipe after inheriting capture from the i
   assert.equal(lb.lbImg.style.transform, "");
   assert.equal(lb.lightbox.classList.contains("no-anim"), false);
   assert.equal(lb.api.state.idx, 0);
+});
+
+test("reader zoom leaves single clicks at 1x and routes 1x swipes only", () => {
+  const root = el(), stage = el(), image = el({ offsetWidth: 300, offsetHeight: 200, naturalWidth: 900 });
+  const button = el(), percent = el(), moves = [];
+  const ctx = vm.createContext({ window: { matchMedia: () => ({ matches: true }) }, performance: { now: () => 1000 } });
+  vm.runInContext(zoomSource, ctx);
+  const zoom = ctx.window.collieImageZoom.create({ root, stage, image, button, percent, narrow: () => true,
+    canSwipe: () => true, canGo: () => true, onSwipe: (dir) => moves.push(dir) });
+  function drag(dx, dy) {
+    const mouse = { pointerId: 1, pointerType: "mouse", button: 0, target: image };
+    stage.emit("pointerdown", { ...mouse, clientX: 100, clientY: 100 });
+    if (dx || dy) stage.emit("pointermove", { ...mouse, clientX: 100 + dx, clientY: 100 + dy });
+    stage.emit("pointerup", { ...mouse, clientX: 100 + dx, clientY: 100 + dy });
+  }
+  drag(0, 0);
+  assert.equal(zoom.scale, 1);
+  drag(0, 0);
+  assert.equal(zoom.scale, 3);
+  drag(100, 0);
+  assert.ok(zoom.x > 0);
+  assert.deepEqual(moves, []);
+  button.emit("click");
+  assert.equal(percent.textContent, "1x");
+  drag(100, 85);
+  drag(100, 0);
+  drag(-100, 0);
+  assert.deepEqual(moves, [-1, 1]);
 });
