@@ -32,7 +32,7 @@ function fixture(ids = ["one", "two"]) {
     workbenchInbox: () => false,
     inboxOpen: () => context.view === "auto" && context.autoTab === "inbox",
     inboxList: { cancelRead: (id) => canceled.push(id), present: (data) => data, forOpen: (c) => c, seen: (id) => seen.push(id) },
-    inboxLark: { reset() {}, refreshTopic: () => Promise.resolve() },
+    inboxLark: { reset() {}, close() {}, refreshTopic: () => Promise.resolve() },
     resetInboxReads() {},
     scheduleInboxReads: () => progress.push(true),
     collieInboxLark: { isRoot: () => true },
@@ -41,13 +41,18 @@ function fixture(ids = ["one", "two"]) {
       const requests = path.endsWith("&preview=1") ? previews : reads;
       return new Promise((resolve, reject) => requests.push({ path, resolve, reject }));
     },
+    autoTimer: null, wbInboxSelectFirst: false, inboxSearchRequest: null,
+    inboxSearchTimer: null, clearInterval() {}, clearTimeout() {},
     $: (selector) => {
       if (selector === "#inbox-detail .lark-topic-feed") return messages?.classList.contains("lark-topic-feed") ? messages : null;
       if (selector === "#inbox-detail .conv-msgs") return messages;
       if (selector === "#inbox-detail [data-conv-jump-unread]") return unreadButton;
       if (selector === "#inbox-detail [data-conv-jump-bottom]") return bottomButton;
       if (selector === "#inbox-detail [data-conv-jump-mention]") return hasMention ? mentionButton : null;
-      if (selector === "#auto-body") return { addEventListener() {} };
+      if (selector === "#auto-body") return { addEventListener() {}, replaceChildren() {} };
+      if (selector === "#v-auto") return { append() {} };
+      if (selector === "#v-wb") return { classList: { remove() {} } };
+      if (selector === "#wb-messages" || selector === "#wb-main") return {};
       return null;
     },
     fetchAuto: async () => {},
@@ -79,9 +84,10 @@ function fixture(ids = ["one", "two"]) {
     section("  function engageInboxPreview(", "  const showGitHubInbox"),
     "function drawAuto(_r, _restore, fromPoll) { currentDetail(inboxCur, inboxDetail, inboxNeedTop, inboxNeedBottom, fromPoll, inboxPreview); }",
     section("  function openInboxConv(", "  function syncInboxConv("),
+    section("  function closeWorkbenchInbox(", "  // Warm the other tabs"),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, closeWorkbenchInbox, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, setUnread: (attrs) => Object.assign(inboxUnread, attrs), topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
@@ -257,8 +263,8 @@ test("forgetting an extension drops its selected detail and ignores a late reply
 });
 
 
-function messageList({ topic = false, top = 0, anchorTop = 2400, mentionTop = 3500 } = {}) {
-  const height = 4000, viewport = 600;
+function messageList({ topic = false, top = 0, anchorTop = 2400, mentionTop = 3500, height = 4000, hasAnchor = true } = {}) {
+  const viewport = 600;
   const scroller = {
     scrollHeight: height,
     clientHeight: viewport,
@@ -278,7 +284,8 @@ function messageList({ topic = false, top = 0, anchorTop = 2400, mentionTop = 35
   const mention = { getBoundingClientRect: () => ({ top: mentionTop - top, bottom: mentionTop - top + 100 }) };
   scroller.querySelector = (selector) => {
     if (selector === '[data-msg-id="mention"]') return mention;
-    if (selector === '[data-msg-id="sample"]' || (!topic && selector === "[data-unread-anchor]")) return anchor;
+    if (selector === '[data-msg-id="sample"]') return hasAnchor ? anchor : null;
+    if (!topic && selector === "[data-unread-anchor]") return anchor;
     return null;
   };
   return scroller;
@@ -349,6 +356,56 @@ test("jumping to latest stores an anchored return position scoped to the convers
   assert.equal(refreshed.scrollTop, 3400);
 
   f.openInboxConv("larkx:two");
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.hidden, true);
+});
+
+test("inbox does not jump to a missing anchor or keep a return in a one-screen conversation", async () => {
+  const f = fixture(["larkx:one"]);
+  f.openInboxConv("larkx:one");
+  f.showMessages(messageList({ top: 2360 }));
+  await f.jumpInboxBottom(f.bottomButton);
+  assert.equal(f.bottomButton.classList.contains("points-up"), true);
+
+  const shorter = messageList({ anchorTop: 4, height: 600 });
+  f.showMessages(shorter);
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.hidden, true);
+
+  const missing = messageList({ top: 3400, hasAnchor: false });
+  f.showMessages(messageList({ top: 3400 }));
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.classList.contains("points-up"), true);
+  f.showMessages(missing);
+  await f.jumpInboxBottom(f.bottomButton); // The DOM changed before visibility was refreshed.
+  assert.equal(missing.scrollTop, 3400);
+  assert.equal(f.bottomButton.hidden, true);
+  missing.scrollTop = 3340;
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.hidden, true);
+});
+
+test("inbox suppresses unread targets from stale DOM and clears returns when leaving workbench", async () => {
+  const f = fixture(["larkx:one"]);
+  f.convs[0].unread = 3;
+  f.openInboxConv("larkx:one");
+  const msgs = messageList({ top: 2450, mentionTop: 1500 });
+  f.showMessages(msgs);
+  await f.jumpInboxBottom(f.bottomButton);
+  f.showMention("mention");
+  f.syncConvJumps();
+  assert.equal(f.mentionButton.hidden, false);
+  f.setUnread({ count: 0 });
+  f.syncConvJumps();
+  assert.equal(f.mentionButton.hidden, true);
+  assert.equal(f.unreadButton.hidden, true);
+  f.setUnread({ count: 3, conv: "larkx:other" });
+  f.syncConvJumps();
+  assert.equal(f.mentionButton.hidden, true);
+  assert.equal(f.unreadButton.hidden, true);
+
+  assert.equal(f.bottomButton.classList.contains("points-up"), true);
+  f.closeWorkbenchInbox();
   f.syncConvJumps();
   assert.equal(f.bottomButton.hidden, true);
 });

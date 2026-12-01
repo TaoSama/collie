@@ -1526,7 +1526,7 @@
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
   const ICON_PIN = collieIcons.svg("pin");
   let pendingOpen = false, pendingBarSig = "", pendingListSig = "", flashEntry = { id: "", until: 0 }, jumpSeq = 0;
-  let superJumpBack = null;
+  let superJumpBack = null, superJumping = null;
   const SUPER_JUMP_DIST = 160;
 
   function scrollToAsync(sc, top, behavior = "smooth") {
@@ -1547,29 +1547,44 @@
       tid = setTimeout(done, 120);
     });
   }
-  function superJumpStage(sc) {
+  function superJumpBackTop(sc) {
+    if (!superJumpBack) return null;
+    const anchor = collieAnchorElement(superJumpBack);
+    if (!anchor) {
+      superJumpBack = null;
+      return null;
+    }
+    const top = Math.max(0, collieAnchorTop(sc, superJumpBack, anchor));
+    return top < sc.scrollHeight - sc.clientHeight - 4 ? top : null;
+  }
+  function superJumpStage(sc, backTop) {
     if (superRead.stage() === "unread") return "unread";
-    if (superJumpBack && superAtBottom(sc) && collieAnchorTop(sc, superJumpBack) < sc.scrollTop - 4) return "return";
+    if (backTop !== null && superAtBottom(sc) && backTop < sc.scrollTop - 4) return "return";
     return "bottom";
+  }
+  function superJumpPointsUp(sc, stage) {
+    if (stage === "return") return true;
+    if (stage !== "unread") return false;
+    const divider = $("#super-unread-separator");
+    return !divider || divider.getBoundingClientRect().top < sc.getBoundingClientRect().top + 16;
   }
   function updateSuperJump() {
     const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
     if (!btn || !sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    const stage = superJumpStage(sc);
+    const backTop = superJumpBackTop(sc);
+    const stage = superJumping?.stage || superJumpStage(sc, backTop);
     const unread = superRead.unread;
     const label = stage === "unread" ? "跳到未读起点" : stage === "return" ? "返回上次阅读位置" : "跳到最新消息";
-    const divider = stage === "unread" && $("#super-unread-separator");
     btn.dataset.stage = stage;
-    btn.classList.toggle("points-up", stage === "return" ||
-      (stage === "unread" && (divider ? divider.getBoundingClientRect().top < sc.getBoundingClientRect().top + 16 : sc.scrollTop > 0)));
+    btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
     btn.title = label;
     btn.setAttribute("aria-label", unread ? `${label}，${unread} 条未读` : label);
     const badge = $("#super-unread-count");
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
     const show = view === "collie" && !pendingOpen &&
-      (unread > 0 || stage === "return" || dist > SUPER_JUMP_DIST || (superJumpBack && dist > 4));
+      (superJumping || unread > 0 || stage === "return" || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
@@ -3008,6 +3023,7 @@
         runs.folded.delete(read.first_unread);
       }
       if (holdRestore?.anchorId) runs.folded.delete(holdRestore.anchorId);
+      if (superJumpBack?.anchorId) runs.folded.delete(superJumpBack.anchorId);
       const pinIds = new Set(activePinned().map((p) => p.id));
       const replyOpts = replyOptsIn(allEntries);
       drawn = { allEntries, pinIds, replyOpts };
@@ -3176,7 +3192,7 @@
   $("#super-thread")._loadMore = () => !olderFailedBefore && canLoadOlder() && loadOlder();
   {
     const sc = $("#super-thread")?.parentElement;
-    let userScrollUntil = 0, jumping = false;
+    let userScrollUntil = 0;
     const manualScroll = () => {
       activeCollieRestore = null;
       readPlacement++;
@@ -3200,15 +3216,16 @@
     });
     addEventListener("resize", updateSuperJump);
     $("#super-jump")?.addEventListener("click", async () => {
-      if (!sc || jumping) return;
-      const stage = superJumpStage(sc);
+      if (!sc || superJumping) return;
+      const backTop = superJumpBackTop(sc);
+      const stage = superJumpStage(sc, backTop);
       const seq = ++jumpSeq, placement = ++readPlacement;
       userScrollUntil = 0;
       activeCollieRestore = null;
       cancelAnimationFrame(superScrollRAF);
       const current = () => view === "collie" && seq === jumpSeq && placement === readPlacement;
       const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
-      jumping = true;
+      superJumping = { stage, pointsUp: superJumpPointsUp(sc, stage) };
       try {
         if (stage === "unread") {
           const id = superRead.read.first_unread;
@@ -3224,9 +3241,9 @@
           }
         } else if (stage === "return") {
           markProgrammaticScroll();
-          await scrollToAsync(sc, collieAnchorTop(sc, superJumpBack), smooth ? "smooth" : "auto");
+          await scrollToAsync(sc, backTop, smooth ? "smooth" : "auto");
         } else {
-          if (!superAtBottom(sc)) superJumpBack = { ...captureCollieAnchor(sc, true), scrollTop: sc.scrollTop };
+          if (!superAtBottom(sc)) superJumpBack = captureCollieAnchor(sc, true);
           if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
             sc.scrollTop = sc.scrollHeight - sc.clientHeight * 1.8;
           }
@@ -3239,7 +3256,7 @@
         }
         if (current()) captureViewScroll("collie", null, navCur);
       } finally {
-        jumping = false;
+        superJumping = null;
         updateSuperJump();
       }
     });
@@ -4409,13 +4426,23 @@
     (card?.querySelector(control) || card?.querySelector(".lark-topic-body") || $("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
     inboxTopicFocus = null;
   }
+  function inboxJumpBackTop(msgs) {
+    if (!inboxJumpBack) return null;
+    const anchor = inboxMessageAnchor(msgs, inboxJumpBack);
+    if (!anchor) {
+      inboxJumpBack = null;
+      return null;
+    }
+    const top = Math.max(0, inboxMessageTop(msgs, inboxJumpBack, anchor));
+    return top < msgs.scrollHeight - msgs.clientHeight - inboxTailSize(msgs) - 4 ? top : null;
+  }
   function syncConvJumps() {
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs) return;
     const unread = $("#inbox-detail [data-conv-jump-unread]");
     const mention = $("#inbox-detail [data-conv-jump-mention]");
     const bottom = $("#inbox-detail [data-conv-jump-bottom]");
-    const u = inboxUnread;
+    const u = inboxUnread?.conv === inboxCur && inboxUnread.count > 0 ? inboxUnread : null;
     const box = msgs.getBoundingClientRect();
     const direction = (anchor) => {
       if (!anchor) return "";
@@ -4424,7 +4451,7 @@
     };
     const at = mention && u?.mentionId && msgs.querySelector(`[data-msg-id="${CSS.escape(u.mentionId)}"]`);
     const mentionDir = mention && (u?.mentionMore ? "up" : direction(at));
-    const unreadDir = unread && !mentionDir && direction(msgs.querySelector("[data-unread-anchor]"));
+    const unreadDir = unread && u && !mentionDir && direction(msgs.querySelector("[data-unread-anchor]"));
     if (mention) {
       mention.hidden = !mentionDir;
       mention.classList.toggle("below", mentionDir === "down");
@@ -4436,23 +4463,28 @@
     if (bottom) {
       const distance = inboxBottomDistance(msgs) - inboxTailSize(msgs);
       const animating = inboxJumping.has(msgs);
-      const back = animating ? inboxJumping.get(msgs)
-        : distance <= 4 && inboxJumpBack && inboxMessageTop(msgs, inboxJumpBack) < msgs.scrollTop - 4;
+      const backTop = inboxJumpBackTop(msgs);
+      const back = animating ? inboxJumping.get(msgs) : distance <= 4 && backTop !== null && backTop < msgs.scrollTop - 4;
       bottom.classList.toggle("points-up", !!back);
       bottom.title = back ? "返回上次阅读位置" : "跳到最新消息";
       bottom.setAttribute("aria-label", bottom.title);
-      bottom.hidden = !animating && !back && distance <= (inboxJumpBack ? 4 : 72);
+      bottom.hidden = !animating && !back && distance <= (backTop !== null ? 4 : 72);
     }
   }
   async function jumpInboxBottom(button) {
     const msgs = $("#inbox-detail .conv-msgs");
     if (!msgs || inboxJumping.has(msgs)) return;
     const returning = button.classList.contains("points-up");
+    const backTop = returning ? inboxJumpBackTop(msgs) : null;
+    if (returning && (backTop === null || backTop >= msgs.scrollTop - 4)) {
+      syncConvJumps();
+      return;
+    }
     if (!returning) {
       if (inboxCur.startsWith("larkx:")) inboxJumpBack = captureInboxMessagePosition(msgs);
       msgs.style.removeProperty(inboxHistoryTail);
     }
-    const top = returning ? inboxMessageTop(msgs, inboxJumpBack) : msgs.scrollHeight - msgs.clientHeight;
+    const top = returning ? backTop : msgs.scrollHeight - msgs.clientHeight;
     const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
     inboxJumping.set(msgs, returning);
     try {
@@ -4930,6 +4962,7 @@
   }
   function closeWorkbenchInbox() {
     clearInterval(autoTimer);
+    inboxJumpBack = null;
     wbInboxSelectFirst = false;
     if (inboxPreviewSelection) closeInboxConv(true, false);
     resetInboxReads();

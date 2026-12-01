@@ -46,11 +46,12 @@ test("unread jump goes to the divider, then to latest and back after marking rea
   };
   const ctx = context({
     $: (selector) => elements[selector], snapshot, view: "collie", navCur: 0, jumpSeq: 0,
-    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpBack: null,
+    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpBack: null, superJumping: null,
     activeCollieRestore: null, performance, cancelAnimationFrame() {}, addEventListener() {},
     updateSuperJump() {}, markProgrammaticScroll() {}, captureViewScroll() {}, replayClass() {},
     captureCollieAnchor: () => ({ anchorId: "e15", anchorOffset: 16 }),
-    collieAnchorTop: (_, place) => place.scrollTop + movedBy,
+    collieAnchorElement: () => true,
+    collieAnchorTop: () => 436 + movedBy,
     matchMedia: () => ({ matches: true }),
     async loadSuperReadAnchor(id) { assert.equal(id, "e15"); },
     superMessage: (id) => id === "e15",
@@ -61,7 +62,7 @@ test("unread jump goes to the divider, then to latest and back after marking rea
     const superRead = window.collieChatUnread.create();
     superRead.receive(snapshot);
     const markSuperRead = () => { superRead.seeLatest(); markRead(); };
-    ${section("  function superJumpStage(", "  function updateSuperJump(")}
+    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck")}
   `, ctx);
@@ -73,6 +74,74 @@ test("unread jump goes to the divider, then to latest and back after marking rea
   await click();
   await click();
   assert.deepEqual(positions, [436, 1600, "read", 471, 1600, "read"]);
+});
+
+test("main chat rejects stale returns and keeps the arrow direction until the animation finishes", () => {
+  let anchor = {}, top = -36, unreadCount = 0, divider;
+  const sc = { scrollTop: 0, scrollHeight: 500, clientHeight: 500 };
+  const classes = new Set();
+  const button = { hidden: false, dataset: {}, classList: { toggle(name, on) { on ? classes.add(name) : classes.delete(name); } }, setAttribute() {} };
+  const badge = {};
+  const ctx = context({
+    $: (selector) => ({ "#super-jump": button, "#super-thread": { parentElement: sc },
+      "#super-unread-count": badge, "#super-unread-separator": divider })[selector],
+    view: "collie", pendingOpen: false, SUPER_JUMP_DIST: 160, document: {},
+    superRead: { stage: () => unreadCount ? "unread" : "bottom", get unread() { return unreadCount; } },
+    collieAnchorElement: () => anchor, collieAnchorTop: () => top,
+    superJumpBack: { anchorId: "e15", scrollTop: 200 }, superJumping: null,
+  });
+  const update = vm.runInContext(`
+    ${section("  function superJumpBackTop(", "  function markSuperRead(")}
+    updateSuperJump;
+  `, ctx);
+
+  update();
+  assert.equal(button.hidden, true);
+  sc.scrollHeight = 1000;
+  sc.scrollTop = 500;
+  update();
+  assert.equal(button.dataset.stage, "return"); // The negative target clamps to the top.
+  ctx.superJumping = { stage: "return", pointsUp: true };
+  sc.scrollTop = 250;
+  update();
+  assert.equal(classes.has("points-up"), true);
+  ctx.superJumping = null;
+  update();
+  assert.equal(classes.has("points-up"), false);
+
+  top = 200;
+  anchor = null;
+  sc.scrollTop = 495;
+  update();
+  assert.equal(ctx.superJumpBack, null);
+  assert.equal(button.hidden, true);
+  sc.scrollTop = 420;
+  update();
+  assert.equal(button.hidden, true); // A stale anchor cannot keep the 4px threshold.
+
+  unreadCount = 3;
+  sc.scrollTop = 0;
+  update();
+  assert.equal(button.dataset.stage, "unread");
+  assert.equal(classes.has("points-up"), true);
+});
+
+test("the saved return message stays visible when the unread divider is removed", () => {
+  const threads = readFileSync(new URL("../../web/threads.js", import.meta.url), "utf8");
+  const allEntries = [
+    { id: "e8", role: "user" },
+    { id: "e15", role: "collie", re: { entry: "e8" } },
+    { id: "e42", role: "user", re: { entry: "e15" } },
+  ];
+  const ctx = context({ allEntries, unread: 0, superJumpBack: { anchorId: "e15" } });
+  vm.runInContext(threads, ctx);
+  const folded = vm.runInContext(`
+    const collieThreads = window.collieThreads, talkKey = (e) => e.id, holdRestore = null;
+    let runs;
+    ${section("      runs = collieThreads.group(allEntries, talkKey);", "      const pinIds =")}
+    runs.folded;
+  `, ctx);
+  assert.equal(folded.has("e15"), false);
 });
 
 test("a historical quick option keeps the same reading anchor at exactly the same offset", async () => {
