@@ -282,8 +282,10 @@ test("the assistant reads this page, suggests a question and sends only after su
     $: select, viewport, share: { off: "不给" }, ico: () => "",
     storage: { read: () => ({}) },
     module: () => current,
+    readable: (m) => !!m,
+    route: () => current?.id ?? "",
     read: async (id, signal) => { calls.push(["read", id, signal]); return response; },
-    send: async (m, summary, question) => calls.push(["send", m.id, summary, question]),
+    send: async (m, summary, question) => calls.push(["send", m?.id ?? null, summary, question]),
     toast: (message) => toasts.push(message),
     busy() {},
   });
@@ -332,4 +334,23 @@ test("the assistant reads this page, suggests a question and sends only after su
   select("#wb-assistant-question").value = "继续";
   await submit({ preventDefault() {} });
   assert.equal(calls.filter(([method]) => method === "send").length, 1);
+
+  tools.toggleAssistant();
+  assert.equal(dialog.open, false);
+  current = null;
+  await tools.openAssistant("先预填的问题");
+  assert.equal(select("#wb-assistant-source").textContent, "不附页面数据");
+  assert.equal(select("#wb-assistant-preview").hidden, true);
+  assert.equal(select("#wb-assistant-share").hidden, true);
+  assert.equal(select("#wb-assistant-question").value, "先预填的问题");
+  await tools.openAssistant("更新的问题");
+  await tools.syncPage(null);
+  assert.equal(dialog.open, true);
+  assert.equal(calls.filter(([method]) => method === "read").length, 3);
+  assert.equal(calls.filter(([method]) => method === "send").length, 1);
+  await submit({ preventDefault() {} });
+  assert.deepEqual(calls.at(-1), ["send", null, undefined, "更新的问题"]);
+  current = source;
+  tools.syncPage(current);
+  assert.equal(dialog.open, false);
 });

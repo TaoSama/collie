@@ -30,7 +30,6 @@
     const currentAttr = (selected) => selected ? ' aria-current="page"' : "";
     const action = (attr, label, name) =>
       `<button type="button" class="icon-btn wb-icon-btn" ${attr} title="${esc(label)}" aria-label="${esc(label)}">${ico(name)}</button>`;
-    const findButton = '[data-wb-switch]';
     const keyboardHint = '<kbd class="wb-key">⌘K</kbd>';
     const chevron = `<span class="wb-chevron">${ico("chevron-right")}</span>`;
     const openAdd = `<button type="button" class="btn wb-add" data-wb-add-module>${ico("plus")}添加模块</button>`;
@@ -39,13 +38,7 @@
       if (e.key === "Escape") {
         const menu = $(".wb-mobile-tools[open]");
         if (menu && !$("dialog[open]")) { menu.open = false; menu.querySelector("summary").focus(); }
-        return;
       }
-      if (e.defaultPrevented || e.isComposing || e.repeat || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== "k") return;
-      const button = $("#v-wb:not([hidden]) #wb-nav " + findButton);
-      if (!button || button.disabled || $("dialog[open]")) return;
-      e.preventDefault();
-      button.click();
     });
     document.addEventListener("click", (e) => {
       for (const menu of document.querySelectorAll(".wb-mobile-tools[open]")) {
@@ -62,9 +55,8 @@
       return `<a class="wb-item${selected ? " on" : ""}"${currentAttr(selected)} href="${target}" ${attrs}><span class="wb-ico">${ico(glyph)}</span><span>${title}</span>${extra}</a>`;
     }
 
-    function navModule(m, cur, searchGroup) {
-      return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(m.title)}"
-          ${searchGroup ? `data-wb-search-result="${esc([m.title, searchGroup, moduleMeta(m)].join(" "))}"` : ""}>
+    function navModule(m, cur) {
+      return `<a class="wb-item${cur === m.id ? " on" : ""}"${currentAttr(cur === m.id)} href="${href(m)}"${linkAttr(m)} title="${esc(m.title)}">
         <span class="wb-ico wb-module-icon">${icon(m)}</span><span>${esc(m.title)}</span>
         ${m.share !== "off" ? `<span class="wb-dot${m.snap_err ? " err" : ""}" title="${m.snap_err ? "快照失败" : "给 Agent：" + share[m.share]}"></span>` : ""}
         ${m.kind === "web" && m.embed !== "iframe" ? `<span class="wb-out" aria-hidden="true">${ico("external-link")}</span>` : ""}
@@ -76,27 +68,40 @@
       routeLink(messagesPath, "消息", "message-square-text", cur === messagesPage, attrs, badge);
     const favoriteGroup = (groups) => groups.find((group) => group.id === "fav") || groups.find((group) => group.title === "收藏");
 
-    function moduleList(groups, cur, { forSearch = false, message = "" } = {}) {
+    function moduleList(groups, cur, { message = "" } = {}) {
       const favorite = favoriteGroup(groups);
       return (favorite ? "" : message) + groups.map((group) => {
         const add = action(`data-wb-add-module data-wb-group-target="${esc(group.id)}"`, "添加到" + group.title, "plus");
-        return `<section ${forSearch ? "data-wb-search-group" : ""}>
-          <div class="wb-group"><h2>${esc(group.title)}</h2>${forSearch ? "" : add}</div>
+        return `<section>
+          <div class="wb-group"><h2>${esc(group.title)}</h2>${add}</div>
           ${group === favorite ? message : ""}
-          ${group.modules.map((m) => navModule(m, cur, forSearch ? group.title : "")).join("")}
+          ${group.modules.map((m) => navModule(m, cur)).join("")}
         </section>`;
       }).join("");
     }
 
-    function pickerHTML(cfg, cur) {
+    function pickerHTML(cfg, cur, actions) {
       const groups = arrange(cfg);
-      const pinnedInbox = groups.some((group) => group.modules.some((m) => m.url === "auto:inbox"));
-      return `<label class="wb-pick-search">${ico("search")}<input type="search" id="wb-module-query" aria-label="搜索模块" placeholder="搜索模块" autocomplete="off" autofocus>${keyboardHint}</label>
-        ${routeLink(homePath, "工作台首页", "layout-dashboard", cur === "", 'data-wb-home data-wb-search-result="工作台首页 今天"')}
-        ${pinnedInbox ? "" : inboxEntry('data-wb-search-result="收件箱 自动化"')}
-        ${messageEntry(cur, 'data-wb-search-result="消息"')}
-        ${moduleList(groups, cur, { forSearch: true })}
-        <p class="wb-empty" data-wb-search-empty hidden>没有匹配的模块</p>`;
+      const pinnedInbox = groups.some(({ modules }) => modules.some((m) => m.url === "auto:inbox"));
+      const results = (id, title, rows) => `<section data-wb-search-group aria-labelledby="wb-commands-${id}">
+        <h2 id="wb-commands-${id}">${title}</h2>${rows.join("")}</section>`;
+      const row = (title, note, search = `${title} ${note}`.trim()) =>
+        `class="wb-command-row" data-wb-search-result="${esc(search)}"><span>${esc(title)}</span>${note ? `<small>${esc(note)}</small>` : ""}`;
+      const command = ({ id, title, note = "", action = "" }) =>
+        `<button type="button" data-wb-command="${id}"${action ? ` data-wb-command-action="${esc(action)}"` : ""} ${row(title, note)}</button>`;
+      const jump = (url, title, note, attr = "", search) =>
+        `<a href="${url}"${attr} ${row(title, note, search)}</a>`;
+      return results("actions", "动作", [
+        ...actions.map(({ id, title, module }) => command({ id: "module", action: id, title, note: module })),
+        command({ id: "ask", title: "问 Collie…", note: "助手" }),
+        command({ id: "add", title: "添加模块" }),
+      ]) + results("jumps", "跳转", [
+        jump(homePath, "工作台首页", "今天", currentAttr(cur === "") + " data-wb-home"),
+        ...(pinnedInbox ? [] : [jump(inboxPath, "收件箱", "自动化")]),
+        jump(messagesPath, "消息", "", currentAttr(cur === messagesPage)),
+        ...groups.flatMap(({ title, modules }) => modules.map((m) => jump(href(m), m.title, title,
+          currentAttr(cur === m.id) + linkAttr(m), [m.title, title, moduleMeta(m)].join(" ")))),
+      ]) + `<p class="wb-command-empty" data-wb-search-empty hidden>没有匹配，回车编辑要问 Collie 的问题</p>`;
     }
 
     const isToday = (cur) => !cur || cur.startsWith("_/item/");
@@ -227,7 +232,7 @@
         ...(m.kind === "extension" ? [m.ext_view?.name || m.extension, m.ext_view?.machine] : [host(m.url), m.embed === "iframe" ? "嵌入" : "新标签打开"]),
         ...(m.hub_login ? ["hub 保管登录"] : []),
       ].filter(Boolean).join(" · ") : messageMeta;
-      const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="搜索模块" title="搜索模块">${ico("search")}<span>搜索或执行</span>${keyboardHint}</button>` : "";
+      const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="搜索或执行" title="搜索或执行" aria-haspopup="dialog">${ico("search")}<span>搜索或执行</span>${keyboardHint}</button>` : "";
       const send = readable(m);
       const refresh = m?.embed === "iframe" || m?.kind === "extension";
       const open = m?.kind === "web";
@@ -245,11 +250,12 @@
         ${mobileMenu("模块操作", `${tool(`data-wb-edit="${esc(m.id)}"`, shareable ? `设置 · ${share[m.share]}${m.sensitive ? " · 敏感" : ""}` : "设置", "settings-2")}
           ${open ? tool("data-wb-open", "在新标签页打开", "maximize-2") : ""}
           ${refresh ? tool("data-wb-reload", "刷新", "refresh-cw") : ""}
+          ${search ? tool("data-wb-switch", "搜索或执行", "search") : ""}
           ${send ? tool("data-wb-send", "发给 Collie", "send") : ""}`)}
         ${send ? `<span class="wb-mobile-only">${assistant}</span>` : ""}`
         : cur === messagesPage ? `<div class="wb-head-tools wb-desktop-only">
           ${action("data-wb-refresh-messages", "刷新消息", "refresh-cw")}${search}</div>
-          ${mobileMenu("消息操作", tool("data-wb-refresh-messages", "刷新", "refresh-cw") + tool("data-wb-switch", "搜索模块", "search"))}`
+          ${mobileMenu("消息操作", tool("data-wb-refresh-messages", "刷新", "refresh-cw") + (search ? tool("data-wb-switch", "搜索或执行", "search") : ""))}`
         : `${search}${ready && cur === "_/modules" ? `
           <span class="wb-mobile-only">${action("data-wb-add-module", "添加模块", "plus")}</span>
           ${mobileMenu("更多", routeLink(overviewPath, "概览", "layout-dashboard", false) + routeLink(settingsPath, "设置", "settings-2", false))}` : ""}`;

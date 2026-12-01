@@ -299,7 +299,7 @@
             <div class="wb-assistant-title"><h3 id="wb-assistant-title">本页助手</h3><button class="icon-btn" id="wb-assistant-close" type="button" aria-label="关闭本页助手"></button></div>
           </header>
           <div class="wb-assistant-context">
-            <p>上下文 · <b id="wb-assistant-source"></b> · workbench.read <span id="wb-assistant-time" hidden>· <time></time></span></p>
+            <p>上下文 · <b id="wb-assistant-source"></b><span id="wb-assistant-read-mark"> · workbench.read</span><span id="wb-assistant-time" hidden> · <time></time></span></p>
             <p id="wb-assistant-sharing"></p>
           </div>
           <div class="wb-assistant-body">
@@ -317,7 +317,7 @@
           </div>
           <footer class="wb-assistant-foot">
             <div class="wb-assistant-composer">
-              <textarea id="wb-assistant-question" rows="1" placeholder="问这个模块，或让 Collie 处理…" aria-label="问 Collie" required></textarea>
+              <textarea id="wb-assistant-question" rows="1" placeholder="问这个模块，或让 Collie 处理…" aria-label="问题" required></textarea>
               <button class="icon-btn" id="wb-assistant-send" type="submit" aria-label="发给 Collie" title="发给 Collie"></button>
             </div>
           </footer>
@@ -585,11 +585,12 @@
   </form>
 </dialog>
 
-<dialog class="sheet wb-picker" id="wb-switcher" aria-labelledby="wb-switch-title">
-  <form method="dialog"><div class="sheet-head"><h3 id="wb-switch-title">工作台模块</h3>
-    <button class="btn small ghost" value="close">关闭</button></div>
-    <nav class="sheet-body" id="wb-mobile-nav" aria-label="工作台模块"></nav>
-  </form>
+<dialog class="sheet wb-command-palette" id="wb-switcher" aria-label="搜索或执行">
+  <div class="wb-command-search">
+    <input type="search" id="wb-module-query" aria-label="搜索模块、执行动作，或直接问 Collie" placeholder="搜索模块、执行动作，或直接问 Collie" autocomplete="off" autofocus>
+    <button type="button" class="icon-btn wb-command-close" data-wb-close-switcher aria-label="关闭"></button>
+  </div>
+  <nav class="wb-command-results" id="wb-mobile-nav" aria-label="搜索结果"></nav>
 </dialog>
 <dialog class="sheet wb-picker" id="wb-extensions" aria-labelledby="wb-extension-title">
   <form method="dialog">

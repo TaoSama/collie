@@ -273,7 +273,9 @@
         <div class="wb-agenda-scroll">
           ${daysHTML("wb-agenda-mobile-days")}
           <div class="wb-agenda-page">
-            <header class="wb-agenda-head"><h1>${dateText(start)}</h1>${daysHTML("wb-agenda-days")}</header>
+            <header class="wb-agenda-head"><h1>${dateText(start)}</h1>${daysHTML("wb-agenda-days")}
+              <button type="button" class="icon-btn wb-icon-btn wb-agenda-search" data-wb-switch aria-label="搜索或执行" aria-haspopup="dialog">${ico("search")}</button>
+            </header>
             <p class="wb-agenda-sub">${sub}</p>
             ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="打开 Collie 对话">${ico("plus")}<span>记一笔、加个待办，或者问 Collie</span></a>` : ""}
             ${briefHTML(rows, active, now, future, state)}
@@ -313,6 +315,7 @@
         const nav = active.parentElement.className;
         return () => target.querySelector(`.${nav} [data-wb-agenda-day="${day}"]`);
       }
+      if (active.matches(".wb-agenda-search")) return () => target.querySelector(".wb-agenda-search");
       if (active.matches("[data-wb-agenda-done]")) return () => target.querySelector("[data-wb-agenda-done]");
       if (active.matches("[data-wb-agenda-later]")) return () => target.querySelector("[data-wb-agenda-later]");
       if (!active.matches("a[href]")) return null;

@@ -114,6 +114,10 @@
     }
 
     function draw(entry, view, ready, status) {
+      entry.actions = ready ? (view?.sections || []).flatMap(({ rows }) =>
+        (rows || []).filter(({ action }) => action && !action.disabled).map((row) => ({
+          id: row.action.id, title: row.label ? `${row.action.label} · ${row.label}` : row.action.label, module: entry.m.title,
+        }))) : [];
       const html = viewHTML(entry.m, view, ready, status, entry.report);
       if (entry.html === html) return;
       const focus = entry.main.contains(document.activeElement) && document.activeElement.dataset.wbAction;
@@ -122,7 +126,8 @@
       if (focus) findAction(entry, focus)?.focus();
     }
 
-    const findAction = (entry, id) => [...entry.main.querySelectorAll("[data-wb-action]")].find((button) => button.dataset.wbAction === id);
+    const findAction = (entry, id, enabled = false) => [...entry.main.querySelectorAll("[data-wb-action]")]
+      .find((button) => button.dataset.wbAction === id && (!enabled || !button.disabled));
 
     function setReport(entry, message) {
       entry.report = message;
@@ -145,7 +150,7 @@
 
     async function action(button) {
       const entry = current;
-      if (!entry || actionPending || dialog.open) return;
+      if (!entry || button.disabled || actionPending || dialog.open) return;
       const action = button.dataset.wbAction;
       actionPending = true;
       button.setAttribute("aria-busy", "true");
@@ -159,7 +164,14 @@
       } finally {
         actionPending = false;
         button.removeAttribute("aria-busy");
-        if (entry === current) findAction(entry, action)?.focus();
+        if (entry === current) findAction(entry, action, true)?.focus();
+      }
+    }
+
+    function paletteAction(id) {
+      if (current?.actions.some((item) => item.id === id)) {
+        const button = findAction(current, id, true);
+        if (button) return action(button);
       }
     }
 
@@ -326,7 +338,8 @@
       return { reload, close() { attempt++; stopDiagnosis(); clearTimeout(timer); observer.disconnect(); document.removeEventListener("keydown", escape); } };
     }
 
-    return { states, confirm, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView, action, frameHTML, mountFrame };
+    return { states, confirm, showExtension, hideExtension, prefetch, clearCache: () => cache.clear(), reload: reloadView,
+      action, paletteActions: () => actionPending ? [] : current?.actions || [], paletteAction, frameHTML, mountFrame };
   }
 
   window.collieWorkbenchViews = { mount };
