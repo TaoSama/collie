@@ -108,6 +108,8 @@ test("GitHub keeps its own needs-me badge without contributing conversation rows
   ] } } } };
   const list = ext.inboxHTML(r, "", null, messages.channel, "need");
   assert.match(messages.header(r, "need", format), /data-inbox-channel="github".*title="2 项需要我">2/);
+  assert.match(ext.githubChannels(r).nav, /data-inbox-channel="github".*class="inbox-ch-n attn">2/);
+  assert.doesNotMatch(ext.githubChannels(r).nav, /title="2 项需要我"/);
   assert.equal(ext.githubChannels(r, false, true).nav, "");
   assert.doesNotMatch(list, /pr-review|readback/);
   assert.equal(messages.countNeed(r), messages.countNeed(data));

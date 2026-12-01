@@ -369,7 +369,8 @@ test("workbench separates domain overview from module settings and keeps all con
   const picker = nodes["#wb-mobile-nav"].innerHTML;
   assert.equal((picker.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(picker, /href="#\/wb\/_\/messages" data-wb-search-result="消息"/);
-  assert.match(picker, /href="#\/auto\/inbox" data-wb-search-result="收件箱 自动化"/);
+  assert.equal((picker.match(/href="#\/auto\/inbox"/g) || []).length, 1);
+  assert.doesNotMatch(picker, /data-wb-search-result="收件箱 自动化"/);
   assert.match(picker, /data-wb-search-result="收件箱快捷方式 Collie 自动化 · 收件箱"/);
 
   await wb.open("_/modules");

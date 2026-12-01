@@ -473,7 +473,7 @@
   function channelsHTML(p, r, helpOpen = false, compact = false) {
     const item = (key, lead, label, n, tone, on) => {
       const issue = connectionIssue(r?.channel_issues?.[key]);
-      const countTitle = key === "github" && n ? ` title="${esc(n)} 项需要我"` : "";
+      const countTitle = compact && key === "github" && n ? ` title="${esc(n)} 项需要我"` : "";
       return `<button type="button" class="inbox-ch${on ? " on" : ""}${issue ? " inbox-ch-issue" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}${issue ? statePill(issue) : ""}</span>${n ? `<span class="inbox-ch-n${tone}"${countTitle}>${unreadText(n)}</span>` : ""}</button>`;
     };
     const ai = listed(r).filter((c) => c.on).length;

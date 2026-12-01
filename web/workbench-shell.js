@@ -90,7 +90,7 @@
 
     function pickerHTML(cfg, cur) {
       const groups = arrange(cfg);
-      const pinnedInbox = groups.some((group) => group.modules.some((m) => m.kind === "link" && m.url === "auto:inbox" && m.title === "收件箱"));
+      const pinnedInbox = groups.some((group) => group.modules.some((m) => m.url === "auto:inbox"));
       return `<label class="wb-pick-search">${ico("search")}<input type="search" id="wb-module-query" aria-label="搜索模块" placeholder="搜索模块" autocomplete="off" autofocus>${keyboardHint}</label>
         ${routeLink(homePath, "工作台首页", "layout-dashboard", cur === "", 'data-wb-home data-wb-search-result="工作台首页 今天"')}
         ${pinnedInbox ? "" : inboxEntry('data-wb-search-result="收件箱 自动化"')}
