@@ -133,6 +133,8 @@
     { name: "fix-flaky-test", kind: "codex", cwd: "/home/alex/code/shop-api", task: "找出 TestOrdersPagination 偶发失败的原因并修好", thread: "chat:main", pane_id: "w5:p1", workspace_id: "w5", machine: "", created_by: "collie", created_at: ago(14), status: "working", run: ["gpt-6.1-sol", "medium"], alias: "cx" },
     { name: "release-notes", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "根据 v1.3..main 的提交写 v1.4 发布说明", thread: "chat:main", pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", machine: "macbook", created_by: "collie", created_at: ago(14), status: "done", last_report: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", report_at: ago(6), run: ["sonnet", "low"] },
   ];
+  workers[0].last_report = "已补上稳定排序和边界用例，正在跑 200 轮回归。";
+  workers[0].report_at = ago(2);
   const workerPreview = new URLSearchParams(location.search).has("worker-preview");
   const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
   if (workerPreview) {
@@ -170,9 +172,11 @@
     entry("event", "派出 release-notes（claude · macbook）", { tone: "spawn", ref: "release-notes", at: ago(14) }),
     entry("user", "另外首页首屏好像有点慢，有空看看。", { at: ago(7.2) }),
     entry("collie", "顺便问一下，`shop-api/migrations` 整理完了（41 → 33 个文件），那 3 个从没在生产跑过的旧回滚脚本怎么处理？", { at: ago(6.5), options: ["移到 archive 留档", "直接删掉"] }),
+    entry("collie", "结论：分页重复源于同一秒内记录的排序不稳定。\n用订单 ID 作为第二排序键后，200 轮基线测试通过。", { at: ago(8) }),
     entry("event", "release-notes 回报：CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", { tone: "done", ref: "release-notes", at: ago(6) }),
     entry("collie", "发布说明写好了：6 条改动，其中 **配置项改名** 和 **Node 22 起步** 需要在升级说明里提醒。要我直接开 PR 吗？升级指南放在团队文档（https://docs.example.com/shop-web/upgrade-guide-v1-4#node-22，第 2 节）。详见 ~/code/shop-web/CHANGELOG.md\n\n顺带附上首页明暗主题验收宽截图与架构图：~/code/shop-web/docs/preview-dark.png 、~/code/shop-web/docs/preview-light.png 、~/code/shop-web/docs/architecture.svg\n\n分页测试那边还在跑，初步看是按 `created_at` 排序时同一秒内的订单顺序不稳定。首屏慢的事等它跑完我再派人看。", { at: ago(5.5), re: { worker: "release-notes", who: "release-notes", text: "根据 v1.3..main 的提交写 v1.4 发布说明" }, options: ["直接开 PR", "我先看一眼改动", "先不用"] }),
     entry("collie", "**fix-flaky-test** 找到根因了：同一秒创建的订单只按 `created_at` 排序，顺序不稳定。已在 `~/code/shop-api/internal/orders/list.go:362-385` 补上 `id DESC` 作为第二排序键：\n\n```go\nconst listSQL = `\n\tSELECT id, user_id, status, total_cents, created_at\n\tFROM orders\n\tWHERE user_id = $1\n\tORDER BY created_at DESC, id DESC\n\tLIMIT $2 OFFSET $3`\n```\n\n200 轮压测对比图表：`~/code/shop-api/bench-pagination.html`，全接口压测与索引复盘长报告已整理到 `~/code/shop-api/docs/perf-audit-v1.4.md`（含 8 列宽表，支持顶栏下载、复制原文或新标签宽屏阅读），压测看板见 `https://metrics.example.com/shop-api/run-1020`，暗色首屏基准图见 `~/code/shop-web/docs/preview-dark.png`。\n\n另外冷备归档路径 `hdfs://warehouse.example/demo/shop_orders/dt=2026-11-20`、`/api/orders` 路由签名与本地复现命令 `go test -count=1 ./...` 均保持不变；顺带扫到已取消（`cancelled`）的订单目前仍计入列表页眉的 `total_count`，不确定前端是不是故意这样展示的，你空了看一眼。", { at: ago(2.5), check: true }),
+    entry("collie", "v1.4.1 已上线，修复移动端文件预览。\n灰度与全量验收已通过，升级说明已同步。", { at: ago(1) }),
   ];
   for (const e of entries) {
     if (e.role === "user") e.receipt = delivered(e.at, "macbook", "w1:p1");
@@ -385,7 +389,8 @@
 
   const timers = [
     { id: "tm1", spec: "weekdays 09:00", text: "检查各个任务的进展，有卡住的告诉我", target: "", enabled: true, next_run: later(60 * 18), owner: "you" },
-    { id: "tm2", spec: "in 30m", text: "看一下 fix-flaky-test 跑完没有", target: "", enabled: true, next_run: later(16), owner: "collie" },
+    { id: "tm2", spec: "in 30m", text: "复查订单分页回归结果", target: "", enabled: true, next_run: later(16), owner: "collie" },
+    { id: "tm3", spec: "once 15:30", text: "生成发布验收摘要", target: "", enabled: false, last_run: ago(50), owner: "you" },
   ];
   const memFile = (name, text, min, size) => ({ name, text, size: size ?? text.length * 2, mod: ago(min) });
   const memory = {
@@ -398,7 +403,7 @@
       memFile("tasks/e2e-linux.md", "# e2e-linux · 在 Linux 上跑一遍 e2e 回归（t298）\n目标：在 devbox 上跑完 shop-web 的 e2e，失败的逐条看原因。\n- 下一步：3 条失败给你看，问要不要先跳过。\n- 11:05 跑完，41 条过、3 条失败（都是截图对比），已问人要不要先跳过。", 25),
       memFile("tasks/orders-index.md", "# orders-index\n目标：订单列表按 user_id + created_at 加复合索引，慢查询从 1.2s 降到 40ms 以内（t312）。\n- 下一步：随下个版本上线后看慢查询日志。\n- 10:20 合 main 4f2c9a1，迁移脚本可回滚，随 v1.4 上线。", 40),
       memFile("tasks/db-cleanup.md", "# db-cleanup\n- 下一步：v1.4 发布后再开始，先列出半年没用过的表。", 60 * 5),
-      memFile("tasks/done/dark-mode-fix.md", "# 首页暗色模式修复\n- [x] 定位对比度问题\n- [x] 合入修复（ux-polish）\n已完成：11 月 18 日合入。", 50),
+      memFile("tasks/done/dark-mode-fix.md", "# 首页暗色模式修复\n- [x] 定位对比度问题\n- [x] 合入修复（ux-polish）\n已修复暗色主题下的文字对比度，手机和桌面均已验收。", 12),
       memFile("tasks/done/ci-cache.md", "# CI 缓存提速\n- [x] 缓存依赖目录\n已完成：构建从 9 分钟降到 4 分钟。", 90),
       memFile("notes/index.md", "# 笔记索引\n- shop-api.md：订单服务，怎么跑测试、分页的坑\n- shop-web.md：前端，怎么起、发布说明放哪\n- agents.md：哪个 agent 在哪台电脑上好用\n- machines.md：devbox 和 macbook 各装了什么", 60 * 30, 1638),
       memFile("notes/shop-api.md", "# shop-api\n- 仓库 ~/code/shop-api（devbox），Go 1.25，测试 `make test`\n- 分页测试偶发失败：同一秒内的订单按 `created_at` 排序不稳定，排序要加 `id` 兜底（fix-flaky-test 查出来的）\n- 测试数据库用 docker 起，`make db`；跑完 `make db-down`\n- CI 只跑 `./internal/...`（截至 11-18）", 60 * 9),
@@ -1218,6 +1223,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ ok: true });
     }
     if (p === "/api/super/memory") {
+      if (method === "GET" && q.get("area") === "closed-tasks") {
+        return json({ files: memory.files.filter((f) => f.name.startsWith("tasks/done/")) });
+      }
       if (method === "GET" && q.get("area") === "tasks") {
         const release = taskFollowup["tasks/v1.4-release.md"];
         release.decision = computePending().some((e) => e.id === taskDecision.id) ? taskDecision.id : "";
@@ -1259,6 +1267,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         ...(delivered ? { delivered_at: new Date(ask.at + 700).toISOString(), waited_ms: age - 700 } : {}),
         replies, next: answered ? 1 : 0,
       });
+    }
+    if (p === "/api/wb/worker-progress") {
+      const progress = workers.filter((w) => !w.ended).map(({ name, created_at, task, last_report, report_at }) =>
+        [name, { created_at, task, last_report, report_at }]);
+      return json({ workers: Object.fromEntries(progress) });
     }
     if (p === "/api/wb") {
       if (method === "POST") {

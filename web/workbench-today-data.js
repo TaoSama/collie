@@ -1,0 +1,135 @@
+(() => {
+  const titleLine = (raw, max) => window.collieWorkbenchText.title(raw, max);
+  const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
+  const itemPath = (id) => "#/wb/_/item/" + encodeURIComponent(id);
+
+  function decisionItem(pending, entry) {
+    const id = pending.id;
+    const terminal = !!entry?.ask;
+    const task = pending.task || entry?.ref;
+    const title = titleLine(pending.summary || entry?.text) || "等待确认";
+    const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
+    const context = task ? [{ label: "任务", text: task }] : [];
+    return {
+      id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
+      source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
+      suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
+      tag: "待你确认",
+      body: entry?.text?.trim() === title ? "" : entry?.text || "",
+      quote,
+      options: pending.options || entry?.ask?.choices || [],
+      context,
+      href: "#/d/" + encodeURIComponent(id),
+    };
+  }
+
+  function agendaItems(snapshot, timers, now = new Date()) {
+    const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
+    const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
+    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
+    const terminalPanes = new Set();
+    const handled = new Set();
+    const rows = [];
+    for (const entry of [...entries.values()].reverse()) {
+      if (entry.ask) {
+        const current = !terminalPanes.has(entry.ask.pane);
+        terminalPanes.add(entry.ask.pane);
+        if (entry.ask.done?.at) {
+          rows.push({
+            at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
+            href: "#/d/" + encodeURIComponent(entry.id),
+          });
+        } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
+          pending.set(entry.id, decisionItem(entry, entry));
+        }
+      } else if (entry.role === "user" && entry.re?.entry && !pending.has(entry.re.entry)) {
+        const original = entries.get(entry.re.entry);
+        if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
+          handled.add(original.id);
+          rows.push({
+            at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
+            href: "#/d/" + encodeURIComponent(original.id),
+          });
+        }
+      } else if (entry.role === "event" && entry.tone === "error") {
+        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: "从对话查看异常记录", action: "查看" });
+      }
+    }
+    for (const timer of timers) {
+      const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
+      if (timer.last_run) rows.push({ ...base, at: timer.last_run, source: "定时 · 已触发", kind: "done" });
+      if (timer.enabled && timer.next_run) {
+        rows.push({ ...base, at: timer.next_run, kind: "event", source: "定时",
+          suggestion: "在定时页查看执行安排", action: "查看", });
+      }
+    }
+    let active = 0;
+    for (const item of pending.values()) {
+      const review = snapshot.triageReview?.[item.id];
+      if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
+        item.review = review;
+        rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
+      } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
+        const later = review.at > now.getTime();
+        if (later) item.review = review;
+        else active++;
+        rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? "稍后" : item.tag,
+          href: itemPath(item.id), actionHref: item.href, action: "打开" });
+      } else {
+        active++;
+        rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: "打开" });
+      }
+    }
+    const ordered = rows.map((row) => ({ ...row, date: new Date(row.at) }))
+      .filter((row) => row.title && Number.isFinite(row.date.getTime()))
+      .sort((a, b) => a.date - b.date);
+    return { ordered, pending, active };
+  }
+
+  function releaseTag(text) {
+    const firstClause = text.split(/[，,。；;！]/, 1)[0];
+    if (/测试环境|开发环境|预发|灰度|试运行|\bstaging\b/i.test(firstClause)) return "";
+    const action = (/^(?:版本\s*)?v?\d+\.\d+[\w.-]*\s*已(?:正式)?(上线|发布|发版|部署)/.exec(firstClause)
+      || /^已(?:正式)?(上线|发布|发版|部署)\s*(?:版本\s*)?v?\d+\.\d+/.exec(firstClause))?.[1];
+    if (action === "上线" || (action === "部署" && /生产/.test(firstClause))) return "已上线";
+    return action === "发布" || action === "发版" ? "已发布" : "";
+  }
+
+  function outcomeItems(state, files, start, end) {
+    const within = (at) => { const date = new Date(at); return date >= start && date < end; };
+    const items = files.filter((file) => within(file.closed_at || file.mod)).map((file) => {
+      const lines = file.text.split("\n").map((line) => line.trim()).filter(Boolean);
+      const heading = lines.find((line) => /^#\s/.test(line));
+      const task = file.name.split("/").at(-1).replace(/\.md$/, "");
+      return { title: compact(heading || task, 72), detail: compact(file.detail || (lines.at(-1) === heading ? "" : lines.at(-1)), 135),
+        at: file.closed_at || file.mod, tag: "已结案", icon: "circle-check", href: "#/auto/memory?file=" + encodeURIComponent(file.name) };
+    });
+    const pending = new Set(state.pending.map((item) => item.id));
+    const workers = new Map(state.workers.map((worker) => [worker.name, worker]));
+    const reports = new Map(state.entries.filter((entry) => !entry.removed && entry.role === "event" &&
+      entry.tone === "done" && entry.ref && entry.text.startsWith(entry.ref + " 回报：")).map((entry) => [entry.ref, entry.id]));
+    for (const entry of state.entries) {
+      if (entry.removed || !within(entry.at) || pending.has(entry.id)) continue;
+      const report = entry.role === "event" && entry.tone === "done" && entry.ref && entry.text.startsWith(entry.ref + " 回报：");
+      if (!report && entry.role !== "collie") continue;
+      const text = report ? entry.text.replace(/^.*? 回报：[ \t]*/, "") : entry.text;
+      const lines = text.split("\n").filter((line) => line.trim());
+      const first = compact(lines[0], 140);
+      const released = releaseTag(first);
+      const concluded = /^(?:结论|验收结果|验证结果|排查结果)[：:]|^已查明/.test(first);
+      const worker = report ? workers.get(entry.ref) : null;
+      const lastReport = worker?.status === "done" && reports.get(entry.ref) === entry.id &&
+        new Date(entry.at) >= new Date(worker.created_at);
+      if (!released && !concluded && !lastReport) continue;
+      const tag = released || (concluded ? "结论" : "任务回报");
+      const title = lastReport && !released && !concluded ? compact(worker.task, 72) || first : first;
+      const detail = title !== first ? first : compact(lines[1], 135);
+      items.push({ title, detail, at: entry.at, tag,
+        icon: released ? "package" : concluded ? "list-checks" : "circle-check",
+        href: "#/collie?entry=" + encodeURIComponent(entry.id) });
+    }
+    return items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
+  }
+
+  window.collieWorkbenchTodayData = { agendaItems, outcomeItems, itemPath };
+})();

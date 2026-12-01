@@ -352,6 +352,8 @@ function loadApp(expose, extra = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-views.js"), "utf8"), ctx, { filename: "web/workbench-views.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-shell.js"), "utf8"), ctx, { filename: "web/workbench-shell.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-triage.js"), "utf8"), ctx, { filename: "web/workbench-triage.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-today-data.js"), "utf8"), ctx, { filename: "web/workbench-today-data.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-today-status.js"), "utf8"), ctx, { filename: "web/workbench-today-status.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-today.js"), "utf8"), ctx, { filename: "web/workbench-today.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-text.js"), "utf8"), ctx, { filename: "web/workbench-text.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/workbench-readouts.js"), "utf8"), ctx, { filename: "web/workbench-readouts.js" });

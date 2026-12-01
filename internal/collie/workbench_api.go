@@ -11,6 +11,7 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.wbOnly(h))) }
 	api("GET /api/wb", s.wbGet)
 	api("GET /api/wb/home-summaries", s.wbHomeSummaries)
+	api("GET /api/wb/worker-progress", s.wbWorkerProgress)
 	api("POST /api/wb", s.wbSave)
 	render := s.auth(s.wbOnly(s.wbRender))
 	readAsk := s.wbAskRoute(s.wbAskGet)
@@ -72,6 +73,35 @@ func (s *Server) workbenchToggled() {
 			log.Printf("router files: %v", err)
 		}
 	}()
+}
+
+type wbWorkerProgress struct {
+	CreatedAt  time.Time `json:"created_at"`
+	Task       string    `json:"task,omitempty"`
+	LastReport string    `json:"last_report,omitempty"`
+	ReportAt   time.Time `json:"report_at,omitzero"`
+}
+
+// wbWorkerProgress supplies persisted progress to the running cards on Today.
+func (s *Server) wbWorkerProgress(w http.ResponseWriter, _ *http.Request) {
+	const titleBytes, reportBytes = 240, 420
+	sp := s.sup
+	workers := map[string]wbWorkerProgress{}
+	sp.mu.Lock()
+	for name, worker := range sp.st.Workers {
+		if worker.Ended {
+			continue
+		}
+		workers[name] = wbWorkerProgress{
+			CreatedAt:  worker.CreatedAt,
+			Task:       clip(firstLine(worker.Task), titleBytes),
+			LastReport: clip(worker.LastReport, reportBytes),
+			ReportAt:   worker.ReportAt,
+		}
+	}
+	sp.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]any{"workers": workers})
 }
 
 // wbModuleView is a module as the page sees it: no token, only whether one is set.

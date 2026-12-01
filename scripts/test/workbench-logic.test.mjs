@@ -16,7 +16,7 @@ function loadWorkbench(files, globals = {}) {
 }
 
 test("Today classifies pending decisions, reviews, timers and errors in time order", () => {
-  const { collieWorkbenchToday } = loadWorkbench(["text", "today"]);
+  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
   const now = new Date(2026, 10, 30, 12);
   const at = (hours) => new Date(now.getTime() + hours * hour).toISOString();
   const snapshot = {
@@ -41,10 +41,10 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     },
   };
   const timers = [
-    { enabled: false, text: "已触发的定时", last_run: at(-2), next_run: at(1) },
+    { id: "m1", enabled: false, text: "已触发的定时", last_run: at(-2), next_run: at(1) },
     { enabled: true, text: "定时检查：按 /data/config/check.md 处理", next_run: at(2) },
   ];
-  const result = collieWorkbenchToday.agendaItems(snapshot, timers, now);
+  const result = collieWorkbenchTodayData.agendaItems(snapshot, timers, now);
   assert.equal(result.active, 3);
   assert.deepEqual(Array.from(result.ordered, ({ kind, title }) => [kind, title]), [
     ["need", "检查配置"],
@@ -58,12 +58,104 @@ test("Today classifies pending decisions, reviews, timers and errors in time ord
     ["event", "定时检查"],
   ]);
   assert.equal(result.ordered.find((row) => row.kind === "alert").href, "#/collie?entry=e42");
+  assert.equal(result.ordered.find((row) => row.title === "已触发的定时").href, "#/auto");
   const due = result.ordered.find((row) => row.id === "due");
   assert.equal(due.href, "#/wb/_/item/due");
   assert.equal(due.actionHref, "#/d/due");
   assert.equal(result.pending.get("due").review, undefined);
   assert.equal(result.pending.get("done").review.state, "done");
   assert.equal(result.pending.get("snoozed").review.state, "snoozed");
+});
+
+test("Today keeps routine timers on the timeline and surfaces failures and decisions", () => {
+  const wb = loadWorkbench(["text", "today-data", "today-status"]);
+  wb.collieWorkbenchShell = { inboxPath: "#/auto/inbox", messagesPath: "#/wb/_/messages" };
+  const now = new Date(2026, 10, 30, 12);
+  const at = now.toISOString();
+  const state = {
+    workers: [],
+    pending: [{ id: "e8", summary: "定时结果待确认", at }],
+    entries: [{ id: "e9", role: "event", tone: "error", text: "定时执行出错", at }],
+  };
+  const timers = [
+    { enabled: true, next_run: at, text: "正常预定时" },
+    { enabled: false, last_run: at, text: "正常已触发" },
+  ];
+  const { ordered: rows, pending } = wb.collieWorkbenchTodayData.agendaItems(state, timers, now);
+  assert.ok(rows.some((row) => row.title === "正常预定时" && row.kind === "event"));
+  assert.ok(rows.some((row) => row.title === "正常已触发" && row.kind === "done"));
+  const html = wb.collieWorkbenchTodayStatus.render({
+    esc: (value) => String(value), ico: () => "", rows, pending, state, now, outcomes: [],
+  });
+  assert.doesNotMatch(html, /正常预定时|正常已触发/);
+  assert.match(html, /#\/wb\/_\/item\/e8/);
+  assert.match(html, /定时结果待确认/);
+  assert.match(html, /#\/collie\?entry=e9/);
+  assert.match(html, /定时执行出错/);
+});
+
+test("Today uses persisted progress outside chat history and prefers a newer report in the same run", () => {
+  const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const start = source.indexOf("  function workbenchActivity(");
+  const end = source.indexOf("  function workbenchInboxAttention(", start);
+  assert.ok(start >= 0 && end > start);
+  const created = "2026-11-30T08:00:00Z";
+  const reportAt = "2026-11-30T09:00:00Z";
+  const worker = { name: "check", created_at: created, status: "working" };
+  const sup = { workers: [worker], entries: [] };
+  const ctx = vm.createContext({
+    sup, state: { agents: [] }, ext: [], STATUS_LABEL: { working: "工作中" },
+    liveWorkerPane: () => ({ pane_id: "p1" }), workerStatus: (w) => w.status,
+    workingStatus: (status) => status === "working", workerLabel: (w) => w.name,
+    panePresentation: () => ({ sub: "会话" }), workerHref: (_, pane) => "#/p/" + pane,
+  });
+  vm.runInContext(source.slice(start, end), ctx);
+  const saved = { check: { created_at: created, task: "核对配置", last_report: "已通过首轮核对", report_at: reportAt } };
+  let [row] = ctx.workbenchActivity(saved);
+  assert.equal(row.title, "核对配置");
+  assert.equal(row.detail, "已通过首轮核对");
+  assert.equal(row.at, reportAt);
+  assert.equal(row.href, "#/p/p1");
+
+  sup.entries = [{ role: "event", tone: "done", ref: "check", text: "check 回报：开始回归", at: "2026-11-30T10:00:00Z" }];
+  [row] = ctx.workbenchActivity(saved);
+  assert.equal(row.detail, "开始回归");
+
+  worker.created_at = "2026-11-30T11:00:00Z";
+  [row] = ctx.workbenchActivity(saved);
+  assert.equal(row.title, "check");
+  assert.equal(row.detail, "会话");
+});
+
+test("Today distinguishes recorded outcomes from progress and a planned release", () => {
+  const { collieWorkbenchTodayData } = loadWorkbench(["text", "today-data"]);
+  const start = new Date(2026, 10, 30);
+  const end = new Date(2026, 11, 1);
+  const at = (hours) => new Date(start.getTime() + hours * hour).toISOString();
+  const state = {
+    workers: [{ name: "pages", status: "working", created_at: at(8) }],
+    pending: [{ id: "e5" }],
+    entries: [
+      { id: "e1", role: "event", tone: "done", ref: "pages", at: at(9), text: "pages 回报：正在跑回归" },
+      { id: "e2", role: "collie", at: at(10), text: "计划发布 v2.1，等待验收" },
+      { id: "e3", role: "collie", at: at(11), text: "结论：排序必须稳定。\n确认了两个边界场景。" },
+      { id: "e4", role: "collie", at: at(14), text: "v2.1 已上线，验收通过。" },
+      { id: "e5", role: "collie", at: at(15), text: "结论：可以上线吗？" },
+      { id: "e6", role: "collie", at: at(16), text: "v2.2 已部署到测试环境。" },
+      { id: "e7", role: "collie", at: at(13), text: "已发布 v2.1 软件包。" },
+    ],
+  };
+  const closed = [{
+    name: "tasks/done/docs.md", text: "# 发布说明\n旧描述", detail: "已由值班人归档。", closed_at: at(12), mod: at(-3),
+  }];
+  const results = collieWorkbenchTodayData.outcomeItems(state, closed, start, end);
+  assert.deepEqual(Array.from(results, ({ tag, href }) => [tag, href]), [
+    ["已上线", "#/collie?entry=e4"],
+    ["已发布", "#/collie?entry=e7"],
+    ["已结案", "#/auto/memory?file=tasks%2Fdone%2Fdocs.md"],
+    ["结论", "#/collie?entry=e3"],
+  ]);
+  assert.equal(results[2].detail, "已由值班人归档。");
 });
 
 test("snooze offers future times only", () => {

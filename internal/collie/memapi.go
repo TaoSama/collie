@@ -23,6 +23,19 @@ type memFile struct {
 	Legacy bool `json:"legacy,omitempty"`
 }
 
+type closedTaskFile struct {
+	memFile
+	ClosedAt time.Time `json:"closed_at,omitzero"`
+	Detail   string    `json:"detail,omitempty"`
+}
+
+func (f closedTaskFile) date() time.Time {
+	if !f.ClosedAt.IsZero() {
+		return f.ClosedAt
+	}
+	return f.Mod
+}
+
 func readMemFile(path string) *memFile {
 	fi, err := os.Stat(path)
 	if err != nil {
@@ -34,9 +47,18 @@ func readMemFile(path string) *memFile {
 
 func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
-	if r.URL.Query().Get("area") == "tasks" {
+	switch r.URL.Query().Get("area") {
+	case "tasks":
 		files, followup := sp.taskPanel()
 		writeJSON(w, 200, map[string]any{"files": files, "followup": followup, "timezone": time.Local.String()})
+		return
+	case "closed-tasks":
+		files, err := sp.recentClosedTasks(time.Now())
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"files": files})
 		return
 	}
 	dir := sp.routerDir()
@@ -74,6 +96,98 @@ func (s *Server) superMemory(w http.ResponseWriter, r *http.Request) {
 	}
 	out["dreams"] = dreams
 	writeJSON(w, 200, out)
+}
+
+// The workbench shows nearby dates in the browser's time zone. Leave a
+// three-day window so browsers ahead of or behind the hub can show yesterday.
+func (sp *Super) recentClosedTasks(now time.Time) ([]closedTaskFile, error) {
+	root, err := os.OpenRoot(sp.memDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return []closedTaskFile{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	files, err := sp.readClosedTasks(root, now.AddDate(0, 0, -3))
+	return files, errors.Join(err, root.Close())
+}
+
+func (sp *Super) readClosedTasks(root *os.Root, since time.Time) ([]closedTaskFile, error) {
+	const doneDir = "tasks/done"
+	entries, err := fs.ReadDir(root.FS(), doneDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	names := make(map[string]string)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type().IsRegular() && validTaskPath("tasks/"+name) {
+			names[name] = doneDir + "/" + name
+		}
+	}
+	closed := sp.closedTaskDetails()
+	for name, task := range closed {
+		if _, archived := names[name]; !archived && !task.ClosedAt.Before(since) {
+			// The user's task closes before the Router moves its Markdown file.
+			names[name] = "tasks/" + name
+		}
+	}
+
+	files := make([]closedTaskFile, 0, len(names))
+	for name, rel := range names {
+		info, err := root.Lstat(rel)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // a rename or removal raced the directory listing
+		}
+		if err != nil {
+			return nil, err
+		}
+		task := closed[name]
+		file := closedTaskFile{
+			memFile:  memFile{Name: rel, Size: info.Size(), Mod: info.ModTime()},
+			ClosedAt: task.ClosedAt, Detail: task.Detail,
+		}
+		if info.Mode().IsRegular() && !file.date().Before(since) {
+			files = append(files, file)
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if order := files[i].date().Compare(files[j].date()); order != 0 {
+			return order > 0
+		}
+		return files[i].Name < files[j].Name
+	})
+	const maxClosedTasks = 32
+	list := files[:0]
+	for _, file := range files {
+		body, err := root.ReadFile(file.Name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		file.Text = string(body)
+		list = append(list, file)
+		if len(list) == maxClosedTasks {
+			break
+		}
+	}
+	return list, nil
+}
+
+func (sp *Super) closedTaskDetails() map[string]closedTaskFile {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	closed := make(map[string]closedTaskFile)
+	if sp.st != nil {
+		for path, task := range sp.st.TaskFollowups {
+			if !task.ClosedAt.IsZero() && validTaskPath(path) {
+				closed[filepath.Base(path)] = closedTaskFile{ClosedAt: task.ClosedAt, Detail: task.Detail}
+			}
+		}
+	}
+	return closed
 }
 
 func (sp *Super) taskMemFiles() []*memFile {

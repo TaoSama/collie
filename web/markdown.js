@@ -7,9 +7,11 @@
   const TABLE_NUMBER = /^[+−-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?[%％]?$/;
   const QUOTE_LINE = /^ {0,3}&gt;[ \t]?(.*)$/;
 
-  function inboxLink(href) {
-    const m = /^(#\/inbox\/(github|larkx|lark-bot)\/((?:[\w.~-]|%[0-9a-fA-F]{2})+)(?:\/([\w-]{1,128}))?)(?:\?draft=(e[0-9]+))?$/.exec(href);
+  const reminderChannels = new Set(["github", "larkx", "lark-bot"]);
+  function inboxLink(href, { extension = false } = {}) {
+    const m = /^(#\/inbox\/([a-z][a-z0-9-]{0,31})\/((?:[\w.~-]|%[0-9a-fA-F]{2})+)(?:\/([\w-]{1,128}))?)(?:\?draft=(e[0-9]+))?$/.exec(href);
     if (!m || (m[4] && m[2] !== "larkx")) return null;
+    if ((!extension || m[5]) && !reminderChannels.has(m[2])) return null;
     try {
       const id = decodeURIComponent(m[3]);
       return id.trim() && !/[\x00-\x1f\x7f-\x9f]/.test(id) ? { href: m[1], channel: m[2], id, topic: m[4] || "", draft: m[5] } : null;

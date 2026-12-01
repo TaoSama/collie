@@ -75,7 +75,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     document: { querySelector: (s) => nodes[s] || makeEl(s), querySelectorAll: () => [], addEventListener() {} },
     location: { hash: "#/wb/books", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   const calls = [];
@@ -318,7 +318,7 @@ test("workbench separates domain overview from module settings and keeps all con
     },
     location: { hash: "#/wb", replace() {} },
   };
-  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
+  for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
   let needsReview = 3, refreshes = 0;
@@ -341,7 +341,10 @@ test("workbench separates domain overview from module settings and keeps all con
     review: { read: () => null, write() {} },
   });
   await wb.open("");
-  assert.match(nodes["#wb-main"].innerHTML, /wb-agenda-timeline/);
+  const today = nodes["#wb-main"].innerHTML;
+  assert.match(today, /wb-agenda-head[\s\S]*wb-agenda-sub[\s\S]*wb-agenda-capture[\s\S]*wb-agenda-brief[\s\S]*wb-today-grid[\s\S]*wb-agenda-timeline/);
+  assert.match(today, /wb-today-attention[\s\S]*wb-today-activity[\s\S]*wb-today-outcomes/);
+  assert.doesNotMatch(today, /wb-today-modules/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
   assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/auto\/inbox">收件箱<\/a>有 2 个未读会话/);
   const nav = nodes["#wb-nav"].innerHTML;
@@ -540,8 +543,10 @@ test("extension view consumes one prefetch and only reuses fresh, non-sensitive 
   const prefetch = views.prefetch(module.id);
   assert.equal(requestCount, 1);
   views.showExtension(module, main, prefetch);
+  assert.match(main.innerHTML, /data-state="loading"[\s\S]*正在加载扩展视图/);
   await new Promise(setImmediate);
   assert.equal(requestCount, 1);
+  assert.match(main.innerHTML, /data-state="ready"/);
   assert.match(main.innerHTML, /Retained view/);
   views.hideExtension();
 
@@ -593,7 +598,8 @@ test("extension trend refreshes reuse the default two-digit number formatter", a
 test("an anonymous embed probe is diagnostic and cannot permanently hide a signed-in iframe", async () => {
   const listeners = {}, frameListeners = {};
   const details = {}, show = { hidden: true, hasAttribute: () => false };
-  const fallback = { hidden: true, querySelector: (selector) => selector === "p" ? details : show };
+  const loading = {};
+  const fallback = { hidden: true, contains: () => false, querySelector: (selector) => selector === "p" ? details : show };
   const frame = {
     parentElement: { clientWidth: 800, clientHeight: 600 },
     hasAttribute: (name) => name === "src" && !!frame.src,
@@ -602,7 +608,8 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
   };
   const page = {
     isConnected: true,
-    querySelector: (selector) => ({ iframe: frame, ".wb-frame-fallback": fallback })[selector] || {},
+    dataset: {},
+    querySelector: (selector) => ({ iframe: frame, ".wb-frame-loading": loading, ".wb-frame-fallback": fallback })[selector] || {},
     addEventListener: (type, listener) => { listeners[type] = listener; },
   };
   let timeout, probes = 0;
@@ -625,27 +632,38 @@ test("an anonymous embed probe is diagnostic and cannot permanently hide a signe
   const mounted = views.mountFrame({ querySelector: () => page }, { url });
   const click = (button) => listeners.click({ target: { closest: () => button } });
   try {
+    assert.equal(page.dataset.state, "loading");
+    assert.equal(loading.hidden, false);
+    assert.equal(frame.inert, true);
     frameListeners.load();
     await new Promise(setImmediate);
     assert.equal(probes, 0, "ordinary navigation never probes the unsigned site");
     assert.equal(timeout, undefined);
     assert.equal(frame.hidden, false);
+    assert.equal(frame.inert, false);
+    assert.equal(loading.hidden, true);
+    assert.equal(page.dataset.state, "ready");
 
     click({ hasAttribute: (attr) => attr === "data-wb-frame-help" });
     await new Promise(setImmediate);
     assert.match(details.textContent, /匿名检测.*X-Frame-Options/);
     assert.equal(probes, 1);
+    assert.equal(page.dataset.state, "error");
+    frameListeners.load();
+    assert.equal(page.dataset.state, "error", "ambiguous load events leave a visible diagnosis alone");
     assert.equal(show.hidden, false);
     click(show);
     assert.equal(frame.src, url);
     assert.equal(frame.hidden, false);
     assert.equal(fallback.hidden, true);
+    assert.equal(page.dataset.state, "ready");
 
     await mounted.reload();
     assert.equal(probes, 1, "retry does not probe either until there is a reason to diagnose");
     await timeout();
     assert.equal(probes, 2);
     assert.equal(show.hidden, false);
+    assert.equal(page.dataset.state, "error");
   } finally {
     mounted.close();
   }

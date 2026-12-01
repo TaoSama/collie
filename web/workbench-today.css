@@ -290,8 +290,6 @@
   .wb-agenda-mobile-glance .is-module-summary > :last-child.muted { color: var(--t-meta); font-weight: var(--fw-normal); }
   .wb-agenda-brief-sources { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .wb-agenda-brief-label > :nth-child(2) { flex: none; }
-  #v-wb.wb-agenda-open .wb-tabs .wb-item.on,
-  #v-wb.wb-agenda-open .wb-tabs .wb-item.on .wb-ico { color: var(--fg); }
   .wb-agenda-capture { height: 46px; margin-bottom: 28px; }
   .wb-agenda-brief p {
     display: -webkit-box;

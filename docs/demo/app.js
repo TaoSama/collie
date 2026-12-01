@@ -526,6 +526,7 @@
     state = m;
     renderSide();
     if (view === "pane") renderHead();
+    if (view === "wb") workbench.refreshAgenda();
   }
   function connectHub(h) {
     let r = remote.get(h.key);
@@ -601,6 +602,7 @@
       renderSide();
       if (view === "pane") renderHead();
       if (view === "collie") renderSuper();
+      if (view === "wb") workbench.refreshAgenda();
     });
     ev.onopen = () => $("#conn").className = "conn on";
     ev.onerror = async () => {
@@ -858,7 +860,8 @@
     const status = pane?.status || w.status;
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
-  const workerBusy = (w) => !w.ended && ["working", "compacting", "starting", "waiting"].includes(workerStatus(w));
+  const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);
+  const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
     return running ? `${running} 个任务在跑` : active.length ? `派出 ${active.length} 个` : "";
@@ -1275,7 +1278,7 @@
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie" || entry) { next = "collie"; id = entry?.[1] || null; }
     else if (h === "#/auto") next = "auto";
-    else if (inboxLink(h)) { next = "auto"; id = h; }
+    else if (inboxLink(h, { extension: true })) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
@@ -1335,6 +1338,11 @@
     }
     view = next; current = next === "ext" ? null : id;
     if (next === "pane" || next === "ext") lastSideRow = id || "";
+    if (next !== "auto") memReveal = "";
+    else if (id?.startsWith("memory?")) {
+      memReveal = new URLSearchParams(id.slice("memory?".length)).get("file") || "";
+      store.set("autoTab", autoTab = "memory");
+    }
     if (next === "auto" && h === legacyInboxPath && autoTab !== "inbox") store.set("autoTab", autoTab = "inbox");
     if (next === "auto" && hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
     if (next === "pane" && current) rememberPaneMode(current);
@@ -1375,7 +1383,7 @@
       renderTarget(true);
       if (!narrow() && ($("#super-search")?.hidden ?? true)) $("#super-input").focus({ preventScroll: true });
     }
-    if (next === "auto") openAuto(saved, true);
+    if (next === "auto") openAuto(memReveal ? null : saved, true);
     if (next === "devices") openDevices(saved);
     if (next === "prefs") renderPrefs(saved);
     if (next === "wb") {
@@ -1759,6 +1767,12 @@
       toast(err.message, "attn");
     }
   }
+  function panePrompts() {
+    return state.agents.filter((a) => a.status === "blocked").map((a) => ({
+      pane: a.pane_id, summary: title(a), context: [KIND_LABEL[a.kind] || a.kind, machineName(a.machine)].filter(Boolean).join(" · "),
+    }));
+  }
+  const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
   function renderPendingBar() {
     const wrap = $("#pending-wrap"), bar = $("#pending-bar"), listEl = $("#pending-list");
     if (!wrap) return;
@@ -1766,9 +1780,7 @@
     const pendIds = new Set(pend.map((p) => p.id));
     const pinIds = new Set(pinsAll.map((p) => p.id));
     const pinsOnly = pinsAll.filter((p) => !pendIds.has(p.id));
-    const replies = state.agents.filter((a) => a.status === "blocked").map((a) => ({
-      pane: a.pane_id, summary: title(a), context: [KIND_LABEL[a.kind] || a.kind, machineName(a.machine)].filter(Boolean).join(" · "),
-    }));
+    const replies = panePrompts();
     const total = pend.length + replies.length + pinsOnly.length;
     if (total < 2) pendingOpen = false;
     if (!total) {
@@ -1791,7 +1803,6 @@
       countLabel("已钉住", pinsAll.length),
     ].filter(Boolean).join(" · ");
     const barSig = JSON.stringify([total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
-    const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
       const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
@@ -2390,6 +2401,8 @@
     const d = memReveal && $("#auto-body").querySelector(`details[data-path="${CSS.escape(memReveal)}"]`);
     memReveal = "";
     if (!d) return;
+    const group = d.parentElement.closest("details");
+    if (group) group.open = true;
     d.open = true;
     markProgrammaticScroll();
     d.scrollIntoView({ block: "start" });
@@ -4850,6 +4863,7 @@
   collieExt.init({ esc, hhmm, calendarDate, fullTime, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   bindTabs("#auto-tabs", "auto", "#auto-body", () => autoTab, (t) => {
     autoTab = t; store.set("autoTab", t);
+    memReveal = "";
     if (activeInboxLink) endInboxLink();
     if (current) { current = null; replaceHash("#/auto"); } // leaving an automation subpage
   }, (saved) => openAuto(saved));
@@ -4886,6 +4900,7 @@
     }, (err) => {
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
       autoErr[src] = err?.message || "加载失败";
+      if (src === "inbox" && view === "wb") workbench.refreshInboxCount();
       throw err;
     }).finally(() => {
       if (autoInflight[src] === p) delete autoInflight[src];
@@ -5110,7 +5125,7 @@
   // Warm the other tabs when opening automation outside the inbox.
   function openAuto(restore = null, all = false) {
     const body = $("#auto-body");
-    const link = inboxLink(current || ""), embedded = workbenchInbox();
+    const link = inboxLink(current || "", { extension: true }), embedded = workbenchInbox();
     if (link && !activeInboxLink) openInboxLink(link);
     const tab = shownAutoTab();
     if (botWizard && !botSettingsOpen()) closeBotWizard();
@@ -5122,7 +5137,9 @@
     if (!embedded) markTab("#auto-tabs", autoTab);
     syncInboxChrome();
     clearInterval(autoTimer);
-    const sources = autoSources(tab, hooksSub()), have = autoData[sources[0]];
+    const sources = autoSources(tab, hooksSub()), cached = autoData[sources[0]];
+    const missingFile = tab === "memory" && memReveal && !cached?.files?.some((file) => file.name === memReveal);
+    const have = missingFile ? null : cached;
     if (tab === "memory" && have && memParked?.sig === memSig(have)) {
       body.replaceChildren(...memParked.nodes);
       body._memSig = memParked.sig;
@@ -5444,8 +5461,8 @@
     return [...latest.values()].filter((w) => new RegExp(`(^|[^\\w-])${reEsc(w.name)}(?![\\w-])`).test(text));
   }
   // A worker's session: live, or the one it ended with.
-  function workerHref(w) {
-    const pane = !w.ended && paneOf(w.name), past = !pane && workerHist(w.name, w.created_at);
+  function workerHref(w, pane = !w.ended && paneOf(w.name)) {
+    const past = !pane && workerHist(w.name, w.created_at);
     return pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
   }
   // A worker as a link to its session, with its state.
@@ -7376,6 +7393,7 @@
     localExtReady = true;
     renderExt();
     if (view === "ext") renderExtHead();
+    if (view === "wb") workbench.refreshAgenda();
   }
 
   // The same list from every other hub, ids tagged; a hub that doesn't
@@ -8685,12 +8703,90 @@
   bindTabs("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => { devTab = t; store.set("devTab", t); }, (saved) => openDevices(saved));
 
   // ───────────────────────────── workbench (workbench.js)
+  function workbenchActivity(workerProgress) {
+    const workers = sup.workers.filter((w) => !w.ended);
+    const workerPanes = new Set(), workerSessions = new Set();
+    const launches = new Map(), reports = new Map();
+    for (const entry of sup.entries) {
+      if (entry.removed || entry.role !== "event" || !entry.ref) continue;
+      if (entry.tone === "spawn") launches.set(entry.ref, entry);
+      if (entry.tone === "done" && entry.text?.startsWith(entry.ref + " 回报：")) reports.set(entry.ref, entry);
+    }
+    const rows = [];
+    for (const w of workers) {
+      const pane = liveWorkerPane(w);
+      if (pane) workerPanes.add(pane.pane_id);
+      if (w.session) workerSessions.add(w.session);
+      const status = workerStatus(w, pane);
+      if (!workingStatus(status) && status !== "retrying") continue;
+      const created = Date.parse(w.created_at);
+      const currentEntry = (entry) => entry && Date.parse(entry.at) >= created ? entry : null;
+      const launch = currentEntry(launches.get(w.name)), report = currentEntry(reports.get(w.name));
+      const details = workerProgress?.[w.name];
+      const recorded = details?.created_at === w.created_at ? details : null;
+      const useRecorded = recorded?.last_report && (!report || Date.parse(recorded.report_at) >= Date.parse(report.at));
+      const task = recorded?.task || launch?.text?.replace(/^.*?）：/, "");
+      const progress = useRecorded ? recorded.last_report : report?.text?.slice(w.name.length + " 回报：".length);
+      const progressAt = useRecorded ? recorded.report_at : report?.at;
+      rows.push({
+        title: task || workerLabel(w), detail: progress || (pane ? panePresentation(pane).sub : ""),
+        status, statusLabel: STATUS_LABEL[status], at: progressAt || w.created_at,
+        href: workerHref(w, pane?.pane_id || "") || (launch ? "#/collie?entry=" + encodeURIComponent(launch.id) : "#/collie"),
+      });
+    }
+    const paneSessions = new Set();
+    for (const pane of state.agents) {
+      if (pane.session) paneSessions.add(markKey(pane.machine, pane.kind, pane.session));
+      if (workerPanes.has(pane.pane_id) || !workingStatus(pane.status)) continue;
+      const presentation = panePresentation(pane);
+      rows.push({
+        title: presentation.name, detail: isLocalRouter(pane) ? "" : presentation.sub,
+        status: pane.status, statusLabel: STATUS_LABEL[pane.status],
+        href: isLocalRouter(pane) ? "#/collie" : "#/p/" + encodeURIComponent(pane.pane_id),
+      });
+    }
+    for (const session of ext) {
+      if (!session.live || !workingStatus(session.status) || readOnlyHidden(session)) continue;
+      const key = markKey(session.machine, session.kind, session.session);
+      if (workerSessions.has(session.session) || paneSessions.has(key)) continue;
+      rows.push({
+        title: marks[key]?.title || extName(session), detail: session.app || machineName(session.machine),
+        status: session.status, statusLabel: STATUS_LABEL[session.status], at: session.updated,
+        href: "#/x/" + encodeURIComponent(session.id),
+      });
+    }
+    return rows;
+  }
+
+  function workbenchInboxAttention() {
+    return wbMessages.show(inboxList.present(autoData.inbox), "need").map((conv) => {
+      const chat = encodeURIComponent(conv.chat).replace(/[!'()*]/g, (ch) => "%" + ch.charCodeAt(0).toString(16).toUpperCase());
+      const href = "#/inbox/" + conv.ext + "/" + chat;
+      const reply = conv.at_me || (conv.kind === "dm" && !conv.owner && !conv.muted && !wbMessages.alert(conv));
+      return {
+        id: conv.id, title: conv.name || conv.label, detail: conv.preview || conv.label,
+        tag: reply ? "待回" : "关注", at: conv.last_at,
+        href: inboxLink(href, { extension: true }) ? href : legacyInboxPath,
+      };
+    });
+  }
+
+  function workbenchAgenda(workerProgress) {
+    const snapshot = { pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers,
+      machines: localState.machines, inbox: autoData.inbox };
+    if (view !== "wb" || (current && !current.startsWith("_/item/"))) return snapshot;
+    return {
+      ...snapshot, activity: workbenchActivity(workerProgress), inboxAttention: workbenchInboxAttention(),
+      inboxState: autoErr.inbox ? "error" : autoData.inbox ? "ready" : "loading",
+      sessionReplies: panePrompts().map((p) => ({ id: p.pane, pane: p.pane, title: p.summary, detail: p.context,
+        tag: "待你回复", href: replyHref(p) })),
+    };
+  }
+
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
     narrowViewport: narrowMQ,
-    api, toast, esc, ask, busy, goHome: goWbHome,
-    agenda: () => ({ pending: activePending(), entries: sup.entries, router: sup.router, workers: sup.workers,
-      machines: localState.machines, inbox: autoData.inbox }),
+    api, toast, esc, ask, busy, goHome: goWbHome, agenda: workbenchAgenda,
     inboxCount: () => wbMessages.countNeed(inboxList.present(autoData.inbox)),
     messageMeta: () => wbMessages.meta(autoData.inbox),
     refreshMessages: () => loadAuto(),

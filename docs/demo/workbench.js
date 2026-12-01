@@ -100,10 +100,10 @@
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead, readable });
     const rawSnapshot = app.agenda || (() => ({}));
     const readouts = window.collieWorkbenchReadouts.mount({
-      api, snapshot: rawSnapshot, load: app.load, onChange: () => { if (cfg) render(); },
+      api, snapshot: rawSnapshot, load: app.load, isToday: () => cur === "", onChange: () => { if (cfg) render(); },
     });
     const snapshot = () => {
-      const state = { ...rawSnapshot(), triageReview: review.state() };
+      const state = { ...rawSnapshot(readouts.workerProgress()), triageReview: review.state() };
       return { ...state, ...readouts.project(cfg, state) };
     };
     const agendaAPI = (path, options) => path === "/api/super/timers" && app.load ? app.load("timers") : api(path, options);
@@ -513,6 +513,7 @@
     function refreshInboxCount() {
       layout.updateInboxCounts(snapshot().inbox.unread, app.inboxCount());
       if (cur === messagesPage) layout.updateMessagesMeta(app.messageMeta());
+      else if (onAgenda()) agenda.refresh();
     }
     return { open, close, reset, clearAnswers: review.clearAnswers, current: () => cur, refreshAgenda, refreshInboxCount };
   }

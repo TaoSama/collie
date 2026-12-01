@@ -11,101 +11,17 @@
     return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${weekday.format(date)}`;
   }
 
-  const titleLine = (raw, max) => window.collieWorkbenchText.title(raw, max);
   const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
-
-  const itemPath = (id) => "#/wb/_/item/" + encodeURIComponent(id);
-
-  function decisionItem(pending, entry) {
-    const id = pending.id;
-    const terminal = !!entry?.ask;
-    const task = pending.task || entry?.ref;
-    const title = titleLine(pending.summary || entry?.text) || "等待确认";
-    const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
-    const context = task ? [{ label: "任务", text: task }] : [];
-    return {
-      id, title, at: pending.at, kind: "need",
-      source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
-      suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
-      tag: "待你确认",
-      body: entry?.text?.trim() === title ? "" : entry?.text || "",
-      quote,
-      options: pending.options || entry?.ask?.choices || [],
-      context,
-      href: "#/d/" + encodeURIComponent(id),
-    };
-  }
-
-  function agendaItems(snapshot, timers, now = new Date()) {
-    const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
-    const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
-    const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
-    const terminalPanes = new Set();
-    const handled = new Set();
-    const rows = [];
-    for (const entry of [...entries.values()].reverse()) {
-      if (entry.ask) {
-        const current = !terminalPanes.has(entry.ask.pane);
-        terminalPanes.add(entry.ask.pane);
-        if (entry.ask.done?.at) {
-          rows.push({
-            at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
-            href: "#/d/" + encodeURIComponent(entry.id),
-          });
-        } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
-          pending.set(entry.id, decisionItem(entry, entry));
-        }
-      } else if (entry.role === "user" && entry.re?.entry && !pending.has(entry.re.entry)) {
-        const original = entries.get(entry.re.entry);
-        if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
-          handled.add(original.id);
-          rows.push({
-            at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
-            href: "#/d/" + encodeURIComponent(original.id),
-          });
-        }
-      } else if (entry.role === "event" && entry.tone === "error") {
-        rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: "从对话查看异常记录", action: "查看" });
-      }
-    }
-    for (const timer of timers) {
-      const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
-      if (timer.last_run) rows.push({ ...base, at: timer.last_run, source: "定时 · 已触发", kind: "done" });
-      if (timer.enabled && timer.next_run) {
-        rows.push({ ...base, at: timer.next_run, kind: "event", source: "定时",
-          suggestion: "在定时页查看执行安排", action: "查看", });
-      }
-    }
-    let active = 0;
-    for (const item of pending.values()) {
-      const review = snapshot.triageReview?.[item.id];
-      if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
-        item.review = review;
-        rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
-      } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
-        const later = review.at > now.getTime();
-        if (later) item.review = review;
-        else active++;
-        rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? "稍后" : item.tag,
-          href: itemPath(item.id), actionHref: item.href, action: "打开" });
-      } else {
-        active++;
-        rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: "打开" });
-      }
-    }
-    const ordered = rows.map((row) => ({ ...row, date: new Date(row.at) }))
-      .filter((row) => row.title && Number.isFinite(row.date.getTime()))
-      .sort((a, b) => a.date - b.date);
-    return { ordered, pending, active };
-  }
+  const { agendaItems, outcomeItems } = window.collieWorkbenchTodayData;
 
   function mount({ api, esc, ico, snapshot, arrange }) {
     const { inboxPath } = window.collieWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
+    let files = [], filesRequest = null, filesState = "loading";
     const safeSnapshot = () => {
-      const { pending, entries, workers, router, metrics, moduleSummaries, inbox, triageReview, timers } = snapshot() || {};
-      return { pending: pending || [], entries: entries || [], workers: workers || [], router, metrics, moduleSummaries, inbox, triageReview, timers };
+      const state = snapshot() || {};
+      return { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
     };
 
     function daysHTML(className) {
@@ -279,6 +195,8 @@
             <p class="wb-agenda-sub">${sub}</p>
             ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="打开 Collie 对话">${ico("plus")}<span>记一笔、加个待办，或者问 Collie</span></a>` : ""}
             ${briefHTML(rows, active, now, future, state)}
+            ${day === 0 ? window.collieWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
+              outcomes: outcomeItems(state, files, start, end), filesState }) : ""}
             ${timelineHTML(rows, now)}
             ${future.length ? `<section class="wb-agenda-later">
               <button type="button" class="wb-agenda-later-toggle" data-wb-agenda-later aria-expanded="${futureOpen}" aria-controls="wb-agenda-upcoming">
@@ -318,9 +236,13 @@
       if (active.matches(".wb-agenda-search")) return () => target.querySelector(".wb-agenda-search");
       if (active.matches("[data-wb-agenda-done]")) return () => target.querySelector("[data-wb-agenda-done]");
       if (active.matches("[data-wb-agenda-later]")) return () => target.querySelector("[data-wb-agenda-later]");
+      if (active.matches("[data-wb-agenda-panel] > summary")) {
+        const panel = active.parentElement.dataset.wbAgendaPanel;
+        return () => target.querySelector(`[data-wb-agenda-panel="${panel}"] > summary`);
+      }
       if (!active.matches("a[href]")) return null;
       const href = active.getAttribute("href");
-      const area = active.closest(".wb-agenda-scroll, .wb-agenda-glance, .wb-triage, .wb-agenda-mobile-glance");
+      const area = active.closest(".wb-today-grid, .wb-agenda-scroll, .wb-agenda-glance, .wb-triage, .wb-agenda-mobile-glance");
       if (!area) return null;
       const selector = "." + area.classList[0];
       const links = [...area.querySelectorAll("a[href]")].filter((link) => link.getAttribute("href") === href);
@@ -334,6 +256,7 @@
       if (html === lastHTML) return;
       const offsets = scrollState();
       const focused = preserveFocus();
+      const openPanels = new Set([...target.querySelectorAll("[data-wb-agenda-panel][open]")].map((node) => node.dataset.wbAgendaPanel));
       const openQuotes = new Set([...target.querySelectorAll(".wb-triage details[open][data-wb-triage-quote]")].map((node) => node.dataset.wbTriageQuote));
       const draft = target.querySelector("#wb-triage-draft[data-item]");
       const draftActive = draft && document.activeElement === draft;
@@ -345,6 +268,9 @@
       if (draftActive && replacement?.dataset.item === draft.dataset.item) {
         replacement.focus({ preventScroll: true });
         replacement.setSelectionRange(draft.selectionStart, draft.selectionEnd);
+      }
+      for (const panel of target.querySelectorAll("[data-wb-agenda-panel]")) {
+        panel.open = openPanels.has(panel.dataset.wbAgendaPanel);
       }
       for (const quote of target.querySelectorAll(".wb-triage details[data-wb-triage-quote]")) {
         quote.open = openQuotes.has(quote.dataset.wbTriageQuote);
@@ -397,6 +323,24 @@
       paint();
     }
 
+    async function loadClosed() {
+      if (filesRequest) return;
+      const controller = filesRequest = new AbortController();
+      try {
+        const data = await api("/api/super/memory?area=closed-tasks", { signal: controller.signal });
+        if (filesRequest !== controller) return;
+        files = data.files || [];
+        filesState = "ready";
+      } catch (err) {
+        if (filesRequest !== controller || controller.signal.aborted) return;
+        console.warn("reading closed workbench tasks:", err);
+        filesState = "error";
+      } finally {
+        if (filesRequest === controller) filesRequest = null;
+      }
+      paint();
+    }
+
     function show(main, config, detailID = "") {
       if (target && target !== main) hide();
       const newTarget = !target;
@@ -408,18 +352,26 @@
           if (document.hidden) return;
           paint();
           loadTimers();
+          loadClosed();
         }, 60_000);
       }
       const focusDetail = !!detailID && detailID !== detail;
       cfg = config;
       detail = detailID;
       paint({ focusDetail });
-      if (newTarget) loadTimers();
+      if (newTarget) {
+        loadTimers();
+        loadClosed();
+      }
     }
 
     function hide() {
       request?.abort();
       request = null;
+      filesRequest?.abort();
+      filesRequest = null;
+      files = [];
+      filesState = "loading";
       target?.removeEventListener("click", handleClick);
       window.removeEventListener("resize", updateMore);
       clearInterval(clock);
@@ -441,5 +393,5 @@
     };
   }
 
-  window.collieWorkbenchToday = { mount, agendaItems };
+  window.collieWorkbenchToday = { mount };
 })();

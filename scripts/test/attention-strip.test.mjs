@@ -29,7 +29,7 @@ function strip({ pending = [], pinned = [], agents = [], open = false } = {}) {
     ICON_PIN: "", ICON_X: "", updateSuperJump() {},
     jumpToEntry: (id) => jumps.push(id), location: { hash: "#/collie" },
   });
-  vm.runInContext(section("  function renderPendingBar()", "  async function dismissPending("), ctx);
+  vm.runInContext(section("  function panePrompts()", "  async function dismissPending("), ctx);
   vm.runInContext(section('  $("#pending-wrap").addEventListener("click"', '  document.addEventListener("click", (ev) => {\n    if (pendingOpen'), ctx);
   ctx.renderPendingBar();
   const act = (selector, el, modifiers = {}) => {

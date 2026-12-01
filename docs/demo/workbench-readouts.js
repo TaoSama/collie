@@ -35,11 +35,11 @@
   const readableView = (m) => m.kind === "extension" && !m.sensitive && m.ext_view?.state === "ready" &&
     m.ext_view.capabilities?.includes("render");
 
-  function mount({ api, snapshot, onChange, load }) {
+  function mount({ api, snapshot, onChange, load, isToday = () => true }) {
     const { inboxPath } = window.collieWorkbenchShell;
     const native = new Map();
     let active = null, loadedUnread, loadedTimers, config, poll;
-    let home = false, moduleSummaries = {};
+    let home = false, moduleSummaries = {}, workerProgress = {};
 
     function project(cfg, state = snapshot?.() || {}) {
       const now = Date.now();
@@ -124,6 +124,17 @@
       onChange?.();
     }
 
+    async function loadWorkerProgress(request) {
+      try {
+        const { workers = {} } = await api("/api/wb/worker-progress", { signal: request.controller.signal });
+        if (active !== request || !isToday() || JSON.stringify(workerProgress) === JSON.stringify(workers)) return;
+        workerProgress = workers;
+        onChange?.();
+      } catch (err) {
+        if (active === request && isToday()) console.warn("读取工作台会话进展失败", err);
+      }
+    }
+
     async function queue(pending, request) {
       while (active === request && pending.length) {
         const id = pending.shift();
@@ -143,7 +154,10 @@
       if (!cfg) return;
       config = cfg;
       home = showHomeSummaries;
-      if (!home) moduleSummaries = {};
+      if (!home) {
+        moduleSummaries = {};
+        workerProgress = {};
+      }
       if (poll == null) poll = setInterval(() => { if (!document.hidden) open(config, home); }, FRESH_MS);
       const ids = [...new Set((cfg.modules || []).filter(readableView).map((module) => module.id))];
       const key = JSON.stringify([home, ...ids.sort()]);
@@ -159,6 +173,7 @@
       if (home) {
         void loadHomeSummaries("extension", request);
         void loadHomeSummaries("feed", request);
+        if (isToday()) void loadWorkerProgress(request);
       }
       if (!ids.length) return;
       const pending = [...ids];
@@ -174,9 +189,10 @@
       native.clear();
       loadedUnread = loadedTimers = undefined;
       moduleSummaries = {};
+      workerProgress = {};
     }
 
-    return { open, close, project };
+    return { open, close, project, workerProgress: () => workerProgress };
   }
 
   window.collieWorkbenchReadouts = { mount };

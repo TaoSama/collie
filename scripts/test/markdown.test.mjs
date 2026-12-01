@@ -181,6 +181,35 @@ test("renders validated inbox links in the current app tab", () => {
   }
 });
 
+test("app inbox routes accept other extensions without expanding Markdown or reminder links", () => {
+  const { inboxLink } = context.window.collieMarkdown;
+  const href = "#/inbox/example-addon/team%2Fnotes";
+  assert.equal(inboxLink(href, { extension: true }).id, "team/notes");
+  assert.equal(inboxLink(href, { extension: true }).channel, "example-addon");
+  assert.equal(inboxLink(href), null);
+  assert.equal(inboxLink(href + "?draft=e42", { extension: true }), null);
+  assert.equal(inboxLink(href + "/om_root", { extension: true }), null);
+});
+
+test("Today reaches the exact extension conversation when its ID contains reserved characters", () => {
+  const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const start = source.indexOf("  function workbenchInboxAttention(");
+  const end = source.indexOf("  function workbenchAgenda(", start);
+  assert.ok(start >= 0 && end > start);
+  const { inboxLink } = context.window.collieMarkdown;
+  const chat = "team/project(a)!";
+  const conv = { id: "example-addon:" + chat, chat, ext: "example-addon", kind: "dm", name: "记录" };
+  const ctx = vm.createContext({
+    wbMessages: { show: () => [conv], alert: () => false },
+    inboxList: { present: (value) => value }, autoData: {},
+    inboxLink, legacyInboxPath: "#/auto/inbox",
+  });
+  vm.runInContext(source.slice(start, end), ctx);
+  const [row] = ctx.workbenchInboxAttention();
+  assert.equal(row.href, "#/inbox/example-addon/team%2Fproject%28a%29%21");
+  assert.equal(inboxLink(row.href, { extension: true }).id, chat);
+});
+
 test("Feishu topic links carry the root message in their own segment", () => {
   const { inboxLink } = context.window.collieMarkdown;
   const href = "#/inbox/larkx/oc_1/om_root?draft=e12";
