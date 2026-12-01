@@ -111,8 +111,7 @@
       try {
         ({ summaries } = await api("/api/wb/home-summaries?source=" + source, { signal: request.controller.signal }));
       } catch (err) {
-        if (active !== request) return;
-        console.warn("读取工作台首页摘要失败", err);
+        if (active === request) console.warn("读取工作台首页摘要失败", err);
       }
       if (active !== request) return;
       summaries ??= {};
