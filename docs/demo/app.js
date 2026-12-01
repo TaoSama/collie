@@ -14074,5 +14074,6 @@
     };
     $("#local-app-x").onclick = () => { store.set("local-app-off", true); $("#local-app").hidden = true; };
   }
+  window.collieDemoTalk = (role, text) => talkHTML({ role, id: "", text }, {});
   boot();
 })();

@@ -195,11 +195,12 @@
       sending = true;
       busy(button, true);
       try {
-        await send(request.id ? module() : null, request.text, question);
+        const ack = await send(request.id ? module() : null, request.text, question);
         if (currentRequest(request)) {
           $("#wb-assistant-sent-question").textContent = question;
           const sent = $("#wb-assistant-sent");
           sent.hidden = false;
+          window.collieDemoAssistantSent(ack, question, request.id, request.controller.signal);
           if (questionField().value.trim() === question) questionField().value = "";
           sent.scrollIntoView({ block: "nearest" });
         } else {

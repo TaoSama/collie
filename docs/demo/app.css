@@ -3436,6 +3436,12 @@ select.picked { display: none; }
 body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
 body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
 body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-inset-bottom)); }
+#wb-assistant-sent:has(.demo-assistant-thread) > :is(#wb-assistant-sent-question, p[role="status"]) { display: none; }
+.demo-assistant-thread, .demo-assistant-turn { display: grid; gap: 12px; }
+.demo-assistant-thread { margin-block-end: 12px; }
+.demo-assistant-turn .mine { display: flex; justify-content: flex-end; }
+.demo-assistant-turn .say + .say { margin-block-start: 12px; }
+.demo-assistant-turn:is([data-demo-assistant-state="waiting"], [data-demo-assistant-state="timeout"]) .msg.assistant { color: var(--t-meta); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   body:has(#v-wb:not([hidden])) .demo-badge { bottom: calc(68px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-triage-open:not([hidden])) .demo-badge { bottom: calc(120px + env(safe-area-inset-bottom)); }
