@@ -112,6 +112,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := sp.convLastReply(ctx, w)
 		label := sp.s.ext.convLabel(w.Conv)
 		if msg := sp.workerAgentError(ctx, w, text); msg != "" {
+			sp.markWorkerRuntimeError(w)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, msg))
 			return
 		}
@@ -361,6 +362,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 	}
 	text := sp.convLastReply(ctx, w)
 	if msg := sp.workerAgentError(ctx, w, text); msg != "" {
+		sp.markWorkerRuntimeError(w)
 		h.completeDraft(t.Ref, "", "agent 出错："+msg)
 	} else if strings.TrimSpace(text) == "" {
 		h.completeDraft(t.Ref, "", "没取到 agent 生成的草稿")

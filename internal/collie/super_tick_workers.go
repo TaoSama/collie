@@ -19,6 +19,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
 				next.Ended, next.Status = false, a.Status
+				next.clearResume()
 				// A completion while the pane was gone belongs to the old turn.
 				if a.CompletionSeq > 0 {
 					next.CompletionSeq = a.CompletionSeq
@@ -126,6 +127,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			case "working":
 				w.Background = nil
 				w.ResumeAt = time.Time{} // it got going again: a message, the human, or Collie's own nudge
+				w.RuntimeError = false
 			}
 		}
 		if a.Status == "done" || a.Status == "idle" {
@@ -156,6 +158,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		if !paused && sp.resumeDueLocked(w, a.Status, now) {
 			w.ResumeAt = time.Time{}
+			w.resumeSending = true
 			resumes = append(resumes, w)
 			sp.changed()
 		}

@@ -79,7 +79,7 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
-		w.Resumed, w.ResumeAt = n+1, at
+		w.Resumed, w.ResumeAt, w.RuntimeError = n+1, at, false
 		sp.changed()
 		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, msg, at.Format(time.DateTime), w.Resumed, len(routerRetryWait))
 		if quota {
@@ -99,6 +99,7 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 		again = fmt.Sprintf("Collie already told it to carry on %d times; the error keeps coming back.\n", n)
 	}
 	w.clearResume()
+	w.RuntimeError = true
 	sp.ingestLocked("worker", w.Thread, w.Name,
 		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\nIf this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on.",
 			w.Name, msg, again, summary), "", "", w.Name)
@@ -106,7 +107,30 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 }
 
 func (w *Worker) clearResume() {
-	w.ResumeAt, w.Resumed = time.Time{}, 0
+	w.ResumeAt, w.Resumed, w.RuntimeError = time.Time{}, 0, false
+}
+
+// recovery is for the UI. Scheduling still uses the herdr state in Status.
+func (w *Worker) recovery() string {
+	if w.Ended || (w.Status != "idle" && w.Status != "done" && w.Status != "unknown") {
+		return ""
+	}
+	if !w.ResumeAt.IsZero() || w.resumeSending {
+		return "retrying"
+	}
+	if w.RuntimeError {
+		return "error"
+	}
+	return ""
+}
+
+func (sp *Super) markWorkerRuntimeError(w *Worker) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Workers[w.Name] == w && !w.Ended && !w.RuntimeError {
+		w.RuntimeError = true
+		sp.changed()
+	}
 }
 
 // resumedNote is what the Router hears with a finished turn when Collie had
@@ -136,11 +160,12 @@ func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
 // is tried again in a moment.
 func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	ended := w.Ended // stopped since the tick looked
-	sp.mu.Unlock()
-	if ended {
+	if w.Ended { // stopped since the tick looked
+		w.resumeSending = false
+		sp.mu.Unlock()
 		return
 	}
+	sp.mu.Unlock()
 	h := sp.s.herdr
 	pane := h.paneOfName(ctx, sp.herdrTarget(w.Name))
 	err := errors.New("no pane")
@@ -149,6 +174,10 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if w.resumeSending {
+		w.resumeSending = false
+		sp.notifySubscribersLocked()
+	}
 	if err == nil {
 		log.Printf("worker %s: told it to carry on (%d/%d)", w.Name, w.Resumed, len(routerRetryWait))
 		return

@@ -106,6 +106,9 @@ func TestWorkerStoppedBacksOff(t *testing.T) {
 	now := time.Now()
 	for i, wait := range routerRetryWait {
 		sp.workerStoppedLocked(w, "API Error: Connection dropped", "", now)
+		if w.recovery() != "retrying" || w.Status != "idle" {
+			t.Fatalf("retry %d: recovery=%q, raw status=%q", i, w.recovery(), w.Status)
+		}
 		if !w.ResumeAt.Equal(now.Add(wait)) || w.Resumed != i+1 {
 			t.Fatalf("stop %d: plan %v resumed %d, want in %v", i+1, w.ResumeAt, w.Resumed, wait)
 		}
@@ -117,6 +120,9 @@ func TestWorkerStoppedBacksOff(t *testing.T) {
 		t.Errorf("chat events: %s", ev)
 	}
 	sp.workerStoppedLocked(w, "API Error: Connection dropped", "half done", now) // a fourth time
+	if w.recovery() != "error" || w.Status != "idle" {
+		t.Fatalf("after retries: recovery=%q, raw status=%q", w.recovery(), w.Status)
+	}
 	got := routerHeard(sp)
 	if len(got) != 1 || !strings.Contains(got[0], "carry on 3 times") || !strings.Contains(got[0], "hand the job to another kind of agent") {
 		t.Fatalf("after three tries the Router hears: %q", got)
@@ -148,8 +154,13 @@ func TestWorkerStoppedOnQuotaWaitsForReset(t *testing.T) {
 func TestWorkerStoppedOnLoginHandsOff(t *testing.T) {
 	sp, w := resumeTestSuper()
 	sp.workerStoppedLocked(w, "Invalid API key · Please run /login", "", time.Now())
-	if !w.ResumeAt.IsZero() {
-		t.Fatalf("a login doesn't pass by itself: %v", w.ResumeAt)
+	if !w.ResumeAt.IsZero() || w.recovery() != "error" {
+		t.Fatalf("a login doesn't pass by itself: %v, recovery=%q", w.ResumeAt, w.recovery())
+	}
+	live := map[string]liveAgent{w.Name: {Kind: "claude", Pane: w.PaneID, Status: "working"}}
+	sp.tickWorkersLocked(time.Now(), false, nil, live, nil, nil, nil)
+	if w.recovery() != "" || w.RuntimeError {
+		t.Fatalf("working again still shows a runtime error: %+v", w)
 	}
 	if got := routerHeard(sp); len(got) != 1 || !strings.Contains(got[0], "stopped on an error from its agent") {
 		t.Fatalf("the Router hears: %q", got)
@@ -202,7 +213,7 @@ func TestTickResumesWorkerOnce(t *testing.T) {
 	w.Background.clearAt = time.Now().Add(-backgroundFooterGrace)
 	sp.tick(ctx) // confirm the footer before settling the turn
 	sp.mu.Lock()
-	planned := !w.ResumeAt.IsZero()
+	planned := !w.ResumeAt.IsZero() && w.recovery() == "retrying"
 	sp.mu.Unlock()
 	if !planned {
 		t.Fatalf("no carry-on planned: %+v", w)
@@ -237,8 +248,8 @@ func TestTickResumesWorkerOnce(t *testing.T) {
 	if !strings.Contains(heard, "finished a turn. (Collie auto-resumed it 1 time(s)") {
 		t.Errorf("the Router hears: %q", heard)
 	}
-	if w.Resumed != 0 || !w.ResumeAt.IsZero() {
-		t.Errorf("the count starts again: %d %v", w.Resumed, w.ResumeAt)
+	if w.Resumed != 0 || !w.ResumeAt.IsZero() || w.recovery() != "" {
+		t.Errorf("the count starts again: %d %v %q", w.Resumed, w.ResumeAt, w.recovery())
 	}
 }
 

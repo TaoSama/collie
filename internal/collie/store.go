@@ -92,8 +92,10 @@ type Worker struct {
 	dialogReadFailures int
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
-	ResumeAt time.Time `json:"resume_at,omitempty"`
-	Resumed  int       `json:"resumed,omitempty"`
+	ResumeAt      time.Time `json:"resume_at,omitempty"`
+	Resumed       int       `json:"resumed,omitempty"`
+	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
+	resumeSending bool
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
 }
@@ -143,10 +145,11 @@ type SearchHit struct {
 
 // SearchResult is the response payload of GET /api/super/search.
 type SearchResult struct {
-	Query   string      `json:"query"`
-	Results []SearchHit `json:"results"`
-	Total   int         `json:"total"`
-	HasMore bool        `json:"has_more"`
+	Query   string            `json:"query"`
+	Results []SearchHit       `json:"results"`
+	Total   int               `json:"total"`
+	HasMore bool              `json:"has_more"`
+	Workers []WorkerSearchHit `json:"workers,omitempty"`
 }
 
 // A Quote is what a reply answers: a message of yours, a worker's work, a timer.

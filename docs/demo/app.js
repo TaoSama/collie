@@ -87,7 +87,7 @@
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
   const STATUS_LABEL = {
     idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
-    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败",
+    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
   };
   const ROUTER = "collie";
   const isLocalRouter = (a) => a.is_router && !a.hub;
@@ -841,13 +841,18 @@
   }
   const isWorker = (name) => sup.workers.some((w) => w.name === name && !w.ended);
   const byTopic = () => sup.worker_title !== "name"; // 自动化 → 设置: call workers by their session's title (default)
-  // A worker as its session is called (see title).
-  const workerLabel = (w) => { const a = !w.ended && state.agents.find((x) => x.name === w.name); return a ? title(a) : w.name; };
+  const workerOwnsPane = (w, a) => !w.ended && !a.hub && a.name === w.name &&
+    (!w.pane_id || a.pane_id === w.pane_id) && (!w.session || !a.session || a.session === w.session);
+  const liveWorkerPane = (w) => !w.ended && state.agents.find((a) => workerOwnsPane(w, a));
+  const workerLabel = (w) => { const a = liveWorkerPane(w); return a ? title(a) : w.name; };
   const routerPane = () => state.agents.find(isLocalRouter)?.pane_id;
   const paneOf = (name) => name === ROUTER ? routerPane() : state.agents.find((a) => a.name === name)?.pane_id;
-  // A worker's status as the sidebar shows it (which knows when it waits on
-  // background work), else as Collie last saw it.
-  const workerStatus = (w) => (!w.ended && state.agents.find((a) => a.name === w.name)?.status) || w.status;
+  const recoveryStatus = (s) => s === "retrying" || s === "error";
+  // Live work and dialogs take precedence when the two streams update separately.
+  const workerStatus = (w, pane = liveWorkerPane(w)) => {
+    const status = pane?.status || w.status;
+    return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
+  };
   const workerBusy = (w) => !w.ended && ["working", "compacting", "starting", "waiting"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
@@ -896,8 +901,11 @@
       : v.is_agent ? `${named}${KIND_LABEL[v.kind] || v.kind} · ${where}${base(tilde(v.cwd))}` : where + tilde(v.cwd);
     const name = v.is_agent ? title(v) : termName(v);
     const owned = isCollieOwned(v) && !isLocalRouter(v);
-    const dot = `<span class="dot ${esc(v.status)}" title="${esc(STATUS_LABEL[v.status] || v.status)}"></span>`;
-    return { name, sub, glyph: glyph(v), owned, dot, scheduled: v.scheduled };
+    const worker = v.is_agent && sup.workers.find((w) => workerOwnsPane(w, v));
+    const status = worker ? workerStatus(worker, v) : v.status;
+    const label = STATUS_LABEL[status] || status;
+    const dot = `<span class="dot ${esc(status)}" title="${esc(label)}"></span>`;
+    return { name, sub: recoveryStatus(status) ? label + " · " + sub : sub, glyph: glyph(v), owned, dot, scheduled: v.scheduled };
   }
 
   const machineName = (id) => (state.machines || []).find((m) => m.id === (id || ""))?.name || id || "本机";
@@ -1969,7 +1977,7 @@
 
   // ───────────────────────────── Collie conversation search
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
-  let searchQuery = "", searchHits = [], searchTotal = 0, searchHasMore = false, searchIdx = -1;
+  let searchQuery = "", searchHits = [], searchIdx = -1;
   {
     const btn = $("#super-search-btn"), wrap = $("#super-search"), input = $("#super-search-input");
     const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
@@ -1977,7 +1985,7 @@
     const headEl = $("#super-search-head"), listEl = $("#super-search-list");
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
     if (btn && matchMedia("(pointer: fine)").matches) {
-      btn.title = `搜索对话 (${isMac ? "⌘K" : "Ctrl+K"})`;
+      btn.title = `搜索对话或任务 (${isMac ? "⌘K" : "Ctrl+K"})`;
     }
     const highlightSnippet = (snippet, q) => {
       const text = String(snippet || "");
@@ -2018,11 +2026,39 @@
       input.setAttribute("aria-expanded", "false");
       input.removeAttribute("aria-activedescendant");
     };
-    const renderSearchResults = (q, hits, total, hasMore) => {
+    const localTaskMatches = (q) => {
+      const words = q.toLowerCase().split(/\s+/);
+      return sup.workers.flatMap((w) => {
+        if (!w.searchable) return [];
+        const live = liveWorkerPane(w);
+        if (!live) return [];
+        const label = live.topic || w.name;
+        const text = (label + " " + w.name).toLowerCase();
+        return words.every((word) => text.includes(word))
+          ? [{ name: w.name, title: label, at: w.created_at, snippet: w.name, pane_id: live.pane_id, session: live.session }]
+          : [];
+      });
+    };
+    const taskHits = (workers) => {
+      const panes = new Map(state.agents.filter((a) => !a.hub).map((a) => [a.pane_id, a]));
+      const active = new Map(sup.workers.filter((w) => !w.ended).map((w) => [w.name, w]));
+      const seen = new Set();
+      return workers.flatMap((w) => {
+        const live = panes.get(w.pane_id);
+        if (!w.history_id && (!live || live.name !== w.name || (w.session && live.session && w.session !== live.session))) return [];
+        const href = w.history_id ? "#/h/" + encodeURIComponent(w.history_id) : "#/p/" + encodeURIComponent(w.pane_id);
+        if (seen.has(href)) return [];
+        seen.add(href);
+        const worker = active.get(w.name), status = worker && workerStatus(worker, live);
+        return [{ ...w, href, status: w.history_id ? "已结束" : recoveryStatus(status) ? STATUS_LABEL[status] : "会话打开中" }];
+      });
+    };
+    const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
+      const tasks = taskHits(q ? [...workers, ...localTaskMatches(q)] : []);
+      const hits = [...tasks, ...messages];
+      const prior = q === searchQuery ? searchHits[searchIdx] : null;
       searchQuery = q;
       searchHits = hits;
-      searchTotal = total;
-      searchHasMore = hasMore;
       if (!q) {
         metaEl.hidden = true;
         metaEl.textContent = "";
@@ -2032,21 +2068,28 @@
         window.__collieHideSearchPanel();
         return;
       }
-      metaEl.hidden = false;
-      metaEl.textContent = hasMore ? `${hits.length}/${total} 条` : `${total} 条`;
+      metaEl.hidden = loading || failed;
+      const count = tasks.length + total;
+      metaEl.textContent = hasMore ? `${hits.length}/${count} 条` : `${count} 条`;
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">没有找到包含「${esc(q)}」的对话</div>`;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : failed ? "搜索失败，请重试" : `没有找到包含「${esc(q)}」的对话或任务`}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
         return;
       }
       headEl.hidden = false;
-      headEl.innerHTML = `<span>${hasMore ? `找到 ${total} 条，显示最近 ${hits.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
-      searchIdx = 0;
+      headEl.innerHTML = `<span>${tasks.length ? `${tasks.length} 个任务${loading ? "" : failed ? " · 消息搜索失败" : ` · ${total} 条消息`}` : hasMore ? `找到 ${total} 条，显示最近 ${messages.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
+      searchIdx = prior ? Math.max(0, hits.findIndex((hit) => prior.href ? hit.href === prior.href : hit.id === prior.id)) : 0;
       listEl.innerHTML = hits.map((h, i) => {
         const who = h.role === "user" ? "你" : "Collie";
+        if (h.href) {
+          return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">任务 · ${esc(h.status)}</span></div>
+            <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+          </button>`;
+        }
         const at = +new Date(h.at) || 0;
         return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}">
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
@@ -2056,18 +2099,23 @@
       showSearchPanel();
       syncSearchActive(false);
     };
+    const cancelSearch = () => {
+      clearTimeout(searchTimer);
+      searchAbort?.abort();
+      return ++searchSeq;
+    };
     const runSuperSearch = async (raw) => {
       const q = String(raw || "").trim();
-      const seq = ++searchSeq;
-      searchAbort?.abort();
+      const seq = cancelSearch();
       if (!q) {
         renderSearchResults("", [], 0, false);
         return;
       }
+      renderSearchResults(q, [], 0, false, { loading: true });
       const ctrl = new AbortController();
       searchAbort = ctrl;
       try {
-        const res = await fetch(`/api/super/search?q=${encodeURIComponent(q)}&limit=30`, {
+        const res = await fetch(`/api/super/search?q=${encodeURIComponent(q)}&limit=30&workers=1`, {
           credentials: "same-origin",
           signal: ctrl.signal,
         });
@@ -2075,10 +2123,11 @@
         if (res.status === 401) { showLogin(); return; }
         if (!res.ok) throw new Error(res.statusText);
         const data = await res.json();
-        if (seq !== searchSeq || input.value.trim() !== q) return;
-        renderSearchResults(q, data.results || [], data.total || 0, !!data.has_more);
+        if (seq !== searchSeq || view !== "collie" || input.value.trim() !== q) return;
+        renderSearchResults(q, data.results || [], data.total || 0, !!data.has_more, { workers: data.workers || [] });
       } catch (err) {
-        if (err?.name === "AbortError" || seq !== searchSeq) return;
+        if (err?.name === "AbortError" || seq !== searchSeq || view !== "collie" || input.value.trim() !== q) return;
+        renderSearchResults(q, [], 0, false, { failed: true });
       }
     };
     const openSuperSearch = (selectExisting = false) => {
@@ -2097,9 +2146,7 @@
     };
     const closeSuperSearch = (refocus = false) => {
       if (!wrap || !input || !btn) return;
-      clearTimeout(searchTimer);
-      searchAbort?.abort();
-      searchSeq++;
+      cancelSearch();
       window.__collieHideSearchPanel();
       wrap.hidden = true;
       btn.classList.remove("on");
@@ -2109,11 +2156,18 @@
         else btn.focus({ preventScroll: true });
       }
     };
-    const selectSearchHit = (id) => {
-      if (!id) return;
+    const selectSearchHit = (hit) => {
+      if (!hit || input.value.trim() !== searchQuery) return;
+      cancelSearch();
+      if (hit.href) {
+        window.__collieHideSearchPanel();
+        input.blur();
+        location.hash = hit.href;
+        return;
+      }
       window.__collieHideSearchPanel();
       if (narrow()) input?.blur();
-      jumpToEntry(id);
+      jumpToEntry(hit.id);
     };
     btn?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -2121,39 +2175,40 @@
       else closeSuperSearch(true);
     });
     clearBtn?.addEventListener("click", () => {
-      clearTimeout(searchTimer);
-      searchAbort?.abort();
-      searchSeq++;
+      cancelSearch();
       input.value = "";
       clearBtn.hidden = true;
       renderSearchResults("", [], 0, false);
       input.focus({ preventScroll: true });
     });
     closeBtn?.addEventListener("click", () => closeSuperSearch(true));
-    input?.addEventListener("input", () => {
+    const onSearchInput = (event) => {
+      if (event.isComposing) return;
       const raw = input.value;
       clearBtn.hidden = !raw.length;
-      clearTimeout(searchTimer);
+      cancelSearch();
+      if (raw.trim() !== searchQuery) window.__collieHideSearchPanel();
       if (!raw.trim()) {
-        searchAbort?.abort();
-        searchSeq++;
         renderSearchResults("", [], 0, false);
         return;
       }
       searchTimer = setTimeout(() => runSuperSearch(raw), 180);
-    });
+    };
+    input?.addEventListener("input", onSearchInput);
+    input?.addEventListener("compositionend", onSearchInput);
     input?.addEventListener("focus", () => {
       const q = input.value.trim();
       if (q && q === searchQuery && panel.hidden) showSearchPanel();
     });
     input?.addEventListener("keydown", (e) => {
       if (composing(e)) return;
-      if (e.key === "ArrowDown" && searchHits.length) {
+      const currentHits = input.value.trim() === searchQuery && searchHits.length;
+      if (e.key === "ArrowDown" && currentHits) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
         searchIdx = (searchIdx + 1) % searchHits.length;
         syncSearchActive(true);
-      } else if (e.key === "ArrowUp" && searchHits.length) {
+      } else if (e.key === "ArrowUp" && currentHits) {
         e.preventDefault();
         if (panel.hidden) showSearchPanel();
         searchIdx = (searchIdx - 1 + searchHits.length) % searchHits.length;
@@ -2164,9 +2219,8 @@
         if (!q) return;
         if (q === searchQuery && searchHits.length) {
           const hit = searchHits[Math.max(0, searchIdx)];
-          if (hit?.id) selectSearchHit(hit.id);
+          selectSearchHit(hit);
         } else {
-          clearTimeout(searchTimer);
           runSuperSearch(q);
         }
       }
@@ -2181,17 +2235,20 @@
       }
     });
     listEl?.addEventListener("click", (e) => {
-      const item = e.target.closest(".ss-item[data-hit-id]");
+      const item = e.target.closest(".ss-item");
       if (item) {
         e.preventDefault();
-        selectSearchHit(item.dataset.hitId);
+        selectSearchHit(searchHits[$$(".ss-item", listEl).indexOf(item)]);
       }
     });
     document.addEventListener("mousedown", (e) => {
       if (!wrap || wrap.hidden) return;
       if (wrap.contains(e.target) || btn?.contains(e.target)) return;
       if (!input.value.trim()) closeSuperSearch(false);
-      else window.__collieHideSearchPanel();
+      else {
+        cancelSearch();
+        window.__collieHideSearchPanel();
+      }
     });
     document.addEventListener("keydown", (e) => {
       if (view !== "collie" || document.querySelector("dialog[open]")) return;
@@ -2983,8 +3040,9 @@
     const active = sup.workers.filter((w) => !w.ended);
     if (view === "collie") renderTarget();
     const crewHTML = active.map((w) => {
-      const pane = paneOf(w.name);
-      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(workerStatus(w))}" title="${esc(STATUS_LABEL[workerStatus(w)] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(KIND_LABEL[w.kind] || w.kind)}</span></a>`;
+      const pane = liveWorkerPane(w)?.pane_id;
+      const status = workerStatus(w);
+      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(status)}" title="${esc(STATUS_LABEL[status] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(recoveryStatus(status) ? STATUS_LABEL[status] : KIND_LABEL[w.kind] || w.kind)}</span></a>`;
     }).join("");
     if (crewHTML !== prevCrew) {
       crew.innerHTML = crewHTML;

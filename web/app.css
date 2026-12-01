@@ -478,6 +478,8 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .dot.unknown, .dot.shell, .dot.asleep, .dot.starting, .dot.gone { box-shadow: inset 0 0 0 1.5px var(--fg-3); }
 .dot.done { background: var(--fg); }
 .dot.failed { background: var(--fg-3); }
+.dot.error { background: var(--danger); }
+.dot.retrying { box-sizing: border-box; border: 1.5px dashed var(--info); }
 .dot.working, .dot.compacting, .dot.starting { box-shadow: inset 0 0 0 1.5px var(--fg); }
 @media (prefers-reduced-motion: no-preference) {
   .dot.working::after, .dot.compacting::after, .dot.starting::after {
@@ -488,7 +490,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 /* waiting: a dashed ring turning slowly, like a timer: nothing to do
    right now, something still running. */
 .dot.waiting { box-sizing: border-box; border: 1.5px dashed var(--fg-3); }
-@media (prefers-reduced-motion: no-preference) { .dot.waiting { animation: spin 6s linear infinite; } }
+@media (prefers-reduced-motion: no-preference) { .dot.waiting, .dot.retrying { animation: spin 6s linear infinite; } }
 .dot.blocked { background: var(--attn); box-shadow: 0 0 0 3px color-mix(in srgb, var(--attn) 22%, transparent); }
 @keyframes spin { to { transform: rotate(360deg); } }
 /* How much a dot moves says how alive it is: spinning = busy, breathing =
@@ -1132,7 +1134,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   overflow: hidden; overflow-wrap: anywhere;
 }
-.ss-snip mark {
+.ss-snip mark, .ss-who mark {
   background: color-mix(in srgb, var(--attn) var(--mark-mix), transparent); color: var(--fg);
   border-radius: calc(3px * var(--round)); padding: 0 2px; font-weight: var(--fw-medium);
 }
@@ -1159,6 +1161,8 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   border: var(--bw) solid var(--line); border-radius: 999px; font-size: var(--fs-small); white-space: nowrap; text-decoration: none; background: var(--bg);
 }
 .chip:hover { border-color: var(--line-2); }
+.chip:has(.dot.retrying) .k { color: var(--info); }
+.chip:has(.dot.error) .k { color: var(--danger); }
 .chip .k { color: var(--t-meta); font-family: var(--mono); font-size: var(--fs-tiny); }
 
 /* empty state for Collie */

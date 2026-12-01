@@ -133,6 +133,18 @@
     { name: "fix-flaky-test", kind: "codex", cwd: "/home/alex/code/shop-api", task: "找出 TestOrdersPagination 偶发失败的原因并修好", thread: "chat:main", pane_id: "w5:p1", workspace_id: "w5", machine: "", created_by: "collie", created_at: ago(14), status: "working", run: ["gpt-6.1-sol", "medium"], alias: "cx" },
     { name: "release-notes", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "根据 v1.3..main 的提交写 v1.4 发布说明", thread: "chat:main", pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", machine: "macbook", created_by: "collie", created_at: ago(14), status: "done", last_report: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", report_at: ago(6), run: ["sonnet", "low"] },
   ];
+  const workerPreview = new URLSearchParams(location.search).has("worker-preview");
+  const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
+  if (workerPreview) {
+    workers.push(endedWorker);
+    const pagination = agents.find((a) => a.name === "fix-flaky-test");
+    const release = agents.find((a) => a.name === "release-notes");
+    pagination.status = release.status = "idle";
+    pagination.topic = "修复订单分页";
+    Object.assign(workers[0], { recovery: "retrying", status: "idle", task: "找出订单分页用例 TestOrdersPagination 偶发失败的原因并修好" });
+    Object.assign(workers[1], { recovery: "error", status: "idle" });
+  }
+  for (const worker of workers) worker.searchable = true;
   let seq = 100;
   const dismissed = new Set();
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
@@ -325,7 +337,9 @@
     { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-3", session: "s3", ended: ago(60 * 20), topic: "升级 Go 到 1.25" },
     { id: "h2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-4", session: "s4", ended: ago(60 * 30), topic: "图片懒加载", machine: "macbook" },
   ];
+  if (workerPreview) Object.assign(history[0], { name: endedWorker.name, title: "补齐订单分页回归用例" });
   const extChats = {
+    "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],
@@ -470,7 +484,7 @@
       if (m) { const id = decodeURIComponent(m[1]); s.emit("patch", { base: 0, from: 0, msgs: chats[id] || [] }); s.emit("live", liveOf(id)); }
     }
   };
-  const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) w.status = st; };
+  const setStatus = (id, st) => { const a = agents.find((x) => x.pane_id === id); if (a) a.status = st; const w = workers.find((x) => x.pane_id === id); if (w) { w.status = st; delete w.recovery; } };
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // ───────────────────────────── scripted replies
@@ -495,7 +509,7 @@
     entries.push(entry("collie", `收到。这件事我交给 **${name}**（Codex · devbox）去做，它会在 \`~/code/shop-api\` 里动手；有结果或需要你拍板时我再说。`));
     const pane = "w" + (20 + demoN) + ":p1";
     agents.push(agent({ pane_id: pane, workspace_id: pane.split(":")[0], name, kind: "codex", status: "working", cwd: "/home/alex/code/shop-api", run: ["gpt-6.1-sol", "medium"] }));
-    workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: new Date().toISOString(), status: "working", run: ["gpt-6.1-sol", "medium"] });
+    workers.push({ name, kind: "codex", cwd: "/home/alex/code/shop-api", task: text, thread: "chat:main", pane_id: pane, workspace_id: pane.split(":")[0], machine: "", created_by: "collie", created_at: new Date().toISOString(), status: "working", searchable: true, run: ["gpt-6.1-sol", "medium"] });
     chats[pane] = [{ kind: "user", text: "[collie] " + text }, tool("Bash", "rg -n TODO --stats", "37 matches in 12 files")];
     lives[pane] = { status: "working", tail: "Reading the code", meta: "12s" };
     const dispatch = entry("event", `派出 ${name}（codex · devbox）`, { tone: "spawn", ref: name });
@@ -896,7 +910,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         if (sn !== null) hits.push({ id: e.id, role: e.role, at: e.at, snippet: sn });
       }
       hits.sort((a, b) => new Date(b.at) - new Date(a.at));
-      return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim });
+      const tasks = q.get("workers") !== "1" ? [] : workers.flatMap((w) => {
+        const live = !w.ended && agents.find((a) => a.pane_id === w.pane_id);
+        const ended = w.ended && history.find((h) => h.name === w.name && h.session === w.session);
+        if (!live && !ended) return [];
+        const title = live?.topic || ended?.title || w.name;
+        const brief = [w.name !== title ? w.name : "", w.task].filter(Boolean).join(" · ");
+        if (!snipOf([title, brief].join(" · "))) return [];
+        const snippet = snipOf(brief) || brief.slice(0, 140);
+        return [{ name: w.name, title, snippet, at: w.created_at, pane_id: live?.pane_id, history_id: ended?.id }];
+      });
+      return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim, workers: tasks });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
     if (p === "/api/super/triggers") return json({ triggers, threads, lark_threads: {
@@ -1196,6 +1220,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/external") return json({ sessions: external });
     if (p === "/api/history") return json({ sessions: history });
+    if (p === "/api/transcript" && workerPreview && q.get("session") === endedWorker.session) {
+      return json({ messages: extChats["h:h1"], earlier: 0 });
+    }
     if (p === "/api/marks") {
       if (method === "POST") {
         const m = { ...marks[body.key] };

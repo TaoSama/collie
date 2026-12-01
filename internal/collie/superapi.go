@@ -127,14 +127,17 @@ type superView struct {
 // task and history links, and the session's model and alias.
 // Keep these fields in sync with the browser's sup.workers reads.
 type workerSummary struct {
-	Name      string     `json:"name"`
-	Kind      string     `json:"kind"`
-	Status    string     `json:"status"`
-	CreatedAt time.Time  `json:"created_at"`
-	Ended     bool       `json:"ended,omitempty"`
-	Session   string     `json:"session,omitempty"`
-	Alias     *string    `json:"alias,omitempty"`
-	Run       *[2]string `json:"run,omitempty"`
+	Name       string     `json:"name"`
+	Kind       string     `json:"kind"`
+	Status     string     `json:"status"`
+	Recovery   string     `json:"recovery,omitempty"`
+	Searchable bool       `json:"searchable,omitempty"`
+	PaneID     string     `json:"pane_id,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	Ended      bool       `json:"ended,omitempty"`
+	Session    string     `json:"session,omitempty"`
+	Alias      *string    `json:"alias,omitempty"`
+	Run        *[2]string `json:"run,omitempty"`
 }
 
 // wireView keeps the existing complete worker records for API clients and
@@ -146,8 +149,8 @@ func (v superView) wireView(summary bool) any {
 	workers := make([]workerSummary, 0, len(v.Workers))
 	for _, w := range v.Workers {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: w.Status, CreatedAt: w.CreatedAt,
-			Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
+			Name: w.Name, Kind: w.Kind, Status: w.Status, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
 		})
 	}
 	return struct {
@@ -1076,7 +1079,7 @@ func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"entries": es, "more": more})
 }
 
-// superSearch searches full chat:main history for user/collie messages.
+// superSearch searches conversation history and optionally matches main-chat workers.
 func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query().Get("q")
 	thread := r.URL.Query().Get("thread")
@@ -1086,7 +1089,11 @@ func (s *Server) superSearch(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	writeJSON(w, 200, s.sup.Search(thread, q, limit))
+	result := s.sup.Search(thread, q, limit)
+	if r.URL.Query().Get("workers") == "1" && (thread == "" || thread == mainThread) && result.Query != "" {
+		result.Workers = s.searchWorkerTasks(result.Query)
+	}
+	writeJSON(w, 200, result)
 }
 
 // superLark says whom the hub's lark-cli would write to.

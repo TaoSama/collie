@@ -53,7 +53,7 @@ func TestSuperSnapshotWorkerSummary(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	alias := "sandbox"
 	run := [2]string{"test-model", "medium"}
-	active := &Worker{Name: "active", Kind: "codex", Status: "working", CreatedAt: now,
+	active := &Worker{Name: "active", Kind: "codex", Status: "idle", ResumeAt: now.Add(time.Minute), PaneID: "pane", CreatedAt: now,
 		Session: "live-session", Alias: &alias, Run: &run, Task: "private task", LastReport: "private report"}
 	ended := &Worker{Name: "ended", Kind: "claude", Status: "done", CreatedAt: now.Add(-time.Hour),
 		Session: "ended-session", Ended: true, Task: "archived task"}
@@ -91,12 +91,12 @@ func TestSuperSnapshotWorkerSummary(t *testing.T) {
 		if err := json.Unmarshal(data, &summary); err != nil {
 			t.Fatal(err)
 		}
-		if summary.Name != "active" || summary.Kind != "codex" || summary.Status != "working" ||
+		if summary.Name != "active" || summary.Kind != "codex" || summary.Status != "idle" || summary.Recovery != "retrying" || summary.PaneID != "pane" || !summary.Searchable ||
 			!summary.CreatedAt.Equal(now) || summary.Session != "live-session" ||
 			summary.Alias == nil || *summary.Alias != alias || summary.Run == nil || *summary.Run != run {
 			t.Fatalf("active worker metadata was lost: %+v", summary)
 		}
-		if len(workers[0]) != 7 || string(workers[1]["ended"]) != "true" ||
+		if len(workers[0]) != 10 || string(workers[1]["ended"]) != "true" ||
 			string(workers[1]["session"]) != `"ended-session"` {
 			t.Fatalf("unexpected worker summary: %s", data)
 		}
