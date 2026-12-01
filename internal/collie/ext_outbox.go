@@ -227,8 +227,13 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	if conv.Ext == larkxID && o.ReplyTo != "" && (conv.Kind != chatGroup || workerRequest) {
-		o.ReplyMode = "quote"
+	if conv.Ext == larkxID && o.ReplyTo != "" {
+		switch {
+		case workerRequest && conv.Kind == chatGroup && topic != "":
+			o.ReplyMode = "comment"
+		case workerRequest || conv.Kind != chatGroup:
+			o.ReplyMode = "quote"
+		}
 	}
 	if err := h.store.putOut(o); err != nil {
 		return nil, err

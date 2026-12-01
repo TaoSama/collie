@@ -147,8 +147,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		sp.workerStoppedLocked(w, msg, summary, time.Now())
 		return
 	}
-	sp.ingestLocked("worker", w.Thread, w.Name,
+	t, th := sp.prepareTriggerLocked("worker", w.Thread, w.Name,
 		fmt.Sprintf("worker %s finished a turn.%s Last message:\n%s", w.Name, resumedNote(w.Resumed), summary), "", "", w.Name)
+	t.LarkRequestTrigger = w.LarkRequestTrigger
+	sp.publishTriggerLocked(t, th)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }

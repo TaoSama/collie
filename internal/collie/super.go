@@ -394,6 +394,9 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 	}
 	if w := sp.st.Workers[id]; w != nil {
 		fmt.Fprintf(&b, "worker %s (%s)\nstatus: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", w.Name, w.Kind, w.Status, w.Thread, w.PaneID, w.Cwd, w.CreatedAt.Format("01-02 15:04"), w.CreatedBy)
+		if w.LarkRequestTrigger != "" {
+			fmt.Fprintf(&b, "original Feishu request: #%s\n", w.LarkRequestTrigger)
+		}
 		fmt.Fprintf(&b, "\ntask:\n%s\n", w.Task)
 		if w.LastReport != "" {
 			fmt.Fprintf(&b, "\nlast report (%s):\n%s\n", w.ReportAt.Format("01-02 15:04"), w.LastReport)

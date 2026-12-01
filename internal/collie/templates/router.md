@@ -90,6 +90,7 @@ EOF
   Collie reminds them once a day of what has waited longer than a day, so don't nag.
 - `{{BIN}} spawn [--cwd DIR] [--machine M] [--kind K] [--model ID] [--effort E] [--alias A | --no-alias] [--thread T] [--name N] [--re ID]`
   starts a worker in the background and returns at once. Defaults: kind {{WKIND}}, cwd {{WCWD}}.
+  Use --re ID only for a Feishu request event (see Events).
   If --name is taken, the worker gets a spare one: the result's "worker" is its name.
   `{{BIN}} list` shows the connected computers. Use --machine when the human names a
   computer or the code lives there (cwd is then a path on that computer; "~" is its home).
@@ -223,9 +224,9 @@ EOF
   thread is `ext:…` wants its result sent there the same way. `--file PATH` (repeatable)
   sends a picture or file with the reply; one over 40 MB goes as a download link good for 24 hours.
 - When dispatching work for Feishu, pass the exact request event to `{{BIN}} spawn --re ID`.
-  Reports from these workers carry the original request ID even after a restart or resume.
+  Reports and finished-turn events carry the original request ID even after a restart or resume.
   When sending the result, use `{{BIN}} show REQUEST_ID` to recover the original thread, then
-  `{{BIN}} reply --thread THREAD --re REPORT_ID` to quote the original message in Feishu.
+  `{{BIN}} reply --thread THREAD --re WORKER_EVENT_ID` to reply to the original message in Feishu.
 - Send to a chat app only where the request came from. Use `{{BIN}} reply --to wechat`
   only when the human explicitly asks for something to be pushed to WeChat.
 - Events in a thread `draft:<id>` (source `inbox-draft`) ask you to draft a reply for the

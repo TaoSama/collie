@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -14,11 +15,14 @@ import (
 )
 
 func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
-	for _, tc := range []struct{ name, source, chat, kind, topic, mode string }{
+	for _, tc := range []struct {
+		name, source, chat, kind, topic, mode string
+		settled                               bool
+	}{
 		{name: "bot DM", source: larkBotSource, chat: botDM, kind: "dm"},
 		{name: "account DM", source: larkSource, chat: "dm", kind: "dm", mode: "quote"},
 		{name: "account group", source: larkSource, chat: "group", kind: chatGroup, mode: "quote"},
-		{name: "account group topic", source: larkSource, chat: "group", kind: chatGroup, topic: "topic-a", mode: "quote"},
+		{name: "account group topic", source: larkSource, chat: "group", kind: chatGroup, topic: "topic-a", mode: "comment", settled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newBotTestFixture(t)
@@ -45,18 +49,12 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 					t.Fatalf("expected a second topic in the same group: %+v", other)
 				}
 				wrongThread = other[1].Thread
+			} else if tc.source == larkBotSource {
+				f.openGroup(t)
+				wrongThread = larkBotSource + ":" + botGroup
 			}
 
-			mux := http.NewServeMux()
-			mux.HandleFunc("/api/super/spawn", sp.s.superSpawn)
-			hub := httptest.NewServer(mux)
-			t.Cleanup(hub.Close)
-			for name, data := range map[string]string{"token": "test-token", "addr": hub.URL} {
-				if err := os.WriteFile(filepath.Join(sp.dir, name), []byte(data+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv("COLLIE_HOME", sp.dir)
+			setupLarkWorkerCLI(t, sp)
 			const worker = "feishu-worker"
 			if wrongThread != "" {
 				local := sp.Ingest("chat", mainThread, "you", "unrelated", "", "", "")
@@ -94,7 +92,22 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			if err := cliSpawn([]string{"--resume", worker, "--name", resumedWorker, "carry on"}); err != nil {
 				t.Fatal(err)
 			}
-			if err := sp.Report(resumedWorker, "finished the work"); err != nil {
+			if shown, ok := sp.Show(resumedWorker, 0); !ok || !strings.Contains(shown, "original Feishu request: #"+original.ID) {
+				t.Fatalf("missing request in worker recall: %s", shown)
+			}
+			if tc.settled {
+				w := sp.st.Workers[resumedWorker]
+				f.terminal.mu.Lock()
+				f.terminal.panes[w.PaneID].screen = "finished the work"
+				f.terminal.mu.Unlock()
+				sp.workerSettled(t.Context(), w, false)
+				sp.mu.Lock()
+				err := sp.flushLocked()
+				sp.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err := sp.Report(resumedWorker, "finished the work"); err != nil {
 				t.Fatal(err)
 			}
 			saved, err := loadState(sp.db)
@@ -104,6 +117,9 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			report := saved.Triggers[len(saved.Triggers)-1]
 			if report.Source != "worker" || report.Ref != resumedWorker || report.Thread != mainThread || report.LarkRequestTrigger != original.ID {
 				t.Fatalf("saved report: %+v", report)
+			}
+			if tc.settled && !strings.Contains(report.Text, "finished a turn. Last message:\nfinished the work") {
+				t.Fatalf("missing automatic completion and last message: %+v", report)
 			}
 			if prompt := sp.deliveryPrompt(routerName, []*Trigger{report}, larkDelivery{}, false, 100); !strings.Contains(prompt, "Original Feishu request: #"+original.ID) {
 				t.Fatalf("missing anchor in Router delivery: %s", prompt)
@@ -128,7 +144,7 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			}
 			if wrongThread != "" {
 				if rec := reply(wrongThread, report.ID); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "outside this conversation") {
-					t.Fatalf("cross-topic reply: %d %s", rec.Code, rec.Body)
+					t.Fatalf("cross-thread reply: %d %s", rec.Code, rec.Body)
 				}
 			}
 			if rec := reply(original.Thread, unanchored.ID); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "outside this conversation") {
@@ -145,6 +161,84 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			case <-time.After(3 * time.Second):
 				t.Fatal("Feishu extension did not receive the reply")
 			}
+			if tc.source == larkBotSource {
+				_, ok, err := f.h.store.changeConv(convID(larkBotID, tc.chat), func(c *InboxConv) error {
+					previous := *c
+					c.On = false
+					return c.setLarkAccess(previous, nil)
+				})
+				if err != nil || !ok {
+					t.Fatalf("revoke bot authorization: found=%t, err=%v", ok, err)
+				}
+				rec := reply(original.Thread, report.ID)
+				var res struct{ Sent string }
+				if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || rec.Code != http.StatusOK || res.Sent == "" {
+					t.Fatalf("queue after revocation: %d %s (%v)", rec.Code, rec.Body, err)
+				}
+				waitFor(t, "authorized send to be refused after revocation", func() bool {
+					o := f.h.store.out(res.Sent)
+					return o != nil && o.Trigger == original.ID && o.State == extproto.DeliveryFailed &&
+						strings.Contains(o.Reason, "授权已变更")
+				})
+			}
 		})
 	}
+}
+
+func TestResumeFeishuWorkerWithoutRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, request string
+		flags         []string
+	}{
+		{name: "explicitly clear saved request", request: "t100", flags: []string{"--re", ""}},
+		{name: "legacy worker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp := newRouterTestSuper(t, newFakeHerdr(t))
+			setupLarkWorkerCLI(t, sp)
+
+			old := &Worker{Name: "old-worker", Kind: "claude", Cwd: sp.dir, Thread: mainThread,
+				Ended: true, Session: "test-session", LarkRequestTrigger: tc.request}
+			sp.st.Workers[old.Name] = old
+			if err := saveState(sp.db, sp.st, nil); err != nil {
+				t.Fatal(err)
+			}
+			reloaded, err := loadState(sp.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.st = reloaded
+
+			args := append([]string{"--resume", old.Name, "--name", "resumed-worker"}, tc.flags...)
+			if err := cliSpawn(append(args, "carry on")); err != nil {
+				t.Fatal(err)
+			}
+			if err := sp.Report("resumed-worker", "finished"); err != nil {
+				t.Fatal(err)
+			}
+			saved, err := loadState(sp.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker := saved.Workers["resumed-worker"]
+			report := saved.Triggers[len(saved.Triggers)-1]
+			if worker == nil || worker.LarkRequestTrigger != "" || report.Ref != "resumed-worker" || report.LarkRequestTrigger != "" {
+				t.Fatalf("unexpected saved request: worker=%+v report=%+v", worker, report)
+			}
+		})
+	}
+}
+
+func setupLarkWorkerCLI(t *testing.T, sp *Super) {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/super/spawn", sp.s.superSpawn)
+	hub := httptest.NewServer(mux)
+	t.Cleanup(hub.Close)
+	for name, data := range map[string]string{"token": "test-token", "addr": hub.URL} {
+		if err := os.WriteFile(filepath.Join(sp.dir, name), []byte(data+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("COLLIE_HOME", sp.dir)
 }
