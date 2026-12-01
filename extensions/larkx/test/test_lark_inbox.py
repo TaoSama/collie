@@ -45,12 +45,9 @@ class NativeInbox(unittest.TestCase):
             return {"chats": {chat: {"chatMode": 3 if chat == "32" else 1} for chat in params["chatIds"]}}
         if method == "messages.PullMessagesByIdsRequest":
             mid = params["messageIds"][0]
-            M = self.U.L.entities.Message
-            chat = "33" if mid == "97" else "31" if mid in ("90", "96") else "32"
-            return {"messages": {mid: {"id": mid, "chatId": chat, "chatType": M.P2P if chat == "33" else M.GROUP,
-                                       "type": 4, "rootId": "91" if mid in ("90", "97") else "0",
-                                       "threadId": "92" if mid == "90" else "0",
-                                       "threadMessageType": M.THREAD_REPLY_MESSAGE if mid in ("90", "97") else 0}}}
+            return {"messages": {mid: {"id": mid, "chatId": "31" if mid in ("90", "96") else "32", "chatType": 2,
+                                       "type": 4, "rootId": "91" if mid == "90" else "0",
+                                       "threadId": "92" if mid == "90" else "0"}}}
         if method == "thread.PullThreadsByIDsRequest":
             self.assertGreater(params["lastMessageCount"], 0, "Feishu rejects zero for this request")
             tid = params["threadIds"][0]
@@ -429,20 +426,15 @@ class NativeInbox(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "没有可打开"):
             self.action("topic", message_id="96")
 
-    def test_send_modes_follow_native_chat_and_message(self):
-        self.adapter.post("33", "测试内容")
-        self.adapter.post("33", "测试内容", reply_to="97")
-        self.adapter.post("31", "测试内容", reply_to="96")
+    def test_explicit_send_modes_keep_legacy_thread_reply(self):
+        self.adapter._remember("90", "91", "父消息")
         self.adapter.post("31", "测试内容", reply_to="90")
-        self.adapter.post("32", "测试内容", reply_to="95")
         self.adapter.post("31", "测试内容", reply_to="90", reply_mode="quote")
         self.adapter.post("31", "测试内容", reply_to="96", reply_mode="create_topic")
         self.adapter.post("31", "测试内容", reply_to="90", reply_mode="comment")
         self.adapter.post("32", "测试内容", reply_mode="publish")
         self.assertEqual([(r.rootId, r.parentId, r.isReplyInThread, r.isThreadGroupTopic) for r in self.posts], [
-            ("", "", False, False), ("91", "97", False, False), ("96", "96", False, False),
-            ("91", "90", True, False), ("95", "95", False, False),
-            ("91", "90", False, False), ("96", "96", True, False),
+            ("91", "91", True, False), ("91", "90", False, False), ("96", "96", True, False),
             ("91", "90", True, False), ("", "", False, True),
         ])
         with self.assertRaises(lark.NotSent):

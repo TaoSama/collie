@@ -108,14 +108,11 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if !ok {
 		return nil, fmt.Errorf("no conversation %s", convID)
 	}
-	topic := topicOf(thread)
-	ask := conv.askOf(topic)
-	if conv.Ext == larkxID {
-		// The destination's previous request says nothing about this turn.
+	ask := conv.askOf(topicOf(thread))
+	larkxDM := conv.Ext == larkxID && conv.Kind == "dm"
+	if larkxDM {
+		// A direct send has no request in the destination unless one is specified.
 		ask = ConvAsk{}
-		if conv.Kind == chatGroup {
-			ask.AskMsg = topic
-		}
 	}
 	var anchorErr error
 	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress) {
@@ -127,7 +124,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			anchorErr = err
 		case t == nil || t.Thread != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case isLarkExtension(conv.Ext) && t.Source == "timer":
+		case conv.Ext == larkBotID && t.Source == "timer":
 			ask.AskMsg, ask.AskAt = "", t.At
 			if kind == extproto.KindAnswer {
 				kind = extproto.KindResult
@@ -136,7 +133,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		default:
 			ask.AskMsg, ask.AskAt = t.Ref, t.At
-			if conv.Ext == larkxID {
+			if larkxDM {
 				ask.AskBy = t.From
 			}
 		}
@@ -157,7 +154,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		}
 	}
 	started := ask.AskAt
-	if conv.Ext == larkxID && !ri.StartedAt.IsZero() {
+	if conv.Ext == larkxID && ri.StartedAt.After(started) {
 		started = ri.StartedAt
 	}
 	if !started.IsZero() {
@@ -216,7 +213,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	if o.ReplyTo != "" && conv.Ext == larkxID && conv.Kind != chatGroup {
+	if larkxDM && o.ReplyTo != "" {
 		o.ReplyMode = "quote"
 	}
 	if err := h.store.putOut(o); err != nil {

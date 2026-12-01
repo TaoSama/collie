@@ -202,14 +202,15 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	for _, tc := range []struct {
 		name, kind, topic     string
-		quote, activeTurn     bool
+		requestAge, turnAge   time.Duration
 		replyTo, mode, footer string
 	}{
-		{name: "forward to DM", kind: "dm", activeTurn: true, footer: "2小时4分"},
-		{name: "direct to ordinary group", kind: chatGroup, activeTurn: true, footer: "2小时4分"},
-		{name: "quote a DM", kind: "dm", quote: true, activeTurn: true, replyTo: "222", mode: "quote", footer: "2小时4分"},
-		{name: "quote a group message", kind: chatGroup, quote: true, replyTo: "222", footer: "3小时7分"},
-		{name: "reply in a topic", kind: chatGroup, topic: "333", activeTurn: true, replyTo: "333", footer: "2小时4分"},
+		{name: "forward to DM", kind: "dm", turnAge: 2*time.Hour + 4*time.Minute, footer: "2小时4分"},
+		{name: "reply in an ordinary group", kind: chatGroup, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "111", footer: "2小时4分"},
+		{name: "quote a DM", kind: "dm", requestAge: 3*time.Hour + 7*time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", mode: "quote", footer: "2小时4分"},
+		{name: "quote a DM received during the turn", kind: "dm", requestAge: 5 * time.Minute, turnAge: 2*time.Hour + 4*time.Minute, replyTo: "222", mode: "quote", footer: "5分"},
+		{name: "reply to a specific group message", kind: chatGroup, requestAge: 3*time.Hour + 7*time.Minute, replyTo: "222", footer: "3小时7分"},
+		{name: "reply in a topic", kind: chatGroup, topic: "333", turnAge: 2*time.Hour + 4*time.Minute, replyTo: "111", footer: "2小时4分"},
 		{name: "no known query start", kind: "dm", footer: "—"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -222,17 +223,18 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 			h.store.mu.Unlock()
 			thread := c.threadOf(tc.topic)
 			var re string
-			if tc.quote {
+			if tc.requestAge != 0 {
 				request := sp.Ingest(larkSource, thread, "owner", "question", "", routerName, "222")
 				sp.mu.Lock()
-				request.At = time.Now().Add(-3*time.Hour - 7*time.Minute)
+				request.At = time.Now().Add(-tc.requestAge)
 				sp.mu.Unlock()
 				re = request.ID
 			}
 			sp.mu.Lock()
 			sp.st.Settings.ExtFooter = "Elapsed {elapsed}"
-			if tc.activeTurn {
-				sp.routerAskedAt = time.Now().Add(-2*time.Hour - 4*time.Minute)
+			sp.routerAskedAt = time.Time{}
+			if tc.turnAge != 0 {
+				sp.routerAskedAt = time.Now().Add(-tc.turnAge)
 			}
 			sp.mu.Unlock()
 

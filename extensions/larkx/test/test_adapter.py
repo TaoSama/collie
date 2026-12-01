@@ -284,6 +284,17 @@ class Post(unittest.TestCase):
         time.sleep(0.1)
         self.assertEqual(asked, ["1"])
 
+    def test_reply_in_topic(self):
+        f = self.feishu(answer("7002"))
+        f.recent["m_child"] = ("m_root", "问")
+        f.post("oc_1", "答", "", "m_child")
+        _, req = self.sent(f)
+        self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), ("m_root", "m_root", True))
+        f.client.thread = True
+        f.post("oc_1", "答", "", "m_new")
+        _, req = self.sent(f)
+        self.assertEqual((req.rootId, req.isReplyInThread), ("m_new", False))
+
     def test_outcomes(self):
         import requests
 
@@ -323,14 +334,14 @@ class Normalize(unittest.TestCase):
         self.assertEqual(m["text"], "[卡片] 分析中", "a card shows its title, not its JSON")
         self.assertNotIn("chat_tags", m, "a plain group has no tags")
         f.chat_info = lambda chat: {"name": "[纸飞机][测试版] 预览画布调整尺寸后，缩略图仍显示调整前的比例 - [缺...",
-                                    "description": "https://meego.larkoffice.com/paper-plane/issue/detail/1001?tabKey=detail"}
+                                    "description": "https://meego.example/paper-plane/issue/detail/1001?panel=summary"}
         m = f.normalize({"msg_id": "5", "chat_id": "c_m", "from_id": "u_a", "msg_type": 14, "chat_type": 2, "content_data": card})
         self.assertEqual(m["chat_tags"], ["meego-issue"], "a Meego group whose cut name lost its tag")
 
 
 class ChatTags(unittest.TestCase):
     def test_meego(self):
-        story = "https://meego.larkoffice.com/paper-plane/story/detail/1002?tabKey=detail"
+        story = "https://meego.example/paper-plane/story/detail/1002?panel=summary"
         for info, want in [
             ({"name": "纸飞机画布增加网格线 - [需求同步群]", "description": story}, ["meego-story"]),
             ({"name": "纸飞机画布增加网格线", "description": story}, ["meego-story"]),
@@ -338,7 +349,7 @@ class ChatTags(unittest.TestCase):
             ({"name": "[纸飞机][测试版][1003] 缩略图...", "description": " https://project.feishu.cn/space/issue/detail/42 "}, ["meego-issue"]),
             # A link someone wrote into a description among other words is not Meego's.
             ({"name": "纸飞机画布体验反馈", "description": "需求见 " + story}, []),
-            ({"name": "纸飞机演示反馈群", "description": "https://meego.larkoffice.com/paper-plane/issue/homepage"}, []),
+            ({"name": "纸飞机演示反馈群", "description": "https://meego.example/paper-plane/issue/homepage"}, []),
             ({"name": "示例读书群", "description": ""}, []),
         ]:
             self.assertEqual(lark.chat_tags(info), want, info["name"])
