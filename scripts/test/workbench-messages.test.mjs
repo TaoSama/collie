@@ -16,7 +16,7 @@ for (const file of ["ext.js", "workbench-messages.js"]) {
 const ext = ctx.window.collieExt;
 const messages = ctx.window.collieWorkbenchMessages;
 const format = { esc, when: String };
-ext.init({ ...format, md: esc, workerHref: () => "" });
+ext.init({ esc, hhmm: String, calendarDate: String, fullTime: String, md: esc, workerHref: () => "" });
 
 function conv(id, ext, kind, props = {}) {
   return { id, ext, kind, chat: id, name: id, label: ext === "larkx" ? "飞书" : "微信", ...props };
@@ -79,7 +79,7 @@ test("workbench keeps channels and list actions in one toolbar without narrowing
   assert.match(toolbar, /data-inbox-read-all/);
   assert.match(toolbar, /data-inbox-help/);
 
-  assert.match(list, /class="inbox-ava wb-message-avatar"[^>]*>周<span class="wb-message-channel-mark">飞<\/span>/);
+  assert.match(list, /class="inbox-ava wb-message-avatar"[^>]*>示<span class="wb-message-channel-mark">飞<\/span>/);
   assert.doesNotMatch(list, /inbox-pic|src-logo/);
   assert.match(ext.inboxListRowsHTML(data, "", "larkx", "unread"), /inbox-pic[^>]*fixture/);
   assert.match(ext.inboxListRowsHTML(data, "", "larkx", "unread"), /\[有人@我\]/);

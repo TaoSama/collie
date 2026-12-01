@@ -168,7 +168,6 @@
   box-shadow: var(--shadow-pop);
 }
 .wb-conv-modes .conv-mode { justify-content: flex-start; }
-.wb-conv-shortcut { color: var(--t-meta); font-size: var(--fs-small); }
 .wb-conv-assist .conv-draft { border: 0; padding: 0; background: transparent; }
 .wb-conv-assist .conv-cbox { border: 0; border-radius: 0; }
 .wb-conv-assist .conv-cbox.drop { outline: var(--bw) dashed var(--info); }
@@ -220,5 +219,4 @@
   .wb-messages-page .conv-msg .conv-body:not(:has(> .conv-bubble.bare)) { max-width: 84%; }
   .wb-messages-page .wb-conv-assist { padding-top: 14px; }
   .wb-messages-page .wb-conv-assist .conv-cbox textarea { font-size: var(--fs-lead); }
-  .wb-conv-shortcut { display: none; }
 }

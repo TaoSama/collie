@@ -50,12 +50,16 @@
   const FULL_TIME = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const MONTH_DAY = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric" });
   const hhmm = (t) => { const d = new Date(t); return isNaN(d) ? "" : HHMM.format(d); };
+  const calendarDate = (d, now) =>
+    (d.getFullYear() === now.getFullYear() ? "" : d.getFullYear() + "年") + `${d.getMonth() + 1}月${d.getDate()}日`;
   // 21:52 today, 昨天 18:30, 11月18日 18:30 before that.
   const sepTime = (t) => {
-    const d = new Date(t), now = new Date(), y = new Date(now - 86400e3);
+    const d = new Date(t), now = new Date(), y = new Date(now);
+    if (isNaN(d)) return "";
+    y.setDate(y.getDate() - 1);
     if (d.toDateString() === now.toDateString()) return hhmm(t);
-    if (d.toDateString() === y.toDateString()) return "昨天 " + hhmm(t);
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm(t)}`;
+    const label = d.getFullYear() === now.getFullYear() && d.toDateString() === y.toDateString() ? "昨天" : calendarDate(d, now);
+    return label + " " + hhmm(t);
   };
   const fullTime = (t) => { const d = new Date(t); return isNaN(d) ? "" : FULL_TIME.format(d); };
   const when = (t) => {
@@ -4455,6 +4459,7 @@
       mentionLoading: !!u?.mentionLoading,
       older: inboxOlder && { next: inboxOlder.next, loading: inboxOlder.loading, error: inboxOlder.error },
       composerMode: inboxMode,
+      sendShortcut: sendShortcut(),
       draft: dr && { text: dr.text, loading: dr.loading, footer: dr.footer, via: dr.via },
       inputText: inboxInput,
       linkedTopicStatus: activeInboxLink?.topic && !inboxTopicContext
@@ -4824,7 +4829,7 @@
     clearTimeout(el._idle);
     el._idle = setTimeout(() => el.classList.remove("scrolling"), INBOX_SCROLLBAR_MS);
   }, true);
-  collieExt.init({ esc, when, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  collieExt.init({ esc, hhmm, calendarDate, fullTime, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   bindTabs("#auto-tabs", "auto", "#auto-body", () => autoTab, (t) => {
     autoTab = t; store.set("autoTab", t);
     if (activeInboxLink) endInboxLink();
@@ -5509,7 +5514,7 @@
         <span class="badge ${esc(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : t.status === "failed" ? "failed" : t.action === "candidate" ? "candidate" : "")}">${esc({ queued: "排队", delivered: "已投递", ignored: "已忽略", failed: "未送达" }[t.status] || t.status)}</span>
         <div><div class="meta"><b>#${esc(t.id)}</b><span class="src">${sourceMark(t.source)}${esc(SOURCE_LABEL[t.source] || collieExt.label(t.source) || t.source)}</span><span>${esc(wechatThreadName(t.thread))}</span>${t.from ? `<span>from ${esc(t.from === ROUTER ? "Collie" : t.from)}</span>` : ""}${t.targets?.length ? `<span>→ ${esc(t.targets.map((x) => x === ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
         <div class="text">${esc(t.text)}</div></div>
-        <span class="right">${when(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${ico("inbox")}<div>还没有事件</div></li>`}</ul></div>`;
+        <span class="right">${sepTime(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${ico("inbox")}<div>还没有事件</div></li>`}</ul></div>`;
   }
 
   function larkThreadRow(th, count, data, links) {
@@ -5522,7 +5527,7 @@
     const messages = larkThreadOpen?.messages;
     const detail = !open ? "" : larkThreadOpen.error
       ? `<div role="status">${esc(larkThreadOpen.error)}</div>`
-      : messages?.length ? messages.map((m) => `<div><div class="meta">${esc(m.from)} <span>${when(m.at)}</span></div><div class="text">${esc(m.text)}</div></div>`).join("")
+      : messages?.length ? messages.map((m) => `<div><div class="meta">${esc(m.from)} <span>${fullTime(m.at)}</span></div><div class="text">${esc(m.text)}</div></div>`).join("")
         : `<div role="status">${messages ? "暂无已记录的消息" : "正在读取…"}</div>`;
     return `<li class="row lark-thread-row" data-lark-thread="${esc(th.id)}">
       <span class="badge">${count}</span>
@@ -5533,9 +5538,9 @@
         </div>
         <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${esc(detailId)}" aria-label="${esc((open ? "收起 " : "展开 ") + label)}">${ico("chevron-left")}</button>
       </div>
-      <span class="right">${when(data.at || th.last_at)}</span>
+      <span class="right">${sepTime(data.at || th.last_at)}</span>
       <div id="${esc(detailId)}" class="lark-thread-detail" ${open ? "" : "hidden"}>
-        <div class="meta">已记录的消息<span>最近调度 ${when(th.last_at)}</span></div>${detail}
+        <div class="meta">已记录的消息<span>最近调度 ${fullTime(th.last_at)}</span></div>${detail}
       </div>
     </li>`;
   }
@@ -5561,7 +5566,7 @@
         if (Object.hasOwn(lark, th.id)) return larkThreadRow(th, count, lark[th.id], links.get(th.id) || []);
         return `<li class="row"><span class="badge">${count}</span>
           <div><div class="meta"><b>${esc(wechatThreadName(th.id))}</b>${th.subscribers?.length ? `<span>订阅：${esc(th.subscribers.join(", "))}</span>` : "<span>→ Collie</span>"}</div></div>
-          <span class="right">${when(th.last_at)}</span></li>`;
+          <span class="right">${sepTime(th.last_at)}</span></li>`;
       }).join("") : `<li class="empty-row with-ico">${ico("messages-square")}<div>还没有线程</div></li>`}</ul></div>`;
   }
 
@@ -5659,7 +5664,7 @@
     });
     const timerRow = (t) => `<li class="row">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? "启用" : "已结束"}</span>
-        <div><div class="meta"><b title="${esc(t.spec)}">${esc(describeSpec(t.spec))}</b><span>→ ${esc(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${esc(t.thread)}">发到 ${esc(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${when(t.next_run)}</span>` : t.last_run ? `<span>上次 ${when(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : esc(t.owner) + " 设的"}</span>` : ""}</div>
+        <div><div class="meta"><b title="${esc(t.spec)}">${esc(describeSpec(t.spec))}</b><span>→ ${esc(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${esc(t.thread)}">发到 ${esc(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${sepTime(t.next_run)}</span>` : t.last_run ? `<span>上次 ${sepTime(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : esc(t.owner) + " 设的"}</span>` : ""}</div>
         <div class="text">${esc(t.text)}</div></div>
         <button class="btn ghost small" data-del-timer="${esc(t.id)}">删除</button></li>`;
     return `<p class="panel-intro">到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。</p>
@@ -7163,16 +7168,9 @@
     drawAuto(autoData.settings);
   }, true);
   $("#auto-body").addEventListener("keydown", (e) => {
-    if (workbenchInbox() && e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.isComposing
-        && e.target.matches("[data-conv-draft-text]")) {
-      e.preventDefault();
-      $("#inbox-detail [data-conv-draft-send]:not(:disabled)")?.click();
-      return;
-    }
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.matches("[data-conv-input]")) {
-      e.preventDefault();
-      $("#inbox-detail .conv-act-btn.primary")?.click();
-    }
+    if (!e.target.matches("[data-conv-input], [data-conv-draft-text]") || !isSendKey(e)) return;
+    const button = $(".conv-act-btn.primary:not(:disabled), [data-conv-draft-send]:not(:disabled)", e.target.closest(".conv-cbox"));
+    if (button) { e.preventDefault(); button.click(); }
   });
   $("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]") && inboxDraft) {
@@ -8440,6 +8438,18 @@
     fold: () => store.get("fold", true),
     readOnly: () => store.get("showReadOnly", false),
   };
+  const modEnterLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
+  const sendShortcut = () => prefs.sendKey() === "mod" ? modEnterLabel : "Enter";
+  function applySendShortcut() {
+    const title = touchMQ.matches ? "发送" : `发送 (${sendShortcut()})`;
+    $$(".composer button.send").forEach((button) => { button.title = title; });
+  }
+  touchMQ.addEventListener("change", applySendShortcut);
+  function isSendKey(e) {
+    if (e.key !== "Enter" || e.shiftKey || composing(e) || touchMQ.matches) return false;
+    const mod = e.metaKey || e.ctrlKey;
+    return prefs.sendKey() === "mod" ? mod : !mod;
+  }
   const darkMQ = matchMedia("(prefers-color-scheme: dark)");
   // Skins (skins.css) restyle the whole app in both themes; 默认 sets none.
   const skins = [["default", "默认"], ["codex", "Codex"], ["linear", "Linear"], ["kami", "Kami"]];
@@ -8469,7 +8479,6 @@
     const perm = !("Notification" in window) ? "这个浏览器不支持通知（手机上通常要先添加到主屏幕）"
       : Notification.permission === "denied" ? "浏览器已拒绝通知，需要在浏览器的网站设置里打开"
       : "页面在后台时，agent 需要你确认或完成任务会弹通知";
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
     $("#prefs-body").innerHTML = `<div class="prefs">
       <div class="card"><div class="card-h">${cardTitle("palette", "外观")}</div>
         ${row("主题", "跟随系统时，设备切到深色模式这里也跟着变", seg("theme", prefs.theme(), [["system", '<span class="theme-swatch system"></span>跟随系统'], ["light", '<span class="theme-swatch light"></span>浅色'], ["dark", '<span class="theme-swatch dark"></span>深色']]))}
@@ -8477,8 +8486,8 @@
         ${row("对话文字", "", seg("text", prefs.text(), [["small", "小"], ["normal", "标准"], ["large", "大"]]))}
       </div>
       <div class="card"><div class="card-h">${cardTitle("messages-square", "对话")}</div>
-        ${row("打开 agent 时显示", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出", seg("mode2", mode, [["chat", "对话"], ["screen", "屏幕"], ["log", "日志"]]))}
-        ${row("发送消息", "另一种按法用来换行；Shift+Enter 总是换行", seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", mac ? "⌘ Enter" : "Ctrl Enter"]]))}
+        ${row("打开 agent 时显示", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出", seg("mode2", defaultMode(), [["chat", "对话"], ["screen", "屏幕"], ["log", "日志"]]))}
+        ${row("发送消息", "另一种按法用来换行；Shift+Enter 总是换行", seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", modEnterLabel]]))}
         ${row("折叠连续的工具步骤", "超过 3 步时收成一行，只露出最后一步", sw("fold", prefs.fold()))}
       </div>
       <div class="card"><div class="card-h">${cardTitle("panel-left", "侧边栏")}</div>
@@ -8525,8 +8534,9 @@
       }
     } else {
       const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;
-      if (key === "mode2") setMode(v); else store.set(key, v);
+      store.set(key, v);
       if (key === "theme" || key === "skin" || key === "text") applyLook();
+      if (key === "sendKey") applySendShortcut();
     }
     renderPrefs();
   });
@@ -9439,7 +9449,7 @@
   $("#p-effort").addEventListener("change", (e) => switchSession({ effort: e.target.value }));
 
   // ───────────────────────────── one agent: streams
-  let mode = store.get("mode2", "chat");
+  const defaultMode = () => store.get("mode2", "chat");
   let stream = null;
   let term = null;
   let size = { cols: 0, rows: 0 };
@@ -9511,7 +9521,10 @@
   // A plain shell has no conversation to show, so it opens on the screen.
   const isShell = () => { const v = find(current); return !!v && !v.is_agent; };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
-  const curMode = () => isShell() ? (shellMode || (mode === "chat" ? "screen" : mode)) : mode;
+  const curMode = () => {
+    const fallback = defaultMode();
+    return isShell() ? (shellMode || (fallback === "chat" ? "screen" : fallback)) : store.get("paneMode:" + current, fallback);
+  };
   function applyMode() {
     const m = curMode();
     $("#viewer").dataset.mode = m;
@@ -9524,7 +9537,7 @@
     });
   }
   function setMode(m) {
-    if (view === "pane" && isShell()) shellMode = m; else { mode = m; store.set("mode2", m); }
+    if (isShell()) shellMode = m; else store.set("paneMode:" + current, m);
     applyMode();
     if (view === "pane" && current) { closeStream(); resetChat(); resetScreen(); openStream(); }
   }
@@ -13714,10 +13727,7 @@
     const hint = () => { input.enterKeyHint = touchMQ.matches ? "enter" : "send"; };
     hint(); touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
-      if (e.key !== "Enter" || e.shiftKey || composing(e) || touchMQ.matches) return;
-      const mod = e.metaKey || e.ctrlKey;
-      // "mod": Enter makes a new line and ⌘/Ctrl+Enter sends.
-      if (prefs.sendKey() === "mod" ? mod : !mod) { e.preventDefault(); form.requestSubmit(); }
+      if (isSendKey(e)) { e.preventDefault(); form.requestSubmit(); }
     });
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
@@ -14302,7 +14312,8 @@
   function showApp() {
     $("#login").hidden = true;
     $("#app").hidden = false;
-    setMode(mode);
+    applySendShortcut();
+    applyMode();
     booted = false;
     if (activeInboxLink) endInboxLink();
     view = undefined;

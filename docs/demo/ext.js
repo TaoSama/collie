@@ -3,7 +3,7 @@
 // drawing lives here; app.js fetches and wires the clicks.
 (() => {
   let esc = (s) => String(s ?? "");
-  let when = (t) => String(t ?? "");
+  let hhmm, calendarDate, fullTime;
   let md = (s) => esc(s);
   let workerHref = () => "";
 
@@ -23,7 +23,9 @@
   // beside them that lead somewhere else.
   const symTile = (name) => `<span class="ext-icon sym" aria-hidden="true">${ico(name)}</span>`;
 
-  function init(h) { esc = h.esc; when = h.when; md = h.md; workerHref = h.workerHref; }
+  function init(h) {
+    ({ esc, hhmm, calendarDate, fullTime, md, workerHref } = h);
+  }
 
   // Where an extension is, in four words (and what to do next).
   const declarative = (m) => !!m.runtime?.feature || (!m.runtime?.command && !m.runtime?.builtin && !m.contributes?.connector?.id);
@@ -365,30 +367,30 @@
     return `<span class="ext-out ${tone}">${esc(text)}${o.reason && o.state !== "pending" ? "：" + esc(o.reason) : ""}</span>`;
   }
 
-  // A list's time: the hour today, then 昨天, the weekday within a week,
-  // the date this year, the full date before.
+  // A list's time: the hour today, then 昨天 or the weekday within this year,
+  // and the date for older messages.
   const WEEKDAY = "日一二三四五六";
   function shortTime(t) {
     const d = new Date(t);
     if (!(d.getFullYear() > 2000)) return "";
     const now = new Date(), day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
     const days = Math.round((day(now) - day(d)) / 864e5);
-    const p2 = (n) => String(n).padStart(2, "0");
-    if (days <= 0) return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    if (d.getFullYear() !== now.getFullYear()) return calendarDate(d, now);
+    if (days <= 0) return hhmm(t);
     if (days === 1) return "昨天";
     if (days < 7) return "周" + WEEKDAY[d.getDay()];
-    return d.getFullYear() === now.getFullYear() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}`;
+    return calendarDate(d, now);
   }
   const unreadText = (n) => n > 99 ? "99+" : String(n);
   // A message's day as a chat shows it (今天, 昨天, the date) and its hour.
   function dayLabel(t) {
     const d = new Date(t), now = new Date();
     const days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+    if (d.getFullYear() !== now.getFullYear()) return calendarDate(d, now);
     if (days <= 0) return "今天";
     if (days === 1) return "昨天";
-    return d.getFullYear() === now.getFullYear() ? `${d.getMonth() + 1}月${d.getDate()}日` : `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日`;
+    return calendarDate(d, now);
   }
-  const clock = (t) => { const d = new Date(t); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
   // A chat's round tile: its picture (through the hub) over the icon of its
   // kind, which stays when there is none or it fails to load; the app's logo
   // in the corner.
@@ -548,7 +550,7 @@
         <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
           ${p.all ? workbenchAvatar(c, `${c.label} · ${kind}`) : avatar(c, `${c.label} · ${kind}`)}
           <div class="inbox-main">
-            <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="已置顶" title="已置顶">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="在原应用里设了免打扰">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(when(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
+            <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="已置顶" title="已置顶">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="在原应用里设了免打扰">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(fullTime(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
               <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${pinLabel}" aria-pressed="${!!c.pinned}" title="${pinLabel}">${ico("pin")}</button>
               ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="标为已读" title="标为已读">${ico("check")}</button>` : ""}
             </span></div>
@@ -688,7 +690,7 @@
       const quote = c.ext === "larkx" ? collieInboxLark.messageQuote(m.reply_quote, list, topicRoot) : "";
       const receipt = c.ext === "larkx" ? collieInboxLark.messageReceipt(c, m) : "";
       const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
-      const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : "";
+      const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
       return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
         ${mine || workbench ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
         <div class="conv-body">${metaInBubble ? "" : meta}
@@ -724,10 +726,11 @@
     const doneButton = !topicRoot && (c.unread > 0 || unreadCount > 0)
       ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${messageAlert ? "标为已看" : "不用回"}</button>` : "";
     const handoffButton = mode !== "collie" ? `<button type="button" class="btn small" data-conv-mode="collie">交给 Collie</button>` : "";
-    const assistBar = (action, tools = "", shortcut = false) => `<div class="cbar conv-cbar wb-conv-actions">
+    const shortcutHint = (action) => opts.sendShortcut ? `<span class="conv-shortcut muted">${esc(opts.sendShortcut)} ${action}</span>` : "";
+    const assistBar = (action, tools = "", shortcut = "") => `<div class="cbar conv-cbar wb-conv-actions">
       ${action}${handoffButton}${doneButton}<span class="spacer"></span>${tools}
       <details class="wb-conv-modes"><summary class="icon-btn" title="回复方式" aria-label="回复方式">${ico("ellipsis")}</summary>${modeTabs}</details>
-      ${shortcut ? `<span class="wb-conv-shortcut muted">⌘↵ 发送</span>` : ""}
+      ${shortcut ? shortcutHint(shortcut) : ""}
     </div>`;
     const last = workbench && (topicRoot ? topicMsgs || [] : msgs).findLast((m) => m.text?.trim() && !["recalled", "system"].includes(m.view?.kind));
     const recent = workbench ? last?.text || (topicRoot ? topicRoot.text : c.preview) || "" : "";
@@ -762,10 +765,10 @@
           <div class="conv-media-warn" data-conv-media-warn hidden></div>
           ${larkReply ? collieInboxLark.quoteHTML(larkReply) : ""}
           <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
-          ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${topicCancel}`, true) : `<div class="cbar conv-cbar">
+          ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${topicCancel}`, "发送") : `<div class="cbar conv-cbar">
             ${attachBtn}
             <span class="spacer"></span>
-            ${topicCancel}${sendReply}${sendPersonal}
+            ${shortcutHint("发送")}${topicCancel}${sendReply}${sendPersonal}
           </div>`}
           <input type="file" multiple hidden>
         </div>`;
@@ -800,11 +803,11 @@
               <div class="files" hidden></div>
               <div class="conv-media-warn" data-conv-media-warn hidden></div>
               <textarea class="conv-draft-text" rows="${workbench ? 2 : 3}" data-conv-draft-text aria-label="编辑 AI 起草的回复">${esc(draft.text)}</textarea>
-              ${workbench ? assistBar(confirm, `${footer}${attachBtn}${discard}`, true) : `<div class="cbar conv-cbar conv-draft-foot">
+              ${workbench ? assistBar(confirm, `${footer}${attachBtn}${discard}`, "发送") : `<div class="cbar conv-cbar conv-draft-foot">
                 ${attachBtn}${footer}
                 <span class="spacer"></span>
                 <div class="conv-draft-acts">
-                  ${discard}${confirm}
+                  ${shortcutHint("发送")}${discard}${confirm}
                 </div>
               </div>`}
               <input type="file" multiple hidden>
@@ -822,10 +825,10 @@
             <div class="files" hidden></div>
             <div class="conv-media-warn" data-conv-media-warn hidden></div>
             <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="输入回复意图（可点 + 附截图让 AI 参考，留空则直接起草）…">${esc(inputText)}</textarea>
-            ${workbench ? assistBar(generate, attachBtn) : `<div class="cbar conv-cbar">
+            ${workbench ? assistBar(generate, attachBtn, "起草") : `<div class="cbar conv-cbar">
               ${attachBtn}
               <span class="spacer"></span>
-              ${generate}
+              ${shortcutHint("起草")}${generate}
             </div>`}
             <input type="file" multiple hidden>
           </div>`;
@@ -844,10 +847,10 @@
         <div class="cbox conv-cbox" data-send-media="all">
           <div class="files" hidden></div>
           ${messageAlert ? `<details class="wb-conv-watch-options"${inputText ? " open" : ""}><summary>补充说明</summary>${handoffHint}${handoffInput}</details>` : handoffInput}
-          ${workbench ? assistBar(ask, attachBtn) : `<div class="cbar conv-cbar">
+          ${workbench ? assistBar(ask, attachBtn, "发送") : `<div class="cbar conv-cbar">
             ${attachBtn}
             <span class="spacer"></span>
-            ${ask}
+            ${shortcutHint("发送")}${ask}
           </div>`}
           <input type="file" multiple hidden>
         </div>`;
@@ -884,8 +887,8 @@
       </div>` : ""}
       ${outAlert}${sentBanner}
       <div class="conv-stage">
-        ${topicRoot ? collieInboxLark.topicDetail(topicRoot, topicMsgs || msgs, c, lark, reactions, clock, msg)
-          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, reactions, clock, msg, topicFilter, unreadAnchor, unreadCount, history, opts.unreadExact)
+        ${topicRoot ? collieInboxLark.topicDetail(topicRoot, topicMsgs || msgs, c, lark, reactions, hhmm, msg)
+          : topicFeed ? collieInboxLark.topicFeed(msgs, c, lark, reactions, hhmm, msg, topicFilter, unreadAnchor, unreadCount, history, opts.unreadExact)
           : msgs.length || history ? `<ul class="conv-msgs" aria-label="最近消息">${history}${msgs.map(msg).join("")}</ul>`
           : `<div class="conv-msgs conv-msgs-empty"><div class="empty-row">${esc(c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "")
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}

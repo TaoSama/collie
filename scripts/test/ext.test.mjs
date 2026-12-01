@@ -21,7 +21,7 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 ctx.collieInboxLark.init(esc);
 ext.init({
   esc,
-  when: (t) => String(t ?? ""),
+  hhmm: String, calendarDate: String, fullTime: (t) => String(t ?? ""),
   md: (s) => String(s ?? ""),
   workerHref: () => "",
 });
