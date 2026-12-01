@@ -22,13 +22,16 @@ function startup(hash, fromSnap = false) {
     readOpenPending: false, loadSnap: () => fromSnap, registerSW() {}, stripLarkJumpParams() {},
     draftStorage: { prune: async () => {} }, legacyDrafts: Promise.resolve(), syncDraftIndex() {},
     sharePicker: { refresh() {}, auth() {} }, loadHubs: async () => {},
-    $: () => appNode, showApp() { appNode.hidden = false; context.view = hash === "#/collie" ? "collie" : "pane"; },
+    $: () => appNode, showApp() { appNode.hidden = false; context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane"; },
     api: async (path) => {
       requests.push(path);
       if (path === "/api/state") return state;
-      return { entries: [] };
+      return { entries: [], workbench: hash.startsWith("#/wb") };
     },
-    sup: null, normSup: (data) => data, applyWorkbench() {},
+    sup: null, normSup: (data) => data,
+    applyWorkbench() {
+      if (context.view === "wb" && context.sup.workbench === true && context.taskAuthenticated) context.completedTasksRequested = true;
+    },
     setLocalState(data) { context.localState = data; },
     renderSide() {}, renderHead() {}, renderSuper() {}, taskAuthenticated: false, prefetchTasks() {},
     hubOf: () => false, current: null,
@@ -80,6 +83,14 @@ test("a warm open keeps the regular chat window when refreshing its snapshot", a
   assert.equal(run.appNode.hidden, false);
   assert.ok(run.requests.includes("/api/super?workers=summary"));
   assert.ok(!run.requests.includes("/api/super?workers=summary&startup=1"));
+  run.receiveState({});
+  await run.result;
+});
+
+test("a Workbench completion deep link loads from a cached snapshot before the event stream", async () => {
+  const run = startup("#/wb/_/completed/all", true);
+  await run.waitForPaint;
+  assert.equal(run.context.completedTasksRequested, true);
   run.receiveState({});
   await run.result;
 });

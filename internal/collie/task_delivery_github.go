@@ -211,15 +211,6 @@ func (s *Server) readDeliveryPull(ctx context.Context, ref deliveryPRRef) (taskD
 }
 
 func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) (taskDelivery, error) {
-	switch req.ProjectMode {
-	case "root":
-		if project := resolveTaskProject(ctx, s.expand(req.Cwd), s.home, req.ProjectMachine, false); project != nil {
-			return taskDelivery{Projects: []taskProject{*project}}, nil
-		}
-		return taskDelivery{}, nil
-	case "edits":
-		return taskDelivery{Projects: s.taskEditProjects(ctx, req, req.ProjectMachine)}, nil
-	}
 	if req.Capture {
 		return taskDelivery{Cursor: s.captureDeliveryCursor(req)}, nil
 	}

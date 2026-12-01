@@ -89,14 +89,14 @@ func TestCompletedTasksRequireExplicitArchivedOutcomeAndLocalWindow(t *testing.T
 		changeTask(t, sp, from.Add(-time.Hour), TaskUpdate{Path: path, Action: "start"})
 		changeTask(t, sp, tc.at, TaskUpdate{Path: path, Action: "close", Detail: "result", Outcome: tc.outcome})
 		if tc.archive {
-			writeTaskProjectFixture(t, sp, "tasks/done/"+tc.name+".md", "# "+tc.name+" · Title\n")
+			writeTaskProjectFixture(t, sp, "tasks/done/"+tc.name+".md", "# "+tc.name+" · **Title** with `code` （#t42 note） (t99) #t88\n")
 		}
 		if tc.open {
 			writeTaskProjectFixture(t, sp, path, "# Reopened")
 		}
 	}
 	tasks := sp.completedTasks(from, to)
-	if len(tasks) != 1 || tasks[0].Path != "tasks/done/counted.md" || tasks[0].Title != "Title" {
+	if len(tasks) != 1 || tasks[0].Path != "tasks/done/counted.md" || tasks[0].Title != "Title with code" {
 		t.Fatalf("unexpected completed: %+v", tasks)
 	}
 }

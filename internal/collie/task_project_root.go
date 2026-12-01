@@ -38,13 +38,13 @@ func resolveTaskProject(ctx context.Context, cwd, home, machine string, gitOnly 
 	git, err := deliveryGit(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--is-inside-work-tree")
 	common, inside := strings.CutSuffix(git, "\ntrue")
 	if err == nil && inside && filepath.IsAbs(common) {
-		root = common
-		if filepath.Base(common) == ".git" {
-			root = filepath.Dir(common)
-		}
 		key, err = filepath.EvalSymlinks(common)
 		if err != nil {
 			return nil
+		}
+		root = key
+		if filepath.Base(key) == ".git" {
+			root = filepath.Dir(key)
 		}
 	} else if gitOnly || ctx.Err() != nil {
 		return nil

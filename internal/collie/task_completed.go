@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -45,7 +46,7 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 		if _, err := os.Lstat(filepath.Join(dir, task.Path)); !os.IsNotExist(err) {
 			continue
 		}
-		path := "tasks/done/" + filepath.Base(task.Path)
+		path := taskArchivePath(task.Path)
 		archive := filepath.Join(dir, path)
 		info, err := os.Lstat(archive)
 		if err != nil || !info.Mode().IsRegular() {
@@ -66,17 +67,24 @@ func (sp *Super) completedTasks(from, to time.Time) []completedTask {
 	return tasks
 }
 
+func taskArchivePath(path string) string { return "tasks/done/" + filepath.Base(path) }
+
+var completedTaskRef = regexp.MustCompile(`[（(][^（）()]*#?\bt[0-9]+\b[^（）()]*[）)]|#t[0-9]+\b`)
+var completedTaskMarkup = strings.NewReplacer("`", "", "**", "")
+
 func completedTaskTitle(path, text string) string {
 	slug := strings.TrimSuffix(filepath.Base(path), ".md")
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if title, ok := strings.CutPrefix(line, "# "); ok && title != "" {
 			if rest, found := strings.CutPrefix(title, slug); found {
-				if clean := strings.TrimLeft(rest, " ·:：—-|"); clean != "" {
-					return clean
-				}
+				title = strings.TrimLeft(rest, " ·:：—-|")
 			}
-			return title
+			title = strings.Join(strings.Fields(completedTaskMarkup.Replace(completedTaskRef.ReplaceAllString(title, ""))), " ")
+			if title != "" {
+				return title
+			}
+			break
 		}
 	}
 	return slug

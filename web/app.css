@@ -552,6 +552,7 @@ input[type=time]:hover::-webkit-calendar-picker-indicator, input[type=datetime-l
 .tp-h { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 16px 6px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .tp-tally { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; font-size: var(--fs-small); color: var(--t-meta); }
 .tp-tally > span { white-space: nowrap; }
+.tp-tally > span + span::before { content: "·"; margin-inline-end: 7px; color: var(--t-meta); }
 .tp-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
 .tp-tabs { padding: 3px 16px; }
 .tp-workbench { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 16px; min-height: 40px; color: var(--t-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); text-decoration: none; }

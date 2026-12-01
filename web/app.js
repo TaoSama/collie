@@ -2379,7 +2379,7 @@
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
-      <div class="tp-h">任务${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join(" · ")}</span>` : ""}</div>
+      <div class="tp-h">任务${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}</div>
       ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
     </div>`;
     const activeHTML = () => {
@@ -14756,12 +14756,12 @@
     if (signing !== signOutVersion) return;
     // Turned away (the login form is up), or no hub and nothing to show yet.
     if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;
+    taskAuthenticated = ses.status === "fulfilled";
     if (su.status === "fulfilled") { sup = normSup(su.value); superRead.receive(sup.read); applyWorkbench(); }
     if (ses.status === "fulfilled" && draftsSignedOut) {
       draftSession = openDraftSession();
       draftsSignedOut = false;
     }
-    taskAuthenticated = ses.status === "fulfilled";
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat) showApp();
     if (fromSnap) {

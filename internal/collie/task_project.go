@@ -25,11 +25,11 @@ func (s *Server) lookupWorkerProject(ctx context.Context, machine, cwd string) *
 	if cwd == "" {
 		return nil
 	}
-	result, err := s.taskDeliveryOn(ctx, machine, taskDeliveryRequest{Cwd: cwd, ProjectMode: "root", ProjectMachine: machine})
-	if err != nil || len(result.Projects) == 0 {
+	projects, err := s.taskProjectsOn(ctx, machine, taskProjectsRequest{Cwd: cwd})
+	if err != nil || len(projects) == 0 {
 		return nil
 	}
-	return &result.Projects[0]
+	return &projects[0]
 }
 
 func mergeTaskProjects(sets ...[]taskProject) []taskProject {
@@ -136,10 +136,11 @@ func (s *Server) collectTaskProjects(ctx context.Context, snapshots []taskProjec
 				}
 				var projects []taskProject
 				if collectEdits {
-					req.ProjectMode, req.ProjectMachine = "edits", worker.Machine
-					result, err := s.taskDeliveryOn(ctx, worker.Machine, req)
+					edits, err := s.taskProjectsOn(ctx, worker.Machine, taskProjectsRequest{
+						Cwd: req.Cwd, Session: req.Session, Kind: req.Kind, Cursor: req.Cursor,
+					})
 					if err == nil {
-						projects = result.Projects
+						projects = edits
 					}
 				}
 				if lookupRoot {
@@ -189,7 +190,10 @@ func (s *Server) captureClosingTaskProjects(ctx context.Context, update *TaskUpd
 	sp := s.sup
 	file := readMemFile(filepath.Join(sp.memDir(), update.Path))
 	if file == nil {
-		return
+		file = readMemFile(filepath.Join(sp.memDir(), taskArchivePath(update.Path)))
+	}
+	if file == nil {
+		file = &memFile{}
 	}
 	file.Name = update.Path
 	snapshots := sp.taskProjectSnapshots([]*memFile{file})
