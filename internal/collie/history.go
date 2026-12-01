@@ -33,6 +33,12 @@ type Ended struct {
 
 const maxEnded = 40
 
+const (
+	endedTranscriptRoleHeader = "X-Collie-Ended-Transcript"
+	endedTranscriptOrdinary   = "ordinary"
+	endedTranscriptRouter     = "router"
+)
+
 var history = struct {
 	sync.Mutex
 	list   []*Ended
@@ -83,6 +89,37 @@ func (e *Ended) isRouter() bool {
 		return *e.IsRouter
 	}
 	return e.Name == routerName
+}
+
+func (s *Server) endedTranscriptRole(kind, session, machine string) string {
+	if s.sup == nil || session == "" {
+		return ""
+	}
+	if kind == "antigravity" {
+		kind = "agy"
+	}
+	history.Lock()
+	s.loadHistory()
+	var ended *Ended
+	for _, e := range history.list {
+		if e.Kind == kind && e.Session == session && e.Machine == machine {
+			ended = e
+			break
+		}
+	}
+	history.Unlock()
+	if ended == nil {
+		return ""
+	}
+	if ended.isRouter() || ended.Cwd != "" && ended.Cwd == s.sup.routerCwd(machine) {
+		return endedTranscriptRouter
+	}
+	return endedTranscriptOrdinary
+}
+
+func (s *Server) ordinaryExternalTranscript(e *External) bool {
+	return e.Cwd != "" && !s.isWorkbenchRouterDir(e.Cwd) && !s.isWorkbenchRouterDir(e.startDir) &&
+		s.endedTranscriptRole(e.Kind, e.Session, "") != endedTranscriptRouter
 }
 
 func (s *Server) rememberRouter(e *Ended) {
@@ -252,11 +289,18 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "这台电脑上找不到这个会话的记录了"})
 		return
 	}
+	role := s.endedTranscriptRole(kind, session, "")
+	if s.node {
+		// Only the Hub's machine tunnel serves this route on a node.
+		role = r.Header.Get(endedTranscriptRoleHeader)
+	}
+	ordinary := role == endedTranscriptOrdinary
 	if before := queryOffset(r); before > 0 {
-		writeEarlier(w, r, path, format, before, false)
+		writeEarlier(w, r, path, format, before, ordinary)
 		return
 	}
 	tr := newTranscript(transcriptPath(path, format), format)
+	tr.ordinary = ordinary
 	if q.Get("stream") == "1" {
 		s.streamTranscript(w, r, tr)
 		return
@@ -340,7 +384,7 @@ func (s *Server) externalEarlier(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "这个会话没有记录"})
 		return
 	}
-	writeEarlier(w, r, e.path, e.format, queryOffset(r), false)
+	writeEarlier(w, r, e.path, e.format, queryOffset(r), s.ordinaryExternalTranscript(e))
 }
 
 // paneEarlier: older messages of the agent in a herdr pane.

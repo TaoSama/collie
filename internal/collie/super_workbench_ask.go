@@ -28,6 +28,12 @@ func (sp *Super) setPrivateAskPaneLocked(pane string) error {
 	if pane == sp.privateAskPane {
 		return nil
 	}
+	if pane != "" {
+		// The terminal can still contain private text after the next public turn.
+		if _, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING`, wbAskScrollbackKey+pane, "1"); err != nil {
+			return err
+		}
+	}
 	_, err := sp.db.Exec(`INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, privateAskPaneKey, pane)
 	if err == nil {
 		sp.privateAskPane = pane

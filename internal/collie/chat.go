@@ -925,6 +925,8 @@ func splitCounters(l string) (string, string) {
 
 // ---------------------------------------------------------------- streaming
 
+const paneChatRoute = "GET /api/panes/{id}/chat"
+
 // streamChat wraps an agent terminal as a conversation: structured messages
 // from the agent's own transcript, plus a live card with what the terminal is
 // showing right now (progress, or the question it is blocked on).
@@ -1040,11 +1042,11 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-		} else if !private && !needBoundary {
+		} else if !private {
 			// No transcript (plain shell, unknown agent): fall back to the terminal log.
-			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog && !s.privateWorkbenchPane(id) {
+			if res, e := s.herdr.Read(ctx, id, "recent_unwrapped", "text", 400); e == nil && res.Text != lastLog {
 				lastLog = res.Text
-				if !send("log", map[string]any{"text": res.Text}) {
+				if !s.privateWorkbenchScrollback(ctx, id) && !send("log", map[string]any{"text": res.Text}) {
 					cancel()
 					return
 				}
@@ -1105,6 +1107,8 @@ func boolStr(b bool) string {
 	return "0"
 }
 
+const paneLastRoute = "GET /api/panes/{id}/last"
+
 // lastMessage returns the agent's latest reply (or its screen), for the hub's
 // worker summaries.
 func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
@@ -1157,7 +1161,10 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no transcript"})
 		return
 	}
-	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil && !s.privateWorkbenchPane(id) {
+	if res, err := s.herdr.Read(r.Context(), id, "detection", "text", 0); err == nil && !s.privateWorkbenchScrollback(r.Context(), id) {
+		if s.node {
+			w.Header().Set(nodeTerminalFallbackHeader, "1")
+		}
 		writeJSON(w, 200, map[string]any{"text": tailLines(res.Text, 14)})
 		return
 	}

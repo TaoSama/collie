@@ -34,7 +34,7 @@ type transcript struct {
 	wbTurn         bool       // a private Workbench turn or leading rows without a user boundary
 	wbBoundary     bool       // the start of the current turn was parsed
 	wbSeen         bool       // this log has included a private Workbench turn
-	ordinary       bool       // the pane is known to be outside the managed Router folder
+	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
 	visibleOlder   []*Message // a private turn can push public messages out of the raw view
 	visibleDropped int        // public messages trimmed from visibleOlder
 }

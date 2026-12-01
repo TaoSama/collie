@@ -220,7 +220,7 @@ func TestWorkbenchAskStructuredChatSkipsTerminalDetails(t *testing.T) {
 	}
 }
 
-func TestWorkbenchAskNodeRouterUsesOnlyStructuredChat(t *testing.T) {
+func TestWorkbenchAskNodeRouterKeepsTerminalFallback(t *testing.T) {
 	t.Setenv("COLLIE_HOME", t.TempDir())
 	s, f, pane := chatServer(t, 0, "claude")
 	s.node = true
@@ -242,7 +242,8 @@ func TestWorkbenchAskNodeRouterUsesOnlyStructuredChat(t *testing.T) {
 	for _, kind := range []string{"claude", ""} {
 		a.kind = kind
 		chat := get("chat", 150*time.Millisecond)
-		if body := chat.Body.String(); chat.Code != http.StatusOK || !strings.Contains(body, "event: live") || strings.Contains(body, "unique node terminal") {
+		if body := chat.Body.String(); chat.Code != http.StatusOK || !strings.Contains(body, "event: live") ||
+			!strings.Contains(body, "unique node terminal details") || strings.Contains(body, "unique node terminal progress") {
 			t.Fatalf("Router %q structured chat = %d %s", kind, chat.Code, body)
 		}
 		last := get("last", time.Second)

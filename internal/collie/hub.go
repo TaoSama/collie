@@ -123,12 +123,21 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			pr.Out.URL.RawQuery = q.Encode()
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
+			if path == "/api/transcript" {
+				pr.Out.Header.Del(endedTranscriptRoleHeader)
+				if role := s.endedTranscriptRole(q.Get("kind"), q.Get("session"), machine); role != "" {
+					pr.Out.Header.Set(endedTranscriptRoleHeader, role)
+				}
+			}
 			if body != nil {
 				pr.Out.Body = io.NopCloser(bytes.NewReader(body))
 				pr.Out.ContentLength = int64(len(body))
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			if r.Pattern == paneChatRoute && strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+				resp.Body = s.filterNodeChatScrollback(r.Context(), resp.Body, r.PathValue("id"))
+			}
 			if r.URL.Path == "/api/file" {
 				fileTiming(resp.Header, "file_relay", started)
 			}
@@ -165,6 +174,18 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			resp.Body.Close()
 			if err != nil {
 				return err
+			}
+			pane := r.PathValue("id")
+			if r.Pattern == paneLastRoute {
+				screen := resp.Header.Get(nodeTerminalFallbackHeader) == "1"
+				resp.Header.Del(nodeTerminalFallbackHeader)
+				if screen && s.privateWorkbenchScrollback(r.Context(), pane) {
+					resp.StatusCode = http.StatusNotFound
+					b = []byte(`{"error":"no transcript"}`)
+				}
+			}
+			if r.Pattern == paneAskRoute && s.privateWorkbenchPane(pane) {
+				b = []byte(`{"asking":false}`)
 			}
 			b = suffixIDs(b, machine)
 			if len(b) >= 1024 && resp.Header.Get("Content-Encoding") == "" && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
