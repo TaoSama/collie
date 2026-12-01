@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 // Antigravity names a model with its thinking level ("gemini-3.8-flash-high",
@@ -21,9 +20,10 @@ import (
 // Codex's is. settings.json keeps the default by its display name.
 
 var (
-	agyModelRe = regexp.MustCompile(`^(\S+)\t(.+)$`)
-	agyLevelRe = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
-	agyNameRe  = regexp.MustCompile(`^(.+) \((?i:` + strings.Join(effortOrder, "|") + `)\)$`)
+	agyModelRe   = regexp.MustCompile(`^([[:alnum:]][[:alnum:]._-]*)(?:[ ]*\t[ \t]*| {2,})(\S.*)$`)
+	agyModelANSI = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	agyLevelRe   = regexp.MustCompile(`^(.+)-(` + strings.Join(effortOrder, "|") + `)$`)
+	agyNameRe    = regexp.MustCompile(`^(.+) \((?i:` + strings.Join(effortOrder, "|") + `)\)$`)
 )
 
 // agySplit: the model and level an Antigravity model id names ("" when it
@@ -43,43 +43,38 @@ func agyRoot(home string) string {
 	return filepath.Join(home, ".gemini", "antigravity")
 }
 
+// The HTTP catalog cache controls when to probe, including explicit refresh.
+// Keep the last successful raw variants for launch-time effort and alias lookup.
 var agyListCache = struct {
 	sync.Mutex
-	asking sync.Mutex // held through a run of `agy models`, so one runs at a time
-	at     time.Time
-	list   []ModelOpt // nil: the last ask failed
+	list []ModelOpt
 }{}
 
-// agyVariants: `agy models`, each id with its level, as the CLI lists them.
-// A failed ask is kept for a minute too, so callers don't queue up behind
-// one slow run after another. Readers of the cache (agyKnownVariants, which
-// launches call holding Super's lock) never wait on the run.
 func agyVariants(ctx context.Context, home string) []ModelOpt {
-	agyListCache.asking.Lock()
-	defer agyListCache.asking.Unlock()
-	agyListCache.Lock()
-	keep := 10 * time.Minute
-	if agyListCache.list == nil {
-		keep = time.Minute
+	bin := findBin("agy", home)
+	if bin == "" {
+		return nil
 	}
-	if !agyListCache.at.IsZero() && time.Since(agyListCache.at) < keep {
-		defer agyListCache.Unlock()
-		return agyListCache.list
+	out, err := exec.CommandContext(ctx, bin, "models").Output()
+	if err != nil {
+		return nil
 	}
-	agyListCache.Unlock()
+	list := parseAgyModels(string(out))
+	if len(list) > 0 {
+		agyListCache.Lock()
+		agyListCache.list = list
+		agyListCache.Unlock()
+	}
+	return list
+}
+
+func parseAgyModels(out string) []ModelOpt {
 	var list []ModelOpt
-	if bin := findBin("agy", home); bin != "" {
-		if out, err := exec.CommandContext(ctx, bin, "models").Output(); err == nil {
-			for _, l := range strings.Split(string(out), "\n") {
-				if m := agyModelRe.FindStringSubmatch(strings.TrimSpace(l)); m != nil {
-					list = append(list, ModelOpt{ID: m[1], Label: m[2]})
-				}
-			}
+	for _, line := range strings.Split(agyModelANSI.ReplaceAllString(out, ""), "\n") {
+		if m := agyModelRe.FindStringSubmatch(strings.TrimSpace(line)); m != nil {
+			list = append(list, ModelOpt{ID: m[1], Label: m[2]})
 		}
 	}
-	agyListCache.Lock()
-	agyListCache.at, agyListCache.list = time.Now(), list
-	agyListCache.Unlock()
 	return list
 }
 
@@ -119,8 +114,13 @@ func agyDefault(home string, list []ModelOpt) string {
 	return agySettingsModel(home, filepath.Join(agyRoot(home), "settings.json"), list)
 }
 
-func (s *Server) agyModels(ctx context.Context, info *ModelInfo) {
+func (s *Server) agyModels(ctx context.Context, info *ModelInfo) bool {
 	variants := agyVariants(ctx, s.home)
+	s.fillAgyModels(info, variants)
+	return len(variants) > 0
+}
+
+func (s *Server) fillAgyModels(info *ModelInfo, variants []ModelOpt) {
 	info.Default, info.DefaultEffort = agySplit(agyDefault(s.home, variants))
 	byID := map[string]int{}
 	for _, v := range variants {

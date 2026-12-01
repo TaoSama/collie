@@ -283,6 +283,10 @@
     for (const c of sel.children) {
       html += c.tagName === "OPTGROUP" ? `<div class="ph">${esc(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
     }
+    if (sel._modelRetry) {
+      html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
+        <span class="pl"><span>重试加载模型</span><small>${sel._modelRetry.hasModels ? "正显示上次可用的模型" : "没读到模型列表"}</small></span></button>`;
+    }
     pickPop.innerHTML = html;
     const sheet = narrow();
     pickPop.classList.toggle("sheet", sheet);
@@ -302,7 +306,7 @@
       pickPop.style.left = left + "px";
       pickPop.style.top = Math.max(8, top) + "px";
     }
-    ($(".po.on", pickPop) || $(".po", pickPop))?.focus({ preventScroll: true });
+    ($(".po.on:not([disabled])", pickPop) || $(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
     $(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
   }
   function closePick(refocus) {
@@ -314,10 +318,21 @@
     sel._pick.setAttribute("aria-expanded", "false");
     if (refocus) sel._pick.focus({ preventScroll: true });
   }
-  pickPop.addEventListener("click", (e) => {
+  pickPop.addEventListener("click", async (e) => {
     const o = e.target.closest(".po");
     if (!o || !pickOpen) return;
     const sel = pickOpen;
+    if (o.hasAttribute("data-model-retry")) {
+      if (!sel._modelRetry) return;
+      o.disabled = true;
+      o.querySelector(".pl > span").textContent = "正在加载模型…";
+      await sel._modelRetry.load();
+      if (pickOpen === sel) {
+        if (sel.isConnected && !sel.hidden && !sel.disabled) openPick(sel);
+        else closePick();
+      }
+      return;
+    }
     closePick(true);
     // By position: a placeholder may share its value with a real option.
     if (sel.selectedIndex === +o.dataset.i) return;
@@ -339,7 +354,9 @@
     if (pickOpen && !pickPop.contains(e.target) && !pickOpen._pick.contains(e.target)) closePick();
   });
   addEventListener("resize", () => closePick());
-  document.addEventListener("scroll", (e) => { if (pickOpen && !pickPop.contains(e.target)) closePick(); }, true);
+  document.addEventListener("scroll", (e) => {
+    if (pickOpen && !pickPop.classList.contains("sheet") && !pickPop.contains(e.target)) closePick();
+  }, true);
   document.addEventListener("change", (e) => { if (e.target.tagName === "SELECT") syncPick(e.target); });
   new MutationObserver((ms) => {
     for (const m of ms) {
@@ -3306,23 +3323,56 @@
     }
   });
 
-  // Models and thinking efforts each agent offers, per computer (asked once per page).
+  // Models and thinking efforts each agent offers, per computer.
   const EFFORT_LABEL = { none: "关闭", minimal: "最低", low: "低", medium: "中", high: "高", xhigh: "很高", max: "最高", ultra: "极致" };
-  const modelInfo = {};
-  async function modelsFor(kind, machine) {
+  const modelInfo = new Map(), modelMachines = new Set();
+  const MODEL_KEEP = 10 * 60e3, MODEL_RETRY = 15e3;
+  function modelsFor(kind, machine = "", refresh = false) {
     kind = shortKind(kind);
-    const key = kind + "@" + (machine || "");
-    if (!modelInfo[key]) {
-      const q = new URLSearchParams({ kind });
-      if (machine) q.set("machine", machine);
-      modelInfo[key] = api("/api/models?" + q).catch((error) => {
-        delete modelInfo[key];
-        return { error, models: [], efforts: ["low", "medium", "high", "xhigh", "max"] };
-      }).then(learnModels);
-      // Another agent's list may name this one's models (a gateway's, a Claude alias's family).
-      for (const [k] of AGENT_KINDS) modelsFor(k, machine);
+    const key = kind + "@" + machine;
+    let entry = modelInfo.get(key);
+    if (!entry) {
+      entry = { at: 0, info: null, pending: null, refreshing: false };
+      modelInfo.set(key, entry);
     }
-    return modelInfo[key];
+    if (entry.pending && (!refresh || entry.refreshing)) return entry.pending;
+    const stale = entry.info?.stale;
+    if (!refresh && entry.info && Date.now() - entry.at < (stale ? MODEL_RETRY : MODEL_KEEP)) return Promise.resolve(entry.info);
+
+    const q = new URLSearchParams({ kind });
+    if (machine) q.set("machine", machine);
+    if (refresh) q.set("refresh", "1");
+    const p = api("/api/models?" + q).catch(() => null).then((info) => {
+      if (entry.pending !== p) return entry.pending || entry.info;
+      if (!info?.models?.length || info.stale) {
+        const last = entry.info;
+        info = !info?.cached && last?.models?.length && (!last.stale || last.cached)
+          ? { ...last, stale: true, cached: true }
+          : { ...(info || { models: [], efforts: ["low", "medium", "high", "xhigh", "max"] }), stale: true };
+      }
+      entry.pending = null;
+      entry.info = info;
+      entry.at = Date.now();
+      return learnModels(info);
+    });
+    entry.pending = p;
+    entry.refreshing = refresh;
+    if (!modelMachines.has(machine)) {
+      modelMachines.add(machine);
+      // Another agent's list may name this one's models through a gateway.
+      for (const [k] of AGENT_KINDS) if (k !== kind) modelsFor(k, machine);
+    }
+    return p;
+  }
+  function setModelRetry(sel, info, load) {
+    const before = sel._modelRetry;
+    sel._modelRetry = info?.stale ? { hasModels: !!info.cached, load } : null;
+    if (pickOpen === sel && !pickPop.querySelector("[data-model-retry]:disabled") &&
+        (before?.hasModels !== sel._modelRetry?.hasModels)) {
+      requestAnimationFrame(() => {
+        if (pickOpen === sel && !sel.disabled && !sel.hidden) openPick(sel);
+      });
+    }
   }
   // Model display names from every list asked for, any agent, any computer.
   const CLAUDE_MODEL = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/, BARE_ALIAS = /^[a-z]+$/;
@@ -3631,11 +3681,12 @@
   const modelDefaults = (t) => t.kind === targetDefault.kind ? { model: targetDefault.model, effort: targetDefault.effort } : { model: "", effort: "" };
   const modelNow = (t) => { const d = modelDefaults(t); return { model: t.alias ? "" : t.model ?? d.model, effort: t.effort ?? d.effort, d }; };
   let chipSeq = 0;
-  async function renderModelChips() {
+  async function renderModelChips(refresh = false) {
     const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
     const mSel = $("#t-model"), eSel = $("#t-effort");
-    const [info, a] = await Promise.all([modelsFor(t.kind, t.machine), aliasNamed(t.machine, t.alias)]);
+    const [info, a] = await Promise.all([modelsFor(t.kind, t.machine, refresh), aliasNamed(t.machine, t.alias)]);
     if (seq !== chipSeq) return;
+    setModelRetry(mSel, info, () => renderModelChips(true));
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     const mark = (v, dv) => (v === dv ? " · 默认" : "");
@@ -5488,13 +5539,14 @@
 
   // ───────────────────────────── settings: grouped by what they are about
   // Fills a model picker and its effort picker from what that agent offers.
-  async function fillModels(form, who) {
+  async function fillModels(form, who, refresh = false) {
     const kindSel = form[who + "_kind"], modelSel = form[who + "_model"], effSel = form[who + "_effort"];
     const machine = form[who + "_machine"] ? form[who + "_machine"].value : "";
     const want = modelSel.dataset.value ?? modelSel.value;
     const seq = modelSel._seq = (modelSel._seq || 0) + 1;
-    const [info, a] = await Promise.all([modelsFor(kindSel.value, machine), aliasNamed(machine, form[who + "_alias"]?.value)]);
+    const [info, a] = await Promise.all([modelsFor(kindSel.value, machine, refresh), aliasNamed(machine, form[who + "_alias"]?.value)]);
     if (seq !== modelSel._seq) return; // filled again meanwhile
+    setModelRetry(modelSel, info, () => fillModels(form, who, true));
     const list = [...(info.models || [])];
     if (want && !list.some((m) => m.id === want)) list.unshift({ id: want });
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
@@ -8916,7 +8968,7 @@
   // sess: what the chips show and for which pane; fixed says why they can't
   // change whatever the agent is doing.
   let sess = null, sessSeq = 0, sessBusy = false;
-  async function renderSessionChips(v) {
+  async function renderSessionChips(v, refresh = false) {
     const kSel = $("#p-kind"), aSel = $("#p-alias"), mSel = $("#p-model"), eSel = $("#p-effort");
     const w = isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
     const run = v.run || w?.run || ["", ""];
@@ -8924,18 +8976,22 @@
     const show = v.is_agent && !isLocalRouter(v) && AGENT_KINDS.some(([k]) => k === kind);
     const alias = show ? w?.alias || "" : ""; // a task Collie started through an alias
     const key = show ? [v.pane_id, kind, machine, alias, ...run, modelGen].join("|") : "";
-    if (sess?.key === key) return lockSession();
+    if (sess?.key === key && !refresh) return lockSession();
     const seq = ++sessSeq;
     sess = { key };
     kSel.hidden = mSel.hidden = eSel.hidden = !show;
     aSel.hidden = !alias;
     aSel.innerHTML = alias ? `<span class="pv"><span class="pt">${esc(alias)}</span></span>` : "";
-    mSel.disabled = eSel.disabled = true;
-    for (const s of [mSel, eSel]) syncPick(s);
+    if (!refresh) {
+      setModelRetry(mSel, null);
+      mSel.disabled = eSel.disabled = true;
+      for (const s of [mSel, eSel]) syncPick(s);
+    }
     if (!show) return;
     kSel.innerHTML = `<span class="pv"><span class="pi">${GLYPHS[kind] || GLYPHS.agent}</span><span class="pt">${esc(KIND_LABEL[kind] || kind)}</span></span>`;
-    const [info, vers] = await Promise.all([remote ? {} : modelsFor(kind, machine), kind === "codex" && !remote ? agentVersions(machine) : {}]);
+    const [info, vers] = await Promise.all([remote ? {} : modelsFor(kind, machine, refresh), kind === "codex" && !remote ? agentVersions(machine) : {}]);
     if (seq !== sessSeq) return;
+    setModelRetry(mSel, info, () => renderSessionChips(v, true));
     const own = !run[0], model = run[0] || info.default || "", effort = run[1] || info.default_effort || "";
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
@@ -8949,8 +9005,8 @@
     sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], tip: own ? "agent 自己的设置" : modelName(run[0]) + (run[1] ? "，思考 " + (EFFORT_LABEL[run[1]] || run[1]) : ""),
       fixed: kind === "agy" ? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示"
         : remote ? "另一个 hub 上的会话，到那边去换"
-        : !list.length ? "没读到这台电脑上这个 agent 的模型列表"
-        : kind === "codex" && cmpVer(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}` : "" };
+        : kind === "codex" && cmpVer(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}` : "",
+      missing: !list.length };
     lockSession();
   }
   // The chips change only while the agent rests and no switch is under way.
@@ -8960,11 +9016,12 @@
     const claude = sess.kind === "claude", status = find(sess.pane)?.status;
     const why = sess.fixed || (sessBusy ? "正在换…" : status === "blocked" || status === "waiting" ? "请先处理会话里的待确认事项"
       : SWITCH_OK.has(status) && (!claude || status !== "unknown") ? "" : "agent 正在忙，停下来再换");
-    const modelWhy = claude ? "Claude 模型在这里仅显示" : why;
+    const modelWhy = claude ? "Claude 模型在这里仅显示" : why || (sess.missing && !mSel._modelRetry ? "没读到模型列表" : "");
     const modelTitle = modelWhy || `换这个会话的模型（现在用的：${sess.tip}）`;
-    const effortTitle = why || (claude ? "切换思考强度，仅对当前会话生效" : "换这个会话的思考强度");
-    if (mSel.title === modelTitle && eSel.title === effortTitle && mSel.disabled === !!modelWhy && eSel.disabled === !!why) return;
-    mSel.disabled = !!modelWhy; eSel.disabled = !!why;
+    const effortTitle = why || (sess.missing ? "没读到模型列表" : "") || (claude ? "切换思考强度，仅对当前会话生效" : "换这个会话的思考强度");
+    const inhibitedEffort = !!why || sess.missing;
+    if (mSel.title === modelTitle && eSel.title === effortTitle && mSel.disabled === !!modelWhy && eSel.disabled === inhibitedEffort) return;
+    mSel.disabled = !!modelWhy; eSel.disabled = inhibitedEffort;
     mSel.title = modelTitle; eSel.title = effortTitle;
     for (const s of [mSel, eSel]) syncPick(s);
   }
@@ -13518,12 +13575,13 @@
     if (!shell) refreshLaunchModels();
   }
   // Model and effort for a new agent: "" leaves it to that computer's settings.
-  function refreshLaunchModels(useAliasEffort = false) {
+  function refreshLaunchModels(useAliasEffort = false, refresh = false) {
     const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine;
     const mSel = $("#l-model"), eSel = $("#l-effort"), aSel = $("#l-alias");
     if (launchKey !== key) {
       launchKey = key;
       launchInfo = null;
+      setModelRetry(mSel, null);
       for (const sel of [mSel, eSel, aSel]) {
         sel._html = sel.innerHTML = "";
         sel.value = "";
@@ -13535,9 +13593,10 @@
       syncPick(aSel);
       fillLaunchEfforts({}, "");
     }
-    const ready = Promise.all([modelsFor(kind, machine), aliasesOn(machine)]).then(([info, aliases]) => {
+    const ready = Promise.all([modelsFor(kind, machine, refresh), aliasesOn(machine)]).then(([info, aliases]) => {
       if (launchModels !== ready || launchKind() !== kind || pickMachine !== machine) return;
       launchInfo = info;
+      setModelRetry(mSel, info, () => refreshLaunchModels(false, true));
       const list = aliasesOfKind(aliases, kind), selected = keptAlias(aliases, list, aSel.value);
       const a = list.find((x) => x.name === selected) || (selected ? { name: selected } : null);
       aSel.innerHTML = aliasOpts(list, selected);

@@ -1,12 +1,10 @@
 package collie
 
 import (
-	"context"
 	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
-	"time"
 )
 
 // agyHome: a home whose agy lists these models (as `agy models` did, 1.5.17)
@@ -15,7 +13,7 @@ func agyHome(t *testing.T) string {
 	t.Helper()
 	agyListCache.Lock()
 	old := agyListCache.list
-	agyListCache.at, agyListCache.list = time.Now(), []ModelOpt{
+	agyListCache.list = []ModelOpt{
 		{ID: "gemini-4-hydrogen-high", Label: "Gemini 4 Hydrogen (High)"},
 		{ID: "gemini-4-hydrogen-xhigh", Label: "Gemini 4 Hydrogen (XHigh)"},
 		{ID: "gemini-4-hydrogen-low", Label: "Gemini 4 Hydrogen (Low)"},
@@ -38,7 +36,7 @@ func agyHome(t *testing.T) string {
 func TestAgyModels(t *testing.T) {
 	s := &Server{home: agyHome(t)}
 	info := &ModelInfo{Kind: "agy", Efforts: allEfforts}
-	s.agyModels(context.Background(), info)
+	s.fillAgyModels(info, agyKnownVariants())
 	want := []ModelOpt{
 		{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", Efforts: []string{"low", "high", "xhigh"}},
 		{ID: "gemini-3.8-flash", Label: "Gemini 3.8 Flash", Efforts: []string{"low", "medium"}},

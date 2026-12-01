@@ -33,6 +33,8 @@ type ModelInfo struct {
 	Efforts       []string   `json:"efforts"`
 	Default       string     `json:"default,omitempty"` // what the agent uses when nothing is chosen
 	DefaultEffort string     `json:"default_effort,omitempty"`
+	Stale         bool       `json:"stale,omitempty"`
+	Cached        bool       `json:"cached,omitempty"` // serving a prior successful catalog after a failed probe
 }
 
 var allEfforts = []string{"low", "medium", "high", "xhigh", "max"}
@@ -109,14 +111,79 @@ func withBypass(args []string, kind string, ask bool) []string {
 
 func strconvQuote(s string) string { b, _ := json.Marshal(s); return string(b) }
 
-var modelCache = struct {
+const modelCacheTTL = 10 * time.Minute
+
+type modelCache struct {
 	sync.Mutex
-	m map[string]modelMark
-}{m: map[string]modelMark{}}
+	entries map[string]*modelMark
+}
 
 type modelMark struct {
-	at   time.Time
+	at      time.Time
+	info    *ModelInfo
+	pending *modelProbe
+}
+
+type modelProbe struct {
+	done chan struct{}
 	info *ModelInfo
+}
+
+func (c *modelCache) get(ctx context.Context, kind string, refresh bool, probe func(context.Context) (*ModelInfo, bool)) (*ModelInfo, error) {
+	c.Lock()
+	if c.entries == nil {
+		c.entries = make(map[string]*modelMark)
+	}
+	mk := c.entries[kind]
+	if mk == nil {
+		mk = &modelMark{}
+		c.entries[kind] = mk
+	}
+	p := mk.pending
+	if p == nil && !refresh && mk.info != nil && time.Since(mk.at) < modelCacheTTL {
+		info := mk.info
+		c.Unlock()
+		return info, nil
+	}
+	if p == nil {
+		p = &modelProbe{done: make(chan struct{})}
+		mk.pending = p
+		go c.fetch(ctx, mk, p, probe)
+	}
+	c.Unlock()
+	select {
+	case <-p.done:
+		return p.info, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (c *modelCache) fetch(ctx context.Context, mk *modelMark, p *modelProbe, probe func(context.Context) (*ModelInfo, bool)) {
+	// A browser changing its selection can cancel its own wait. The probe is
+	// shared with other requests and has its own deadline.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 25*time.Second)
+	defer cancel()
+	info, ok := probe(ctx)
+	c.Lock()
+	defer c.Unlock()
+	if info.Models == nil {
+		info.Models = []ModelOpt{}
+	}
+	if ok && len(info.Models) > 0 {
+		mk.info, mk.at = info, time.Now()
+	} else {
+		if mk.info != nil {
+			last := *mk.info
+			info = &last
+			info.Cached = true
+			mk.info = info
+		}
+		info.Stale = true
+	}
+	p.info = info
+	mk.pending = nil
+	close(p.done)
 }
 
 func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
@@ -129,30 +196,21 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "unknown agent kind"})
 		return
 	}
-	modelCache.Lock()
-	mk := modelCache.m[kind]
-	modelCache.Unlock()
-	if mk.info == nil || time.Since(mk.at) > 10*time.Minute || r.URL.Query().Get("refresh") != "" {
-		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
-		defer cancel()
+	info, err := s.models.get(r.Context(), kind, r.URL.Query().Get("refresh") != "", func(ctx context.Context) (*ModelInfo, bool) {
 		info := &ModelInfo{Kind: kind, Efforts: allEfforts}
 		switch kind {
 		case "claude":
 			s.claudeModels(info)
 		case "codex":
-			s.codexModels(ctx, info)
+			return info, s.codexModels(ctx, info)
 		case "agy":
-			s.agyModels(ctx, info)
+			return info, s.agyModels(ctx, info)
 		}
-		if info.Models == nil {
-			info.Models = []ModelOpt{}
-		}
-		mk = modelMark{at: time.Now(), info: info}
-		modelCache.Lock()
-		modelCache.m[kind] = mk
-		modelCache.Unlock()
+		return info, true
+	})
+	if err == nil {
+		writeJSON(w, 200, info)
 	}
-	writeJSON(w, 200, mk.info)
 }
 
 // claudeSettings is the part of Claude Code's settings.json that matters here.
@@ -225,7 +283,7 @@ func aliasLabel(id string) string {
 	return strings.ToUpper(id[:1]) + id[1:]
 }
 
-func (s *Server) codexModels(ctx context.Context, info *ModelInfo) {
+func (s *Server) codexModels(ctx context.Context, info *ModelInfo) bool {
 	home := s.codexHome()
 	// The configured default (config.toml's top-level model / model_reasoning_effort).
 	if b, err := os.ReadFile(filepath.Join(home, "config.toml")); err == nil {
@@ -253,6 +311,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) {
 			info.Models = append(info.Models, m)
 		}
 	}
+	discovered := len(info.Models) > 0
 	if info.Default != "" {
 		found := false
 		for _, m := range info.Models {
@@ -265,6 +324,7 @@ func (s *Server) codexModels(ctx context.Context, info *ModelInfo) {
 	if e := unionEfforts(info.Models); e != nil {
 		info.Efforts = e
 	}
+	return discovered
 }
 
 // effortOrder: every thinking level, lowest first.
@@ -302,7 +362,9 @@ func codexModelList(ctx context.Context, bin string) []ModelOpt {
 			} `json:"supportedReasoningEfforts"`
 		} `json:"data"`
 	}
-	json.Unmarshal(raw, &res)
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return nil
+	}
 	var list []ModelOpt
 	for _, d := range res.Data {
 		if d.Hidden {
@@ -311,6 +373,9 @@ func codexModelList(ctx context.Context, bin string) []ModelOpt {
 		id := d.Model
 		if id == "" {
 			id = d.ID
+		}
+		if id == "" {
+			continue
 		}
 		o := ModelOpt{ID: id, Label: d.Display, Note: d.Desc}
 		for _, e := range d.Efforts {
