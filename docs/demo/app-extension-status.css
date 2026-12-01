@@ -1,0 +1,6 @@
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .ext-status { flex-wrap: wrap; }
+  .ext-status .btn.primary { width: 100%; }
+  .ext-status > .ext-field { padding-left: 0; }
+}
+.hooks-h { margin: 22px 0 10px; font-size: var(--fs-card-h); font-weight: var(--fw-card-h); }

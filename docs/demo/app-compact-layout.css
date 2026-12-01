@@ -1,0 +1,114 @@
+@media (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  /* Reserve 500px for chat after the right cutout, independently of the
+     saved sidebar width on larger screens. */
+  .app {
+    --compact-side-w: clamp(220px, 29vw, 240px);
+    --compact-chat-min: 500px;
+    --view-safe-left: 0px;
+    --view-safe-right: env(safe-area-inset-right);
+    --compact-columns: min(var(--compact-side-w), max(0px, 100% - var(--compact-chat-min) - var(--view-safe-right))) minmax(0, 1fr);
+  }
+  .app, .app.has-file, .app.has-run { grid-template-columns: var(--compact-columns); }
+  .side-grip { display: none; }
+  :is(.side, .sh-list) .item {
+    grid-template-columns: 20px minmax(0, 1fr); align-items: start;
+    column-gap: 6px; row-gap: 0; padding-left: 6px;
+  }
+  :is(.side, .sh-list) .item .glyph { grid-area: 1 / 1; width: 20px; margin-top: 1px; }
+  :is(.side, .sh-list) .item > .body { grid-area: 1 / 2 / span 2; }
+  :is(.side, .sh-list) .item .item-end { grid-area: 2 / 1; flex-wrap: wrap; justify-content: center; gap: 0; }
+  :is(.side, .sh-list) .item .row-slot { width: 16px; height: 14px; }
+  :is(.side, .sh-list) .item .sched-ico svg, :is(.side, .sh-list) .item .glyph > svg { width: 14px; height: 14px; }
+  :is(.side, .sh-list) .item .name:not(:has(.by-collie)), :is(.side, .sh-list) .item .nm {
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+    white-space: normal; text-wrap: balance; overflow-wrap: anywhere;
+  }
+  :is(.side, .sh-list) .item .body:has(.by-collie) {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 4px;
+  }
+  :is(.side, .sh-list) .item .name:has(.by-collie) { display: contents; }
+  :is(.side, .sh-list) .item .nm { grid-column: 1 / -1; margin-right: 0; }
+  :is(.side, .sh-list) .item .body:has(.by-collie) > .sub { grid-area: 2 / 1; }
+  :is(.side, .sh-list) .item .name .by-collie { grid-area: 2 / 2; margin-left: 0; font-size: var(--fs-tiny); }
+  .side-foot { gap: 2px; padding-inline: 4px; }
+
+  body.show-main .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); --view-safe-left: env(safe-area-inset-left); }
+  body.show-main .app.sidebar-collapsed > .side { display: none; }
+  .sidebar-toggle { display: inline-grid; width: 44px; height: 44px; }
+  body.reading-file .app:not(.sidebar-collapsed) { --reader-columns: var(--compact-columns); --reader-side: flex; }
+
+  /* Keep the surfaces full width and inset their controls and content. */
+  .view { padding-inline: 0; }
+  .view > :is(.d-head, .tabs), #v-collie .ss-bar {
+    padding-inline: max(16px, var(--view-safe-left)) max(16px, var(--view-safe-right));
+  }
+  .view > .d-head { gap: 4px 8px; }
+  .app:not(.sidebar-collapsed) #detail .d-name > .tag { display: none; }
+  .app .view > .auto-body, .view > #devices-body:has(> .mx) {
+    --body-gutter: max(16px, calc((100% - 820px) / 2));
+    padding-inline: max(var(--body-gutter), var(--view-safe-left)) max(var(--body-gutter), var(--view-safe-right));
+  }
+  .app .view > .auto-body:has(> .inbox-split) { --body-gutter: 12px; }
+  .app .view > .auto-body:has(> :is(.mc-list, .mx)) { --body-gutter: 16px; }
+  .view > :is(.viewer, .wb, .rv-scroller) { padding-inline: var(--view-safe-left) var(--view-safe-right); }
+  .view > .viewer > :is(.chat, .screen, .log) { inset-inline: var(--view-safe-left) var(--view-safe-right); }
+  #detail .screen-sb { right: calc(2px + var(--view-safe-right)); }
+  #detail .jump { right: calc(16px + var(--view-safe-right)); }
+  #detail .viewer[data-wheel="1"] > .jump { right: calc(22px + var(--view-safe-right)); }
+  .view > .keys, .detail:not(.chat-mode) > .composer {
+    padding-inline: max(12px, var(--view-safe-left)) max(12px, var(--view-safe-right));
+  }
+  .view > .ext-bar {
+    --ext-gutter: max(20px, calc((100% - var(--col)) / 2));
+    padding-inline: max(var(--ext-gutter), var(--view-safe-left)) max(var(--ext-gutter), var(--view-safe-right));
+  }
+  .view .rv-head-inner {
+    --reader-gutter: clamp(14px, 3.5vw, 36px);
+    padding-inline: max(var(--reader-gutter), var(--view-safe-left)) max(var(--reader-gutter), var(--view-safe-right));
+  }
+  #v-collie .d-name { white-space: nowrap; }
+  #v-collie .d-meta { flex-wrap: wrap; gap: 0 8px; }
+  #v-collie .d-meta > .muted { max-width: 100%; }
+  #v-collie .d-meta .ctx-n { display: none; }
+  #v-collie .crew { margin-inline: var(--view-safe-left) var(--view-safe-right); }
+  .view > .composer {
+    padding-left: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-left));
+    padding-right: max(12px, calc((100% - var(--col) - 24px) / 2), var(--view-safe-right));
+  }
+  #v-collie .ss-panel { inset-inline: max(14px, var(--view-safe-left)) max(14px, var(--view-safe-right)); }
+
+  .view .d-head:has(.hdr-slots:not([hidden])) { flex-wrap: wrap; padding-bottom: 6px; }
+  .view .hdr-slots {
+    position: relative; flex: 1 0 100%; max-width: 100%; order: 10; justify-content: flex-start;
+    padding-top: 4px; border-top: var(--bw) solid var(--line);
+  }
+  .view .hs-wrap { position: static; flex: 1; }
+  .view .hs-desktop { display: none; }
+  .view .hs-trigger { width: 100%; min-height: 36px; padding: 0 4px; }
+  .view .hs-mobile {
+    display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0;
+    font-size: var(--fs-small); text-align: left;
+  }
+  .view .hs-mobile-ico, .view .hs-chev { flex: none; }
+  .view .hs-mobile-t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .view .hs-chev { width: 14px; height: 14px; }
+  .view .hs-panel { max-width: 100%; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
+       (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  #v-collie { --chat-gutter: 16px; }
+  #v-collie > .d-head, #super-composer {
+    padding-inline: calc(var(--chat-gutter) + var(--view-safe-left, 0px))
+                    calc(var(--chat-gutter) + var(--view-safe-right, 0px));
+  }
+  #v-collie :is(.crew, #super-thread) { padding-inline: var(--chat-gutter); }
+  #collie-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
+}
+@media (max-width: 410px) {
+  .hs-mobile { font-size: var(--fs-tiny); gap: 4px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hs-panel, .hs-panel.is-entering, .hs-panel.is-closing, .hs-panel.is-snapping,
+  .hs-scrim, .hs-scrim.is-entering, .hs-scrim.is-closing, .hs-scrim.is-snapping,
+  .hs-fill, .hs-ref.spinning svg, .hs-chev { animation: none; transition: none; }
+}

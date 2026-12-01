@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { test } from "node:test";
 import vm from "node:vm";
+import { appStyles } from "./app-assets.mjs";
 
 const read = (path) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
 const context = vm.createContext({ window: {} });
@@ -88,7 +89,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const assets = [...read("internal/collie/server_web.go").split("var shellFiles = []string{")[1].split("}")[0].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
-  const main = `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/rich-text.css">
+  const main = `<!doctype html><meta charset="utf-8">${[...appStyles, "/rich-text.css"].map((path) => `<link rel="stylesheet" href="${path}">`).join("")}
     <main id="thread"></main>
     ${["icons", "markdown", "rich-content", "rich-text"].map((name) => `<script src="/${name}.js"></script>`).join("")}`;
   const sw = read("web/sw.js").replace("__BUILD__", "rich-test").replace('["__SHELL__"]', JSON.stringify(assets));

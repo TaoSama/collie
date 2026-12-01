@@ -1,0 +1,126 @@
+/* 接入: a list, and a page per extension (web/ext.js) */
+.ext-row { align-items: center; color: inherit; text-decoration: none; cursor: pointer; }
+.ext-row:hover { background: var(--bg-3); }
+.ext-row .meta b { font-family: var(--sans); color: var(--fg); font-size: var(--fs-row-title); }
+.ext-row .text { color: var(--t-desc); -webkit-line-clamp: 1; }
+.ext-row-state { display: inline-flex; align-items: center; gap: 6px; }
+.ext-st { display: grid; justify-items: end; gap: 4px; }
+.ext-st-on { max-width: 12em; overflow: hidden; text-overflow: ellipsis; font-size: var(--fs-tiny); color: var(--t-meta); }
+.ext-row .chev { margin-left: 6px; color: var(--t-icon); font-size: var(--fs-title); line-height: 1; }
+/* A logo fills its tile as it is (an app icon brings its own margin), on
+   a light backing in every theme so its colors stay clear; the tile says
+   how the extension is. */
+.ext-icon {
+  width: 36px; height: 36px; border-radius: calc(10px * var(--round)); display: inline-flex; align-items: center; justify-content: center; flex: none;
+  background: var(--bg-3); box-shadow: inset 0 0 0 var(--bw) var(--line); color: var(--fg); font-weight: var(--fw-strong); font-size: var(--fs-body);
+}
+.ext-icon.logo { background: var(--logo-bg); overflow: hidden; }
+.ext-icon > img { width: 82%; height: 82%; object-fit: contain; border-radius: inherit; }
+.ext-icon.off { box-shadow: inset 0 0 0 var(--bw) var(--line-2); }
+.ext-icon.off > img, .ext-icon.off:not(.logo) { opacity: .5; }
+.ext-icon.bad { box-shadow: 0 0 0 2px color-mix(in srgb, var(--attn) 55%, transparent); }
+.ext-icon.big { width: 48px; height: 48px; border-radius: calc(13px * var(--round)); font-size: var(--fs-lead); }
+.ext-icon.ghost { background: transparent; box-shadow: none; }
+.ext-head { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.ext-head > div { min-width: 0; display: grid; gap: 2px; }
+.ext-head .muted { font-size: var(--fs-meta); }
+.sub-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin: 0 0 14px; }
+.sub-head h3 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-strong); }
+.sub-back { color: var(--t-secondary); text-decoration: none; font-size: var(--fs-meta); flex-basis: 100%; }
+.sub-back:hover { color: var(--fg); }
+.ext-status { display: flex; align-items: center; gap: 12px; }
+.ext-status > div { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ext-status b { font-size: var(--fs-body); }
+.ext-login { display: flex; gap: 16px; align-items: center; padding: 14px; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2); }
+.ext-login p { margin: 4px 0 8px; font-size: var(--fs-meta); }
+.ext-login.ext-secret { display: grid; }
+/* A label with its picker beside it (运行在, an extension's choices); its note goes under both. */
+.form .ext-field { display: grid; grid-template-columns: auto auto; justify-content: start; align-items: center; gap: 6px 12px; white-space: nowrap; }
+.form .ext-field small { grid-column: 1 / -1; white-space: normal; }
+.form .ext-field b { font-size: var(--fs-meta); font-weight: var(--fw-medium); color: var(--fg); }
+.ext-status > .ext-field { flex: none; }
+.ext-field-note { margin-top: -4px; font-size: var(--fs-small); }
+.form .ext-proxy { grid-template-columns: auto minmax(0, 1fr); justify-content: stretch; }
+.form .ext-proxy input { width: 100%; max-width: 420px; min-width: 0; }
+.form .ext-avatar { display: grid; gap: 6px; align-content: start; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); min-width: 0; }
+.form .ext-avatar small { font-weight: var(--fw-normal); color: var(--t-desc); font-size: var(--fs-small); }
+.ext-avatar-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: var(--input-h); }
+.signup-avatar-advanced summary { cursor: pointer; font-weight: var(--fw-normal); }
+.signup-avatar-advanced label { margin-top: 8px; }
+#imgedit[data-avatar-crop] :is([data-tool], [data-ie="shape"], .ie-crop .pick, .ie-crop + .ie-row) { display: none; }
+.ext-switches { display: grid; gap: 14px; }
+.ext-actions { margin: 0; padding-left: 18px; font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.3); }
+/* Stop or remove: one button a row, what it does beside it. */
+.ext-danger { grid-template-columns: max-content minmax(0, 1fr); align-items: center; gap: 10px 14px; }
+.ext-danger small { font-size: var(--fs-small); line-height: var(--lh-ui); }
+.ext-logs summary { cursor: pointer; list-style: none; border-bottom: 0; }
+.ext-logs pre { margin: 0; padding: 0 var(--card-px) var(--card-py); }
+.spinner { width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--fg); animation: spin .9s linear infinite; flex: none; }
+.spinner.small { width: 12px; height: 12px; border-width: 1.5px; }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+
+/* 飞书机器人 uses the shared extension controls in a list and detail layout. */
+.lark-bot-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+.lark-bot-head .sub-head { margin-bottom: 0; }
+.lark-bot-head > .btn { flex: none; min-height: 40px; }
+.lark-bot-layout { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; align-items: start; }
+.lark-bot-row.selected { background: color-mix(in srgb, var(--info) 11%, var(--bg)); }
+.lark-bot-row:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.lark-bot-row .right { display: flex; align-items: center; gap: 8px; }
+.lark-bot-row b, .lark-bot-detail-head b { font-size: var(--fs-body); overflow-wrap: anywhere; }
+.lark-bot-row small { display: block; margin-top: 2px; font-size: var(--fs-small); color: var(--t-meta); }
+.lark-bot-avatar { width: 40px; height: 40px; background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); }
+.lark-bot-detail-head .card-h { justify-content: flex-start; gap: 10px; }
+.lark-bot-detail-head .card-h .pill { margin-inline-start: auto; flex: none; }
+.lark-bot-detail-head .ext-detail { color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
+.lark-bot-detail .card, .lark-bot-settings-section .card { margin: 0; border: 0; box-shadow: none; border-radius: 0; }
+.lark-bot-settings-section .card-h { border-top: var(--bw) solid var(--line); }
+.lark-bot-detail .card-h:has(.card-title) { border-top: var(--bw) solid var(--line); }
+.lark-bot-bio, .lark-bot-personal { gap: 8px; }
+.lark-bot-detail { container: settings / inline-size; }
+.lark-bot-agent { border-bottom: var(--bw) solid var(--line); }
+.lark-bot-agent .set-grid.three { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lark-bot-agent .set-grid.three .span2 { grid-column: auto; }
+.lark-bot-agent .set-grid label > :is(input, .pick) { min-width: 0; }
+.lark-bot-agent .set-grid label > .pick:not(.compact) { width: 100%; }
+.lark-bot-agent textarea { resize: vertical; min-height: 60px; }
+.lark-bot-agent .check small { display: block; margin-top: 3px; }
+.lark-bot-personal .ext-desc { margin-top: 4px; }
+.lark-bot-personal.linked { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.lark-bot-personal > small { grid-column: 1 / -1; }
+.lark-bot-personal .switch { margin: 8px; }
+.lark-bot-bio summary, .lark-bot-convs summary { list-style: none; }
+.lark-bot-bio summary::-webkit-details-marker { display: none; }
+.lark-bot-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-start; }
+.lark-bot-conv-links { display: grid; gap: 6px; padding: 8px 0; }
+.lark-bot-personal, .lark-bot-settings-section + .lark-bot-settings-section { border-top: var(--bw) solid var(--line); }
+.lark-bot-verify { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.lark-bot-verify label { flex: 1; }
+.lark-bot-settings-section > summary {
+  cursor: pointer; padding: var(--card-py) var(--card-px);
+  font-weight: var(--fw-medium); font-size: var(--fs-body);
+}
+.lark-bot-settings-section > summary small { margin-inline-start: 6px; font-weight: var(--fw-normal); color: var(--t-meta); }
+.lark-bot-page .lark-bot-back { display: none; text-decoration: none; }
+.lark-bot-method { display: flex; flex-wrap: wrap; gap: 8px; }
+.lark-bot-method .btn { flex: 1; }
+.lark-bot-method [aria-pressed="true"] { background: color-mix(in srgb, var(--info) 11%, var(--bg)); color: var(--info); border-color: currentColor; }
+.lark-bot-wizard .ext-login { min-width: 0; }
+.lark-bot-wizard .ext-login p { overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+  .lark-bot-layout { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .lark-bot-head > .btn, .lark-bot-bio .btn, .lark-bot-personal .btn { min-height: 44px; }
+  .lark-bot-agent { gap: 10px; }
+  .lark-bot-agent .set-grid.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lark-bot-agent .set-grid.three { grid-template-columns: minmax(0, 1fr); }
+  .lark-bot-agent .set-grid { gap: 8px 12px; }
+  .lark-bot-head { align-items: end; }
+  .lark-bot-head .ext-head { gap: 8px; }
+  .lark-bot-head .ext-icon.big { width: 40px; height: 40px; }
+  .lark-bot-layout { display: block; }
+  .lark-bot-page:not(.detail-open) .lark-bot-detail,
+  .lark-bot-page.detail-open :is(.lark-bot-list, .lark-bot-shared, [data-bot-add]) { display: none; }
+  .lark-bot-page .lark-bot-back { display: inline-flex; margin: 4px 8px 0; min-height: 44px; }
+}

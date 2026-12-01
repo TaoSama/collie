@@ -1,0 +1,191 @@
+
+/* sidebar: 最近 shows a few, the rest behind a row */
+.more-row { all: unset; box-sizing: border-box; display: block; width: 100%; cursor: pointer; padding: 6px 10px 6px 42px; font-size: var(--fs-small); color: var(--t-meta); border-radius: calc(8px * var(--round)); }
+.more-row:hover { color: var(--t-secondary); background: var(--bg-3); }
+
+/* a newer web app is on the hub */
+#update-bar { position: fixed; z-index: 80; left: 50%; width: max-content; max-width: calc(100vw - 32px); top: calc(env(safe-area-inset-top) + 8px); transform: translateX(-50%); border: 0; border-radius: 999px; padding: 8px 16px; background: var(--fg); color: var(--bg); font-size: var(--fs-meta); box-shadow: var(--shadow-sm); animation: rise .2s; }
+
+/* a desktop/terminal session that is still running, at the end of its thread */
+.working-row { display: flex; align-items: center; gap: 8px; margin-top: -12px; padding: 0 max(20px, calc((100% - var(--col)) / 2)) 24px; font-size: var(--fs-meta); color: var(--t-meta); }
+.working-row.working { animation: workpulse 1.6s ease-in-out infinite; }
+@keyframes workpulse { 50% { opacity: .55; } }
+/* Collie's own: under its avatar, text lined up with its messages */
+.working-row.say { display: grid; gap: 12px; align-items: center; }
+.working-row.say.working { animation: none; }
+.working-row.say.working .wk-t { animation: workpulse 1.6s ease-in-out infinite; }
+
+/* markdown tables in replies: rules between rows, no grid; scroll sideways on narrow screens */
+.md-table { overflow-x: auto; margin: 14px 0; -webkit-overflow-scrolling: touch; }
+.md-table table { border-collapse: collapse; min-width: 100%; font-size: var(--fs-body); line-height: calc(var(--lh-ui) + 0.1); }
+.md-table th, .md-table td { padding: 10px 24px 10px 0; text-align: left; vertical-align: top; border-bottom: var(--bw) solid var(--line); min-width: 5em; max-width: 24em; overflow-wrap: break-word; word-break: normal; }
+.md-table th:last-child, .md-table td:last-child { padding-right: 0; }
+.md-table th { font-weight: var(--fw-strong); white-space: nowrap; border-bottom-color: var(--line-2); padding-top: 4px; }
+.md-table tbody tr:last-child td { border-bottom: 0; }
+.md-table code[data-chip] { white-space: nowrap; }
+.session-markdown .md-table {
+  margin: .6em 0 .75em;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(8px * var(--round));
+  background: var(--bg);
+}
+.session-markdown .md-table :is(th, td) { padding: 6px 12px; }
+.session-markdown .md-table th { background: var(--bg-2); border-bottom-color: var(--line); }
+.session-markdown .md-table .md-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* "最近": where the running sessions end and the resting ones begin */
+.list .sublabel { font-size: var(--fs-tiny); font-weight: var(--fw-medium); letter-spacing: var(--ls-caps); color: var(--t-meta); padding: 12px 10px 4px; margin-top: 4px; border-top: var(--bw) solid var(--line); }
+
+/* "加载更早的消息" at the top of a long conversation */
+/* Older messages come in by themselves when you scroll to the top; this is
+   the quiet line while they load. */
+.thread > .earlier-row { text-align: center; margin: 0 0 4px; padding: 6px 0; font-size: var(--fs-small); color: var(--t-meta); }
+
+/* "在这台电脑的 Collie app 里打开": above the sidebar footer */
+.local-app { display: flex; align-items: center; gap: 4px; margin: 0 10px 6px; padding: 4px 4px 4px 10px; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2); }
+.local-app[hidden] { display: none; }
+.local-app a { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-secondary); text-decoration: none; }
+.local-app a:hover { color: var(--fg); }
+.local-app a svg { width: 15px; height: 15px; flex: none; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); }
+.local-app a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-app .icon-btn svg { width: 14px; height: 14px; }
+
+/* screen mode: the terminal itself takes the typing, so no composer */
+.viewer[data-mode="screen"] ~ .composer { display: none; }
+.viewer[data-mode="screen"] ~ .keys { padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+.viewer:not([data-mode="screen"]) ~ .keys .screen-only { display: none; }
+.keys .screen-only[hidden] { display: none; }
+.keys #term-kbd svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); vertical-align: middle; }
+.viewer.typing[data-mode="screen"] { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.viewer.typing ~ .keys #term-kbd { color: var(--accent); border-color: var(--accent); }
+.screen { cursor: text; }
+.screen-hint {
+  display: none; position: absolute; right: 14px; bottom: 12px; padding: 4px 10px; border-radius: 999px;
+  font-size: var(--fs-small); color: var(--t-meta); background: var(--bg); border: var(--bw) solid var(--line); pointer-events: none;
+}
+.viewer[data-mode="screen"]:not(.typing):not(:has(> .jump:not([hidden]))) > .screen-hint { display: block; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .screen { padding: 8px 10px 44px; } /* the last line clears the hint pill */
+  .viewer[data-wheel="1"] > .screen { padding: 8px 16px 8px 10px; }
+}
+/* xterm parks its input at the cursor, which Collie never places (herdr
+   doesn't report it): keep it fixed in the corner so focusing or typing
+   neither widens the scroll area nor jumps #screen back to the top */
+.screen .xterm-helper-textarea { position: fixed !important; left: 0 !important; top: 0 !important; pointer-events: none !important; }
+
+/* a stuck agent's dialog, answered from Collie's conversation */
+.needs .ask { margin-top: 10px; }
+.needs .ask-head a { font-size: var(--fs-small); color: var(--t-meta); text-decoration: none; }
+.needs .ask-head a:hover { color: var(--fg); }
+.event:has(> .wstate) { grid-template-columns: 26px auto minmax(0, 1fr) auto; }
+.event:has(> .wstate) > span:nth-child(3) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.event > .wstate { font-size: var(--fs-small); color: var(--t-meta); white-space: nowrap; }
+
+/* sidebar: Collie's agents among yours, scheduled clock icon, and row hover/selected actions */
+/* A long name gives way, not the badge after it. */
+.item .name:has(.by-collie) { display: flex; align-items: center; }
+.item .name .nm { min-width: 0; margin-right: 6px; overflow: hidden; text-overflow: ellipsis; }
+.item .name .by-collie { flex: none; margin-left: auto; /* all badges line up at the right */ padding: 0 5px; border: var(--bw) solid var(--line-2); border-radius: calc(5px * var(--round)); font: var(--fw-medium) calc(var(--fs-micro) + 0.5px)/16px var(--sans, inherit); color: var(--t-meta); vertical-align: 1px; white-space: nowrap; }
+.srow, .item { --row-slot: 24px; --row-gap: 2px; }
+.srow { position: relative; --row-acts-n: 2; }
+.srow:not(:has(.pin-act)) { --row-acts-n: 1; }
+.item:has(> .item-end) { padding-right: 6px; }
+.item .item-end { display: inline-flex; align-items: center; gap: var(--row-gap); }
+.item .row-slot { flex: none; width: var(--row-slot); height: var(--row-slot); display: grid; place-items: center; color: var(--t-icon); }
+.item .sched-ico svg { width: 14px; height: 14px; stroke-width: calc(1.7 * var(--stroke)); }
+.row-acts {
+  position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+  display: inline-flex; align-items: center; gap: var(--row-gap);
+  opacity: 0; pointer-events: none; transition: opacity .12s;
+}
+.row-act {
+  position: relative; width: var(--row-slot); height: var(--row-slot); display: grid; place-items: center; padding: 0;
+  border: 0; border-radius: calc(6px * var(--round)); background: transparent; color: var(--t-icon);
+  cursor: pointer; transition: background .12s, color .12s;
+}
+.row-act svg { width: 14px; height: 14px; stroke-width: calc(1.7 * var(--stroke)); }
+.row-act:hover { background: color-mix(in srgb, var(--fg) 8%, transparent); color: var(--fg); }
+.row-act.pin-act.on { color: var(--pin); }
+.row-act.pin-act.on .pin-body { fill: color-mix(in srgb, currentColor 22%, transparent); }
+@media (hover: hover) {
+  .srow:hover > .item { background: var(--bg-3); padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
+  .srow:hover > .item.active { background: var(--sel-bg); }
+  .attn .srow:hover > .item { background: var(--attn-soft); }
+  .srow:hover > .row-acts { opacity: 1; pointer-events: auto; }
+}
+.srow:has(> .item.active) > .item,
+.srow:focus-within > .item { padding-right: calc(6px + (var(--row-slot) + var(--row-gap)) * var(--row-acts-n)); }
+.srow:has(> .item.active) > .row-acts,
+.srow:focus-within > .row-acts { opacity: 1; pointer-events: auto; }
+@media (pointer: coarse) {
+  .srow, .item { --row-slot: 32px; --row-gap: 4px; }
+  .item .sched-ico svg, .row-act svg { width: 16px; height: 16px; }
+  .row-act::after { content: ""; position: absolute; inset: -6px -2px; }
+}
+.list .empty-hint { list-style: none; padding: 4px 0; }
+
+/* scrollbars: thin and quiet; the sidebar's shows only while you're on it */
+* { scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.side-scroll { scrollbar-color: transparent transparent; transition: scrollbar-color .2s; }
+.side-scroll:hover, .side-scroll:focus-within { scrollbar-color: var(--line-2) transparent; }
+/* Centered columns keep their scrollbar slot on both sides so unfolding a
+   section neither shifts them nor nudges them off the composer below. */
+.viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable both-edges; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .viewer.chatbg, .thread, .auto-body { scrollbar-gutter: stable; } }
+
+/* a question to you inside a session's thread */
+.ask-card { margin: 10px 0; padding: 12px 14px; border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); display: grid; gap: 8px; }
+.ask-card.open { border-color: color-mix(in srgb, var(--attn) 45%, var(--line)); }
+.ask-card .recap { color: var(--t-secondary); font-size: var(--fs-meta); }
+.ask-card .q { display: flex; align-items: baseline; gap: 8px; font-weight: var(--fw-medium); }
+.ask-card .q .dot { transform: translateY(-1px); }
+.ask-card .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.ask-card .opt { font-size: calc(var(--fs-small) + 0.5px); padding: 2px 8px; border: var(--bw) solid var(--line-2); border-radius: calc(6px * var(--round)); color: var(--t-secondary); }
+.ask-card .answer { font-size: var(--fs-meta); color: var(--t-secondary); white-space: pre-wrap; }
+.ask-card .where { font-size: var(--fs-small); color: var(--t-meta); }
+
+/* a thread loading for the first time: the shape of a conversation */
+.thread-skel { display: grid; gap: 14px; padding: 8px 0; margin-top: auto; }
+.thread-skel .sk { height: 14px; border-radius: calc(7px * var(--round)); background: var(--line); animation: sk 1.4s ease-in-out infinite; }
+.thread-skel .sk.user { justify-self: end; width: 38%; height: 34px; border-radius: calc(14px * var(--round)); }
+.thread-skel .sk.user.short { width: 22%; }
+.thread-skel .sk.a { width: 86%; }
+.thread-skel .sk.a.short { width: 58%; }
+.thread-skel .sk.tools { width: 30%; height: 10px; opacity: .7; }
+.thread-skel .sk:nth-child(2n) { animation-delay: .15s; }
+@keyframes sk { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .thread-skel .sk { animation: none; } }
+.thread-progress {
+  display: flex; align-items: center; gap: 8px; margin-block: 2px 6px;
+  color: var(--t-secondary); font-size: var(--fs-meta);
+}
+.thread-progress .ring {
+  width: 16px; height: 16px; border-radius: 50%; flex: none; color: var(--info);
+  border: 2px solid var(--line-2); border-top-color: currentColor; animation: spin .8s linear infinite;
+}
+.thread-progress.determinate .ring {
+  border: 0; animation: none;
+  background: conic-gradient(currentColor var(--progress), var(--line-2) 0);
+  mask: radial-gradient(farthest-side, transparent calc(100% - 2px), currentColor 0);
+}
+.thread-progress .pct { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .thread-progress .ring { animation: none; } }
+.recap-note { margin: 8px 0; padding-left: 10px; border-left: 2px solid var(--line-2); color: var(--t-secondary); font-size: var(--fs-meta); }
+.ask-card .where { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+
+.model-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.model-row > * { flex: 1 1 180px; min-width: 0; }
+.model-row > .pick.compact { flex: 0 0 auto; }
+
+@media (pointer: coarse) {
+  /* Below 16px, iOS zooms the page in on focus. */
+  input:where(:not([type=checkbox], [type=radio])), .policy input[data-f=source], textarea, select, .composer textarea, .composer-link-preview { font-size: var(--fs-lead); }
+  input:where(:not([type=checkbox], [type=radio])), select, .pick:not(.chip), .btn.small, .seg, .chip-btn, .tm-days button, .machine-pick button, .dir .icon-btn { height: 36px; }
+  .tm-days button, .dir .icon-btn { width: 36px; }
+  .seg button { height: 32px; }
+}
+
+.update-note { flex: none; font: var(--fw-medium) var(--fs-tiny)/1 var(--sans); padding: 3px 6px; border-radius: calc(6px * var(--round)); color: var(--attn); border: var(--bw) solid color-mix(in srgb, var(--attn) 40%, transparent); }
+.tag.attn { color: var(--attn); border-color: color-mix(in srgb, var(--attn) 40%, transparent); }
+.update-cmd { margin-top: 6px; }
+.update-cmd .pair-hint { margin: 0 0 4px; }

@@ -1,0 +1,43 @@
+
+/* ─── viewer ─── */
+.viewer { position: relative; flex: 1; min-height: 0; background: var(--term-bg); }
+/* Codex picks its colours for the dark terminal herdr reports (its bars are
+   this background lightened, its text the default colour): screen mode gives
+   it that terminal, whatever the skin, so it looks as it does in one. */
+.viewer[data-mode="screen"][data-term="codex"] { --term-bg: #292c34; --term-fg: #ffffff; }
+.viewer.chatbg { background: var(--bg); overflow: auto; outline: none; }
+.viewer > .screen, .viewer > .log, .viewer > .chat { display: none; }
+.viewer[data-mode="screen"] > .screen, .viewer[data-mode="log"] > .log { display: block; }
+.viewer[data-mode="chat"] > .chat { display: flex; }
+.viewer[data-mode="chat"] { background: var(--bg); }
+.viewer[data-mode="chat"] ~ .keys:not(.open) { display: none; }
+.screen { position: absolute; inset: 0; overflow: auto; overscroll-behavior-y: contain; overflow-anchor: none; scrollbar-gutter: stable; padding: 14px 16px 28px; outline: none; }
+.viewer[data-wheel="1"] > .screen { padding: 8px 20px 8px 16px; scrollbar-gutter: auto; }
+.viewer[data-wheel="1"] > .jump { right: 22px; }
+.screen-sb {
+  display: none; position: absolute; top: 6px; right: 2px; bottom: 6px; width: 14px; z-index: 6;
+  cursor: pointer; touch-action: none; user-select: none;
+}
+.viewer[data-mode="screen"][data-wheel="1"] > .screen-sb:not([hidden]) { display: block; }
+.screen-sb-thumb {
+  position: absolute; left: 50%; transform: translateX(-50%); width: 5px; min-height: 28px;
+  border-radius: 999px; background: color-mix(in srgb, var(--term-fg) 26%, transparent);
+  transition: width .12s, background-color .12s;
+}
+.screen-sb:hover .screen-sb-thumb, .screen-sb.drag .screen-sb-thumb {
+  width: 7px; background: color-mix(in srgb, var(--term-fg) 48%, transparent);
+}
+.screen-sb.drag .screen-sb-thumb { background: color-mix(in srgb, var(--term-fg) 64%, transparent); }
+/* The terminal is a character grid: a skin's tracking must not reach it. */
+.screen .xterm { letter-spacing: normal; }
+.screen .xterm { width: max-content; }
+.screen .xterm-viewport { background: transparent !important; overflow: hidden !important; }
+.log {
+  position: absolute; inset: 0; margin: 0; overflow: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; padding: 16px 18px 28px; outline: none;
+  font: calc(var(--fs-small) + 0.5px)/calc(var(--lh-code) + 0.05) var(--mono); color: var(--term-fg); white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
+}
+.jump {
+  position: absolute; right: 16px; bottom: 16px; z-index: 10; width: 36px; height: 36px; display: grid; place-items: center;
+  border-radius: 50%; border: var(--bw) solid var(--line-2); background: var(--bg); box-shadow: var(--shadow);
+}
+#gone { position: absolute; inset: auto 0 0 0; padding: 10px; text-align: center; background: var(--attn-soft); color: var(--attn); font-size: var(--fs-meta); }

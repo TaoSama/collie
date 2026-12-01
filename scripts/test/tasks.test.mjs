@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { appStyles } from "./app-assets.mjs";
 
 const ctx = { window: {}, AbortController, AbortSignal, URLSearchParams };
 for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
@@ -11,7 +12,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 }
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
-const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
+const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
   const first = app.indexOf(start);

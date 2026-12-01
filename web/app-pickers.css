@@ -1,0 +1,113 @@
+
+/* ─── pickers (enhanced <select>) ─── */
+/* The narrow layout below sets the pickers’ touch height. */
+.imgedit .pick { height: 34px; }
+select.picked { display: none; }
+.pick {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; height: 32px; padding: 0 8px 0 10px; text-align: left;
+  border: var(--bw) solid var(--line-2); border-radius: calc(8px * var(--round)); background: var(--bg); color: var(--fg);
+  font-size: var(--fs-meta); font-weight: var(--fw-normal); line-height: calc(var(--lh-ui) - 0.1); cursor: pointer;
+  transition: border-color .15s, box-shadow .15s, background .15s;
+}
+.pick.compact { display: inline-flex; width: auto; max-width: 100%; flex: 0 0 auto; justify-self: start; padding: 0 8px 0 11px; }
+.pick:hover { border-color: var(--fg-4); }
+.pick:hover .pc { color: var(--t-secondary); }
+.pick:focus-visible, .pick[aria-expanded="true"] { outline: none; border-color: var(--fg-2); box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent); }
+.pick .pv { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; }
+.pick.compact .pv { flex: 0 1 auto; }
+.pick .pt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick .pc { width: 14px; height: 14px; flex: none; color: var(--t-icon); stroke-width: calc(1.75 * var(--stroke)); transition: transform .15s, color .15s; }
+.pick[aria-expanded="true"] .pc { transform: rotate(180deg); color: var(--t-secondary); }
+.pick .pi, .pick-pop .pi { width: 16px; height: 16px; display: grid; place-items: center; flex: none; color: var(--t-secondary); }
+.pick .pi svg, .pick-pop .pi svg { width: 15px; height: 15px; }
+.pick:disabled { opacity: .5; cursor: default; }
+.pick.editing { display: none; }
+.pick-input {
+  width: 100%; min-width: 0; height: 32px; padding: 0 10px; border: var(--bw) solid var(--fg-2); border-radius: calc(8px * var(--round));
+  background: var(--bg); color: var(--fg); font: var(--fs-meta) var(--mono); outline: none;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 8%, transparent);
+}
+.pick-input::placeholder { color: var(--t-hint); font-family: var(--sans); }
+/* the quiet chip in the composer bar */
+.pick.chip { display: inline-flex; width: auto; height: 28px; max-width: 42vw; gap: 3px; padding: 0 6px 0 8px; border-color: transparent; border-radius: 999px; background: transparent; color: var(--t-secondary); font-size: calc(var(--fs-small) + 0.5px); }
+.pick.chip .pv { flex: 0 1 auto; gap: 5px; }
+.pick.chip:hover, .pick.chip[aria-expanded="true"] { background: var(--bg-2); color: var(--fg); border-color: transparent; box-shadow: none; }
+.pick.chip.changed { color: var(--fg); background: var(--bg-2); border-color: var(--line); }
+.pick.chip.ro, .pick.chip.ro:hover { cursor: default; background: transparent; color: var(--t-secondary); }
+.pick.chip .pc { width: 13px; height: 13px; }
+.pick.chip .pi { width: 15px; height: 15px; }
+.pick.chip .pi svg { width: 14px; height: 14px; }
+
+.pick-pop {
+  position: fixed; z-index: 70; max-width: min(360px, calc(100vw - 16px)); max-height: min(380px, 60vh); overflow: auto;
+  padding: 4px; background: var(--bg); border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); box-shadow: var(--shadow-lg);
+  animation: pick-in .12s ease-out;
+}
+@keyframes pick-in { from { opacity: 0; transform: translateY(-3px); } }
+.pick-pop .ph { padding: 6px 9px 4px; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
+.po {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 9px; border: 0; border-radius: calc(6px * var(--round));
+  background: transparent; color: var(--fg); text-align: left; font-size: var(--fs-meta); cursor: pointer; outline: none;
+}
+.po:hover, .po:focus-visible { background: var(--bg-2); }
+.po:disabled { opacity: .45; cursor: default; }
+.po .pl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.po .pl > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.po small { font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-desc); }
+.po .ck { width: 14px; height: 14px; flex: none; color: var(--fg); visibility: hidden; }
+.po.on .ck { visibility: visible; }
+.po.on { font-weight: var(--fw-medium); }
+.pick-back { position: fixed; inset: 0; z-index: 69; background: var(--scrim); animation: pick-fade .15s; }
+@keyframes pick-fade { from { opacity: 0; } }
+.pick-pop.sheet {
+  left: 0; right: 0; bottom: 0; top: auto; max-width: none; max-height: 70dvh; border-radius: calc(18px * var(--round)) calc(18px * var(--round)) 0 0; border-bottom: 0;
+  padding: 8px max(8px, env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); animation: pick-up .2s ease-out;
+}
+.pick-pop.sheet .ph { padding: 10px 12px 8px; font-size: var(--fs-meta); }
+.pick-pop.sheet .po { padding: 13px 12px; font-size: calc(var(--fs-lead) - 0.5px); }
+/* "/" in a composer: the agent's commands and skills, above the box */
+.cbox { position: relative; }
+.slash-pop { position: absolute; left: 0; right: 0; top: auto; bottom: calc(100% + 6px); z-index: 30; max-width: none; max-height: min(320px, 42dvh); }
+@media (min-width: 761px) and (min-height: 501px), (min-width: 761px) and (not (pointer: coarse)) { .slash-pop { right: auto; width: min(560px, 100%); } }
+.slash-pop .po { gap: 10px; }
+.slash-pop .po.act { background: var(--bg-2); }
+.slash-pop .sn { font: var(--fw-medium) var(--fs-meta) var(--mono); }
+.slash-pop small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.slash-pop .sh { font-style: normal; font-size: var(--fs-small); color: var(--t-desc); }
+.slash-pop .ss { flex: none; max-width: 30%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) { .slash-pop .po { padding: 9px 10px; } .slash-pop .sn { font-size: var(--fs-body); } }
+/* a session's menu: the picker's look; archiving is the warning colour */
+.ctx-menu .po.danger, .ctx-menu .po.danger .pi { color: var(--danger); }
+.ctx-menu .pi svg { fill: none; stroke: currentColor; stroke-width: calc(1.7 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }
+.ctx-menu .po .ck { display: none; }
+/* the sidebar's menu on a phone or touch screen: centered over the scrim, as wide as the app's confirm */
+.ctx-menu.center {
+  inset: 0; margin: auto; width: min(400px, calc(100vw - 48px)); height: fit-content; max-width: none; max-height: calc(var(--vh) - 48px);
+  padding: 8px; border-radius: calc(28px * var(--round));
+}
+.ctx-menu.center .ph { padding: 10px 12px 8px; font-size: var(--fs-meta); }
+.ctx-menu.center .po { padding: 13px 12px; border-radius: calc(20px * var(--round)); font-size: calc(var(--fs-lead) - 0.5px); }
+.attach-menu { min-width: 168px; }
+.attach-menu .po { gap: 10px; padding: 8px 10px; }
+@media (pointer: coarse) { .attach-menu .po { padding: 12px 12px; font-size: calc(var(--fs-lead) - 0.5px); } .attach-menu .pi, .attach-menu .pi svg { width: 18px; height: 18px; } }
+/* holding a session opens its menu, not the system's link preview */
+.item[data-row] { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+@keyframes pick-up { from { transform: translateY(24px); opacity: 0; } }
+
+/* ended sessions in the sidebar read quieter */
+.item.ended .name { color: var(--t-secondary); }
+.item.ended .glyph { opacity: .7; }
+.kind:empty { display: none; }
+
+/* a terminal takes a plain command line: one full-width row, monospace */
+.detail:not(.chat-mode) .composer { padding: 8px 12px 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.detail:not(.chat-mode) .cbox { flex-direction: row; flex-wrap: wrap; align-items: center; border-radius: calc(12px * var(--round)); box-shadow: none; }
+.detail:not(.chat-mode) .cbox .files { width: 100%; }
+.detail:not(.chat-mode) .composer-editor { flex: 1; min-width: min(160px, 100%); }
+.detail:not(.chat-mode) .composer textarea { min-height: 40px; }
+.detail:not(.chat-mode) .composer :is(textarea, .composer-link-preview) { padding: 9px 12px; font: var(--fs-meta)/calc(var(--lh-code) - 0.05) var(--mono); }
+.detail:not(.chat-mode) .cbar { padding: 0 5px 0 0; }
+.detail:not(.chat-mode) .cbar .spacer { display: none; }
+
+/* Collie's context gauge in its header */
+#router-ctx.warn, #d-ctx.warn { color: var(--attn); }

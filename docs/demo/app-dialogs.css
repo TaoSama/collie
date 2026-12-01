@@ -1,0 +1,86 @@
+
+/* ─── sheet ─── */
+.sheet {
+  width: min(560px, calc(100vw - 32px)); max-height: calc(var(--vh) - 48px); padding: 0;
+  border: var(--bw) solid var(--line); border-radius: calc(18px * var(--round)); background: var(--bg); color: var(--fg); box-shadow: var(--shadow-lg);
+}
+.sheet::backdrop { background: var(--scrim); backdrop-filter: blur(3px); }
+.sheet form { display: flex; flex-direction: column; max-height: inherit; }
+/* One scroller: the body. The dialog itself never scrolls (its border would
+   otherwise make the form 2px too tall and add a second scrollbar). */
+dialog.sheet[open] { display: flex; flex-direction: column; overflow: hidden; }
+dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
+.sheet-head { display: flex; align-items: center; justify-content: space-between; padding: 18px 20px 6px; }
+.sheet-head h3 { margin: 0; min-width: 0; overflow-wrap: anywhere; font-size: calc(var(--fs-lead) + 1px); letter-spacing: var(--ls-title); }
+.sheet-body { overflow: auto; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.sheet-note { margin: 0; padding: 0 20px 4px; font-size: var(--fs-small); line-height: calc(var(--lh-ui) + 0.1); }
+.sheet .field { padding: 10px 20px; }
+/* Task delivery uses the same sheet and file reader as the rest of the app. */
+.task-delivery .sheet-head { gap: 8px; }
+.task-delivery-body { padding: 10px 20px 16px; }
+.task-delivery-row {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 9px;
+  width: 100%; min-height: 44px; padding: 5px 4px; border: 0; border-radius: calc(7px * var(--round));
+  background: none; color: var(--info); font: inherit; font-size: var(--fs-meta); text-align: left; cursor: pointer;
+}
+.task-delivery-row:hover, button.task-delivery-state:hover { background: var(--bg-2); }
+.task-delivery-row strong { font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.task-delivery-pr-tail { display: inline-block; max-width: 100%; }
+.task-delivery-row small { color: var(--t-meta); font-size: var(--fs-small); overflow-wrap: anywhere; }
+.task-delivery-row > svg, .task-delivery-glyph svg { width: 15px; height: 15px; color: var(--t-icon); }
+.task-delivery-glyph {
+  display: grid; place-items: center; width: 29px; height: 29px;
+  background: var(--bg-2); border-radius: calc(6px * var(--round)); color: var(--t-meta);
+}
+.task-delivery-slash-bg { stroke: var(--bg-2); stroke-width: calc(3.6 * var(--stroke)); }
+.task-delivery-state {
+  display: flex; align-items: center; justify-content: start; min-height: 44px; min-width: 44px;
+  margin: 0; padding: 5px 4px; font-size: var(--fs-meta);
+}
+button.task-delivery-state {
+  width: 100%; gap: 9px; text-align: left; color: var(--t-secondary);
+  border: 0; border-radius: calc(7px * var(--round)); background: none; cursor: pointer;
+}
+.task-delivery-branch { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 5px 4px; }
+.task-delivery-branch > div { min-width: 0; }
+.task-delivery-branch-head, .task-delivery-commit {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; overflow-wrap: anywhere;
+  font-size: var(--fs-meta);
+}
+.task-delivery-branch-head strong { font-weight: var(--fw-medium); }
+.task-delivery-branch-status { color: var(--t-meta); font-size: var(--fs-small); }
+.task-delivery-commit { margin-top: 2px; color: var(--t-secondary); }
+.task-delivery-commit code { color: var(--t-meta); font-size: var(--fs-small); }
+.task-delivery-artifacts { border-top: var(--bw) solid var(--line); margin-top: 10px; padding-top: 12px; }
+.task-delivery-artifacts h4 { margin: 0 0 5px; font-size: var(--fs-body); }
+.task-delivery-artifacts ul { margin: 0; padding: 0; list-style: none; }
+.task-delivery-artifacts li + li { border-top: var(--bw) solid var(--line); }
+.task-delivery-artifact { color: var(--fg); }
+.task-delivery-artifact > span:nth-child(2) { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.task-delivery-artifact small { min-width: 3.1em; flex: none; }
+.task-delivery-artifact-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; min-width: 0; }
+.task-delivery-artifact-title code { color: var(--t-meta); font-size: var(--fs-small); }
+.task-delivery-old {
+  align-self: center; padding: 0 5px; background: var(--bg-2); color: var(--t-secondary);
+  border-radius: calc(4px * var(--round)); font-size: var(--fs-small); white-space: nowrap;
+}
+.task-delivery-history { border-top: var(--bw) solid var(--line); }
+.task-delivery-history > summary {
+  padding: 10px 4px; color: var(--t-secondary); font-size: var(--fs-small); cursor: pointer;
+}
+.task-delivery-history > summary .muted { margin-inline-start: 5px; white-space: nowrap; }
+.task-delivery-history[open] > summary { border-bottom: var(--bw) solid var(--line); }
+.fv-diff-meta { color: var(--t-meta); }
+.fv-diff-add { color: var(--ok); }
+.fv-diff-remove { color: var(--danger); }
+.task-delivery-empty { margin-bottom: 2px; padding-inline: 4px; color: var(--t-meta); font-size: var(--fs-meta); }
+.task-delivery-link:not([hidden]) {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; margin: 4px 4px 0;
+}
+.task-delivery-link .form-error { grid-column: 1 / -1; margin: 0; font-size: var(--fs-small); }
+.task-delivery-link input { min-width: 0; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .task-delivery-body { padding-inline: 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .task-delivery-link :is(input, .btn) { min-height: 44px; box-sizing: border-box; }
+  .task-delivery-history > summary { min-height: 44px; padding-block: 13px; }
+}

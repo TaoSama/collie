@@ -1,0 +1,142 @@
+
+/* ─── computer cards (设备 → 电脑) ─── */
+.mc-ver-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin: 0 0 12px;
+  font-size: var(--fs-meta); color: var(--t-meta);
+}
+.mc-ver-bar > span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.mc-ver-bar .mono { color: var(--fg); font-weight: var(--fw-medium); font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
+.fleet-up {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 14px; padding: var(--card-py) var(--card-px);
+  border: var(--bw) solid color-mix(in srgb, var(--attn) 40%, var(--line)); border-radius: calc(14px * var(--round)); background: var(--attn-soft);
+}
+.fleet-up .pair-hint { flex: 1 1 16em; color: var(--fg); }
+.fleet-up.failed .pair-hint { color: var(--attn); }
+.mc-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: 14px; }
+.mc { border: var(--bw) solid var(--line); border-radius: calc(14px * var(--round)); background: var(--bg); box-shadow: var(--shadow-sm); overflow: hidden; display: flex; flex-direction: column; container-type: inline-size; }
+.mc-h { display: flex; align-items: flex-start; gap: 12px; padding: 16px 16px 4px; }
+.mc.off .mc-h { padding-bottom: 14px; }
+.mc-ic { width: 40px; height: 40px; flex: none; display: grid; place-items: center; border-radius: calc(10px * var(--round)); background: var(--bg-2); color: var(--t-secondary); }
+.mc.off .mc-ic { color: var(--t-meta); }
+.mc-ic svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: calc(1.6 * var(--stroke)); stroke-linecap: round; stroke-linejoin: round; }
+.mc-t { min-width: 0; flex: 1; }
+.mc-n { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.mc-n b { font-size: calc(var(--fs-lead) - 1px); font-weight: var(--fw-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-on { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px; border-radius: 999px; flex: none;
+  background: color-mix(in srgb, var(--ok) 12%, transparent); color: var(--ok); font-size: var(--fs-small); font-weight: var(--fw-medium); }
+.mc-on i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.mc.off .mc-on { background: var(--bg-2); color: var(--t-meta); }
+.mc-sub { margin: 3px 0 0; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 22px; padding: 12px 16px 6px; }
+.mc-cell { min-width: 0; }
+.mc-l { font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); }
+.mc-v { margin-top: 2px; font-size: var(--fs-title); font-weight: var(--fw-medium); line-height: calc(var(--lh-ui) - 0.2); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-d { min-height: 18px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mc-v.warn, .mc-dv.warn { color: var(--attn); }
+.mc-v.bad, .mc-dv.bad { color: var(--hl-del); }
+.c-rx { color: var(--c-rx); }
+.c-tx { color: var(--c-tx); }
+.mc-spark { display: block; width: 100%; height: 40px; margin-top: 10px; overflow: hidden; }
+.mc-spark polygon { stroke: none; }
+.mc-spark polyline { stroke-width: calc(1.5 * var(--stroke)); vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+.mc-wait { height: 40px; margin-top: 10px; display: flex; align-items: center; font-size: var(--fs-small); color: var(--t-meta); }
+.mc-disk { display: flex; align-items: center; gap: 10px; padding: 8px 16px 14px; min-width: 0; }
+.mc-bar { flex: 1; min-width: 40px; height: 6px; border-radius: calc(3px * var(--round)); background: var(--bg-3); overflow: hidden; }
+.mc-bar i { display: block; height: 100%; border-radius: calc(3px * var(--round)); background: var(--c-cpu); }
+.mc-bar i.warn { background: var(--attn); }
+.mc-bar i.bad { background: var(--hl-del); }
+.mc-dv { font-size: var(--fs-meta); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
+.mc-disk .mc-d { min-height: 0; }
+.mc-more { border-top: var(--bw) solid var(--line); padding: 10px 16px 12px; font-size: calc(var(--fs-small) + 0.5px); }
+.mc-kv { display: grid; grid-template-columns: 56px minmax(0, 1fr); gap: 12px; padding: 4px 0; }
+.mc-kv > span:first-child { color: var(--t-meta); }
+.mc-kv > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.mc-kv .mono { font-family: var(--mono); font-size: var(--fs-small); }
+.mc-tags { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.mc-more .update-cmd { margin-top: 6px; }
+.mc-acts { margin-top: 8px; }
+.mc-f { margin-top: auto; display: flex; align-items: center; gap: 12px; border-top: var(--bw) solid var(--line); padding: 10px 16px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-meta); }
+.mc-f > span:first-child { white-space: nowrap; }
+/* The versions wrap whole, right-aligned; each one's " · " hangs past its end
+   into the gap, so the one ending a line is cut off. A narrow card gives them
+   a line of their own under the rest. */
+.mc-ver { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; column-gap: 1.5em; overflow: hidden; font-family: var(--mono); font-size: var(--fs-small); line-height: 18px; }
+.mc-ver:empty { display: none; }
+.mc-ver > span { white-space: nowrap; }
+.mc-ver > span::after { content: "·"; display: inline-block; width: 1.5em; margin-right: -1.5em; text-align: center; }
+@container (max-width: 440px) {
+  .mc-f { flex-wrap: wrap; row-gap: 4px; }
+  .mc-ver { order: 1; flex-basis: 100%; }
+}
+.mc-tags .tag { text-transform: none; letter-spacing: 0; font-size: var(--fs-tiny); }
+.mc-acts .btn.ghost { margin-left: -10px; }
+.mc-tg { display: inline-flex; align-items: center; gap: 1px; flex: none; margin-left: auto; border: 0; background: none; padding: 0; color: var(--t-secondary); font-size: calc(var(--fs-small) + 0.5px); cursor: pointer; }
+.mc-tg:hover { color: var(--fg); }
+.mc-tg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); transition: transform .15s; }
+.mc-tg[aria-expanded="true"] svg { transform: rotate(90deg); }
+
+/* ─── phones: finger-sized controls ───
+   Primary controls get a 44px hit area; small type is raised to 12px. */
+@media (pointer: coarse) {
+  .login { bottom: auto; height: var(--vh); transform: translateY(var(--vtop, 0px)); }
+  .login-card input { font-size: var(--fs-lead); }
+  .login-card input, .login-card .btn { height: 44px; }
+  .side-head .icon-btn, .side-foot .icon-btn { width: 44px; height: 44px; }
+  .foot-status { min-height: 44px; }
+  .side-views button { height: 36px; }
+  .side-chips button { height: 32px; line-height: 30px; }
+  .group :is(summary, .group-label) { padding-block: 8px; }
+  .group h2, .group :is(summary, .group-label), .count-pill, .side-chips .k, .item .name .by-collie { font-size: var(--fs-small); }
+  .sheet-head .icon-btn { width: 44px; height: 44px; margin-right: -8px; }
+  .sheet-foot .btn { height: 44px; padding: 0 20px; }
+  .dirs li { padding: 11px 10px; }
+  .recent button { padding: 7px 12px; }
+  .d-head .icon-btn { width: 40px; height: 40px; }
+  .d-head .back { margin-left: -10px; }
+  /* Small round buttons in the input bar keep their look; the hit area grows. */
+  .send, .cbar .icon-btn, .fv-head .icon-btn { position: relative; }
+  .send::after, .cbar .icon-btn::after, .fv-head .icon-btn::after { content: ""; position: absolute; inset: -6px; }
+  .seg { height: 40px; }
+  .seg button { height: 36px; }
+  .pick.chip { height: 34px; }
+  .crew .chip { min-height: 36px; }
+  .menu button { padding: 12px; }
+  .ask-keys button { height: 40px; }
+  .ask-head a, .ask-head button { padding: 10px 6px; margin: -10px -6px; }
+  .kind, .chip .k { font-size: var(--fs-small); }
+  .tag, .group h2 .tag, .meta .tag, .row .tag, #v-ext .d-name .tag { font-size: var(--fs-tiny); }
+  .mem-edit textarea { font-size: var(--fs-lead); min-height: min(360px, calc(var(--vh) - 260px)); }
+  .mc-tg { min-height: 44px; padding: 0 4px; }
+  .switch::before { content: ""; position: absolute; inset: -11px -3px; }
+  .tabs button { height: 40px; }
+  .pref .seg button { min-width: 44px; justify-content: center; }
+  .toolrun > summary { padding-block: 8px; }
+  .turn > summary { padding-block: 10px; }
+  .choice .n { font-size: var(--fs-small); }
+  .set-adv > summary { padding: 12px 0; }
+  .keys { gap: 4px; }
+  .keys button { min-width: 44px; height: 40px; font-size: var(--fs-meta); }
+  /* With the keyboard up the home indicator is hidden; drop its padding. */
+  .kb-open .composer, .kb-open .detail:not(.chat-mode) .composer, .kb-open #v-ext .composer, .kb-open .viewer[data-mode="screen"] ~ .keys { padding-bottom: 8px; }
+}
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  /* Snackbars sit at the bottom, inset 16px from the edges, clear of safe area and composer. */
+  .toasts {
+    left: calc(env(safe-area-inset-left) + 16px);
+    right: calc(env(safe-area-inset-right) + 16px);
+    bottom: var(--toast-bottom, calc(max(16px, env(safe-area-inset-bottom) + 16px) + max(0px, 100dvh - var(--vh) - var(--vtop, 0px))));
+    transform: none;
+    width: auto; min-width: 0; max-width: 560px; margin-inline: auto;
+  }
+  #update-bar { top: calc(env(safe-area-inset-top) + 64px); }
+  .auto-body { scroll-padding-bottom: 96px; }
+  /* While typing, the strip of running workers gives its room to the chat. */
+  #v-collie:has(.composer textarea:focus) .crew-strip { display: none; }
+}
+@media (max-width: 400px) {
+  /* The sidebar row and Collie's settings say where it runs; the context gauge stays. */
+  #d-cwd, #v-collie .router-where, #d-ctx .ctx-l { display: none; }
+  .tabs button { padding-inline: 10px; }
+  .d-head { gap: 6px; }
+  .seg button { padding: 0 7px; }
+}

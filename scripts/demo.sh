@@ -7,7 +7,8 @@ set -eu
 cd "$(dirname "$0")/.."
 out=docs/demo
 rm -rf "$out" && mkdir -p "$out"
-cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/task-delivery.js web/machines.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/app.css web/skins.css web/icon.svg web/icon-512.png "$out/"
+cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/task-delivery.js web/machines.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/skins.css web/icon.svg web/icon-512.png "$out/"
+cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"
 cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
@@ -24,7 +25,7 @@ sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \
     -e '/rel="manifest"/d' web/index.html > "$out/index.html"
-cat >> "$out/app.css" <<'CSS'
+cat >> "$out/app-router.css" <<'CSS'
 
 /* demo only */
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
