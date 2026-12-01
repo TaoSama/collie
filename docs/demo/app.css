@@ -1506,7 +1506,28 @@ dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
   display: flex; align-items: center; justify-content: start; min-height: 44px; min-width: 44px;
   margin: 0; padding: 5px 4px; font-size: var(--fs-meta);
 }
-button.task-delivery-state { border: 0; border-radius: calc(7px * var(--round)); background: none; cursor: pointer; }
+button.task-delivery-state {
+  width: 100%; gap: 9px; text-align: left; color: var(--t-secondary);
+  border: 0; border-radius: calc(7px * var(--round)); background: none; cursor: pointer;
+}
+.task-delivery-branch { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 5px 4px; }
+.task-delivery-branch > div { min-width: 0; }
+.task-delivery-branch-head, .task-delivery-commit {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; overflow-wrap: anywhere;
+  font-size: var(--fs-meta);
+}
+.task-delivery-branch-head strong { font-weight: var(--fw-medium); }
+.task-delivery-branch-status { color: var(--t-meta); font-size: var(--fs-small); }
+.task-delivery-commit { margin-top: 2px; color: var(--t-secondary); }
+.task-delivery-commit code { color: var(--t-meta); font-size: var(--fs-small); }
+.task-delivery-artifacts { border-top: var(--bw) solid var(--line); margin-top: 10px; padding-top: 12px; }
+.task-delivery-artifacts h4 { margin: 0 0 5px; font-size: var(--fs-body); }
+.task-delivery-artifacts ul { margin: 0; padding: 0; list-style: none; }
+.task-delivery-artifacts li + li { border-top: var(--bw) solid var(--line); }
+.task-delivery-artifact { color: var(--fg); }
+.task-delivery-artifact > span:nth-child(2) { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.task-delivery-artifact small { min-width: 3.1em; flex: none; }
+.task-delivery-empty { margin: 6px 4px 2px; color: var(--t-meta); font-size: var(--fs-meta); }
 .task-delivery-link:not([hidden]) {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; margin: 4px 4px 0;
 }

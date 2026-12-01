@@ -134,7 +134,7 @@ func TestDeliveryCursorDoesNotCertifySkippedTranscript(t *testing.T) {
 			if err := f.Close(); writeErr != nil || err != nil {
 				t.Fatalf("append transcript: %v, close: %v", writeErr, err)
 			}
-			if pushes, complete := s.deliveryPushes(context.Background(), req, req.Cwd); len(pushes) != 0 || complete {
+			if pushes, complete := s.deliveryPushes(context.Background(), req, req.Cwd, nil); len(pushes) != 0 || complete {
 				t.Fatalf("skipped transcript: %+v, complete=%v", pushes, complete)
 			}
 		})

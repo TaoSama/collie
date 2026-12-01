@@ -16,6 +16,7 @@ const deliveryTranscriptLimit = 8 << 20
 
 type deliveryPush struct {
 	Dir, Repo, Branch, Head string
+	Destination             string
 	Started, Finished       time.Time
 }
 
@@ -91,13 +92,14 @@ func deliveryResultPushes(call deliveryPushCall, finished time.Time, output stri
 		return nil
 	}
 	var pushes []deliveryPush
-	var repo string
+	var repo, destination string
 	var seenRemote bool
 	for line := range strings.SplitSeq(output, "\n") {
 		if remote, ok := strings.CutPrefix(line, "To "); ok {
-			repo, seenRemote = deliveryGitHubRepo(remote), true
+			destination = strings.TrimSpace(remote)
+			repo, seenRemote = deliveryGitHubRepo(destination), true
 		} else if match := deliveryPushResult.FindStringSubmatch(line); seenRemote && match != nil {
-			pushes = append(pushes, deliveryPush{call.dir, repo, match[2], match[1], call.at, finished})
+			pushes = append(pushes, deliveryPush{Dir: call.dir, Repo: repo, Branch: match[2], Head: match[1], Destination: destination, Started: call.at, Finished: finished})
 		}
 	}
 	if seenRemote && len(pushes) == 0 {
@@ -158,7 +160,7 @@ func deliveryCursorAnchor(f *os.File, offset int64) string {
 	return sha256Hex(buf)
 }
 
-func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cwd string) ([]deliveryPush, bool) {
+func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cwd string, artifacts *deliveryArtifacts) ([]deliveryPush, bool) {
 	cursor := req.Cursor
 	if cursor == nil || cursor.Session != req.Session {
 		return nil, false
@@ -219,11 +221,17 @@ func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cw
 		tr.line(row)
 		if tr.wbTurn {
 			clear(calls)
+			if artifacts != nil {
+				clear(artifacts.calls)
+			}
 			if start >= cursor.Offset {
 				complete = false
 			}
 		} else if start >= cursor.Offset {
 			pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
+			if artifacts != nil {
+				artifacts.read(row, format, cwd)
+			}
 		} else if offset > cursor.Offset {
 			complete = false
 		}

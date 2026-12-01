@@ -9,53 +9,76 @@
     return '<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">交付</button>';
   }
 
-  function create(panel, { api, busy, esc, openPR, reopenPanel }) {
+  function create(panel, { api, busy, esc, openPR, openArtifact, reopenPanel }) {
     const sheet = document.querySelector("#task-delivery");
     const close = sheet.querySelector("[data-delivery-close]");
     const contents = sheet.querySelector(".task-delivery-body");
     const app = document.querySelector("#app");
-    let active = null, reading = false;
+    let active = null, reading = null;
     const reader = new MutationObserver(() => {
       if (app.classList.contains("has-file")) return;
       reader.disconnect();
-      reading = false;
+      const opened = reading;
+      reading = null;
       if (!active || !chatRoute()) { reset(); return; }
       sheet.showModal();
-      contents.querySelector("[data-delivery-pr]")?.focus({ preventScroll: true });
+      opened?.focus({ preventScroll: true });
     });
     const endpoint = (path) => "/api/super/task/delivery?" + new URLSearchParams({ path });
 
     function draw(result) {
-      active.pr = result?.pr;
+      active.result = result;
       active.version = result?.version ?? 0;
-      const glyph = (off = false) => {
-        const icon = svg("git-pull-request");
+      const glyph = (name = "git-pull-request", off = false) => {
+        const icon = svg(name);
         return `<span class="task-delivery-glyph">${off ? icon.replace("</svg>",
           '<path class="task-delivery-slash-bg" d="m3 3 18 18"/><path d="m3 3 18 18"/></svg>') : icon}</span>`;
       };
       const bind = (off = false, unavailable = false) => {
-        const label = off ? "确认没有 PR，绑定 GitHub PR" : unavailable ? "重新绑定 GitHub PR" : "绑定 GitHub PR";
-        return `<button type="button" class="task-delivery-state" aria-label="${label}" data-delivery-link aria-controls="task-delivery-link" aria-expanded="false">${glyph(off)}</button>
+        const label = unavailable ? "重新绑定 GitHub PR" : off ? "当前分支无 PR，点击可手动绑定" : "暂无关联 PR，点击可手动绑定";
+        return `<button type="button" class="task-delivery-state" data-delivery-link aria-controls="task-delivery-link" aria-expanded="false">${glyph("git-pull-request", off)}<span>${label}</span></button>
           <form id="task-delivery-link" class="task-delivery-link" hidden>
             <input type="url" id="task-delivery-url" aria-label="GitHub PR 链接" placeholder="PR 链接" value="${esc(result?.candidate || "")}" required>
             <button class="btn small" type="submit">绑定</button>
             <p class="form-error" role="alert" hidden></p>
           </form>`;
       };
-      if (active.pr) {
-        const pr = active.pr;
+      if (!result) {
+        contents.innerHTML = '<p class="task-delivery-state muted" role="status">正在读取交付…</p>';
+        return;
+      }
+      const { pr, branch, artifacts = [] } = result;
+      let summary = "";
+      if (pr) {
         const title = pr.title || "GitHub PR";
         // Keep the last title word and the PR number together on a wrap.
         const split = title.lastIndexOf(" ") + 1;
         const tail = split || title.length - Array.from(title).at(-1).length;
-        contents.innerHTML = `<button type="button" class="task-delivery-row" data-delivery-pr>
+        summary = `<button type="button" class="task-delivery-row" data-delivery-pr>
           ${glyph()}<span><strong>${esc(title.slice(0, tail))}</strong><span class="task-delivery-pr-tail"><strong>${esc(title.slice(tail))}</strong>&nbsp;<small>·&nbsp;${esc(pr.repository)}&nbsp;#${pr.number}</small></span></span>
           ${svg("chevron-right")}</button>${pr.status === "unavailable" ? bind(false, true) : ""}`;
-      } else if (result) {
-        contents.innerHTML = bind(result.status === "none");
       } else {
-        contents.innerHTML = '<p class="task-delivery-state muted" role="status">正在查找 PR…</p>';
+        summary = branch ? `<div class="task-delivery-branch">
+          ${glyph("git-branch")}<div><div class="task-delivery-branch-head"><strong>${esc(branch.name)}</strong>
+          <small class="task-delivery-branch-status">${branch.merged ? `已合入 ${esc(branch.merged)}` : "已推送"}</small></div>
+          <div class="task-delivery-commit"><code title="${esc(branch.sha)}">${esc(branch.sha.slice(0, 7))}</code><span>${esc(branch.title)}</span></div></div>
+        </div>` : "";
+        summary += bind(result.status === "none");
       }
+      const kinds = {
+        html: ["交互稿", "presentation"], image: ["图片", "monitor"],
+        document: ["文档", "file-text"], file: ["文件", "file"],
+      };
+      const rows = [...artifacts].reverse().map((file, index) => {
+        const [kind, icon] = kinds[file.kind] || kinds.file;
+        return `<li><button type="button" class="task-delivery-row task-delivery-artifact" data-delivery-file="${artifacts.length - index - 1}" title="${esc(file.path)}">
+          ${glyph(icon)}<span><small>${kind}</small><strong>${esc(file.name)}</strong></span>${svg("chevron-right")}
+        </button></li>`;
+      }).join("");
+      contents.innerHTML = summary + (rows ? `<section class="task-delivery-artifacts" aria-labelledby="task-delivery-files">
+        <h4 id="task-delivery-files">最新成果</h4><ul>${rows}</ul>
+      </section>` : (!branch && !pr ? '<p class="task-delivery-empty">本轮暂无可打开的成果</p>' : ""));
+
     }
 
     async function open(path, title) {
@@ -74,7 +97,7 @@
 
     function reset() {
       reader.disconnect();
-      reading = false;
+      reading = null;
       active?.abort.abort();
       active = null;
       if (sheet.open) sheet.close();
@@ -99,12 +122,18 @@
         link.setAttribute("aria-expanded", String(!form.hidden));
         if (!form.hidden) form.querySelector("input").focus();
       }
-      if (e.target.closest("[data-delivery-pr]") && active?.pr) {
-        reading = true;
-        sheet.close();
-        reader.observe(app, { attributes: true, attributeFilter: ["class"] });
-        openPR(active.path, active.pr);
-      }
+      if (!active?.result) return;
+      const { pr, artifacts = [], machine } = active.result;
+      const prRow = e.target.closest("[data-delivery-pr]");
+      const fileRow = e.target.closest("[data-delivery-file]");
+      const file = artifacts[fileRow?.dataset.deliveryFile];
+      if (!(prRow && pr) && !file) return;
+      reading = prRow || fileRow;
+      sheet.close();
+      reader.observe(app, { attributes: true, attributeFilter: ["class"] });
+      if (prRow) openPR(active.path, pr);
+      else openArtifact(file.path, machine || "");
+
     });
 
     contents.addEventListener("submit", async (e) => {
@@ -119,7 +148,7 @@
         const url = form.querySelector("input").value.trim();
         const result = await api(endpoint(entry.path), { hub: false, body: { url, version: entry.version }, signal: entry.abort.signal });
         if (active !== entry || !sheet.open) return;
-        draw(result);
+        draw({ ...result, artifacts: entry.result?.artifacts, machine: entry.result?.machine });
         contents.querySelector("[data-delivery-pr]")?.focus();
       } catch (err) {
         if (active === entry && sheet.open) {

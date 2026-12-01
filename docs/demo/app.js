@@ -2337,7 +2337,8 @@
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
-  const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr), reopenPanel: () => toggleTaskPanel(true) });
+  const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr),
+    openArtifact: (path, machine) => openFile(path, false, { machine, relative: true }), reopenPanel: () => toggleTaskPanel(true) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];

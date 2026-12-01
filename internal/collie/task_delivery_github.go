@@ -226,8 +226,26 @@ func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) 
 	if req.Cwd == "" || s.isWorkbenchRouterDir(cwd) {
 		return unknown, nil
 	}
-	pushes, complete := s.deliveryPushes(ctx, req, cwd)
-	return s.discoverDeliveryCheckouts(ctx, cwd, pushes, complete)
+	files := &deliveryArtifacts{server: s, calls: map[string]deliveryArtifactCall{}, seen: map[string]bool{}}
+	pushes, complete := s.deliveryPushes(ctx, req, cwd, files)
+	unknown.Artifacts = files.items
+	if req.WorkOnly {
+		return unknown, nil
+	}
+	// Collect the branch before querying GitHub so a slow or unavailable
+	// forge does not erase evidence verified on the worker node.
+	branch := discoverDeliveryBranch(ctx, cwd, pushes)
+	forge, done := context.WithTimeout(ctx, deliveryRemotePRTimeout)
+	defer done()
+	pr, err := s.discoverDeliveryCheckouts(forge, cwd, pushes, complete)
+	if err != nil {
+		pr = unknown
+	}
+	if pr.PR == nil {
+		pr.Branch = branch
+	}
+	pr.Artifacts = files.items
+	return pr, nil
 }
 
 func (s *Server) discoverDeliveryCheckouts(ctx context.Context, cwd string, pushes []deliveryPush, complete bool) (taskDelivery, error) {

@@ -20,20 +20,24 @@ const (
 )
 
 type taskDelivery struct {
-	Candidate string          `json:"candidate,omitempty"`
-	Status    string          `json:"status"`
-	PR        *deliveryPull   `json:"pr,omitempty"`
-	Version   uint64          `json:"version"`
-	Cursor    *deliveryCursor `json:"cursor,omitempty"`
+	Candidate string             `json:"candidate,omitempty"`
+	Status    string             `json:"status"`
+	PR        *deliveryPull      `json:"pr,omitempty"`
+	Version   uint64             `json:"version"`
+	Cursor    *deliveryCursor    `json:"cursor,omitempty"`
+	Branch    *deliveryBranch    `json:"branch,omitempty"`
+	Artifacts []deliveryArtifact `json:"artifacts,omitempty"`
+	Machine   string             `json:"machine,omitempty"`
 }
 
 type taskDeliveryRequest struct {
-	PR      string          `json:"pr,omitempty"`
-	Cwd     string          `json:"cwd,omitempty"`
-	Session string          `json:"session,omitempty"`
-	Kind    string          `json:"kind,omitempty"`
-	Capture bool            `json:"capture,omitempty"`
-	Cursor  *deliveryCursor `json:"cursor,omitempty"`
+	PR       string          `json:"pr,omitempty"`
+	Cwd      string          `json:"cwd,omitempty"`
+	Session  string          `json:"session,omitempty"`
+	Kind     string          `json:"kind,omitempty"`
+	Capture  bool            `json:"capture,omitempty"`
+	WorkOnly bool            `json:"work_only,omitempty"`
+	Cursor   *deliveryCursor `json:"cursor,omitempty"`
 }
 
 func (s *Server) nodeTaskDelivery(w http.ResponseWriter, r *http.Request) {
@@ -172,6 +176,17 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 			result.PR = &deliveryPull{URL: ref.URL(), Title: binding.Title, Status: "unavailable", Repository: filepath.Base(ref.repo), Number: ref.number}
 		}
 	}
+	// The manual PR can live on a different node from the worker's files.
+	if manual == "" && binding.URL != "" && worker != nil {
+		work := worker.request(task.DeliveryCursor)
+		work.WorkOnly = true
+		if files, _, readErr := s.lookupTaskDelivery(r.Context(), worker.Machine, work); readErr == nil {
+			result.Artifacts = files.Artifacts
+		}
+	}
+	if worker != nil && len(result.Artifacts) > 0 {
+		result.Machine = worker.Machine
+	}
 	result.Version = binding.revision()
 	if manual != "" {
 		next := deliveryBinding{URL: manual, Machine: machine, Title: result.PR.Title, Version: version + 1}
@@ -187,12 +202,11 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result.Version = next.revision()
-	} else if req.PR == "" {
-		// An explicit binding or worker reassignment can win while the node
-		// is querying GitHub. Discard the stale discovery in that case.
+	} else {
+		// Discard results if the task was reassigned or rebound during lookup.
 		current, currentWorker, bound, err := sp.taskDeliverySnapshot(path)
-		if err != nil || bound.URL != "" || current.Worker != task.Worker || !current.WorkerCreated.Equal(task.WorkerCreated) || current.DeliveryCursor != task.DeliveryCursor ||
-			!sameDeliveryWorker(currentWorker, worker) {
+		if err != nil || bound != binding || current.Worker != task.Worker || !current.WorkerCreated.Equal(task.WorkerCreated) ||
+			current.DeliveryCursor != task.DeliveryCursor || !sameDeliveryWorker(currentWorker, worker) {
 			result = taskDelivery{Status: "unknown"}
 		}
 	}

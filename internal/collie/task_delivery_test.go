@@ -311,7 +311,7 @@ func TestDeliveryCursorUsesClaudeTranscriptOrder(t *testing.T) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	got, complete := s.deliveryPushes(context.Background(), req, "/project")
+	got, complete := s.deliveryPushes(context.Background(), req, "/project", nil)
 	if !complete || len(got) != 1 || got[0].Head != "89abcde" || got[0].Started.Year() != 2000 {
 		t.Fatalf("pushes = %+v, complete = %v", got, complete)
 	}
