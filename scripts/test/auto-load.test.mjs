@@ -8,7 +8,7 @@ const start = app.indexOf("  function openAuto(");
 const end = app.indexOf("  async function loadAuto(", start);
 assert.ok(start >= 0 && end > start);
 
-function fixture(tab, { moved = false, workbench = false } = {}) {
+function fixture(tab, { workbench = false } = {}) {
   const body = { innerHTML: "", _memSig: "" };
   const autoData = {};
   const autoErr = {};
@@ -24,9 +24,8 @@ function fixture(tab, { moved = false, workbench = false } = {}) {
     $: () => body, view: workbench ? "wb" : "auto", autoTab: tab, autoData, autoErr, current: null,
     inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
     shownAutoTab: () => workbench ? "inbox" : runtime.autoTab,
-    workbenchInbox: () => workbench, inboxMoved: () => moved,
-    inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox" && !moved),
-    wbMessagesPath: "#/wb/_/messages", ico: () => "",
+    workbenchInbox: () => workbench,
+    inboxOpen: () => workbench || (runtime.view === "auto" && runtime.autoTab === "inbox"),
     syncInboxChrome() {}, markTab() {},
     loadAuto() { loads++; return finishedLoading; },
     autoSources: () => [source], AUTO_API: { inbox: "inbox", events: "triggers" },
@@ -87,12 +86,12 @@ test("inbox logos from its response need no extension list request", async () =>
   assert.equal(f.icons(), 0);
 });
 
-test("automation leaves a link when the inbox is available in workbench", () => {
-  const f = fixture("inbox", { moved: true });
+test("standalone automation still loads inbox when workbench is disabled", () => {
+  const f = fixture("inbox");
+  const inbox = f.autoData.inbox = { convs: [], icon_urls: {} };
   f.open();
-  assert.match(f.body.innerHTML, /href="#\/wb\/_\/messages">工作台 → 消息<\/a>/);
-  assert.equal(f.loads(), 0);
-  assert.deepEqual(f.draws, []);
+  assert.equal(f.loads(), 1);
+  assert.deepEqual(f.draws, [inbox]);
 });
 
 test("workbench loads the inbox even when another automation tab is selected", () => {

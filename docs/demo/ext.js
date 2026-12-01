@@ -395,15 +395,18 @@
   // WeChat's pictures are rounded squares, as WeChat draws them; others round.
   const SQUARE = new Set(["wechat"]);
   const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
+  const firstLetter = (name) => Array.from(name.trim())[0] || "?";
+  const workbenchAvatar = (c, title) => `<span class="inbox-ava wb-message-avatar${SQUARE.has(c.ext) ? " sq" : ""}" title="${esc(title)}" aria-hidden="true">${esc(firstLetter(c.name || c.chat || "?"))}<span class="wb-message-channel-mark">${esc(firstLetter(c.label || c.ext))}</span></span>`;
 
   // 收件箱: the channels first (飞书, 微信 …) with 已交给 AI apart, a
   // channel's own filters above its chats, and the open chat beside them.
-  const atMe = (c) => c.at_me && c.unread > 0;
+  const unread = (c) => c.unread > 0;
+  const atMe = (c) => unread(c) && c.at_me;
   const AI_ON = "on"; // the channel key of 已交给 AI
+  const INBOX_ALL = ":all";
   // A channel's filters: [key, label, which chats, icon]; 单聊、@我、群聊
   // only where it has both direct chats and groups. 全部 lists every chat,
   // 置顶 also includes read chats. Each filter counts the chats it lists.
-  const unread = (c) => c.unread > 0;
   const SUBS = [
     ["", "全部", () => true, "message-square-text"],
     ["pinned", "置顶", (c) => c.pinned, "pin"],
@@ -426,19 +429,21 @@
   }
   // Where the list is: a channel (the first when none or a gone one is
   // asked for) and its filter, or 已交给 AI.
-  function inboxPlace(r, channel, sub) {
+  function inboxPlace(r, channel, sub, workbench = false) {
     const chs = channels(r);
+    if (workbench || channel === INBOX_ALL) return {
+      chs, all: true, on: channel === AI_ON, github: channel === "github",
+      ch: chs.find((x) => x.id === channel), sub: window.collieWorkbenchMessages.filterFor(r, sub, channel),
+    };
     if (channel === AI_ON) return { chs, on: true, sub: "" };
-    const messages = window.collieWorkbenchMessages;
-    if (messages && channel === messages.channel) return { chs, all: true, sub: messages.filterFor(sub)[0] };
     const ch = chs.find((x) => x.id === channel) || chs[0];
     const s = ch && SUBS.find(([k, , , , mixed]) => k === (sub || "") && (!mixed || ch.mixed));
     return { chs, ch, sub: s ? s[0] : "" };
   }
-  function inboxShown(r, channel, sub, query = "", matches) {
-    const p = inboxPlace(r, channel, sub);
-    let list = p.on ? listed(r).filter((c) => c.on)
-      : p.all ? window.collieWorkbenchMessages.show(listed(r), p.sub)
+  function inboxShown(r, channel, sub, query = "", matches, workbench = false) {
+    const p = inboxPlace(r, channel, sub, workbench);
+    let list = p.all ? window.collieWorkbenchMessages.show(r, p.sub, channel)
+      : p.on ? listed(r).filter((c) => c.on)
       : (p.ch ? p.ch.convs.filter(SUBS.find(([k]) => k === p.sub)[2]) : []);
     const q = String(query || "").trim().toLowerCase();
     if (q) {
@@ -465,16 +470,30 @@
 
   // The channel list: each channel with its unread chats (amber with an @
   // for you), then 已交给 AI apart. On narrow screens, a row of tabs.
-  function channelsHTML(p, r, helpOpen = false) {
-    const item = (key, lead, label, n, tone, on, issue = connectionIssue(r?.channel_issues?.[key])) => `<button type="button" class="inbox-ch${on ? " on" : ""}${issue ? " inbox-ch-issue" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}${issue ? statePill(issue) : ""}</span>${n ? `<span class="inbox-ch-n${tone}">${unreadText(n)}</span>` : ""}</button>`;
+  function channelsHTML(p, r, helpOpen = false, compact = false) {
+    const item = (key, lead, label, n, tone, on) => {
+      const issue = connectionIssue(r?.channel_issues?.[key]);
+      const countTitle = key === "github" && n ? ` title="${esc(n)} 项需要我"` : "";
+      return `<button type="button" class="inbox-ch${on ? " on" : ""}${issue ? " inbox-ch-issue" : ""}" data-inbox-channel="${esc(key)}"${on ? ' aria-current="true"' : ""}>${lead}<span class="inbox-ch-l">${esc(label)}${issue ? statePill(issue) : ""}</span>${n ? `<span class="inbox-ch-n${tone}"${countTitle}>${unreadText(n)}</span>` : ""}</button>`;
+    };
     const ai = listed(r).filter((c) => c.on).length;
     return `<nav class="inbox-chs" aria-label="渠道">
-        ${p.chs.map((ch) => item(ch.id, logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
-        ${r?.channels?.github ? item("github", logo("github") || ico("git-branch"), r.channels.github.label, r.channels.github.view?.count, " attn", p.github) : ""}
+        ${compact ? item(INBOX_ALL, "", "全部渠道", 0, "", !p.github && !p.on && !p.ch) : ""}
+        ${p.chs.map((ch) => item(ch.id, compact ? "" : logo(ch.id) || ico("message-circle"), ch.label, unreadOf(ch.convs), !compact && ch.convs.some(atMe) ? " attn" : "", !p.github && !p.on && p.ch?.id === ch.id)).join("")}
+        ${r?.channels?.github ? item("github", compact ? "" : logo("github") || ico("git-branch"), r.channels.github.label, r.channels.github.view?.count, compact ? " plain" : " attn", p.github) : ""}
         <span class="inbox-chs-sep" aria-hidden="true"></span>
-        ${item(AI_ON, ico("bot"), AI_HANDLED_LABEL, ai, " plain", p.on)}
-        <button type="button" class="inbox-help-btn${helpOpen ? " on" : ""}" data-inbox-help aria-expanded="${!!helpOpen}" title="收件箱使用说明">${ico("help-circle")}<span>说明</span></button>
+        ${item(AI_ON, compact ? "" : ico("bot"), AI_HANDLED_LABEL, ai, " plain", p.on)}
+        ${helpButton(helpOpen)}
       </nav>`;
+  }
+  const helpButton = (open) => `<button type="button" class="inbox-help-btn${open ? " on" : ""}" data-inbox-help aria-expanded="${!!open}" title="收件箱使用说明">${ico("help-circle")}<span>说明</span></button>`;
+  function inboxChipHTML(key, label, count, icon, on, tone, workbench = false) {
+    return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(key)}"${workbench ? ` data-wb-inbox-filter="${esc(key)}"` : ""}${on ? ' aria-current="true"' : ""}>${icon ? ico(icon) : ""}<span>${esc(label)}</span><span class="inbox-nav-n${tone}">${count}</span></button>`;
+  }
+  const inboxChipsHTML = (label, chips) => `<div class="inbox-chips" role="toolbar" aria-label="${esc(label)}">${chips}</div>`;
+  function inboxFilterRailHTML(channel, chips) {
+    const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
+    return `<div class="inbox-filter-rail" data-inbox-filters="${esc(channel)}">${arrow(-1, "chevron-left", "向左滚动筛选")}${chips}${arrow(1, "chevron-right", "向右滚动筛选")}</div>`;
   }
   // A channel's filters, with icons and how many chats each lists.
   function inboxFiltersHTML(p) {
@@ -483,9 +502,9 @@
       if (mixed && !p.ch.mixed) return "";
       const n = p.ch.convs.filter(pick).length, on = p.sub === k;
       const tone = n && k === "at" ? " attn" : n && k && k !== "pinned" ? " info" : "";
-      return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(k)}"${on ? ' aria-current="true"' : ""}>${ico(icon)}<span>${esc(l)}</span><span class="inbox-nav-n${tone}">${n}</span></button>`;
+      return inboxChipHTML(k, l, n, icon, on, tone);
     };
-    return `<div class="inbox-chips" role="toolbar" aria-label="筛选${esc(p.ch.label)}会话">${SUBS.map(chip).join("")}</div>`;
+    return inboxChipsHTML(`筛选${p.ch.label}会话`, SUBS.map(chip).join(""));
   }
 
   const inboxUnreadTitle = (n, muted) => `${n} 条未读${muted ? "（免打扰）" : ""}`;
@@ -511,9 +530,9 @@
     }
   }
 
-  function inboxListRowsHTML(r, cur, channel, sub, query = "", matches) {
-    const p = inboxPlace(r, channel, sub);
-    const shown = inboxShown(r, channel, sub, query, matches);
+  function inboxListRowsHTML(r, cur, channel, sub, query = "", matches, workbench = false) {
+    const p = inboxPlace(r, channel, sub, workbench);
+    const shown = inboxShown(r, channel, sub, query, matches, workbench);
     const q = String(query || "").trim();
     const row = (c) => {
       const n = c.unread > 0 ? c.unread : 0, kind = kindLabel(c);
@@ -527,7 +546,7 @@
         <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${pinLabel}</span></div>
         ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>标为已读</span></div>` : ""}
         <div class="row inbox-row${n ? " unread" : ""}${c.id === cur ? " sel" : ""}" data-conv="${esc(c.id)}">
-          ${avatar(c, `${c.label} · ${kind}`)}
+          ${p.all ? workbenchAvatar(c, `${c.label} · ${kind}`) : avatar(c, `${c.label} · ${kind}`)}
           <div class="inbox-main">
             <div class="inbox-l1"><button type="button" class="inbox-name inbox-open"${name !== c.chat ? ` title="${esc(name)}"` : ""}>${hi(name, q)}</button>${c.pinned ? `<span class="inbox-pin" role="img" aria-label="已置顶" title="已置顶">${ico("pin")}</span>` : ""}${c.muted ? `<span class="inbox-mute" title="在原应用里设了免打扰">${ico("bell-off")}</span>` : ""}${c.on ? `<span class="pill plain info inbox-on">AI</span>` : ""}<time class="inbox-time" datetime="${esc(c.last_at || "")}" title="${esc(when(c.last_at))}">${esc(shortTime(c.last_at))}</time><span class="inbox-acts">
               <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${pinLabel}" aria-pressed="${!!c.pinned}" title="${pinLabel}">${ico("pin")}</button>
@@ -541,59 +560,59 @@
     };
     if (shown.length) return shown.map(row).join("");
     if (q) return `<li class="empty-row inbox-empty-q"><div>没有匹配「${esc(q)}」的会话</div><button type="button" class="btn small ghost" data-inbox-search-clear>清空搜索</button></li>`;
-    if (p.all) return `<li class="empty-row">${window.collieWorkbenchMessages.filterFor(p.sub)[3]}</li>`;
+    if (p.all) return `<li class="empty-row">${window.collieWorkbenchMessages.emptyText(p.sub)}</li>`;
     return `<li class="empty-row">${p.sub === "pinned" ? "还没有置顶会话" : p.sub ? "都读过了" : "没有会话"}</li>`;
   }
 
   const inboxIntro = (r) => `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`;
   const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="收起说明">${ico("x")}</button></div>`;
 
+  const inboxReadAllHTML = (unreadHere) => `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
+  const inboxSearchHTML = (query, count) => `<div class="inbox-search">
+        ${ico("search")}
+        <input type="search" value="${esc(query)}" placeholder="搜索会话或消息…" aria-label="搜索会话" title="搜索会话名称、预览和 Collie 保留的消息正文" data-inbox-search autocomplete="off" spellcheck="false">
+        <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${count}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="清空搜索" title="清空搜索">${ico("x")}</button></span>
+      </div>`;
+
   function inboxHTML(r, cur, detail, channel, sub, opts = {}) {
     const convs = listed(r);
     const query = String(opts.query || "");
     const helpOpen = !!opts.helpOpen;
     const introText = inboxIntro(r);
-    const p = inboxPlace(r, channel, sub);
+    const p = inboxPlace(r, channel, sub, opts.workbench);
     if (!convs.length && !r?.channels?.github && !p.all) return `<p class="panel-intro">${introText}</p><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div>`;
-    if (!convs.length && !p.on) return `<div class="inbox-split">${channelsHTML(p, r, helpOpen)}<div class="inbox-col"><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div></div></div>`;
-    const shown = inboxShown(r, channel, sub, query, opts.matches);
+    if (!convs.length && !p.on) return `<div class="inbox-split">${p.all ? "" : channelsHTML(p, r, helpOpen)}<div class="inbox-col"><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div></div></div>`;
+    const shown = inboxShown(r, channel, sub, query, opts.matches, opts.workbench);
     const unreadHere = shown.some((c) => c.unread > 0);
-    const readAll = `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
     const helpBar = helpOpen ? inboxHelp(r) : "";
     const chLabel = p.on ? AI_HANDLED_LABEL : p.ch?.label || "";
     const issue = p.ch && connectionIssue(r?.channel_issues?.[p.ch.id]);
     const issueBanner = issue ? `<div class="conv-banner warn inbox-channel-banner" role="status"><span>${esc(chLabel)}${esc(issue.label)}，消息已停止同步</span><a href="#/auto/hooks/ext/${encodeURIComponent(p.ch.id)}">${issue.login ? "去登录" : "查看接入"}</a></div>` : "";
     const filters = inboxFiltersHTML(p);
-    const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
     const head = p.all ? "" : filters
-      ? `<div class="inbox-filter-rail" data-inbox-filters="${esc(p.ch.id)}">${arrow(-1, "chevron-left", "向左滚动筛选")}${filters}${arrow(1, "chevron-right", "向右滚动筛选")}</div>`
+      ? inboxFilterRailHTML(p.ch.id, filters)
       : `<div class="inbox-head"><span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span></div>`;
-    const search = `<div class="inbox-search">
-        ${ico("search")}
-        <input type="search" value="${esc(query)}" placeholder="搜索会话或消息…" aria-label="搜索会话" title="搜索会话名称、预览和 Collie 保留的消息正文" data-inbox-search autocomplete="off" spellcheck="false">
-        <span class="inbox-search-meta"${query.trim() ? "" : " hidden"}><span class="inbox-search-cnt">${shown.length}</span><button type="button" class="inbox-search-clr" data-inbox-search-clear aria-label="清空搜索" title="清空搜索">${ico("x")}</button></span>
-      </div>`;
     return `${helpBar}<div class="inbox-split ${cur ? "has-cur" : ""}">
-        ${channelsHTML(p, r, helpOpen)}
+        ${p.all ? "" : channelsHTML(p, r, helpOpen)}
         <div class="inbox-col">
           ${issueBanner}
-          <div class="inbox-search-actions">${search}${readAll}</div>
+          ${p.all ? "" : `<div class="inbox-search-actions">${inboxSearchHTML(query, shown.length)}${inboxReadAllHTML(unreadHere)}</div>`}
           ${head}
-          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches)}</ul></div>
+          <div class="card inbox-list"><ul class="rows" id="inbox-rows">${inboxListRowsHTML(r, cur, channel, sub, query, opts.matches, opts.workbench)}</ul></div>
         </div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML(cur, detail, r?.trigger, opts.detailOpts)}</div>
       </div>`;
   }
 
-  function convPreviewHTML(d, linkedStatus) {
+  function convPreviewHTML(d, linkedStatus, workbench) {
     const c = d?.conv;
     const clean = c?.ext === "larkx" ? collieInboxMessage.legacyPreview : (text) => text;
     const preview = clean(c?.preview);
     const messages = (d?.msgs || []).map((m) => clean(m.text)).filter(Boolean);
     return `<div class="card conv-card" data-inbox-conv-preview aria-busy="true">
-      <div class="card-h conv-head">
+      <div class="card-h conv-head${workbench ? " wb-conv-head" : ""}">
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表" title="返回会话列表">${ico("chevron-left")}</button>
-        ${c ? `<div class="conv-title">${avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
+        ${c ? `<div class="conv-title">${workbench ? workbenchAvatar(c, c.label || c.ext) : avatar(c)}<div class="conv-title-meta"><div class="conv-title-name">${esc(c.name || c.chat)}</div></div></div>` : ""}
       </div>
       <div class="conv-stage">
         <div class="conv-preview-msgs">
@@ -605,14 +624,15 @@
     </div>`;
   }
 
-  const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus)
+  const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus, opts.workbench)
     : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>选一个会话</b><span class="muted">查看时间正序历史、直接回复、AI 帮回或带上下文发给 Collie</span></div></div></div>`;
 
   // Chronological order (oldest on top, newest at bottom), scrolled to latest on open.
   function convHTML(d, trigger, opts = {}) {
     if (!d) return `<div class="card conv-card"><div class="empty-row">正在读取…</div></div>`;
     const c = d.conv, msgs = d.msgs || [], outs = d.outbox || {};
-    const messageAlert = opts.workbench && window.collieWorkbenchMessages.alert(c);
+    const workbench = !!opts.workbench;
+    const messageAlert = workbench && window.collieWorkbenchMessages.alert(c);
     const chName = c.label || (c.ext === "wechat" ? "微信" : "飞书");
     const lark = c.ext === "larkx" ? d.lark : null;
     const { topicRoot, topicMsgs, topicFilter = "all", larkReply, larkPublish } = opts;
@@ -622,7 +642,8 @@
     const seg = (name, val, optsList) => `<div class="seg">${optsList.map(([v, l]) => `<button type="button" data-conv-set="${name}" data-v="${v}" class="${String(val) === String(v) ? "on" : ""}">${l}</button>`).join("")}</div>`;
     const href = c.worker ? workerHref(c.worker) : "";
     const worker = c.worker ? (href ? `<a href="${esc(href)}">${esc(c.worker)} →</a>` : esc(c.worker)) : "";
-    const subParts = [chName, kindName, c.on ? (c.bot_agent || c.handler === "agent" ? (c.worker || "专属 agent") : "Collie 处理") : ""].filter(Boolean);
+    const handling = c.on ? (c.bot_agent || c.handler === "agent" ? (c.worker || "专属 agent") : "Collie 处理") : "";
+    const subParts = [chName, workbench && kindName === "群" ? "群聊" : kindName, workbench ? "" : handling].filter(Boolean);
 
     const RUN_GAP = 5 * 60e3;
     const who = (m) => (!m.human && (m.ref || m.bot)) ? "ai" : m.mine ? "me" : m.sender || m.sender_name || "";
@@ -651,8 +672,9 @@
       }
       const day = dayLabel(m.at), prev = list[i - 1];
       const dayEl = !prev || dayLabel(prev.at) !== day ? `<li class="conv-day"><span>${esc(day)}</span></li>` : "";
+      const unreadText = opts.unreadExact ? (workbench ? "以下未读" : "第一条未读消息") : "未读范围参考";
       const unreadEl = !topicFeed && unreadAnchor && m.id === unreadAnchor && unreadCount > 0
-        ? `<li class="conv-unread-line" data-unread-anchor><span>${opts.unreadExact ? "第一条未读消息" : "未读范围参考"}</span></li>` : "";
+        ? `<li class="conv-unread-line" data-unread-anchor><span>${unreadText}</span></li>` : "";
       if (m.view?.kind === "system") return `${dayEl}${unreadEl}<li class="conv-sys" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>${collieInboxMessage.render(m.view)}</li>`;
       const ai = who(m) === "ai", mine = ai ? !c.owner : m.mine;
       // Chronological: a run's header sits on its first (top) message, or right after the unread divider.
@@ -663,10 +685,12 @@
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
       const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id })
         : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? collieInboxMessage.plainText(text) : esc(text);
+      const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
+      const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : "";
       return `${dayEl}${unreadEl}<li class="conv-msg ${mine ? "me" : "them"}${head ? " head" : ""}" data-msg-id="${esc(m.id || "")}"${topicUnreadAnchor ? " data-unread-anchor" : ""}>
-        ${mine ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
-        <div class="conv-body">${head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}<time title="${esc(when(m.at))}">${esc(clock(m.at))}</time></div>` : ""}
-          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${body}${lark ? reactions(m) : ""}</div>
+        ${mine || workbench ? "" : `<span class="conv-ava${SQUARE.has(c.ext) ? " sq" : ""}" aria-hidden="true">${head ? `${ai ? ico("bot") : esc((name || "?").slice(0, 1))}${pic ? `<img class="inbox-pic" src="${esc(pic)}" alt="" loading="lazy" decoding="async">` : ""}` : ""}</span>`}
+        <div class="conv-body">${metaInBubble ? "" : meta}
+          <div class="msg conv-bubble${card ? " bare" : ""} ${rich ? "im-rich" : (m.ref && !m.human) ? "assistant" : ""}"${lark ? collieInboxLark.messageAttrs(m, lark) : ""}>${metaInBubble ? meta : ""}${body}${lark ? reactions(m) : ""}</div>
           ${lark && !topicRoot && !topicFeed ? collieInboxLark.openButton(m) : ""}${o ? outLine(o) : ""}</div></li>`;
     };
 
@@ -681,7 +705,7 @@
           ${older.error ? `<span role="status">${esc(older.error)}</span>` : ""}</li>`
       : "";
     const showUnreadBtn = !!unreadAnchor && unreadCount > 0;
-    const ctxN = Math.min(msgs.length, 20);
+    const ctxN = Math.min(msgs.length, workbench ? 10 : 20);
     const replyTabLabel = personalSend ? "直接发送" : botSend ? "机器人发送" : "我直接回复";
     const sendBtnLabel = botSend ? "以机器人发送" : topicRoot ? "发表评论" : topicFeed || larkReply?.mode === "create_topic" ? "发布话题" : `发送到${chName}`;
     const inputHint = personalSend ? `发消息给「${c.name || chName}」…` : botSend ? `以机器人身份发到你的${chName}…` : topicRoot ? "写评论…" : topicFeed || larkReply?.mode === "create_topic" ? "写下话题内容…" : `回复「${c.name || c.chat}」…`;
@@ -690,11 +714,33 @@
     const confirmBtnLabel = topicRoot ? "确认发表评论"
       : topicFeed || larkReply?.mode === "create_topic" ? "确认发布话题" : `确认发送到${chName}`;
     const attachBtn = `<button type="button" class="icon-btn attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>`;
+    const modeTabs = `<div class="conv-modes${hasAI ? "" : " two"}" role="tablist" aria-label="回复或处理方式">
+      <button type="button" role="tab" class="conv-mode${mode === "reply" ? " on" : ""}" aria-selected="${mode === "reply"}" data-conv-mode="reply" ${canSend ? "" : "disabled title=\"该扩展不支持直接发送\""}>${ico("send")}<span>${esc(replyTabLabel)}</span></button>
+      ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>AI 帮回</span></button>` : ""}
+      <button type="button" role="tab" class="conv-mode${mode === "collie" ? " on" : ""}" aria-selected="${mode === "collie"}" data-conv-mode="collie">${ico("bot")}<span>发给 Collie</span></button>
+    </div>`;
+    const doneButton = !topicRoot && (c.unread > 0 || unreadCount > 0)
+      ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${messageAlert ? "标为已看" : "不用回"}</button>` : "";
+    const handoffButton = mode !== "collie" ? `<button type="button" class="btn small" data-conv-mode="collie">交给 Collie</button>` : "";
+    const assistBar = (action, tools = "", shortcut = false) => `<div class="cbar conv-cbar wb-conv-actions">
+      ${action}${handoffButton}${doneButton}<span class="spacer"></span>${tools}
+      <details class="wb-conv-modes"><summary class="icon-btn" title="回复方式" aria-label="回复方式">${ico("ellipsis")}</summary>${modeTabs}</details>
+      ${shortcut ? `<span class="wb-conv-shortcut muted">⌘↵ 发送</span>` : ""}
+    </div>`;
+    const last = workbench && (topicRoot ? topicMsgs || [] : msgs).findLast((m) => m.text?.trim() && !["recalled", "system"].includes(m.view?.kind));
+    const recent = workbench ? last?.text || (topicRoot ? topicRoot.text : c.preview) || "" : "";
+    const excerpt = recent && c.ext === "larkx" ? collieInboxMessage.legacyPreview(recent) : recent;
+    const chars = [...excerpt.replace(/\s+/g, " ").trim()];
+    const assistHead = !workbench ? "" : chars.length
+      ? `<div class="wb-conv-assist-head">${ico("sparkles")}<b>最近消息</b>${mode !== "collie" ? '<span class="muted">· 由你发送</span>' : ""}</div>
+        <div class="wb-conv-summary">${esc(chars.length <= 180 ? chars.join("") : chars.slice(0, 180).join("") + "…")}</div>`
+      : `<div class="wb-conv-assist-head">${ico("sparkles")}<b>${mode === "collie" ? "交给 Collie" : "回复"}</b></div>`;
 
     const draftProgress = (label) => `<span class="conv-draft-title"><span class="spinner small" aria-hidden="true"></span><b data-draft-stage role="status">${label}</b><span class="muted conv-draft-elapsed" data-draft-elapsed></span></span>`;
     let dockBody = "";
     if (mode === "reply" && topicFeed && !larkPublish) {
-      dockBody = `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}发布话题</button></div>`;
+      const publish = `<button type="button" class="btn primary small" data-lark-publish>${ico("plus")}发布话题</button>`;
+      dockBody = workbench ? assistBar(publish) : `<div class="lark-publish-row"><button type="button" class="btn primary" data-lark-publish>${ico("plus")}发布话题</button></div>`;
     } else if (mode === "reply") {
       const replyHint = personalSend
         ? "以你的飞书账号发文字给机器人。图片和文件可用机器人身份发送。"
@@ -703,19 +749,22 @@
             ? `以机器人「${esc(c.name || chName)}」身份发送到飞书${sendMedia === "all" ? "，支持文字、图片和文件" : "，支持文字"}`
             : `${esc(chName)}仅支持以机器人「${esc(c.name || chName)}」身份发到你的${esc(chName)}（不能以你本人身份发送，支持文字/图片/文件）`)
           : `以你本人身份直接发送到${esc(chName)}，不带 AI 尾标`;
-      dockBody = `<div class="conv-dock-hint">${logo(c.ext)}<span>${replyHint}</span></div>
+      const topicCancel = topicFeed && larkPublish ? '<button type="button" class="btn small ghost" data-lark-cancel-reply>取消</button>' : "";
+      const shortenSend = workbench && !topicRoot && !topicFeed && larkReply?.mode !== "create_topic";
+      const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply${shortenSend ? ` title="${esc(sendBtnLabel)}"` : ""}>${ico("send")}<span>${shortenSend && !personalSend ? "发送" : esc(sendBtnLabel)}</span></button>`;
+      const sendPersonal = personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal${workbench ? ' title="以本人发送"' : ""}>${ico("send")}<span>${workbench ? "发送" : "以本人发送"}</span></button>` : "";
+      const showHint = !workbench || botSend;
+      dockBody = `${showHint ? `<div class="conv-dock-hint">${workbench ? "" : logo(c.ext)}<span>${replyHint}</span></div>` : ""}
         <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}">
           <div class="files" hidden></div>
           <div class="conv-media-warn" data-conv-media-warn hidden></div>
           ${larkReply ? collieInboxLark.quoteHTML(larkReply) : ""}
-          <textarea class="conv-input" rows="1" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
-          <div class="cbar conv-cbar">
+          <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
+          ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${topicCancel}`, true) : `<div class="cbar conv-cbar">
             ${attachBtn}
             <span class="spacer"></span>
-            ${topicFeed && larkPublish ? '<button type="button" class="btn small ghost" data-lark-cancel-reply>取消</button>' : ""}
-            <button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply>${ico("send")}<span>${esc(sendBtnLabel)}</span></button>
-            ${personalSend ? `<button type="button" class="btn primary small conv-act-btn" data-conv-send-reply data-conv-send-personal>${ico("send")}<span>以本人发送</span></button>` : ""}
-          </div>
+            ${topicCancel}${sendReply}${sendPersonal}
+          </div>`}
           <input type="file" multiple hidden>
         </div>`;
     } else if (mode === "ai") {
@@ -728,8 +777,11 @@
               </span>
               <button type="button" class="btn small ghost" data-conv-draft-cancel>取消</button>
             </div>
-          </div>`;
+          </div>${workbench ? assistBar("") : ""}`;
       } else if (draft && draft.text) {
+        const discard = `<button type="button" class="btn small ghost" data-conv-draft-cancel>放弃</button>`;
+        const confirm = `<button type="button" class="btn primary small" data-conv-draft-send ${draft.loading ? "disabled" : ""}${workbench ? ` title="${esc(confirmBtnLabel)}"` : ""}>${ico(workbench ? "send" : "check")}<span>${esc(workbench && !topicRoot && !topicFeed ? "发送" : confirmBtnLabel)}</span></button>`;
+        const footer = noFooter ? `<span class="muted conv-draft-note">由 ${esc(draft.via || "Collie")} 起草</span>` : `<label class="conv-draft-opt"><input type="checkbox" data-conv-draft-footer ${draft.footer ? "checked" : ""}><span>附带 AI 代答尾标</span></label>`;
         dockBody = `<div class="conv-draft">
             <div class="conv-draft-head">
               <span class="conv-draft-status">${draft.loading
@@ -745,20 +797,19 @@
             <div class="cbox conv-cbox" data-send-media="${sendMedia === "none" ? "draft" : esc(sendMedia)}">
               <div class="files" hidden></div>
               <div class="conv-media-warn" data-conv-media-warn hidden></div>
-              <textarea class="conv-draft-text" rows="3" data-conv-draft-text aria-label="编辑 AI 起草的回复">${esc(draft.text)}</textarea>
-              <div class="cbar conv-cbar conv-draft-foot">
-                ${attachBtn}
-                ${noFooter ? `<span class="muted conv-draft-note">由 ${esc(draft.via || "Collie")} 起草</span>` : `<label class="conv-draft-opt"><input type="checkbox" data-conv-draft-footer ${draft.footer ? "checked" : ""}><span>附带 AI 代答尾标</span></label>`}
+              <textarea class="conv-draft-text" rows="${workbench ? 2 : 3}" data-conv-draft-text aria-label="编辑 AI 起草的回复">${esc(draft.text)}</textarea>
+              ${workbench ? assistBar(confirm, `${footer}${attachBtn}${discard}`, true) : `<div class="cbar conv-cbar conv-draft-foot">
+                ${attachBtn}${footer}
                 <span class="spacer"></span>
                 <div class="conv-draft-acts">
-                  <button type="button" class="btn small ghost" data-conv-draft-cancel>放弃</button>
-                  <button type="button" class="btn primary small" data-conv-draft-send ${draft.loading ? "disabled" : ""}>${ico("check")}<span>${esc(confirmBtnLabel)}</span></button>
+                  ${discard}${confirm}
                 </div>
-              </div>
+              </div>`}
               <input type="file" multiple hidden>
             </div>
           </div>`;
       } else {
+        const generate = `<button type="button" class="btn primary small conv-act-btn" data-conv-draft-gen ${draft?.loading ? "disabled" : ""}>${ico("sparkles")}<span>${draft?.loading ? "起草中…" : "生成草稿"}</span></button>`;
         dockBody = `<div class="conv-dock-hint">${ico("sparkles")}<span>AI 读取最近消息起草回复，由你审阅确认后再发送到${esc(chName)}</span></div>
           <div class="conv-quick-row">
             <button type="button" class="conv-chip-btn" data-conv-ai-quick="先回复收到，告知我会跟进">先回收到</button>
@@ -768,40 +819,44 @@
           <div class="cbox conv-cbox" data-send-media="draft">
             <div class="files" hidden></div>
             <div class="conv-media-warn" data-conv-media-warn hidden></div>
-            <textarea class="conv-input" rows="1" data-conv-input placeholder="输入回复意图（可点 + 附截图让 AI 参考，留空则直接起草）…">${esc(inputText)}</textarea>
-            <div class="cbar conv-cbar">
+            <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="输入回复意图（可点 + 附截图让 AI 参考，留空则直接起草）…">${esc(inputText)}</textarea>
+            ${workbench ? assistBar(generate, attachBtn) : `<div class="cbar conv-cbar">
               ${attachBtn}
               <span class="spacer"></span>
-              <button type="button" class="btn primary small conv-act-btn" data-conv-draft-gen ${draft?.loading ? "disabled" : ""}>${ico("sparkles")}<span>${draft?.loading ? "起草中…" : "生成草稿"}</span></button>
-            </div>
+              ${generate}
+            </div>`}
             <input type="file" multiple hidden>
           </div>`;
       }
     } else {
-      dockBody = `<div class="conv-dock-hint">${ico("bot")}<span>附带「${esc(c.name || c.chat)}」最近 ${ctxN || 1} 条消息上下文 · 仅发给 Collie，不发回${esc(chName)}</span></div>
+      const ask = `<button type="button" class="btn primary small conv-act-btn" data-conv-send-collie${messageAlert ? " data-wb-inbox-watch" : ""}>${ico("bot")}<span>${messageAlert ? "交给 Collie 盯着" : workbench ? "交给 Collie" : "发给 Collie"}</span></button>`;
+      const handoffContext = !workbench || ctxN ? `附带「${esc(c.name || c.chat)}」最近 ${ctxN || 1} 条消息上下文 · ` : "";
+      const handoffHint = `<div class="conv-dock-hint">${ico("bot")}<span>${handoffContext}仅发给 Collie，不发回${esc(chName)}</span></div>
         <div class="conv-quick-row">
           <button type="button" class="conv-chip-btn" data-conv-collie-quick="帮我总结这个会话的重点结论和待办">总结要点</button>
           <button type="button" class="conv-chip-btn" data-conv-collie-quick="根据会话里提到的报错和需求，帮我查一下相关代码">查相关代码</button>
           <button type="button" class="conv-chip-btn" data-conv-collie-quick="把会话里需要我处理的事情列个清单">提取待办</button>
-        </div>
+        </div>`;
+      const handoffInput = `<textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="让 Collie 总结、查代码或派活处理…">${esc(inputText)}</textarea>`;
+      dockBody = `${messageAlert ? "" : handoffHint}
         <div class="cbox conv-cbox" data-send-media="all">
           <div class="files" hidden></div>
-          <textarea class="conv-input" rows="1" data-conv-input placeholder="让 Collie 总结、查代码或派活处理…">${esc(inputText)}</textarea>
-          <div class="cbar conv-cbar">
+          ${messageAlert ? `<details class="wb-conv-watch-options"${inputText ? " open" : ""}><summary>补充说明</summary>${handoffHint}${handoffInput}</details>` : handoffInput}
+          ${workbench ? assistBar(ask, attachBtn) : `<div class="cbar conv-cbar">
             ${attachBtn}
             <span class="spacer"></span>
-            <button type="button" class="btn primary small conv-act-btn" data-conv-send-collie${messageAlert ? " data-wb-inbox-watch" : ""}>${ico("bot")}<span>${messageAlert ? "交给 Collie 盯着" : "发给 Collie"}</span></button>
-          </div>
+            ${ask}
+          </div>`}
           <input type="file" multiple hidden>
         </div>`;
     }
 
     return `<div class="card conv-card${topicRoot ? " lark-topic-conv" : ""}">
-      <div class="card-h conv-head${topicRoot ? " lark-topic-head" : ""}">
+      <div class="card-h conv-head${topicRoot ? " lark-topic-head" : ""}${workbench ? " wb-conv-head" : ""}">
         ${topicRoot ? `<button type="button" class="icon-btn conv-back lark-topic-back" data-lark-back aria-label="返回会话" title="返回会话">${ico("chevron-left")}</button>`
           : `<button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表" title="返回会话列表">${ico("chevron-left")}</button>`}
         <div class="conv-title">
-          ${avatar(c)}
+          ${workbench ? workbenchAvatar(c, chName) : avatar(c)}
           <div class="conv-title-meta">
             <div class="conv-title-name"${c.name && c.name !== c.chat ? ` title="${esc(c.chat)}"` : ""}>${esc(topicRoot ? collieInboxLark.title(topicRoot) : c.name || c.chat)}</div>
             <div class="conv-title-sub">${esc(subParts.join(" · "))}</div>
@@ -809,12 +864,11 @@
         </div>
         <div class="conv-head-acts">
           ${topicRoot ? collieInboxLark.subscribeButton(topicRoot, true) : ""}
-          ${opts.workbench && !topicRoot && (c.unread > 0 || unreadCount > 0) ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${messageAlert ? "标为已看" : "不用回"}</button>` : ""}
-          <div class="conv-ai-pill" title="处理这个会话：打开后自动响应 ${esc(trigger || "/ai")}">
+          ${workbench ? (opts.linkedTopicStatus ? "" : `<button type="button" class="icon-btn wb-conv-assistant" data-conv-mode="collie" aria-label="用当前会话问 Collie" title="用当前会话问 Collie">${ico("sparkles")}</button>`) : `<div class="conv-ai-pill" title="处理这个会话：打开后自动响应 ${esc(trigger || "/ai")}">
             <span class="conv-ai-lab">AI</span>
             <button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="处理这个会话" data-conv-on></button>
-          </div>
-          <button type="button" class="icon-btn conv-cfg-btn${opts.settingsOpen ? " on" : ""}" data-conv-cfg aria-expanded="${!!opts.settingsOpen}" aria-label="会话设置" title="会话处理设置">${ico("sliders-horizontal")}</button>
+          </div>`}
+          <button type="button" class="icon-btn conv-cfg-btn${workbench ? " wb-conv-settings" : ""}${opts.settingsOpen ? " on" : ""}" data-conv-cfg aria-expanded="${!!opts.settingsOpen}" aria-label="会话设置" title="会话处理设置">${ico(workbench ? "ellipsis" : "sliders-horizontal")}</button>
         </div>
       </div>
       ${opts.settingsOpen ? `<div class="form conv-settings">
@@ -839,12 +893,8 @@
           <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico("arrow-down")}</button>
         </div>
       </div>
-      ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock" data-mode="${esc(mode)}">
-        <div class="conv-modes${hasAI ? "" : " two"}" role="tablist" aria-label="回复或处理方式">
-          <button type="button" role="tab" class="conv-mode${mode === "reply" ? " on" : ""}" aria-selected="${mode === "reply"}" data-conv-mode="reply" ${canSend ? "" : "disabled title=\"该扩展不支持直接发送\""}>${ico("send")}<span>${esc(replyTabLabel)}</span></button>
-          ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>AI 帮回</span></button>` : ""}
-          <button type="button" role="tab" class="conv-mode${mode === "collie" ? " on" : ""}" aria-selected="${mode === "collie"}" data-conv-mode="collie">${ico("bot")}<span>发给 Collie</span></button>
-        </div>
+      ${opts.linkedTopicStatus ? `<div class="conv-banner" role="status">${esc(opts.linkedTopicStatus)}</div>` : `<div class="conv-dock${workbench ? " wb-conv-assist" : ""}" data-mode="${esc(mode)}">
+        ${workbench ? assistHead : modeTabs}
         <div class="conv-dock-body">${dockBody}</div>
       </div>`}
     </div>`;
@@ -871,11 +921,10 @@
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
 
   window.collieExt = {
-    usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }),
+    usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help, workbench) => ({ nav: workbench ? "" : channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }),
     hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
-    get workbenchChannel() { return window.collieWorkbenchMessages.channel; },
-    workbenchMessagesHTML: (r, filter) => window.collieWorkbenchMessages.header(r, filter, listed(r), { esc, when, shortTime }),
-    workbenchAlert: (conv) => !!conv && window.collieWorkbenchMessages.alert(conv),
+    inboxFilters: { channel: INBOX_ALL, aiChannel: AI_ON, subs: SUBS, listed, unread, atMe, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,
+      channelMenu: (p, r, help) => channelsHTML(p, r, help, true), search: inboxSearchHTML, readAll: inboxReadAllHTML },
     convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf,
   };
 })();

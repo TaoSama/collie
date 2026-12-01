@@ -63,6 +63,7 @@ func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (state stri
 	run.mu.Lock()
 	defer run.mu.Unlock()
 	var status *extproto.Status
+	// An empty sample or one from an earlier connection doesn't count as a check.
 	if !run.statusAt.Before(run.channelAttachedAt) && run.status.State != "" {
 		status = &run.status
 		checked = run.statusAt

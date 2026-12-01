@@ -83,7 +83,7 @@ test("snooze offers future times only", () => {
 test("workbench readouts count visible unread conversations, today-only data and active tasks", () => {
   const now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };
-  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], { Date: Clock });
+  const { collieWorkbenchReadouts, collieWorkbenchShell } = loadWorkbench(["shell", "readouts"], { Date: Clock });
   const { project } = collieWorkbenchReadouts.mount({});
   const modules = [
     { id: "inbox", url: "auto:inbox" },
@@ -120,10 +120,12 @@ test("workbench readouts count visible unread conversations, today-only data and
     ["今日错误", "1", "bad"], ["电脑在线", "1/2", "warn"],
   ]);
   assert.equal(projected.moduleMetrics["inbox-alias"].value, "2");
+  assert.equal(projected.moduleMetrics["inbox-alias"].href, collieWorkbenchShell.inboxPath);
+  assert.equal(projected.moduleMetrics["inbox-alias"].linkKey, undefined);
 });
 
 test("workbench shows extension readiness while home feeds are still loading", async () => {
-  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], {
+  const { collieWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
     AbortController, setInterval: () => 1, clearInterval() {},
   });
   const calls = [];
@@ -172,7 +174,7 @@ test("workbench shows extension readiness while home feeds are still loading", a
 test("workbench refreshes only when a home summary source changes", async () => {
   let now = 0, changes = 0;
   const Clock = class extends Date { static now() { return now; } };
-  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], {
+  const { collieWorkbenchReadouts } = loadWorkbench(["shell", "readouts"], {
     Date: Clock, AbortController, setInterval: () => 1,
     console: { warn() {} },
   });

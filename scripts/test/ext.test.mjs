@@ -206,6 +206,9 @@ test("redrawing rows during search refreshes the pin and unread counts", () => {
       capture: () => ({ left: filters.scrollLeft, channel: "larkx" }),
       mount: (position) => assert.deepEqual(position, { left: 4, channel: "larkx" }),
     },
+    workbenchInbox: () => false,
+    inboxControls: () => ({ querySelector: (s) => elements[`#auto-body ${s}`] }),
+    shownInboxConvs: (r) => ext.inboxShown(r, "larkx", "", "匹配"),
     collieExt: ext, selectedInboxChannel: () => "larkx", selectedInboxFilter: () => "", inboxCur: "", inboxQuery: "匹配", inboxSearchMatches: new Set(),
   });
   const chat = { id: "1", chat: "1", ext: "larkx", name: "匹配", unread: 1 };
@@ -440,6 +443,8 @@ test("inbox search keeps a tagged link in the query on the current hub", async (
     inboxQuery: query,
     inboxSearchRequest: null,
     inboxSearchMatches: new Set(),
+    inboxOpen: () => true,
+    showGitHubInbox: () => false,
     noteBuild() {},
     fetch: async (url, opts) => {
       requests.push([url, opts]);
@@ -458,6 +463,28 @@ test("inbox search keeps a tagged link in the query on the current hub", async (
   assert.equal(opts.credentials, "same-origin");
   assert.equal(opts.headers.Authorization, undefined);
   assert.equal(vm.runInContext('routeReq("/api/panes/test%21other-hub").url', context), "https://other.invalid/api/panes/test");
+});
+
+test("an outstanding conversation search cannot update the GitHub inbox", async () => {
+  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const start = app.indexOf("  async function refreshInboxSearch(");
+  const end = app.indexOf("  function setInboxQuery(", start);
+  let github = false;
+  let reply;
+  const request = new Promise((resolve) => { reply = resolve; });
+  const context = vm.createContext({
+    AbortController, inboxQuery: "测试", inboxSearchRequest: null, inboxSearchMatches: new Set(),
+    inboxOpen: () => true, showGitHubInbox: () => github,
+    api: () => request,
+    drawInboxSearchRows: () => assert.fail("GitHub has no conversation search result row"),
+    toast: () => assert.fail("GitHub must not show errors from another channel's search"),
+  });
+  const done = vm.runInContext(app.slice(start, end) + "\nrefreshInboxSearch();", context);
+  github = true;
+  reply({ matches: ["larkx:c1"] });
+  await done;
+  assert.equal(context.inboxSearchMatches.size, 0);
+  assert.equal(context.inboxSearchRequest, null);
 });
 
 test("lark-bot shows the selected login method", () => {

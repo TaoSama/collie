@@ -89,6 +89,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
     esc: (s) => String(s ?? ""),
     ask: async () => false,
     openLink() {},
+    inboxCount: () => 0,
     review: { read: () => null, write() {} },
     goHome(replace = false) { calls.push(replace); wb.open(""); },
   });
@@ -281,10 +282,14 @@ test("workbench keeps mobile navigation, the grouped search and the add-module s
 });
 
 test("workbench separates domain overview from module settings and keeps all configured modules", async () => {
+  const listeners = new Map();
   const makeEl = (id = "") => ({
     id, innerHTML: "", textContent: "", hidden: false, open: false, disabled: false,
     classList: { toggle() {} },
-    addEventListener() {}, removeEventListener() {},
+    addEventListener(type, listener) { if (id) listeners.set(`${id}:${type}`, listener); },
+    removeEventListener() {},
+    showModal() { this.open = true; }, close() { this.open = false; },
+    replaceChildren() { this.innerHTML = ""; },
     querySelector(selector) { return selector?.startsWith("[name=") || selector === "form" ? makeEl() : null; },
     querySelectorAll() { return []; },
   });
@@ -292,38 +297,86 @@ test("workbench separates domain overview from module settings and keeps all con
     "#v-wb": makeEl("v-wb"), "#wb-name": makeEl("wb-name"), "#wb-meta": makeEl("wb-meta"),
     "#wb-acts": makeEl("wb-acts"), "#wb-nav": makeEl("wb-nav"), "#wb-main": makeEl("wb-main"),
     "#wb-edit": makeEl("wb-edit"), "#wb-side-foot": makeEl("wb-side-foot"),
+    "#wb-tabs": makeEl("wb-tabs"), "#wb-switcher": makeEl("wb-switcher"), "#wb-mobile-nav": makeEl("wb-mobile-nav"),
   };
+  const inboxBadges = [makeEl(), makeEl()];
+  const messageBadges = [
+    { ...makeEl(), hasAttribute: () => false },
+    { ...makeEl(), hasAttribute: (attribute) => attribute === "data-wb-count-label" },
+  ];
   const mctx = {
     window: { addEventListener() {}, removeEventListener() {}, collieIcons: { svg: (n) => `<svg data-ico="${n}"></svg>` } },
     URL, AbortController, setInterval: () => 0, clearInterval() {},
-    document: { querySelector: (s) => nodes[s] || makeEl(s), querySelectorAll: () => [], addEventListener() {} },
+    document: {
+      querySelector: (s) => nodes[s] || makeEl(s),
+      querySelectorAll: (s) => s === "#v-wb [data-wb-inbox-count]" ? inboxBadges : s === "#v-wb [data-wb-message-count]" ? messageBadges : [],
+      addEventListener() {},
+    },
     location: { hash: "#/wb", replace() {} },
   };
   for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
+  let needsReview = 3, refreshes = 0;
+  let groups = [{ id: "fav", title: "项目" }, { id: "collie", title: "Collie" }];
+  let convs = [{ unread: 5 }, { unread: 1 }];
   const wb = mctx.window.collieWorkbench.mount({
     api: async () => ({
-      groups: [{ id: "fav", title: "收藏" }, { id: "collie", title: "Collie" }],
+      groups,
       modules: [
-        { id: "gw", title: "网关", group: "fav", kind: "web", url: "https://gw.example.com", embed: "tab", share: "keep", snap_err: "timeout" },
-        { id: "inbox", title: "收件箱", icon: "📥", group: "collie", kind: "link", url: "auto:inbox", share: "off" },
+        { id: "gw", title: "网关", group: groups[0].id, kind: "web", url: "https://gw.example.com", embed: "tab", share: "keep", snap_err: "timeout" },
+        { id: "inbox", title: "收件箱快捷方式", icon: "📥", group: "collie", kind: "link", url: "auto:inbox", share: "off" },
       ],
     }),
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
+    agenda: () => ({ inbox: { convs } }),
+    inboxCount: () => needsReview,
+    messageMeta: () => "飞书 + 微信扩展 · test-node",
+    refreshMessages: async () => { refreshes++; },
     review: { read: () => null, write() {} },
   });
   await wb.open("");
   assert.match(nodes["#wb-main"].innerHTML, /wb-agenda-timeline/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /快照失败|嵌入网页/);
+  assert.match(nodes["#wb-main"].innerHTML, /<a href="#\/auto\/inbox">收件箱<\/a>有 2 个未读会话/);
   const nav = nodes["#wb-nav"].innerHTML;
-  assert.match(nav, /<h2>收藏<\/h2>[\s\S]*网关[\s\S]*<h2>Collie<\/h2>[\s\S]*收件箱/);
+  assert.match(nav, /<h2>项目<\/h2>[\s\S]*href="#\/wb\/_\/messages"[^>]*>.*>消息<\/span>.*data-wb-message-count>3<[\s\S]*网关[\s\S]*<h2>Collie<\/h2>[\s\S]*href="#\/auto\/inbox" title="收件箱快捷方式"/);
+  assert.doesNotMatch(nav, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
+  assert.equal((nav.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
   assert.match(nav, /class="wb-dot err" title="快照失败"/);
   assert.match(nodes["#wb-side-foot"].innerHTML, /设置[\s\S]*<button[^>]*data-wb-switch[^>]*>[\s\S]*data-ico="command"[\s\S]*快捷键/);
 
+  await wb.open("_/messages");
+  assert.equal(nodes["#wb-meta"].textContent, "飞书 + 微信扩展 · test-node");
+  for (const selector of ["#wb-nav", "#wb-tabs"]) {
+    assert.match(nodes[selector].innerHTML, /class="wb-item" href="#\/auto\/inbox"[^>]*>.*data-wb-inbox-count>2</);
+  }
+  assert.match(nodes["#wb-nav"].innerHTML, /class="wb-item on" aria-current="page" href="#\/wb\/_\/messages"/);
+  assert.match(nodes["#wb-tabs"].innerHTML, /class="wb-item on" aria-current="page" href="#\/wb\/_\/modules"/);
+  assert.match(nodes["#wb-acts"].innerHTML, /data-wb-refresh-messages/);
+  assert.doesNotMatch(nodes["#wb-acts"].innerHTML, /给 Agent|data-wb-assist/);
+  const click = (selector, target) => listeners.get("v-wb:click")({ target: { closest: (s) => s === selector ? target : null } });
+  click("[data-wb-refresh-messages]", { hasAttribute: () => false });
+  assert.equal(refreshes, 1);
+  needsReview = 4;
+  wb.refreshInboxCount();
+  assert.deepEqual(inboxBadges.map(({ textContent, hidden }) => [textContent, hidden]), [[2, false], [2, false]]);
+  assert.deepEqual(messageBadges.map(({ textContent }) => textContent), ["4", "4 待回"]);
+  convs = [];
+  wb.refreshInboxCount();
+  assert.ok(inboxBadges.every((badge) => badge.hidden));
+  click("[data-wb-switch]", {});
+  const picker = nodes["#wb-mobile-nav"].innerHTML;
+  assert.equal((picker.match(/href="#\/wb\/_\/messages"/g) || []).length, 1);
+  assert.match(picker, /href="#\/wb\/_\/messages" data-wb-search-result="消息"/);
+  assert.match(picker, /href="#\/auto\/inbox" data-wb-search-result="收件箱 自动化"/);
+  assert.match(picker, /data-wb-search-result="收件箱快捷方式 Collie 自动化 · 收件箱"/);
+
   await wb.open("_/modules");
   assert.match(nodes["#wb-main"].innerHTML, /wb-glance-lede/);
-  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /wb-glance-stats/);
+  assert.match(nodes["#wb-main"].innerHTML, /<a data-tone="" href="#\/auto\/inbox">未读会话 0<\/a>/);
+  assert.match(nodes["#wb-main"].innerHTML, /href="#\/wb\/_\/messages">\s*.*>消息<\/span>[\s\S]*data-wb-count-label>4 待回</);
+  assert.doesNotMatch(nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>|data-wb-link="auto:inbox"/);
   assert.doesNotMatch(nodes["#wb-main"].innerHTML, /data-wb-edit/);
 
   await wb.open("_/settings");
@@ -334,6 +387,12 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.match(settings, /data-ico="inbox"/);
   assert.doesNotMatch(settings, /📥/);
   assert.match(settings, /wb-module-status.*沉淀.*快照失败/);
+
+  groups = [{ id: "projects", title: "项目" }, { id: "collie", title: "Collie" }];
+  await wb.open("_/modules");
+  assert.match(nodes["#wb-nav"].innerHTML, /href="#\/wb\/_\/messages"[^>]*>[^\n]*>消息<\/span>[\s\S]*<h2>项目<\/h2>/);
+  assert.match(nodes["#wb-main"].innerHTML, /wb-mobile-modules[^>]*>\s*<a class="wb-module" href="#\/wb\/_\/messages"/);
+  assert.doesNotMatch(nodes["#wb-nav"].innerHTML + nodes["#wb-main"].innerHTML, /<h2>收藏<\/h2>/);
 });
 
 test("wb-edit close and cancel buttons have type=button and error banner is outside sheet-body", () => {
