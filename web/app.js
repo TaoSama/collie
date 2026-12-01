@@ -164,7 +164,7 @@
     if (depth > 3 || !v || typeof v !== "object") return v;
     if (Array.isArray(v)) return v.map((x) => tagIds(x, k, depth + 1));
     const out = { ...v };
-    for (const f of ["pane_id", "workspace_id"]) if (typeof out[f] === "string" && out[f]) out[f] = tagged(out[f], k);
+    for (const f of ["pane_id", "workspace_id", "pane"]) if (typeof out[f] === "string" && out[f]) out[f] = tagged(out[f], k);
     if (typeof out.machine === "string") out.machine = tagged(out.machine, k);
     for (const [f, x] of Object.entries(out)) if (x && typeof x === "object") out[f] = tagIds(x, k, depth + 1);
     return out;
@@ -1804,7 +1804,7 @@
         pendingListSig = listSig;
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(p.summary)}">
-            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.check ? "请查看" : p.options?.length ? "请选择" : "待确认"}</span>` : ""}<span class="pending-time">${esc(sepTime(p.at))}</span>
+            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${esc(sepTime(p.at))}</span>
           </button><button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {

@@ -1307,6 +1307,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   padding: 8px 6px 8px 10px; border: 0; background: none; text-align: left; font-size: var(--fs-meta); color: var(--fg);
 }
 a.pending-main, a.pending-jump { text-decoration: none; }
+a.pending-jump { padding-right: 10px; }
 .pending-jump .pending-dot { width: 6px; height: 6px; box-shadow: none; opacity: .85; }
 .pending-jump .pending-sum { color: var(--fg); }
 .pending-time { flex: none; font-size: calc(var(--fs-tiny) + 0.5px); color: var(--t-meta); font-variant-numeric: tabular-nums; white-space: nowrap; }

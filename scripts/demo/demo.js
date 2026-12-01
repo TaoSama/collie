@@ -1127,9 +1127,14 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (method === "POST") timers.push({ id: "tm" + (++seq), spec: body.spec, text: body.text, target: body.target, enabled: true, next_run: later(60), owner: "you" });
       return json({ timers });
     }
-    if (p === "/api/super/decision" && q.get("id") === taskDecision.id) {
-      const open = computePending().some((e) => e.id === taskDecision.id);
-      return json({ id: taskDecision.id, kind: "options", status: open ? "open" : "done", options: taskDecision.options });
+    if (p === "/api/super/decision") {
+      const id = q.get("id"), pane = q.get("pane");
+      if (id === taskDecision.id) {
+        const open = computePending().some((e) => e.id === id);
+        return json({ id, kind: "options", status: open ? "open" : "done", options: taskDecision.options });
+      }
+      if (!id && pane && liveOf(pane).approval) return json({ kind: "dialog", pane, status: "open" });
+      return json({ error: "没有这个决策" }, 404);
     }
     if (p === "/api/super/task/remind" && method === "POST") {
       const f = taskFollowup[body.path];
