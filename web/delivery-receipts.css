@@ -37,14 +37,17 @@
 .event-delivery .delivery-receipt { margin-top: 2px; justify-content: flex-start; }
 
 .receipt-banner {
-  display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 8px 8px 8px 12px;
-  border-radius: calc(12px * var(--round)); background: var(--bg-2); border: var(--bw) solid var(--line);
-  font-size: var(--fs-meta); color: var(--t-secondary);
+  min-height: var(--chat-banner-height); margin-bottom: 6px;
+  background: var(--bg-2); border: var(--bw) solid var(--line);
 }
 .receipt-banner svg, .receipt-banner .btn { flex: none; }
-.receipt-banner svg { color: var(--t-icon); }
+.receipt-banner svg { width: 13px; height: 13px; color: var(--t-icon); }
+.receipt-banner > span { min-width: 0; line-height: 1.25; overflow-wrap: anywhere; }
 .receipt-banner b { color: var(--fg); font-weight: var(--fw-medium); }
-.receipt-banner .btn { margin-inline-start: auto; }
+.receipt-banner .btn.small {
+  height: calc(var(--chat-banner-height) - 2 * var(--bw));
+  margin-inline: auto -6px; padding-inline: 6px; font-size: inherit;
+}
 .receipt-dialog h3, .receipt-dialog .btn { display: flex; align-items: center; gap: 6px; }
 .receipt-dialog::backdrop { backdrop-filter: none; }
 .receipt-dialog .sheet-body { padding: 10px 20px 14px; }

@@ -1226,9 +1226,13 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 @keyframes super-jump-in { from { opacity: 0; transform: translate(-50%, 5px) scale(.94); } }
 @media (prefers-reduced-motion: reduce) { .super-jump { animation: none; transition: none; } }
 .pending-wrap { position: relative; margin-bottom: 6px; min-width: 0; }
+.pending-bar, .receipt-banner {
+  --chat-banner-height: 32px;
+  display: flex; align-items: center; min-width: 0; border-radius: calc(11px * var(--round));
+}
 .pending-bar {
-  display: flex; align-items: center; min-width: 0; height: 32px;
-  border: var(--bw) solid color-mix(in srgb, var(--attn) 28%, var(--line-2)); border-radius: calc(11px * var(--round));
+  height: var(--chat-banner-height);
+  border: var(--bw) solid color-mix(in srgb, var(--attn) 28%, var(--line-2));
   background: color-mix(in srgb, var(--attn) 6%, var(--bg)); box-shadow: var(--shadow-sm);
   overflow: hidden; transition: border-color .15s, background .15s;
 }
@@ -1253,9 +1257,12 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 .pending-pin-ico svg { width: 13px; height: 13px; stroke-width: calc(1.85 * var(--stroke)); }
 .pending-both-pin svg { width: 12px; height: 12px; stroke-width: calc(1.85 * var(--stroke)); margin-left: -2px; }
 .pending-pin-ico .pin-body, .pending-both-pin .pin-body { fill: color-mix(in srgb, currentColor 20%, transparent); }
+.pending-main, .receipt-banner {
+  gap: 6px; padding: 0 10px 0 11px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-secondary);
+}
 .pending-main {
-  flex: 1; min-width: 0; height: 100%; display: flex; align-items: center; gap: 6px;
-  padding: 0 10px 0 11px; border: 0; background: none; text-align: left; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-secondary);
+  flex: 1; min-width: 0; height: 100%; display: flex; align-items: center;
+  border: 0; background: none; text-align: left;
 }
 .pending-dot {
   width: 7px; height: 7px; border-radius: 50%; flex: none; background: var(--attn);
@@ -1296,8 +1303,8 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   outline: none; box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--attn) 40%, transparent);
 }
 @media (pointer: coarse) {
-  .pending-bar { height: 36px; border-radius: calc(12px * var(--round)); }
-  .pending-main { font-size: var(--fs-meta); padding: 0 10px 0 12px; }
+  .pending-bar, .receipt-banner { --chat-banner-height: 36px; border-radius: calc(12px * var(--round)); }
+  .pending-main, .receipt-banner { font-size: var(--fs-meta); padding: 0 10px 0 12px; }
   .pending-x { width: 36px; }
   .pending-list { max-height: min(196px, 38vh); }
   .pending-jump { padding: 10px 6px 10px 10px; font-size: calc(var(--fs-meta) + 0.5px); }
