@@ -419,12 +419,13 @@
       }
     };
     const openPalette = () => cfg && palette.open(layout.pickerHTML(cfg, cur, views.paletteActions()));
+    const askCollie = guard(review.openAssistant);
     const palette = window.collieWorkbenchTools.bindSearch(switcher, {
       enabled: () => !!cfg && !!$("#v-wb:not([hidden])"), open: openPalette,
-      ask: guard(review.openAssistant),
-      command(button) {
+      ask: askCollie,
+      command(button, query) {
         const { wbCommand, wbCommandAction } = button.dataset;
-        if (wbCommand === "ask") guard(review.openAssistant)();
+        if (wbCommand === "ask") askCollie(query);
         else if (wbCommand === "add") add.open();
         else if (wbCommand === "module" && !views.paletteAction(wbCommandAction)) toast("该动作已不可用", "attn");
       },
