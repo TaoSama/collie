@@ -859,6 +859,10 @@
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
   const workerBusy = (w) => !w.ended && ["working", "compacting", "starting", "waiting"].includes(workerStatus(w));
+  function activeWorkerSummary(active) {
+    const running = active.filter(workerBusy).length;
+    return running ? `${running} 个任务在跑` : active.length ? `派出 ${active.length} 个` : "";
+  }
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
   // nothing, so until there's a title use the folder it works in.
@@ -941,8 +945,7 @@
 
     const r = sup.router || {};
     const active = sup.workers.filter((w) => !w.ended);
-    const running = active.filter(workerBusy).length;
-    $("#nav-collie-sub").textContent = collieStatus(r.status) + (running ? ` · ${running} 个任务在跑` : active.length ? ` · 派出 ${active.length} 个` : "");
+    $("#nav-collie-sub").textContent = [collieStatus(r.status), activeWorkerSummary(active)].filter(Boolean).join(" · ");
     // The next time Collie set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = sup.follow;
@@ -1507,16 +1510,23 @@
     if (el._key === key) return;
     el._key = key;
     let model = r.model, effort = r.effort;
-    if ((!model || !effort) && r.kind) {
-      const info = await modelsFor(shortKind(r.kind), r.machine || "");
-      model ||= info.default || "";
-      effort ||= info.default_effort || "";
+    if (!model || !effort) {
+      if (r.alias) {
+        const alias = await aliasNamed(r.machine, r.alias);
+        const pinned = aliasRuns(alias);
+        model ||= pinned;
+        if (model === pinned) effort ||= alias.effort;
+      } else if (r.kind) {
+        const info = await modelsFor(shortKind(r.kind), r.machine || "");
+        model ||= info.default;
+        effort ||= info.default_effort;
+      }
     }
     if (el._key !== key) return;
     lastRouterModel = model || "";
     const parts = [];
-    if (model) parts.push(esc(modelName(model)) + (r.model ? "" : "（默认）"));
-    if (effort) parts.push("思考 " + esc(EFFORT_LABEL[effort] || effort) + (r.effort ? "" : "（默认）"));
+    if (model) parts.push(esc(modelName(model)) + (r.model || r.alias ? "" : "（默认）"));
+    if (effort) parts.push("思考 " + esc(EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : "（默认）"));
     el.innerHTML = parts.join(" · ");
     el.title = `Collie 自己用的模型${model ? "：" + model : ""}${effort ? "，思考强度 " + effort : ""}（自动化 → 设置 → Collie 自己）`;
     if (view === "collie") maybeRefreshHeaderStatus();
@@ -1527,6 +1537,10 @@
   const workerChatter = (e) => e.ref && e.ref !== ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
   // Messages waiting for Collie itself (an older hub only counts them all).
   const routerQueued = () => sup.queued_router ?? sup.queued;
+  function routerQueueSummary(active) {
+    const queued = routerQueued();
+    return sup.paused ? "已暂停投递" : queued > 0 ? `${queued} 条事件排队中` : activeWorkerSummary(active);
+  }
   // Messages you sent that the hub's stream hasn't shown yet.
   const pendingSays = [];
   // A message's key for runs of replies: its id, or a stand-in until it has one.
@@ -1682,6 +1696,7 @@
     cancelAnimationFrame(superScrollRAF);
     markProgrammaticScroll();
     sc.scrollTop += target.getBoundingClientRect().top - sc.getBoundingClientRect().top - 18;
+    markSuperRead();
     updateSuperJump();
   }
 
@@ -3068,7 +3083,8 @@
       if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="/icon.svg" alt=""></span><span class="wk-t">${esc(busy)}</span>`;
     }
     wk.hidden = !busy;
-    $("#router-queue").textContent = sup.paused ? "已暂停投递" : routerQueued() ? `${routerQueued()} 条事件排队中` : "";
+    const active = sup.workers.filter((w) => !w.ended);
+    $("#router-queue").textContent = routerQueueSummary(active);
     const cx = $("#router-ctx");
     const cxHTML = r.handover ? "正在交接记忆…" : r.alive && r.context ? ctxHTML(r.context, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
@@ -3077,7 +3093,6 @@
     renderRouterModel(r);
     $$('[data-act="pause"]').forEach((b) => b.textContent = sup.paused ? "恢复投递" : "暂停投递");
 
-    const active = sup.workers.filter((w) => !w.ended);
     if (view === "collie") renderTarget();
     const crewHTML = active.map((w) => {
       const pane = liveWorkerPane(w)?.pane_id;
@@ -3349,10 +3364,12 @@
           if (current()) {
             markProgrammaticScroll();
             sc.scrollTop = sc.scrollHeight;
-            markSuperRead();
           }
         }
-        if (current()) captureViewScroll("collie", null, navCur);
+        if (current()) {
+          if (stage !== "return") markSuperRead();
+          captureViewScroll("collie", null, navCur);
+        }
       } finally {
         superJumping = null;
         updateSuperJump();

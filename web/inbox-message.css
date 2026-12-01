@@ -501,6 +501,7 @@ button.lark-message-quote:hover { text-decoration: underline; }
 }
 .lark-message-receipt.read { color: var(--ok); }
 .lark-message-receipt .ico { width: 14px; height: 14px; }
+.conv-cbox:has(> .lark-inbox-quote) { overflow: hidden; }
 .lark-inbox-quote {
   display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 4px 8px;
   border-inline-start-color: var(--info); background: var(--bg-2);

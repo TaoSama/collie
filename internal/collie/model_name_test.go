@@ -73,3 +73,35 @@ assert.equal(s.disabled, false);
 console.log("MODEL_NAMES_OK");
 `, "MODEL_NAMES_OK")
 }
+
+func TestWebRouterModelUsesItsLauncherAlias(t *testing.T) {
+	runAppJS(t, `
+async function check() {
+  const kind = "antigravity", machine = "remote";
+  const { renderRouterModel, ctx } = loadApp("renderRouterModel", {
+    fetch: async (path) => {
+      const data = path === "/api/super/aliases" ? { machines: [
+        { id: "", aliases: [{ name: "agy-neon", model: "gemini-4-hydrogen" }] },
+        { id: machine, aliases: [{ name: "agy-neon", model: "gemini-4-neon", effort: "high" }] },
+      ] } : { models: [], default: "gemini-4-hydrogen", default_effort: "low" };
+      return { ok: true, headers: { get: () => null }, json: async () => data };
+    },
+  });
+  const label = {}, apply = {};
+  ctx.document.querySelector = (sel) => ({ "#router-model": label, "#router-apply": apply })[sel];
+  const router = { kind, machine, alias: "agy-neon" };
+  await renderRouterModel(router);
+  assert.equal(label.innerHTML, "Gemini 4 Neon · 思考 高");
+  await renderRouterModel({ ...router, effort: "medium" });
+  assert.equal(label.innerHTML, "Gemini 4 Neon · 思考 中");
+  await renderRouterModel({ ...router, model: "gemini-4-hydrogen", effort: "xhigh" });
+  assert.equal(label.innerHTML, "Gemini 4 Hydrogen · 思考 很高");
+  await renderRouterModel({ ...router, alias: "unreported" });
+  assert.equal(label.innerHTML, "");
+  await renderRouterModel({ kind, machine });
+  assert.equal(label.innerHTML, "Gemini 4 Hydrogen（默认） · 思考 低（默认）");
+  console.log("ROUTER_MODEL_OK");
+}
+check().catch((err) => { console.error(err); process.exitCode = 1; });
+`, "ROUTER_MODEL_OK")
+}

@@ -244,3 +244,21 @@ test("desktop falls back to compact text when items are absent", () => {
   assert.match(html, /hs-desktop">.*Quota 88%/);
   assert.match(html, /Reset 12:00/);
 });
+
+test("Router header prioritizes paused delivery, its queue, and active workers", () => {
+  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const summary = vm.runInNewContext(`
+    let sup;
+    const workerBusy = (w) => w.status === "working";
+    ${app.slice(app.indexOf("  function activeWorkerSummary("), app.indexOf("  const find = (id)"))}
+    ${app.slice(app.indexOf("  const routerQueued ="), app.indexOf("  const pendingSays ="))}
+    (state) => { sup = state; return routerQueueSummary(sup.workers.filter((w) => !w.ended)); };
+  `);
+  const working = { status: "working" }, idle = { status: "idle" }, ended = { ...working, ended: true };
+  assert.equal(summary({ paused: true, queued_router: 2, workers: [working, idle] }), "已暂停投递");
+  assert.equal(summary({ queued_router: 2, workers: [working, idle] }), "2 条事件排队中");
+  assert.equal(summary({ queued: 3, workers: [working] }), "3 条事件排队中");
+  assert.equal(summary({ queued_router: 0, queued: 3, workers: [working, idle, ended] }), "1 个任务在跑");
+  assert.equal(summary({ queued_router: 0, workers: [idle, idle, ended] }), "派出 2 个");
+  assert.equal(summary({ queued_router: 0, workers: [ended] }), "");
+});

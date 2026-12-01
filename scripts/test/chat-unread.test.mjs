@@ -36,32 +36,37 @@ test("read-position receipts cannot rewind the shared watermark", () => {
 });
 
 test("unread jump goes to the divider, then to latest and back after marking read", async () => {
-  let click, movedBy = 0;
+  let click, movedBy = 0, dividerTop = 402;
   const positions = [];
-  const sc = { scrollTop: 100, scrollHeight: 1600, clientHeight: 500, addEventListener() {}, getBoundingClientRect: () => ({ top: 50 }) };
+  let scrollTop = 100;
+  const sc = {
+    scrollHeight: 1600, clientHeight: 500, addEventListener() {}, getBoundingClientRect: () => ({ top: 50 }),
+    get scrollTop() { return scrollTop; },
+    set scrollTop(top) { scrollTop = Math.min(top, this.scrollHeight - this.clientHeight); },
+  };
   const elements = {
     "#super-thread": { parentElement: sc },
     "#super-jump": { addEventListener: (_, cb) => { click = cb; } },
-    "#super-unread-separator": { getBoundingClientRect: () => ({ top: 402 }) },
+    "#super-unread-separator": { getBoundingClientRect: () => ({ top: dividerTop }) },
   };
   const ctx = context({
     $: (selector) => elements[selector], snapshot, view: "collie", navCur: 0, jumpSeq: 0,
     superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpBack: null, superJumping: null,
-    activeCollieRestore: null, performance, cancelAnimationFrame() {}, addEventListener() {},
+    activeCollieRestore: null, viewScroller: () => sc, performance, cancelAnimationFrame() {}, addEventListener() {},
     updateSuperJump() {}, markProgrammaticScroll() {}, captureViewScroll() {}, replayClass() {},
     captureCollieAnchor: () => ({ anchorId: "e15", anchorOffset: 16 }),
     collieAnchorElement: () => true,
     collieAnchorTop: () => 436 + movedBy,
     matchMedia: () => ({ matches: true }),
-    async loadSuperReadAnchor(id) { assert.equal(id, "e15"); },
-    superMessage: (id) => id === "e15",
-    async scrollToAsync(_, top) { positions.push(top); sc.scrollTop = Math.min(top, 1100); },
+    async loadSuperReadAnchor(id) { assert.equal(id, dividerTop === 402 ? "e15" : "e50"); },
+    superMessage: (id) => id === "e15" || id === "e50",
+    async scrollToAsync(_, top) { positions.push(top); sc.scrollTop = top; },
     markRead: () => positions.push("read"),
   });
   vm.runInContext(`
     const superRead = window.collieChatUnread.create();
     superRead.receive(snapshot);
-    const markSuperRead = () => { superRead.seeLatest(); markRead(); };
+    const markSuperRead = () => { if (superAtBottom()) { superRead.seeLatest(); markRead(); } };
     ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck")}
@@ -74,6 +79,14 @@ test("unread jump goes to the divider, then to latest and back after marking rea
   await click();
   await click();
   assert.deepEqual(positions, [436, 1600, "read", 471, 1600, "read"]);
+
+  // The divider is already visible near the bottom. The first jump clamps
+  // to the end, so it must clear unread without requiring a second click.
+  vm.runInContext('superRead.receive({ ...snapshot, id: "e42", latest: "e50", first_unread: "e50", unread: 1 })', ctx);
+  dividerTop = 300;
+  await click();
+  assert.deepEqual(positions.slice(-2), [1334, "read"]);
+  assert.equal(vm.runInContext('superRead.reopen(); superRead.unread', ctx), 0);
 });
 
 test("main chat rejects stale returns and keeps the arrow direction until the animation finishes", () => {
