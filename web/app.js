@@ -1493,7 +1493,8 @@
   async function renderRouterModel(r) {
     const el = $("#router-model");
     lastRouter = r;
-    const key = [r.kind, r.model, r.effort, r.pending, r.machine, r.alias, modelGen].join("|");
+    $("#router-apply").hidden = !r.pending;
+    const key = [r.kind, r.model, r.effort, r.machine, r.alias, modelGen].join("|");
     if (el._key === key) return;
     el._key = key;
     let model = r.model, effort = r.effort;
@@ -1507,7 +1508,7 @@
     const parts = [];
     if (model) parts.push(esc(modelName(model)) + (r.model ? "" : "（默认）"));
     if (effort) parts.push("思考 " + esc(EFFORT_LABEL[effort] || effort) + (r.effort ? "" : "（默认）"));
-    el.innerHTML = parts.join(" · ") + (r.pending ? ` <button type="button" class="pending" data-act="router-restart" title="Collie 的模型设置改过了，点这里重启 Collie">重启后生效</button>` : "");
+    el.innerHTML = parts.join(" · ");
     el.title = `Collie 自己用的模型${model ? "：" + model : ""}${effort ? "，思考强度 " + effort : ""}（自动化 → 设置 → Collie 自己）`;
     if (view === "collie") maybeRefreshHeaderStatus();
   }
@@ -5936,7 +5937,7 @@
         <div id="alias-list" class="alias-list"><p class="muted alias-empty">正在读取各台电脑的 alias…</p></div>
       </section>
 
-      <div class="set-actions"><button type="button" class="btn small" data-act="router-restart">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
+      <div class="set-actions"><button type="button" class="btn small" data-act="router-restart-with-handover">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
     </form>`;
   }
 
@@ -13708,10 +13709,13 @@
         const p = routerPane();
         if (p) location.hash = "#/p/" + encodeURIComponent(p); else toast("Collie 还在休眠；发一条消息就会唤醒它");
       }
-      if (act === "router-restart") {
-        if (!(await ask({ title: "重启 Collie？", text: "它会读自己的记忆恢复上下文，排队的消息不会丢。", ok: "重启" }))) return;
-        await api("/api/super/router/restart", { method: "POST", body: {} });
-        toast("Collie 正在重启");
+      if (act === "router-restart" || act === "router-restart-with-handover") {
+        const handover = act === "router-restart-with-handover";
+        const text = handover ? "当前会话会先整理记忆，重启后应用已保存的启动设置。" : "它会读自己的记忆恢复上下文，排队的消息不会丢。";
+        if (!(await ask({ title: "重启 Collie？", text, ok: "重启" }))) return;
+        const path = handover ? "/api/super/router/restart-with-handover" : "/api/super/router/restart";
+        const result = await api(path, { method: "POST", body: {} });
+        toast(result.handover ? "已请求交接，完成后重启" : "Collie 正在重启");
       }
       if (act === "pause") {
         const cur = (await api("/api/super/settings")).settings;

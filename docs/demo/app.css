@@ -2125,8 +2125,8 @@ select.picked { display: none; }
 
 /* Collie's own model in its header; the composer's dispatch target */
 #router-model:empty { display: none; }
-#router-model .pending { all: unset; cursor: pointer; color: var(--attn); margin-left: 4px; }
-#router-model .pending:hover { text-decoration: underline; }
+#router-apply { all: unset; flex: none; white-space: nowrap; cursor: pointer; color: var(--attn); }
+#router-apply:is(:hover, :focus-visible) { text-decoration: underline; }
 .cbar-label { font-size: var(--fs-small); color: var(--t-meta); padding: 0 2px 0 4px; white-space: nowrap; cursor: default; }
 
 /* new timer: choose, don't type */

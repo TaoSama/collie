@@ -15,6 +15,7 @@ type routerSelection struct {
 	configured                          routerSelectionSettings
 	requestedAt                         time.Time
 	pane, session                       string
+	restart                             bool
 }
 
 type routerSelectionSettings struct {
@@ -38,21 +39,18 @@ type routerSwitchRequest struct {
 }
 
 func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
-	fail := func(status int, message string) {
-		writeJSON(w, status, map[string]string{"error": message})
-	}
 	var req routerSwitchRequest
 	if !decode(w, r, &req) {
 		return
 	}
 	kind := kinds[req.Kind]
 	if kind == "" || req.Machine == nil || !req.Confirm {
-		fail(http.StatusBadRequest, "请选择并确认新的 Agent")
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请选择并确认新的 Agent"})
 		return
 	}
 	if !modelNameRe.MatchString(req.Model) || !modelNameRe.MatchString(req.Effort) ||
 		(req.Alias != "" && !aliasNameRe.MatchString(req.Alias)) {
-		fail(http.StatusBadRequest, "启动选项无效")
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "启动选项无效"})
 		return
 	}
 
@@ -60,13 +58,33 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	target := sp.routerSelectionLocked(req)
 	sp.mu.Unlock()
-	ctx := r.Context()
+	s.requestRouterSwitch(w, r.Context(), target)
+}
+
+func (s *Server) superRestartWithHandover(w http.ResponseWriter, r *http.Request) {
+	sp := s.sup
+	sp.mu.Lock()
+	cfg := routerSettings(sp.st.Settings)
+	cfg.args = slices.Clone(cfg.args)
+	target := routerSelection{
+		Kind: cfg.kind, Machine: cfg.machine, Alias: cfg.alias,
+		source: sp.routerLaunchLocked(), configured: cfg, restart: true,
+	}
+	sp.mu.Unlock()
+	s.requestRouterSwitch(w, r.Context(), target)
+}
+
+func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context, target routerSelection) {
+	fail := func(status int, message string) {
+		writeJSON(w, status, map[string]string{"error": message})
+	}
+	sp := s.sup
 	if err := s.validateRouterSelection(ctx, target); err != nil {
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
 	list, answered, ok := sp.agentsListed(ctx)
-	if !ok || !answered[target.source.Machine] {
+	if !ok || !answered[target.source.Machine] || sp.routerCwd(target.source.Machine) == "" {
 		fail(http.StatusServiceUnavailable, "暂时无法确认 Collie 的运行状态，请先检查设备连接")
 		return
 	}
@@ -83,10 +101,10 @@ func (s *Server) superSwitchAgent(w http.ResponseWriter, r *http.Request) {
 	case alive && (a.Session == "" || (a.Status != "idle" && a.Status != "done") || !sp.routerAskedAt.IsZero()):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
 		return
-	case alive && kinds[a.Kind] == kind && sp.sameRouterSelectionLocked(target):
+	case alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target):
 		fail(http.StatusConflict, "Collie 已在使用这套启动选项")
 		return
-	case alive:
+	case alive || (target.restart && target.source.Machine != "" && target.source.Machine != target.Machine):
 		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
@@ -144,18 +162,24 @@ func (sp *Super) sameRouterSelectionLocked(target routerSelection) bool {
 }
 
 func (sp *Super) selectAgentLocked(target routerSelection) {
-	st := &sp.st.Settings
-	st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
-	st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args
-	st.aliasesOwnModels()
+	if !target.restart {
+		st := &sp.st.Settings
+		st.RouterKind, st.RouterMachine, st.RouterAlias = target.Kind, target.Machine, target.Alias
+		st.RouterModel, st.RouterEffort, st.RouterArgs = target.Model, target.Effort, target.Args
+		st.aliasesOwnModels()
+	}
 	sp.routerProblem = ""
 	sp.changed()
 }
 
 func (sp *Super) cancelAgentSwitchLocked(reason string) {
+	action := "未切换 Agent。"
+	if sp.routerSwitch.restart {
+		action = "未重启 Collie。"
+	}
 	sp.handover = nil
 	sp.routerSwitch = nil
-	sp.addEntryLocked("event", mainThread, fmt.Sprintf("未切换 Agent。%s", reason), "", "error")
+	sp.addEntryLocked("event", mainThread, action+reason, "", "error")
 }
 
 // expireAgentSwitchLocked covers both the wait for a free session and the

@@ -87,6 +87,16 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
+	// A stopped Router on the old computer still has memory to sync.
+	if target != nil && target.pane == "" && !alive && answered[target.source.Machine] {
+		sp.mu.Unlock()
+		if err := sp.moveRouter(ctx, *target); err != nil {
+			sp.mu.Lock()
+			sp.cancelAgentSwitchLocked(err.Error())
+			sp.mu.Unlock()
+		}
+		return
+	}
 	if !alive || sp.dream != nil {
 		if !alive && target != nil && answered[sp.routerOnLocked()] {
 			sp.cancelAgentSwitchLocked("原会话已退出，请检查设备后再试。")
@@ -163,40 +173,40 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 	if target != nil {
 		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), "The human changed the agent launch settings. Collie will start a new session", 1)
 	}
-	// Reserve the handover before prompting, after rechecking the source settings.
-	if target != nil {
-		sp.mu.Lock()
-		if sp.routerSwitch != target {
-			sp.mu.Unlock()
-			return
-		}
-		if !sp.routerSwitchSourceLocked(*target) {
-			sp.cancelAgentSwitchLocked("启动设置已变更，请重新选择 Agent。")
-			sp.mu.Unlock()
-			return
-		}
-		sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine, target: target, completion: a.CompletionSeq}
-		sp.changed()
+	// Reserve the handover before prompting, in case a restart is requested
+	// while this tick is reading the session's context.
+	sp.mu.Lock()
+	if sp.routerSwitch != target {
 		sp.mu.Unlock()
+		return
 	}
+	if target != nil && !sp.routerSwitchSourceLocked(*target) {
+		sp.cancelAgentSwitchLocked("启动设置已变更，请重试。")
+		sp.mu.Unlock()
+		return
+	}
+	sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine, target: target, completion: a.CompletionSeq}
+	sp.changed()
+	sp.mu.Unlock()
 	if err := sp.writeRouterFiles(); err != nil {
 		log.Printf("router files: %v", err)
 	}
 	if err := sp.s.herdr.Prompt(ctx, a.Pane, prompt); err != nil {
 		log.Printf("handover prompt: %v", err)
+		sp.mu.Lock()
 		if target != nil {
-			sp.mu.Lock()
 			sp.cancelAgentSwitchLocked("无法把交接请求送到原会话，请查看终端后重试。")
-			sp.mu.Unlock()
+		} else {
+			sp.handover = nil
 		}
+		sp.mu.Unlock()
 		return
 	}
 	sp.mu.Lock()
-	if target == nil {
-		sp.handover = &handover{at: time.Now(), kind: kind, session: a.Session, pct: u.Pct(), machine: machine}
-	}
 	msg := fmt.Sprintf("Collie 的上下文用了 %d%%，正在把要记住的事写进记忆，马上换一个新会话", u.Pct())
-	if target != nil {
+	if target != nil && target.restart {
+		msg = "Collie 正在写入记忆，交接后重启"
+	} else if target != nil {
 		msg = "Collie 正在写入记忆，交接后切换到 " + agentNames[kinds[target.Kind]]
 		if target.Alias != "" {
 			msg += " · " + target.Alias
@@ -212,7 +222,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 		Title: "Collie · 交接前的会话（" + h.at.Format("01-02 15:04") + "）",
 	}
 	if h.target != nil {
-		if err := sp.moveRouter(ctx, h); err != nil {
+		if err := sp.moveRouter(ctx, *h.target); err != nil {
 			sp.mu.Lock()
 			sp.cancelAgentSwitchLocked(err.Error())
 			sp.mu.Unlock()
@@ -231,35 +241,38 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 
 // moveRouter pulls the old session's memory before closing its pane. The
 // regular launch path syncs that memory to the selected computer.
-func (sp *Super) moveRouter(ctx context.Context, h *handover) error {
-	target := *h.target
+func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
+	machine := target.source.Machine
 	if err := sp.s.validateRouterSelection(ctx, target); err != nil {
 		return err
 	}
-	if h.machine != "" {
+	if machine != "" {
 		// Hold the mirror lock until the old pane is closed and the new
 		// location is recorded, so a trailing sync cannot race the move.
 		sp.rsync.run.Lock()
 		defer sp.rsync.run.Unlock()
-		if err := sp.syncRouterWith(ctx, h.machine); err != nil {
+		if err := sp.syncRouterWith(ctx, machine); err != nil {
 			return fmt.Errorf("无法同步原会话的记忆：%w", err)
 		}
 	}
-	pane, err := sp.s.herdr.Pane(ctx, target.pane)
-	if err != nil {
-		return fmt.Errorf("无法找到原会话：%w", err)
-	}
-	if pane.WorkspaceID == "" || machineOf(pane.WorkspaceID) != h.machine {
-		return errors.New("无法确认原会话的工作区")
-	}
-	sp.mu.Lock()
-	unchanged := sp.routerSwitchSourceLocked(target)
-	sp.mu.Unlock()
-	if !unchanged {
-		return errors.New("运行电脑的设置刚改过，请重新选择 Agent")
-	}
-	if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": pane.WorkspaceID}, nil); err != nil {
-		return fmt.Errorf("无法关闭原会话：%w", err)
+	if target.pane != "" {
+		pane, err := sp.s.herdr.Pane(ctx, target.pane)
+		if err != nil {
+			return fmt.Errorf("无法找到原会话：%w", err)
+		}
+		workspace := pane.WorkspaceID
+		if workspace == "" || machineOf(workspace) != machine {
+			return errors.New("无法确认原会话的工作区")
+		}
+		sp.mu.Lock()
+		unchanged := sp.routerSwitchSourceLocked(target)
+		sp.mu.Unlock()
+		if !unchanged {
+			return errors.New("启动设置已变更，请重试")
+		}
+		if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": workspace}, nil); err != nil {
+			return fmt.Errorf("无法关闭原会话：%w", err)
+		}
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

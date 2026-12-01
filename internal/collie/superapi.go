@@ -63,6 +63,7 @@ func (s *Server) superRoutes(mux *http.ServeMux) {
 	api("POST /api/super/memory/delete", s.superDeleteMemory)
 	api("POST /api/super/dream", s.superDream)
 	api("POST /api/super/router/restart", s.superRestartRouter)
+	api("POST /api/super/router/restart-with-handover", s.superRestartWithHandover)
 	api("POST /api/super/router/switch-agent", s.superSwitchAgent)
 	mux.HandleFunc("POST /hooks/{source}", s.webhook)
 	mux.HandleFunc("POST /hooks/managed/github/{instance}", s.managedGitHubWebhook)
