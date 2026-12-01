@@ -9,6 +9,7 @@ const ctx = { window: {} };
 vm.runInNewContext(readFileSync(new URL("../../web/tasks.js", import.meta.url), "utf8"), ctx);
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const css = readFileSync(new URL("../../web/app.css", import.meta.url), "utf8");
 
 function appSection(start, end) {
   const first = app.indexOf(start);
@@ -16,6 +17,19 @@ function appSection(start, end) {
   assert.ok(first >= 0 && last > first, `missing section: ${start}`);
   return app.slice(first, last);
 }
+
+test("the pane-closed banner does not position stopped worker dots", () => {
+  assert.doesNotMatch(css, /(?:^|[{},])\s*\.gone\s*(?=[,{])/);
+  assert.match(css, /#gone\s*\{[^}]*\bposition:\s*absolute\b/);
+});
+
+test("memory card edit and delete buttons wrap as a group", () => {
+  const memory = appSection("  function memoryHTML(", '        <form class="mem-edit"');
+  assert.match(memory, /<div class="mem-actions">\s*<button\b[^>]*\bdata-act="mem-edit"[^>]*>[^<]*<\/button>\s*<button\b[^>]*\bdata-act="mem-del"[^>]*>[^<]*<\/button>\s*<\/div>/);
+  const actions = css.match(/\.mem-actions\s*\{([^}]*)\}/)?.[1] ?? "";
+  assert.match(actions, /\bdisplay:\s*flex\b/);
+  assert.doesNotMatch(actions, /\bflex-wrap:\s*wrap/);
+});
 
 test("a bare slug heading takes its title from the goal, without the ids", () => {
   const t = parse("tasks/deliver-check.md", "# deliver-check\n目标：「消息停在输入框没提交」误报（#t4109 实际已送达）→ 以 agent 记录确认送达+重试（t4116）。worker deliver-check。\n- 下一步：根因回来告诉人，合 main 排队发版。");
