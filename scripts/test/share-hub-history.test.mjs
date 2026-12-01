@@ -1,9 +1,9 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
-import { readFileSync } from "node:fs";
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 function section(start, end) {
   const i = app.indexOf(start), j = app.indexOf(end, i + start.length);
   assert.ok(i >= 0 && j > i, start);

@@ -1,10 +1,11 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const historyModule = readFileSync(new URL("../../web/inbox-history.js", import.meta.url), "utf8");
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const section = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
 
 function fixture(ids = ["one", "two"]) {

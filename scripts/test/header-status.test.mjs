@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 // web/header_status.js: generic header status slot rendering & safety.
 // node --test scripts/test/*.test.mjs
 import { test } from "node:test";
@@ -246,7 +247,7 @@ test("desktop falls back to compact text when items are absent", () => {
 });
 
 test("Router header prioritizes paused delivery, its queue, and active workers", () => {
-  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const app = readAppSource();
   const summary = vm.runInNewContext(`
     let sup;
     const workerBusy = (w) => w.status === "working";

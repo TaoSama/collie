@@ -20,7 +20,9 @@ mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; 
 done
 cp scripts/demo/github.svg scripts/demo/github.LICENSE "$out/ext-icons/"
 # Use paths relative to the demo directory when serving it on GitHub Pages.
-sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' web/app.js > "$out/app.js"
+for file in web/app.js web/app-*.js; do
+  sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' "$file" > "$out/${file##*/}"
+done
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
     -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \

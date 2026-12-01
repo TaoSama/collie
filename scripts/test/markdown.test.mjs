@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
@@ -192,7 +193,7 @@ test("app inbox routes accept other extensions without expanding Markdown or rem
 });
 
 test("Today reaches the exact extension conversation when its ID contains reserved characters", () => {
-  const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const source = readAppSource();
   const start = source.indexOf("  function workbenchInboxAttention(");
   const end = source.indexOf("  function workbenchAgenda(", start);
   assert.ok(start >= 0 && end > start);

@@ -254,7 +254,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.argv[1];
-const appSrc = fs.readFileSync(path.join(root, "web/app.js"), "utf8");
+const { readAppSource } = require(path.join(root, "scripts/test/app-source.cjs"));
+const appSrc = readAppSource();
 
 function loadApp(expose, extra = {}) {
   const noop = () => {};

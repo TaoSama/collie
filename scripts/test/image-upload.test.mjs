@@ -1,9 +1,9 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const source = app.slice(app.indexOf("  const SHRINK_TYPES"), app.indexOf("  function bindFiles("));
 
 function image(type, size, animated = false) {

@@ -6,8 +6,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 )
@@ -22,25 +24,20 @@ var webBuildOnce struct {
 	v string
 }
 
-// shellFiles are what a launch needs before it can draw anything. The
-// service worker keeps them, so an installed app starts without the network.
-var shellFiles = []string{
-	"/", "/icon.svg", "/icon-512.png", "/manifest.webmanifest",
-	"/vendor/xterm.css", "/vendor/katex/katex.min.css",
-	"/archive-delete.css", "/archive-delete.js",
-	"/app.css", "/app-layout.css", "/app-task-panel.css", "/app-terminal.css",
-	"/app-messages.css", "/app-decisions-search.css", "/app-composer.css", "/app-automation.css",
-	"/app-dialogs.css", "/app-reader.css", "/app-responsive.css", "/app-pickers.css",
-	"/app-memory.css", "/app-settings.css", "/app-session-states.css", "/app-devices.css",
-	"/app-inbox-list.css", "/app-inbox-detail.css", "/app-extensions.css", "/app-header-status.css",
-	"/app-compact-layout.css", "/app-extension-status.css", "/app-inbox-filter.css", "/app-router.css",
-	"/diagnostics.css", "/machine-disk.css", "/delivery-receipts.css", "/media.css", "/file-quotes.css", "/rich-text.css", "/inbox-message.css", "/inbox-group-receipts.css", "/inbox-github.css", "/workbench.css", "/workbench-view.css", "/workbench-today.css", "/workbench-triage.css", "/workbench-tools.css", "/workbench-messages.css", "/icons.css", "/skins.css", "/share.css",
-	"/vendor/katex/katex.min.js",
-	"/imgedit.js", "/icons.js", "/threads.js", "/tasks.js", "/task-delivery.js", "/machines.js", "/diagnostics.js", "/machine-disk.js", "/ext.js", "/lark-bot-settings.js",
-	"/header_status.js", "/wheel.js", "/screencache.js", "/workbench.js", "/workbench-shell.js", "/workbench-views.js", "/workbench-today.js", "/workbench-triage.js", "/workbench-add.js", "/workbench-text.js", "/workbench-readouts.js", "/workbench-tools.js", "/workbench-messages.js", "/rich-content.js", "/markdown.js", "/rich-text.js",
-	"/inbox-message.js", "/inbox-group-receipts.js", "/inbox-lark.js", "/inbox-list.js", "/inbox-filters.js", "/inbox-history.js", "/inbox-read-progress.js", "/inbox-github.js", "/highlight.js", "/chat-unread.js", "/delivery-receipts.js", "/html-selection.js", "/image-zoom.js", "/file-quotes.js", "/share-storage.js", "/share.js", "/app.js",
-	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js", "/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
-	"/workbench-today-data.js", "/workbench-today-status.js", "/workbench-today-status.css",
+// These on-demand assets are kept alongside the page's linked startup files.
+var deferredShellFiles = []string{
+	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js",
+	"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
+}
+
+var localShellRef = regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\s(?:src|href)\s*=\s*["'](/[^/"'?#][^"'?#]*)(?:[?#][^"']*)?["']`)
+
+func shellFiles(page []byte) []string {
+	files := []string{"/"}
+	for _, match := range localShellRef.FindAllSubmatch(page, -1) {
+		files = append(files, string(match[1]))
+	}
+	return append(files, deferredShellFiles...)
 }
 
 // xterm loads on the first visit to a terminal. The worker caches vendor
@@ -50,8 +47,13 @@ const xtermScript = "/vendor/xterm.js"
 // webBuild fingerprints the web app's files, the service worker's included.
 func (s *Server) webBuild() string {
 	webBuildOnce.Do(func() {
+		page, err := fs.ReadFile(s.web, "index.html")
+		if err != nil {
+			log.Printf("fingerprinting web shell: %v", err)
+			return
+		}
 		h := sha256.New()
-		for _, p := range append([]string{"/sw.js", "/html-viewer.html", xtermScript}, shellFiles...) {
+		for _, p := range append([]string{"/sw.js", "/html-viewer.html", xtermScript}, shellFiles(page)...) {
 			if p == "/" {
 				p = "/index.html"
 			}
@@ -121,7 +123,12 @@ func (s *Server) serviceWorker(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	list, err := json.Marshal(shellFiles)
+	page, err := fs.ReadFile(s.web, "index.html")
+	if err != nil {
+		http.Error(w, err.Error(), 500)
+		return
+	}
+	list, err := json.Marshal(shellFiles(page))
 	if err != nil {
 		http.Error(w, err.Error(), 500)
 		return

@@ -1,9 +1,9 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const drawThreadAt = app.indexOf("  function drawThread(");
 const drawFallbackAt = app.indexOf("\n  function drawFallback(", drawThreadAt);
 assert.ok(drawThreadAt >= 0 && drawFallbackAt > drawThreadAt);

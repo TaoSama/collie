@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -7,7 +8,7 @@ const shareStorage = readFileSync(new URL("../../web/share-storage.js", import.m
 const share = readFileSync(new URL("../../web/share.js", import.meta.url), "utf8");
 const draftKey = (form, pane, machine) => JSON.stringify([form, pane, machine]);
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 function section(start, end) {
   const first = app.indexOf(start);
   const last = app.indexOf(end, first);

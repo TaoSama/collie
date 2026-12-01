@@ -1,9 +1,10 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const start = app.indexOf("  // ───────────────────────────── fullscreen image lightbox");
 const end = app.indexOf('  document.addEventListener("click", (e) => {\n    const copy = e.target.closest(".md-code-copy");', start);
 assert.ok(start >= 0 && end > start, "lightbox section");

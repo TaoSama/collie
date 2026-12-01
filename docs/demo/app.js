@@ -1,148 +1,10 @@
-/* Collie — web console + super-agent for herdr. No build step, no framework. */
-(() => {
+collieApp.register(function* (shared) {
   "use strict";
-
-  const $ = (s, el = document) => el.querySelector(s);
-  const $$ = (s, el = document) => [...el.querySelectorAll(s)];
-  const store = {
-    get(k, d) { try { const v = localStorage.getItem("collie." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
-    set(k, v) { try { localStorage.setItem("collie." + k, JSON.stringify(v)); } catch {} },
-    del(k) { try { localStorage.removeItem("collie." + k); } catch {} },
-  };
-  const DRAFT_CHANGE = "compose-change";
-  const draftChannel = window.BroadcastChannel ? new BroadcastChannel("collie-drafts") : null;
-  function onDraftChange(listener) {
-    if (draftChannel) draftChannel.addEventListener("message", (e) => listener(e.data));
-    else addEventListener("storage", (e) => {
-      if (e.key === "collie." + DRAFT_CHANGE && e.newValue) listener(JSON.parse(e.newValue));
-    });
-  }
-  function notifyDraftChange(key, indexOnly = false) {
-    const change = { key, indexOnly };
-    if (draftChannel) draftChannel.postMessage(change);
-    else store.set(DRAFT_CHANGE, { ...change, id: draftStorage.newID() });
-  }
-  // One column: phones, including a phone held sideways (too short for two).
-  // The same queries guard the phone layout in app.css.
-  const narrowMQ = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
-  const shortMQ = matchMedia("(max-height: 500px) and (pointer: coarse)");
-  const narrow = () => narrowMQ.matches;
-  // Wide enough for panels beside the conversation, not over it (app.css).
-  const wideMQ = matchMedia("(min-width: 1001px)");
-  // A touch screen with no hover: a phone or tablet, where Enter in a message
-  // box makes a new line and the send button sends.
-  const touchMQ = matchMedia("(hover: none) and (pointer: coarse)");
-  const AGENT_LABEL = { claude: "Claude Code", codex: "Codex", agy: "Antigravity" };
-  // "上下文 12% · 120k / 1000k": how full a session's context window is. A
-  // phone header drops the token counts (.ctx-n), the narrowest the label too.
-  const fmtTokens = (n) => Math.round(n / 1000) + "k";
-  const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
-  // An Enter or Escape that belongs to the input method, not the page.
-  const composing = (e) => e.isComposing || e.keyCode === 229;
-  const { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs } = window.collieMarkdown;
-  const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const normMsg = (t) => String(t || "").replace(/\s+/g, " ").trim();
-  // Start a one-shot animation class again, even if it is still on.
-  const replayClass = (el, cls) => { el.classList.remove(cls); void el.offsetWidth; el.classList.add(cls); };
-  const tilde = (p) => (p || "").replace(/^\/Users\/[^/]+|^\/home\/[^/]+/, "~");
-  // Built once: toLocale*String with options makes a formatter per call.
-  const HHMM = new Intl.DateTimeFormat([], { hour: "2-digit", minute: "2-digit" });
-  const FULL_TIME = new Intl.DateTimeFormat([], { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const MONTH_DAY = new Intl.DateTimeFormat([], { month: "numeric", day: "numeric" });
-  const hhmm = (t) => { const d = new Date(t); return isNaN(d) ? "" : HHMM.format(d); };
-  const calendarDate = (d, now) =>
-    (d.getFullYear() === now.getFullYear() ? "" : d.getFullYear() + "年") + `${d.getMonth() + 1}月${d.getDate()}日`;
-  // 21:52 today, 昨天 18:30, 11月18日 18:30 before that.
-  const sepTime = (t) => {
-    const d = new Date(t), now = new Date(), y = new Date(now);
-    if (isNaN(d)) return "";
-    y.setDate(y.getDate() - 1);
-    if (d.toDateString() === now.toDateString()) return hhmm(t);
-    const label = d.getFullYear() === now.getFullYear() && d.toDateString() === y.toDateString() ? "昨天" : calendarDate(d, now);
-    return label + " " + hhmm(t);
-  };
-  const fullTime = (t) => { const d = new Date(t); return isNaN(d) ? "" : FULL_TIME.format(d); };
-  const when = (t) => {
-    const d = new Date(t); if (isNaN(d)) return "";
-    const today = new Date().toDateString() === d.toDateString();
-    return today ? hhmm(t) : MONTH_DAY.format(d) + " " + hhmm(t);
+  yield {
+    get fleetUp() { return fleetUp; }, set fleetUp(value) { fleetUp = value; },
+    get draftStorage() { return draftStorage; },
   };
 
-  // ───────────────────────────── icons & labels
-  // Claude and Codex show their makers' marks, unchanged, only to say which
-  // agent a row is; the marks stay their owners' trademarks. Claude: Simple
-  // Icons `claude.svg` (CC0 for the file) in Anthropic's coral. Codex: the
-  // OpenAI Blossom, openai/openai-cookbook `chatgpt-blossom-black.svg`, drawn
-  // in the text color so it dims with the row like the line icons.
-  // Antigravity: the mark from antigravity.google `favicon.svg` without its
-  // backdrop circle, as an image so its masks and filters keep their own ids.
-  const GLYPHS = {
-    claude: '<svg viewBox="0 0 24 24"><path fill="#D97757" stroke="none" d="m4.7144 15.9555 4.7174-2.6471.079-.2307-.079-.1275h-.2307l-.7893-.0486-2.6956-.0729-2.3375-.0971-2.2646-.1214-.5707-.1215-.5343-.7042.0546-.3522.4797-.3218.686.0608 1.5179.1032 2.2767.1578 1.6514.0972 2.4468.255h.3886l.0546-.1579-.1336-.0971-.1032-.0972L6.973 9.8356l-2.55-1.6879-1.3356-.9714-.7225-.4918-.3643-.4614-.1578-1.0078.6557-.7225.8803.0607.2246.0607.8925.686 1.9064 1.4754 2.4893 1.8336.3643.3035.1457-.1032.0182-.0728-.164-.2733-1.3539-2.4467-1.445-2.4893-.6435-1.032-.17-.6194c-.0607-.255-.1032-.4674-.1032-.7285L6.287.1335 6.6997 0l.9957.1336.419.3642.6192 1.4147 1.0018 2.2282 1.5543 3.0296.4553.8985.2429.8318.091.255h.1579v-.1457l.1275-1.706.2368-2.0947.2307-2.6957.0789-.7589.3764-.9107.7468-.4918.5828.2793.4797.686-.0668.4433-.2853 1.8517-.5586 2.9021-.3643 1.9429h.2125l.2429-.2429.9835-1.3053 1.6514-2.0643.7286-.8196.85-.9046.5464-.4311h1.0321l.759 1.1293-.34 1.1657-1.0625 1.3478-.8804 1.1414-1.2628 1.7-.7893 1.36.0729.1093.1882-.0183 2.8535-.607 1.5421-.2794 1.8396-.3157.8318.3886.091.3946-.3278.8075-1.967.4857-2.3072.4614-3.4364.8136-.0425.0304.0486.0607 1.5482.1457.6618.0364h1.621l3.0175.2247.7892.522.4736.6376-.079.4857-1.2142.6193-1.6393-.3886-3.825-.9107-1.3113-.3279h-.1822v.1093l1.0929 1.0686 2.0035 1.8092 2.5075 2.3314.1275.5768-.3218.4554-.34-.0486-2.2039-1.6575-.85-.7468-1.9246-1.621h-.1275v.17l.4432.6496 2.3436 3.5214.1214 1.0807-.17.3521-.6071.2125-.6679-.1214-1.3721-1.9246L14.38 17.959l-1.1414-1.9428-.1397.079-.674 7.2552-.3156.3703-.7286.2793-.6071-.4614-.3218-.7468.3218-1.4753.3886-1.9246.3157-1.53.2853-1.9004.17-.6314-.0121-.0425-.1397.0182-1.4328 1.9672-2.1796 2.9446-1.7243 1.8456-.4128.164-.7164-.3704.0667-.6618.4008-.5889 2.386-3.0357 1.4389-1.882.929-1.0868-.0062-.1579h-.0546l-6.3385 4.1164-1.1293.1457-.4857-.4554.0608-.7467.2307-.2429 1.9064-1.3114Z"/></svg>',
-    codex: '<svg viewBox="179 179 358 358"><path fill="currentColor" stroke="none" d="M508.749 317.399C516.777 287.314 508.991 253.884 485.389 230.282C461.788 206.681 428.36 198.895 398.273 206.923C376.231 184.928 343.39 174.956 311.148 183.596C278.906 192.234 255.45 217.292 247.36 247.361C217.291 255.451 192.233 278.91 183.595 311.149C174.957 343.391 184.927 376.232 206.924 398.274C198.896 428.359 206.683 461.789 230.284 485.391C253.885 508.992 287.313 516.779 317.401 508.75C339.442 530.745 372.286 540.717 404.525 532.079C436.767 523.441 460.223 498.384 468.313 468.315C498.383 460.224 523.44 436.766 532.078 404.526C540.716 372.285 530.747 339.443 508.749 317.402V317.399ZM470.899 244.776C486.892 260.77 493.488 282.601 490.687 303.412L415.577 260.046C412.411 258.218 408.509 258.218 405.345 260.046L317.401 310.82V277.526C317.401 275.191 318.652 273.005 320.676 271.837L387.644 233.174C414.178 218.353 448.346 222.223 470.901 244.776H470.899ZM357.837 311.144L398.275 334.491V381.185L357.837 404.532L317.398 381.185V334.491L357.837 311.144ZM264.776 269.693C265.207 239.305 285.644 211.649 316.453 203.393C338.3 197.54 360.505 202.744 377.127 215.573L302.014 258.937C298.848 260.764 296.898 264.144 296.898 267.798V369.346L268.065 352.699C266.043 351.531 264.776 349.353 264.776 347.017V269.691V269.693ZM203.391 316.454C209.244 294.608 224.854 277.978 244.276 269.999V356.73C244.276 360.384 246.226 363.763 249.392 365.591L337.337 416.365L308.503 433.013C306.481 434.181 303.961 434.188 301.939 433.02L234.971 394.357C208.868 378.789 195.138 347.261 203.391 316.454ZM244.775 470.9C228.781 454.906 222.186 433.075 224.986 412.264L300.096 455.63C303.263 457.457 307.164 457.457 310.328 455.63L398.273 404.856V438.149C398.273 440.485 397.022 442.671 394.997 443.839L328.029 482.502C301.495 497.322 267.327 493.452 244.772 470.9H244.775ZM450.897 445.982C450.466 476.371 430.029 504.027 399.22 512.283C377.373 518.136 355.168 512.932 338.547 500.102L413.659 456.738C416.826 454.911 418.775 451.532 418.775 447.877V346.329L447.609 362.977C449.631 364.145 450.897 366.323 450.897 368.659V445.985V445.982ZM512.282 399.221C506.429 421.068 490.819 437.697 471.397 445.676V358.946C471.397 355.292 469.448 351.912 466.281 350.085L378.336 299.311L407.17 282.663C409.192 281.495 411.712 281.487 413.734 282.655L480.702 321.318C506.805 336.887 520.536 368.415 512.282 399.221Z"/></svg>',
-    agy: '<svg viewBox="0 0 24 24"><image href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjExLjUgMTMuMiA4OCA4OCIgZmlsbD0ibm9uZSI+PGc+PHBhdGggZD0iTTg5LjY5OTIgOTMuNjk1Qzk0LjM2NTkgOTcuMTk1IDEwMS4zNjYgOTQuODYxNyA5NC45NDkyIDg4LjQ0NUM3NS42OTkyIDY5Ljc3ODMgNzkuNzgyNSAxOC40NDUgNTUuODY1OSAxOC40NDVDMzEuOTQ5MiAxOC40NDUgMzYuMDMyNSA2OS43NzgzIDE2Ljc4MjUgODguNDQ1QzkuNzgyNTEgOTUuNDQ1IDE3LjM2NTggOTcuMTk1IDIyLjAzMjUgOTMuNjk1QzQwLjExNTkgODEuNDQ1IDM4Ljk0OTIgNTkuODYxNyA1NS44NjU5IDU5Ljg2MTdDNzIuNzgyNSA1OS44NjE3IDcxLjYxNTkgODEuNDQ1IDg5LjY5OTIgOTMuNjk1WiIgZmlsbD0iIzMxODZGRiIvPjxtYXNrIGlkPSJhZ19mYXZfbSIgc3R5bGU9Im1hc2stdHlwZTphbHBoYSIgbWFza1VuaXRzPSJ1c2VyU3BhY2VPblVzZSIgeD0iMTMiIHk9IjE4IiB3aWR0aD0iODUiIGhlaWdodD0iNzgiPjxwYXRoIGQ9Ik04OS42OTkyIDkzLjY5NUM5NC4zNjU5IDk3LjE5NSAxMDEuMzY2IDk0Ljg2MTcgOTQuOTQ5MiA4OC40NDVDNzUuNjk5MiA2OS43NzgzIDc5Ljc4MjUgMTguNDQ1IDU1Ljg2NTkgMTguNDQ1QzMxLjk0OTIgMTguNDQ1IDM2LjAzMjUgNjkuNzc4MyAxNi43ODI1IDg4LjQ0NUM5Ljc4MjUxIDk1LjQ0NSAxNy4zNjU4IDk3LjE5NSAyMi4wMzI1IDkzLjY5NUM0MC4xMTU5IDgxLjQ0NSAzOC45NDkyIDU5Ljg2MTcgNTUuODY1OSA1OS44NjE3QzcyLjc4MjUgNTkuODYxNyA3MS42MTU5IDgxLjQ0NSA4OS42OTkyIDkzLjY5NVoiIGZpbGw9ImJsYWNrIi8+PC9tYXNrPjxnIG1hc2s9InVybCgjYWdfZmF2X20pIj48ZyBmaWx0ZXI9InVybCgjYWdfZmF2X2YwKSI+PGVsbGlwc2UgY3g9IjIyLjc4NzMiIGN5PSIyNi44MDk4IiByeD0iMjIuNzg3MyIgcnk9IjI2LjgwOTgiIHRyYW5zZm9ybT0ibWF0cml4KC0wLjExMjc4NCAwLjk5MzYyIC0wLjk5MzYyIC0wLjExMjc4MSA2Ni4yNDczIC0xNS41MzQ0KSIgZmlsbD0iI0ZGRTQzMiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjYWdfZmF2X2YxKSI+PGVsbGlwc2UgY3g9Ijk2LjQ5MSIgY3k9IjM1LjEyMzEiIHJ4PSIyOS41MDA3IiByeT0iMzAuMTQ5MiIgdHJhbnNmb3JtPSJyb3RhdGUoNzYuOTI0MyA5Ni40OTEgMzUuMTIzMSkiIGZpbGw9IiNGQzQxM0QiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2FnX2Zhdl9mMikiPjxlbGxpcHNlIGN4PSI5LjAyOTg4IiBjeT0iNDEuNjY0NyIgcng9IjMwLjgzMiIgcnk9IjM5Ljk0MTciIHRyYW5zZm9ybT0icm90YXRlKDc0LjEyNTcgOS4wMjk4OCA0MS42NjQ3KSIgZmlsbD0iIzAwQjk1QyIvPjwvZz48ZyBmaWx0ZXI9InVybCgjYWdfZmF2X2YzKSI+PGVsbGlwc2UgY3g9IjExLjIyMTIiIGN5PSI0Mi44OTE1IiByeD0iMzAuMjIiIHJ5PSIzMy4yNjk1IiB0cmFuc2Zvcm09InJvdGF0ZSg0NS42MDY1IDExLjIyMTIgNDIuODkxNSkiIGZpbGw9IiMwMEI5NUMiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2FnX2Zhdl9mNCkiPjxlbGxpcHNlIGN4PSI3NS43NTQ2IiBjeT0iMTA0LjgyMiIgcng9IjI5LjAxNzciIHJ5PSIyNy45NDMiIHRyYW5zZm9ybT0icm90YXRlKDc2LjkyNDMgNzUuNzU0NiAxMDQuODIyKSIgZmlsbD0iIzMxODZGRiIvPjwvZz48ZyBmaWx0ZXI9InVybCgjYWdfZmF2X2Y1KSI+PGVsbGlwc2UgY3g9IjMzLjU2NjEiIGN5PSIzNS40MDQzIiByeD0iMzMuNTY2MSIgcnk9IjM1LjQwNDMiIHRyYW5zZm9ybT0ibWF0cml4KC0wLjQwOTUzOSAwLjkxMjI5MyAtMC45MTIyOTQgLTAuNDA5NTM3IDEwMS4yNSAtMTUuMTY3NCkiIGZpbGw9IiNGQkJDMDQiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2FnX2Zhdl9mNikiPjxwYXRoIGQ9Ik0yLjU2ODAyIDE0OS42OTVDLTE1LjgxMTYgMTQyLjQ4IDE1LjU5ODcgODMuMTE2MyAyMy40MDkzIDYzLjIyMDNDMzEuMjIgNDMuMzI0NCA1Mi40NTE0IDMzLjA0NDcgNzAuODMxIDQwLjI2Qzg5LjIxMDcgNDcuNDc1MyAxMTAuOTk2IDg3LjIxNjIgMTAzLjE4NSAxMDcuMTEyQzk1LjM3NDIgMTI3LjAwOCAyMC45NDc3IDE1Ni45MSAyLjU2ODAyIDE0OS42OTVaIiBmaWxsPSIjMzE4NkZGIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNhZ19mYXZfZjcpIj48cGF0aCBkPSJNMTEzLjkzNCA3NS44MDc5QzEwOS4wMTMgODEuNTUwOSA5Ni4xNzI0IDc4LjYyMjQgODUuMjUzIDY5LjI2NjdDNzQuMzMzNSA1OS45MTEgNjkuNDcwNCA0Ny42NzExIDc0LjM5MSA0MS45MjhDNzkuMzExNiAzNi4xODUgOTIuMTUyNSAzOS4xMTM2IDEwMy4wNzIgNDguNDY5MkMxMTMuOTkxIDU3LjgyNDkgMTE4Ljg1NSA3MC4wNjQ4IDExMy45MzQgNzUuODA3OVoiIGZpbGw9IiM3NDlCRkYiLz48L2c+PGcgZmlsdGVyPSJ1cmwoI2FnX2Zhdl9mOCkiPjxlbGxpcHNlIGN4PSI5Mi42MTEiIGN5PSIyMy43OTYyIiByeD0iNDQuMjQxMSIgcnk9IjI3LjUwMTYiIHRyYW5zZm9ybT0icm90YXRlKDM0LjA3NjMgOTIuNjExIDIzLjc5NjIpIiBmaWxsPSIjRkM0MTNEIi8+PC9nPjxnIGZpbHRlcj0idXJsKCNhZ19mYXZfZjkpIj48ZWxsaXBzZSBjeD0iMjMuNDk0OSIgY3k9IjI5LjU4ODciIHJ4PSIyMy43MDcxIiByeT0iMTMuNzg2OSIgdHJhbnNmb3JtPSJyb3RhdGUoMTEyLjUxNiAyMy40OTQ5IDI5LjU4ODcpIiBmaWxsPSIjRkZFRTQ4Ii8+PC9nPjwvZz48L2c+PGRlZnM+PGZpbHRlciBpZD0iYWdfZmF2X2YwIiB4PSIyLjQ5MzQ4IiB5PSItMjYuNTQyMyIgd2lkdGg9IjY5LjA4OTkiIGhlaWdodD0iNjEuMjUyNSIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjMuODkwMzQiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJhZ19mYXZfZjEiIHg9IjI4Ljc1MjQiIHk9Ii0zMi4wMzMzIiB3aWR0aD0iMTM1LjQ3NyIgaGVpZ2h0PSIxMzQuMzEzIiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMTguODA3OCIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImFnX2Zhdl9mMiIgeD0iLTYyLjI4ODQiIHk9Ii0yMS45MjUzIiB3aWR0aD0iMTQyLjYzNyIgaGVpZ2h0PSIxMjcuMTgiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxNS45ODg0Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iYWdfZmF2X2YzIiB4PSItNTIuNTY5NyIgeT0iLTIwLjgzNDYiIHdpZHRoPSIxMjcuNTgyIiBoZWlnaHQ9IjEyNy40NTIiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxNS45ODg0Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iYWdfZmF2X2Y0IiB4PSIxNy4zNjE5IiB5PSI0NS40NjQ2IiB3aWR0aD0iMTE2Ljc4NiIgaGVpZ2h0PSIxMTguNzE1IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMTUuMTkzNyIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImFnX2Zhdl9mNSIgeD0iLTcuNDQ3NjUiIHk9Ii02MC40NzM3IiB3aWR0aD0iMTI1LjMwMyIgaGVpZ2h0PSIxMjIuODU4IiBmaWx0ZXJVbml0cz0idXNlclNwYWNlT25Vc2UiIGNvbG9yLWludGVycG9sYXRpb24tZmlsdGVycz0ic1JHQiI+PGZlR2F1c3NpYW5CbHVyIHN0ZERldmlhdGlvbj0iMTMuNzY5OCIvPjwvZmlsdGVyPjxmaWx0ZXIgaWQ9ImFnX2Zhdl9mNiIgeD0iLTI3LjcwODYiIHk9IjEzLjM1OTciIHdpZHRoPSIxNTcuMTE5IiBoZWlnaHQ9IjE2Mi4wMjkiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSIxMi4yOTciLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJhZ19mYXZfZjciIHg9IjUwLjQ2MzgiIHk9IjE2Ljk4MSIgd2lkdGg9Ijg3LjM5NzMiIGhlaWdodD0iODMuNzczOCIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjExLjAwMzYiLz48L2ZpbHRlcj48ZmlsdGVyIGlkPSJhZ19mYXZfZjgiIHg9IjM0LjI2MDQiIHk9Ii0yOC40NTciIHdpZHRoPSIxMTYuNzAxIiBoZWlnaHQ9IjEwNC41MDYiIGZpbHRlclVuaXRzPSJ1c2VyU3BhY2VPblVzZSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVHYXVzc2lhbkJsdXIgc3RkRGV2aWF0aW9uPSI5LjI5Mzg1Ii8+PC9maWx0ZXI+PGZpbHRlciBpZD0iYWdfZmF2X2Y5IiB4PSItMTUuMTUyMiIgeT0iLTE1Ljk0OTMiIHdpZHRoPSI3Ny4yOTQxIiBoZWlnaHQ9IjkxLjA3NiIgZmlsdGVyVW5pdHM9InVzZXJTcGFjZU9uVXNlIiBjb2xvci1pbnRlcnBvbGF0aW9uLWZpbHRlcnM9InNSR0IiPjxmZUdhdXNzaWFuQmx1ciBzdGREZXZpYXRpb249IjExLjUwMjciLz48L2ZpbHRlcj48L2RlZnM+PC9zdmc+" width="24" height="24"/></svg>',
-    agent: '<svg viewBox="0 0 32 32"><circle cx="16" cy="16" r="10"/><path d="M12 15h.01M20 15h.01M12 20c2.4 1.8 5.6 1.8 8 0"/></svg>',
-    shell: '<svg viewBox="0 0 32 32"><rect x="4" y="6" width="24" height="20" rx="3"/><path d="M9 13l4 3-4 3M15 20h7"/></svg>',
-    collie: '<img src="icon.svg" alt="" style="width:20px;height:20px">',
-  };
-  // The agents Collie starts, as the pickers name them; settings call agy
-  // "antigravity".
-  const AGENT_KINDS = [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]];
-  const shortKind = (k) => (k === "antigravity" ? "agy" : k || "");
-  const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
-  const STATUS_LABEL = {
-    idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
-    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
-  };
-  const ROUTER = "collie";
-  const isLocalRouter = (a) => a.is_router && !a.hub;
-  const isRouterHistory = (h) => h.is_router ?? (h.name === ROUTER);
-  // Collie is one conversation to the human; the session behind it is an
-  // implementation detail. "done" just means a turn ended: it is idle.
-  const COLLIE_STATUS = { asleep: "休眠中", starting: "正在唤醒", working: "在想…", compacting: STATUS_LABEL.compacting, blocked: "等你确认", failed: "出错了", dreaming: "在做梦…" };
-  const SOURCE_LABEL = { worker: "派出的 agent", chat: "对话", timer: "定时", system: "Collie" };
-  const SOURCE_ICON = { worker: "bot", chat: "message-circle", timer: "alarm-clock", system: "bot" };
-  const { svg: ico, title: cardTitle } = collieIcons;
-  const fileQuotes = window.collieFileQuotes;
-  // Where an event came from: an extension's logo, or a line icon (a webhook by default).
-  const sourceMark = (s) => (s?.startsWith("ext:") && collieExt.logo(s.slice(4))) || ico(SOURCE_ICON[s] || "webhook");
-  const collieStatus = (s) => COLLIE_STATUS[s] || "空闲";
-  const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
-  // A session's Claude, Codex or Antigravity mark carries a </> badge when it
-  // runs on the command line, none in the desktop app or when its record
-  // doesn't say.
-  const CLI_BADGE = '<span class="cli-badge" aria-hidden="true"><svg viewBox="0 0 12 12"><path d="M3.6 3.6 1.4 6l2.2 2.4M8.4 3.6 10.6 6 8.4 8.4M6.9 2.6 5.1 9.4"/></svg></span>';
-  const sessionGlyph = (kind, surface) => (GLYPHS[kind] || GLYPHS.agent) + (surface === "cli" && (kind === "claude" || kind === "codex" || kind === "agy") ? CLI_BADGE : "");
-  // herdr runs the agents' command lines.
-  const glyph = (v) => isLocalRouter(v) ? GLYPHS.collie : !v.is_agent ? GLYPHS.shell : sessionGlyph(v.kind, "cli");
-
-  // ───────────────────────────── api
-  // A page left open keeps its old code after the hub is updated, and so does
-  // an installed app's first launch after it (the old cached copy). When the
-  // hub reports a different web app, reload straight away if you haven't
-  // touched the page since it opened or came back to the front and no message
-  // box has text; otherwise offer a reload (once).
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let webBuild = null;
-  let touched = false;
-  addEventListener("pointerdown", () => { touched = true; }, true);
-  addEventListener("keydown", () => { touched = true; }, true);
-  document.addEventListener("visibilitychange", () => { if (document.hidden) touched = false; });
-  function noteBuild(v) {
-    if (!v) return;
-    if (webBuild === null) { webBuild = v; return; }
-    if (v !== webBuild) offerReload();
-  }
-  function offerReload() {
-    const hasDraft = $$("form.composer").some((form) => form._hasDraft?.());
-    if (!touched && !fleetUp && !hasDraft && !$$("textarea").some((t) => t.value.trim())) { location.reload(); return; }
-    if (document.getElementById("update-bar")) return;
-    const bar = document.createElement("button");
-    bar.id = "update-bar"; bar.type = "button";
-    bar.textContent = "Collie 有新版本，点这里刷新";
-    bar.onclick = () => location.reload();
-    document.body.append(bar);
-    document.body.classList.add("has-update");
-  }
   // ───────────────────────────── other hubs
   // Hubs on networks that can't reach each other (a devbox, a cloud
   // computer, a Mac mini at home) can all be reached from this browser.
@@ -182,7 +44,7 @@
       headers, body: opts.upload ?? r.body, signal: opts.signal, keepalive: !!opts.keepalive,
       credentials: r.hub ? "omit" : "same-origin",
     });
-    if (!r.hub) noteBuild(res.headers.get("X-Collie-Web"));
+    if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
     let data = {};
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
       data = await readProgressFrames(res.body, opts.progress, opts.incomplete);
@@ -238,13 +100,13 @@
   pickBack.className = "pick-back"; pickBack.hidden = true;
   document.body.append(pickBack, pickPop);
   let pickOpen = null;
-  const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${GLYPHS[o.dataset.glyph] || ""}</span>`
-    : o.dataset.dot ? `<span class="pi"><span class="dot ${esc(o.dataset.dot)}"></span></span>` : "";
+  const optIcon = (o) => o.dataset.glyph ? `<span class="pi">${shared.GLYPHS[o.dataset.glyph] || ""}</span>`
+    : o.dataset.dot ? `<span class="pi"><span class="dot ${(0, shared.esc)(o.dataset.dot)}"></span></span>` : "";
   function syncPick(sel) {
     const b = sel._pick;
     if (!b) return;
     const o = sel.selectedOptions[0];
-    b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${esc(o.dataset.short || o.textContent)}</span>` : "";
+    b.querySelector(".pv").innerHTML = o ? optIcon(o) + `<span class="pt">${(0, shared.esc)(o.dataset.short || o.textContent)}</span>` : "";
     b.disabled = sel.disabled;
     b.hidden = sel.hidden;
     if (sel.title) b.title = sel.title;
@@ -280,19 +142,19 @@
     if (pickPop.parentNode !== host) host.append(pickBack, pickPop);
     // Options without an icon keep its place when others have one, so the names line up.
     const iconGap = [...sel.options].some((o) => o.dataset.glyph || o.dataset.dot) ? `<span class="pi"></span>` : "";
-    const row = (o) => `<button type="button" class="po${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${esc(o.title)}"` : ""}>
-      ${optIcon(o) || iconGap}<span class="pl"><span>${esc(o.textContent)}</span>${o.dataset.sub ? `<small>${esc(o.dataset.sub)}</small>` : ""}</span>
+    const row = (o) => `<button type="button" class="po${o.selected ? " on" : ""}" role="option" aria-selected="${o.selected}" data-i="${o.index}" ${o.disabled ? "disabled" : ""}${o.title ? ` title="${(0, shared.esc)(o.title)}"` : ""}>
+      ${optIcon(o) || iconGap}<span class="pl"><span>${(0, shared.esc)(o.textContent)}</span>${o.dataset.sub ? `<small>${(0, shared.esc)(o.dataset.sub)}</small>` : ""}</span>
       <svg class="ck" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></button>`;
-    let html = sel.dataset.title ? `<div class="ph">${esc(sel.dataset.title)}</div>` : "";
+    let html = sel.dataset.title ? `<div class="ph">${(0, shared.esc)(sel.dataset.title)}</div>` : "";
     for (const c of sel.children) {
-      html += c.tagName === "OPTGROUP" ? `<div class="ph">${esc(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
+      html += c.tagName === "OPTGROUP" ? `<div class="ph">${(0, shared.esc)(c.label)}</div>` + [...c.children].map(row).join("") : row(c);
     }
     if (sel._modelRetry) {
       html += `<button type="button" class="po" role="option" aria-selected="false" data-model-retry>
         <span class="pl"><span>重试加载模型</span><small>${sel._modelRetry.hasModels ? "正显示上次可用的模型" : "没读到模型列表"}</small></span></button>`;
     }
     pickPop.innerHTML = html;
-    const sheet = narrow();
+    const sheet = (0, shared.narrow)();
     pickPop.classList.toggle("sheet", sheet);
     pickBack.hidden = !sheet;
     pickPop.hidden = false;
@@ -310,8 +172,8 @@
       pickPop.style.left = left + "px";
       pickPop.style.top = Math.max(8, top) + "px";
     }
-    ($(".po.on:not([disabled])", pickPop) || $(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
-    $(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
+    ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
+    (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
   }
   function closePick(refocus) {
     if (!pickOpen) return;
@@ -346,7 +208,7 @@
     sel.dispatchEvent(new Event("change", { bubbles: true }));
   });
   pickPop.addEventListener("keydown", (e) => {
-    const items = $$(".po:not([disabled])", pickPop);
+    const items = (0, shared.$$)(".po:not([disabled])", pickPop);
     const i = items.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
@@ -372,32 +234,32 @@
       if (s) syncPick(s);
     }
   }).observe(document.body, { childList: true, subtree: true });
-  $$("select").forEach(enhance);
+  (0, shared.$$)("select").forEach(enhance);
 
 
   function syncToastPos() {
-    const host = $("#toasts");
+    const host = (0, shared.$)("#toasts");
     if (!host) return;
     let bottom = 0, centerX = null, maxW = null;
-    if (narrow()) {
+    if ((0, shared.narrow)()) {
       const sel = document.body.classList.contains("show-main")
         ? ".view:not([hidden]) .composer, .runpane.open .composer, .view:not([hidden]) .keys"
         : ".side-foot";
-      for (const el of $$(sel)) {
+      for (const el of (0, shared.$$)(sel)) {
         if (!el.offsetParent) continue;
         const r = el.getBoundingClientRect();
         if (r.height > 0 && r.top < innerHeight) bottom = Math.max(bottom, Math.round(innerHeight - r.top));
       }
     } else {
       let mainComp = null;
-      for (const el of $$(".view:not([hidden]) .composer, .runpane.open .composer")) {
+      for (const el of (0, shared.$$)(".view:not([hidden]) .composer, .runpane.open .composer")) {
         if (!el.offsetParent) continue;
         const r = el.getBoundingClientRect();
         if (r.height <= 0 || r.top >= innerHeight) continue;
         bottom = Math.max(bottom, Math.round(innerHeight - r.top));
         if (!mainComp && !el.closest(".runpane")) mainComp = r;
       }
-      const area = mainComp || (!$("#app")?.hidden ? $(".main")?.getBoundingClientRect() : null);
+      const area = mainComp || (!(0, shared.$)("#app")?.hidden ? (0, shared.$)(".main")?.getBoundingClientRect() : null);
       if (area && area.width > 0) {
         centerX = Math.round(area.left + area.width / 2);
         maxW = Math.max(288, Math.round(area.width - 32));
@@ -432,7 +294,7 @@
     } else {
       t.textContent = msg;
     }
-    $("#toasts").append(t);
+    (0, shared.$)("#toasts").append(t);
     syncToastPos();
     timer = setTimeout(close, ms ?? (action ? 6000 : kind === "attn" ? 5000 : 2600));
     return close;
@@ -443,10 +305,10 @@
     if (view === "wb") workbench.close();
     resetTaskPanel();
     dropSnap();
-    $("#app").hidden = true;
-    $("#login").hidden = false;
+    (0, shared.$)("#app").hidden = true;
+    (0, shared.$)("#login").hidden = false;
     sharePicker.auth(false);
-    setTimeout(() => $("#login-token").focus(), 50);
+    setTimeout(() => (0, shared.$)("#login-token").focus(), 50);
   }
   async function login(token) {
     const res = await fetch("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
@@ -465,30 +327,30 @@
       body: JSON.stringify({ code, kind: "browser", name: deviceName() }) });
     if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "配对失败");
   }
-  $("#login-form").addEventListener("submit", async (e) => {
+  (0, shared.$)("#login-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    $("#login-error").textContent = "";
-    const v = $("#login-token").value.trim();
+    (0, shared.$)("#login-error").textContent = "";
+    const v = (0, shared.$)("#login-token").value.trim();
     try {
       if (/^[A-Z2-7]{8}$/i.test(v)) await pair(v); else await login(v);
       boot();
-    } catch (err) { $("#login-error").textContent = /^[A-Z2-7]{8}$/i.test(v) ? err.message : "令牌不对"; }
+    } catch (err) { (0, shared.$)("#login-error").textContent = /^[A-Z2-7]{8}$/i.test(v) ? err.message : "令牌不对"; }
   });
-  $("#logout").addEventListener("click", async () => {
+  (0, shared.$)("#logout").addEventListener("click", async () => {
     await dropPush();
     await fetch("/api/logout", { method: "POST" });
     workbench.clearAnswers();
     draftsSignedOut = true;
     signOutVersion++;
-    $("#app").hidden = true; // nothing left for pagehide to save
+    (0, shared.$)("#app").hidden = true; // nothing left for pagehide to save
     await dropSnap(true);
     try {
       for (const k of Object.keys(localStorage)) if (k.startsWith("collie.draft.")) localStorage.removeItem(k);
     } catch (err) { console.warn("clearing draft text:", err); }
-    store.del("share-targets");
-    store.del("share-recent");
+    shared.store.del("share-targets");
+    shared.store.del("share-recent");
     await draftStorage.clear().catch((err) => console.warn("clearing local shares and drafts:", err));
-    notifyDraftChange(null);
+    (0, shared.notifyDraftChange)(null);
     location.reload();
   });
 
@@ -604,14 +466,14 @@
       if (view === "collie") renderSuper();
       if (view === "wb") workbench.refreshAgenda();
     });
-    ev.onopen = () => $("#conn").className = "conn on";
+    ev.onopen = () => (0, shared.$)("#conn").className = "conn on";
     ev.onerror = async () => {
       if (liveEv === ev) {
         localShareStateReady = false;
         missingSince.clear();
         nextDraftPrune = Infinity;
       }
-      $("#conn").className = "conn off";
+      (0, shared.$)("#conn").className = "conn off";
       try { await api("/api/session"); } catch {}
       // A restart can answer with an error status, which closes the stream
       // for good; open a new one or the page silently goes stale.
@@ -639,7 +501,7 @@
       const before = prevStatus.get(a.pane_id);
       if (before && before !== a.status) {
         if (a.status === "blocked") ping(`${title(a)} 需要你确认`, a, "attn");
-        else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && !isLocalRouter(a)) {
+        else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !isWorker(a.name) && !(0, shared.isLocalRouter)(a)) {
           ping(`${title(a)} 完成了`, a);
         }
       }
@@ -687,7 +549,7 @@
   async function notifyAsk(a) {
     let r = null;
     try { r = await api(paneURL(a.pane_id, "ask")); } catch (err) { console.warn("reading the dialog:", err); }
-    const choices = r?.asking ? (r.approval.choices || []).map((c) => normMsg(c.label)) : [];
+    const choices = r?.asking ? (r.approval.choices || []).map((c) => (0, shared.normMsg)(c.label)) : [];
     const body = needLine(title(a), choices, false);
     // A button answers through this page's own hub; another hub's session just opens.
     const answer = r?.asking && !hubOf(a.pane_id) ? { pane: a.pane_id, sig: r.sig } : null;
@@ -701,7 +563,7 @@
     const list = sup.hasPending ? sup.pending : null;
     if (!list) return;
     const fresh = !notified;
-    notified ||= new Set(store.get("notified", []));
+    notified ||= new Set(shared.store.get("notified", []));
     let changed = false;
     for (const p of list) {
       if (notified.has(p.id)) continue;
@@ -711,7 +573,7 @@
       const body = needLine(p.task || "Collie", opts, true) + (p.summary ? "\n" + p.summary : "");
       systemNotify({ body, tag: "d:" + p.id, hash: "#/d/" + encodeURIComponent(p.id), choices: opts.length ? opts : ["已看"], answer: { id: p.id } });
     }
-    if (changed) store.set("notified", [...notified].slice(-NOTIFIED_KEEP));
+    if (changed) shared.store.set("notified", [...notified].slice(-NOTIFIED_KEEP));
   }
   // ───────────────────────────── push
   // With a push subscription the hub sends this browser the decisions that
@@ -814,13 +676,13 @@
   // its page is left. Unknown until the first snapshot (then it counts as on).
   const wbOn = () => sup.workbench !== false;
   function applyWorkbench() {
-    $("#nav-wb").hidden = !wbOn();
+    (0, shared.$)("#nav-wb").hidden = !wbOn();
     if (view !== "wb") return;
     if (wbOn()) workbench.refreshAgenda();
     else if (workbenchInbox()) {
       replaceHash(legacyInboxPath);
       route();
-    } else location.hash = narrow() ? "" : "#/collie";
+    } else location.hash = (0, shared.narrow)() ? "" : "#/collie";
   }
 
   function normSup(s) {
@@ -830,7 +692,7 @@
     // earlier pages are loaded or the viewer is reading above the bottom, so an
     // anchored historical message never vanishes from the DOM on SSE updates.
     if (sup.entries?.length && s.entries.length) {
-      const sc = $("#super-thread")?.parentElement;
+      const sc = (0, shared.$)("#super-thread")?.parentElement;
       const keepSpilled = older.length > 0 || olderBusy || olderFailedBefore || (view === "collie"
         ? !!(sc && sc.clientHeight > 0 && sc.scrollHeight - sc.scrollTop - sc.clientHeight > AT_BOTTOM_PX)
         : scrollByRoute.get("collie")?.atBottom === false);
@@ -852,8 +714,8 @@
     (!w.pane_id || a.pane_id === w.pane_id) && (!w.session || !a.session || a.session === w.session);
   const liveWorkerPane = (w) => !w.ended && state.agents.find((a) => workerOwnsPane(w, a));
   const workerLabel = (w) => { const a = liveWorkerPane(w); return a ? title(a) : w.name; };
-  const routerPane = () => state.agents.find(isLocalRouter)?.pane_id;
-  const paneOf = (name) => name === ROUTER ? routerPane() : state.agents.find((a) => a.name === name)?.pane_id;
+  const routerPane = () => state.agents.find(shared.isLocalRouter)?.pane_id;
+  const paneOf = (name) => name === shared.ROUTER ? routerPane() : state.agents.find((a) => a.name === name)?.pane_id;
   const recoveryStatus = (s) => s === "retrying" || s === "error";
   // Live work and dialogs take precedence when the two streams update separately.
   const workerStatus = (w, pane = liveWorkerPane(w)) => {
@@ -871,13 +733,13 @@
   // nothing, so until there's a title use the folder it works in.
   const autoName = (n) => /^(claude|codex|agy|antigravity)-\d+$/.test(n || "");
   const base = (p) => (p || "").replace(/\/+$/, "").split("/").pop() || "~";
-  const termName = (v) => v.workspace_label || base(tilde(v.cwd));
+  const termName = (v) => v.workspace_label || base((0, shared.tilde)(v.cwd));
   function title(v) {
     if (!v) return "";
-    if (isLocalRouter(v)) return "Collie";
+    if ((0, shared.isLocalRouter)(v)) return "Collie";
     // By default call Collie's agents by their session's own title; worker name on request.
     if (isWorker(v.name)) return byTopic() && v.topic || v.name;
-    return v.topic || (v.name && !autoName(v.name) ? v.name : base(tilde(v.cwd))) || v.pane_id;
+    return v.topic || (v.name && !autoName(v.name) ? v.name : base((0, shared.tilde)(v.cwd))) || v.pane_id;
   }
 
   // ───────────────────────────── sidebar
@@ -889,17 +751,17 @@
   };
   const rowActsHTML = (id, key, pinned, archived, canPin = true) => {
     if (!key) return "";
-    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${esc(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${ICON_PIN}</button>`;
-    const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${esc(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${CTX_ICONS.archive}</button>`;
+    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${(0, shared.esc)(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${ICON_PIN}</button>`;
+    const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = esc(row.name), sub = row.sub, end = itemEnd(row.dot, row.scheduled) }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, end = itemEnd(row.dot, row.scheduled) }) {
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">Collie 派出</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}`;
-    return `<${tag} class="${classes}"${attrs} ${href ? `href="${esc(href)}"` : 'type="button"'} title="${esc(row.name)}">
+    return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
-      <span class="body"><div class="name">${name}</div><div class="sub">${esc(sub)}</div></span>
+      <span class="body"><div class="name">${name}</div><div class="sub">${(0, shared.esc)(sub)}</div></span>
       ${end}</${tag}>`;
   }
   function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin }) {
@@ -908,25 +770,25 @@
   }
   function panePresentation(v) {
     const where = (state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";
-    const named = v.is_agent && !isLocalRouter(v) && (!isWorker(v.name) || byTopic()) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
-    const sub = isLocalRouter(v) ? "Collie 停在一个对话框上"
-      : v.is_agent ? `${named}${KIND_LABEL[v.kind] || v.kind} · ${where}${base(tilde(v.cwd))}` : where + tilde(v.cwd);
+    const named = v.is_agent && !(0, shared.isLocalRouter)(v) && (!isWorker(v.name) || byTopic()) && v.name && !autoName(v.name) && v.topic && v.topic !== v.name ? v.name + " · " : "";
+    const sub = (0, shared.isLocalRouter)(v) ? "Collie 停在一个对话框上"
+      : v.is_agent ? `${named}${shared.KIND_LABEL[v.kind] || v.kind} · ${where}${base((0, shared.tilde)(v.cwd))}` : where + (0, shared.tilde)(v.cwd);
     const name = v.is_agent ? title(v) : termName(v);
-    const owned = isCollieOwned(v) && !isLocalRouter(v);
+    const owned = isCollieOwned(v) && !(0, shared.isLocalRouter)(v);
     const worker = v.is_agent && sup.workers.find((w) => workerOwnsPane(w, v));
     const status = worker ? workerStatus(worker, v) : v.status;
-    const label = STATUS_LABEL[status] || status;
-    const dot = `<span class="dot ${esc(status)}" title="${esc(label)}"></span>`;
-    return { name, sub: recoveryStatus(status) ? label + " · " + sub : sub, glyph: glyph(v), owned, dot, scheduled: v.scheduled };
+    const label = shared.STATUS_LABEL[status] || status;
+    const dot = `<span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(label)}"></span>`;
+    return { name, sub: recoveryStatus(status) ? label + " · " + sub : sub, glyph: (0, shared.glyph)(v), owned, dot, scheduled: v.scheduled };
   }
 
   const machineName = (id) => (state.machines || []).find((m) => m.id === (id || ""))?.name || id || "本机";
   // Every computer picker offers and draws its list the same way (machines.js).
-  collieMachines.init({ esc });
+  collieMachines.init({ esc:shared.esc });
   const machineUp = (m) => m.local ? state.ok !== false : !!m.online;
   const machineChoices = (keep, others) => collieMachines.choices(state.machines || [{ id: "", name: "本机", local: true }], { keep, others, isUp: machineUp });
   const machineOptions = (list, cur, def) => collieMachines.options(list, { cur, def, isUp: machineUp });
-  const isCollieOwned = (v) => isLocalRouter(v) || isWorker(v.name);
+  const isCollieOwned = (v) => (0, shared.isLocalRouter)(v) || isWorker(v.name);
 
   // "09:00", "明天 09:00", "11月24日 09:00".
   function whenShort(at) {
@@ -941,35 +803,35 @@
 
     const online = machines.filter((m) => m.local ? state.ok : m.online).length;
     const waiting = localState === initialPaneState;
-    $("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
-    $("#herdr-status").textContent = waiting ? "正在同步电脑…" : !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${state.agents.length} 个 agent`;
-    $("#herdr-status").title = !state.ok && state.error ? state.error : "";
+    (0, shared.$)("#conn").className = waiting ? "conn" : "conn " + (online ? "on" : "off");
+    (0, shared.$)("#herdr-status").textContent = waiting ? "正在同步电脑…" : !online ? "herdr 不可用" : multi ? `${online}/${machines.length} 台电脑在线` : `${state.agents.length} 个 agent`;
+    (0, shared.$)("#herdr-status").title = !state.ok && state.error ? state.error : "";
     if (view !== "file") document.title = blocked.length ? `(${blocked.length}) Collie` : "Collie";
 
     const r = sup.router || {};
     const active = sup.workers.filter((w) => !w.ended);
-    $("#nav-collie-sub").textContent = [collieStatus(r.status), activeWorkerSummary(active)].filter(Boolean).join(" · ");
+    (0, shared.$)("#nav-collie-sub").textContent = [(0, shared.collieStatus)(r.status), activeWorkerSummary(active)].filter(Boolean).join(" · ");
     // The next time Collie set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = sup.follow;
-    $("#nav-auto-sub").textContent = f?.next ? `${whenShort(f.next)} 再看：${f.next_text || ""}` : "收件箱 · 定时 · 接入";
-    $("#nav-auto-sub").title = f?.next ? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）` : "";
-    $("#nav-auto-sub").classList.toggle("follow", !!f?.next);
-    $("#nav-collie-dot").className = "dot " + collieDot(r.status);
+    (0, shared.$)("#nav-auto-sub").textContent = f?.next ? `${whenShort(f.next)} 再看：${f.next_text || ""}` : "收件箱 · 定时 · 接入";
+    (0, shared.$)("#nav-auto-sub").title = f?.next ? `Collie 设的下一次跟进：${f.next_text || ""}（点开看进行中的任务）` : "";
+    (0, shared.$)("#nav-auto-sub").classList.toggle("follow", !!f?.next);
+    (0, shared.$)("#nav-collie-dot").className = "dot " + (0, shared.collieDot)(r.status);
     const pend = activePending();
-    const np = $("#nav-pending");
+    const np = (0, shared.$)("#nav-pending");
     if (np) {
       np.hidden = pend.length === 0;
       np.textContent = pend.length || "";
       np.title = pend.length ? `${pend.length} 条待你确认` : "";
     }
-    $("#nav-queue").hidden = !sup.queued;
-    $("#nav-queue").textContent = sup.queued;
-    $("#nav-collie").classList.toggle("active", view === "collie");
-    $("#nav-auto").classList.toggle("active", view === "auto");
-    $("#nav-devices").classList.toggle("active", view === "devices");
-    $("#nav-prefs").classList.toggle("active", view === "prefs");
-    $("#nav-wb").classList.toggle("active", view === "wb");
+    (0, shared.$)("#nav-queue").hidden = !sup.queued;
+    (0, shared.$)("#nav-queue").textContent = sup.queued;
+    (0, shared.$)("#nav-collie").classList.toggle("active", view === "collie");
+    (0, shared.$)("#nav-auto").classList.toggle("active", view === "auto");
+    (0, shared.$)("#nav-devices").classList.toggle("active", view === "devices");
+    (0, shared.$)("#nav-prefs").classList.toggle("active", view === "prefs");
+    (0, shared.$)("#nav-wb").classList.toggle("active", view === "wb");
     renderSessions();
   }
 
@@ -1001,9 +863,9 @@
   const MAIN_MIN = 420;
   // What is open to the right of the conversation, but one of them.
   const BESIDE = { file: "#file-view", run: "#run-view" };
-  const besideW = (but) => Object.entries(BESIDE).reduce((w, [k, sel]) => w + (k !== but && $("#app").classList.contains("has-" + k) ? $(sel).offsetWidth : 0), 0);
+  const besideW = (but) => Object.entries(BESIDE).reduce((w, [k, sel]) => w + (k !== but && (0, shared.$)("#app").classList.contains("has-" + k) ? (0, shared.$)(sel).offsetWidth : 0), 0);
   // Opening one: the other closes if the conversation would be left too narrow.
-  const roomFor = (k, min) => !wideMQ.matches || innerWidth - $(".side").offsetWidth - besideW(k) - min >= MAIN_MIN;
+  const roomFor = (k, min) => !shared.wideMQ.matches || innerWidth - (0, shared.$)(".side").offsetWidth - besideW(k) - min >= MAIN_MIN;
   // The sidebar's edge drags wider or narrower (not on a phone, where the
   // sidebar is the whole screen); a double-click puts it back.
   const SIDE_MIN = 220, SIDE_MAX = 520;
@@ -1015,30 +877,30 @@
     if (!w) return root.removeProperty("--side-w");
     root.setProperty("--side-w", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
   }
-  setSideW(store.get("sideW", 0));
-  addEventListener("resize", () => setSideW(store.get("sideW", 0)));
+  setSideW(shared.store.get("sideW", 0));
+  addEventListener("resize", () => setSideW(shared.store.get("sideW", 0)));
   let sideDragW = 0;
-  dragGrip($("#side-grip"), {
-    onStart: () => narrow() ? null : sideMax(),
+  dragGrip((0, shared.$)("#side-grip"), {
+    onStart: () => (0, shared.narrow)() ? null : sideMax(),
     onMove: (x, max) => { sideDragW = Math.round(Math.max(SIDE_MIN, Math.min(x, max))); setSideW(sideDragW, max); },
-    onEnd: () => { store.set("sideW", sideDragW); fitTerm(); },
+    onEnd: () => { shared.store.set("sideW", sideDragW); fitTerm(); },
   });
-  $("#side-grip").addEventListener("dblclick", () => { store.set("sideW", 0); setSideW(0); fitTerm(); });
+  (0, shared.$)("#side-grip").addEventListener("dblclick", () => { shared.store.set("sideW", 0); setSideW(0); fitTerm(); });
 
-  const sidebarToggle = $(".sidebar-toggle");
-  const appLayout = $("#app");
+  const sidebarToggle = (0, shared.$)(".sidebar-toggle");
+  const appLayout = (0, shared.$)("#app");
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
     sidebarToggle.title = collapsed ? "展开会话列表" : "收起会话列表";
     sidebarToggle.setAttribute("aria-label", sidebarToggle.title);
   }
-  sidebarToggle.innerHTML = ico("panel-left");
-  setSidebarCollapsed(store.get("sidebarCollapsed", false) === true);
+  sidebarToggle.innerHTML = (0, shared.ico)("panel-left");
+  setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");
     setSidebarCollapsed(collapsed);
-    store.set("sidebarCollapsed", collapsed);
+    shared.store.set("sidebarCollapsed", collapsed);
   });
 
   // ───────────────────────────── routing & scroll restoration
@@ -1070,27 +932,27 @@
     if (v === "wb") return "wb:" + (id || "");
     if (v === "file") return "file:" + (id || "");
     if (v === "ext") return "ext:" + (id || "");
-    if (v === "pane") return "pane:" + (id || "") + ":" + (paneView || $("#viewer")?.dataset.mode || curMode());
+    if (v === "pane") return "pane:" + (id || "") + ":" + (paneView || (0, shared.$)("#viewer")?.dataset.mode || curMode());
     return "";
   }
   function viewScroller(v = view) {
-    if (v === "collie") return $("#super-thread")?.parentElement || null;
-    if (v === "auto") return $("#auto-body");
-    if (v === "devices") return $("#devices-body");
-    if (v === "prefs") return $("#prefs-body");
-    if (v === "wb") return workbenchInbox() ? $("#auto-body") : $("#wb-main");
-    if (v === "file") return $("#rv-scroller");
-    if (v === "ext") return $("#x-thread")?.parentElement || null;
+    if (v === "collie") return (0, shared.$)("#super-thread")?.parentElement || null;
+    if (v === "auto") return (0, shared.$)("#auto-body");
+    if (v === "devices") return (0, shared.$)("#devices-body");
+    if (v === "prefs") return (0, shared.$)("#prefs-body");
+    if (v === "wb") return workbenchInbox() ? (0, shared.$)("#auto-body") : (0, shared.$)("#wb-main");
+    if (v === "file") return (0, shared.$)("#rv-scroller");
+    if (v === "ext") return (0, shared.$)("#x-thread")?.parentElement || null;
     if (v === "pane") {
-      const m = $("#viewer")?.dataset.mode || curMode();
-      if (m === "screen") return $("#screen");
-      if (m === "log") return $("#log");
-      return scroller($("#thread"));
+      const m = (0, shared.$)("#viewer")?.dataset.mode || curMode();
+      if (m === "screen") return (0, shared.$)("#screen");
+      if (m === "log") return (0, shared.$)("#log");
+      return scroller((0, shared.$)("#thread"));
     }
     return null;
   }
   function captureCollieAnchor(sc, keepUnread = false) {
-    const box = $("#super-thread");
+    const box = (0, shared.$)("#super-thread");
     if (!box || !sc || sc.clientHeight <= 0) return null;
     const msgs = box.querySelectorAll(".msg[data-id]");
     if (!msgs.length) return null;
@@ -1118,7 +980,7 @@
     return { anchorId, anchorOffset: pick.getBoundingClientRect().top - sr.top };
   }
   function collieAnchorElement(snap) {
-    return snap.anchorId && $("#super-thread")?.querySelector(`.msg[data-id="${CSS.escape(snap.anchorId)}"]`);
+    return snap.anchorId && (0, shared.$)("#super-thread")?.querySelector(`.msg[data-id="${CSS.escape(snap.anchorId)}"]`);
   }
   function collieAnchorTop(sc, snap, el = collieAnchorElement(snap)) {
     return el ? sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top - snap.anchorOffset : snap.scrollTop;
@@ -1217,13 +1079,13 @@
   }
   function fallbackHash() {
     if (view === "wb" && current) return "#/wb";
-    if (!narrow()) return "#/collie";
+    if (!(0, shared.narrow)()) return "#/collie";
     if (view === "pane") {
       const v = find(current);
       if (v && isCollieOwned(v)) return "#/collie";
     } else if (view === "ext" && extCur?.startsWith("h:")) {
       const h = hist.find((x) => x.id === extCur.slice(2));
-      if (h && (isRouterHistory(h) || sup.workers.some((w) => w.name === h.name || (h.session && w.session === h.session)))) return "#/collie";
+      if (h && ((0, shared.isRouterHistory)(h) || sup.workers.some((w) => w.name === h.name || (h.session && w.session === h.session)))) return "#/collie";
     }
     return "#/";
   }
@@ -1232,7 +1094,7 @@
   // closes it and stays on the page. The step carries the panels open in
   // it, and only those still open: one closed some other way stays closed.
   function layerStep(add) {
-    const app = $("#app").classList, st = { ...(history.state || {}) };
+    const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
     if (!app.contains("has-run")) delete st.run;
     if (!hdrStatus.openId) delete st.hs;
@@ -1263,7 +1125,7 @@
 
   const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
   function route() {
-    if ($("#app").hidden) return;
+    if ((0, shared.$)("#app").hidden) return;
     const prevView = view, prevId = view === "ext" ? extCur : current, prevIdx = navCur;
     const wasExistingIdx = typeof history.state?.collieIdx === "number";
     syncHistoryIndex();
@@ -1275,7 +1137,7 @@
     void sharePicker.sync(h);
     if (sharing) {
       void loadTargetDefault().then(sharePicker.refresh);
-      h = narrow() ? "#/" : "#/collie";
+      h = (0, shared.narrow)() ? "#/" : "#/collie";
     }
     let next = null, id = null;
     const entry = collieEntryLink.exec(h);
@@ -1286,16 +1148,16 @@
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
     else if (h === "#/collie" || entry) { next = "collie"; id = entry?.[1] || null; }
     else if (h === "#/auto") next = "auto";
-    else if (inboxLink(h, { extension: true })) { next = "auto"; id = h; }
+    else if ((0, shared.inboxLink)(h, { extension: true })) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
     else if (h === "#/devices") next = "devices";
     else if (h === "#/prefs") next = "prefs";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && wbOn()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
-    else if (!narrow()) {
+    else if (!(0, shared.narrow)()) {
       // Desktop has no empty home: reopen where you were on fresh launch, else Collie.
       let dest = "#/collie";
       if (!booted && !h) {
-        const last = store.get("last", "#/collie");
+        const last = shared.store.get("last", "#/collie");
         const ok = last.startsWith("#/p/") ? !!find(decodeURIComponent(last.slice(4))) : (last === legacyInboxPath || /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && (wbOn() || !last.startsWith("#/wb"));
         if (ok) dest = last;
       }
@@ -1306,8 +1168,8 @@
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
-    if (!sharing && next && next !== "file") store.set("last", entry ? "#/collie" : h);
-    if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) store.set("share-recent", h);
+    if (!sharing && next && next !== "file") shared.store.set("last", entry ? "#/collie" : h);
+    if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);
     if (decidedAt && (decidedAt.view !== next || decidedAt.id !== id)) hideDecided();
     if (next === view && id === (next === "ext" ? extCur : current)) {
       syncFile();
@@ -1321,8 +1183,8 @@
       captureViewScroll(prevView, prevId, prevIdx);
     }
     if (next !== "file" && prevView === "file") quoteSelection.clear();
-    if (!keepFeedbackFile && $("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) closeFilePane();
-    if (view === "file" && next !== "file") $("#rv-body > .fv-html-sandbox")?.remove();
+    if (!keepFeedbackFile && (0, shared.$)("#app").classList.contains("has-file") && (next === "file" || matchMedia("(max-width: 1000px)").matches)) closeFilePane();
+    if (view === "file" && next !== "file") (0, shared.$)("#rv-body > .fv-html-sandbox")?.remove();
     if (view === "ext" && (next !== "ext" || id !== extCur)) { closeExt(); extCur = null; }
     if (view === "pane" && (next !== "pane" || id !== current)) closeStream();
     if (activeInboxLink && id !== current) endInboxLink();
@@ -1349,10 +1211,10 @@
     if (next !== "auto") memReveal = "";
     else if (id?.startsWith("memory?")) {
       memReveal = new URLSearchParams(id.slice("memory?".length)).get("file") || "";
-      store.set("autoTab", autoTab = "memory");
+      shared.store.set("autoTab", autoTab = "memory");
     }
-    if (next === "auto" && h === legacyInboxPath && autoTab !== "inbox") store.set("autoTab", autoTab = "inbox");
-    if (next === "auto" && hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; store.set("autoTab", autoTab); }
+    if (next === "auto" && h === legacyInboxPath && autoTab !== "inbox") shared.store.set("autoTab", autoTab = "inbox");
+    if (next === "auto" && hooksSub() && autoTab !== "hooks") { autoTab = "hooks"; shared.store.set("autoTab", autoTab); }
     if (next === "pane" && current) rememberPaneMode(current);
     const nextKey = routeKeyFor(next, id, next === "pane" ? curMode() : undefined);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;
@@ -1362,15 +1224,15 @@
     document.body.classList.toggle("reading-file", next === "file");
     document.body.classList.toggle("show-main", !!next);
     document.body.classList.toggle("workbench-active", next === "wb");
-    $("#v-collie").hidden = next !== "collie";
-    $("#v-auto").hidden = next !== "auto";
-    $("#v-devices").hidden = next !== "devices";
-    $("#v-prefs").hidden = next !== "prefs";
-    $("#v-wb").hidden = next !== "wb";
-    $("#v-ext").hidden = next !== "ext";
-    $("#detail").hidden = next !== "pane";
-    $("#v-file").hidden = next !== "file";
-    const head = $(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
+    (0, shared.$)("#v-collie").hidden = next !== "collie";
+    (0, shared.$)("#v-auto").hidden = next !== "auto";
+    (0, shared.$)("#v-devices").hidden = next !== "devices";
+    (0, shared.$)("#v-prefs").hidden = next !== "prefs";
+    (0, shared.$)("#v-wb").hidden = next !== "wb";
+    (0, shared.$)("#v-ext").hidden = next !== "ext";
+    (0, shared.$)("#detail").hidden = next !== "pane";
+    (0, shared.$)("#v-file").hidden = next !== "file";
+    const head = (0, shared.$)(".main > .view:not([hidden]) > .d-head, .reader-view:not([hidden]) .rv-head-inner");
     if (next !== "wb" && head && sidebarToggle.parentElement !== head) head.prepend(sidebarToggle);
     renderSide();
     if (next === "collie") {
@@ -1389,7 +1251,7 @@
       syncRun();
       if (id) jumpToEntry(id);
       renderTarget(true);
-      if (!narrow() && ($("#super-search")?.hidden ?? true)) $("#super-input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)() && ((0, shared.$)("#super-search")?.hidden ?? true)) (0, shared.$)("#super-input").focus({ preventScroll: true });
     }
     if (next === "auto") openAuto(memReveal ? null : saved, true);
     if (next === "devices") openDevices(saved);
@@ -1401,14 +1263,14 @@
     if (next === "file") openWideFile(id, saved);
     if (next === "ext") openExt(id, saved);
     if (next === "pane") {
-      $("#gone").hidden = true;
-      $("#log").textContent = "";
+      (0, shared.$)("#gone").hidden = true;
+      (0, shared.$)("#log").textContent = "";
       resetChat();
       resetScreen();
       renderHead();
-      $("#composer")._selectDraft();
+      (0, shared.$)("#composer")._selectDraft();
       openStream(saved);
-      if (!narrow()) $("#input").focus({ preventScroll: true });
+      if (!(0, shared.narrow)()) (0, shared.$)("#input").focus({ preventScroll: true });
     }
     syncFile();
     if (hdrStatus.openId || hdrStatus.pinnedId) closeHeaderStatus({ fromHistory: true });
@@ -1472,9 +1334,9 @@
   function flashAsk() {
     if (!focusAsk) return;
     if (Date.now() >= focusAsk.until) { focusAsk = null; return; }
-    const card = $("#live").hidden ? null : $("#live .ask");
+    const card = (0, shared.$)("#live").hidden ? null : (0, shared.$)("#live .ask");
     if (!card || view !== "pane" || focusAsk.pane !== current) return;
-    replayClass(card, "flash");
+    (0, shared.replayClass)(card, "flash");
     card.scrollIntoView({ block: "nearest" });
     focusAsk = null;
   }
@@ -1489,21 +1351,21 @@
     return `已处理：选了「${c}」` + (a.by === "Collie" ? "（Collie 替你选的）" : "");
   }
   function showDecided(d) {
-    const bar = $("#decided");
-    $(".t", bar).textContent = (d.task ? d.task + " · " : "") + decidedText(d);
+    const bar = (0, shared.$)("#decided");
+    (0, shared.$)(".t", bar).textContent = (d.task ? d.task + " · " : "") + decidedText(d);
     bar.hidden = false;
     decidedAt = { view, id: view === "ext" ? extCur : current };
   }
   function hideDecided() {
-    $("#decided").hidden = true;
+    (0, shared.$)("#decided").hidden = true;
     decidedAt = null;
   }
-  $("#decided button").addEventListener("click", hideDecided);
+  (0, shared.$)("#decided button").addEventListener("click", hideDecided);
   async function answerCard(pane, sig, choice, refresh) {
     if (sig) {
       try {
         await api("/api/super/decide", { body: { pane, sig, choice } });
-        await sleep(350);
+        await (0, shared.sleep)(350);
       } catch (err) {
         if (err.status !== 409) throw err;
         toast(err.message, "attn");
@@ -1511,15 +1373,15 @@
     }
     await refresh();
   }
-  addEventListener("resize", () => { if (booted && !view && !narrow()) route(); });
+  addEventListener("resize", () => { if (booted && !view && !(0, shared.narrow)()) route(); });
 
   // ───────────────────────────── Collie (super-agent) view
   let superSig = "", lastRouter = null, lastRouterModel = "";
   // Which model Collie itself runs with, next to its status.
   async function renderRouterModel(r) {
-    const el = $("#router-model");
+    const el = (0, shared.$)("#router-model");
     lastRouter = r;
-    const apply = $("#router-apply");
+    const apply = (0, shared.$)("#router-apply");
     apply.hidden = !r.pending;
     apply.disabled = !!(r.switch_to || r.handover);
     const key = [r.kind, r.model, r.effort, r.machine, r.alias, modelGen].join("|");
@@ -1533,7 +1395,7 @@
         model ||= pinned;
         if (model === pinned) effort ||= alias.effort;
       } else if (r.kind) {
-        const info = await modelsFor(shortKind(r.kind), r.machine || "");
+        const info = await modelsFor((0, shared.shortKind)(r.kind), r.machine || "");
         model ||= info.default;
         effort ||= info.default_effort;
       }
@@ -1541,8 +1403,8 @@
     if (el._key !== key) return;
     lastRouterModel = model || "";
     const parts = [];
-    if (model) parts.push(esc(modelName(model)) + (r.model || r.alias ? "" : "（默认）"));
-    if (effort) parts.push("思考 " + esc(EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : "（默认）"));
+    if (model) parts.push((0, shared.esc)(modelName(model)) + (r.model || r.alias ? "" : "（默认）"));
+    if (effort) parts.push("思考 " + (0, shared.esc)(EFFORT_LABEL[effort] || effort) + (r.effort || r.alias ? "" : "（默认）"));
     el.innerHTML = parts.join(" · ");
     el.title = `Collie 自己用的模型${model ? "：" + model : ""}${effort ? "，思考强度 " + effort : ""}（自动化 → 设置 → Collie 自己）`;
     if (view === "collie") maybeRefreshHeaderStatus();
@@ -1550,7 +1412,7 @@
   // A worker's comings and goings: its spawn line shows where it stands, and
   // a dialog waiting on the human shows as a card below. Reports and errors stay.
   const CHATTER = /\s(完成了一轮|等你确认|已停止|已退出|回来了（herdr 恢复了它的窗格）)$/;
-  const workerChatter = (e) => e.ref && e.ref !== ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
+  const workerChatter = (e) => e.ref && e.ref !== shared.ROUTER && (e.tone === "done" || e.tone === "info" || e.tone === "blocked") && CHATTER.test(e.text);
   // Messages waiting for Collie itself (an older hub only counts them all).
   const routerQueued = () => sup.queued_router ?? sup.queued;
   function routerQueueSummary(active) {
@@ -1613,11 +1475,11 @@
   function superJumpPointsUp(sc, stage) {
     if (stage === "return") return true;
     if (stage !== "unread") return false;
-    const divider = $("#super-unread-separator");
+    const divider = (0, shared.$)("#super-unread-separator");
     return !divider || divider.getBoundingClientRect().top < sc.getBoundingClientRect().top + 16;
   }
   function updateSuperJump() {
-    const btn = $("#super-jump"), sc = $("#super-thread")?.parentElement;
+    const btn = (0, shared.$)("#super-jump"), sc = (0, shared.$)("#super-thread")?.parentElement;
     if (!btn || !sc) return;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
     const backTop = superJumpBackTop(sc);
@@ -1628,7 +1490,7 @@
     btn.classList.toggle("points-up", superJumping?.pointsUp ?? superJumpPointsUp(sc, stage));
     btn.title = label;
     btn.setAttribute("aria-label", unread ? `${label}，${unread} 条未读` : label);
-    const badge = $("#super-unread-count");
+    const badge = (0, shared.$)("#super-unread-count");
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
     const show = view === "collie" && !pendingOpen &&
@@ -1667,12 +1529,12 @@
     if (superRead.pending !== id) saveSuperRead();
   }
   function superMessage(id) {
-    return id && $(`#super-thread .msg[data-id="${CSS.escape(id)}"]`);
+    return id && (0, shared.$)(`#super-thread .msg[data-id="${CSS.escape(id)}"]`);
   }
   function superReadAnchor(id) {
     const exact = superMessage(id);
     if (exact) return exact;
-    const box = $("#super-thread");
+    const box = (0, shared.$)("#super-thread");
     const rows = [...box.querySelectorAll(".msg[data-id]")];
     return rows.find((row) => collieChatUnread.atOrAfter(row.dataset.id, id)) || rows.at(-1);
   }
@@ -1680,7 +1542,7 @@
     while (id && !superMessage(id) && !runs.folded.has(id) && canLoadOlder()) {
       const first = chatEntries().find((e) => e.id)?.id;
       if (!first || collieChatUnread.atOrAfter(id, first)) break;
-      while (olderBusy && current()) await sleep(35);
+      while (olderBusy && current()) await (0, shared.sleep)(35);
       if (!current()) return;
       if (chatEntries().find((e) => e.id)?.id !== first) continue;
       if (!await loadOlder(true, id)) break;
@@ -1777,12 +1639,12 @@
   }
   function panePrompts() {
     return state.agents.filter((a) => a.status === "blocked").map((a) => ({
-      pane: a.pane_id, summary: title(a), context: [KIND_LABEL[a.kind] || a.kind, machineName(a.machine)].filter(Boolean).join(" · "),
+      pane: a.pane_id, summary: title(a), context: [shared.KIND_LABEL[a.kind] || a.kind, machineName(a.machine)].filter(Boolean).join(" · "),
     }));
   }
   const replyHref = (item) => "#/d/pane/" + encodeURIComponent(item.pane);
   function renderPendingBar() {
-    const wrap = $("#pending-wrap"), bar = $("#pending-bar"), listEl = $("#pending-list");
+    const wrap = (0, shared.$)("#pending-wrap"), bar = (0, shared.$)("#pending-bar"), listEl = (0, shared.$)("#pending-list");
     if (!wrap) return;
     const pend = activePending(), pinsAll = activePinned();
     const pendIds = new Set(pend.map((p) => p.id));
@@ -1815,20 +1677,20 @@
       pendingBarSig = barSig;
       const lead = lastPend || firstReply ? `<span class="pending-dot"></span>` : `<span class="pending-pin-ico">${ICON_PIN}</span>`;
       if (total === 1 && firstReply) {
-        bar.innerHTML = `<a class="pending-main" data-goto-reply href="${replyHref(firstReply)}" title="${esc(sum)}">
-            ${lead}<span class="pending-label">${esc(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${esc(sum)}</span>
+        bar.innerHTML = `<a class="pending-main" data-goto-reply href="${replyHref(firstReply)}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
           </a>`;
       } else if (total === 1) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
         const xBtn = lastPend
-          ? `<button type="button" class="pending-x" data-dismiss="${esc(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
-          : `<button type="button" class="pending-x" data-unpin="${esc(onlyId)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>`;
-        bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${esc(onlyId)}" title="${esc(sum)}">
-            ${lead}<span class="pending-label">${esc(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${esc(sum)}</span>
+          ? `<button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
+          : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>`;
+        bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
           </button>${xBtn}`;
       } else {
-        bar.innerHTML = `<button type="button" class="pending-main" data-toggle-pending aria-expanded="${pendingOpen}" title="${esc(sum)}">
-            ${lead}<span class="pending-label">${esc(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${esc(sum)}</span>
+        bar.innerHTML = `<button type="button" class="pending-main" data-toggle-pending aria-expanded="${pendingOpen}" title="${(0, shared.esc)(sum)}">
+            ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
             <svg class="pending-chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 14l5-5 5 5"/></svg>
           </button>`;
       }
@@ -1844,21 +1706,21 @@
       if (listSig !== pendingListSig) {
         pendingListSig = listSig;
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
-          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(p.summary)}">
-            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${esc(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${esc(sepTime(p.at))}</span>
-          </button><button type="button" class="pending-x" data-dismiss="${esc(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
+          <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
+            <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
           const ps = pinDisplaySummary(p);
           return `<div class="pending-item is-pin">
-          <button type="button" class="pending-jump" data-goto-pending="${esc(p.id)}" title="${esc(ps)}">
-            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${esc(ps)}</span><span class="pending-time">${esc(sepTime(p.at))}</span>
-          </button><button type="button" class="pending-x" data-unpin="${esc(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
+          <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(ps)}">
+            <span class="pending-pin-ico">${ICON_PIN}</span><span class="pending-sum">${(0, shared.esc)(ps)}</span><span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
+          </button><button type="button" class="pending-x" data-unpin="${(0, shared.esc)(p.id)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>
         </div>`;
         });
         const replyRows = replies.map((p) => `<div class="pending-item">
-          <a class="pending-jump" data-goto-reply href="${replyHref(p)}" title="${esc(p.summary)}">
-            <span class="pending-dot"></span><span class="pending-sum">${esc(p.summary)}</span><span class="pending-time">${esc(p.context)}</span>
+          <a class="pending-jump" data-goto-reply href="${replyHref(p)}" title="${(0, shared.esc)(p.summary)}">
+            <span class="pending-dot"></span><span class="pending-sum">${(0, shared.esc)(p.summary)}</span><span class="pending-time">${(0, shared.esc)(p.context)}</span>
           </a>
         </div>`);
         const group = (label, rows) => rows.length ? `<section class="pending-group" aria-label="${label}">
@@ -1949,7 +1811,7 @@
     if (olderBusy || !before) return false;
     olderBusy = true;
     renderSuper();
-    const scroller = $("#super-thread").parentElement;
+    const scroller = (0, shared.$)("#super-thread").parentElement;
     let added = false;
     try {
       const url = olderPageURL(before) + (untilId ? "&until=" + encodeURIComponent(untilId) : "");
@@ -1999,7 +1861,7 @@
     let m = document.querySelector(sel);
     let guards = 0;
     while (!m && canLoadOlder() && guards++ < 40) {
-      while (olderBusy) await sleep(35);
+      while (olderBusy) await (0, shared.sleep)(35);
       if (seq !== jumpSeq) return;
       m = document.querySelector(sel);
       if (m) break;
@@ -2014,7 +1876,7 @@
       return;
     }
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-    const sc = $("#super-thread").parentElement;
+    const sc = (0, shared.$)("#super-thread").parentElement;
     const want = centerTop(sc, m);
     const dist = want - sc.scrollTop;
     const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -2029,7 +1891,7 @@
     flashEntry = { id, until: Date.now() + 1550 };
     const hit = document.querySelector(sel);
     if (hit) {
-      replayClass(hit, "flash");
+      (0, shared.replayClass)(hit, "flash");
     }
     setTimeout(() => {
       if (flashEntry.id === id && Date.now() >= flashEntry.until) {
@@ -2042,10 +1904,10 @@
   let searchTimer = 0, searchAbort = null, searchSeq = 0;
   let searchQuery = "", searchHits = [], searchIdx = -1, searchSettled = false;
   {
-    const btn = $("#super-search-btn"), wrap = $("#super-search"), input = $("#super-search-input");
-    const clearBtn = $("#super-search-clear"), closeBtn = $("#super-search-close");
-    const metaEl = $("#super-search-meta"), panel = $("#super-search-panel");
-    const headEl = $("#super-search-head"), listEl = $("#super-search-list");
+    const btn = (0, shared.$)("#super-search-btn"), wrap = (0, shared.$)("#super-search"), input = (0, shared.$)("#super-search-input");
+    const clearBtn = (0, shared.$)("#super-search-clear"), closeBtn = (0, shared.$)("#super-search-close");
+    const metaEl = (0, shared.$)("#super-search-meta"), panel = (0, shared.$)("#super-search-panel");
+    const headEl = (0, shared.$)("#super-search-head"), listEl = (0, shared.$)("#super-search-list");
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
     if (btn && matchMedia("(pointer: fine)").matches) {
       btn.title = `搜索对话或任务 (${isMac ? "⌘K" : "Ctrl+K"})`;
@@ -2053,21 +1915,21 @@
     const highlightSnippet = (snippet, q) => {
       const text = String(snippet || "");
       const terms = [...new Set(String(q || "").trim().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length);
-      if (!terms.length || !text) return esc(text);
-      const re = new RegExp("(" + terms.map(reEsc).join("|") + ")", "gi");
+      if (!terms.length || !text) return (0, shared.esc)(text);
+      const re = new RegExp("(" + terms.map(shared.reEsc).join("|") + ")", "gi");
       let out = "", pos = 0;
       for (const m of text.matchAll(re)) {
-        if (m.index > pos) out += esc(text.slice(pos, m.index));
+        if (m.index > pos) out += (0, shared.esc)(text.slice(pos, m.index));
         if (!m[0]) continue;
-        out += `<mark>${esc(m[0])}</mark>`;
+        out += `<mark>${(0, shared.esc)(m[0])}</mark>`;
         pos = m.index + m[0].length;
       }
-      if (pos < text.length) out += esc(text.slice(pos));
+      if (pos < text.length) out += (0, shared.esc)(text.slice(pos));
       return out;
     };
     const syncSearchActive = (scrollInto = true) => {
       if (!listEl || !input) return;
-      const items = $$(".ss-item", listEl);
+      const items = (0, shared.$$)(".ss-item", listEl);
       items.forEach((el, idx) => {
         const on = idx === searchIdx;
         el.classList.toggle("active", on);
@@ -2113,7 +1975,7 @@
         if (seen.has(href)) return [];
         seen.add(href);
         const worker = active.get(w.name), status = worker && workerStatus(worker, live);
-        return [{ ...w, href, status: w.history_id ? "已结束" : recoveryStatus(status) ? STATUS_LABEL[status] : "会话打开中" }];
+        return [{ ...w, href, status: w.history_id ? "已结束" : recoveryStatus(status) ? shared.STATUS_LABEL[status] : "会话打开中" }];
       });
     };
     const renderSearchResults = (q, messages, total, hasMore, { workers = [], loading = false, failed = false } = {}) => {
@@ -2137,7 +1999,7 @@
       metaEl.textContent = hasMore ? `${hits.length}/${count} 条` : `${count} 条`;
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : failed ? "搜索失败，请重试" : `没有找到包含「${esc(q)}」的对话或任务`}</div>`;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : failed ? "搜索失败，请重试" : `没有找到包含「${(0, shared.esc)(q)}」的对话或任务`}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
@@ -2150,13 +2012,13 @@
         const who = h.role === "user" ? "你" : "Collie";
         if (h.href) {
           return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
-            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">任务 · ${esc(h.status)}</span></div>
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.title, q)}</span><span class="ss-when">任务 · ${(0, shared.esc)(h.status)}</span></div>
             <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
           </button>`;
         }
         const at = +new Date(h.at) || 0;
-        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}">
-          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
+        return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${(0, shared.esc)(h.id)}">
+          <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : ""}>${(0, shared.esc)(at ? (0, shared.sepTime)(at) : "")}</span></div>
           <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
         </button>`;
       }).join("");
@@ -2184,7 +2046,7 @@
           credentials: "same-origin",
           signal: ctrl.signal,
         });
-        noteBuild(res.headers.get("X-Collie-Web"));
+        (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
         if (res.status === 401) { showLogin(); return; }
         if (!res.ok) throw new Error(res.statusText);
         const data = await res.json();
@@ -2225,7 +2087,7 @@
       btn.classList.remove("on");
       btn.setAttribute("aria-expanded", "false");
       if (refocus && view === "collie") {
-        if (!narrow()) $("#super-input")?.focus({ preventScroll: true });
+        if (!(0, shared.narrow)()) (0, shared.$)("#super-input")?.focus({ preventScroll: true });
         else btn.focus({ preventScroll: true });
       }
     };
@@ -2239,7 +2101,7 @@
         return;
       }
       window.__collieHideSearchPanel();
-      if (narrow()) input?.blur();
+      if ((0, shared.narrow)()) input?.blur();
       jumpToEntry(hit.id);
     };
     btn?.addEventListener("click", (e) => {
@@ -2271,7 +2133,7 @@
     input?.addEventListener("compositionend", onSearchInput);
     input?.addEventListener("focus", restoreSearch);
     input?.addEventListener("keydown", (e) => {
-      if (composing(e)) return;
+      if ((0, shared.composing)(e)) return;
       const currentHits = input.value.trim() === searchQuery && searchHits.length;
       if (e.key === "ArrowDown" && currentHits) {
         e.preventDefault();
@@ -2298,7 +2160,7 @@
     listEl?.addEventListener("mousemove", (e) => {
       const item = e.target.closest(".ss-item");
       if (!item) return;
-      const idx = $$(".ss-item", listEl).indexOf(item);
+      const idx = (0, shared.$$)(".ss-item", listEl).indexOf(item);
       if (idx >= 0 && idx !== searchIdx) {
         searchIdx = idx;
         syncSearchActive(false);
@@ -2308,7 +2170,7 @@
       const item = e.target.closest(".ss-item");
       if (item) {
         e.preventDefault();
-        selectSearchHit(searchHits[$$(".ss-item", listEl).indexOf(item)]);
+        selectSearchHit(searchHits[(0, shared.$$)(".ss-item", listEl).indexOf(item)]);
       }
     });
     document.addEventListener("mousedown", (e) => {
@@ -2327,8 +2189,8 @@
         openSuperSearch(true);
         return;
       }
-      if (e.key === "Escape" && wrap && !wrap.hidden && !composing(e)) {
-        if (pickOpen || pendingOpen || !$("#file-view")?.hidden) return;
+      if (e.key === "Escape" && wrap && !wrap.hidden && !(0, shared.composing)(e)) {
+        if (pickOpen || pendingOpen || !(0, shared.$)("#file-view")?.hidden) return;
         e.preventDefault();
         closeSuperSearch(true);
       }
@@ -2350,8 +2212,8 @@
     renderTaskPanel();
     if (view === "wb" && sup.workbench === true) workbench.refreshAgenda();
   });
-  const taskBtn = $("#task-btn"), taskPanel = $("#task-panel"), taskReminder = $("#task-reminder");
-  const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc, openPR: (path, pr) => openDeliveryPR(path, pr),
+  const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
+  const taskDelivery = collieTaskDelivery.create(taskPanel, { api, busy, esc:shared.esc, openPR: (path, pr) => openDeliveryPR(path, pr),
     openDiff: (path, change) => openDeliveryDiff(path, change),
     openArtifact: (path, machine) => openFile(path, false, { machine, inPane: true }), reopenPanel: () => toggleTaskPanel(true) });
   // Use live decisions and workers before the file's newest entry.
@@ -2369,11 +2231,11 @@
     const row = ({ f, t, ws, state, followup }, projectNames) => {
       const st = TASK_STATE[state];
       const sum = t.next ? ["下一步", t.next] : t.goal ? ["目标", t.goal] : null;
-      const meta = t.title !== t.slug ? `<span class="tp-slug mono">${esc(t.slug)}</span>` : "";
-      return `<div class="tp-item" data-task="${esc(f.name)}">
-        <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${esc(f.name)}">${esc(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
-        ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
-        ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${esc(sum[1])}</div>` : ""}
+      const meta = t.title !== t.slug ? `<span class="tp-slug mono">${(0, shared.esc)(t.slug)}</span>` : "";
+      return `<div class="tp-item" data-task="${(0, shared.esc)(f.name)}">
+        <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${(0, shared.esc)(f.name)}">${(0, shared.esc)(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
+        ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(shared.esc).join(" / ")}</div>` : ""}
+        ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${(0, shared.esc)(sum[1])}</div>` : ""}
         ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}
         ${taskFollowupHTML(followup)}</div>`;
     };
@@ -2384,16 +2246,16 @@
       ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
     </div>`;
     const activeHTML = () => {
-      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? "读取失败：" + esc(taskErr) : "加载中…"}</div>`;
-      const groups = window.collieTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, esc);
+      if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? "读取失败：" + (0, shared.esc)(taskErr) : "加载中…"}</div>`;
+      const groups = window.collieTasks.groupsHTML(tasks, taskTab, foldedTaskGroups, row, shared.esc);
       return (groups || `<div class="tp-empty">没有进行中的任务<span>Collie 接下的活会列在这里，一件事一条。</span></div>`) +
         `<button type="button" class="tp-more" data-task="">在「记忆」里查看全部，包括已完成的</button>`;
     };
     const doneHTML = () => {
       const link = sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">在工作台「今天」查看<span aria-hidden="true">→</span></a>` : "";
       const groups = window.collieTasks.groupsHTML(done?.tasks || [], taskTab, foldedTaskGroups,
-        (item, projects) => window.collieTasks.doneRow(item, projects, esc), esc);
-      const notice = done?.error ? "读取失败：" + esc(done.error) : done ? "今天还没有完成的任务" : "加载中…";
+        (item, projects) => window.collieTasks.doneRow(item, projects, shared.esc), shared.esc);
+      const notice = done?.error ? "读取失败：" + (0, shared.esc)(done.error) : done ? "今天还没有完成的任务" : "加载中…";
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
     };
     return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? doneHTML() : activeHTML()}</div>`;
@@ -2407,9 +2269,9 @@
     // The server encodes the time with the Hub's offset. Keep its wall time.
     const when = f.next_at?.slice(0, 16).replace("T", " ");
     const line = [state[f.status] || `${owner} 跟进`, when && `${when} ${f.status === "waiting" && f.decision ? "再提醒" : "再查"}`, f.detail].filter(Boolean);
-    return `<div class="tp-followup">${esc(line.join(" · "))}</div>
+    return `<div class="tp-followup">${(0, shared.esc)(line.join(" · "))}</div>
       <div class="tp-actions">
-        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${esc(question)}">${f.decision ? "打开原问题" : "查看原问题"}</button>` : ""}
+        ${question ? `<button type="button" class="chip tp-chip" data-task-decision="${(0, shared.esc)(question)}">${f.decision ? "打开原问题" : "查看原问题"}</button>` : ""}
         <button type="button" class="chip tp-chip" data-task-remind>改提醒时间</button>${delivery}
       </div>`;
   }
@@ -2423,14 +2285,14 @@
   function openTaskFile(path) {
     toggleTaskPanel(false);
     memReveal = path;
-    autoTab = "memory"; store.set("autoTab", autoTab);
+    autoTab = "memory"; shared.store.set("autoTab", autoTab);
     scrollByRoute.delete("auto:memory");
     if (location.hash !== "#/auto") location.hash = "#/auto";
-    else { markProgrammaticScroll(); $("#auto-body").scrollTop = 0; openAuto(); }
+    else { markProgrammaticScroll(); (0, shared.$)("#auto-body").scrollTop = 0; openAuto(); }
   }
   // The archive may have appeared after the cached memory snapshot.
   function revealMem(fresh = false) {
-    const d = memReveal && $("#auto-body").querySelector(`details[data-path="${CSS.escape(memReveal)}"]`);
+    const d = memReveal && (0, shared.$)("#auto-body").querySelector(`details[data-path="${CSS.escape(memReveal)}"]`);
     if (!d && !fresh && window.collieTasks.donePath(memReveal)) return;
     memReveal = "";
     if (!d) return;
@@ -2514,16 +2376,16 @@
     taskReminderEdit = { path, version: f.version };
     const offset = f.next_at?.match(/(Z|[+-][0-9]{2}:[0-9]{2})$/)?.[0];
     const zone = taskTimezone && taskTimezone !== "Local" ? taskTimezone : offset && `UTC${offset === "Z" ? "" : offset}`;
-    $("#task-reminder-zone").textContent = zone ? `Hub 时间 · ${zone}` : "Hub 时间";
-    $("#task-reminder-at").value = f.next_at?.slice(0, 16) || "";
-    $("#task-reminder-error").hidden = true;
+    (0, shared.$)("#task-reminder-zone").textContent = zone ? `Hub 时间 · ${zone}` : "Hub 时间";
+    (0, shared.$)("#task-reminder-at").value = f.next_at?.slice(0, 16) || "";
+    (0, shared.$)("#task-reminder-error").hidden = true;
     taskReminder.showModal();
   }
   taskReminder.querySelector("form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const submit = $("#task-reminder-save"), error = $("#task-reminder-error"), edit = taskReminderEdit;
+    const submit = (0, shared.$)("#task-reminder-save"), error = (0, shared.$)("#task-reminder-error"), edit = taskReminderEdit;
     if (!edit || submit.disabled) return;
-    const local_at = $("#task-reminder-at").value;
+    const local_at = (0, shared.$)("#task-reminder-at").value;
     submit.disabled = true;
     error.hidden = true;
     busy(submit);
@@ -2572,7 +2434,7 @@
     taskTab = tab;
     taskPanel.scrollTop = 0;
     renderTaskPanel();
-    $("#tp-tab-" + tab)?.focus({ preventScroll: true });
+    (0, shared.$)("#tp-tab-" + tab)?.focus({ preventScroll: true });
   }
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -2612,7 +2474,7 @@
     if (!taskPanel.hidden && !e.target.closest("#task-delivery") && (!e.target.closest(".task-wrap") || e.target.closest("#task-panel a[href]"))) toggleTaskPanel(false);
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !$("#task-delivery").open && !composing(e)) toggleTaskPanel(false);
+    if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !(0, shared.$)("#task-delivery").open && !(0, shared.composing)(e)) toggleTaskPanel(false);
   });
 
   // ───────────────────────────── generic header status slots (extensions)
@@ -2639,14 +2501,14 @@
   };
   let hsIdx = -1, hsShut = -1;
   const HS_ICONS = {
-    claude: GLYPHS.claude,
-    codex: GLYPHS.codex,
-    agy: GLYPHS.agy,
-    antigravity: GLYPHS.agy,
+    claude: shared.GLYPHS.claude,
+    codex: shared.GLYPHS.codex,
+    agy: shared.GLYPHS.agy,
+    antigravity: shared.GLYPHS.agy,
     gemini: '<svg viewBox="0 0 24 24"><path fill="#4E86F7" stroke="none" d="M12 2c.6 5.2 4.8 9.4 10 10-5.2.6-9.4 4.8-10 10-.6-5.2-4.8-9.4-10-10 5.2-.6 9.4-4.8 10-10z"/></svg>',
-    machine: ico("monitor"),
+    machine: (0, shared.ico)("monitor"),
   };
-  const canHoverHeaderStatus = () => matchMedia("(hover: hover) and (pointer: fine)").matches && !narrow();
+  const canHoverHeaderStatus = () => matchMedia("(hover: hover) and (pointer: fine)").matches && !(0, shared.narrow)();
   function clearHeaderStatusTimers() {
     clearTimeout(hdrStatus.openTimer); hdrStatus.openTimer = 0;
     clearTimeout(hdrStatus.closeTimer); hdrStatus.closeTimer = 0;
@@ -2665,7 +2527,7 @@
   function openHeaderStatus(id, { pin = false, fromHistory = false } = {}) {
     clearHeaderStatusTimers();
     if (!taskPanel.hidden) toggleTaskPanel(false);
-    const mobile = narrow();
+    const mobile = (0, shared.narrow)();
     if (mobile && !fromHistory) {
       if (hdrStatus.openId && history.state?.hs) history.replaceState({ ...history.state, hs: id }, "");
       else layerStep({ hs: id });
@@ -2675,7 +2537,7 @@
     hdrStatus.pinnedId = pin || mobile ? id : "";
     renderHeaderStatus();
     if (mobile) {
-      const panel = $(`.view:not([hidden]) .hs-wrap[data-hs-id="${CSS.escape(id)}"] > .hs-panel`);
+      const panel = (0, shared.$)(`.view:not([hidden]) .hs-wrap[data-hs-id="${CSS.escape(id)}"] > .hs-panel`);
       panel?.focus({ preventScroll: true });
     }
   }
@@ -2702,7 +2564,7 @@
     hdrStatus.pinnedId = "";
     renderHeaderStatus();
     if (focusId) {
-      const btn = $(`.view:not([hidden]) [data-hs-toggle="${CSS.escape(focusId)}"]`);
+      const btn = (0, shared.$)(`.view:not([hidden]) [data-hs-toggle="${CSS.escape(focusId)}"]`);
       hdrStatus.suppressFocusOpen = true;
       try { btn?.focus({ preventScroll: true }); } finally { hdrStatus.suppressFocusOpen = false; }
     }
@@ -2723,11 +2585,11 @@
     }
   }
   function fitHeaderStatus() {
-    if (narrow()) {
-      $$(".hs-wrap.is-compact").forEach((w) => w.classList.remove("is-compact"));
+    if ((0, shared.narrow)()) {
+      (0, shared.$$)(".hs-wrap.is-compact").forEach((w) => w.classList.remove("is-compact"));
       return;
     }
-    const active = $(".view:not([hidden]) [data-hdr-slots]");
+    const active = (0, shared.$)(".view:not([hidden]) [data-hdr-slots]");
     if (!active || active.hidden) return;
     for (const wrap of active.querySelectorAll(":scope > .hs-wrap")) {
       wrap.classList.remove("is-compact");
@@ -2737,7 +2599,7 @@
   }
   if (typeof ResizeObserver === "function") {
     const hsRO = new ResizeObserver(() => fitHeaderStatus());
-    $$("[data-hdr-slots]").forEach((el) => {
+    (0, shared.$$)("[data-hdr-slots]").forEach((el) => {
       const head = el.closest(".d-head");
       if (head) hsRO.observe(head);
     });
@@ -2746,7 +2608,7 @@
     if (view === "collie") return lastRouterModel || lastRouter?.model || "";
     if (view === "pane") {
       const v = find(current);
-      return v?.model || $("#p-model")?.value || "";
+      return v?.model || (0, shared.$)("#p-model")?.value || "";
     }
     if (view === "ext") {
       const e = (ext || []).find((x) => x.id === extCur);
@@ -2763,11 +2625,11 @@
       expandedFolds: hdrStatus.expandedFolds,
       icons: HS_ICONS,
       loading: hdrStatus.loading,
-      when,
-      refreshIcon: ico("refresh-cw"),
+      when:shared.when,
+      refreshIcon: (0, shared.ico)("refresh-cw"),
       anchorSelector,
     };
-    $$("[data-hdr-slots]").forEach((el) => {
+    (0, shared.$$)("[data-hdr-slots]").forEach((el) => {
       const inactive = !!el.closest("[hidden]");
       const viewOpts = inactive ? { ...opts, openId: "", pinnedId: "", anchorSelector: "" } : opts;
       if (typeof window.collieHeaderStatus.patch === "function") {
@@ -2964,7 +2826,7 @@
   document.addEventListener("focusin", (e) => {
     if (hdrStatus.suppressFocusOpen || Date.now() - hdrStatus.lastPointerDownAt < 500) return;
     const tog = e.target.closest?.("[data-hs-toggle]");
-    if (!tog || hdrStatus.pinnedId || narrow()) return;
+    if (!tog || hdrStatus.pinnedId || (0, shared.narrow)()) return;
     let focusVisible = false;
     try { focusVisible = tog.matches(":focus-visible"); } catch {}
     if (!focusVisible) return;
@@ -3026,7 +2888,7 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && hdrStatus.openId) {
-      const panel = $(`.view:not([hidden]) .hs-wrap[data-hs-id="${CSS.escape(hdrStatus.openId)}"] > .hs-panel`);
+      const panel = (0, shared.$)(`.view:not([hidden]) .hs-wrap[data-hs-id="${CSS.escape(hdrStatus.openId)}"] > .hs-panel`);
       if (panel && !panel.hidden && getComputedStyle(panel).position === "fixed") {
         const focusables = [...panel.querySelectorAll('button:not([disabled]):not([hidden]), [tabindex]:not([tabindex="-1"])')].filter((el) => el.offsetParent !== null);
         if (focusables.length) {
@@ -3040,7 +2902,7 @@
         }
       }
     }
-    if ((e.key === "Enter" || e.key === " ") && !composing(e)) {
+    if ((e.key === "Enter" || e.key === " ") && !(0, shared.composing)(e)) {
       const actEl = document.activeElement?.closest?.("[data-hs-action]");
       if (actEl && actEl.tagName !== "BUTTON") {
         e.preventDefault();
@@ -3048,7 +2910,7 @@
         return;
       }
     }
-    if (e.key === "ArrowDown" && !composing(e)) {
+    if (e.key === "ArrowDown" && !(0, shared.composing)(e)) {
       const tog = document.activeElement?.closest?.("[data-hs-toggle]");
       if (tog) {
         e.preventDefault();
@@ -3056,7 +2918,7 @@
         return;
       }
     }
-    if (e.key === "Escape" && (hdrStatus.openId || hdrStatus.pinnedId) && !composing(e)) {
+    if (e.key === "Escape" && (hdrStatus.openId || hdrStatus.pinnedId) && !(0, shared.composing)(e)) {
       e.preventDefault();
       e.stopImmediatePropagation();
       const inPanel = !!document.activeElement?.closest?.(".hs-wrap");
@@ -3093,11 +2955,11 @@
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
       if (opts.length) {
         if (!entryPending(idx, e.id)) return "";
-        return `<div class="reply-opts" data-entry="${esc(e.id)}">${opts.map((o) =>
-          `<button type="button" class="reply-opt" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>`;
+        return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
+          `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}</div>`;
       }
       if (e.check && entryPending(idx, e.id)) {
-        return `<div class="reply-opts reply-check" data-entry="${esc(e.id)}"><button type="button" class="reply-ack" data-ack="${esc(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已看</button></div>`;
+        return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已看</button></div>`;
       }
       return "";
     };
@@ -3125,9 +2987,9 @@
   }
   function renderRouterError(problem) {
     return `<div class="event error"><span class="dot failed"></span><span></span>
-      <div>${esc(problem)}${routerRecoveryActions(true)}</div></div>`;
+      <div>${(0, shared.esc)(problem)}${routerRecoveryActions(true)}</div></div>`;
   }
-  const crewStrip = $("#crew");
+  const crewStrip = (0, shared.$)("#crew");
   function syncCrewOverflow() {
     const { clientWidth, scrollWidth, scrollLeft } = crewStrip;
     crewStrip.toggleAttribute("data-more", clientWidth > 0 && scrollWidth - clientWidth - scrollLeft > 1);
@@ -3139,7 +3001,7 @@
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const restore = opts?.restore || null;
-    const box = $("#super-thread"), wk = $("#super-working"), crew = crewStrip;
+    const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
     const holdRestore = !forceBottom && (restore || (activeCollieRestore && performance.now() < activeCollieRestore.until ? activeCollieRestore : null));
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
@@ -3151,53 +3013,53 @@
     const prevScrollTop = scroller.scrollTop;
     const wasWorking = !wk.hidden, prevBusy = wasWorking ? wk.textContent : "", prevCrew = crew.innerHTML;
     const r = sup.router || {};
-    $("#router-kind").textContent = KIND_LABEL[r.kind] || r.kind || "";
-    $('[data-router-picker="switch"]').disabled = !!r.switch_to;
+    (0, shared.$)("#router-kind").textContent = shared.KIND_LABEL[r.kind] || r.kind || "";
+    (0, shared.$)('[data-router-picker="switch"]').disabled = !!r.switch_to;
     // Where it runs, once there is more than one computer to run on.
-    const where = $("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
+    const where = (0, shared.$)("#router-where"), on = (state.machines || []).length > 1 ? machineName(r.machine) : "";
     const tags = [on, r.alias && "alias " + r.alias].filter(Boolean), whereText = tags.join("|");
     if (where._key !== whereText) {
       where._key = whereText;
       where.hidden = !whereText;
-      where.innerHTML = tags.map((t) => `<span class="kind">${esc(t)}</span>`).join("");
+      where.innerHTML = tags.map((t) => `<span class="kind">${(0, shared.esc)(t)}</span>`).join("");
       where.title = whereText ? `Collie 自己${[on && "跑在 " + on + " 上", r.alias && "用 alias " + r.alias + " 启动"].filter(Boolean).join("，")}（自动化 → 设置 → Collie 自己）` : "";
     }
-    const st = $("#router-status");
-    st.className = "status " + collieDot(r.status);
-    st.innerHTML = `<span class="dot ${esc(collieDot(r.status))}"></span>${esc(r.switch_to ? "等待交接" : r.replied ? "在收尾" : collieStatus(r.status))}`;
+    const st = (0, shared.$)("#router-status");
+    st.className = "status " + (0, shared.collieDot)(r.status);
+    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.collieDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? "等待交接" : r.replied ? "在收尾" : (0, shared.collieStatus)(r.status))}`;
     // While Collie is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
     const busy = r.replied ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
     st.hidden = !!busy;
     if (busy) {
       // In Collie's own column, where its next message will appear.
-      wk.className = "working-row say " + (r.status === "working" ? "working" : collieDot(r.status));
-      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="icon.svg" alt=""></span><span class="wk-t">${esc(busy)}</span>`;
+      wk.className = "working-row say " + (r.status === "working" ? "working" : (0, shared.collieDot)(r.status));
+      if (busy !== prevBusy) wk.innerHTML = `<span class="avatar"><img src="icon.svg" alt=""></span><span class="wk-t">${(0, shared.esc)(busy)}</span>`;
     }
     wk.hidden = !busy;
     const active = sup.workers.filter((w) => !w.ended);
-    $("#router-queue").textContent = routerQueueSummary(active);
-    const cx = $("#router-ctx");
-    const cxHTML = r.handover ? "正在交接记忆…" : r.alive && r.context ? ctxHTML(r.context, r.used, r.window) : "";
+    (0, shared.$)("#router-queue").textContent = routerQueueSummary(active);
+    const cx = (0, shared.$)("#router-ctx");
+    const cxHTML = r.handover ? "正在交接记忆…" : r.alive && r.context ? (0, shared.ctxHTML)(r.context, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
     cx.title = r.rotate_at > 0 ? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话` : "自动换会话已关闭（自动化 → 设置）";
     renderRouterModel(r);
-    $$('[data-act="pause"]').forEach((b) => b.textContent = sup.paused ? "恢复投递" : "暂停投递");
+    (0, shared.$$)('[data-act="pause"]').forEach((b) => b.textContent = sup.paused ? "恢复投递" : "暂停投递");
 
     if (view === "collie") renderTarget();
     const crewHTML = active.map((w) => {
       const pane = liveWorkerPane(w)?.pane_id;
       const status = workerStatus(w);
-      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(status)}" title="${esc(STATUS_LABEL[status] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(recoveryStatus(status) ? STATUS_LABEL[status] : KIND_LABEL[w.kind] || w.kind)}</span></a>`;
+      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${(0, shared.esc)(status)}" title="${(0, shared.esc)(shared.STATUS_LABEL[status] || "")}"></span>${(0, shared.esc)(workerLabel(w))}<span class="k">${(0, shared.esc)(recoveryStatus(status) ? shared.STATUS_LABEL[status] : shared.KIND_LABEL[w.kind] || w.kind)}</span></a>`;
     }).join("");
     if (crewHTML !== prevCrew) {
       crew.innerHTML = crewHTML;
       syncCrewOverflow();
     }
     renderTaskPanel();
-    const banner = $("#receipt-banner");
-    const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], esc);
+    const banner = (0, shared.$)("#receipt-banner");
+    const bannerHTML = collieDeliveryReceipts.banner(sup.offline_receipts || [], shared.esc);
     if (banner._html !== bannerHTML) banner.innerHTML = banner._html = bannerHTML;
     banner.hidden = !bannerHTML;
     let html = "", prevRole = "", recoveryShown = false;
@@ -3220,7 +3082,7 @@
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = chatEntries();
-      const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
+      const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       runs = collieThreads.group(allEntries, talkKey);
       if (unread) {
         // Keep both sides of the waterline reachable when a reply run is folded.
@@ -3241,13 +3103,13 @@
           if (q.worker && q.worker === lastEvent) return "";
         }
         const pane = q.worker && paneOf(q.worker), past = q.worker && !pane ? workerHist(q.worker, e.at) : null;
-        const attr = q.entry ? `href="#" data-goto="${esc(q.entry)}"` : pane ? `href="#/p/${encodeURIComponent(pane)}"` : past ? `href="#/h/${encodeURIComponent(past.id)}"` : "";
+        const attr = q.entry ? `href="#" data-goto="${(0, shared.esc)(q.entry)}"` : pane ? `href="#/p/${encodeURIComponent(pane)}"` : past ? `href="#/h/${encodeURIComponent(past.id)}"` : "";
         return quoteLine(q, attr);
       };
       for (let ei = 0; ei < allEntries.length; ei++) {
         const e = allEntries[ei];
         if (e.removed || e.receipt?.state === "removed") continue;
-        if (e.ref === ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
+        if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
         if (e.role === "event" && workerChatter(e)) continue;
         if (runs.folded.has(talkKey(e))) continue;
         // A quiet line with the time when the talk picks up again after a
@@ -3258,7 +3120,7 @@
         const talk = e.role === "user" || e.role === "collie";
         const newDay = at && lastAt && new Date(at).toDateString() !== new Date(lastAt).toDateString();
         if (at && (newDay || (talk && (!lastAt || at - lastAt > 10 * 60e3)))) {
-          html += `<div class="time-sep">${esc(sepTime(at))}</div>`;
+          html += `<div class="time-sep">${(0, shared.esc)((0, shared.sepTime)(at))}</div>`;
           prev = "";
         }
         if (at) lastAt = at;
@@ -3283,7 +3145,7 @@
           // line opens its ended record once gone, else its live pane.
           const hid = e.ref?.startsWith("h:") ? e.ref.slice(2)
             : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? routerHist(e.at)?.id : "");
-          const past = !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== ROUTER ? workerHist(e.ref, e.at) : null;
+          const past = !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== shared.ROUTER ? workerHist(e.ref, e.at) : null;
           const pane = e.pane_id ? find(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? paneOf(e.ref) : null;
           const hTitle = e.text?.includes("做梦") ? "翻看做梦前的对话" : "翻看交接前的对话";
           const tag = hid ? `a href="#/h/${encodeURIComponent(hid)}" title="${hTitle}"`
@@ -3297,12 +3159,12 @@
           const tone = e.tone === "spawn" ? (st === "failed" ? "failed" : busy || stuck ? st : "unknown")
             : { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
           // A spawn line carries its worker's state, in place of a line per change.
-          const state = w ? (st === "failed" ? "失败" : w.ended ? "已结束" : st === "compacting" || st === "waiting" ? STATUS_LABEL[st] : busy ? "还在跑" : stuck ? "等你确认" : "") : "";
-          const contents = `<span class="dot ${tone}"></span><span class="when">${hhmm(e.at)}</span>`;
-          const text = `<span>${esc(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
+          const state = w ? (st === "failed" ? "失败" : w.ended ? "已结束" : st === "compacting" || st === "waiting" ? shared.STATUS_LABEL[st] : busy ? "还在跑" : stuck ? "等你确认" : "") : "";
+          const contents = `<span class="dot ${tone}"></span><span class="when">${(0, shared.hhmm)(e.at)}</span>`;
+          const text = `<span>${(0, shared.esc)(e.text)}${e.pane_id && pane ? " · 查看原会话 →" : ""}</span>`;
           const workerState = state ? `<span class="wstate">${state}</span>` : "";
           const receipt = receiptHTML(e);
-          const anchor = `data-id="${esc(e.id)}"`;
+          const anchor = `data-id="${(0, shared.esc)(e.id)}"`;
           if (e === routerError || receipt) {
             const topic = tag.startsWith("a ") ? `<${tag} class="event-link">${text}</a>` : text;
             if (e === routerError) {
@@ -3329,7 +3191,7 @@
         if (got?.a === undefined) return "";
         return `<a class="need" href="#/p/${encodeURIComponent(a.pane_id)}">
         <span class="dot blocked"></span>
-        <span class="body"><div class="name">${esc(title(a))} 等你确认</div>${approvalMarkHTML()}<div class="sub">${esc(isLocalRouter(a) ? "它停在一个对话框上，处理后才能继续" : (KIND_LABEL[a.kind] || a.kind) + " · " + tilde(a.cwd))}</div></span>
+        <span class="body"><div class="name">${(0, shared.esc)(title(a))} 等你确认</div>${approvalMarkHTML()}<div class="sub">${(0, shared.esc)((0, shared.isLocalRouter)(a) ? "它停在一个对话框上，处理后才能继续" : (shared.KIND_LABEL[a.kind] || a.kind) + " · " + (0, shared.tilde)(a.cwd))}</div></span>
         <span class="go">处理 →</span></a>`;
       }).join("");
       if (items) html += `<div class="needs">${items}</div>`;
@@ -3394,9 +3256,9 @@
     }
     updateSuperJump();
   }
-  $("#super-thread")._loadMore = () => !olderFailedBefore && canLoadOlder() && loadOlder();
+  (0, shared.$)("#super-thread")._loadMore = () => !olderFailedBefore && canLoadOlder() && loadOlder();
   {
-    const sc = $("#super-thread")?.parentElement;
+    const sc = (0, shared.$)("#super-thread")?.parentElement;
     let userScrollUntil = 0;
     const manualScroll = () => {
       activeCollieRestore = null;
@@ -3420,7 +3282,7 @@
       if (e.target === sc && ["ArrowDown", "ArrowUp", "PageDown", "PageUp", "Home", "End", " "].includes(e.key)) manualScroll();
     });
     addEventListener("resize", updateSuperJump);
-    $("#super-jump")?.addEventListener("click", async () => {
+    (0, shared.$)("#super-jump")?.addEventListener("click", async () => {
       if (!sc || superJumping) return;
       const backTop = superJumpBackTop(sc);
       const stage = superJumpStage(sc, backTop);
@@ -3435,14 +3297,14 @@
         if (stage === "unread") {
           const id = superRead.read.first_unread;
           await loadSuperReadAnchor(id, current);
-          const divider = $("#super-unread-separator");
+          const divider = (0, shared.$)("#super-unread-separator");
           if (divider && current() && (!olderFailedBefore || superMessage(id))) {
             superRead.jump();
             const top = sc.scrollTop + divider.getBoundingClientRect().top - sc.getBoundingClientRect().top - 16;
             markProgrammaticScroll();
             await scrollToAsync(sc, top, smooth ? "smooth" : "auto");
-            const latestDivider = $("#super-unread-separator");
-            if (current() && latestDivider) replayClass(latestDivider, "pulse");
+            const latestDivider = (0, shared.$)("#super-unread-separator");
+            if (current() && latestDivider) (0, shared.replayClass)(latestDivider, "pulse");
           }
         } else if (stage === "return") {
           markProgrammaticScroll();
@@ -3496,34 +3358,34 @@
   setInterval(() => { if (view === "collie" && state.agents.some((x) => x.status === "blocked")) renderSuper(); }, 4000);
   function approvalMarkHTML(mark) {
     const { label, tone } = mark || { label: "需要确认 · 类型不明", tone: "attn" };
-    return `<span class="pill approval-mark ${esc(tone === "danger" ? "bad" : tone)}">${esc(label)}</span>`;
+    return `<span class="pill approval-mark ${(0, shared.esc)(tone === "danger" ? "bad" : tone)}">${(0, shared.esc)(label)}</span>`;
   }
 
   function superAskHTML(a, agent, sig) {
     const { q, blocks } = readDialog(a.question);
-    const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
+    const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${(0, shared.esc)(b.text)}</pre>` : `<p>${(0, shared.esc)(b.text)}</p>`).join("");
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
-    return `<div class="ask" data-pane="${esc(agent.pane_id)}" data-sig="${esc(sig || "")}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(title(agent))}</span><span>需要你确认</span><span class="spacer"></span>
+    return `<div class="ask" data-pane="${(0, shared.esc)(agent.pane_id)}" data-sig="${(0, shared.esc)(sig || "")}">
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(title(agent))}</span><span>需要你确认</span><span class="spacer"></span>
         <a href="#/p/${encodeURIComponent(agent.pane_id)}">打开 →</a></div>
-      <div class="ask-q"><div class="q">${esc(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
-      ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button type="button" class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${esc(c.label)}">
-          <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
+      <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
+      ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button type="button" class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${(0, shared.esc)(c.label)}">
+          <span class="n">${(0, shared.esc)(c.text || i + 1)}</span><span class="l">${(0, shared.esc)(c.label)}${c.desc ? `<span class="d">${(0, shared.esc)(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
         <div class="ask-keys"><button type="button" data-k="esc">Esc 取消</button></div>`
       : needsSignature ? `<div class="ask-keys" role="status">正在核对选项…</div>`
       : `<div class="ask-keys"><button type="button" data-k="up">↑</button><button type="button" data-k="down">↓</button><button type="button" data-k="esc">Esc</button><button type="button" class="go" data-k="enter">确认 ↵</button></div>`}
     </div>`;
   }
 
-  $("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
-  $("#super-thread").addEventListener("click", async (e) => {
+  (0, shared.$)("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+  (0, shared.$)("#super-thread").addEventListener("click", async (e) => {
     if (e.target.closest("[data-retry-older]")) {
       await loadOlder();
       return;
     }
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
-    if (idea) { $("#super-input").value = idea; $("#super-composer")._saveDraft(); grow($("#super-input")); $("#super-input").focus(); }
+    if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); grow((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     // Answering a stuck agent from here.
     const b = e.target.closest("button"), card = b?.closest(".ask[data-pane]");
     if (!card || card.dataset.busy) return;
@@ -3540,7 +3402,7 @@
         await answerCard(pane, card.dataset.sig, choice, () => loadSuperAsk(pane, true));
       } else {
         await api(paneURL(pane, "keys"), { body: { keys: [key] } });
-        await sleep(350);
+        await (0, shared.sleep)(350);
         await loadSuperAsk(pane, true);
       }
     } catch (err) {
@@ -3557,7 +3419,7 @@
   const modelInfo = new Map(), modelMachines = new Set();
   const MODEL_KEEP = 10 * 60e3, MODEL_RETRY = 15e3;
   function modelsFor(kind, machine = "", refresh = false) {
-    kind = shortKind(kind);
+    kind = (0, shared.shortKind)(kind);
     const key = kind + "@" + machine;
     let entry = modelInfo.get(key);
     if (!entry) {
@@ -3591,7 +3453,7 @@
     if (!modelMachines.has(machine)) {
       modelMachines.add(machine);
       // Another agent's list may name this one's models through a gateway.
-      for (const [k] of AGENT_KINDS) if (k !== kind) modelsFor(k, machine);
+      for (const [k] of shared.AGENT_KINDS) if (k !== kind) modelsFor(k, machine);
     }
     return p;
   }
@@ -3687,7 +3549,7 @@
     if (!a) { sel.title = ""; return false; }
     const id = aliasRuns(a) || info?.default || "";
     const name = id ? modelName(id) : "默认模型";
-    const html = `<option value="" data-short="${esc(name)}" data-sub="${esc(id)}" selected>${esc(name)}</option>`;
+    const html = `<option value="" data-short="${(0, shared.esc)(name)}" data-sub="${(0, shared.esc)(id)}" selected>${(0, shared.esc)(name)}</option>`;
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = "";
     sel.title = `alias ${a.name} 用的模型${id ? "：" + id : ""}，在 alias 里改`;
@@ -3696,8 +3558,8 @@
   }
   // Options for an alias picker; want stays listed when that computer doesn't have it.
   const aliasOpts = (list, want) => `<option value="">-</option>`
-    + (want && !list.some((a) => a.name === want) ? `<option value="${esc(want)}" data-sub="这台电脑上没读到" selected>${esc(want)}</option>` : "")
-    + list.map((a) => `<option value="${esc(a.name)}" data-glyph="${esc(a.kind)}" data-sub="${esc(aliasSub(a) || KIND_LABEL[a.kind] || a.kind)}" ${a.name === want ? "selected" : ""}>${esc(a.name)}</option>`).join("");
+    + (want && !list.some((a) => a.name === want) ? `<option value="${(0, shared.esc)(want)}" data-sub="这台电脑上没读到" selected>${(0, shared.esc)(want)}</option>` : "")
+    + list.map((a) => `<option value="${(0, shared.esc)(a.name)}" data-glyph="${(0, shared.esc)(a.kind)}" data-sub="${(0, shared.esc)(aliasSub(a) || shared.KIND_LABEL[a.kind] || a.kind)}" ${a.name === want ? "selected" : ""}>${(0, shared.esc)(a.name)}</option>`).join("");
   // ───────────────────────────── slash commands
   // "/" at the start of a line or after a space lists what the agent at the
   // other end takes: its built-in commands, skills and prompts, as the
@@ -3726,7 +3588,7 @@
   }
   // The session a composer talks to, as { machine, kind, cwd, builtins }: a
   // CLI's own commands only work typed into its terminal, not relayed.
-  const slashCtx = (machine, kind, cwd, builtins) => (kind = shortKind(kind)) in AGENT_LABEL ? { machine: machine || "", kind, cwd: cwd || "", builtins } : null;
+  const slashCtx = (machine, kind, cwd, builtins) => (kind = (0, shared.shortKind)(kind)) in shared.AGENT_LABEL ? { machine: machine || "", kind, cwd: cwd || "", builtins } : null;
   // Best first: the name starts with it, has it, has its letters in order; then the description.
   function slashScore(c, q, word) {
     if (!q) return 1;
@@ -3750,10 +3612,10 @@
   }
   function slashRender() {
     const { items, i } = slash;
-    slashPop.innerHTML = items.map((c, k) => `<button type="button" class="po${k === i ? " act" : ""}" role="option" aria-selected="${k === i}" data-k="${k}" tabindex="-1"${c.desc ? ` title="${esc(c.desc)}"` : ""}>
-      <span class="pl"><span><b class="sn">${esc((c.sigil || "/") + c.name)}</b>${c.hint ? ` <i class="sh">${esc(c.hint)}</i>` : ""}</span>${c.desc ? `<small>${esc(c.desc)}</small>` : ""}</span>
-      <span class="ss">${esc(c.plugin || SLASH_SRC[c.src] || c.src || "")}</span></button>`).join("");
-    $(".po.act", slashPop)?.scrollIntoView({ block: "nearest" });
+    slashPop.innerHTML = items.map((c, k) => `<button type="button" class="po${k === i ? " act" : ""}" role="option" aria-selected="${k === i}" data-k="${k}" tabindex="-1"${c.desc ? ` title="${(0, shared.esc)(c.desc)}"` : ""}>
+      <span class="pl"><span><b class="sn">${(0, shared.esc)((c.sigil || "/") + c.name)}</b>${c.hint ? ` <i class="sh">${(0, shared.esc)(c.hint)}</i>` : ""}</span>${c.desc ? `<small>${(0, shared.esc)(c.desc)}</small>` : ""}</span>
+      <span class="ss">${(0, shared.esc)(c.plugin || SLASH_SRC[c.src] || c.src || "")}</span></button>`).join("");
+    (0, shared.$)(".po.act", slashPop)?.scrollIntoView({ block: "nearest" });
   }
   // The word being typed at the caret, if it is a command being started.
   function slashWord(input) {
@@ -3774,7 +3636,7 @@
       if (!e.waiting) e.waiting = e.p.then(() => { if (document.activeElement === input) slashUpdate(input, ctx); });
       return;
     }
-    const word = new RegExp("(^|[:_-])" + reEsc(w.q));
+    const word = new RegExp("(^|[:_-])" + (0, shared.reEsc)(w.q));
     const items = e.list.filter((x) => (c.builtins || x.src !== "builtin") && (w.sig === "/" || x.sigil === "$"))
       .map((x, k) => [slashScore(x, w.q, word), k, x]).filter((r) => r[0] > 0)
       .sort((a, b) => b[0] - a[0] || a[1] - b[1]).slice(0, SLASH_MAX).map((r) => r[2]);
@@ -3820,7 +3682,7 @@
     input.addEventListener("blur", () => setTimeout(() => { if (slash?.input === input && document.activeElement !== input) slashClose(); }, 150));
     // Registered ahead of the composer's own Enter: a pick doesn't send.
     input.addEventListener("keydown", (e) => {
-      if (slash?.input !== input || composing(e)) return;
+      if (slash?.input !== input || (0, shared.composing)(e)) return;
       const n = slash.items.length;
       if (e.key === "ArrowDown" || e.key === "ArrowUp") slash.i = (slash.i + (e.key === "ArrowDown" ? 1 : -1) + n) % n, slashRender();
       else if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.metaKey && !e.ctrlKey)) slashPick(slash.i);
@@ -3853,7 +3715,7 @@
     if (targetDefault && !fresh) return Promise.resolve();
     const request = readSuperSettings().then(({ settings: s }) => {
       if (targetDefaultRequest !== request) return targetDefaultRequest;
-      targetDefault = { machine: s.worker_machine || "", kind: shortKind(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
+      targetDefault = { machine: s.worker_machine || "", kind: (0, shared.shortKind)(s.worker_kind) || "claude", model: s.worker_model || "", effort: s.worker_effort || "", alias: s.worker_alias || "" };
     }, () => {
       if (targetDefaultRequest !== request) return targetDefaultRequest;
       targetDefault ||= { machine: "", kind: "claude", model: "", effort: "", alias: "" };
@@ -3869,13 +3731,13 @@
     const t = targetNow();
     const ms = machineChoices(t.machine);
     const fill = (sel, html) => { if (sel._html !== html) { sel._html = html; sel.innerHTML = html; } };
-    const mSel = $("#t-machine"), kSel = $("#t-kind");
+    const mSel = (0, shared.$)("#t-machine"), kSel = (0, shared.$)("#t-kind");
     fill(mSel, machineOptions(ms, t.machine, targetDefault.machine));
     const have = ms.find((m) => m.id === t.machine)?.agents;
-    fill(kSel, AGENT_KINDS.map(([k, l]) => {
+    fill(kSel, shared.AGENT_KINDS.map(([k, l]) => {
       const missing = Array.isArray(have) && !have.includes(k);
       const sub = [missing ? "这台电脑没装" : "", k === targetDefault.kind ? "默认" : ""].filter(Boolean).join(" · ");
-      return `<option value="${k}" data-glyph="${k}" data-short="${KIND_LABEL[k]}" ${sub ? `data-sub="${sub}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
+      return `<option value="${k}" data-glyph="${k}" data-short="${shared.KIND_LABEL[k]}" ${sub ? `data-sub="${sub}"` : ""} ${missing && k !== t.kind ? "disabled" : ""} ${k === t.kind ? "selected" : ""}>${l}</option>`;
     }).join(""));
     mSel.value = t.machine; kSel.value = t.kind;
     mSel.hidden = ms.length < 2;
@@ -3884,15 +3746,15 @@
     kSel._pick?.classList.toggle("changed", t.kind !== targetDefault.kind);
     renderAliasChip();
     renderModelChips();
-    $("#super-composer")._selectDraft();
-    if (runOpen) $("#run-composer")._selectDraft();
-    $("#super-input")._slashPrefetch?.();
+    (0, shared.$)("#super-composer")._selectDraft();
+    if (runOpen) (0, shared.$)("#run-composer")._selectDraft();
+    (0, shared.$)("#super-input")._slashPrefetch?.();
   }
   // This computer's aliases for this agent; none listed, no chip. The default
   // alias goes with the default kind, as the model does.
   let aliasSeq = 0;
   async function renderAliasChip() {
-    const seq = ++aliasSeq, t = targetNow(), sel = $("#t-alias");
+    const seq = ++aliasSeq, t = targetNow(), sel = (0, shared.$)("#t-alias");
     const all = await aliasesOn(t.machine);
     if (seq !== aliasSeq) return;
     const list = aliasesOfKind(all, aliasKind(t.kind)), want = keptAlias(all, list, t.alias);
@@ -3914,7 +3776,7 @@
   let chipSeq = 0;
   async function renderModelChips(refresh = false) {
     const seq = ++chipSeq, t = targetNow(), { model, effort, d } = modelNow(t);
-    const mSel = $("#t-model"), eSel = $("#t-effort");
+    const mSel = (0, shared.$)("#t-model"), eSel = (0, shared.$)("#t-effort");
     const context = JSON.stringify([t.machine, t.kind, t.alias]);
     if (mSel._modelContext !== context) {
       mSel._modelContext = context;
@@ -3927,8 +3789,8 @@
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     const mark = (v, dv) => (v === dv ? " · 默认" : "");
     if (!followAlias(mSel, a, info)) {
-      let html = d.model ? "" : `<option value="" data-short="${esc(info.default ? modelName(info.default) : "默认模型")}" data-sub="agent 自己的设置 · 默认">${esc(info.default ? "默认（" + modelName(info.default) + "）" : "默认")}</option>`;
-      html += list.map((m) => `<option value="${esc(m.id)}" data-short="${esc(modelName(m.id))}" data-sub="${esc((modelName(m.id) !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("");
+      let html = d.model ? "" : `<option value="" data-short="${(0, shared.esc)(info.default ? modelName(info.default) : "默认模型")}" data-sub="agent 自己的设置 · 默认">${(0, shared.esc)(info.default ? "默认（" + modelName(info.default) + "）" : "默认")}</option>`;
+      html += list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)(modelName(m.id))}" data-sub="${(0, shared.esc)((modelName(m.id) !== m.id ? m.id : "") + mark(m.id, d.model))}" ${m.id === model ? "selected" : ""}>${(0, shared.esc)(modelName(m.id))}</option>`).join("");
       if (mSel._html !== html) { mSel._html = html; mSel.innerHTML = html; }
       mSel.value = model;
     }
@@ -3936,8 +3798,8 @@
     const effs = effortsOf(info, cur);
     const eff = effs.includes(effort) ? effort : "";
     const defE = d.effort || info.default_effort || "";
-    let ehtml = `<option value="" data-short="思考 · ${esc(EFFORT_LABEL[defE] || defE || "默认")}" data-sub="${esc(d.effort ? "派活默认" : "agent 自己的设置")}">默认（${esc(EFFORT_LABEL[defE] || defE || "agent 自己定")}）</option>`;
-    ehtml += effs.map((e) => `<option value="${esc(e)}" data-short="思考 · ${esc(EFFORT_LABEL[e] || e)}" data-sub="${esc(e)}" ${e === eff ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
+    let ehtml = `<option value="" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "默认")}" data-sub="${(0, shared.esc)(d.effort ? "派活默认" : "agent 自己的设置")}">默认（${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "agent 自己定")}）</option>`;
+    ehtml += effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[e] || e)}" data-sub="${(0, shared.esc)(e)}" ${e === eff ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
     if (eSel._html !== ehtml) { eSel._html = ehtml; eSel.innerHTML = ehtml; }
     eSel.value = eff === d.effort ? "" : eff;
     eSel.hidden = effs.length === 0;
@@ -3951,24 +3813,24 @@
     if (lastRouter) renderRouterModel(lastRouter);
     const v = view === "pane" && find(current);
     if (v) renderSessionChips(v);
-    const f = $("#settings-form");
+    const f = (0, shared.$)("#settings-form");
     if (f?._bound) {
       for (const who of ["router", "worker"]) if (!f[who + "_model"]._pick?.classList.contains("editing")) fillModels(f, who);
       renderAliasList();
     }
   }
   const pick = (o) => { target = { ...(target || {}), ...o }; };
-  $("#t-machine").addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
-  $("#t-kind").addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined, alias: undefined }); renderTarget(); });
+  (0, shared.$)("#t-machine").addEventListener("change", (e) => { pick({ machine: e.target.value }); renderTarget(); });
+  (0, shared.$)("#t-kind").addEventListener("change", (e) => { pick({ kind: e.target.value, model: undefined, effort: undefined, alias: undefined }); renderTarget(); });
   // An alias brings the model and effort it pins; one that pins none (or
   // none at all) goes back to the defaults.
-  $("#t-alias").addEventListener("change", (e) => {
+  (0, shared.$)("#t-alias").addEventListener("change", (e) => {
     const name = e.target.value, a = (e.target._list || []).find((x) => x.name === name);
     pick({ alias: name, model: undefined, effort: a?.effort || undefined });
     renderAliasChip(); renderModelChips();
   });
-  $("#t-model").addEventListener("change", (e) => { pick({ model: e.target.value }); renderModelChips(); });
-  $("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || modelDefaults(targetNow()).effort }); renderModelChips(); });
+  (0, shared.$)("#t-model").addEventListener("change", (e) => { pick({ model: e.target.value }); renderModelChips(); });
+  (0, shared.$)("#t-effort").addEventListener("change", (e) => { pick({ effort: e.target.value || modelDefaults(targetNow()).effort }); renderModelChips(); });
   const targetNow = () => {
     const d = targetDefault || { machine: "", kind: "claude", model: "", effort: "", alias: "" };
     const t = { ...d };
@@ -3994,15 +3856,15 @@
     const reply = draft?.reply;
     box.hidden = !reply;
     if (reply) {
-      $(".re-who", box).textContent = reply.who || "Collie";
-      $(".re-t", box).textContent = reLine(reply.text);
+      (0, shared.$)(".re-who", box).textContent = reply.who || "Collie";
+      (0, shared.$)(".re-t", box).textContent = reLine(reply.text);
     }
   };
-  const superDraft = () => $("#super-composer")._selectDraft();
-  const drawReply = (draft) => drawDraftQuote($("#re-draft"), draft);
-  const drawPaneReply = (draft) => drawDraftQuote($("#pane-re-draft"), draft);
-  const drawExtReply = (draft) => drawDraftQuote($("#x-re-draft"), draft);
-  const drawRunReply = (draft) => drawDraftQuote($("#run-re-draft"), draft);
+  const superDraft = () => (0, shared.$)("#super-composer")._selectDraft();
+  const drawReply = (draft) => drawDraftQuote((0, shared.$)("#re-draft"), draft);
+  const drawPaneReply = (draft) => drawDraftQuote((0, shared.$)("#pane-re-draft"), draft);
+  const drawExtReply = (draft) => drawDraftQuote((0, shared.$)("#x-re-draft"), draft);
+  const drawRunReply = (draft) => drawDraftQuote((0, shared.$)("#run-re-draft"), draft);
   const focusComposerInput = (input) => {
     if (!input) return;
     input.focus({ preventScroll: true });
@@ -4013,20 +3875,20 @@
     const draft = superDraft();
     draft.reply = e ? { entry: e.id || e.entry || "", who: e.who || (e.role === "user" ? "你" : "Collie"), text: e.text } : null;
     drawReply(draft);
-    $("#super-composer")._saveDraft();
-    if (e) focusComposerInput($("#super-input"));
+    (0, shared.$)("#super-composer")._saveDraft();
+    if (e) focusComposerInput((0, shared.$)("#super-input"));
   };
   const setComposerReply = (formSel, boxSel, inputSel, q) => {
-    const draft = $(formSel)._selectDraft();
+    const draft = (0, shared.$)(formSel)._selectDraft();
     draft.reply = q ? { entry: q.entry || "", who: q.who || "对方", text: q.text } : null;
-    drawDraftQuote($(boxSel), draft);
-    $(formSel)._saveDraft();
-    if (q) focusComposerInput($(inputSel));
+    drawDraftQuote((0, shared.$)(boxSel), draft);
+    (0, shared.$)(formSel)._saveDraft();
+    if (q) focusComposerInput((0, shared.$)(inputSel));
   };
-  $("#re-draft button").addEventListener("click", () => setReply(null));
-  $("#pane-re-draft button").addEventListener("click", () => setComposerReply("#composer", "#pane-re-draft", "#input", null));
-  $("#x-re-draft button").addEventListener("click", () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", null));
-  $("#run-re-draft button").addEventListener("click", () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", null));
+  (0, shared.$)("#re-draft button").addEventListener("click", () => setReply(null));
+  (0, shared.$)("#pane-re-draft button").addEventListener("click", () => setComposerReply("#composer", "#pane-re-draft", "#input", null));
+  (0, shared.$)("#x-re-draft button").addEventListener("click", () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", null));
+  (0, shared.$)("#run-re-draft button").addEventListener("click", () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", null));
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest(".re-btn[data-re]");
     if (!b) return;
@@ -4051,18 +3913,18 @@
       const text = e ? e.text : extractMsgText(msgEl);
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
-        return { input: $("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
+        return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
       }
-      return { input: $("#super-input"), apply: () => setReply({ id: e?.id || "", who, text }) };
+      return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text }) };
     }
     if (th.id === "x-thread") {
-      if ($("#x-composer")?.hidden) return null;
+      if ((0, shared.$)("#x-composer")?.hidden) return null;
       const extItem = ext.find((x) => x.id === extCur);
       const agentWho = extItem ? (QUOTE_AGENT_NAME[extItem.kind] || extItem.name || "Agent") : "Agent";
       const who = msgEl.classList.contains("user") ? "你" : agentWho;
       const text = extractMsgText(msgEl);
       if (!text.trim()) return null;
-      return { input: $("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
+      return { input: (0, shared.$)("#x-input"), apply: () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", { who, text }) };
     }
     if (th.id === "thread") {
       const v = find(current);
@@ -4070,7 +3932,7 @@
       const who = msgEl.classList.contains("user") ? "你" : agentWho;
       const text = extractMsgText(msgEl);
       if (!text.trim()) return null;
-      return { input: $("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
+      return { input: (0, shared.$)("#input"), apply: () => setComposerReply("#composer", "#pane-re-draft", "#input", { who, text }) };
     }
     return null;
   }
@@ -4135,14 +3997,14 @@
   function receiptSession(e) {
     const r = e.receipt;
     if (!r) return "";
-    const target = r.target || ROUTER;
+    const target = r.target || shared.ROUTER;
     const pane = r.pane_id || paneOf(target);
     if (pane && find(pane)) return "#/p/" + encodeURIComponent(pane);
-    const past = target === ROUTER ? routerHist(e.at) : workerHist(target, e.at);
+    const past = target === shared.ROUTER ? routerHist(e.at) : workerHist(target, e.at);
     return past ? "#/h/" + encodeURIComponent(past.id) : "";
   }
-  const receiptHTML = (e) => collieDeliveryReceipts.line(e, esc, hhmm, receiptSession(e));
-  const receiptDialog = $("#receipt-dialog");
+  const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e));
+  const receiptDialog = (0, shared.$)("#receipt-dialog");
   const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
@@ -4153,7 +4015,7 @@
     const { receiptAction: action, receiptId: id } = b.dataset;
     const entry = id && chatEntries().find((e) => (e.id || e.client_id) === id);
     if (action === "detail" && entry) {
-      collieDeliveryReceipts.detail(receiptDialog, entry, esc, receiptDetailTime, receiptSession(entry));
+      collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
       return;
     }
     if (action === "check" && entry) {
@@ -4188,7 +4050,7 @@
       receiptActions.delete(id);
     }
   }
-  for (const parent of [$("#super-thread"), $("#receipt-banner"), receiptDialog]) {
+  for (const parent of [(0, shared.$)("#super-thread"), (0, shared.$)("#receipt-banner"), receiptDialog]) {
     parent.addEventListener("click", onReceiptAction);
   }
   receiptDialog.addEventListener("click", (ev) => { if (ev.target === receiptDialog) receiptDialog.close(); });
@@ -4272,10 +4134,10 @@
       toast(err.message, "attn");
     }
   }
-  $("#super-thread").addEventListener("click", onReplyOpt);
-  $("#run-thread").addEventListener("click", onReplyOpt);
+  (0, shared.$)("#super-thread").addEventListener("click", onReplyOpt);
+  (0, shared.$)("#run-thread").addEventListener("click", onReplyOpt);
 
-  $("#pending-wrap").addEventListener("click", (ev) => {
+  (0, shared.$)("#pending-wrap").addEventListener("click", (ev) => {
     const dis = ev.target.closest("[data-dismiss]");
     if (dis) { ev.preventDefault(); ev.stopPropagation(); dismissPending(dis.dataset.dismiss); return; }
     const unpin = ev.target.closest("[data-unpin]");
@@ -4292,14 +4154,14 @@
     }
   });
   document.addEventListener("click", (ev) => {
-    if (pendingOpen && !ev.composedPath().includes($("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }
+    if (pendingOpen && !ev.composedPath().includes((0, shared.$)("#pending-wrap"))) { pendingOpen = false; renderPendingBar(); }
   });
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "Escape" && pendingOpen && !document.querySelector("dialog[open]")) { pendingOpen = false; renderPendingBar(); }
   });
 
-  $$(".composer-editor textarea").forEach(bindComposerLinkPreview);
-  bindComposer($("#super-composer"), $("#super-input"), async (draft, ready, owner, hasFiles) => {
+  (0, shared.$$)(".composer-editor textarea").forEach(bindComposerLinkPreview);
+  bindComposer((0, shared.$)("#super-composer"), (0, shared.$)("#super-input"), async (draft, ready, owner, hasFiles) => {
     const re = owner.reply;
     owner.reply = null;
     drawReply(owner);
@@ -4316,24 +4178,24 @@
   // Picking a tab keeps where the last one was scrolled and opens the new one
   // where it was left; get/set hold which tab is open.
   function bindTabs(bar, page, body, get, set, open) {
-    $(bar).addEventListener("click", (e) => {
+    (0, shared.$)(bar).addEventListener("click", (e) => {
       const t = e.target.closest("button")?.dataset.tab;
       if (!t || t === get()) return;
       if (view === page) captureViewScroll(page, null, navCur);
       set(t);
       const saved = scrollByRoute.get(page + ":" + t) || null;
-      if (!saved) { markProgrammaticScroll(); $(body).scrollTop = 0; }
+      if (!saved) { markProgrammaticScroll(); (0, shared.$)(body).scrollTop = 0; }
       open(saved);
     });
   }
-  const markTab = (bar, cur) => $$(bar + " button").forEach((b) => b.classList.toggle("on", b.dataset.tab === cur));
+  const markTab = (bar, cur) => (0, shared.$$)(bar + " button").forEach((b) => b.classList.toggle("on", b.dataset.tab === cur));
 
   // ───────────────────────────── automation view
   // 事件 holds what were two tabs (the trigger log and threads); the old
   // names open it at the right part.
-  let autoTab = store.get("autoTab", "inbox");
-  let eventsSub = store.get("eventsSub", "events");
-  if (autoTab === "threads") { autoTab = "events"; eventsSub = "threads"; store.set("autoTab", autoTab); }
+  let autoTab = shared.store.get("autoTab", "inbox");
+  let eventsSub = shared.store.get("eventsSub", "events");
+  if (autoTab === "threads") { autoTab = "events"; eventsSub = "threads"; shared.store.set("autoTab", autoTab); }
   let autoTimer;
   let larkThreadOpen = null;
   // 收件箱: the open conversation, its messages, search, composer and unread anchor; 接入: a sign-in.
@@ -4369,11 +4231,11 @@
     inboxJumpBack = null;
   }
   // 收件箱's channel (飞书, 微信 …, or 已交给 AI) and each channel's filter, kept.
-  let inboxChannel = store.get("inboxChannel", ""), inboxSubs = store.get("inboxSubs", {});
+  let inboxChannel = shared.store.get("inboxChannel", ""), inboxSubs = shared.store.get("inboxSubs", {});
   const { messagesPage: wbMessagesPage, inboxPath: legacyInboxPath } = window.collieWorkbenchShell;
   const wbMessages = window.collieWorkbenchMessages;
   const workbenchInbox = () => view === "wb" && current === wbMessagesPage;
-  const inboxOpen = () => workbenchInbox() ? !$("#wb-messages").hidden
+  const inboxOpen = () => workbenchInbox() ? !(0, shared.$)("#wb-messages").hidden
     : view === "auto" && autoTab === "inbox";
   const shownAutoTab = () => workbenchInbox() ? "inbox" : autoTab;
   let wbInboxChannel = wbMessages.channel, wbInboxFilter = "need", wbInboxSelectFirst = false;
@@ -4381,7 +4243,7 @@
   const selectedInboxChannel = () => workbenchInbox() ? wbInboxChannel : inboxChannel;
   const selectedInboxFilter = (channel = selectedInboxChannel()) => workbenchInbox() ? wbInboxFilter : inboxSubs[channel];
   const workbenchNeedsAttention = () => workbenchInbox() && wbInboxChannel === wbMessages.channel && wbInboxFilter === "need";
-  const inboxControls = () => workbenchInbox() ? $("#wb-messages-overview") : $("#auto-body");
+  const inboxControls = () => workbenchInbox() ? (0, shared.$)("#wb-messages-overview") : (0, shared.$)("#auto-body");
   const shownInboxConvs = (r, channel = selectedInboxChannel()) =>
     collieExt.inboxShown(r, channel, selectedInboxFilter(channel), inboxQuery, inboxSearchMatches, workbenchInbox());
   async function commitInboxConv(id, change) {
@@ -4392,9 +4254,9 @@
     if (r?.convs) autoData.inbox = { ...r, convs: r.convs.map((c) => c.id === id ? change(c) : c) };
     if (view === "wb") workbench.refreshInboxCount();
   }
-  const inboxFilters = collieInboxFilters.bind($("#auto-body"), narrow);
-  const wbInboxFilters = collieInboxFilters.bind($("#wb-messages-overview"), narrow);
-  const inboxList = collieInboxList.bind($("#auto-body"), {
+  const inboxFilters = collieInboxFilters.bind((0, shared.$)("#auto-body"), shared.narrow);
+  const wbInboxFilters = collieInboxFilters.bind((0, shared.$)("#wb-messages-overview"), shared.narrow);
+  const inboxList = collieInboxList.bind((0, shared.$)("#auto-body"), {
     data: () => autoData.inbox, api, toast,
     active: () => inboxOpen() ? inboxCur : "",
     draw: (fromPoll = false) => { if (inboxOpen()) drawAuto(autoData.inbox, null, fromPoll); },
@@ -4402,7 +4264,7 @@
   });
   function inboxReadView() {
     if (!inboxOpen() || inboxPreviewSelection || inboxLark.interacting() || !inboxCur || inboxDetail?.history_unavailable || !inboxDetail?.history?.read) return null;
-    const list = $("#inbox-detail .conv-msgs");
+    const list = (0, shared.$)("#inbox-detail .conv-msgs");
     return list && inboxDetail ? { detail: inboxDetail, list } : null;
   }
   async function writeInboxRead(id, message) {
@@ -4419,7 +4281,7 @@
       const listChanged = listed && !listed.unread && !message.inbox_position.stream.startsWith("r:");
       if (listChanged) drawAuto(autoData.inbox, null, true);
       else {
-        if (listed) collieExt.syncInboxUnreadBadge($("#auto-body"), listed);
+        if (listed) collieExt.syncInboxUnreadBadge((0, shared.$)("#auto-body"), listed);
         if (id === inboxCur) drawAuto(autoData.inbox, null, true, true);
       }
     }
@@ -4454,8 +4316,8 @@
     scheduleInboxReads();
   }
   const showGitHubInbox = () => inboxOpen() && selectedInboxChannel() === "github" && !!autoData.inbox?.channels?.github;
-  const githubInbox = collieGitHubInbox.bind($("#auto-body"), {
-    api, esc, shortTime: collieExt.shortTime, toast, busy, ask, active: showGitHubInbox,
+  const githubInbox = collieGitHubInbox.bind((0, shared.$)("#auto-body"), {
+    api, esc:shared.esc, shortTime: collieExt.shortTime, toast, busy, ask, active: showGitHubInbox,
     redraw: () => { if (showGitHubInbox()) drawAuto(autoData.inbox); },
     refresh: async () => { await loadAuto(); },
     leaveLink: leaveInboxLink,
@@ -4463,13 +4325,13 @@
   });
   const inboxFileDrafts = new Map();
   let inboxFileBox = null;
-  collieInboxLark.init(esc);
-  const inboxLark = collieInboxLark.bind($("#auto-body"), {
+  collieInboxLark.init(shared.esc);
+  const inboxLark = collieInboxLark.bind((0, shared.$)("#auto-body"), {
     detail: () => inboxOpen() ? inboxDetail : null,
     convs: () => autoData.inbox?.convs || [],
     draw: () => { if (inboxOpen()) drawAuto(autoData.inbox); },
     action: (body) => api("/api/inbox/lark-action", { body }),
-    narrow,
+    narrow:shared.narrow,
     reload: async () => {
       inboxDetails.delete(inboxCur);
       inboxLoading = null;
@@ -4479,27 +4341,27 @@
     replyMode: () => { inboxMode = "reply"; },
     topicScroll: (previous, next) => {
       inboxJumpBack = null;
-      inboxFilterScrolls.set(previous, captureInboxMessagePosition($("#inbox-detail .lark-topic-feed")));
+      inboxFilterScrolls.set(previous, captureInboxMessagePosition((0, shared.$)("#inbox-detail .lark-topic-feed")));
       inboxParentScroll = inboxFilterScrolls.get(next) || null;
       inboxFilterFocus = next;
       inboxNeedBottom = true;
     },
     topicChanged: (threadID, fromHistory, rootID, opener) => {
       if (threadID && !inboxTopicContext) {
-        inboxParentScroll = captureInboxMessagePosition($("#inbox-detail .lark-topic-feed"));
+        inboxParentScroll = captureInboxMessagePosition((0, shared.$)("#inbox-detail .lark-topic-feed"));
         inboxTopicFocus = { id: rootID, opener };
       }
       switchInboxTopic(threadID);
       inboxNeedTop = !!threadID;
       inboxNeedBottom = !threadID;
-      if (threadID && !fromHistory && narrow()) layerStep({ inboxTopic: threadID });
+      if (threadID && !fromHistory && (0, shared.narrow)()) layerStep({ inboxTopic: threadID });
     },
     topicBack: (threadID) => {
       if (activeInboxLink?.topic && threadID === activeInboxLink.topicThread) {
         leaveInboxLink();
         return false;
       }
-      if (!threadID || !narrow() || history.state?.inboxTopic !== threadID || navCur <= 0) return false;
+      if (!threadID || !(0, shared.narrow)() || history.state?.inboxTopic !== threadID || navCur <= 0) return false;
       history.back();
       return true;
     },
@@ -4521,7 +4383,7 @@
     return d;
   }
   function syncInboxMediaWarn() {
-    const box = $("#inbox-detail .conv-cbox");
+    const box = (0, shared.$)("#inbox-detail .conv-cbox");
     const warn = box?.querySelector("[data-conv-media-warn]");
     if (!warn) return;
     const files = inboxCur ? selectInboxFiles().files : [];
@@ -4538,7 +4400,7 @@
     }
   }
   function bindInboxComposer() {
-    const box = $("#inbox-detail .conv-cbox");
+    const box = (0, shared.$)("#inbox-detail .conv-cbox");
     if (!box) { inboxFileBox = null; return; }
     if (!box._filesBound) {
       box._filesBound = true;
@@ -4549,8 +4411,8 @@
   }
   function syncInboxChrome() {
     const opened = inboxOpen() && !!(showGitHubInbox() ? githubInbox.current() : inboxCur);
-    $("#v-auto")?.classList.toggle("inbox-detail-open", !workbenchInbox() && opened);
-    $("#v-wb")?.classList.toggle("inbox-detail-open", workbenchInbox() && opened);
+    (0, shared.$)("#v-auto")?.classList.toggle("inbox-detail-open", !workbenchInbox() && opened);
+    (0, shared.$)("#v-wb")?.classList.toggle("inbox-detail-open", workbenchInbox() && opened);
   }
   function inboxDetailOpts() {
     const u = inboxUnread && inboxUnread.conv === inboxCur ? inboxUnread : null;
@@ -4634,7 +4496,7 @@
   function restoreInboxTopicFocus(msgs) {
     if (!msgs.classList.contains("lark-topic-feed")) return;
     if (inboxFilterFocus) {
-      $("#inbox-detail [data-lark-filter=" + inboxFilterFocus + "]")?.focus({ preventScroll: true });
+      (0, shared.$)("#inbox-detail [data-lark-filter=" + inboxFilterFocus + "]")?.focus({ preventScroll: true });
       inboxFilterFocus = "";
       return;
     }
@@ -4642,7 +4504,7 @@
     const { id, opener } = inboxTopicFocus;
     const card = id && msgs.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
     const control = opener === "comment" ? "[data-lark-comment]" : opener === "body" ? ".lark-topic-body" : "h3 button";
-    (card?.querySelector(control) || card?.querySelector(".lark-topic-body") || $("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
+    (card?.querySelector(control) || card?.querySelector(".lark-topic-body") || (0, shared.$)("#inbox-detail [data-lark-filter][aria-pressed=true]"))?.focus({ preventScroll: true });
     inboxTopicFocus = null;
   }
   function inboxJumpBackTop(msgs) {
@@ -4656,11 +4518,11 @@
     return top < msgs.scrollHeight - msgs.clientHeight - inboxTailSize(msgs) - 4 ? top : null;
   }
   function syncConvJumps() {
-    const msgs = $("#inbox-detail .conv-msgs");
+    const msgs = (0, shared.$)("#inbox-detail .conv-msgs");
     if (!msgs) return;
-    const unread = $("#inbox-detail [data-conv-jump-unread]");
-    const mention = $("#inbox-detail [data-conv-jump-mention]");
-    const bottom = $("#inbox-detail [data-conv-jump-bottom]");
+    const unread = (0, shared.$)("#inbox-detail [data-conv-jump-unread]");
+    const mention = (0, shared.$)("#inbox-detail [data-conv-jump-mention]");
+    const bottom = (0, shared.$)("#inbox-detail [data-conv-jump-bottom]");
     const u = inboxUnread?.conv === inboxCur && inboxUnread.count > 0 ? inboxUnread : null;
     const box = msgs.getBoundingClientRect();
     const direction = (anchor) => {
@@ -4691,7 +4553,7 @@
     }
   }
   async function jumpInboxBottom(button) {
-    const msgs = $("#inbox-detail .conv-msgs");
+    const msgs = (0, shared.$)("#inbox-detail .conv-msgs");
     if (!msgs || inboxJumping.has(msgs)) return;
     const returning = button.classList.contains("points-up");
     const backTop = returning ? inboxJumpBackTop(msgs) : null;
@@ -4714,7 +4576,7 @@
     }
   }
   function bindConvMsgs() {
-    const msgs = $("#inbox-detail .conv-msgs");
+    const msgs = (0, shared.$)("#inbox-detail .conv-msgs");
     if (!msgs) return;
     requestAnimationFrame(syncConvJumps);
     if (msgs._bound) return;
@@ -4798,7 +4660,7 @@
         inboxMode = "reply";
       }
     }
-    if (pushStep && narrow() && history.state?.inboxConv !== id) layerStep({ inboxConv: id });
+    if (pushStep && (0, shared.narrow)() && history.state?.inboxConv !== id) layerStep({ inboxConv: id });
     const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
     if (legacySeen) inboxList.seen(id);
     drawAuto(autoData.inbox);
@@ -4807,7 +4669,7 @@
       resolveInboxUnread(inboxDetail, true);
       if (!inboxPreviewSelection && !legacySeen && inboxDetail && !inboxDetail.history_unavailable &&
           (!inboxDetail.history?.read || !inboxDetail.conv.read_source)) inboxList.seen(id);
-      if (narrow() && history.state?.inboxTopic && !activeInboxLink?.topic) inboxLark.syncTopic(history.state.inboxTopic);
+      if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) inboxLark.syncTopic(history.state.inboxTopic);
       drawAuto(autoData.inbox, null, true);
     });
   }
@@ -4819,10 +4681,10 @@
       if (id && id === inboxCur && inboxOpen()) drawAuto(autoData.inbox, null, true);
     });
   }
-  $("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);
+  (0, shared.$)("#auto-body").addEventListener("focusout", refreshInboxAfterBlur);
   function closeInboxConv(fromHistory = false, redraw = true) {
     if (!inboxCur) return;
-    if (!fromHistory && narrow() && history.state?.inboxConv === inboxCur && navCur > 0) {
+    if (!fromHistory && (0, shared.narrow)() && history.state?.inboxConv === inboxCur && navCur > 0) {
       history.back();
       return;
     }
@@ -4844,10 +4706,10 @@
   }
   function syncInboxConv() {
     if (activeInboxLink) {
-      if (narrow()) inboxLark.syncTopic(history.state?.inboxTopic || activeInboxLink.topicThread || "");
+      if ((0, shared.narrow)()) inboxLark.syncTopic(history.state?.inboxTopic || activeInboxLink.topicThread || "");
       return;
     }
-    if (!narrow() || !inboxOpen()) return;
+    if (!(0, shared.narrow)() || !inboxOpen()) return;
     const want = history.state?.inboxConv || "";
     if (!want && inboxCur) closeInboxConv(true);
     else if (want && want !== inboxCur) openInboxConv(want, false);
@@ -4865,8 +4727,8 @@
     const draft = inboxDraft;
     if (!draft?.loading || draft.conv !== inboxCur) return;
     const label = draftDeliveryLabels[draft.deliveryStatus];
-    const stage = $("#inbox-detail [data-draft-stage]");
-    const elapsed = $("#inbox-detail [data-draft-elapsed]");
+    const stage = (0, shared.$)("#inbox-detail [data-draft-stage]");
+    const elapsed = (0, shared.$)("#inbox-detail [data-draft-elapsed]");
     const title = label || (draft.text ? "改写中…" : "正在起草回复…");
     const wait = `已等待 ${Math.floor((performance.now() - draft.startedAt) / 1000)} 秒`;
     if (stage && stage.textContent !== title) stage.textContent = title;
@@ -4939,16 +4801,16 @@
     clearTimeout(el._idle);
     el._idle = setTimeout(() => el.classList.remove("scrolling"), INBOX_SCROLLBAR_MS);
   }, true);
-  collieExt.init({ esc, hhmm, calendarDate, fullTime, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
+  collieExt.init({ esc:shared.esc, hhmm:shared.hhmm, calendarDate:shared.calendarDate, fullTime:shared.fullTime, md: (t) => md(t), workerHref: (n) => { const p = paneOf(n); return p ? `#/p/${encodeURIComponent(p)}` : ""; } });
   bindTabs("#auto-tabs", "auto", "#auto-body", () => autoTab, (t) => {
-    autoTab = t; store.set("autoTab", t);
+    autoTab = t; shared.store.set("autoTab", t);
     memReveal = "";
     if (activeInboxLink) endInboxLink();
     if (current) { current = null; replaceHash("#/auto"); } // leaving an automation subpage
   }, (saved) => openAuto(saved));
 
   // The follow-up line under 自动化 opens the open tasks (top of 记忆).
-  $("#nav-auto-sub").addEventListener("click", () => { if (sup.follow?.next) openTaskFile(""); });
+  (0, shared.$)("#nav-auto-sub").addEventListener("click", () => { if (sup.follow?.next) openTaskFile(""); });
 
   // Each tab draws from the last answer to its request at once; the request
   // only refreshes it. The answers ride in the startup snapshot.
@@ -5004,16 +4866,16 @@
     replaceHash("#/auto");
   }
 
-  const usedInboxReminders = () => store.get("usedInboxReminders", []);
+  const usedInboxReminders = () => shared.store.get("usedInboxReminders", []);
   function markInboxReminderUsed(id) {
     const used = usedInboxReminders();
-    if (!used.includes(id)) store.set("usedInboxReminders", [...used, id].slice(-300));
+    if (!used.includes(id)) shared.store.set("usedInboxReminders", [...used, id].slice(-300));
   }
 
   async function openInboxLink(link) {
     activeInboxLink = link;
-    store.set("autoTab", autoTab = "inbox");
-    store.set("inboxChannel", inboxChannel = link.channel);
+    shared.store.set("autoTab", autoTab = "inbox");
+    shared.store.set("inboxChannel", inboxChannel = link.channel);
     inboxQuery = "";
     inboxSubs = { ...inboxSubs, [link.channel]: "" };
     const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
@@ -5062,8 +4924,8 @@
   }
 
   function updateWorkbenchInboxHeader(r) {
-    const el = $("#wb-messages-overview");
-    const html = wbMessages.header(r, wbInboxFilter, { esc, when: fullTime }, {
+    const el = (0, shared.$)("#wb-messages-overview");
+    const html = wbMessages.header(r, wbInboxFilter, { esc:shared.esc, when: shared.fullTime }, {
       scope: wbInboxChannel, query: inboxQuery, matches: inboxSearchMatches, helpOpen: inboxHelpOpen,
       searchOpen: wbInboxSearchOpen, menuOpen: !!el.querySelector(".wb-messages-tools[open]"),
     });
@@ -5083,12 +4945,12 @@
     const r = inboxList.present(autoData.inbox);
     const shown = shownInboxConvs(r);
     if (shown.some((c) => c.id === id)) return; // e.g. a newer message arrived while sending
-    wbInboxSelectFirst = !narrow();
+    wbInboxSelectFirst = !(0, shared.narrow)();
     closeInboxConv();
   }
   function chooseInboxChannel(channel) {
     if (workbenchInbox()) wbInboxChannel = channel;
-    else { inboxChannel = channel; store.set("inboxChannel", channel); }
+    else { inboxChannel = channel; shared.store.set("inboxChannel", channel); }
     const r = inboxList.present(autoData.inbox);
     if (workbenchInbox()) wbInboxFilter = wbMessages.filterFor(r, wbInboxFilter, channel);
     const shown = shownInboxConvs(r, channel);
@@ -5109,7 +4971,7 @@
     setInboxQuery("");
     const input = inboxControls().querySelector("[data-inbox-search]");
     if (input) { input.value = ""; input.blur(); }
-    $("#auto-body")._sig = "";
+    (0, shared.$)("#auto-body")._sig = "";
     drawAuto(autoData.inbox);
   }
   async function markInboxShownRead(button) {
@@ -5136,13 +4998,13 @@
     else return false;
     return true;
   }
-  const wbInboxOverview = $("#wb-messages-overview");
+  const wbInboxOverview = (0, shared.$)("#wb-messages-overview");
   wbInboxOverview.addEventListener("click", (e) => {
     const button = e.target.closest("button");
     if (!button) return;
     if (button.dataset.wbInboxFilter) {
       wbInboxFilter = button.dataset.wbInboxFilter;
-      wbInboxSelectFirst = !narrow();
+      wbInboxSelectFirst = !(0, shared.narrow)();
       chooseInboxChannel(wbInboxChannel);
       return;
     }
@@ -5164,19 +5026,19 @@
     toggleWorkbenchInboxSearch();
   });
   function openWorkbenchInbox(restore) {
-    const body = $("#auto-body"), host = $("#wb-messages");
+    const body = (0, shared.$)("#auto-body"), host = (0, shared.$)("#wb-messages");
     if (body._memSig && !memEditing) memParked = { sig: body._memSig, nodes: [...body.childNodes] };
     if (host.hidden) {
       wbInboxChannel = wbMessages.channel;
       wbInboxFilter = "need";
       wbInboxSearchOpen = false;
       inboxQuery = "";
-      wbInboxSelectFirst = !inboxCur && !narrow();
+      wbInboxSelectFirst = !inboxCur && !(0, shared.narrow)();
       body._sig = body._dsig = body._memSig = "";
       host.append(body);
       host.hidden = false;
     }
-    $("#wb-main").hidden = true;
+    (0, shared.$)("#wb-main").hidden = true;
     updateWorkbenchInboxHeader(inboxList.present(autoData.inbox));
     openAuto(restore);
     syncInboxConv();
@@ -5191,20 +5053,20 @@
     inboxSearchRequest?.abort();
     clearTimeout(inboxSearchTimer);
     inboxSearchTimer = null;
-    const body = $("#auto-body");
+    const body = (0, shared.$)("#auto-body");
     body._sig = body._dsig = body._place = "";
     body._inboxSearchSig = null;
     body.replaceChildren();
-    $("#v-auto").append(body);
-    $("#wb-messages").hidden = true;
-    $("#wb-main").hidden = false;
-    $("#v-wb").classList.remove("inbox-detail-open");
+    (0, shared.$)("#v-auto").append(body);
+    (0, shared.$)("#wb-messages").hidden = true;
+    (0, shared.$)("#wb-main").hidden = false;
+    (0, shared.$)("#v-wb").classList.remove("inbox-detail-open");
   }
 
   // Warm the other tabs when opening automation outside the inbox.
   function openAuto(restore = null, all = false) {
-    const body = $("#auto-body");
-    const link = inboxLink(current || "", { extension: true }), embedded = workbenchInbox();
+    const body = (0, shared.$)("#auto-body");
+    const link = (0, shared.inboxLink)(current || "", { extension: true }), embedded = workbenchInbox();
     if (link && !activeInboxLink) openInboxLink(link);
     const tab = shownAutoTab();
     if (botWizard && !botSettingsOpen()) closeBotWizard();
@@ -5240,7 +5102,7 @@
       if (!logoTab() || logosLoaded() || autoErr[source] || !autoData[source]) return;
       fetchAuto("ext").then(() => {
         if (!logoTab() || AUTO_API[shownAutoTab()] !== source || autoErr[source] || !autoData[source]) return;
-        $("#auto-body")._sig = "";
+        (0, shared.$)("#auto-body")._sig = "";
         drawAuto(autoData[source], null, true);
       }, (err) => console.debug("loading extension icons:", err.message));
     });
@@ -5252,13 +5114,13 @@
     const sources = autoSources(tab, sub);
     // A sign-in can still be waiting for its extension even on another 接入 page.
     if (tab === "hooks" && extLogin?.waiting && !sources.includes("ext")) sources.push("ext");
-    const stillOpen = () => embedded ? workbenchInbox() && !$("#wb-messages").hidden : view === "auto" && shownAutoTab() === tab
+    const stillOpen = () => embedded ? workbenchInbox() && !(0, shared.$)("#wb-messages").hidden : view === "auto" && shownAutoTab() === tab
       && hooksSub() === sub;
     const redrawHooks = (rest = null) => {
       if (!stillOpen()) return;
       resumeLogin();
-      if ($("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-bot-agent].dirty, #auto-body [data-ext-proxy]:focus, #auto-body .lark-bot-runtime.dirty") ||
-          (botWizard && $("#imgedit[open]"))) return;
+      if ((0, shared.$)("#auto-body .ext-config.dirty, #auto-body [data-bot-profile].dirty, #auto-body [data-bot-agent].dirty, #auto-body [data-ext-proxy]:focus, #auto-body .lark-bot-runtime.dirty") ||
+          (botWizard && (0, shared.$)("#imgedit[open]"))) return;
       drawAuto(autoData[sources[0]], rest);
     };
     if (tab === "hooks" && !sub && !autoData.markets && !autoInflight.markets) {
@@ -5296,21 +5158,21 @@
       if (tab === "settings") api("/api/super/lark?fresh").then((l) => { autoData.lark = l; showLarkWho(); }).catch(() => {});
     } catch (err) {
       if (stillOpen()) {
-        const body = $("#auto-body");
+        const body = (0, shared.$)("#auto-body");
         body._sig = body._dsig = body._whSig = body._memSig = "";
-        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${esc(err.message)}</p><button type="button" class="btn small" data-auto-retry="${esc(sources[0])}">重试</button></div></div>`;
+        body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">重试</button></div></div>`;
       }
     }
   }
   function showLarkWho() {
-    const el = $("#lark-who"), l = autoData.lark;
+    const el = (0, shared.$)("#lark-who"), l = autoData.lark;
     if (el && l) el.textContent = l.ready ? `发给 ${l.who || "lark-cli 登录的人"}（以机器人身份）` : `${l.problem}，所以不会发`;
   }
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
   // open. Tabs with forms are left alone when the answer hasn't changed.
   function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
-    const body = $("#auto-body"), tab = shownAutoTab();
+    const body = (0, shared.$)("#auto-body"), tab = shownAutoTab();
     if (tab === "inbox" && !inboxOpen()) return;
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     const applyAfter = () => {
@@ -5357,7 +5219,7 @@
       const typingSearch = active?.matches?.("[data-inbox-search]");
       const typingDock = fromPoll && active?.matches?.("[data-conv-input], [data-conv-draft-text]");
       const interactingCard = !!(active?.closest?.(".im-card") || pickOpen?.closest?.(".im-card"));
-      const attachInInbox = !!(attachOpen && $("#inbox-detail")?.contains(attachOpen.btn));
+      const attachInInbox = !!(attachOpen && (0, shared.$)("#inbox-detail")?.contains(attachOpen.btn));
       const uploadingInbox = !!(inboxCur && selectInboxFiles().files.some((f) => !f.path && !f.err));
       const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || inboxLark.interacting();
       const dOpts = inboxDetailOpts();
@@ -5368,7 +5230,7 @@
         body._inboxSearchSig = sig;
       }
       const redrawList = !inboxDetailOnly && (sig !== body._sig || body._inboxSearchSig != null) && !typingSearch && !lockDock && !inboxList.tracking() && !inboxFilters.dragging();
-      const detailToRedraw = dsig !== body._dsig && !lockDock && $("#inbox-detail");
+      const detailToRedraw = dsig !== body._dsig && !lockDock && (0, shared.$)("#inbox-detail");
       if (!redrawList && !detailToRedraw) { if (restore) restoreSimpleScroll(body, restore); return; }
       const msgs = inboxCur === body._conv ? body.querySelector(".conv-msgs") : null;
       const previousScroll = {
@@ -5440,7 +5302,7 @@
       // picker open, is left alone.
       const sub = hooksSub();
       const newPage = body._sub !== sub;
-      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || botWizard && $("#imgedit[open]"))) { if (restore) restoreSimpleScroll(body, restore); return; }
+      if (!newPage && (body.querySelector("input:focus, textarea:focus, select:focus, [data-bot-agent].dirty") || botWizard && (0, shared.$)("#imgedit[open]"))) { if (restore) restoreSimpleScroll(body, restore); return; }
       const ext = autoData.ext, match = /^ext\/lark-bot(?:\/([\w-]+))?$/.exec(sub);
       const id = match ? "lark-bot" : sub.startsWith("ext/") ? decodeURIComponent(sub.slice(4)) : "";
       const v = (ext?.extensions || []).find((entry) => entry.manifest.id === id);
@@ -5462,22 +5324,22 @@
       if (!sub) {
         // The list redraws as extensions change; the webhook forms only
         // when their settings do, so rows added and not yet saved stay.
-        if (newPage || !$("#hooks-top")) { body.innerHTML = `<div id="hooks-top"></div><div id="hooks-wh"></div>`; body._sig = body._whSig = ""; }
+        if (newPage || !(0, shared.$)("#hooks-top")) { body.innerHTML = `<div id="hooks-top"></div><div id="hooks-wh"></div>`; body._sig = body._whSig = ""; }
         const sig = JSON.stringify([autoData.ext, autoData.inbox, autoData.markets, hState.extErr, hState.marketsErr]);
         const whSig = JSON.stringify([r || null, hState.settingsErr]);
-        if (sig !== body._sig) { body._sig = sig; $("#hooks-top").innerHTML = collieExt.hooksList(ext, autoData.inbox, autoData.markets, hState); }
+        if (sig !== body._sig) { body._sig = sig; (0, shared.$)("#hooks-top").innerHTML = collieExt.hooksList(ext, autoData.inbox, autoData.markets, hState); }
         if (whSig !== body._whSig) {
           body._whSig = whSig;
-          $("#hooks-wh").innerHTML = `<h3 class="hooks-h">Webhook 与来源策略</h3>` + (r
+          (0, shared.$)("#hooks-wh").innerHTML = `<h3 class="hooks-h">Webhook 与来源策略</h3>` + (r
             ? hooksHTML(r)
             : hState.settingsErr
-              ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">读取配置失败：${esc(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>`
+              ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">读取配置失败：${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>`
               : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取 Webhook 与策略…</span></div></div>`);
         }
       } else {
         if (id && signupAvatar?.id === id) hState.signupAvatarPreview = signupAvatar.preview;
-        if (bot && (!narrow() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") refreshBotPersonal(bot.id);
-        if (bot?.binding?.id && (!narrow() || match[1]) && bot.state === "ok") refreshBotAgent(bot);
+        if (bot && (!(0, shared.narrow)() || match[1]) && v.setting.enabled && v.proc?.state === "running" && bot.state === "ok") refreshBotPersonal(bot.id);
+        if (bot?.binding?.id && (!(0, shared.narrow)() || match[1]) && bot.state === "ok") refreshBotAgent(bot);
         const data = id ? [ext, autoData.inbox, extLogin, hState.extErr, hState.signupAvatarPreview, hState.botID, hState.botWizard, hState.personal, bot && botAgents.get(bot.id)?.data]
           : sub === "reply" ? [ext?.trigger, ext?.default_trigger, ext?.footer, ext?.default_footer, !!ext, hState.extErr]
           : sub === "markets" ? [autoData.markets, hState.marketsErr, (ext?.extensions || []).map((v) => [v.manifest.id, v.manifest.icon_url])]
@@ -5490,13 +5352,13 @@
         body.innerHTML = id ? collieExt.extPage(v, ext, extLogin, autoData.inbox, hState)
           : sub === "reply" ? collieExt.replyPage(ext, hState)
           : sub === "markets" ? collieExt.marketsHTML(autoData.markets, { loading: hState.marketsLoading, error: hState.marketsErr })
-          : sub === "webhooks" ? collieExt.pageHead("Webhook 与来源策略") + (r ? hooksHTML(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${esc(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`)
+          : sub === "webhooks" ? collieExt.pageHead("Webhook 与来源策略") + (r ? hooksHTML(r) : hState.settingsErr ? `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(hState.settingsErr)}</p><button type="button" class="btn small" data-auto-retry="settings">重试</button></div></div>` : `<div class="card" aria-busy="true"><div class="skel-status" role="status"><span class="spinner small" aria-hidden="true"></span><span>正在读取…</span></div></div>`)
           : collieExt.hooksList(ext, autoData.inbox, autoData.markets, hState);
         if (folds) body.querySelectorAll("[data-bot-section]").forEach((d) => { d.open = folds.has(d.dataset.botSection); });
         body.querySelector(".lark-bot-wizard")?.showModal();
         const agentForm = body.querySelector("[data-bot-agent]");
         if (agentForm) bindAgentSettings(agentForm, "worker");
-        if (match && newPage && narrow() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
+        if (match && newPage && (0, shared.narrow)() && match[1]) body.querySelector(".lark-bot-back")?.focus({ preventScroll: true });
       }
       body._sub = sub;
       if (newPage) { markProgrammaticScroll(); body.scrollTop = 0; requestAnimationFrame(() => { body.scrollTop = 0; }); } else if (restore) restoreSimpleScroll(body, restore);
@@ -5523,7 +5385,7 @@
         if (endedOpen) { const d = body.querySelector("details[data-ended-timers]"); if (d) d.open = true; }
       } else {
         body.innerHTML = settingsHTML(r);
-        const form = $("#settings-form", body);
+        const form = (0, shared.$)("#settings-form", body);
         setTimeout(() => { if (form.isConnected) bindSettings(form, r.settings); });
         showLarkWho();
       }
@@ -5537,7 +5399,7 @@
   function taskWorkers(text) {
     const latest = new Map();
     for (const w of sup.workers) if (!latest.has(w.name) || new Date(w.created_at) > new Date(latest.get(w.name).created_at)) latest.set(w.name, w);
-    return [...latest.values()].filter((w) => new RegExp(`(^|[^\\w-])${reEsc(w.name)}(?![\\w-])`).test(text));
+    return [...latest.values()].filter((w) => new RegExp(`(^|[^\\w-])${(0, shared.reEsc)(w.name)}(?![\\w-])`).test(text));
   }
   // A worker's session: live, or the one it ended with.
   function workerHref(w, pane = !w.ended && paneOf(w.name)) {
@@ -5547,7 +5409,7 @@
   // A worker as a link to its session, with its state.
   function workerLinkHTML(w, { cls = "", name = workerLabel(w), more = "" } = {}) {
     const href = workerHref(w), st = workerStatus(w);
-    return `<a ${cls ? `class="${cls}"` : ""} ${href ? `href="${href}"` : ""} title="${esc(workerLabel(w) + " · " + (KIND_LABEL[w.kind] || w.kind) + " · " + (STATUS_LABEL[st] || st))}"><span class="dot ${esc(st)}"></span>${esc(name)}${more ? `<span class="k">${esc(more)}</span>` : ""}</a>`;
+    return `<a ${cls ? `class="${cls}"` : ""} ${href ? `href="${href}"` : ""} title="${(0, shared.esc)(workerLabel(w) + " · " + (shared.KIND_LABEL[w.kind] || w.kind) + " · " + (shared.STATUS_LABEL[st] || st))}"><span class="dot ${(0, shared.esc)(st)}"></span>${(0, shared.esc)(name)}${more ? `<span class="k">${(0, shared.esc)(more)}</span>` : ""}</a>`;
   }
   // The workers on a task, live, each opening its session.
   function taskCrewHTML(ws) {
@@ -5582,11 +5444,11 @@
     const card = (f, o = {}) => {
       const edit = !f.legacy && o.edit !== false;
       const sub = o.sub ?? firstLine(f.text, "");
-      return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${esc(f.name)}"><summary>
-          <span class="mono mem-name">${esc(o.label || f.name)}</span><span class="grow mem-sub">${esc(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
+      return `<details class="mem-fold" ${o.open ? "open" : ""} data-path="${(0, shared.esc)(f.name)}"><summary>
+          <span class="mono mem-name">${(0, shared.esc)(o.label || f.name)}</span><span class="grow mem-sub">${(0, shared.esc)(sub)}</span><span class="muted mem-size">${kb(f.size)}</span></summary>
         <div class="mem-body msg assistant" data-view>${md(f.text)}</div>
-        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow">${esc(dayTime(f.mod))} 更新</span><div class="mem-actions"><button class="btn small" data-act="mem-edit">编辑</button><button class="btn small warn" data-act="mem-del">删除</button></div></div>
-        <form class="mem-edit" hidden><textarea name="text" spellcheck="false">${esc(f.text)}</textarea>
+        ${edit ? `<div class="mem-tools">${o.crew ? crew(f) : ""}<span class="muted grow">${(0, shared.esc)(dayTime(f.mod))} 更新</span><div class="mem-actions"><button class="btn small" data-act="mem-edit">编辑</button><button class="btn small warn" data-act="mem-del">删除</button></div></div>
+        <form class="mem-edit" hidden><textarea name="text" spellcheck="false">${(0, shared.esc)(f.text)}</textarea>
           <div class="form-actions"><span class="muted grow">Collie 下次读这个文件时生效。</span><button type="button" class="btn small" data-act="mem-cancel">取消</button><button class="btn primary small">保存</button></div></form>` : ""}
       </details>`;
     };
@@ -5602,7 +5464,7 @@
     const upFront = r.up_front ?? Math.max(0, (r.loaded || 0) - msgBytes);
     const budget = r.budget || (10 << 10);
     const over = upFront > budget;
-    return `<p class="panel-intro">Collie 的长期记忆在 <code>${esc(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。
+    return `<p class="panel-intro">Collie 的长期记忆在 <code>${(0, shared.esc)(r.dir)}/memory</code>，按用途分开：每次新会话只先读<b>指令、笔记索引、进行中的任务和最近说过的话</b>，其余需要时再看。
       「做梦」时，Collie 回顾最近的会话来整理记忆：替换过时的条目，发现只有跨多次对话才看得出的习惯（标记为 inferred）。</p>
       <div class="card"><div class="mem-dream"><span class="dot ${r.dreaming ? "starting" : "asleep"}"></span><span class="grow">${dream}</span>
         <button class="btn small" data-act="dream-now" ${r.dreaming ? "disabled" : ""}>${r.dreaming ? "做梦中…" : "现在整理"}</button></div>
@@ -5619,7 +5481,7 @@
       ${group("指令", "你的长期要求和偏好，每次都读", ins, { card: { open: true, label: "instructions.md", sub: "" }, always: true, empty: "还没有" })}
       ${group("笔记", "只先读索引，其余需要时读", notes, { card: (f) => ({ open: f.name === "notes/index.md", label: f.name.replace(/^notes\//, "") }) })}
       ${group("最近说过的话", "hub 自动记录最近 10 条，每次都读，避免重复", msgs, { card: { edit: false, label: "messages.md" } })}
-      ${r.dreams.length ? `<h4 class="mem-h">做梦日记</h4><div class="card">${r.dreams.map((d, i) => `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${esc(d.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${esc(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${md(d.text)}</div></details>`).join("")}</div>` : ""}
+      ${r.dreams.length ? `<h4 class="mem-h">做梦日记</h4><div class="card">${r.dreams.map((d, i) => `<details class="mem-fold" ${i === 0 ? "open" : ""}><summary><span class="muted mono mem-name">${(0, shared.esc)(d.name.replace(/\.md$/, ""))}</span><span class="grow mem-sub">${(0, shared.esc)(firstLine(d.text, d.name))}</span></summary><div class="mem-body msg assistant">${md(d.text)}</div></details>`).join("")}</div>` : ""}
       ${done.length ? `<details class="mem-done" data-path="tasks/done/"><summary class="mem-h">已完成<span class="muted">${done.length} 件 · 做完或放弃的任务，不再先读</span></summary>
         <div class="card">${done.map((f) => card(f, { label: f.name.replace(/^tasks\/done\//, ""), crew: true })).join("")}</div></details>` : ""}`;
   }
@@ -5627,10 +5489,10 @@
   function inboxHTML(ts) {
     return `<p class="panel-intro">你的消息、外部事件、扩展会话里唤起的请求、定时器，以及派出的 agent 完成或卡住，都会进这里。先按来源策略过滤；订阅了线程的 agent 直接收到，其余交给 Collie 判断。对方正忙时事件会先攒着，空闲后一次送过去。</p>
       <div class="card"><ul class="rows">${ts.length ? ts.map((t) => `<li class="row">
-        <span class="badge ${esc(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : t.status === "failed" ? "failed" : t.action === "candidate" ? "candidate" : "")}">${esc({ queued: "排队", delivered: "已投递", ignored: "已忽略", failed: "未送达" }[t.status] || t.status)}</span>
-        <div><div class="meta"><b>#${esc(t.id)}</b><span class="src">${sourceMark(t.source)}${esc(SOURCE_LABEL[t.source] || collieExt.label(t.source) || t.source)}</span><span>${esc(wechatThreadName(t.thread))}</span>${t.from ? `<span>from ${esc(t.from === ROUTER ? "Collie" : t.from)}</span>` : ""}${t.targets?.length ? `<span>→ ${esc(t.targets.map((x) => x === ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
-        <div class="text">${esc(t.text)}</div></div>
-        <span class="right">${sepTime(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${ico("inbox")}<div>还没有事件</div></li>`}</ul></div>`;
+        <span class="badge ${(0, shared.esc)(t.status === "queued" ? "queued" : t.status === "ignored" ? "ignored" : t.status === "failed" ? "failed" : t.action === "candidate" ? "candidate" : "")}">${(0, shared.esc)({ queued: "排队", delivered: "已投递", ignored: "已忽略", failed: "未送达" }[t.status] || t.status)}</span>
+        <div><div class="meta"><b>#${(0, shared.esc)(t.id)}</b><span class="src">${(0, shared.sourceMark)(t.source)}${(0, shared.esc)(shared.SOURCE_LABEL[t.source] || collieExt.label(t.source) || t.source)}</span><span>${(0, shared.esc)(wechatThreadName(t.thread))}</span>${t.from ? `<span>from ${(0, shared.esc)(t.from === shared.ROUTER ? "Collie" : t.from)}</span>` : ""}${t.targets?.length ? `<span>→ ${(0, shared.esc)(t.targets.map((x) => x === shared.ROUTER ? "Collie" : x).join(", "))}</span>` : ""}${t.action === "candidate" ? "<span>candidate</span>" : ""}</div>
+        <div class="text">${(0, shared.esc)(t.text)}</div></div>
+        <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>还没有事件</div></li>`}</ul></div>`;
   }
 
   function larkThreadRow(th, count, data, links) {
@@ -5639,24 +5501,24 @@
     const detailId = "lark-thread-" + th.id;
     const subscribers = th.subscribers || [];
     const route = subscribers.length ? subscribers.map((name, i) => links[i]
-      ? `<a href="${esc(links[i])}">${esc(name)}</a>` : esc(name)).join("、") : "Collie";
+      ? `<a href="${(0, shared.esc)(links[i])}">${(0, shared.esc)(name)}</a>` : (0, shared.esc)(name)).join("、") : "Collie";
     const messages = larkThreadOpen?.messages;
     const detail = !open ? "" : larkThreadOpen.error
-      ? `<div role="status">${esc(larkThreadOpen.error)}</div>`
-      : messages?.length ? messages.map((m) => `<div><div class="meta">${esc(m.from)} <span>${fullTime(m.at)}</span></div><div class="text">${esc(m.text)}</div></div>`).join("")
+      ? `<div role="status">${(0, shared.esc)(larkThreadOpen.error)}</div>`
+      : messages?.length ? messages.map((m) => `<div><div class="meta">${(0, shared.esc)(m.from)} <span>${(0, shared.fullTime)(m.at)}</span></div><div class="text">${(0, shared.esc)(m.text)}</div></div>`).join("")
         : `<div role="status">${messages ? "暂无已记录的消息" : "正在读取…"}</div>`;
-    return `<li class="row lark-thread-row" data-lark-thread="${esc(th.id)}">
+    return `<li class="row lark-thread-row" data-lark-thread="${(0, shared.esc)(th.id)}">
       <span class="badge">${count}</span>
       <div class="lark-thread-cell">
         <div class="meta">
-          <span class="lark-thread-name" title="${esc(label)}">飞书 · ${esc(label)}</span>${data.is_topic ? '<span class="pill plain lark-thread-topic">话题</span>' : ""}
+          <span class="lark-thread-name" title="${(0, shared.esc)(label)}">飞书 · ${(0, shared.esc)(label)}</span>${data.is_topic ? '<span class="pill plain lark-thread-topic">话题</span>' : ""}
           <span class="lark-thread-route">→ ${route}</span>
         </div>
-        <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${esc(detailId)}" aria-label="${esc((open ? "收起 " : "展开 ") + label)}">${ico("chevron-left")}</button>
+        <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)((open ? "收起 " : "展开 ") + label)}">${(0, shared.ico)("chevron-left")}</button>
       </div>
-      <span class="right">${sepTime(data.at || th.last_at)}</span>
-      <div id="${esc(detailId)}" class="lark-thread-detail" ${open ? "" : "hidden"}>
-        <div class="meta">已记录的消息<span>最近调度 ${fullTime(th.last_at)}</span></div>${detail}
+      <span class="right">${(0, shared.sepTime)(data.at || th.last_at)}</span>
+      <div id="${(0, shared.esc)(detailId)}" class="lark-thread-detail" ${open ? "" : "hidden"}>
+        <div class="meta">已记录的消息<span>最近调度 ${(0, shared.fullTime)(th.last_at)}</span></div>${detail}
       </div>
     </li>`;
   }
@@ -5681,9 +5543,9 @@
         const count = counts[th.id] ?? th.triggers?.length ?? 0;
         if (Object.hasOwn(lark, th.id)) return larkThreadRow(th, count, lark[th.id], links.get(th.id) || []);
         return `<li class="row"><span class="badge">${count}</span>
-          <div><div class="meta"><b>${esc(wechatThreadName(th.id))}</b>${th.subscribers?.length ? `<span>订阅：${esc(th.subscribers.join(", "))}</span>` : "<span>→ Collie</span>"}</div></div>
-          <span class="right">${sepTime(th.last_at)}</span></li>`;
-      }).join("") : `<li class="empty-row with-ico">${ico("messages-square")}<div>还没有线程</div></li>`}</ul></div>`;
+          <div><div class="meta"><b>${(0, shared.esc)(wechatThreadName(th.id))}</b>${th.subscribers?.length ? `<span>订阅：${(0, shared.esc)(th.subscribers.join(", "))}</span>` : "<span>→ Collie</span>"}</div></div>
+          <span class="right">${(0, shared.sepTime)(th.last_at)}</span></li>`;
+      }).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("messages-square")}<div>还没有线程</div></li>`}</ul></div>`;
   }
 
   // ───────────────────────────── timers: picked, not typed
@@ -5744,7 +5606,7 @@
   }
 
   function updateTimerChannels() {
-    const select = $("#timer-form select[name=channel]");
+    const select = (0, shared.$)("#timer-form select[name=channel]");
     if (!select) return;
     const channels = collieExt.timerChannels(autoData.inbox);
     const html = '<option value="" data-sub="Collie 的对话">Collie</option>' + channels;
@@ -5759,12 +5621,12 @@
       }
     }
     syncPick(select);
-    for (const row of $$("[data-timer-thread]", $("#auto-body"))) row.textContent = "发到 " + convName(row.dataset.timerThread);
+    for (const row of (0, shared.$$)("[data-timer-thread]", (0, shared.$)("#auto-body"))) row.textContent = "发到 " + convName(row.dataset.timerThread);
   }
 
   function timersHTML(ts = []) {
     const soon = new Date(Date.now() + 60 * 60 * 1000); soon.setMinutes(0);
-    setTimeout(() => { const f = $("#timer-form"); if (f) syncTimerForm(f); });
+    setTimeout(() => { const f = (0, shared.$)("#timer-form"); if (f) syncTimerForm(f); });
     const idN = (id) => +(/\d+$/.exec(id || "")?.[0] || 0);
     const ms = (s) => { const n = s ? Date.parse(s) : NaN; return n > 0 ? n : NaN; };
     const endMs = (t) => { const l = ms(t.last_run); return isNaN(l) ? ms(t.next_run) : l; };
@@ -5780,11 +5642,11 @@
     });
     const timerRow = (t) => `<li class="row">
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? "启用" : "已结束"}</span>
-        <div><div class="meta"><b title="${esc(t.spec)}">${esc(describeSpec(t.spec))}</b><span>→ ${esc(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${esc(t.thread)}">发到 ${esc(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${sepTime(t.next_run)}</span>` : t.last_run ? `<span>上次 ${sepTime(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : esc(t.owner) + " 设的"}</span>` : ""}</div>
-        <div class="text">${esc(t.text)}</div></div>
-        <button class="btn ghost small" data-del-timer="${esc(t.id)}">删除</button></li>`;
+        <div><div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">发到 ${(0, shared.esc)(convName(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${(0, shared.sepTime)(t.next_run)}</span>` : t.last_run ? `<span>上次 ${(0, shared.sepTime)(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : (0, shared.esc)(t.owner) + " 设的"}</span>` : ""}</div>
+        <div class="text">${(0, shared.esc)(t.text)}</div></div>
+        <button class="btn ghost small" data-del-timer="${(0, shared.esc)(t.id)}">删除</button></li>`;
     return `<p class="panel-intro">到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。</p>
-      <div class="card"><div class="card-h">${cardTitle("alarm-clock", "新建定时")}</div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
           <div class="tm-field">
             <span class="tm-lab">什么时候</span>
@@ -5799,17 +5661,17 @@
           <label class="tm-text"><span class="tm-lab">说什么</span><textarea name="text" rows="2" placeholder="例如：检查各个任务的进展，有卡住的告诉我" required></textarea></label>
           <div class="tm-foot">
             <label class="tm-target"${collieExt.timerChannels(autoData.inbox) ? "" : " hidden"}><span class="tm-lab">发到</span><select name="channel" data-pick="compact" data-title="结果发到哪里"><option value="" data-sub="Collie 的对话">Collie</option>${collieExt.timerChannels(autoData.inbox)}</select></label>
-            <label class="tm-target"><span class="tm-lab">交给</span><select name="target" data-pick="compact" data-title="到点交给谁"><option value="" data-sub="由它决定怎么处理">Collie</option>${sup.workers.filter((w) => !w.ended).map((w) => `<option value="${esc(w.name)}" data-sub="${esc(KIND_LABEL[w.kind] || w.kind)}">${esc(w.name)}</option>`).join("")}</select></label>
+            <label class="tm-target"><span class="tm-lab">交给</span><select name="target" data-pick="compact" data-title="到点交给谁"><option value="" data-sub="由它决定怎么处理">Collie</option>${sup.workers.filter((w) => !w.ended).map((w) => `<option value="${(0, shared.esc)(w.name)}" data-sub="${(0, shared.esc)(shared.KIND_LABEL[w.kind] || w.kind)}">${(0, shared.esc)(w.name)}</option>`).join("")}</select></label>
             <span class="tm-sum muted"></span>
             <button class="btn primary small">添加</button>
           </div>
         </form></div>
-      <div class="card"><ul class="rows">${active.length ? active.map(timerRow).join("") : `<li class="empty-row with-ico">${ico("alarm-clock")}<div>${ended.length ? "没有启用中的定时" : "还没有定时"}</div></li>`}</ul></div>
+      <div class="card"><ul class="rows">${active.length ? active.map(timerRow).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("alarm-clock")}<div>${ended.length ? "没有启用中的定时" : "还没有定时"}</div></li>`}</ul></div>
       ${ended.length ? `<details class="mem-done" data-ended-timers><summary class="mem-h">已结束<span class="muted">${ended.length} 个</span></summary>
         <div class="card"><ul class="rows">${ended.map(timerRow).join("")}</ul></div></details>` : ""}`;
   }
   // Timer form: mode, days and quick times are buttons; everything re-describes the spec.
-  $("#auto-body").addEventListener("click", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("click", (e) => {
     const f = e.target.closest("#timer-form");
     if (!f) return;
     const b = e.target.closest("button[type=button]");
@@ -5826,28 +5688,28 @@
     }
     syncTimerForm(f);
   });
-  $("#auto-body").addEventListener("input", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
-  $("#auto-body").addEventListener("change", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
+  (0, shared.$)("#auto-body").addEventListener("input", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
+  (0, shared.$)("#auto-body").addEventListener("change", (e) => { const f = e.target.closest("#timer-form"); if (f) syncTimerForm(f); });
 
   function hooksHTML(r) {
     const base = location.origin + "/hooks/";
     const url = (src) => `${base}${src}?key=${r.hook_key}`;
     return `<p class="panel-intro">把外部事件接进来。Webhook 立即返回 202，过滤和路由在「事件」里异步完成。未经请求的事件默认是 <b>candidate</b>：只有 Collie 的记忆或你的规则覆盖到时才会行动，否则保持安静。</p>
-      <div class="card"><div class="card-h">${cardTitle("webhook", "Webhook 地址")}</div><div class="form">
-        <label>GitHub <small>Settings → Webhooks，Content type 选 application/json</small><div class="code"><span>${esc(url("github"))}</span><button class="icon-btn" data-copy="${esc(url("github"))}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
-        <label>飞书 / Lark <small>事件订阅的请求地址，已支持 url_verification</small><div class="code"><span>${esc(url("feishu"))}</span><button class="icon-btn" data-copy="${esc(url("feishu"))}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
-        <label>通用 <small>POST JSON：{"text","thread","from","id"}，source 名可自取</small><div class="code"><span>curl -X POST '${esc(url("ci"))}' -H 'Content-Type: application/json' -d '{"thread":"build-42","text":"nightly build failed"}'</span></div></label>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("webhook", "Webhook 地址")}</div><div class="form">
+        <label>GitHub <small>Settings → Webhooks，Content type 选 application/json</small><div class="code"><span>${(0, shared.esc)(url("github"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("github"))}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
+        <label>飞书 / Lark <small>事件订阅的请求地址，已支持 url_verification</small><div class="code"><span>${(0, shared.esc)(url("feishu"))}</span><button class="icon-btn" data-copy="${(0, shared.esc)(url("feishu"))}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></label>
+        <label>通用 <small>POST JSON：{"text","thread","from","id"}，source 名可自取</small><div class="code"><span>curl -X POST '${(0, shared.esc)(url("ci"))}' -H 'Content-Type: application/json' -d '{"thread":"build-42","text":"nightly build failed"}'</span></div></label>
       </div></div>
-      <div class="card"><div class="card-h">${cardTitle("shield-check", "来源策略（快路径）")}<button class="btn small" id="add-policy">添加</button></div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("shield-check", "来源策略（快路径）")}<button class="btn small" id="add-policy">添加</button></div>
         <div id="policies">${(r.policies || []).map(policyRow).join("")}</div>
         <div class="form"><div class="form-actions"><button class="btn primary small" id="save-policies">保存策略</button></div></div></div>`;
   }
 
   function policyRow(p = { source: "webhook:", action: "candidate", allow: [] }) {
     return `<div class="policy">
-      <input data-f="source" class="mono" value="${esc(p.source)}" placeholder="webhook:github" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <input data-f="source" class="mono" value="${(0, shared.esc)(p.source)}" placeholder="webhook:github" autocorrect="off" autocapitalize="off" spellcheck="false">
       <select data-f="action" data-pick="compact">${["respond", "candidate", "ignore"].map((a) => `<option value="${a}" ${p.action === a ? "selected" : ""}>${{ respond: "直接响应", candidate: "候选（Collie 判断）", ignore: "忽略" }[a]}</option>`).join("")}</select>
-      <input data-f="allow" value="${esc((p.allow || []).join(", "))}" placeholder="白名单（可选，逗号分隔）" autocorrect="off" autocapitalize="off" spellcheck="false">
+      <input data-f="allow" value="${(0, shared.esc)((p.allow || []).join(", "))}" placeholder="白名单（可选，逗号分隔）" autocorrect="off" autocapitalize="off" spellcheck="false">
       <button type="button" class="icon-btn" data-del-policy title="删除"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>`;
   }
 
@@ -5866,8 +5728,8 @@
     const sub = (m) => [modelName(m.id) !== m.id ? m.id : "", m.note && m.note !== m.id && !(m.label && m.note.startsWith(m.label)) ? m.note : ""].filter(Boolean).join(" · ");
     delete modelSel.dataset.value;
     if (!followAlias(modelSel, a, info)) {
-      const html = `<option value="" data-sub="${esc(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
-        + list.map((m) => `<option value="${esc(m.id)}" data-sub="${esc(sub(m))}" ${m.id === want ? "selected" : ""}>${esc(modelName(m.id))}</option>`).join("")
+      const html = `<option value="" data-sub="${(0, shared.esc)(info.default ? "现在是 " + modelName(info.default) : "用 agent 自己的设置")}">默认</option>`
+        + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)(sub(m))}" ${m.id === want ? "selected" : ""}>${(0, shared.esc)(modelName(m.id))}</option>`).join("")
         + `<option value="__custom" data-sub="输入列表里没有的模型名">其他…</option>`;
       if (modelSel._html !== html) { modelSel._html = modelSel.innerHTML = html; }
       modelSel.value = want;
@@ -5880,8 +5742,8 @@
       if (form.id === "settings-form" && keepCurrent && cur && !effs.includes(cur)) {
         effs = [...effs, cur];
       }
-      effSel.innerHTML = `<option value="" data-sub="${esc(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
-        + effs.map((e) => `<option value="${esc(e)}" data-sub="${esc(e)}" ${e === cur ? "selected" : ""}>${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
+      effSel.innerHTML = `<option value="" data-sub="${(0, shared.esc)(info.default_effort ? "现在是 " + (EFFORT_LABEL[info.default_effort] || info.default_effort) : "用 agent 自己的设置")}">默认</option>`
+        + effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-sub="${(0, shared.esc)(e)}" ${e === cur ? "selected" : ""}>${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
       delete effSel.dataset.value;
       effSel.disabled = effs.length === 0;
       selectionChanged?.();
@@ -6066,31 +5928,31 @@
   }
   // Every alias found, by the rc file it came from.
   async function renderAliasList(fresh) {
-    const info = await loadAliases(fresh), box = $("#alias-list");
+    const info = await loadAliases(fresh), box = (0, shared.$)("#alias-list");
     if (!box) return;
     const name = (id) => info.machines.find((m) => m.id === id)?.name || id;
     const stale = (rc) => info.machines.filter((m) => m.stale && (m.rc || "") === rc)
-      .map((m) => `<span class="tag attn" title="${esc(m.error || "")}">${esc(m.name)} 未更新</span>`).join("");
+      .map((m) => `<span class="tag attn" title="${(0, shared.esc)(m.error || "")}">${(0, shared.esc)(m.name)} 未更新</span>`).join("");
     const groups = new Map();
     for (const a of info.aliases) groups.set(a.rc, [...(groups.get(a.rc) || []), a]);
     for (const m of info.machines) if (m.stale && m.rc && !groups.has(m.rc)) groups.set(m.rc, []);
-    const row = (a) => `<li class="row alias-row" title="${esc(a.command)}">
-      <span class="pi">${GLYPHS[a.kind] || ""}</span>
-      <div><div class="meta"><b>${esc(a.name)}</b><span class="mono">${esc([KIND_LABEL[a.kind] || a.kind, ...aliasPins(a)].filter(Boolean).join(" · "))}</span></div>
-        ${a.base_url ? `<div class="text mono">${esc(a.base_url)}</div>` : ""}</div>
-      <span class="right">${a.machines.map((id) => esc(name(id))).join(" · ")}</span></li>`;
+    const row = (a) => `<li class="row alias-row" title="${(0, shared.esc)(a.command)}">
+      <span class="pi">${shared.GLYPHS[a.kind] || ""}</span>
+      <div><div class="meta"><b>${(0, shared.esc)(a.name)}</b><span class="mono">${(0, shared.esc)([shared.KIND_LABEL[a.kind] || a.kind, ...aliasPins(a)].filter(Boolean).join(" · "))}</span></div>
+        ${a.base_url ? `<div class="text mono">${(0, shared.esc)(a.base_url)}</div>` : ""}</div>
+      <span class="right">${a.machines.map((id) => (0, shared.esc)(name(id))).join(" · ")}</span></li>`;
     const orphan = stale("");
     box.innerHTML = (orphan ? `<div class="alias-stale">${orphan}</div>` : "")
-      + ([...groups].map(([rc, list]) => `<div class="alias-group"><h5>来自 ${esc(rc)} <span class="count">${list.length}</span>${stale(rc)}</h5>
+      + ([...groups].map(([rc, list]) => `<div class="alias-group"><h5>来自 ${(0, shared.esc)(rc)} <span class="count">${list.length}</span>${stale(rc)}</h5>
         <ul class="rows">${list.map(row).join("") || `<li class="empty-row">上次没读到</li>`}</ul></div>`).join("")
       || `<p class="muted alias-empty">没在任何电脑的 shell 配置里找到启动 claude、codex 或 agy 的 alias。</p>`);
   }
 
   const kindOpts = (v) => [["claude", "Claude", "claude"], ["codex", "Codex", "codex"], ["antigravity", "Antigravity", "agy"]].map(([k, l, g]) => `<option value="${k}" data-glyph="${g}" ${v === k ? "selected" : ""}>${l}</option>`).join("");
   const modelPick = (who, model, effort, alias) => `
-        <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${esc(alias || "")}"><option value="${esc(alias || "")}" selected>${esc(alias || "-")}</option></select></label>
-        <label>模型<select name="${who}_model" data-title="模型" data-value="${esc(model || "")}"><option value="${esc(model || "")}" selected>${esc(model || "默认")}</option></select></label>
-        <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${esc(effort || "")}"><option value="${esc(effort || "")}" selected>${esc(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
+        <label>Alias<select name="${who}_alias" data-title="用哪个 alias 启动" data-value="${(0, shared.esc)(alias || "")}"><option value="${(0, shared.esc)(alias || "")}" selected>${(0, shared.esc)(alias || "-")}</option></select></label>
+        <label>模型<select name="${who}_model" data-title="模型" data-value="${(0, shared.esc)(model || "")}"><option value="${(0, shared.esc)(model || "")}" selected>${(0, shared.esc)(model || "默认")}</option></select></label>
+        <label>思考强度<select name="${who}_effort" data-pick="compact" data-title="思考强度" data-value="${(0, shared.esc)(effort || "")}"><option value="${(0, shared.esc)(effort || "")}" selected>${(0, shared.esc)(EFFORT_LABEL[effort] || effort || "默认")}</option></select></label>`;
   const many = (cur) => machineChoices(cur || "").length > 1;
   const machinePick = (name, cur, title) => `<select name="${name}" data-title="${title}">${machineOptions(machineChoices(cur || ""), cur || "")}</select>`;
   function agentKindHTML(who, kind, title) {
@@ -6103,7 +5965,7 @@
       </div>
       <div class="set-grid three">
         ${showMachine ? `<label>电脑${machinePick("worker_machine", s.worker_machine, machineTitle)}</label>` : ""}
-        <label class="${showMachine ? "span2" : "span3"}">目录<input name="worker_cwd" class="mono" value="${esc(tilde(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
+        <label class="${showMachine ? "span2" : "span3"}">目录<input name="worker_cwd" class="mono" value="${(0, shared.esc)((0, shared.tilde)(s.worker_cwd))}" autocorrect="off" autocapitalize="off" spellcheck="false"></label>
       </div>`;
   }
   function workerAgentValues(f, cur) {
@@ -6121,24 +5983,24 @@
     const s = r.settings;
     return `<form class="settings" id="settings-form">
       <section class="card set-sec">
-        <header><h4>${ico("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${esc(tilde(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
+        <header><h4>${(0, shared.ico)("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
         <div class="set-grid four">
           ${agentKindHTML("router", s.router_kind, "Collie 自己用的 agent")}
           ${modelPick("router", s.router_model, s.router_effort, s.router_alias)}
         </div>
         ${many(s.router_machine) ? `<div class="set-grid three">${routerMachineField(s.router_machine)}</div>` : ""}
         <details class="set-adv" ${(s.router_args || []).length ? "open" : ""} ${s.router_alias ? "hidden" : ""}><summary>更多启动参数</summary>
-          <label><input name="router_args" class="mono" value="${esc((s.router_args || []).join(" "))}" placeholder="例如 --permission-mode plan" autocorrect="off" autocapitalize="off" spellcheck="false"><small>原样加在启动命令后面，一般不用填</small></label>
+          <label><input name="router_args" class="mono" value="${(0, shared.esc)((s.router_args || []).join(" "))}" placeholder="例如 --permission-mode plan" autocorrect="off" autocapitalize="off" spellcheck="false"><small>原样加在启动命令后面，一般不用填</small></label>
         </details>
       </section>
 
       <section class="card set-sec">
-        <header><h4>${ico("send")}派活默认</h4><p>Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。</p></header>
+        <header><h4>${(0, shared.ico)("send")}派活默认</h4><p>Collie 派 agent 干活时默认这样启动；你说「用 Codex…」「在 Mac 上…」时它会自己换。</p></header>
         ${workerAgentFields(s)}
       </section>
 
       <section class="card set-sec">
-        <header><h4>${ico("brain")}记忆与会话</h4><p>Collie 的对话变长后会换新会话，要记住的事通过 memory/ 交接；每晚回顾当天的对话，整理记忆。</p></header>
+        <header><h4>${(0, shared.ico)("brain")}记忆与会话</h4><p>Collie 的对话变长后会换新会话，要记住的事通过 memory/ 交接；每晚回顾当天的对话，整理记忆。</p></header>
         <div class="set-grid">
           <label>上下文用到多少时换新会话<select name="rotate_pct" data-pick="compact" data-title="上下文用到多少时换新会话">${[50, 60, 70, 80, -1].map((p) => `<option value="${p}" ${(s.rotate_pct || 60) === p ? "selected" : ""}>${p < 0 ? "从不" : p + "%"}</option>`).join("")}</select><small>窗口大小按 agent 自己的设置算</small></label>
           <label>每晚做梦<select name="dream_at" data-pick="compact" data-title="每晚做梦">${["02:00", "04:00", "06:00", "off"].map((t) => `<option value="${t}" ${(s.dream_at || "04:00") === t ? "selected" : ""}>${t === "off" ? "不做" : t}</option>`).join("")}</select><small>当天没有新对话就跳过</small></label>
@@ -6146,10 +6008,10 @@
       </section>
 
       <section class="card set-sec">
-        <header><h4>${ico("bell")}通知</h4></header>
+        <header><h4>${(0, shared.ico)("bell")}通知</h4></header>
         <div class="set-grid">
           <label class="check span3"><input type="checkbox" name="notify_lark" ${s.notify_lark ? "checked" : ""}><span>用 hub 上的 lark-cli 发飞书消息给你<small id="lark-who" class="muted">· 正在看 hub 上的 lark-cli…</small></span></label>
-          <label>Webhook<input name="notify_webhook" value="${esc(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>飞书 / Lark 机器人或 Slack</small></label>
+          <label>Webhook<input name="notify_webhook" value="${(0, shared.esc)(s.notify_webhook || "")}" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" autocorrect="off" autocapitalize="off" spellcheck="false"><small>飞书 / Lark 机器人或 Slack</small></label>
           <label>什么时候推送<select name="notify_level" data-pick="compact" data-title="什么时候推送"><option value="quiet" ${s.notify_level === "quiet" ? "selected" : ""} data-sub="卡住、要你确认、出错">只在需要你时</option><option value="normal" ${s.notify_level === "normal" ? "selected" : ""} data-sub="外加 Collie 的回复，比如做完事的汇报">也推送 Collie 的回复</option></select><small>你正开着 Collie 的网页时不推</small></label>
         </div>
       </section>
@@ -6182,7 +6044,7 @@
     e.target.hidden = true;
     e.target.nextElementSibling.hidden = false;
   }, true);
-  $("#auto-body").addEventListener("submit", async (e) => {
+  (0, shared.$)("#auto-body").addEventListener("submit", async (e) => {
     e.preventDefault();
     const f = e.target;
     if (f.hasAttribute("data-bot-profile")) {
@@ -6375,7 +6237,7 @@
       resolveInboxUnread(inboxDetail);
     }
     const mentionSelector = wantsMention && !u.mentionMore && u.mentionId ? `[data-msg-id="${CSS.escape(u.mentionId)}"]` : "";
-    const hasMention = mentionSelector && $("#inbox-detail .conv-msgs")?.querySelector(mentionSelector);
+    const hasMention = mentionSelector && (0, shared.$)("#inbox-detail .conv-msgs")?.querySelector(mentionSelector);
     if (hasMention) {
       u.mentionVisited = true;
       u.mentionId = "";
@@ -6384,7 +6246,7 @@
       drawAuto(autoData.inbox, null, true, true, true);
       if (u.mentionMore) { syncConvJumps(); return; }
     }
-    const msgs = $("#inbox-detail .conv-msgs");
+    const msgs = (0, shared.$)("#inbox-detail .conv-msgs");
     const anchor = (hasMention && msgs?.querySelector(mentionSelector)) || msgs?.querySelector("[data-unread-anchor]");
     if (!anchor) return;
     const firstMsg = anchor.matches("[data-msg-id]") ? anchor : anchor.nextElementSibling;
@@ -6392,8 +6254,8 @@
     if (hasMention) {
       syncConvJumps();
       if (button === document.activeElement || document.activeElement === document.body) {
-        const next = $("#inbox-detail [data-conv-jump-unread]:not([hidden])") ||
-          $("#inbox-detail [data-conv-jump-bottom]:not([hidden])");
+        const next = (0, shared.$)("#inbox-detail [data-conv-jump-unread]:not([hidden])") ||
+          (0, shared.$)("#inbox-detail [data-conv-jump-bottom]:not([hidden])");
         next?.focus({ preventScroll: true });
       }
     }
@@ -6408,7 +6270,7 @@
     const originals = new Map(messages.map((m) => [m.id, m]));
     const active = () => inboxCur === id && inboxOlder === history && inboxDetail?.conv?.id === id;
     for (const delay of [1000, 2000, 4000, 8000, 15000, 30000]) {
-      await sleep(delay);
+      await (0, shared.sleep)(delay);
       if (!active()) return;
       try {
         const page = await api(url);
@@ -6520,7 +6382,7 @@
     await Promise.all([fetchAuto("ext"), fetchAuto("inbox").catch(() => {})]);
     if (inboxDetail?.conv?.ext === id) { inboxLoading = null; await loadConv().catch(() => {}); }
     if (view !== "auto" || autoTab !== "hooks") return;
-    const dirty = $("#auto-body .ext-config.dirty");
+    const dirty = (0, shared.$)("#auto-body .ext-config.dirty");
     if (dirty) {
       const v = (autoData.ext?.extensions || []).find((x) => x.manifest.id === id);
       const box = dirty.querySelector(".ext-avatar");
@@ -6564,17 +6426,17 @@
       return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc">连接机器人后可配置。</p></section>`;
     }
     if (!data || data.error) {
-      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${esc(data?.error || "正在读取配置…")}</p>
-        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${esc(bot.id)}">重试</button></div>` : ""}</section>`;
+      return `<section class="set-sec lark-bot-agent">${head}<p class="ext-desc" role="status">${(0, shared.esc)(data?.error || "正在读取配置…")}</p>
+        ${data?.error ? `<div><button type="button" class="btn small" data-bot-agent-retry="${(0, shared.esc)(bot.id)}">重试</button></div>` : ""}</section>`;
     }
-    return `<form class="set-sec lark-bot-agent" data-bot-agent="${esc(bot.id)}" data-binding="${esc(data.binding)}">
+    return `<form class="set-sec lark-bot-agent" data-bot-agent="${(0, shared.esc)(bot.id)}" data-binding="${(0, shared.esc)(data.binding)}">
       ${head}
       <label class="check"><input type="checkbox" name="enabled" ${data.enabled ? "checked" : ""}>为此机器人配置专属 Agent</label>
       ${workerAgentFields(data, { showMachine: true, machineTitle: "Agent 在哪台电脑上运行" })}
       <p class="ext-desc">目录和 Alias 用于本人私聊。群聊用独立目录和受限模式启动。</p>
       <label class="check"><input type="checkbox" name="limit_to_cwd" ${data.limit_to_cwd ? "checked" : ""}><span>提示 Agent 只访问工作目录
         <small>这条提示只约束 Agent 的行为。实际文件权限取决于运行环境。</small></span></label>
-      <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${esc(data.instructions || "")}</textarea></label>
+      <label>附加指令<textarea name="instructions" rows="2" maxlength="2000">${(0, shared.esc)(data.instructions || "")}</textarea></label>
       <div class="form-actions"><button class="btn primary small">保存</button></div>
     </form>`;
   }
@@ -6636,7 +6498,7 @@
   }
   function closeBotWizard() {
     if (!botWizard) return;
-    $("#auto-body .lark-bot-wizard")?.close();
+    (0, shared.$)("#auto-body .lark-bot-wizard")?.close();
     if (extLogin?.botID === botWizard.id) {
       if (extLogin.uploadedAvatar) revokeSignupAvatar(extLogin.id, extLogin.step, extLogin.botID);
       extLogin = null;
@@ -6666,7 +6528,7 @@
   function setSignupAvatar(id, blob) {
     if (signupAvatar) URL.revokeObjectURL(signupAvatar.preview);
     signupAvatar = blob ? { id, blob, preview: URL.createObjectURL(blob) } : null;
-    const field = $("#auto-body [data-signup-avatar]");
+    const field = (0, shared.$)("#auto-body [data-signup-avatar]");
     if (!field || field.closest("[data-ext]").dataset.ext !== id) return;
     const preview = field.querySelector("img");
     preview.hidden = !blob;
@@ -6758,7 +6620,7 @@
     const linked = activeInboxLink;
     if (linked?.topic && !linked.topicThread) return;
     const reminder = !confirmDraft && linked?.prefilled && topicContext === (linked.topicThread || "") ? linked.draft : "";
-    const ta = $(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");
+    const ta = (0, shared.$)(confirmDraft ? "#inbox-detail [data-conv-draft-text]" : "#inbox-detail [data-conv-input]");
     const raw = ta?.value ?? (confirmDraft ? draft?.text || "" : input);
     const text = raw.trim();
     const fileDraft = selectInboxFiles(), files = [...fileDraft.files], fileBox = inboxFileBox;
@@ -6772,7 +6634,7 @@
       if (!confirmDraft) ta?.focus();
       return;
     }
-    const withFooter = confirmDraft && !!$("#inbox-detail [data-conv-draft-footer]")?.checked;
+    const withFooter = confirmDraft && !!(0, shared.$)("#inbox-detail [data-conv-draft-footer]")?.checked;
     inboxReplies.add(id);
     busy(button);
     try {
@@ -6860,7 +6722,7 @@
       }
       if (!inboxOpen() || convId !== inboxCur) return;
       const updated = inboxDetail?.msgs?.find((m) => m.id === msgId)?.view;
-      const bubble = $(`#inbox-detail [data-msg-id="${CSS.escape(msgId)}"] .conv-bubble`);
+      const bubble = (0, shared.$)(`#inbox-detail [data-msg-id="${CSS.escape(msgId)}"] .conv-bubble`);
       const currentCard = bubble?.querySelector(":scope > .im-card");
       if (!updated || JSON.stringify(updated) === JSON.stringify(priorView)) {
         if (el.isConnected) applyValue?.();
@@ -6889,7 +6751,7 @@
       }
     }
   }
-  $("#auto-body").addEventListener("change", async (e) => {
+  (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     const ov = e.target.closest("select.im-overflow");
     if (ov) {
       const opt = ov.selectedOptions?.[0];
@@ -6925,7 +6787,7 @@
     if (!val) return;
     return runInboxAction(ctrl, { kind: ctrl.dataset.imAct, actionId: ctrl.dataset.imId, sig: ctrl.dataset.imSig, value: val, applyValue });
   });
-  $("#auto-body").addEventListener("submit", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("submit", (e) => {
     const form = e.target.closest("form[data-im-form]");
     if (!form) return;
     e.preventDefault();
@@ -6938,12 +6800,12 @@
       params: { form_value: JSON.stringify(fv) },
     });
   });
-  $("#auto-body").addEventListener("click", async (e) => {
+  (0, shared.$)("#auto-body").addEventListener("click", async (e) => {
     if (e.target.closest("[data-sub-back]")) { e.preventDefault(); if (navCur > 0) history.back(); else location.hash = "#/auto"; return; }
     const a = e.target.closest("a[data-auto-tab]");
     if (a) {
       e.preventDefault();
-      autoTab = a.dataset.autoTab; store.set("autoTab", autoTab);
+      autoTab = a.dataset.autoTab; shared.store.set("autoTab", autoTab);
       if (location.hash !== "#/auto") location.hash = "#/auto"; else openAuto();
       return;
     }
@@ -6982,15 +6844,15 @@
       });
       return;
     }
-    if (b.dataset.eventsSub) { eventsSub = b.dataset.eventsSub; store.set("eventsSub", eventsSub); drawAuto(autoData.triggers); return; }
+    if (b.dataset.eventsSub) { eventsSub = b.dataset.eventsSub; shared.store.set("eventsSub", eventsSub); drawAuto(autoData.triggers); return; }
     if (handleInboxToolbar(b)) return;
     if (b.dataset.inboxSub != null) {
       let channel = selectedInboxChannel();
       if (!channel) {
         inboxChannel = channel = collieExt.inboxPlace(autoData.inbox, "").ch?.id || "";
-        store.set("inboxChannel", channel);
+        shared.store.set("inboxChannel", channel);
       }
-      inboxSubs = { ...inboxSubs, [channel]: b.dataset.inboxSub }; store.set("inboxSubs", inboxSubs); drawAuto(autoData.inbox); return;
+      inboxSubs = { ...inboxSubs, [channel]: b.dataset.inboxSub }; shared.store.set("inboxSubs", inboxSubs); drawAuto(autoData.inbox); return;
     }
     if (b.dataset.convJumpQuote) {
       const msgs = b.closest(".conv-msgs");
@@ -7022,10 +6884,10 @@
       inboxModePicked = true;
       inboxMode = b.dataset.convMode;
       drawAuto(autoData.inbox);
-      const ta = $("#inbox-detail [data-conv-input], #inbox-detail [data-conv-draft-text]");
+      const ta = (0, shared.$)("#inbox-detail [data-conv-input], #inbox-detail [data-conv-draft-text]");
       const watchOptions = b.classList.contains("wb-conv-assistant") && ta?.closest(".wb-conv-watch-options");
       if (watchOptions) watchOptions.open = true;
-      if (ta && !narrow()) ta.focus();
+      if (ta && !(0, shared.narrow)()) ta.focus();
       return;
     }
     if (b.dataset.convAiQuick) {
@@ -7035,12 +6897,12 @@
     }
     if (b.dataset.convCollieQuick) {
       inboxInput = b.dataset.convCollieQuick;
-      const ta = $("#inbox-detail [data-conv-input]");
+      const ta = (0, shared.$)("#inbox-detail [data-conv-input]");
       if (ta) { ta.value = inboxInput; ta.focus(); }
       return;
     }
     if (b.hasAttribute("data-conv-draft-gen")) {
-      const ta = $("#inbox-detail [data-conv-input]");
+      const ta = (0, shared.$)("#inbox-detail [data-conv-input]");
       inboxInput = ta ? ta.value : inboxInput;
       await generateInboxDraft(inboxInput, "");
       return;
@@ -7058,7 +6920,7 @@
       return;
     }
     if (b.hasAttribute("data-conv-send-collie")) {
-      const ta = $("#inbox-detail [data-conv-input]");
+      const ta = (0, shared.$)("#inbox-detail [data-conv-input]");
       const input = ta ? ta.value : inboxInput, id = inboxCur, topic = inboxTopicContext;
       const text = input.trim() || (b.hasAttribute("data-wb-inbox-watch") ? "请跟进这条告警，把进展和需要我确认的事项告诉我" : "");
       const draftFiles = selectInboxFiles(), files = [...draftFiles.files], fileBox = inboxFileBox;
@@ -7090,7 +6952,7 @@
     if (b.hasAttribute("data-auto-retry")) {
       const src = b.dataset.autoRetry;
       if (src) delete autoErr[src];
-      const body = $("#auto-body");
+      const body = (0, shared.$)("#auto-body");
       body._sig = body._whSig = "";
       if (shownAutoTab() === "hooks") drawAuto(autoData[autoSources(autoTab, hooksSub())[0]]);
       loadAuto(); return;
@@ -7249,7 +7111,7 @@
     }
   });
   function drawInboxSearchRows(r = inboxList.present(autoData.inbox), syncFilters = false) {
-    const ul = $("#inbox-rows");
+    const ul = (0, shared.$)("#inbox-rows");
     if (!ul || !r) return;
     const channel = selectedInboxChannel(), sub = selectedInboxFilter(channel);
     ul.innerHTML = collieExt.inboxListRowsHTML(r, inboxCur, channel, sub, inboxQuery, inboxSearchMatches, workbenchInbox());
@@ -7260,7 +7122,7 @@
     root.querySelector("[data-inbox-read-all]").disabled = !shown.some((c) => c.unread > 0);
     if (workbenchInbox()) return;
     const filtersHTML = syncFilters && collieExt.inboxFiltersHTML(collieExt.inboxPlace(r, channel, sub));
-    const filters = filtersHTML && $("#auto-body .inbox-chips");
+    const filters = filtersHTML && (0, shared.$)("#auto-body .inbox-chips");
     if (filters) {
       const position = inboxFilters.capture();
       filters.outerHTML = filtersHTML;
@@ -7301,13 +7163,13 @@
 
   // A setting changed and not yet saved: the save button says so, and the
   // page is not redrawn under it.
-  $("#auto-body").addEventListener("click", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("click", (e) => {
     const retry = e.target.closest("[data-bot-agent-retry]");
     if (!retry) return;
     botAgents.delete(retry.dataset.botAgentRetry);
     drawAuto(autoData.settings);
   });
-  $("#auto-body").addEventListener("input", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("input", (e) => {
     e.target.closest("[data-bot-profile], [data-bot-agent]")?.classList.add("dirty");
     if (e.target.closest("[data-ext-config]")) e.target.closest(".ext-config")?.classList.add("dirty");
     if (botWizard && e.target.closest("[data-bot-wizard-form]")) {
@@ -7330,18 +7192,18 @@
       inboxDraft.text = e.target.value;
     }
   });
-  $("#auto-body").addEventListener("cancel", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("cancel", (e) => {
     if (!e.target.matches(".lark-bot-wizard")) return;
     e.preventDefault();
     closeBotWizard();
     drawAuto(autoData.settings);
   }, true);
-  $("#auto-body").addEventListener("keydown", (e) => {
+  (0, shared.$)("#auto-body").addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-conv-input], [data-conv-draft-text]") || !isSendKey(e)) return;
-    const button = $(".conv-act-btn.primary:not(:disabled), [data-conv-draft-send]:not(:disabled)", e.target.closest(".conv-cbox"));
+    const button = (0, shared.$)(".conv-act-btn.primary:not(:disabled), [data-conv-draft-send]:not(:disabled)", e.target.closest(".conv-cbox"));
     if (button) { e.preventDefault(); button.click(); }
   });
-  $("#auto-body").addEventListener("change", async (e) => {
+  (0, shared.$)("#auto-body").addEventListener("change", async (e) => {
     if (e.target.matches("[data-conv-draft-footer]") && inboxDraft) {
       inboxDraft.footer = e.target.checked;
       return;
@@ -7387,7 +7249,7 @@
     if (btn) busy(btn, false);
   });
 
-  $("#auto-body").addEventListener("click", async (e) => {
+  (0, shared.$)("#auto-body").addEventListener("click", async (e) => {
     const t = e.target.closest("button");
     if (!t) return;
     if (t.dataset.act === "mem-edit" || t.dataset.act === "mem-cancel") {
@@ -7397,7 +7259,7 @@
       box.querySelector("[data-view]").hidden = memEditing;
       box.querySelector(".mem-tools").hidden = memEditing;
       if (memEditing) box.querySelector("textarea").focus();
-      else { $("#auto-body")._memSig = ""; loadAuto(); }
+      else { (0, shared.$)("#auto-body")._memSig = ""; loadAuto(); }
       return;
     }
     if (t.dataset.act === "mem-del") {
@@ -7415,7 +7277,7 @@
     if (t.dataset.act === "alias-refresh") {
       t.disabled = true; t.textContent = "读取中…";
       await renderAliasList(true);
-      const f = $("#settings-form");
+      const f = (0, shared.$)("#settings-form");
       if (f) for (const who of ["router", "worker"]) {
         if (await fillAliases(f, who)) await fillModels(f, who);
       }
@@ -7435,13 +7297,13 @@
     } else if (t.dataset.copy) {
       await copy(t.dataset.copy); toast("已复制");
     } else if (t.id === "add-policy") {
-      $("#policies").insertAdjacentHTML("beforeend", policyRow());
+      (0, shared.$)("#policies").insertAdjacentHTML("beforeend", policyRow());
     } else if (t.hasAttribute("data-del-policy")) {
       t.closest(".policy").remove();
     } else if (t.id === "save-policies") {
-      const policies = $$(".policy").map((row) => ({
-        source: $("[data-f=source]", row).value.trim(), action: $("[data-f=action]", row).value,
-        allow: $("[data-f=allow]", row).value.split(",").map((x) => x.trim()).filter(Boolean),
+      const policies = (0, shared.$$)(".policy").map((row) => ({
+        source: (0, shared.$)("[data-f=source]", row).value.trim(), action: (0, shared.$)("[data-f=action]", row).value,
+        allow: (0, shared.$)("[data-f=allow]", row).value.split(",").map((x) => x.trim()).filter(Boolean),
       })).filter((p) => p.source);
       try {
         await api("/api/super/settings", { body: { policies } });
@@ -7615,7 +7477,7 @@
     if (!t) return null;
     let best = null, bestDiff = 10 * 60e3;
     for (const h of hist) {
-      if (!isRouterHistory(h)) continue;
+      if (!(0, shared.isRouterHistory)(h)) continue;
       const d = Math.abs(+new Date(h.ended) - t);
       if (d < bestDiff) { best = h; bestDiff = d; }
     }
@@ -7637,31 +7499,31 @@
     const s = (Date.now() - new Date(t)) / 1000;
     return s < 90 ? "刚刚" : s < 3600 ? Math.round(s / 60) + " 分钟前" : s < 86400 ? Math.round(s / 3600) + " 小时前" : Math.round(s / 86400) + " 天前";
   };
-  const histName = (h) => h.title || (h.name && !autoName(h.name) ? h.name : h.cwd ? base(tilde(h.cwd)) : h.session);
+  const histName = (h) => h.title || (h.name && !autoName(h.name) ? h.name : h.cwd ? base((0, shared.tilde)(h.cwd)) : h.session);
   const histOnline = (h) => !h.machine || (state.machines || []).some((m) => m.id === h.machine && m.online);
   const renderHist = () => renderSessions();
   function renderHistHead(hid) {
     const h = historyEntry(hid);
     const cold = lifecycleID(hid), archived = cold && isArchivedHistory(h);
     const on = h && histOnline(h);
-    $("#x-name").textContent = h ? histName(h) : "已结束的会话";
-    $("#x-kind").textContent = h ? (cold ? AGENT_LABEL[h.kind] : KIND_LABEL[h.kind]) || h.kind : "";
-    $("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
-    $("#x-status").className = "status ended";
-    $("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
-    $("#x-cwd").textContent = h ? [h.machine ? machineName(h.machine) : "", h.cwd ? tilde(h.cwd) : ""].filter(Boolean).join(" · ") : "";
-    $("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
-      : on ? `继续会${h.machine ? "在 " + machineName(h.machine) + " 上" : ""}用同一个会话重新打开 ${KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
+    (0, shared.$)("#x-name").textContent = h ? histName(h) : "已结束的会话";
+    (0, shared.$)("#x-kind").textContent = h ? (cold ? shared.AGENT_LABEL[h.kind] : shared.KIND_LABEL[h.kind]) || h.kind : "";
+    (0, shared.$)("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
+    (0, shared.$)("#x-status").className = "status ended";
+    (0, shared.$)("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
+    (0, shared.$)("#x-cwd").textContent = h ? [h.machine ? machineName(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
+    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
+      : on ? `继续会${h.machine ? "在 " + machineName(h.machine) + " 上" : ""}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
       : `${machineName(h.machine)} 现在不在线，连上后才能继续。`;
-    const b = $("#x-takeover");
+    const b = (0, shared.$)("#x-takeover");
     b.textContent = archived ? "取消归档" : "继续这个会话";
     b.hidden = cold ? archived ? !h?.archived_at : !h?.stopped_at : false;
     b.disabled = cold && archived ? false : !on || (cold && !h?.cwd);
     b.title = cold && !archived && b.disabled ? (on ? "找不到原工作目录" : "这台电脑不在线") : "";
-    $("#x-forget").hidden = !h || cold;
+    (0, shared.$)("#x-forget").hidden = !h || cold;
   }
   async function openHist(hid, restore = null) {
-    const el = $("#x-thread");
+    const el = (0, shared.$)("#x-thread");
     const opening = resetEarlier(el, null);
     const mine = () => view === "ext" && extCur === "h:" + hid;
     const stillOpening = () => mine() && el._earlier === opening;
@@ -7676,7 +7538,7 @@
       try { await loadLifecycleDetails(hid); } catch (err) {
         if (stillOpening()) {
           renderHistHead(hid);
-          el.innerHTML = `<div class="thread-empty">${esc(err.message)}</div>`;
+          el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
         }
         return;
       }
@@ -7700,7 +7562,7 @@
     } catch (err) {
       if (stillOpening()) {
         el._restore = null;
-        el.innerHTML = `<div class="thread-empty">${esc(err.message)}</div>`;
+        el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
       }
       return;
     }
@@ -7715,7 +7577,7 @@
   async function continueHist(hid) {
     const h = historyEntry(hid);
     if (!h || !RESUME[h.kind] || (lifecycleID(hid) && (isArchivedHistory(h) || !h.stopped_at || !h.cwd))) return;
-    const b = $("#x-takeover");
+    const b = (0, shared.$)("#x-takeover");
     b.disabled = true; b.textContent = "正在打开…";
     try {
       const r = await api("/api/agents", { body: {
@@ -7734,16 +7596,16 @@
       renderHistHead(hid);
     }
   }
-  $("#x-forget").addEventListener("click", async () => {
+  (0, shared.$)("#x-forget").addEventListener("click", async () => {
     const hid = extCur?.startsWith("h:") && extCur.slice(2);
     if (!hid) return;
     try { await api(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { toast(err.message, "attn"); return; }
     hist = hist.filter((x) => x.id !== hid);
     renderHist();
-    if (store.get("last") === location.hash) store.set("last", "#/collie");
+    if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
     goBack(true);
   });
-  const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || KIND_LABEL[e.kind] || e.kind;
+  const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || shared.KIND_LABEL[e.kind] || e.kind;
   // The sidebar lists sessions by project (the repository they run in), what
   // needs you on top. The view shows them all, one computer's, or by what
   // you need: what needs you, what just finished, what is going on now
@@ -7753,13 +7615,13 @@
   // terminals.
   const RECENT_N = 8;
   const FOLDER_SVG = '<svg class="gico" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
-  const SIDE_KINDS = [...AGENT_KINDS, ["term", "终端"]];
-  let extAll = store.get("extAll", false);
-  let sideView = store.get("sideView", "all"), sideKind = store.get("sideKind", "");
+  const SIDE_KINDS = [...shared.AGENT_KINDS, ["term", "终端"]];
+  let extAll = shared.store.get("extAll", false);
+  let sideView = shared.store.get("sideView", "all"), sideKind = shared.store.get("sideKind", "");
   if (!(sideView === "all" || sideView === "status" || sideView.startsWith("m:"))) sideView = "all";
   if (!SIDE_KINDS.some(([k]) => k === sideKind)) sideKind = "";
   // Folds of groupings that are gone are dropped.
-  const sideFold = Object.fromEntries(Object.entries(store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k)));
+  const sideFold = Object.fromEntries(Object.entries(shared.store.get("sideFold", {})).filter(([k]) => /^(status|p):/.test(k)));
   const EXT_STATE = { working: "在干活", waiting: "在等后台任务", idle: "开着，在等你", blocked: "等电脑那边确认" };
   const RANK = { working: 0, compacting: 0, waiting: 0.5, starting: 1, blocked: 2, done: 3, unknown: 4, idle: 4 };
   const ENDED_RANK = 9; // ended and resting sessions sort after anything open
@@ -7780,7 +7642,7 @@
   const markKey = (machine, kind, session) => {
     if (!session) return "";
     const [m, hub] = machineParts(machine);
-    return [m + (hub ? "~" + hub : ""), shortKind(kind), session].join("|");
+    return [m + (hub ? "~" + hub : ""), (0, shared.shortKind)(kind), session].join("|");
   };
   async function loadMarks() {
     const version = marksVersion;
@@ -7810,28 +7672,28 @@
     const name = mark?.title || histName(h);
     const archived = isArchivedHistory(h);
     const t = h.ended;
-    const row = { name, glyph: sessionGlyph(h.kind, h.surface || "cli"), ended: true,
-      sub: [KIND_LABEL[h.kind] || h.kind, archiveLabel(h), machineName(h.machine), t ? ago(t) : ""].filter(Boolean).join(" · ") };
+    const row = { name, glyph: (0, shared.sessionGlyph)(h.kind, h.surface || "cli"), ended: true,
+      sub: [shared.KIND_LABEL[h.kind] || h.kind, archiveLabel(h), machineName(h.machine), t ? ago(t) : ""].filter(Boolean).join(" · ") };
     const html = sideSessionHTML(row, { id, key: archived && !h.archived_at ? "" : key, archived, canPin: false,
-      href: "#/h/" + encodeURIComponent(h.id), attrs: ` data-row="${esc(id)}"`, active: view === "ext" && extCur === id });
+      href: "#/h/" + encodeURIComponent(h.id), attrs: ` data-row="${(0, shared.esc)(id)}"`, active: view === "ext" && extCur === id });
     return { id, html, key, mark, machine: h.machine || "", kind: h.kind, src: "hist", session: h.session,
       name, cwd: h.cwd, surface: h.surface || "cli", rank: ENDED_RANK, t: Date.parse(t), lifecycle: h };
   }
   function sideRows() {
     const many = (state.machines || []).length > 1;
-    const rowAttrs = (id, m) => ` data-row="${esc(id)}"${m?.unread ? " data-unread" : ""}`;
+    const rowAttrs = (id, m) => ` data-row="${(0, shared.esc)(id)}"${m?.unread ? " data-unread" : ""}`;
     const unreadDot = `<span class="dot done" title="未读"></span>`;
     const extPresentation = (e, m) => {
       const open = e.live && e.status === "idle";
-      const sub = [e.app || KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
-      const dot = e.live ? `<span class="dot ${esc(e.status || "unknown")}" title="${esc(EXT_STATE[e.status] || "正在运行")}"></span>` : m?.unread ? unreadDot : "";
-      return { name: m?.title || extName(e), sub, glyph: sessionGlyph(e.kind, e.surface), dot, scheduled: e.scheduled, ended: !e.live };
+      const sub = [e.app || shared.KIND_LABEL[e.kind] || e.kind, many && e.machine ? machineName(e.machine) : "", e.live && !open ? "" : ago(e.updated || e.started)].filter(Boolean).join(" · ");
+      const dot = e.live ? `<span class="dot ${(0, shared.esc)(e.status || "unknown")}" title="${(0, shared.esc)(EXT_STATE[e.status] || "正在运行")}"></span>` : m?.unread ? unreadDot : "";
+      return { name: m?.title || extName(e), sub, glyph: (0, shared.sessionGlyph)(e.kind, e.surface), dot, scheduled: e.scheduled, ended: !e.live };
     };
     const pane = (a, term) => {
-      const kind = term ? "" : shortKind(a.kind);
-      const key = term || isLocalRouter(a) ? "" : markKey(a.machine, a.kind, a.session), m = marks[key];
+      const kind = term ? "" : (0, shared.shortKind)(a.kind);
+      const key = term || (0, shared.isLocalRouter)(a) ? "" : markKey(a.machine, a.kind, a.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
-      const pinned = !term && !isLocalRouter(a) && isRowPinned(a.pinned, kind, "pane", "cli", m);
+      const pinned = !term && !(0, shared.isLocalRouter)(a) && isRowPinned(a.pinned, kind, "pane", "cli", m);
       // Marked unread, a resting agent reads as finished and not looked at.
       const v = m?.unread && a.status === "idle" ? { ...a, status: "done" } : a;
       const rank = RANK[v.status] ?? 3;
@@ -7850,14 +7712,14 @@
     // A worker's session is Collie's by its id: its title can change (Codex
     // names threads, anyone can rename them).
     const workerSessions = new Set(sup.workers.map((w) => w.session).filter(Boolean));
-    const collieRan = (h) => isRouterHistory(h) || workers.has(h.name) || workerSessions.has(h.session);
+    const collieRan = (h) => (0, shared.isRouterHistory)(h) || workers.has(h.name) || workerSessions.has(h.session);
     const rest = (r) => {
       // Marked unread, it waits under 完成未看 until opened.
       if (r.mark?.unread && r.rank >= ENDED_RANK) r.bucket = "done";
       return r;
     };
     const extRows = ext.filter((e) => !readOnlyHidden(e) && !workerSessions.has(e.session)).map((e) => {
-      const kind = shortKind(e.kind), machine = e.machine || "", key = markKey(machine, e.kind, e.session), m = marks[key];
+      const kind = (0, shared.shortKind)(e.kind), machine = e.machine || "", key = markKey(machine, e.kind, e.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = isRowPinned(e.pinned, kind, "ext", e.surface, m);
       const presentation = extPresentation(e, m);
@@ -7867,12 +7729,12 @@
         t: new Date(e.updated || e.started), human: +new Date(e.human_at || e.started), machine, cwd: e.cwd, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
     const histRows = hist.filter((h) => !collieRan(h)).map((h) => {
-      const kind = shortKind(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
+      const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = isRowPinned(h.pinned, kind, "hist", "cli", m);
       const id = "h:" + h.id;
-      const sub = [KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
-      const presentation = { name: m?.title || histName(h), sub, glyph: sessionGlyph(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, ended: true };
+      const sub = [shared.KIND_LABEL[h.kind] || h.kind, many ? machineName(h.machine) : "", ago(h.ended)].filter(Boolean).join(" · ");
+      const presentation = { name: m?.title || histName(h), sub, glyph: (0, shared.sessionGlyph)(h.kind, "cli"), dot: m?.unread ? unreadDot : "", scheduled: h.scheduled, ended: true };
       const active = (view === "ext" && extCur === id) || (!view && lastSideRow === id);
       const html = sideSessionHTML(presentation, { id, key, pinned, archived, active, attrs: rowAttrs(id, m), href: "#/h/" + encodeURIComponent(h.id) });
       return rest({ id, src: "hist", html, kind, bucket: "recent", rank: ENDED_RANK, t: new Date(h.ended), human: +new Date(h.human_at || h.ended), machine, cwd: h.cwd,
@@ -7883,7 +7745,7 @@
     const liveKeys = new Set(extRows.filter((r) => r.live && r.key).map((r) => r.key));
     const histKeys = new Set(histRows.map((r) => r.key).filter(Boolean));
     return [
-      ...state.agents.filter((a) => !isLocalRouter(a) || a.status === "blocked").map((a) => pane(a, false)),
+      ...state.agents.filter((a) => !(0, shared.isLocalRouter)(a) || a.status === "blocked").map((a) => pane(a, false)),
       ...state.shells.map((a) => pane(a, true)),
       ...extRows.filter((r) => r.live || !histKeys.has(r.key)),
       ...histRows.filter((r) => !liveKeys.has(r.key)),
@@ -7910,7 +7772,7 @@
       const path = repoOf(r.cwd), label = path ? base(path) : "其他", key = r.machine + "\n" + label;
       if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], last: 0 });
       const g = by.get(key);
-      if (path) g.paths.add(tilde(path));
+      if (path) g.paths.add((0, shared.tilde)(path));
       g.rows.push(r); g.last = Math.max(g.last, r.human || 0);
     }
     // The one the human last wrote in first: agents working on their own
@@ -7929,7 +7791,7 @@
     ];
   }
   const sessionGroupTitle = (g, count, icon = g.project ? FOLDER_SVG : "", chevron = "") =>
-    `<h2>${icon}<span class="gname">${esc(g.label)}</span>${g.on ? `<span class="gon">${esc(g.on)}</span>` : ""}${count ? `<span class="count">${esc(count)}</span>` : ""}${chevron}</h2>`;
+    `<h2>${icon}<span class="gname">${(0, shared.esc)(g.label)}</span>${g.on ? `<span class="gon">${(0, shared.esc)(g.on)}</span>` : ""}${count ? `<span class="count">${(0, shared.esc)(count)}</span>` : ""}${chevron}</h2>`;
   const sideHere = (r) => view === "ext" ? r.id === extCur : view === "pane" && r.id === current;
   // Opening a session marked unread reads it, once per opening: marking the
   // open one unread keeps it so.
@@ -7970,7 +7832,7 @@
     for (const r of all) if (inView(r)) nKind[kindOf(r)] = (nKind[kindOf(r)] || 0) + 1;
     const viewList = [["all", "全部"], ["status", "状态"], ...(ids.length > 1 || on !== null ? ids.map((id) => ["m:" + id, machineName(id), online(id)]) : [])];
     const viewHTML = viewList.map(([v, label, up]) =>
-      `<button type="button" data-view="${esc(v)}" class="${v === sideView ? "on" : ""}">${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${esc(label)}</button>`).join("");
+      `<button type="button" data-view="${(0, shared.esc)(v)}" class="${v === sideView ? "on" : ""}">${up === undefined ? "" : `<span class="dot ${up ? "online" : "offline"}"></span>`}${(0, shared.esc)(label)}</button>`).join("");
     const kinds = SIDE_KINDS.filter(([v]) => nKind[v] || v === sideKind);
     const chipsHTML = kinds.length < 2 && !sideKind ? "" : kinds.map(([v, label]) =>
       `<button type="button" data-kind="${v}" class="${v === sideKind ? "on" : ""}">${label} <span class="k">${nKind[v] || 0}</span></button>`).join("");
@@ -7995,8 +7857,8 @@
       const empty = g.key === "going" && !g.rows.length
         ? `<li class="empty-hint">没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。</li>`
         : archived && !archiveAction && cold.kind === sideKind ? '<li class="empty-hint">暂无已归档的会话</li>' : "";
-      return `<details class="group ${g.project ? "proj" : ""}" data-fold="${esc(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
-        <summary${g.title ? ` title="${esc(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
+      return `<details class="group ${g.project ? "proj" : ""}" data-fold="${(0, shared.esc)(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
+        <summary${g.title ? ` title="${(0, shared.esc)(g.title)}"` : ""}>${sessionGroupTitle(g, count, undefined, chevron)}</summary>${folded ? "" : archiveAction}
         <ul class="list ${g.key === "attn" ? "attn" : ""}">${[...open, ...shown].map((r) => r.html).join("")}${empty}${cold ? (cold.kind === sideKind && cold.next
           ? `<li><button type="button" class="more-row" data-lifecycle-more="${g.key}">加载更多</button></li>` : "")
           : g.key !== "pinned" && ended.length > RECENT_N ?
@@ -8025,7 +7887,7 @@
     }
     const html = groups.map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
       : sideKind ? "没有这个 agent 的会话。" : on !== null ? "这台电脑上没有会话。" : "没有会话。点右上角 + 新建，或让 Collie 派一个。"}</p>`;
-    const box = $("#side-groups"), views = $("#side-view"), bar = $("#side-only");
+    const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     if (box._html !== html) box.innerHTML = box._html = html;
     if (views._html !== viewHTML) views.innerHTML = views._html = viewHTML;
     if (bar._html !== chipsHTML) bar.innerHTML = bar._html = chipsHTML;
@@ -8040,7 +7902,7 @@
     extSoonT = setTimeout(() => { extSoonT = null; if (view === "ext") loadExternal(); }, 1500);
   }
   function extWorking(gone) {
-    const box = $("#x-working");
+    const box = (0, shared.$)("#x-working");
     const e = !gone && !extCur?.startsWith("h:") && ext.find((x) => x.id === extCur);
     const st = e && e.live ? e.status : "";
     const text = {
@@ -8050,11 +7912,11 @@
     const prev = box.hidden ? "" : box.textContent;
     if (!text) { box.hidden = true; return; }
     if (text === prev) return;
-    const was = nearBottom($("#x-thread"));
+    const was = nearBottom((0, shared.$)("#x-thread"));
     box.className = "working-row " + st;
-    box.innerHTML = `<span class="dot ${st}"></span>${esc(text)}`;
+    box.innerHTML = `<span class="dot ${st}"></span>${(0, shared.esc)(text)}`;
     box.hidden = false;
-    stick($("#x-thread"), was);
+    stick((0, shared.$)("#x-thread"), was);
   }
   function extSendHint(e) {
     if (e.send_via === "headless") return "原地继续此会话（不迁入 herdr）";
@@ -8067,7 +7929,7 @@
   const extEffort = new Map(); // ext id -> chosen per-turn thinking effort ("" = keep current)
   let extChipKey = "", extChipSeq = 0;
   async function renderExtChips(e) {
-    const box = $("#x-chips"), mSel = $("#x-model"), eSel = $("#x-effort");
+    const box = (0, shared.$)("#x-chips"), mSel = (0, shared.$)("#x-model"), eSel = (0, shared.$)("#x-effort");
     const show = !!(e && e.can_send && (e.surface === "cli" || e.kind === "codex" || e.send_via === "headless"));
     if (!show) {
       extChipKey = "";
@@ -8086,7 +7948,7 @@
     const effs = effortsOf(info, (info.models || []).find((m) => m.id === model));
     mSel.hidden = !model;
     if (model) {
-      mSel.innerHTML = `<span class="pv"><span class="pt">${esc(modelName(model))}</span></span>`;
+      mSel.innerHTML = `<span class="pv"><span class="pt">${(0, shared.esc)(modelName(model))}</span></span>`;
       mSel.title = "外部 CLI 会话不支持修改模型";
     }
     const fixed = e.kind === "claude" && e.send_via !== "headless"
@@ -8096,7 +7958,7 @@
       : e.kind === "codex" && e.live && e.status === "working"
       ? "正在运行中，等这轮停下来再改思考强度"
       : !effs.length ? "当前模型不支持调整思考强度" : "";
-    const effOpt = (lv, short, sub = "") => `<option value="${esc(lv)}" data-short="${esc(short)}"${sub ? ` data-sub="${esc(sub)}"` : ""}>${esc(lv ? (EFFORT_LABEL[lv] || lv) : `默认（${EFFORT_LABEL[curEffort] || curEffort || "保持当前"}）`)}</option>`;
+    const effOpt = (lv, short, sub = "") => `<option value="${(0, shared.esc)(lv)}" data-short="${(0, shared.esc)(short)}"${sub ? ` data-sub="${(0, shared.esc)(sub)}"` : ""}>${(0, shared.esc)(lv ? (EFFORT_LABEL[lv] || lv) : `默认（${EFFORT_LABEL[curEffort] || curEffort || "保持当前"}）`)}</option>`;
     eSel.innerHTML = effOpt("", `思考 · ${EFFORT_LABEL[curEffort] || curEffort || "默认"}`, e.effort ? "会话当前" : "agent 默认")
       + effs.map((lv) => effOpt(lv, `思考 · ${EFFORT_LABEL[lv] || lv}`, lv)).join("");
     eSel.hidden = !effs.length && !fixed;
@@ -8107,92 +7969,92 @@
     eSel._pick?.classList.toggle("changed", !fixed && !!eSel.value);
     box.hidden = mSel.hidden && eSel.hidden;
   }
-  $("#x-effort").addEventListener("change", (ev) => {
+  (0, shared.$)("#x-effort").addEventListener("change", (ev) => {
     if (!extCur) return;
     const v = ev.target.value;
     if (v) extEffort.set(extCur, v); else extEffort.delete(extCur);
     ev.target._pick?.classList.toggle("changed", !!v);
   });
   function renderExtHead(gone) {
-    $("#x-composer")._selectDraft();
+    (0, shared.$)("#x-composer")._selectDraft();
     extWorking(gone);
-    if (extCur?.startsWith("h:")) { $("#x-stop").hidden = true; renderExtChips(null); return renderHistHead(extCur.slice(2)); }
-    $("#x-tag").textContent = "只读";
-    $("#x-forget").hidden = true;
-    $("#x-stop").hidden = true;
-    $("#x-stop").disabled = false;
-    $("#x-stop").textContent = "停止";
-    $("#x-takeover").textContent = "在 herdr 里接管";
-    $("#x-takeover").className = "btn primary small";
-    $("#x-composer").hidden = true;
-    $("#x-input").placeholder = "发消息给它，它会在原来的窗口里接着做…";
+    if (extCur?.startsWith("h:")) { (0, shared.$)("#x-stop").hidden = true; renderExtChips(null); return renderHistHead(extCur.slice(2)); }
+    (0, shared.$)("#x-tag").textContent = "只读";
+    (0, shared.$)("#x-forget").hidden = true;
+    (0, shared.$)("#x-stop").hidden = true;
+    (0, shared.$)("#x-stop").disabled = false;
+    (0, shared.$)("#x-stop").textContent = "停止";
+    (0, shared.$)("#x-takeover").textContent = "在 herdr 里接管";
+    (0, shared.$)("#x-takeover").className = "btn primary small";
+    (0, shared.$)("#x-composer").hidden = true;
+    (0, shared.$)("#x-input").placeholder = "发消息给它，它会在原来的窗口里接着做…";
     const e = ext.find((x) => x.id === extCur);
     if (!e) {
       renderExtChips(null);
-      $("#x-status").textContent = gone ? "已退出" : "正在连接那台电脑…";
-      $("#x-status").className = "status " + (gone ? "ended" : "unknown");
-      $("#x-takeover").disabled = true;
+      (0, shared.$)("#x-status").textContent = gone ? "已退出" : "正在连接那台电脑…";
+      (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
+      (0, shared.$)("#x-takeover").disabled = true;
       if (!gone) extSoon();
       return;
     }
-    $("#x-name").textContent = extName(e);
-    $("#x-kind").textContent = KIND_LABEL[e.kind] || e.kind;
-    $("#x-status").textContent = gone ? "已退出" : `正在运行 · ${e.app || "另一个终端"}`;
-    $("#x-status").className = "status " + (gone ? "ended" : "unknown");
-    $("#x-cwd").textContent = (e.machine ? machineName(e.machine) + " · " : "") + tilde(e.cwd);
+    (0, shared.$)("#x-name").textContent = extName(e);
+    (0, shared.$)("#x-kind").textContent = shared.KIND_LABEL[e.kind] || e.kind;
+    (0, shared.$)("#x-status").textContent = gone ? "已退出" : `正在运行 · ${e.app || "另一个终端"}`;
+    (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
+    (0, shared.$)("#x-cwd").textContent = (e.machine ? machineName(e.machine) + " · " : "") + (0, shared.tilde)(e.cwd);
     const app = e.app || "另一个终端";
     const inPlace = e.send_via === "headless" || e.send_via === "queue-cli";
     if (!e.live && !gone) {
       // A resting desktop or CLI conversation that is not running right now.
-      $("#x-tag").textContent = e.can_send ? "可对话" : "只读";
-      $("#x-status").textContent = `上次活动 ${ago(e.updated || e.started)} · ${app}`;
-      $("#x-status").className = "status ended";
-      $("#x-takeover").hidden = !e.can_take_over;
-      $("#x-takeover").disabled = false;
-      $("#x-takeover").textContent = "在 herdr 里继续";
-      $("#x-takeover").className = e.can_send ? "btn small" : "btn primary small";
-      $("#x-composer").hidden = !e.can_send;
+      (0, shared.$)("#x-tag").textContent = e.can_send ? "可对话" : "只读";
+      (0, shared.$)("#x-status").textContent = `上次活动 ${ago(e.updated || e.started)} · ${app}`;
+      (0, shared.$)("#x-status").className = "status ended";
+      (0, shared.$)("#x-takeover").hidden = !e.can_take_over;
+      (0, shared.$)("#x-takeover").disabled = false;
+      (0, shared.$)("#x-takeover").textContent = "在 herdr 里继续";
+      (0, shared.$)("#x-takeover").className = e.can_send ? "btn small" : "btn primary small";
+      (0, shared.$)("#x-composer").hidden = !e.can_send;
       renderExtChips(e.can_send ? e : null);
       if (e.can_send) {
-        $("#x-input")._slashPrefetch?.();
-        $("#x-input").placeholder = inPlace ? "发消息原地继续这个会话，不迁入 herdr…" : "发消息给它，它会在原来的窗口里接着做…";
-        $("#x-hint").textContent = extSendHint(e);
+        (0, shared.$)("#x-input")._slashPrefetch?.();
+        (0, shared.$)("#x-input").placeholder = inPlace ? "发消息原地继续这个会话，不迁入 herdr…" : "发消息给它，它会在原来的窗口里接着做…";
+        (0, shared.$)("#x-hint").textContent = extSendHint(e);
       }
-      $("#x-note").textContent = e.can_send ? ""
+      (0, shared.$)("#x-note").textContent = e.can_send ? ""
         : (e.read_only || "") + (e.can_take_over ? "。也可以在 herdr 里用同一个会话继续，之后就能在这里对话。" : "");
       return;
     }
-    $("#x-takeover").hidden = !e.can_take_over;
-    $("#x-stop").hidden = gone || !e.can_stop;
-    $("#x-note").textContent = gone ? "这个进程已经退出了。"
+    (0, shared.$)("#x-takeover").hidden = !e.can_take_over;
+    (0, shared.$)("#x-stop").hidden = gone || !e.can_stop;
+    (0, shared.$)("#x-note").textContent = gone ? "这个进程已经退出了。"
       : !e.can_take_over ? `它跑在 ${app} 里，无法确认这个进程对应的会话，只能查看。`
       : `它跑在 ${app} 里，Collie 只能看，不能往里面打字。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里${e.alias ? `用 alias ${e.alias} ` : ""}接着同一个会话继续，之后就能在这里和它对话。`;
-    $("#x-takeover").disabled = !!gone || !e.can_take_over;
+    (0, shared.$)("#x-takeover").disabled = !!gone || !e.can_take_over;
     if (e.status && !gone) {
-      $("#x-status").textContent = `${{ working: "正在跑", waiting: "在等后台任务", idle: "空闲，等你发话", blocked: "等电脑那边确认" }[e.status] || "正在运行"} · ${app}`;
-      $("#x-status").className = "status " + e.status;
+      (0, shared.$)("#x-status").textContent = `${{ working: "正在跑", waiting: "在等后台任务", idle: "空闲，等你发话", blocked: "等电脑那边确认" }[e.status] || "正在运行"} · ${app}`;
+      (0, shared.$)("#x-status").className = "status " + e.status;
     }
     if (e.can_send && !gone) {
       // It takes messages where it runs: no need to take it over.
-      $("#x-tag").textContent = "可对话";
-      $("#x-composer").hidden = false;
+      (0, shared.$)("#x-tag").textContent = "可对话";
+      (0, shared.$)("#x-composer").hidden = false;
       renderExtChips(e);
-      $("#x-input")._slashPrefetch?.();
-      $("#x-input").placeholder = e.send_via === "headless" ? "发消息排队继续这个会话…" : "发消息给它，它会在原来的窗口里接着做…";
-      $("#x-takeover").className = "btn small";
-      $("#x-hint").textContent = extSendHint(e);
-      $("#x-note").textContent = "";
+      (0, shared.$)("#x-input")._slashPrefetch?.();
+      (0, shared.$)("#x-input").placeholder = e.send_via === "headless" ? "发消息排队继续这个会话…" : "发消息给它，它会在原来的窗口里接着做…";
+      (0, shared.$)("#x-takeover").className = "btn small";
+      (0, shared.$)("#x-hint").textContent = extSendHint(e);
+      (0, shared.$)("#x-note").textContent = "";
     } else {
       renderExtChips(null);
       if (!gone && e.read_only && e.session) {
-        $("#x-note").textContent = e.read_only + (e.can_take_over ? "。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里接着同一个会话继续。" : "");
+        (0, shared.$)("#x-note").textContent = e.read_only + (e.can_take_over ? "。接管会先结束那边的进程（相当于按 Ctrl-C），再在 herdr 里接着同一个会话继续。" : "");
       }
     }
   }
-  bindComposer($("#x-composer"), $("#x-input"), async (draft, ready, owner) => {
+  bindComposer((0, shared.$)("#x-composer"), (0, shared.$)("#x-input"), async (draft, ready, owner) => {
     const e = ext.find((x) => x.id === extCur);
     if (!e) throw new Error("这个会话已经结束了");
-    const eSel = $("#x-effort");
+    const eSel = (0, shared.$)("#x-effort");
     const effort = eSel && !eSel.hidden && !eSel.disabled ? eSel.value : "";
     const re = owner?.reply;
     if (re) { owner.reply = null; drawExtReply(owner); }
@@ -8208,7 +8070,7 @@
     } catch (err) {
       if (re) {
         owner.reply ||= re;
-        if ($("#x-composer")._selectDraft?.() === owner) drawExtReply(owner);
+        if ((0, shared.$)("#x-composer")._selectDraft?.() === owner) drawExtReply(owner);
       }
       throw err;
     }
@@ -8221,21 +8083,21 @@
   }, () => extCur, (d) => drawExtReply(d));
   function closeExt() {
     extStream?.close(); extStream = null;
-    resetEarlier($("#x-thread"), null);
+    resetEarlier((0, shared.$)("#x-thread"), null);
   }
-  $(".side-scroll").addEventListener("click", (ev) => {
+  (0, shared.$)(".side-scroll").addEventListener("click", (ev) => {
     const v = ev.target.closest("[data-view]"), k = ev.target.closest("[data-kind]");
     const det = ev.target.closest("summary")?.parentElement, fold = det?.dataset.fold;
-    if (v) { sideView = v.dataset.view; store.set("sideView", sideView); }
+    if (v) { sideView = v.dataset.view; shared.store.set("sideView", sideView); }
     // A kind is on or off: tapping it again shows every kind.
-    else if (k) { sideKind = k.dataset.kind === sideKind ? "" : k.dataset.kind; store.set("sideKind", sideKind); }
+    else if (k) { sideKind = k.dataset.kind === sideKind ? "" : k.dataset.kind; shared.store.set("sideKind", sideKind); }
     else if (fold) {
       // Re-rendered on every update: the open state lives here, not in the
       // DOM; only what differs from the default is kept.
       ev.preventDefault();
       const folded = det.open;
       if (folded === (det.dataset.dflt === "1")) delete sideFold[fold]; else sideFold[fold] = folded;
-      store.set("sideFold", sideFold);
+      shared.store.set("sideFold", sideFold);
       const group = fold.replace(/^status:/, "");
       if (!folded && (group === "stopped" || group === "archived")) loadLifecycle(group);
     } else if (ev.target.closest("[data-archive-delete]")) {
@@ -8247,7 +8109,7 @@
       return;
     } else if (ev.target.closest("[data-act=ext-more]")) {
       ev.preventDefault();
-      extAll = !extAll; store.set("extAll", extAll);
+      extAll = !extAll; shared.store.set("extAll", extAll);
     } else return;
     if (v || k) loadVisibleLifecycle();
     renderSessions();
@@ -8255,7 +8117,7 @@
   // ───────────────────────────── the app's own confirm and prompt
   // ask() resolves true (or the text typed, when given a value to edit) on
   // OK, null when cancelled; warn colours OK for what can't be taken back.
-  const askDlg = $("#ask");
+  const askDlg = (0, shared.$)("#ask");
   // askEnd answers the ask on screen; replacing it answers the old one null.
   let askEnd = null;
   // A button working on what it was clicked for: a spinner, no second click (app.css .btn[aria-busy]).
@@ -8267,11 +8129,11 @@
   function ask({ title, text = "", value, ok = "确定", warn = false }) {
     askEnd?.("");
     if (askDlg.open) askDlg.close("");
-    $("#ask-title").textContent = title;
-    $("#ask-text").textContent = text;
-    $("#ask-text").hidden = !text;
-    const input = $("#ask-input"), okBtn = $("#ask-ok");
-    $("#ask-field").hidden = value === undefined;
+    (0, shared.$)("#ask-title").textContent = title;
+    (0, shared.$)("#ask-text").textContent = text;
+    (0, shared.$)("#ask-text").hidden = !text;
+    const input = (0, shared.$)("#ask-input"), okBtn = (0, shared.$)("#ask-ok");
+    (0, shared.$)("#ask-field").hidden = value === undefined;
     input.value = value ?? "";
     okBtn.textContent = ok;
     okBtn.classList.toggle("warn", warn);
@@ -8284,11 +8146,11 @@
   askDlg.addEventListener("close", () => { if (!askDlg.open) askEnd?.(askDlg.returnValue); });
   askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
   // Enter that picks an input-method word must not submit.
-  $("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && composing(e)) e.preventDefault(); });
+  (0, shared.$)("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (0, shared.composing)(e)) e.preventDefault(); });
 
   let archiveDeleteDialog;
   function deleteArchivedSession(row, trigger) {
-    archiveDeleteDialog ??= collieArchiveDelete({ api, ask, busy, esc, machineName, kindLabels: AGENT_LABEL,
+    archiveDeleteDialog ??= collieArchiveDelete({ api, ask, busy, esc:shared.esc, machineName, kindLabels: shared.AGENT_LABEL,
       deleted({ id, session, kind, machine }) {
         sessionListsVersion++;
         const key = markKey(machine, kind, session);
@@ -8306,19 +8168,19 @@
         lifecycleCounts.request?.abort();
         lifecycleCounts.request = null;
         page.rows = page.rows.filter((h) => h.id !== id);
-        if (closeCurrent) location.hash = narrow() ? "#/" : "#/collie";
+        if (closeCurrent) location.hash = (0, shared.narrow)() ? "#/" : "#/collie";
         loadVisibleLifecycle();
         renderSessions();
       },
       async remaining() {
         sideKind = "";
-        store.set("sideKind", sideKind);
+        shared.store.set("sideKind", sideKind);
         await loadLifecycle("archived");
-        $('[data-fold="status:archived"]')?.scrollIntoView({ block: "nearest" });
+        (0, shared.$)('[data-fold="status:archived"]')?.scrollIntoView({ block: "nearest" });
       },
       focus(row) {
-        const item = row && $$("#side-groups .item[data-row]").find((el) => el.dataset.row === row.id);
-        (item || $('[data-fold="status:archived"] summary'))?.focus();
+        const item = row && (0, shared.$$)("#side-groups .item[data-row]").find((el) => el.dataset.row === row.id);
+        (item || (0, shared.$)('[data-fold="status:archived"] summary'))?.focus();
       },
     });
     return archiveDeleteDialog(row, trigger);
@@ -8362,11 +8224,11 @@
       ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
     if (isArchivedHistory(row.lifecycle)) items.push(["delete", "删除", false]);
-    ctxPop.innerHTML = `<div class="ph">${esc(row.term || row.name)}</div>` + items.map(([act, label, off]) =>
+    ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) =>
       `<button type="button" class="po${act === "close" || act === "delete" ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`).join("");
     // A phone or a touch screen (an unfolded phone is wider than narrow())
     // gets it in the middle, as the app's confirm; a mouse, at the pointer.
-    const center = narrow() || touchMQ.matches;
+    const center = (0, shared.narrow)() || shared.touchMQ.matches;
     ctxPop.classList.toggle("center", center);
     ctxBack.hidden = !center;
     ctxPop.hidden = false;
@@ -8377,10 +8239,10 @@
       ctxPop.style.left = Math.min(Math.max(8, x), innerWidth - w - 8) + "px";
       ctxPop.style.top = Math.min(Math.max(8, y), innerHeight - h - 8) + "px";
     }
-    $(".po:not([disabled])", ctxPop)?.focus({ preventScroll: true });
+    (0, shared.$)(".po:not([disabled])", ctxPop)?.focus({ preventScroll: true });
   }
   function closeCtx() { ctxPop.hidden = true; ctxBack.hidden = true; ctxRow = null; }
-  const sideBox = $("#side-groups");
+  const sideBox = (0, shared.$)("#side-groups");
   // Holding a session on a touch screen opens the menu too (iOS sends no
   // contextmenu for a link); the tap that ends the hold doesn't open it.
   const HOLD_MS = 500, HOLD_SLOP = 10;
@@ -8518,7 +8380,7 @@
     changingArchive.add(r.key);
     try {
       if (archived) await setMark(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
-      const agent = AGENT_LABEL[r.kind] || r.kind;
+      const agent = shared.AGENT_LABEL[r.kind] || r.kind;
       let result;
       try {
         if (closePane) {
@@ -8547,7 +8409,7 @@
     if (!await ask({ title: `关闭终端「${r.term}」？`, text: "里面在跑的进程会被结束。", ok: "关闭", warn: true })) return;
     await api(paneURL(r.id, "close"), { body: {} });
     state = { ...state, shells: state.shells.filter((a) => a.pane_id !== r.id) };
-    if (store.get("last") === "#/p/" + encodeURIComponent(r.id)) store.set("last", "#/collie");
+    if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
     if (view === "pane" && current === r.id) goBack(true);
     renderSessions();
     toast("已关闭");
@@ -8555,9 +8417,9 @@
   async function openExt(id, restore = null) {
     closeExt();
     extCur = id;
-    $("#x-composer")._selectDraft();
+    (0, shared.$)("#x-composer")._selectDraft();
     if (id.startsWith("h:")) return openHist(id.slice(2), restore);
-    const el = $("#x-thread");
+    const el = (0, shared.$)("#x-thread");
     const opening = resetEarlier(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
     el._msgs = null;
     el._restore = restore && !restore.atBottom ? restore : null;
@@ -8609,10 +8471,10 @@
     };
     connect();
   }
-  $("#x-stop").addEventListener("click", async () => {
+  (0, shared.$)("#x-stop").addEventListener("click", async () => {
     const e = ext.find((x) => x.id === extCur);
     if (!e) return;
-    const b = $("#x-stop");
+    const b = (0, shared.$)("#x-stop");
     b.disabled = true; b.textContent = "停止中…";
     try {
       await api(`/api/external/${encodeURIComponent(e.id)}/stop`, { body: {} });
@@ -8623,7 +8485,7 @@
       b.disabled = false; b.textContent = "停止";
     }
   });
-  $("#x-takeover").addEventListener("click", async () => {
+  (0, shared.$)("#x-takeover").addEventListener("click", async () => {
     if (extCur?.startsWith("h:")) {
       const id = extCur.slice(2), entry = historyEntry(id);
       return lifecycleID(id) && entry?.archived_at ? unarchiveLifecycle(entry) : continueHist(id);
@@ -8631,7 +8493,7 @@
     const e = ext.find((x) => x.id === extCur);
     if (!e) return;
     const app = e.app || "另一个终端";
-    const kind = KIND_LABEL[e.kind] || e.kind, via = e.alias ? `用 alias ${e.alias} ` : "";
+    const kind = shared.KIND_LABEL[e.kind] || e.kind, via = e.alias ? `用 alias ${e.alias} ` : "";
     const body = {};
     if (e.live) {
       // Started through one of several aliases that fit it equally: which one.
@@ -8642,7 +8504,7 @@
       if (ok === null) return;
       if (pick) body.alias = ok.trim();
     }
-    const b = $("#x-takeover");
+    const b = (0, shared.$)("#x-takeover");
     b.disabled = true; b.textContent = "接管中…";
     try {
       const r = await api(`/api/external/${encodeURIComponent(e.id)}/takeover`, { body });
@@ -8659,23 +8521,23 @@
 
   // ───────────────────────────── preferences (per device, in localStorage)
   const prefs = {
-    theme: () => store.get("theme", "system"),
-    skin: () => store.get("skin", "default"),
-    text: () => store.get("text", "normal"),
-    sendKey: () => store.get("sendKey", "enter"),
-    notify: () => store.get("notify", true),
-    fold: () => store.get("fold", true),
-    readOnly: () => store.get("showReadOnly", false),
+    theme: () => shared.store.get("theme", "system"),
+    skin: () => shared.store.get("skin", "default"),
+    text: () => shared.store.get("text", "normal"),
+    sendKey: () => shared.store.get("sendKey", "enter"),
+    notify: () => shared.store.get("notify", true),
+    fold: () => shared.store.get("fold", true),
+    readOnly: () => shared.store.get("showReadOnly", false),
   };
   const modEnterLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
   const sendShortcut = () => prefs.sendKey() === "mod" ? modEnterLabel : "Enter";
   function applySendShortcut() {
-    const title = touchMQ.matches ? "发送" : `发送 (${sendShortcut()})`;
-    $$(".composer button.send").forEach((button) => { button.title = title; });
+    const title = shared.touchMQ.matches ? "发送" : `发送 (${sendShortcut()})`;
+    (0, shared.$$)(".composer button.send").forEach((button) => { button.title = title; });
   }
-  touchMQ.addEventListener("change", applySendShortcut);
+  shared.touchMQ.addEventListener("change", applySendShortcut);
   function isSendKey(e) {
-    if (e.key !== "Enter" || e.shiftKey || composing(e) || touchMQ.matches) return false;
+    if (e.key !== "Enter" || e.shiftKey || (0, shared.composing)(e) || shared.touchMQ.matches) return false;
     const mod = e.metaKey || e.ctrlKey;
     return prefs.sendKey() === "mod" ? mod : !mod;
   }
@@ -8689,7 +8551,7 @@
     if (sk === "default" || !skins.some(([v]) => v === sk)) delete root.dataset.skin; else root.dataset.skin = sk;
     if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
     const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
-    $$('meta[name="theme-color"]').forEach((m) => { m.removeAttribute("media"); m.content = bg; });
+    (0, shared.$$)('meta[name="theme-color"]').forEach((m) => { m.removeAttribute("media"); m.content = bg; });
     dispatchEvent(new Event("collie:theme"));
   }
   darkMQ.addEventListener("change", applyLook);
@@ -8708,31 +8570,31 @@
     const perm = !("Notification" in window) ? "这个浏览器不支持通知（手机上通常要先添加到主屏幕）"
       : Notification.permission === "denied" ? "浏览器已拒绝通知，需要在浏览器的网站设置里打开"
       : "页面在后台时，agent 需要你确认或完成任务会弹通知";
-    $("#prefs-body").innerHTML = `<div class="prefs">
-      <div class="card"><div class="card-h">${cardTitle("palette", "外观")}</div>
+    (0, shared.$)("#prefs-body").innerHTML = `<div class="prefs">
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("palette", "外观")}</div>
         ${row("主题", "跟随系统时，设备切到深色模式这里也跟着变", seg("theme", prefs.theme(), [["system", '<span class="theme-swatch system"></span>跟随系统'], ["light", '<span class="theme-swatch light"></span>浅色'], ["dark", '<span class="theme-swatch dark"></span>深色']]))}
         ${row("皮肤", "整套界面的配色和形状，浅色和深色都有", seg("skin", prefs.skin(), skins.map(([v, label]) => [v, `<span class="skin-swatch ${v}"></span>${label}`])))}
         ${row("对话文字", "", seg("text", prefs.text(), [["small", "小"], ["normal", "标准"], ["large", "大"]]))}
       </div>
-      <div class="card"><div class="card-h">${cardTitle("messages-square", "对话")}</div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("messages-square", "对话")}</div>
         ${row("打开 agent 时显示", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出", seg("mode2", defaultMode(), [["chat", "对话"], ["screen", "屏幕"], ["log", "日志"]]))}
         ${row("发送消息", "另一种按法用来换行；Shift+Enter 总是换行", seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", modEnterLabel]]))}
         ${row("折叠连续的工具步骤", "超过 3 步时收成一行，只露出最后一步", sw("fold", prefs.fold()))}
       </div>
-      <div class="card"><div class="card-h">${cardTitle("panel-left", "侧边栏")}</div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("panel-left", "侧边栏")}</div>
         ${row("显示其他终端里的只读会话", "在 iTerm、VS Code、tmux 或桌面版里开的会话，Collie 发不了消息、只能看的那些", sw("showReadOnly", prefs.readOnly()))}
       </div>
-      <div class="card"><div class="card-h">${cardTitle("bell", "通知")}</div>
-        ${row("浏览器通知", esc(perm), sw("notify", prefs.notify() && (!("Notification" in window) || Notification.permission !== "denied")))}
-        ${prefs.notify() ? row("后台推送", esc(pushSub ? "已开：需要你选或确认的事由 hub 推送，页面关掉、锁屏也能收到" + pushLastLine()
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("bell", "通知")}</div>
+        ${row("浏览器通知", (0, shared.esc)(perm), sw("notify", prefs.notify() && (!("Notification" in window) || Notification.permission !== "denied")))}
+        ${prefs.notify() ? row("后台推送", (0, shared.esc)(pushSub ? "已开：需要你选或确认的事由 hub 推送，页面关掉、锁屏也能收到" + pushLastLine()
           : pushWhy ? "没开成：" + pushWhy : "正在连接…"), pushSub ? '<button type="button" class="btn small" data-act="push-test">发一条试试</button>'
           : pushWhy ? '<button type="button" class="btn small" data-act="push-retry">重试</button>' : "") : ""}
       </div>
       <p class="panel-intro">Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。</p>
     </div>`;
-    if (restore) restoreSimpleScroll($("#prefs-body"), restore);
+    if (restore) restoreSimpleScroll((0, shared.$)("#prefs-body"), restore);
   }
-  $("#prefs-body").addEventListener("click", async (e) => {
+  (0, shared.$)("#prefs-body").addEventListener("click", async (e) => {
     const link = e.target.closest("a[data-auto-tab]");
     if (link) autoTab = link.dataset.autoTab;
     const act = e.target.closest("button[data-act]")?.dataset.act;
@@ -8755,7 +8617,7 @@
         const p = await Notification.requestPermission();
         if (p !== "granted") { toast("浏览器没有允许通知", "attn"); renderPrefs(); return; }
       }
-      store.set(key, on);
+      shared.store.set(key, on);
       if (key === "showReadOnly") renderSessions();
       if (key === "notify") {
         renderPrefs();
@@ -8763,7 +8625,7 @@
       }
     } else {
       const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;
-      store.set(key, v);
+      shared.store.set(key, v);
       if (key === "theme" || key === "skin" || key === "text") applyLook();
       if (key === "sendKey") applySendShortcut();
     }
@@ -8772,14 +8634,14 @@
 
   // ───────────────────────────── devices
   let devTimer;
-  let devAddr = store.get("pairAddr", "");
+  let devAddr = shared.store.get("pairAddr", "");
   let pairing = { browser: null, machine: null }; // {code, expires}
 
   // The devices page by what you came for: connecting (pairing a phone or a
   // computer, the other hubs, the phones and browsers in), or the computers
   // and how they are doing.
-  let devTab = store.get("devTab", "machines");
-  bindTabs("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => { devTab = t; store.set("devTab", t); }, (saved) => openDevices(saved));
+  let devTab = shared.store.get("devTab", "machines");
+  bindTabs("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => { devTab = t; shared.store.set("devTab", t); }, (saved) => openDevices(saved));
 
   // ───────────────────────────── workbench (workbench.js)
   function workbenchActivity(workerProgress) {
@@ -8809,7 +8671,7 @@
       const progressAt = useRecorded ? recorded.report_at : report?.at;
       rows.push({
         title: task || workerLabel(w), detail: progress || (pane ? panePresentation(pane).sub : ""),
-        status, statusLabel: STATUS_LABEL[status], at: progressAt || w.created_at,
+        status, statusLabel: shared.STATUS_LABEL[status], at: progressAt || w.created_at,
         href: workerHref(w, pane?.pane_id || "") || (launch ? "#/collie?entry=" + encodeURIComponent(launch.id) : "#/collie"),
       });
     }
@@ -8819,9 +8681,9 @@
       if (workerPanes.has(pane.pane_id) || !workingStatus(pane.status)) continue;
       const presentation = panePresentation(pane);
       rows.push({
-        title: presentation.name, detail: isLocalRouter(pane) ? "" : presentation.sub,
-        status: pane.status, statusLabel: STATUS_LABEL[pane.status],
-        href: isLocalRouter(pane) ? "#/collie" : "#/p/" + encodeURIComponent(pane.pane_id),
+        title: presentation.name, detail: (0, shared.isLocalRouter)(pane) ? "" : presentation.sub,
+        status: pane.status, statusLabel: shared.STATUS_LABEL[pane.status],
+        href: (0, shared.isLocalRouter)(pane) ? "#/collie" : "#/p/" + encodeURIComponent(pane.pane_id),
       });
     }
     for (const session of ext) {
@@ -8830,7 +8692,7 @@
       if (workerSessions.has(markKey("", session.kind, session.session)) || paneSessions.has(key)) continue;
       rows.push({
         title: marks[key]?.title || extName(session), detail: session.app || machineName(session.machine),
-        status: session.status, statusLabel: STATUS_LABEL[session.status], at: session.updated,
+        status: session.status, statusLabel: shared.STATUS_LABEL[session.status], at: session.updated,
         href: "#/x/" + encodeURIComponent(session.id),
       });
     }
@@ -8845,7 +8707,7 @@
       return {
         id: conv.id, title: conv.name || conv.label, detail: conv.preview || conv.label,
         tag: reply ? "待回" : "关注", at: conv.last_at,
-        href: inboxLink(href, { extension: true }) ? href : legacyInboxPath,
+        href: (0, shared.inboxLink)(href, { extension: true }) ? href : legacyInboxPath,
       };
     });
   }
@@ -8864,38 +8726,38 @@
 
   // A shortcut module opens one of Collie's pages on a given tab.
   const workbench = window.collieWorkbench.mount({
-    narrowViewport: narrowMQ,
-    api, toast, esc, ask, busy, goHome: goWbHome, agenda: workbenchAgenda, openTaskFile,
+    narrowViewport: shared.narrowMQ,
+    api, toast, esc:shared.esc, ask, busy, goHome: goWbHome, agenda: workbenchAgenda, openTaskFile,
     completedTasks: () => sup.workbench === true ? taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (taskAuthenticated && sup.workbench === true) taskCompletions.refresh(); },
     inboxCount: () => wbMessages.countNeed(inboxList.present(autoData.inbox)),
     messageMeta: () => wbMessages.meta(autoData.inbox),
     refreshMessages: () => loadAuto(),
     load: fetchAuto,
-    review: { read: () => store.get("wbReview", null), write: (records) => store.set("wbReview", records) },
+    review: { read: () => shared.store.get("wbReview", null), write: (records) => shared.store.set("wbReview", records) },
     exit() {
       // On mobile the Collie tab returns to the app. Keep the session list
       // immediately below the conversation for its header Back button.
-      if (narrow() && prevHistoryHash() === "#/") { replaceHash("#/collie"); route(); return; }
-      if (narrow()) replaceHash("#/");
+      if ((0, shared.narrow)() && prevHistoryHash() === "#/") { replaceHash("#/collie"); route(); return; }
+      if ((0, shared.narrow)()) replaceHash("#/");
       location.hash = "#/collie";
     },
     openLink([v, tab]) {
-      if (v === "auto") { autoTab = tab; store.set("autoTab", tab); }
-      if (v === "devices") { devTab = tab; store.set("devTab", tab); }
+      if (v === "auto") { autoTab = tab; shared.store.set("autoTab", tab); }
+      if (v === "devices") { devTab = tab; shared.store.set("devTab", tab); }
       location.hash = "#/" + v;
     },
   });
 
   function openDevices(restore = null) {
-    if (!(devTab in DEV_VIEW)) store.set("devTab", devTab = "connect"); // a tab merged into 连接
+    if (!(devTab in DEV_VIEW)) shared.store.set("devTab", devTab = "connect"); // a tab merged into 连接
     if (devTab !== "machines") {
       machineDetail = null;
       machineDisk.detach();
     }
     markTab("#dev-tabs", devTab);
     clearInterval(devTimer);
-    const body = $("#devices-body");
+    const body = (0, shared.$)("#devices-body");
     if (lastDevices && Date.now() - lastDevicesAt < DEVICE_PREVIEW_MS) {
       drawDevicesBody(body, DEV_VIEW[devTab](lastDevices), lastDevices);
     } else {
@@ -8925,22 +8787,22 @@
   };
   const RELEASE = /^v\d+\.\d+\.\d+$/;
   const isOld = (have, latest) => RELEASE.test(have || "") && RELEASE.test(latest || "") && cmpVer(have.slice(1), latest.slice(1)) < 0;
-  const versionFoot = $(".foot-devices");
-  const versionAnchor = $("#nav-devices");
-  const versionTip = $("#version-tip");
+  const versionFoot = (0, shared.$)(".foot-devices");
+  const versionAnchor = (0, shared.$)("#nav-devices");
+  const versionTip = (0, shared.$)("#version-tip");
   const versionTipDelay = 300;
   const versionCacheMs = 60 * 1000;
   let versionTimer, versionRequest, versionCache, versionCachedAt = 0;
   let versionHovered = false, versionFocused = false, versionDismissed = false;
 
-  const versionTipWanted = () => !touchMQ.matches && !versionDismissed && (versionHovered || versionFocused);
+  const versionTipWanted = () => !shared.touchMQ.matches && !versionDismissed && (versionHovered || versionFocused);
   function hideVersionTip() {
     clearTimeout(versionTimer);
     versionTip.hidden = true;
     versionAnchor.removeAttribute("aria-describedby");
   }
   function renderVersionTip(have, latest) {
-    const number = (v) => `<span class="mono">${esc(v || "—")}</span>`;
+    const number = (v) => `<span class="mono">${(0, shared.esc)(v || "—")}</span>`;
     if (have && have === latest) return `<span>已是最新</span> ${number(have)}`;
     const old = isOld(have, latest);
     return `<span class="version-tip-version">当前 ${number(have)}</span>
@@ -8968,7 +8830,7 @@
     }
   }
   versionFoot.addEventListener("pointerenter", (e) => {
-    if (touchMQ.matches || e.pointerType === "touch") return;
+    if (shared.touchMQ.matches || e.pointerType === "touch") return;
     versionHovered = true;
     if (!versionFocused) versionDismissed = false;
     clearTimeout(versionTimer);
@@ -8998,7 +8860,7 @@
     versionDismissed = true;
     hideVersionTip();
   });
-  touchMQ.addEventListener("change", (e) => {
+  shared.touchMQ.addEventListener("change", (e) => {
     if (!e.matches) return;
     versionHovered = versionFocused = false;
     hideVersionTip();
@@ -9006,7 +8868,7 @@
   async function checkUpdates() {
     try {
       const r = await api("/api/version");
-      const n = $("#update-note");
+      const n = (0, shared.$)("#update-note");
       n.hidden = !r.outdated?.length;
       n.title = r.outdated?.length ? `Collie ${r.latest} 已发布，可以更新：${r.outdated.join("、")}（看「设备」页）` : "";
     } catch {}
@@ -9014,18 +8876,18 @@
   checkUpdates();
   setInterval(checkUpdates, 30 * 60 * 1000);
   // 有新版 opens the computers, where 全部更新 is.
-  $("#update-note").addEventListener("click", () => {
-    devTab = "machines"; store.set("devTab", devTab);
+  (0, shared.$)("#update-note").addEventListener("click", () => {
+    devTab = "machines"; shared.store.set("devTab", devTab);
     scrollByRoute.delete("devices:machines");
   });
   const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
-    ? `<span class="tag attn" title="${esc("更新：" + cmd)}">${esc(have)} → ${esc(latest)}</span>` : `<span>${esc(have)}</span>`;
+    ? `<span class="tag attn" title="${(0, shared.esc)("更新：" + cmd)}">${(0, shared.esc)(have)} → ${(0, shared.esc)(latest)}</span>` : `<span>${(0, shared.esc)(have)}</span>`;
   const updateRow = (have, latest, cmd, note, id, name) => isOld(have, latest)
-    ? `<div class="update-cmd"><p class="pair-hint">有新版本 ${esc(latest)}。<button class="btn small primary" data-update="${esc(id)}" data-name="${esc(name)}">更新到 ${esc(latest)}</button></p><p class="pair-hint muted">点了没反应的话，在这台电脑上运行${note ? "（" + esc(note) + "）" : ""}：</p><div class="code"><span>${esc(cmd)}</span><button class="icon-btn" data-copy="${esc(cmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>` : "";
+    ? `<div class="update-cmd"><p class="pair-hint">有新版本 ${(0, shared.esc)(latest)}。<button class="btn small primary" data-update="${(0, shared.esc)(id)}" data-name="${(0, shared.esc)(name)}">更新到 ${(0, shared.esc)(latest)}</button></p><p class="pair-hint muted">点了没反应的话，在这台电脑上运行${note ? "（" + (0, shared.esc)(note) + "）" : ""}：</p><div class="code"><span>${(0, shared.esc)(cmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(cmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>` : "";
 
   const versionBar = (r) => {
     const have = r.hub?.version || "", latest = r.latest || "";
-    return `<div class="mc-ver-bar"><span>当前版本<span class="mono">${esc(have || "—")}</span></span><span>最新版本<span class="mono">${esc(latest || "—")}</span></span>${isOld(have, latest) ? '<span class="pill attn">有新版本</span>' : ""}</div>`;
+    return `<div class="mc-ver-bar"><span>当前版本<span class="mono">${(0, shared.esc)(have || "—")}</span></span><span>最新版本<span class="mono">${(0, shared.esc)(latest || "—")}</span></span>${isOld(have, latest) ? '<span class="pill attn">有新版本</span>' : ""}</div>`;
   };
 
   // Update all: every computer behind the latest release, one at a time and
@@ -9040,19 +8902,19 @@
     if (fleetUpBusy && !f) return `<div class="fleet-up"><p class="pair-hint">正在查最新版本…</p></div>`;
     if (f) {
       const m = f.order[f.i];
-      const text = f.error ? `更新 ${esc(m.name)} 没成功：${esc(f.error)}`
-        : `正在更新 ${esc(m.name)}（${f.i + 1}/${f.order.length}）到 ${esc(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`;
+      const text = f.error ? `更新 ${(0, shared.esc)(m.name)} 没成功：${(0, shared.esc)(f.error)}`
+        : `正在更新 ${(0, shared.esc)(m.name)}（${f.i + 1}/${f.order.length}）到 ${(0, shared.esc)(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`;
       return `<div class="fleet-up${f.error ? " failed" : ""}"><p class="pair-hint">${text}</p>${f.error && !fleetUpBusy
         ? `<button class="btn small primary" data-fleet-up="retry">重试</button><button class="btn small ghost" data-fleet-up="stop">算了</button>` : ""}</div>`;
     }
     const old = machineList(r).filter((m) => m.online && isOld(m.version, r.latest));
     if (!old.length) return "";
-    return `<div class="fleet-up"><p class="pair-hint">${old.length} 台电脑可以更新到 ${esc(r.latest)}：${esc(old.map((m) => m.name).join("、"))}</p>
+    return `<div class="fleet-up"><p class="pair-hint">${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}</p>
       <button class="btn small primary" data-fleet-up="start">全部更新</button></div>`;
   }
   function drawFleetUp() {
     if (view !== "devices" || devTab !== "machines" || !lastDevices) return;
-    drawDevicesBody($("#devices-body"), DEV_VIEW.machines(lastDevices), lastDevices);
+    drawDevicesBody((0, shared.$)("#devices-body"), DEV_VIEW.machines(lastDevices), lastDevices);
   }
   async function startFleetUp() {
     if (fleetUpBusy) return;
@@ -9099,7 +8961,7 @@
   // backOnRelease waits for m to answer again, running latest.
   async function backOnRelease(m, latest) {
     for (const until = Date.now() + FLEET_UP_WAIT_MS; Date.now() < until;) {
-      await sleep(FLEET_UP_POLL_MS);
+      await (0, shared.sleep)(FLEET_UP_POLL_MS);
       try {
         const v = await api("/api/version");
         // A hub on a release from before machines were listed says only its own.
@@ -9135,7 +8997,7 @@
   };
   const diskSize = (bytes) => bytesText(bytes).replace(/\.(\d*?)0+ /, (_, fraction) => (fraction ? "." + fraction : "") + " ");
   const machineDisk = window.collieMachineDisk.mount({
-    api, esc, ico, narrow, when, fullTime, copy, toast, install: INSTALL, size: diskSize,
+    api, esc:shared.esc, ico:shared.ico, narrow:shared.narrow, when:shared.when, fullTime:shared.fullTime, copy, toast, install: INSTALL, size: diskSize,
     launch(machine, entry, size) {
       openLauncher({
         machine: machine.id,
@@ -9195,7 +9057,7 @@
         if (err.name !== "TimeoutError") cur.r = null;
       }
     }));
-    const box = $("#dev-machines");
+    const box = (0, shared.$)("#dev-machines");
     if (box && lastDevices && view === "devices") box.innerHTML = machineCards(lastDevices);
     else if (machineDetail?.tab === "disk") drawFleetUp();
   }
@@ -9225,10 +9087,10 @@
         spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
       ${cell("Token", `${tokText(tk.per_minute || 0)}/分`, `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
     </div>
-    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${esc(id)}" data-machine-open-tab="disk" title="${esc(disks)}"><span class="mc-l">磁盘</span>
+    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">磁盘</span>
       <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>
       <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span>
-      <span class="mc-disk-link">去向${ico("chevron-right")}</span></button>`}`;
+      <span class="mc-disk-link">去向${(0, shared.ico)("chevron-right")}</span></button>`}`;
   }
 
   // What a computer is and has: the details under its card.
@@ -9236,42 +9098,42 @@
     const r = sysm.get(m.id)?.r, sys = r?.system || {}, ver = r?.versions || {};
     const row = (k, v) => v ? `<div class="mc-kv"><span>${k}</span><span>${v}</span></div>` : "";
     const up = sys.boot ? Math.floor((Date.now() / 1000 - sys.boot) / 86400) : null;
-    const agents = AGENT_KINDS.map(([k, label]) => !Array.isArray(m.agents) ? "" : m.agents.includes(k)
-      ? `<span>${esc(label)} ${esc(ver[k] || "")}</span>` : `<span class="tag attn" title="找不到 ${k} 命令：装一个，再重连这台电脑">没装 ${esc(label)}</span>`).join("");
+    const agents = shared.AGENT_KINDS.map(([k, label]) => !Array.isArray(m.agents) ? "" : m.agents.includes(k)
+      ? `<span>${(0, shared.esc)(label)} ${(0, shared.esc)(ver[k] || "")}</span>` : `<span class="tag attn" title="找不到 ${k} 命令：装一个，再重连这台电脑">没装 ${(0, shared.esc)(label)}</span>`).join("");
     const cmd = INSTALL + (m.hub ? " hub" : " node");
     return `<div class="mc-more">
-      ${row("系统", esc([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
-      ${row("型号", esc(sys.model || ""))}
-      ${row("CPU", esc([sys.cpu, sys.cores ? sys.cores + " 核" : ""].filter(Boolean).join(" · ")))}
-      ${row("开机", up == null ? "" : `${when(sys.boot * 1000)}（已运行 ${up} 天）`)}
-      ${row("磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${esc(d.mount)}</span> ${ofText(d.used, d.total)}`),
-        `<button type="button" class="mc-disk-link" data-machine-detail="${esc(m.id)}" data-machine-open-tab="disk">磁盘去向${ico("chevron-right")}</button>`].join("<br>"))}
+      ${row("系统", (0, shared.esc)([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
+      ${row("型号", (0, shared.esc)(sys.model || ""))}
+      ${row("CPU", (0, shared.esc)([sys.cpu, sys.cores ? sys.cores + " 核" : ""].filter(Boolean).join(" · ")))}
+      ${row("开机", up == null ? "" : `${(0, shared.when)(sys.boot * 1000)}（已运行 ${up} 天）`)}
+      ${row("磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${(0, shared.esc)(d.mount)}</span> ${ofText(d.used, d.total)}`),
+        `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">磁盘去向${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
       ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
-      ${row("herdr", m.online ? esc(ver.herdr || "没检测到") : "")}
+      ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || "没检测到") : "")}
       ${row("Collie", `<span class="mc-tags">${verTag(m.version, latest, cmd)}</span>`)}
-      ${row("目录", m.home ? `<span class="mono">${esc(tilde(m.home))}</span>` : "")}
+      ${row("目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
       ${updateRow(m.version, latest, cmd, m.hub ? "装 hub 时加过 --url 等参数的话照样带上" : "", m.id, m.name)}
-      ${m.hub ? "" : `<div class="mc-acts"><button class="btn ghost small" data-del-dev="${esc(m.id)}" data-name="${esc(m.name)}">移除这台电脑</button></div>`}
+      ${m.hub ? "" : `<div class="mc-acts"><button class="btn ghost small" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">移除这台电脑</button></div>`}
     </div>`;
   }
 
   function machineCard(m, latest) {
     const r = sysm.get(m.id)?.r, sys = r?.system || {}, ver = r?.versions || {};
     const sub = [sys.os || m.os, sys.cpu].filter(Boolean).join(" · ");
-    const mine = state.agents.filter((a) => (a.machine || "") === m.id && !isLocalRouter(a));
+    const mine = state.agents.filter((a) => (a.machine || "") === m.id && !(0, shared.isLocalRouter)(a));
     const busy = mine.filter((a) => (RANK[a.status] ?? 3) <= 1).length;
-    const said = !m.online ? `离线 · 上次 ${when(m.last_seen)}` : mine.length ? `${mine.length} 个 Agent${busy ? `，${busy} 个在工作` : ""}` : "没有 Agent";
-    const shown = [...AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
+    const said = !m.online ? `离线 · 上次 ${(0, shared.when)(m.last_seen)}` : mine.length ? `${mine.length} 个 Agent${busy ? `，${busy} 个在工作` : ""}` : "没有 Agent";
+    const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
     const open = mcOpen.has(m.id);
     return `<section class="mc ${m.online ? "" : "off"}">
       <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
-        <div class="mc-n"><b>${esc(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span>${isOld(m.version, latest) ? '<span class="tag attn">可更新</span>' : ""}</div>
-        <p class="mc-sub" title="${esc(sub)}">${esc(sub)}</p></div></header>
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span>${isOld(m.version, latest) ? '<span class="tag attn">可更新</span>' : ""}</div>
+        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
       ${m.online ? metricsHTML(m) : ""}
       ${open ? detailsHTML(m, latest) : ""}
-      <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${esc(shown.join(" · "))}">${shown.map((v) => `<span>${esc(v)}</span>`).join("")}</span>
-        <button type="button" class="mc-diag" data-machine-detail="${esc(m.id)}">${ico("list-checks")}自检</button>
-        <button type="button" class="mc-tg" data-mc="${esc(m.id)}" aria-expanded="${open}">${open ? "收起" : "详情"}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
+      <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
+        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}">${(0, shared.ico)("list-checks")}自检</button>
+        <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? "收起" : "详情"}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
     </section>`;
   }
 
@@ -9294,13 +9156,13 @@
     const tabs = [["disk", "磁盘"], ["diag", "自检"]].map(([key, label]) =>
       `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
     return `<section id="mx" class="mx ${m.online ? "" : "off"}">
-      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${ico("chevron-left")}全部电脑</button></div>
-      <header class="mx-head"><span class="mc-ic">${ico("laptop")}</span><div class="mx-t">
-        <div class="mx-n"><b>${esc(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
-        <p class="mx-sub">${esc(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
+      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}全部电脑</button></div>
+      <header class="mx-head"><span class="mc-ic">${(0, shared.ico)("laptop")}</span><div class="mx-t">
+        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
+        <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
       <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
         ? ""
-        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
+        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
   }
 
   function drawDevicesBody(body, html, r) {
@@ -9314,7 +9176,7 @@
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
   function openMachineDetail(id, tab = "diag") {
-    const body = $("#devices-body");
+    const body = (0, shared.$)("#devices-body");
     machineDetail = { id, tab, scrollTop: body.scrollTop };
     markProgrammaticScroll();
     body.scrollTop = 0;
@@ -9347,13 +9209,13 @@
 
   function expandDiagnostic(id, force = false) {
     const { open } = diagnosticStates.get(machineDetail.id);
-    const row = $(`[data-diag-check="${id}"]`);
+    const row = (0, shared.$)(`[data-diag-check="${id}"]`);
     if (!row || row.disabled) return;
     const expanded = force || !open.has(id);
     if (expanded) open.add(id);
     else open.delete(id);
     row.setAttribute("aria-expanded", expanded);
-    $(`#dg-${id}`).hidden = !expanded;
+    (0, shared.$)(`#dg-${id}`).hidden = !expanded;
     if (force) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
   }
 
@@ -9391,20 +9253,20 @@
   function devBrowsers(r) {
       const browsers = r.devices.filter((d) => d.kind !== "machine");
       return `
-      <div class="card"><div class="card-h">${cardTitle("smartphone", "手机和浏览器")}</div><ul class="rows">
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("smartphone", "手机和浏览器")}</div><ul class="rows">
         ${browsers.length ? browsers.map((d) => `<li class="row dev-row">
-          <span class="dev-ico">${ico(/iphone|ipad|android|手机|mobile/i.test(d.name) ? "smartphone" : "monitor")}</span>
-          <div><div class="meta"><b>${esc(d.name)}</b>${d.current ? '<span class="tag">当前</span>' : ""}<span>最近 ${when(d.last_seen)}</span></div></div>
-          <button class="btn ghost small" data-del-dev="${esc(d.id)}" data-name="${esc(d.name)}">移除</button></li>`).join("")
-        : `<li class="empty-row with-ico">${ico("smartphone")}<div>还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。</div></li>`}
+          <span class="dev-ico">${(0, shared.ico)(/iphone|ipad|android|手机|mobile/i.test(d.name) ? "smartphone" : "monitor")}</span>
+          <div><div class="meta"><b>${(0, shared.esc)(d.name)}</b>${d.current ? '<span class="tag">当前</span>' : ""}<span>最近 ${(0, shared.when)(d.last_seen)}</span></div></div>
+          <button class="btn ghost small" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">移除</button></li>`).join("")
+        : `<li class="empty-row with-ico">${(0, shared.ico)("smartphone")}<div>还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。</div></li>`}
       </ul></div>`;
   }
   const devHubs = () => `
-      <div class="card"><div class="card-h">${cardTitle("server", "其他 hub")}</div><p class="pair-hint">别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。</p>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", "其他 hub")}</div><p class="pair-hint">别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。</p>
         <ul class="rows">${hubs.map((h) => { const on = remote.get(h.key)?.online; return `<li class="row dev-row">
           <span class="dot ${on ? "online" : "offline"}"></span>
-          <div><div class="meta"><b>${esc(h.name)}</b><span>${on ? "在线" : "连不上"}</span></div><div class="text mono">${esc(h.url)}</div></div>
-          <button class="btn ghost small" data-del-hub="${esc(h.key)}" data-name="${esc(h.name)}">移除</button></li>`; }).join("")}
+          <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? "在线" : "连不上"}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
+          <button class="btn ghost small" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">移除</button></li>`; }).join("")}
         </ul>
         <form id="add-hub" class="hub-add">
           <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴那个 hub「设备 → 连接」里手机的链接">
@@ -9422,26 +9284,26 @@
       const pm = fresh("machine") ? pairing.machine : null;
       const nodeCmd = pm ? `collie node --hub ${devAddr} --code ${pm.code}` : "";
       const installCmd = pm ? `${INSTALL} node --hub ${devAddr} --code ${pm.code}` : "";
-      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === devAddr ? "selected" : ""}>${esc(a)}</option>`).join("")}</select></label>` : "";
+      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === devAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
       return `
       <p class="panel-intro">Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。</p>
 
       <div class="pair-grid">
         <div class="card pair-card">
-          <div class="card-h">${cardTitle("smartphone", "连接手机或平板")}</div>
+          <div class="card-h">${(0, shared.cardTitle)("smartphone", "连接手机或平板")}</div>
           <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="demo-qr.png?text=${encodeURIComponent(phoneURL)}">`
             : browserCodeError ? '<button class="btn small" id="retry-browser-code">生成失败，重试</button>' : '<span role="status">正在生成二维码…</span>'}</div>
           <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。${pb ? `<b>${left(pb)}</b> 内有效，只能用一次。` : ""}</p>
-          <div class="code"><span>${esc(phoneURL)}</span><button class="icon-btn" data-copy="${esc(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          <div class="code"><span>${(0, shared.esc)(phoneURL)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
           ${addrSel}
         </div>
 
         <div class="card pair-card">
-          <div class="card-h">${cardTitle("laptop", "连接一台电脑")}</div>
+          <div class="card-h">${(0, shared.cardTitle)("laptop", "连接一台电脑")}</div>
           <p class="pair-hint">在要加入的电脑上运行以下命令。脚本会安装 Collie 发布版并启动后台服务。</p>
-          ${pm ? `<div class="code big"><span>${esc(installCmd)}</span><button class="icon-btn" data-copy="${esc(installCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint">已经装了 collie 的话：</p>
-               <div class="code"><span>${esc(nodeCmd)}</span><button class="icon-btn" data-copy="${esc(nodeCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+               <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
                <p class="pair-hint"><b>${left(pm)}</b> 内有效，只能用一次。之后它会自动重连。</p>`
              : `<button class="btn primary small" id="new-node-code">生成连接命令</button>`}
           <p class="pair-hint muted">需要这台电脑能访问上面的地址（同一内网或 VPN）。</p>
@@ -9477,7 +9339,7 @@
     return browserCodeRequest;
   }
   async function loadDevices(restore = null) {
-    const seq = ++devSeq, tab = devTab, body = $("#devices-body");
+    const seq = ++devSeq, tab = devTab, body = (0, shared.$)("#devices-body");
     const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= AT_BOTTOM_PX } : null;
     const listing = deviceList();
     const code = tab === "connect" ? browserCode() : null;
@@ -9486,7 +9348,7 @@
     try {
       r = await listing;
     } catch (err) {
-      if (current()) drawDevicesBody(body, `<p class="panel-intro">${esc(err.message)}</p>`);
+      if (current()) drawDevicesBody(body, `<p class="panel-intro">${(0, shared.esc)(err.message)}</p>`);
       return;
     }
     if (!current()) return;
@@ -9510,13 +9372,13 @@
     }
   }
 
-  $("#devices-body").addEventListener("change", (e) => {
-    if (e.target.id === "dev-addr") { devAddr = e.target.value; store.set("pairAddr", devAddr); e.target.blur(); loadDevices(); }
+  (0, shared.$)("#devices-body").addEventListener("change", (e) => {
+    if (e.target.id === "dev-addr") { devAddr = e.target.value; shared.store.set("pairAddr", devAddr); e.target.blur(); loadDevices(); }
   });
   // Adding another hub: its phone link carries a one-time pairing code; trade
   // it for a token of its own (the cookie that link would set can't be used
   // from this page) and keep the token here, for every browser of this hub.
-  $("#devices-body").addEventListener("submit", async (e) => {
+  (0, shared.$)("#devices-body").addEventListener("submit", async (e) => {
     if (e.target.id !== "add-hub") return;
     e.preventDefault();
     const f = e.target, btn = f.querySelector("button");
@@ -9548,7 +9410,7 @@
     } catch (err) { toast(err.message, "attn"); }
     finally { btn.disabled = false; }
   });
-  $("#devices-body").addEventListener("click", async (e) => {
+  (0, shared.$)("#devices-body").addEventListener("click", async (e) => {
     const b = e.target.closest("button");
     if (!b) return;
     try {
@@ -9559,7 +9421,7 @@
         const top = machineDetail.scrollTop;
         machineDetail = null;
         drawFleetUp();
-        $("#devices-body").scrollTop = top;
+        (0, shared.$)("#devices-body").scrollTop = top;
       } else if (b.dataset.machineTab && b.dataset.machineTab !== machineDetail.tab) await selectMachineTab(b.dataset.machineTab);
       else if (b.dataset.diagCheck) expandDiagnostic(b.dataset.diagCheck);
       else if (b.dataset.diagAct) {
@@ -9574,12 +9436,12 @@
           }
           case "command": await copy(collieDiagnostics.verifyCommand); toast("已复制核对命令"); break;
           case "proxy": expandDiagnostic("proxy", true); break;
-          case "disk": await selectMachineTab("disk"); $("#devices-body").scrollTop = 0; break;
+          case "disk": await selectMachineTab("disk"); (0, shared.$)("#devices-body").scrollTop = 0; break;
         }
       } else if (b.dataset.mc !== undefined) {
         const id = b.dataset.mc;
         if (!mcOpen.delete(id)) mcOpen.add(id);
-        if (lastDevices) $("#dev-machines").innerHTML = machineCards(lastDevices);
+        if (lastDevices) (0, shared.$)("#dev-machines").innerHTML = machineCards(lastDevices);
       } else if (b.id === "new-node-code") { await newCode("machine"); loadDevices(); }
       else if (b.dataset.fleetUp === "start") await startFleetUp();
       else if (b.dataset.fleetUp === "retry") await runFleetUp();
@@ -9619,32 +9481,32 @@
     const v = find(current);
     if (!v) return;
     markSeen(v);
-    $("#d-name").textContent = isLocalRouter(v) ? "Collie 的终端" : v.is_agent ? title(v) : termName(v);
-    $("#d-name").title = v.is_agent && v.name && !isLocalRouter(v) ? `名字：${v.name}` : "";
-    $("#d-kind").textContent = v.is_agent ? (KIND_LABEL[v.kind] || v.kind) : "";
+    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? "Collie 的终端" : v.is_agent ? title(v) : termName(v);
+    (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? `名字：${v.name}` : "";
+    (0, shared.$)("#d-kind").textContent = v.is_agent ? (shared.KIND_LABEL[v.kind] || v.kind) : "";
     const role = isWorker(v.name) ? "Collie 派出" : "";
-    $("#d-worker").hidden = !role;
-    $("#d-worker").textContent = role;
-    const st = $("#d-status");
+    (0, shared.$)("#d-worker").hidden = !role;
+    (0, shared.$)("#d-worker").textContent = role;
+    const st = (0, shared.$)("#d-status");
     st.className = "status " + v.status;
-    st.innerHTML = `<span class="dot ${esc(v.status)}"></span>${esc(STATUS_LABEL[v.status] || v.status)}`;
+    st.innerHTML = `<span class="dot ${(0, shared.esc)(v.status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[v.status] || v.status)}`;
     // With more than one computer, say which one it runs on; its own home
     // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = state.machines || [];
     const home = ms.find((m) => m.id === (v.machine || ""))?.home;
-    const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : tilde(v.cwd);
-    $("#d-cwd").textContent = (ms.length > 1 ? machineName(v.machine) + " · " : "") + cwd;
+    const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : (0, shared.tilde)(v.cwd);
+    (0, shared.$)("#d-cwd").textContent = (ms.length > 1 ? machineName(v.machine) + " · " : "") + cwd;
     const u = v.context, pct = u?.window ? Math.floor(u.used * 100 / u.window) : 0;
-    const dcx = $("#d-ctx"), dcxHTML = pct ? ctxHTML(pct, u.used, u.window) : "";
+    const dcx = (0, shared.$)("#d-ctx"), dcxHTML = pct ? (0, shared.ctxHTML)(pct, u.used, u.window) : "";
     if (dcx._html !== dcxHTML) { dcx.innerHTML = dcx._html = dcxHTML; dcx.title = dcx.textContent; }
     dcx.classList.toggle("warn", pct >= CTX_WARN_PCT);
     renderSessionChips(v);
     if (view === "pane") maybeRefreshHeaderStatus();
     // The pane may have shown up before the page knew what it is (a fresh
     // terminal): once it does, switch to the view that fits.
-    if (view === "pane" && stream && $("#viewer").dataset.mode !== curMode()) { closeStream(); resetChat(); resetScreen(); openStream(); }
-    $("#input")._slashPrefetch?.();
-    $("#input").placeholder = isLocalRouter(v) ? "直接在 Collie 的终端里输入…" : v.is_agent ? `给 ${KIND_LABEL[v.kind] || v.kind} 发消息…` : "输入命令…";
+    if (view === "pane" && stream && (0, shared.$)("#viewer").dataset.mode !== curMode()) { closeStream(); resetChat(); resetScreen(); openStream(); }
+    (0, shared.$)("#input")._slashPrefetch?.();
+    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? "直接在 Collie 的终端里输入…" : v.is_agent ? `给 ${shared.KIND_LABEL[v.kind] || v.kind} 发消息…` : "输入命令…";
   }
 
   // Claude's effort picker applies to the current session. Its model chip
@@ -9667,11 +9529,11 @@
   // change whatever the agent is doing.
   let sess = null, sessSeq = 0, sessBusy = false;
   async function renderSessionChips(v, refresh = false) {
-    const kSel = $("#p-kind"), aSel = $("#p-alias"), mSel = $("#p-model"), eSel = $("#p-effort");
+    const kSel = (0, shared.$)("#p-kind"), aSel = (0, shared.$)("#p-alias"), mSel = (0, shared.$)("#p-model"), eSel = (0, shared.$)("#p-effort");
     const w = isWorker(v.name) ? sup.workers.find((x) => x.name === v.name && !x.ended) : null;
     const run = v.run || w?.run || ["", ""];
-    const kind = shortKind(v.kind), machine = v.machine || "", remote = !!hubOf(v.pane_id);
-    const show = v.is_agent && !isLocalRouter(v) && AGENT_KINDS.some(([k]) => k === kind);
+    const kind = (0, shared.shortKind)(v.kind), machine = v.machine || "", remote = !!hubOf(v.pane_id);
+    const show = v.is_agent && !(0, shared.isLocalRouter)(v) && shared.AGENT_KINDS.some(([k]) => k === kind);
     const alias = show ? w?.alias || "" : ""; // a task Collie started through an alias
     const key = show ? [v.pane_id, kind, machine, alias, ...run, modelGen].join("|") : "";
     if (sess?.key === key && !refresh) return lockSession();
@@ -9679,14 +9541,14 @@
     sess = { key };
     kSel.hidden = mSel.hidden = eSel.hidden = !show;
     aSel.hidden = !alias;
-    aSel.innerHTML = alias ? `<span class="pv"><span class="pt">${esc(alias)}</span></span>` : "";
+    aSel.innerHTML = alias ? `<span class="pv"><span class="pt">${(0, shared.esc)(alias)}</span></span>` : "";
     if (!refresh) {
       setModelRetry(mSel, null);
       mSel.disabled = eSel.disabled = true;
       for (const s of [mSel, eSel]) syncPick(s);
     }
     if (!show) return;
-    kSel.innerHTML = `<span class="pv"><span class="pi">${GLYPHS[kind] || GLYPHS.agent}</span><span class="pt">${esc(KIND_LABEL[kind] || kind)}</span></span>`;
+    kSel.innerHTML = `<span class="pv"><span class="pi">${shared.GLYPHS[kind] || shared.GLYPHS.agent}</span><span class="pt">${(0, shared.esc)(shared.KIND_LABEL[kind] || kind)}</span></span>`;
     const [info, vers] = await Promise.all([remote ? {} : modelsFor(kind, machine, refresh), kind === "codex" && !remote ? agentVersions(machine) : {}]);
     if (seq !== sessSeq) return;
     setModelRetry(mSel, info, () => renderSessionChips(v, true));
@@ -9694,10 +9556,10 @@
     const list = [...(info.models || [])];
     if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
     mSel.innerHTML = (model ? "" : `<option value="" data-short="默认模型" disabled>agent 自己的设置</option>`)
-      + list.map((m) => `<option value="${esc(m.id)}" data-short="${esc(modelName(m.id))}" data-sub="${esc([modelName(m.id) !== m.id ? m.id : "", m.id === model && own ? "agent 自己的设置" : ""].filter(Boolean).join(" · "))}">${esc(modelName(m.id))}</option>`).join("");
+      + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)(modelName(m.id))}" data-sub="${(0, shared.esc)([modelName(m.id) !== m.id ? m.id : "", m.id === model && own ? "agent 自己的设置" : ""].filter(Boolean).join(" · "))}">${(0, shared.esc)(modelName(m.id))}</option>`).join("");
     const effs = effortsOf(info, list.find((m) => m.id === model));
-    const effOpt = (e, extra = "") => `<option value="${esc(e)}" data-short="思考 · ${esc(EFFORT_LABEL[e] || e || "默认")}" ${extra}>${esc(EFFORT_LABEL[e] || e || "agent 自己定")}</option>`;
-    eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${esc(e)}"`)).join("");
+    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[e] || e || "默认")}" ${extra}>${(0, shared.esc)(EFFORT_LABEL[e] || e || "agent 自己定")}</option>`;
+    eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${(0, shared.esc)(e)}"`)).join("");
     mSel.value = model; eSel.value = effort;
     eSel.hidden = !effs.length;
     for (const s of [mSel, eSel]) syncPick(s);
@@ -9710,7 +9572,7 @@
   }
   // The chips change only while the agent rests and no switch is under way.
   function lockSession() {
-    const mSel = $("#p-model"), eSel = $("#p-effort");
+    const mSel = (0, shared.$)("#p-model"), eSel = (0, shared.$)("#p-effort");
     if (!sess?.pane) return;
     const claude = sess.kind === "claude", status = find(sess.pane)?.status;
     const why = sess.fixed || (sessBusy ? "正在换…" : status === "blocked" || status === "waiting" ? "请先处理会话里的待确认事项"
@@ -9754,13 +9616,13 @@
       if (v) renderSessionChips(v);
     }
   }
-  $("#p-model").addEventListener("change", (e) => switchSession({ model: e.target.value }));
-  $("#p-effort").addEventListener("change", (e) => switchSession({ effort: e.target.value }));
+  (0, shared.$)("#p-model").addEventListener("change", (e) => switchSession({ model: e.target.value }));
+  (0, shared.$)("#p-effort").addEventListener("change", (e) => switchSession({ effort: e.target.value }));
 
   // ───────────────────────────── one agent: streams
-  const defaultMode = () => store.get("mode2", "chat");
+  const defaultMode = () => shared.store.get("mode2", "chat");
   const PANE_MODE_LIMIT = 200;
-  const paneModes = () => new Map(store.get("paneModes", []));
+  const paneModes = () => new Map(shared.store.get("paneModes", []));
   const paneMode = (pane) => paneModes().get(pane) || defaultMode();
   function rememberPaneMode(pane, mode) {
     const modes = paneModes();
@@ -9768,7 +9630,7 @@
     if (!choice) return;
     modes.delete(pane);
     modes.set(pane, choice);
-    store.set("paneModes", [...modes].slice(-PANE_MODE_LIMIT));
+    shared.store.set("paneModes", [...modes].slice(-PANE_MODE_LIMIT));
   }
   function migratePaneModes() {
     const prefix = "collie.paneMode:";
@@ -9777,7 +9639,7 @@
       if (!keys.length) return;
       const old = new Map();
       for (const key of keys) {
-        const pane = key.slice(prefix.length), mode = store.get(key.slice("collie.".length));
+        const pane = key.slice(prefix.length), mode = shared.store.get(key.slice("collie.".length));
         if (pane && pane !== "null" && ["chat", "screen", "log"].includes(mode)) old.set(pane, mode);
       }
       for (const [pane, mode] of paneModes()) {
@@ -9845,7 +9707,7 @@
   }
   function setScreenWheel(on) {
     const want = !!on;
-    const v = $("#viewer");
+    const v = (0, shared.$)("#viewer");
     if (want) v.dataset.wheel = "1"; else delete v.dataset.wheel;
     if (screenWheel !== want) {
       screenWheel = want;
@@ -9867,11 +9729,11 @@
   };
   function applyMode() {
     const m = curMode();
-    $("#viewer").dataset.mode = m;
-    $("#detail").classList.toggle("chat-mode", m === "chat");
-    $("#detail").classList.toggle("shell", isShell());
+    (0, shared.$)("#viewer").dataset.mode = m;
+    (0, shared.$)("#detail").classList.toggle("chat-mode", m === "chat");
+    (0, shared.$)("#detail").classList.toggle("shell", isShell());
     if (m === "chat") hideJump();
-    $$("#mode-seg button").forEach((b) => {
+    (0, shared.$$)("#mode-seg button").forEach((b) => {
       b.classList.toggle("on", b.dataset.mode === m);
       if (b.dataset.mode === "chat") b.hidden = isShell();
     });
@@ -9882,18 +9744,18 @@
     applyMode();
     closeStream(); resetChat(); resetScreen(); openStream();
   }
-  $$("#mode-seg button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+  (0, shared.$$)("#mode-seg button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
 
   const screenNearBottom = () => {
-    const el = $("#screen");
+    const el = (0, shared.$)("#screen");
     return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
   };
   function hideJump() {
-    const j = $("#jump");
+    const j = (0, shared.$)("#jump");
     if (j.hidden) return;
     const hadFocus = document.activeElement === j;
     j.hidden = true;
-    if (hadFocus) (curMode() === "screen" ? $("#screen") : $("#log"))?.focus({ preventScroll: true });
+    if (hadFocus) (curMode() === "screen" ? (0, shared.$)("#screen") : (0, shared.$)("#log"))?.focus({ preventScroll: true });
   }
   function resetScreen() {
     prevScreenLines = null;
@@ -9908,13 +9770,13 @@
     cancelScreenScrollTimers();
     screenCache.reset();
     size = { cols: 0, rows: 0 };
-    const sb = $("#screen-sb");
+    const sb = (0, shared.$)("#screen-sb");
     if (sb) sb.hidden = true;
     hideJump();
     if (term) {
       term.reset();
-      $("#screen").scrollTop = 0;
-      $("#screen").scrollLeft = 0;
+      (0, shared.$)("#screen").scrollTop = 0;
+      (0, shared.$)("#screen").scrollLeft = 0;
     }
   }
 
@@ -9951,9 +9813,9 @@
     // Native #screen handles 2D scrolling: never translate wheel into Up/Down
     // arrow keys (\x1b[A/\x1b[B) or let xterm cancel horizontal touch pans.
     term.attachCustomWheelEventHandler(() => false);
-    $("#screen").addEventListener("touchmove", (e) => e.stopPropagation(), { capture: true, passive: true });
+    (0, shared.$)("#screen").addEventListener("touchmove", (e) => e.stopPropagation(), { capture: true, passive: true });
     forwardScroll();
-    term.open($("#screen"));
+    term.open((0, shared.$)("#screen"));
     term.onData((d) => { noteScreenActivity(); typeIntoPane(d); });
     term.onSelectionChange(() => {
       if (!term.hasSelection() && pendingScreen && curMode() === "screen") {
@@ -9964,13 +9826,13 @@
     });
     // The terminal is the input: tap or click it and type. (A drag that
     // selected text, or scrolled the screen sideways, isn't a tap.)
-    $("#screen").addEventListener("click", () => { if (!term.hasSelection()) term.focus(); });
+    (0, shared.$)("#screen").addEventListener("click", () => { if (!term.hasSelection()) term.focus(); });
     for (const ev of ["pointerdown", "touchstart", "wheel", "keydown"]) {
-      $("#screen").addEventListener(ev, noteScreenActivity, { passive: true });
+      (0, shared.$)("#screen").addEventListener(ev, noteScreenActivity, { passive: true });
     }
     term.textarea?.setAttribute("enterkeyhint", "enter");
-    term.textarea?.addEventListener("focus", () => { $("#viewer").classList.add("typing"); noteScreenActivity(); });
-    term.textarea?.addEventListener("blur", () => $("#viewer").classList.remove("typing"));
+    term.textarea?.addEventListener("focus", () => { (0, shared.$)("#viewer").classList.add("typing"); noteScreenActivity(); });
+    term.textarea?.addEventListener("blur", () => (0, shared.$)("#viewer").classList.remove("typing"));
     addEventListener("collie:theme", () => {
       term.options.theme = termTheme();
       term.options.fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--mono");
@@ -9980,14 +9842,14 @@
     if (typeof ResizeObserver !== "undefined") {
       new ResizeObserver(() => {
         if (curMode() === "screen") { fitTerm(); scheduleScreenResize(); }
-      }).observe($("#screen"));
+      }).observe((0, shared.$)("#screen"));
     }
     document.fonts?.ready?.then(() => {
       if (curMode() === "screen") { fitTerm(); scheduleScreenResize(); }
     });
   }
   function updateScreenScrollbar() {
-    const sbEl = $("#screen-sb"), thumb = $("#screen-sb-thumb");
+    const sbEl = (0, shared.$)("#screen-sb"), thumb = (0, shared.$)("#screen-sb-thumb");
     if (!sbEl || !thumb) return;
     if (!screenWheel || curMode() !== "screen") {
       sbEl.hidden = true;
@@ -10008,7 +9870,7 @@
     sbEl.dataset.ratio = sb.ratio.toFixed(3);
     sbEl.dataset.cached = String(sb.cached);
     sbEl.dataset.total = String(sb.total);
-    if (sb.atBottom) hideJump(); else $("#jump").hidden = false;
+    if (sb.atBottom) hideJump(); else (0, shared.$)("#jump").hidden = false;
   }
 
   function sendScreenHome() {
@@ -10093,7 +9955,7 @@
 
   function paintScreenLines(lines, cols, paneRows, cursor, { stick = false, savedTop = 0, perf = null } = {}) {
     if (!term) return false;
-    const el = $("#screen");
+    const el = (0, shared.$)("#screen");
     const rows = screenWheel ? Math.max(paneRows || 1, lines.length) : Math.max(1, lines.length);
     const dimChanged = cols !== size.cols || paneRows !== size.rows;
     if (dimChanged) size = { cols, rows: paneRows };
@@ -10126,7 +9988,7 @@
         hideJump();
       } else {
         el.scrollTop = savedTop;
-        if (screenNearBottom()) hideJump(); else $("#jump").hidden = false;
+        if (screenNearBottom()) hideJump(); else (0, shared.$)("#jump").hidden = false;
       }
     };
     if (!out) { finishScroll(); return false; }
@@ -10157,7 +10019,7 @@
   // scrolls the local frame cache immediately (< 5ms on hit) and syncs /
   // prefetches the real agent with short SGR wheel reports.
   function forwardScroll() {
-    const el = $("#screen");
+    const el = (0, shared.$)("#screen");
     const lineH = () => term.options.fontSize * term.options.lineHeight;
     const atEdge = (dy) => {
       if (screenWheel && el.scrollHeight <= el.clientHeight + 2) return true;
@@ -10204,7 +10066,7 @@
       scrollPane(e.deltaMode === 1 ? e.deltaY * lineH() : e.deltaMode === 2 ? e.deltaY * el.clientHeight : e.deltaY);
     }, { passive: false });
     // Real right-edge scrollbar: click track or drag thumb smoothly.
-    const sbEl = $("#screen-sb"), thumb = $("#screen-sb-thumb");
+    const sbEl = (0, shared.$)("#screen-sb"), thumb = (0, shared.$)("#screen-sb-thumb");
     if (sbEl && thumb) {
       let dragging = false, grabFrac = 0.5, lastDragPageAt = 0;
       const ratioFromY = (clientY) => {
@@ -10303,12 +10165,12 @@
   // The viewer's terminal colours: the skin's, or the terminal an agent
   // drew for (data-term, app.css).
   function termTheme() {
-    const css = getComputedStyle($("#viewer"));
+    const css = getComputedStyle((0, shared.$)("#viewer"));
     const fg = css.getPropertyValue("--term-fg").trim(), bg = css.getPropertyValue("--term-bg").trim();
     return { background: "rgba(0,0,0,0)", foreground: fg, cursor: fg, cursorAccent: bg, selectionBackground: "rgba(127,127,127,.3)" };
   }
   function setTermLook(kind) {
-    const v = $("#viewer"), want = kind === "codex" ? kind : "";
+    const v = (0, shared.$)("#viewer"), want = kind === "codex" ? kind : "";
     if ((v.dataset.term || "") === want) return;
     if (want) v.dataset.term = want; else delete v.dataset.term;
     if (term) term.options.theme = termTheme();
@@ -10327,7 +10189,7 @@
   };
   const readableTermFs = (availW) => (availW < 500 ? 12 : 13);
   function screenAvailBox() {
-    const el = $("#screen");
+    const el = (0, shared.$)("#screen");
     if (!el) return null;
     const cs = getComputedStyle(el);
     const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
@@ -10344,7 +10206,7 @@
   }
   function computeScreenResizeTarget() {
     if (!term || view !== "pane" || !current || curMode() !== "screen") return null;
-    if (document.hidden || !narrowScreen.matches || store.get("term-overview", false)) return null;
+    if (document.hidden || !narrowScreen.matches || shared.store.get("term-overview", false)) return null;
     const box = screenAvailBox();
     if (!box || box.availW <= 40 || box.availH <= 40) return null;
     const targetFs = readableTermFs(box.availW);
@@ -10353,7 +10215,7 @@
     let rows = Math.max(16, Math.min(120, Math.floor((box.availH - 2) / cell.h)));
     // Virtual keyboard shrinks viewport height without changing width: keep the
     // existing row count so fullscreen TUIs do not redraw and drop history.
-    const kbOpen = document.documentElement.classList.contains("kb-open") || !!$("#viewer")?.classList.contains("typing");
+    const kbOpen = document.documentElement.classList.contains("kb-open") || !!(0, shared.$)("#viewer")?.classList.contains("typing");
     const sameWidth = screenResize.pane === current && screenResize.rows > 0 && Math.abs(box.availW - screenResize.width) < 12;
     if (sameWidth && (kbOpen || (box.availH < screenResize.height - 80 && rows < screenResize.rows))) {
       rows = screenResize.rows;
@@ -10425,7 +10287,7 @@
     clearTimeout(screenResize.debounceTimer);
     screenResize.debounceTimer = null;
     if (force) screenResize.idleReleased = false;
-    if (view !== "pane" || !current || curMode() !== "screen" || document.hidden || !narrowScreen.matches || store.get("term-overview", false)) {
+    if (view !== "pane" || !current || curMode() !== "screen" || document.hidden || !narrowScreen.matches || shared.store.get("term-overview", false)) {
       if (screenResize.pane) restoreScreenSize();
       return;
     }
@@ -10440,7 +10302,7 @@
     const { el, padX, padY, availW, availH } = box;
     const was = screenNearBottom();
     const fitW = Math.floor((availW / size.cols / 0.602) * 2) / 2;
-    const overview = store.get("term-overview", false);
+    const overview = shared.store.get("term-overview", false);
     const minRead = narrowScreen.matches ? readableTermFs(availW) : 11;
     const maxFs = narrowScreen.matches && !overview ? Math.min(14, Math.max(fitW, minRead)) : Math.max(4.5, Math.min(14, fitW));
     let fs = maxFs;
@@ -10494,21 +10356,21 @@
       if (was && !screenWheel) requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; hideJump(); });
       else if (screenWheel) requestAnimationFrame(() => { if (el.scrollHeight <= el.clientHeight + 2) el.scrollTop = 0; updateScreenScrollbar(); });
     }
-    $("#term-fit").textContent = overview ? "放大" : "全览";
-    $("#term-fit").hidden = !narrowScreen.matches || fitW >= 11;
+    (0, shared.$)("#term-fit").textContent = overview ? "放大" : "全览";
+    (0, shared.$)("#term-fit").hidden = !narrowScreen.matches || fitW >= 11;
   }
   addEventListener("resize", () => { if (curMode() === "screen") { fitTerm(); scheduleScreenResize(); } });
   addEventListener("pagehide", () => restoreScreenSize(true));
-  $("#term-fit").addEventListener("click", () => {
-    store.set("term-overview", !store.get("term-overview", false));
+  (0, shared.$)("#term-fit").addEventListener("click", () => {
+    shared.store.set("term-overview", !shared.store.get("term-overview", false));
     fitTerm();
     scheduleScreenResize(0);
   });
-  $("#term-kbd").addEventListener("click", () => term?.focus());
+  (0, shared.$)("#term-kbd").addEventListener("click", () => term?.focus());
 
   const PANE_RETRY_START_MS = 1000, PANE_RETRY_MAX_MS = 5000;
   function setPaneRetry(retrying) {
-    const status = $("#pane-reconnect"), label = retrying ? "重连中" : "";
+    const status = (0, shared.$)("#pane-reconnect"), label = retrying ? "重连中" : "";
     if (status.textContent !== label) status.textContent = label;
   }
   function openPaneStream(source, bind) {
@@ -10598,7 +10460,7 @@
           termRetryButton = null;
           if (streamOpenSeq === retrySeq) openStream(restore);
         };
-        $("#screen").append(retry);
+        (0, shared.$)("#screen").append(retry);
         termRetryButton = retry;
       });
     }
@@ -10625,7 +10487,7 @@
         const h = JSON.parse(e.data).hist || 0;
         if (screenCache.setHistHint(h)) updateScreenScrollbar();
       });
-      listen("gone", () => { $("#gone").hidden = false; wheelUp.forget(); closeStream(); });
+      listen("gone", () => { (0, shared.$)("#gone").hidden = false; wheelUp.forget(); closeStream(); });
     });
   }
   function closeStream() {
@@ -10634,7 +10496,7 @@
     termRetryButton = null;
     if (typeof restoreScreenSize === "function") restoreScreenSize(false, true);
     stream?.close(); stream = null; setPaneRetry(false); term?.blur();
-    resetEarlier($("#thread"), null);
+    resetEarlier((0, shared.$)("#thread"), null);
     if (typeof cancelScreenScrollTimers === "function") cancelScreenScrollTimers();
     wheelOut.drop();
     // Leaving the screen: an agent scrolled up from here goes back to the
@@ -10667,7 +10529,7 @@
     setScreenWheel(!!f.wheel);
     screenKind = f.kind || "";
     screenCursor = !!f.cursor;
-    const el = $("#screen");
+    const el = (0, shared.$)("#screen");
     const stick = restore ? !!restore.atBottom : (screenFresh || screenNearBottom());
     setTermLook(f.kind);
     const decoded = f.lines;
@@ -10683,7 +10545,7 @@
         prevScreenLines.slice(0, check).every((l, i) => decoded[i] === l);
       if (!sameHead) {
         pendingScreen = f;
-        $("#jump").hidden = false;
+        (0, shared.$)("#jump").hidden = false;
         return;
       }
     }
@@ -10743,32 +10605,32 @@
       .join("\n").replace(/\n{3,}/g, "\n\n").trim() + "\n";
   }
   function drawLog(text, restore = null) {
-    const el = $("#log");
+    const el = (0, shared.$)("#log");
     const atBottom = restore ? !!restore.atBottom : (el.scrollHeight - el.scrollTop - el.clientHeight < 40);
     el.textContent = cleanLog(text);
     if (restore && !restore.atBottom) {
       restoreSimpleScroll(el, restore);
-      if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) hideJump(); else $("#jump").hidden = false;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) hideJump(); else (0, shared.$)("#jump").hidden = false;
       return;
     }
-    if (atBottom) { el.scrollTop = el.scrollHeight; hideJump(); } else $("#jump").hidden = false;
+    if (atBottom) { el.scrollTop = el.scrollHeight; hideJump(); } else (0, shared.$)("#jump").hidden = false;
   }
-  $("#screen").addEventListener("scroll", () => {
+  (0, shared.$)("#screen").addEventListener("scroll", () => {
     if (curMode() !== "screen") return;
     if (screenWheel) { updateScreenScrollbar(); return; }
     if (screenNearBottom()) {
       hideJump();
       if (pendingScreen) { const p = pendingScreen; pendingScreen = null; paintScreenFrame(p); }
     } else {
-      $("#jump").hidden = false;
+      (0, shared.$)("#jump").hidden = false;
     }
   }, { passive: true });
-  $("#log").addEventListener("scroll", () => {
+  (0, shared.$)("#log").addEventListener("scroll", () => {
     if (curMode() !== "log") return;
-    const el = $("#log");
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) hideJump(); else $("#jump").hidden = false;
+    const el = (0, shared.$)("#log");
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) hideJump(); else (0, shared.$)("#jump").hidden = false;
   }, { passive: true });
-  $("#jump").addEventListener("click", () => {
+  (0, shared.$)("#jump").addEventListener("click", () => {
     if (curMode() === "screen") {
       if (screenWheel) {
         const res = screenCache.scrollToRatio(1, performance.now());
@@ -10776,12 +10638,12 @@
         sendScreenHome();
         return;
       }
-      const el = $("#screen");
+      const el = (0, shared.$)("#screen");
       el.scrollTop = el.scrollHeight;
       hideJump();
       if (pendingScreen) { const p = pendingScreen; pendingScreen = null; paintScreenFrame(p); }
     } else {
-      const el = $("#log");
+      const el = (0, shared.$)("#log");
       el.scrollTop = el.scrollHeight;
       hideJump();
     }
@@ -10854,16 +10716,16 @@
   // ───────────────────────────── one agent: conversation
   let showRaw = false;
   function resetChat() {
-    const th = $("#thread");
+    const th = (0, shared.$)("#thread");
     resetEarlier(th, th._earlier?.url);
     th.innerHTML = "";
     th.classList.remove("asking");
-    $("#live").hidden = true;
-    $("#live").innerHTML = "";
+    (0, shared.$)("#live").hidden = true;
+    (0, shared.$)("#live").innerHTML = "";
     th._sig = ""; th._msgs = null; th._blocks = null; th._restore = null; showRaw = false;
   }
   function openChat(id, restore = null) {
-    const th = $("#thread"), key = "p:" + id;
+    const th = (0, shared.$)("#thread"), key = "p:" + id;
     resetEarlier(th, (c) => paneURL(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
     if (!th._msgs) primeThread(th, key, find(id)?.machine || paneMachine(id) || hubOf(id)?.name);
@@ -10899,7 +10761,7 @@
         drawLive(l);
         if (l.approval && l.approval_sig === undefined) refreshChatAsk(id); // an older computer
       });
-      listen("gone", () => { $("#gone").hidden = false; closeStream(); });
+      listen("gone", () => { (0, shared.$)("#gone").hidden = false; closeStream(); });
     });
     th._redraw = () => {
       if (stream === pane) drawThread(withSending(key, threadMsgs(th)));
@@ -10964,10 +10826,10 @@
   // and given time to show up.
   const SENDING_STALE_MS = 20000;
   const sendingByKey = new Map();
-  const userCount = (msgs, t) => msgs.reduce((n, m) => n + (m.kind === "user" && normMsg(m.text) === t ? 1 : 0), 0);
+  const userCount = (msgs, t) => msgs.reduce((n, m) => n + (m.kind === "user" && (0, shared.normMsg)(m.text) === t ? 1 : 0), 0);
   function sendingThread(key) {
-    if (view === "pane" && key === "p:" + current && curMode() === "chat") return $("#thread");
-    if (view === "ext" && key === "x:" + extCur) return $("#x-thread");
+    if (view === "pane" && key === "p:" + current && curMode() === "chat") return (0, shared.$)("#thread");
+    if (view === "ext" && key === "x:" + extCur) return (0, shared.$)("#x-thread");
     return null;
   }
   function redrawSending(key, bottom) {
@@ -10979,10 +10841,10 @@
   // The record it waits for is one more than those already there, and
   // than the same text still on its way.
   function setSendingText(mine, text) {
-    const t = normMsg(text), el = sendingThread(mine.key);
+    const t = (0, shared.normMsg)(text), el = sendingThread(mine.key);
     mine.text = text;
     mine.base = userCount(el ? threadMsgs(el) : threadCache.get(mine.key) || [], t)
-      + (sendingByKey.get(mine.key) || []).filter((m) => m !== mine && normMsg(m.text) === t).length;
+      + (sendingByKey.get(mine.key) || []).filter((m) => m !== mine && (0, shared.normMsg)(m.text) === t).length;
   }
   function dropSending(mine) {
     const left = (sendingByKey.get(mine.key) || []).filter((m) => m !== mine);
@@ -11010,7 +10872,7 @@
     const list = sendingByKey.get(key);
     if (!list) return msgs;
     const now = Date.now();
-    const left = list.filter((m) => userCount(msgs, normMsg(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
+    const left = list.filter((m) => userCount(msgs, (0, shared.normMsg)(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
     if (left.length) sendingByKey.set(key, left); else sendingByKey.delete(key);
     return left.length ? msgs.concat(left.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;
   }
@@ -11115,7 +10977,7 @@
     pct.textContent = known ? percent + "%" : "";
   }
   function threadLoadError(el, ev) {
-    el.innerHTML = `<div class="thread-empty">${esc(JSON.parse(ev.data).error)}</div>`;
+    el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(JSON.parse(ev.data).error)}</div>`;
   }
   function keepThread(key, msgs) {
     if (!key || !msgs || !msgs.length) return;
@@ -11148,12 +11010,12 @@
   };
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
-  function drawThread(msgs, el = $("#thread"), empty = "还没有对话。发一条消息开始吧。") {
+  function drawThread(msgs, el = (0, shared.$)("#thread"), empty = "还没有对话。发一条消息开始吧。") {
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
     const was = rest ? !!rest.atBottom : (el._fresh || nearBottom(el) || !el.childElementCount);
     if (msgs.length) el._fresh = false;
-    const open = new Set($$("details.tool[open], details.toolrun[open], details.turn[open]", el).map((d) => d.dataset.i));
+    const open = new Set((0, shared.$$)("details.tool[open], details.toolrun[open], details.turn[open]", el).map((d) => d.dataset.i));
     if (!msgs.length) { el.innerHTML = `<div class="thread-empty">${empty}</div>`; el._sig = ""; el._blocks = null; return; }
     // A finished turn (the agent says when) folds what came before its answer,
     // what it said on the way and the tools it ran, into one line with the
@@ -11195,8 +11057,8 @@
           const row = (t, k) => {
             const cls = t.error ? "err" : (pending(t) ? "pending" : "");
             return `<details class="tool ${cls}" data-i="${k}" ${open.has(String(k)) ? "open" : ""}>`
-              + `<summary><span class="tname">${esc(t.name)}</span><span class="targ">${esc(t.input)}</span></summary>`
-              + (t.output ? `<pre>${esc(t.output)}</pre>` : "") + `</details>`;
+              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span></summary>`
+              + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + `</details>`;
           };
           if (run.length <= 3 || !prefs.fold()) {
             html += `<div class="tools">${run.map((t, k) => row(t, start + k)).join("")}</div>`;
@@ -11212,14 +11074,14 @@
           });
           const featured = runningIndex ?? failureIndex ?? run.length - 1;
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
-            <summary><span class="n">${run.length} 个步骤</span><span class="targ">${esc(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
+            <summary><span class="n">${run.length} 个步骤</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
           </details>${row(run[featured], start + featured)}</div>`;
           cut();
           continue;
         }
         if (m.kind === "ask" && m.name === "recap") {
-          html += `<div class="recap-note">${esc(m.input)}</div>`;
+          html += `<div class="recap-note">${(0, shared.esc)(m.input)}</div>`;
           cut();
           i++;
           continue;
@@ -11231,13 +11093,13 @@
           const box = m.name === "wrap_up";
           const open = box ? !later : !m.output;
           const opts = (m.options || []).map((o) => box && open
-            ? `<button type="button" class="btn small" data-act="ask-reply" data-text="${esc(o)}">${esc(o)}</button>`
-            : `<span class="opt">${esc(o)}</span>`).join("");
+            ? `<button type="button" class="btn small" data-act="ask-reply" data-text="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`
+            : `<span class="opt">${(0, shared.esc)(o)}</span>`).join("");
           html += `<div class="ask-card ${open ? "open" : ""}">`
-            + (m.input ? `<div class="recap">${esc(m.input)}</div>` : "")
-            + `<div class="q"><span class="dot ${open ? "blocked" : "unknown"}"></span>${esc(m.text)}</div>`
+            + (m.input ? `<div class="recap">${(0, shared.esc)(m.input)}</div>` : "")
+            + `<div class="q"><span class="dot ${open ? "blocked" : "unknown"}"></span>${(0, shared.esc)(m.text)}</div>`
             + (opts ? `<div class="opts">${opts}</div>` : "")
-            + (m.output ? `<div class="answer">${esc(m.output)}</div>`
+            + (m.output ? `<div class="answer">${(0, shared.esc)(m.output)}</div>`
               : open && !box ? (el.id === "x-thread" && /^cd-/.test(extCur || "")
                 ? `<div class="where"><button type="button" class="btn small" data-act="ask-reveal">去 Claude 桌面版回答</button><span>这个对话框只能在电脑上答</span></div>`
                 : el.id === "thread" ? "" : `<div class="where">在电脑上的会话里回答</div>`) : "")
@@ -11287,24 +11149,24 @@
   }
 
   function drawFallback(text) {
-    const el = $("#thread");
+    const el = (0, shared.$)("#thread");
     const was = nearBottom(el) || !el.childElementCount;
     const v = find(current);
-    const note = v && v.is_agent ? `${esc(KIND_LABEL[v.kind] || v.kind)} 还没有可读取的会话记录，先显示终端输出` : "普通终端，这里显示终端输出";
-    el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${esc(cleanLog(text))}</pre>`;
+    const note = v && v.is_agent ? `${(0, shared.esc)(shared.KIND_LABEL[v.kind] || v.kind)} 还没有可读取的会话记录，先显示终端输出` : "普通终端，这里显示终端输出";
+    el.innerHTML = `<div class="fallback-note">${note}</div><pre class="termcard">${(0, shared.esc)(cleanLog(text))}</pre>`;
     stick(el, was);
   }
 
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
-    const box = $("#live");
-    const th = $("#thread");
+    const box = (0, shared.$)("#live");
+    const th = (0, shared.$)("#thread");
     const was = nearBottom(th);
     th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
     let html = "";
     if (l.status === "working" && l.tail) {
-      html = `<div class="live-working"><span class="dot working"></span><pre>${esc(l.tail)}</pre><span class="meta"></span></div>`;
+      html = `<div class="live-working"><span class="dot working"></span><pre>${(0, shared.esc)(l.tail)}</pre><span class="meta"></span></div>`;
     } else if (l.status === "blocked" && l.approval) {
       const v = find(current);
       html = askHTML(l.approval, v ? title(v) : "agent", l.approval_sig);
@@ -11395,14 +11257,14 @@
     const { q, blocks } = readDialog(a.question);
     const choices = sig ? (a.choices || []) : [];
     const needsSignature = !sig && a.choices?.length;
-    const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${esc(b.text)}</pre>` : `<p>${esc(b.text)}</p>`).join("");
-    return `<div class="ask" data-sig="${esc(sig || "")}">
-      <div class="ask-head"><span class="dot blocked"></span><span class="who">${esc(who)}</span><span>需要你确认</span><span class="spacer"></span>
+    const body = blocks.map((b) => b.code ? `<pre class="ctx-code">${(0, shared.esc)(b.text)}</pre>` : `<p>${(0, shared.esc)(b.text)}</p>`).join("");
+    return `<div class="ask" data-sig="${(0, shared.esc)(sig || "")}">
+      <div class="ask-head"><span class="dot blocked"></span><span class="who">${(0, shared.esc)(who)}</span><span>需要你确认</span><span class="spacer"></span>
         <button data-raw>${showRaw ? "收起终端" : "查看终端"}</button></div>
-      <div class="ask-q"><div class="q">${esc(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
-      ${showRaw ? `<pre class="ask-raw">${esc(a.screen)}</pre>` : ""}
-      ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${esc(c.label)}">
-          <span class="n">${esc(c.text || i + 1)}</span><span class="l">${esc(c.label)}${c.desc ? `<span class="d">${esc(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
+      <div class="ask-q"><div class="q">${(0, shared.esc)(q)}</div>${approvalMarkHTML(a.mark)}${body ? `<div class="ctx">${body}</div>` : ""}</div>
+      ${showRaw ? `<pre class="ask-raw">${(0, shared.esc)(a.screen)}</pre>` : ""}
+      ${choices.length ? `<div class="choices">${choices.map((c, i) => `<button class="choice ${c.current ? "current" : ""}" data-choice="${i}" data-label="${(0, shared.esc)(c.label)}">
+          <span class="n">${(0, shared.esc)(c.text || i + 1)}</span><span class="l">${(0, shared.esc)(c.label)}${c.desc ? `<span class="d">${(0, shared.esc)(c.desc)}</span>` : ""}</span></button>`).join("")}</div>
         <div class="ask-keys"><button data-k="esc">Esc 取消</button></div>`
       : needsSignature ? `<div class="ask-keys" role="status">正在核对选项…</div>`
       : `<div class="ask-keys"><button data-k="up">↑</button><button data-k="down">↓</button><button data-k="esc">Esc</button><button class="go" data-k="enter">确认 ↵</button></div>`}
@@ -11420,8 +11282,8 @@
     }
   }
 
-  $("#live").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
-  $("#live").addEventListener("click", async (e) => {
+  (0, shared.$)("#live").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
+  (0, shared.$)("#live").addEventListener("click", async (e) => {
     const b = e.target.closest("button"), pane = current;
     if (!b || !pane) return;
     if (b.hasAttribute("data-raw")) { showRaw = !showRaw; if (lastLive) drawLive(lastLive); return; }
@@ -11440,16 +11302,16 @@
     }
   });
 
-  $("#kbd-toggle").addEventListener("click", () => {
-    const on = $("#keys").classList.toggle("open");
-    $("#kbd-toggle").classList.toggle("on", on);
+  (0, shared.$)("#kbd-toggle").addEventListener("click", () => {
+    const on = (0, shared.$)("#keys").classList.toggle("open");
+    (0, shared.$)("#kbd-toggle").classList.toggle("on", on);
   });
 
   // A file path in a message: ~/… or /…, ending in a name with an extension.
   // It runs on escaped text, so it never meets a raw quote or tag.
   const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8})(?![\w\/])/g;
 
-  const { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(esc);
+  const { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
 
   // ───────────────────────────── file viewer
   // A file an agent mentions opens here, read-only, from the computer it is on.
@@ -11457,7 +11319,7 @@
   const MD_EXT = /\.(md|markdown|mdx)$/i;
   const HTML_EXT = /\.html?$/i;
   const fileLinkAttrs = (rawPath, escapedPath, titleText) => IMG_EXT.test(rawPath)
-    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${esc("查看大图 " + (rawPath.split("/").pop() || rawPath))}"`
+    ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)("查看大图 " + (rawPath.split("/").pop() || rawPath))}"`
     : `class="fpath" href="#" data-path="${escapedPath}" title="${titleText}"`;
   const IMG_TYPE = { svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", ico: "image/x-icon" };
   const imgMime = (p) => {
@@ -11705,8 +11567,8 @@
     return full;
   }
   function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = "复制全文", downloadable = false, wideHref = "", wideTitle = "新标签宽屏阅读" }) {
-    const lEl = $("#" + prefix + "-lang"), cWrap = $("#" + prefix + "-copy-wrap"), cBtn = $("#" + prefix + "-copy");
-    const dlBtn = $("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? $("#fv-wide") : null;
+    const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
+    const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
     if (lEl) { lEl.hidden = !langLabel; lEl.textContent = langLabel; }
     if (dlBtn) dlBtn.hidden = !downloadable;
     if (cWrap) cWrap.hidden = !copyable;
@@ -11738,12 +11600,12 @@
       inner = `<div class="fv-code"><div class="fv-ln" role="group" aria-label="选择代码行">${nums}</div><pre class="fv-pre"><code id="${srcId}">${highlightCode(norm, lang.id)}</code></pre></div>`;
     } else if (lang) {
       body.classList.add("is-code");
-      inner = `<pre class="fv-pre fv-large" id="${srcId}">${esc(norm)}</pre>`;
+      inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(norm)}</pre>`;
     } else if (wrapCard) {
       body.classList.add("is-code");
-      inner = `<pre class="fv-pre fv-large" id="${srcId}">${esc(text)}</pre>`;
+      inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
     } else {
-      inner = `<pre class="fv-pre" id="${srcId}">${esc(text)}</pre>`;
+      inner = `<pre class="fv-pre" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
     }
     body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
     return lang;
@@ -11776,50 +11638,50 @@
     body.replaceChildren(frame);
   }
   async function openDeliveryPR(task, pr, fromHistory = false) {
-    const body = $("#fv-body"), seq = ++fileSeq;
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
     fvCur = null;
     body.classList.remove("is-code");
     syncFileBar("fv", {});
-    $("#fv-name").textContent = pr?.title || "GitHub PR";
-    $("#fv-path").textContent = "";
+    (0, shared.$)("#fv-name").textContent = pr?.title || "GitHub PR";
+    (0, shared.$)("#fv-path").textContent = "";
     body.innerHTML = '<p class="fv-note muted">读取中…</p>';
     showFilePane(task, fromHistory, { deliveryTask: task });
     try {
       pr ||= (await api(taskDelivery.endpoint(task), { hub: false })).pr;
       if (seq !== fileSeq) return;
       if (!pr) throw new Error("暂时无法读取此 PR");
-      $("#fv-name").textContent = pr.title || "GitHub PR";
-      $("#fv-path").textContent = `${pr.repository} #${pr.number}`;
+      (0, shared.$)("#fv-name").textContent = pr.title || "GitHub PR";
+      (0, shared.$)("#fv-path").textContent = `${pr.repository} #${pr.number}`;
       syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: "在 GitHub 上打开" });
       if (pr.status === "unavailable") {
         body.innerHTML = '<p class="fv-note">暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。</p>';
         return;
       }
-      renderHTMLFile(body, collieTaskDelivery.prHTML(pr, esc, document.documentElement.dataset.theme === "dark"), {});
+      renderHTMLFile(body, collieTaskDelivery.prHTML(pr, shared.esc, document.documentElement.dataset.theme === "dark"), {});
     } catch (err) {
-      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
   }
   async function openDeliveryDiff(task, change, fromHistory = false) {
-    const body = $("#fv-body"), seq = ++fileSeq;
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
     fvCur = null;
     body.classList.remove("is-code");
     syncFileBar("fv", {});
-    $("#fv-name").textContent = change?.title || "代码改动";
-    $("#fv-path").textContent = "";
+    (0, shared.$)("#fv-name").textContent = change?.title || "代码改动";
+    (0, shared.$)("#fv-path").textContent = "";
     body.innerHTML = '<p class="fv-note muted">读取中…</p>';
     showFilePane(task, fromHistory, { deliveryTask: task, deliveryDiff: true, inPane: true });
     try {
       const { change: actual, patch, truncated } = await api(collieTaskDelivery.diffEndpoint(task), { hub: false });
       if (seq !== fileSeq) return;
-      $("#fv-name").textContent = actual.title || "代码改动";
-      $("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
+      (0, shared.$)("#fv-name").textContent = actual.title || "代码改动";
+      (0, shared.$)("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
       syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: "复制改动" });
       if (!patch) {
         body.innerHTML = '<p class="fv-note">当前提交范围没有文件改动。</p>';
@@ -11829,18 +11691,18 @@
       const lines = patch.split("\n").map((line) => {
         const role = line.startsWith("@@") || /^(diff |index |--- |\+\+\+ )/.test(line) ? "meta" :
           line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "";
-        return role ? `<span class="fv-diff-${role}">${esc(line)}</span>` : esc(line);
+        return role ? `<span class="fv-diff-${role}">${(0, shared.esc)(line)}</span>` : (0, shared.esc)(line);
       });
       body.innerHTML = `<pre class="fv-pre fv-large" id="fv-code-src">${lines.join("\n")}</pre>` +
         (truncated ? '<p class="fv-note muted">改动较长，仅显示前 1 MB。</p>' : "");
     } catch (err) {
-      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
   }
   async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && IMG_EXT.test(path)) { openLightbox([{ path }], 0); return; }
-    const body = $("#fv-body"), seq = ++fileSeq;
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     fileImageZoom = null;
     quoteSelection.clear();
     fvCur = null;
@@ -11852,8 +11714,8 @@
     body.classList.remove("is-code");
     const isHTML = HTML_EXT.test(path), initMachine = machine ?? fileContextMachine();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine) });
-    $("#fv-name").textContent = alt || baseFileName(path);
-    $("#fv-path").textContent = path;
+    (0, shared.$)("#fv-name").textContent = alt || baseFileName(path);
+    (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
     showFilePane(path, fromHistory, { machine, origin, relative, inPane, imageURL, alt });
     if (imageURL) {
@@ -11868,13 +11730,13 @@
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
-      body.innerHTML = `<p class="fv-note">${esc(e.message)}</p>`;
+      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
     }
     if (seq !== fileSeq) return;
     if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
-    $("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
+    (0, shared.$)("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size == null || f.size <= FILE_DL_MAX;
     const wHref = feedbackFileLink(path, f.machine || "", sameMachine);
@@ -11927,22 +11789,22 @@
     const path = (q.get("path") || "").trim();
     const machineHint = (q.get("machine") || "").trim(), isHTML = HTML_EXT.test(path);
     const sameMachine = q.get("same") === "1";
-    const body = $("#rv-body"), sc = $("#rv-scroller"), seq = ++wideSeq;
+    const body = (0, shared.$)("#rv-body"), sc = (0, shared.$)("#rv-scroller"), seq = ++wideSeq;
     quoteSelection.clear();
     rvCur = null;
     wideFeedback = { from: q.get("from"), target: q.get("feedback") };
     body.classList.remove("is-code");
     syncFileBar("rv", {});
     if (!path) {
-      $("#rv-name").textContent = "文件阅读";
-      $("#rv-path").textContent = "";
+      (0, shared.$)("#rv-name").textContent = "文件阅读";
+      (0, shared.$)("#rv-path").textContent = "";
       document.title = "文件阅读 · Collie";
       body.innerHTML = `<p class="fv-note muted">缺少文件路径参数。</p>`;
       return;
     }
     const name = path.split("/").pop() || path;
-    $("#rv-name").textContent = name;
-    $("#rv-path").textContent = (machineHint ? machineName(machineHint) + " · " : "") + path;
+    (0, shared.$)("#rv-name").textContent = name;
+    (0, shared.$)("#rv-path").textContent = (machineHint ? machineName(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
     const tries = sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)) ? [machineHint] : [...new Set([machineHint, ...fileTries()])];
@@ -11952,13 +11814,13 @@
       if (seq !== wideSeq || view !== "file") return;
       f = await findFile(path, tries, { sameMachine });
     } catch (e) {
-      if (seq === wideSeq && view === "file") body.innerHTML = `<p class="fv-note">${esc(e.message)}</p>`;
+      if (seq === wideSeq && view === "file") body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
     }
     if (seq !== wideSeq || view !== "file") return;
     if (!f) { body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
     const where = (state.machines || []).length > 1 || f.machine ? machineName(f.machine) + " · " : "";
-    $("#rv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
+    (0, shared.$)("#rv-path").textContent = where + f.path + (f.size == null ? "" : " · " + fmtSize(f.size));
     if (wideFileUrl) URL.revokeObjectURL(wideFileUrl), wideFileUrl = "";
     const canDl = f.size == null || f.size <= FILE_DL_MAX;
     rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };
@@ -11980,7 +11842,7 @@
       syncFileBar("rv", { downloadable: canDl });
       const ext = path.split(".").pop().toLowerCase();
       wideFileUrl = URL.createObjectURL(new Blob([f.blob], { type: IMG_TYPE[ext] || "image/" + ext }));
-      body.innerHTML = `<div class="rv-img"><img src="${wideFileUrl}" alt="${esc(name)}" data-wide-img="${esc(path)}"></div>`;
+      body.innerHTML = `<div class="rv-img"><img src="${wideFileUrl}" alt="${(0, shared.esc)(name)}" data-wide-img="${(0, shared.esc)(path)}"></div>`;
       if (restore) restoreSimpleScroll(sc, restore); else sc.scrollTop = 0;
       return;
     }
@@ -12021,29 +11883,29 @@
   function feedbackContext(form) {
     if (form?.id === "run-composer") return "run:" + runOpen?.root;
     if (form?.id === "composer" || (!form && view === "pane")) return current ? "p:" + current : "collie";
-    if (form?.id === "x-composer" || (!form && view === "ext" && !$("#x-composer").hidden)) return "x:" + extCur;
+    if (form?.id === "x-composer" || (!form && view === "ext" && !(0, shared.$)("#x-composer").hidden)) return "x:" + extCur;
     return "collie";
   }
   const mainChatTarget = () => ({
     id: "collie", name: "和 Collie 对话", sub: "Collie 主聊天", hash: "#/collie",
-    form: $("#super-composer"), scope: "", node: targetNow().machine || "",
+    form: (0, shared.$)("#super-composer"), scope: "", node: targetNow().machine || "",
   });
   function describeFeedback(id) {
     if (id === "collie") return mainChatTarget();
     const key = id.slice(id.indexOf(":") + 1);
     if (id.startsWith("run:")) {
       const run = runs.threads.get(key);
-      if (run) return { id, name: "这串回复", sub: "和 Collie 对话", hash: "#/collie", form: $("#run-composer"), scope: key, node: targetNow().machine || "" };
+      if (run) return { id, name: "这串回复", sub: "和 Collie 对话", hash: "#/collie", form: (0, shared.$)("#run-composer"), scope: key, node: targetNow().machine || "" };
     }
     if (id.startsWith("p:")) {
       const agent = find(key);
-      if (agent?.is_agent || (agent && feedbackOrigin === id)) return { id, name: agent.is_agent ? title(agent) : termName(agent), sub: `${KIND_LABEL[agent.kind] || agent.kind || "终端"} · ${machineName(agent.machine)} · ${tilde(agent.cwd)}`,
-        hash: "#/p/" + encodeURIComponent(key), form: $("#composer"), scope: key, node: paneDraftMachine(key), glyph: glyph(agent) };
+      if (agent?.is_agent || (agent && feedbackOrigin === id)) return { id, name: agent.is_agent ? title(agent) : termName(agent), sub: `${shared.KIND_LABEL[agent.kind] || agent.kind || "终端"} · ${machineName(agent.machine)} · ${(0, shared.tilde)(agent.cwd)}`,
+        hash: "#/p/" + encodeURIComponent(key), form: (0, shared.$)("#composer"), scope: key, node: paneDraftMachine(key), glyph: (0, shared.glyph)(agent) };
     }
     if (id.startsWith("x:")) {
       const session = ext.find((e) => e.id === key && e.can_send);
-      if (session) return { id, name: extName(session), sub: `${KIND_LABEL[session.kind] || session.kind} · ${machineName(session.machine)} · ${tilde(session.cwd)}`,
-        hash: "#/x/" + encodeURIComponent(key), form: $("#x-composer"), scope: key, node: extDraftMachine(session) };
+      if (session) return { id, name: extName(session), sub: `${shared.KIND_LABEL[session.kind] || session.kind} · ${machineName(session.machine)} · ${(0, shared.tilde)(session.cwd)}`,
+        hash: "#/x/" + encodeURIComponent(key), form: (0, shared.$)("#x-composer"), scope: key, node: extDraftMachine(session) };
     }
     return null;
   }
@@ -12054,8 +11916,8 @@
   const quoteTargetRow = document.createElement("div"), quoteTargetMenu = document.createElement("div");
   quoteTargetRow.className = "qt-row";
   quoteTargetRow.hidden = true;
-  quoteTargetRow.innerHTML = `<span>意见发到</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${ico("chevron-down")}</button><span class="qt-n"></span>`;
-  $("#fv-path").after(quoteTargetRow);
+  quoteTargetRow.innerHTML = `<span>意见发到</span><button type="button" class="qt-to" aria-haspopup="dialog" aria-expanded="false"><img src="icon.svg" alt="" hidden><span></span>${(0, shared.ico)("chevron-down")}</button><span class="qt-n"></span>`;
+  (0, shared.$)("#fv-path").after(quoteTargetRow);
   quoteTargetMenu.className = "qt-menu";
   quoteTargetMenu.hidden = true;
   quoteTargetMenu.setAttribute("role", "dialog");
@@ -12067,41 +11929,41 @@
     const list = feedbackDraft(t)?.quotes || [];
     if (quoteSelection.pending()) closeFeedbackToast?.();
     const cur = fvCur;
-    const seen = cur?.version && $("#app").classList.contains("has-file");
+    const seen = cur?.version && (0, shared.$)("#app").classList.contains("has-file");
     quoteTargetRow.hidden = !seen || (!list.length && quoteSelection.pending()?.cur !== cur);
     if (!seen) return;
-    const currentCount = list.filter((q) => fileQuotes.fileKey(q) === fileQuotes.fileKey(cur)).length;
-    $(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
-    $(".qt-to span", quoteTargetRow).textContent = t?.name || "选择会话";
-    $(".qt-n", quoteTargetRow).innerHTML = list.length ? `已引用 <b>${currentCount}</b> 段${list.length > currentCount ? `（共 ${list.length} 段）` : ""}` : "";
-    $("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
-    fileQuotes.mark(cur, list);
+    const currentCount = list.filter((q) => shared.fileQuotes.fileKey(q) === shared.fileQuotes.fileKey(cur)).length;
+    (0, shared.$)(".qt-to img", quoteTargetRow).hidden = t?.id !== "collie";
+    (0, shared.$)(".qt-to span", quoteTargetRow).textContent = t?.name || "选择会话";
+    (0, shared.$)(".qt-n", quoteTargetRow).innerHTML = list.length ? `已引用 <b>${currentCount}</b> 段${list.length > currentCount ? `（共 ${list.length} 段）` : ""}` : "";
+    (0, shared.$)("#fv-wide").href = feedbackFileLink(cur.reqPath, cur.machine, cur.sameMachine);
+    shared.fileQuotes.mark(cur, list);
   }
   const feedbackFileLink = (path, machine, sameMachine = false) => wideFileHash(path, machine,
     feedbackTarget ? { from: feedbackTab, target: feedbackTarget } : null, sameMachine);
 
   function closeFeedbackMenu(focus = false) {
     quoteTargetMenu.hidden = true;
-    $(".qt-to", quoteTargetRow).setAttribute("aria-expanded", "false");
-    if (focus) $(".qt-to", quoteTargetRow).focus({ preventScroll: true });
+    (0, shared.$)(".qt-to", quoteTargetRow).setAttribute("aria-expanded", "false");
+    if (focus) (0, shared.$)(".qt-to", quoteTargetRow).focus({ preventScroll: true });
   }
-  $(".qt-to", quoteTargetRow).addEventListener("click", (e) => {
+  (0, shared.$)(".qt-to", quoteTargetRow).addEventListener("click", (e) => {
     if (!quoteTargetMenu.hidden) { closeFeedbackMenu(true); return; }
     closeFeedbackToast?.();
-    const ids = new Set([feedbackOrigin, "collie", ...state.agents.filter((a) => !isLocalRouter(a)).map((a) => "p:" + a.pane_id)]);
+    const ids = new Set([feedbackOrigin, "collie", ...state.agents.filter((a) => !(0, shared.isLocalRouter)(a)).map((a) => "p:" + a.pane_id)]);
     const choices = [...ids].filter(Boolean).map(describeFeedback).filter(Boolean);
     quoteTargetMenu.innerHTML = `<h5>意见发到哪个会话</h5>` + choices.map((t) => `
-      <button type="button" class="item" data-feedback="${esc(t.id)}" aria-pressed="${t.id === feedbackTarget}">
-        <span class="glyph">${t.id === "collie" ? '<img src="icon.svg" alt="">' : t.glyph || ico("message-square-text")}</span>
-        <span class="body"><span class="name">${esc(t.name)}</span><span class="sub">${esc(t.sub)}</span></span>
-        <span class="tick">${ico("check")}</span>
+      <button type="button" class="item" data-feedback="${(0, shared.esc)(t.id)}" aria-pressed="${t.id === feedbackTarget}">
+        <span class="glyph">${t.id === "collie" ? '<img src="icon.svg" alt="">' : t.glyph || (0, shared.ico)("message-square-text")}</span>
+        <span class="body"><span class="name">${(0, shared.esc)(t.name)}</span><span class="sub">${(0, shared.esc)(t.sub)}</span></span>
+        <span class="tick">${(0, shared.ico)("check")}</span>
       </button>`).join("") + "<p>已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。</p>";
     quoteTargetMenu.hidden = false;
     const anchor = e.currentTarget, r = anchor.getBoundingClientRect();
     anchor.setAttribute("aria-expanded", "true");
     quoteTargetMenu.style.left = Math.max(8, Math.min(r.left, innerWidth - quoteTargetMenu.offsetWidth - 8)) + "px";
     quoteTargetMenu.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - quoteTargetMenu.offsetHeight - 8)) + "px";
-    ($('[aria-pressed="true"]', quoteTargetMenu) || $("button", quoteTargetMenu))?.focus({ preventScroll: true });
+    ((0, shared.$)('[aria-pressed="true"]', quoteTargetMenu) || (0, shared.$)("button", quoteTargetMenu))?.focus({ preventScroll: true });
   });
   quoteTargetMenu.addEventListener("click", async (e) => {
     const nextId = e.target.closest("[data-feedback]")?.dataset.feedback;
@@ -12126,8 +11988,8 @@
     feedbackTarget = nextId;
     drawFeedback();
     if (moved.length) {
-      if (!narrow()) focusFeedback(next);
-      if (narrow()) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
+      if (!(0, shared.narrow)()) focusFeedback(next);
+      if ((0, shared.narrow)()) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
       else toast(`引用改发到「${next.name}」`);
     }
   });
@@ -12139,7 +12001,7 @@
   });
 
   function focusFeedback(t, id) {
-    if (narrow() && $("#app").classList.contains("has-file")) {
+    if ((0, shared.narrow)() && (0, shared.$)("#app").classList.contains("has-file")) {
       // Keep the existing file history entry so back and forward still work.
       if (location.hash === t.hash && (!t.id.startsWith("run:") || t.scope === runOpen?.root) && history.state?.file) {
         addEventListener("popstate", () => t.form._refreshQuotes(feedbackDraft(t), id), { once: true });
@@ -12149,7 +12011,7 @@
       closeFilePane();
     }
     if (location.hash !== t.hash) {
-      const path = $("#app").classList.contains("has-file") ? fvCur?.reqPath : "";
+      const path = (0, shared.$)("#app").classList.contains("has-file") ? fvCur?.reqPath : "";
       discardForwardFiles();
       history.pushState({ collieIdx: navCur + 1, colliePrev: navHash }, "", t.hash);
       keepFeedbackFile = !!path;
@@ -12171,28 +12033,28 @@
     draft.quotes.push(q);
     t.form._refreshQuotes(draft);
     drawFeedback();
-    if (narrow() || fromWide) showFeedbackToast(`已引用${fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
+    if ((0, shared.narrow)() || fromWide) showFeedbackToast(`已引用${shared.fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
     else focusFeedback(t, q.id);
   }
-  const sendFeedback = fileQuotes.relay(feedbackTab, async (q, id, until) => {
-    if (!booted || $("#app").hidden || view === "file" || typeof id !== "string" || !fileQuotes.validQuote(q)) return false;
+  const sendFeedback = shared.fileQuotes.relay(feedbackTab, async (q, id, until) => {
+    if (!booted || (0, shared.$)("#app").hidden || view === "file" || typeof id !== "string" || !shared.fileQuotes.validQuote(q)) return false;
     await prepareFeedback(id);
-    if (Date.now() >= until || $("#app").hidden || view === "file") return false;
+    if (Date.now() >= until || (0, shared.$)("#app").hidden || view === "file") return false;
     const t = describeFeedback(id);
     if (!t) return false;
     addFeedback(q, t, true);
     return true;
   });
   const copySelection = async (text, message) => { await copy(text); toast(message); };
-  const quoteSelection = fileQuotes.bindSelection({
-    current: () => view === "file" ? rvCur : $("#app").classList.contains("has-file") ? fvCur : null,
-    getView: () => view, copy: copySelection, changed: drawFeedback, icon: ico,
+  const quoteSelection = shared.fileQuotes.bindSelection({
+    current: () => view === "file" ? rvCur : (0, shared.$)("#app").classList.contains("has-file") ? fvCur : null,
+    getView: () => view, copy: copySelection, changed: drawFeedback, icon: shared.ico,
     add: async (q, from) => {
       if (from === "file") {
         const delivered = await sendFeedback(wideFeedback.from, wideFeedback.target, q);
         if (delivered) toast("已引用到原标签页的输入框");
         else {
-          const text = fileQuotes.format([q]);
+          const text = shared.fileQuotes.format([q]);
           try { await copySelection(text, "已复制带出处的引用"); }
           catch (err) {
             toast(err.message, "attn", { action: { label: "复制带出处的引用", onClick: () => copySelection(text, "已复制带出处的引用") } });
@@ -12209,7 +12071,7 @@
     },
   });
 
-  const quoteVersion = (f) => /^[0-9a-f]{7}$/.test(f.version) ? f.version : fileQuotes.version(f.blob);
+  const quoteVersion = (f) => /^[0-9a-f]{7}$/.test(f.version) ? f.version : shared.fileQuotes.version(f.blob);
   async function readQuoteFile(f) {
     if (!f.blob) return { text: "", version: "" };
     const [text, version] = await Promise.all([f.blob.text(), Promise.resolve().then(() => quoteVersion(f)).catch((err) => {
@@ -12225,49 +12087,49 @@
     cur.setVersion = (next) => {
       if (!next) return;
       cur.version = next;
-      const meta = $("#" + prefix + "-path");
-      const label = $(".fv-ver", meta);
-      if (label) label.textContent = fileQuotes.versionLabel(cur);
-      else meta.append(" · ", Object.assign(document.createElement("span"), { className: "fv-ver", textContent: fileQuotes.versionLabel(cur) }));
+      const meta = (0, shared.$)("#" + prefix + "-path");
+      const label = (0, shared.$)(".fv-ver", meta);
+      if (label) label.textContent = shared.fileQuotes.versionLabel(cur);
+      else meta.append(" · ", Object.assign(document.createElement("span"), { className: "fv-ver", textContent: shared.fileQuotes.versionLabel(cur) }));
       updateFeedbackVersion(cur, next);
     };
     cur.setVersion(version);
   }
   function bindQuoteRoot(cur, prefix) {
-    cur.root = $("#" + prefix + "-code-src");
+    cur.root = (0, shared.$)("#" + prefix + "-code-src");
     cur.code = cur.body.classList.contains("is-code");
     if (cur.code) cur.lines = cur.root.textContent.split("\n");
     drawFeedback();
   }
   const quoteDrafts = function* () {
-    for (const form of $$("form.composer")) {
+    for (const form of (0, shared.$$)("form.composer")) {
       for (const draft of form._quoteDrafts?.() || []) {
         if (draft.quotes.length) yield { form, draft };
       }
     }
   };
   function updateFeedbackVersion(file, latest) {
-    const key = fileQuotes.fileKey(file);
+    const key = shared.fileQuotes.fileKey(file);
     let notify = false;
     for (const { form, draft } of quoteDrafts()) {
       let updated = false;
       for (const q of draft.quotes) {
-        if (fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
+        if (shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
         q.latest = latest;
         updated = true;
       }
       if (updated && form._refreshQuotes(draft) && form.getClientRects().length) {
-        notify ||= draft.quotes.some((q) => fileQuotes.fileKey(q) === key && q.version !== latest);
+        notify ||= draft.quotes.some((q) => shared.fileQuotes.fileKey(q) === key && q.version !== latest);
       }
     }
     if (notify) toast(`${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
   }
   let feedbackChecking = false;
   async function refreshFeedback() {
-    if (feedbackChecking || document.hidden || $("#app").hidden) return;
+    if (feedbackChecking || document.hidden || (0, shared.$)("#app").hidden) return;
     const files = new Map();
     for (const { draft } of quoteDrafts()) {
-      for (const q of draft.quotes) files.set(fileQuotes.fileKey(q), q);
+      for (const q of draft.quotes) files.set(shared.fileQuotes.fileKey(q), q);
     }
     feedbackChecking = true;
     try {
@@ -12283,9 +12145,9 @@
   document.addEventListener("visibilitychange", refreshFeedback);
   addEventListener("resize", drawFeedback);
 
-  $("#fv-dl")?.addEventListener("click", () => downloadCurFile(fvCur));
-  $("#rv-dl")?.addEventListener("click", () => downloadCurFile(rvCur));
-  $("#rv-home")?.addEventListener("click", (ev) => {
+  (0, shared.$)("#fv-dl")?.addEventListener("click", () => downloadCurFile(fvCur));
+  (0, shared.$)("#rv-dl")?.addEventListener("click", () => downloadCurFile(rvCur));
+  (0, shared.$)("#rv-home")?.addEventListener("click", (ev) => {
     if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     if (navCur > 0) {
       ev.preventDefault();
@@ -12300,7 +12162,7 @@
   const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
   const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
   const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
-  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${esc(p)}" aria-label="${esc("查看大图 " + (p.split("/").pop() || "图片"))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)("查看大图 " + (p.split("/").pop() || "图片"))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
   const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
   // Thumbnails are also kept in Cache Storage, so a reopened app shows them
   // without asking any computer. Files Collie names itself (pictures saved from
@@ -12388,34 +12250,34 @@
   // Under each Collie message, on hover: copy, quote, pin, and when it was said.
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
-  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${esc(id)}" aria-pressed="${pinned}" title="${pinned ? "取消钉住" : "钉住"}" aria-label="${pinned ? "取消钉住" : "钉住"}">${ICON_PIN}</button>`;
+  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${pinned ? "取消钉住" : "钉住"}" aria-label="${pinned ? "取消钉住" : "钉住"}">${ICON_PIN}</button>`;
   const msgActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">
-      <button type="button" data-copy="${esc(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
-      <button type="button" class="re-btn" data-re="${esc(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+      <button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>
       ${pinActBtn(e.id, pinned)}
-      ${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}</div>` : "";
+      ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
   // Under your own message, at its right edge: when you said it, copy, and pin.
-  const mineActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${esc(sepTime(at))}</span>` : ""}
-      <button type="button" data-copy="${esc(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+  const mineActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
       ${pinActBtn(e.id, pinned)}</div>` : "";
   // What a message answers, as a quiet line above it; attr makes it a link.
-  const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${esc(q.text)}"><span class="re-who">${esc(q.who)}</span>${esc(plainLine(q.text))}</${attr ? "a" : "div"}>`;
+  const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)(plainLine(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Collie's, in the chat or in a run beside it.
   function inboxReminderHTML(entry) {
     const reminder = entry.inbox_reminder;
-    if (!reminder || !inboxLink(reminder.href)) return "";
+    if (!reminder || !(0, shared.inboxLink)(reminder.href)) return "";
     const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
     const label = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
-    if (!inboxLink(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
-    return `<p><a href="${esc(href)}">${label}</a></p>`;
+    if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
+    return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
   function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
-    const at = +new Date(e.at) || 0, tip = at ? ` title="${esc(fullTime(at))}"` : "";
+    const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
-      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${esc(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
+      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${userText(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${esc(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${tip}>${pinBadge}${quote}${md(e.text, { rich: true })}${imagesIn(e.text)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {
@@ -12517,10 +12379,10 @@
   }).observe(document.body, { childList: true, subtree: true });
 
   // ───────────────────────────── fullscreen image lightbox
-  const lightbox = $("#lightbox"), lbStage = $("#lb-stage"), lbImg = $("#lb-img");
-  const lbName = $("#lb-name"), lbCount = $("#lb-count"), lbMeta = $("#lb-meta"), lbStatus = $("#lb-status");
-  const lbZoomBtn = $("#lb-zoom"), lbZoomPct = $("#lb-zoom-pct"), lbOpenLink = $("#lb-open"), lbDlLink = $("#lb-dl");
-  const lbPrevBtn = $("#lb-prev"), lbNextBtn = $("#lb-next"), lbCloseBtn = $("#lb-close"), lbEditBtn = $("#lb-edit");
+  const lightbox = (0, shared.$)("#lightbox"), lbStage = (0, shared.$)("#lb-stage"), lbImg = (0, shared.$)("#lb-img");
+  const lbName = (0, shared.$)("#lb-name"), lbCount = (0, shared.$)("#lb-count"), lbMeta = (0, shared.$)("#lb-meta"), lbStatus = (0, shared.$)("#lb-status");
+  const lbZoomBtn = (0, shared.$)("#lb-zoom"), lbZoomPct = (0, shared.$)("#lb-zoom-pct"), lbOpenLink = (0, shared.$)("#lb-open"), lbDlLink = (0, shared.$)("#lb-dl");
+  const lbPrevBtn = (0, shared.$)("#lb-prev"), lbNextBtn = (0, shared.$)("#lb-next"), lbCloseBtn = (0, shared.$)("#lb-close"), lbEditBtn = (0, shared.$)("#lb-edit");
   let lbItems = [], lbIdx = 0, lbSeq = 0, lbTempUrl = "", lbCurMeta = null, lbEditRefocus = false;
   let lbSavedScroll = null;
   const lbTabProtected = new Set();
@@ -12636,7 +12498,7 @@
   }
   const lbHasSlide = (idx) => idx >= 0 && idx < lbItems.length;
   const lbZoom = lightbox && collieImageZoom.create({
-    root: lightbox, stage: lbStage, image: lbImg, button: lbZoomBtn, percent: lbZoomPct, narrow, singleClick: true,
+    root: lightbox, stage: lbStage, image: lbImg, button: lbZoomBtn, percent: lbZoomPct, narrow:shared.narrow, singleClick: true,
     canSwipe: () => lbItems.length > 1, canGo: (dir) => lbHasSlide(lbIdx + dir),
     onSwipe: (dir) => showLbSlide(lbIdx + dir), onBackdrop: closeLightbox,
   });
@@ -12955,15 +12817,15 @@
   });
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.
-  const pane = $("#file-view");
+  const pane = (0, shared.$)("#file-view");
   const setFileW = (w) => document.documentElement.style.setProperty("--file-w", Math.round(w) + "px");
   // The widest the panel may be.
-  const fileMax = () => innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("file");
+  const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - MAIN_MIN - besideW("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt } = {}) {
     clearTimeout(paneTimer);
-    const previous = $("#app").classList.contains("has-file") && history.state?.file;
+    const previous = (0, shared.$)("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? navCur
       : previous?.start ?? (replace ? navCur : navCur + 1);
@@ -12976,17 +12838,17 @@
     fileHistory.set(navCur, start);
     if (!roomFor("file", 360)) dismissRun();
     // Until it has been dragged: a little under half the window.
-    setFileW(Math.max(Math.min(store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
+    setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
-    $("#app").classList.add("has-file");
+    (0, shared.$)("#app").classList.add("has-file");
   }
   function closeFilePane() {
-    $("#app").classList.remove("has-file");
+    (0, shared.$)("#app").classList.remove("has-file");
     fileSeq++;
     fileImageZoom = null;
     quoteSelection.clear();
     closeFeedbackMenu();
-    $("#fv-body > :is(.fv-html-sandbox, .fv-img)")?.remove();
+    (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img)")?.remove();
     clearTimeout(paneTimer);
     paneTimer = setTimeout(() => {
       pane.hidden = true;
@@ -13027,7 +12889,7 @@
       history.replaceState({ ...history.state, file: undefined }, "");
       f = null;
     }
-    const open = $("#app").classList.contains("has-file");
+    const open = (0, shared.$)("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
     const stepped = navCur !== fileIdx && (f.scrollTop != null || fileHistory.has(navCur));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
@@ -13040,14 +12902,14 @@
   }
   function openReaderLink(path, machine, image = {}) {
     history.replaceState({ ...history.state, file: {
-      ...fileEntry, machine: fvCur?.machine ?? fileEntry.machine, scrollTop: $("#fv-body").scrollTop,
+      ...fileEntry, machine: fvCur?.machine ?? fileEntry.machine, scrollTop: (0, shared.$)("#fv-body").scrollTop,
     } }, "");
     openFile(path, false, { machine, origin: feedbackOrigin, relative: true, ...image });
   }
   const canSwipeFile = (direction) => {
     const start = history.state?.file?.start;
     return (direction === -1 || direction === 1) && start != null && navCur === fileIdx &&
-      $("#app").classList.contains("has-file") && fileHistory.get(navCur + direction) === start;
+      (0, shared.$)("#app").classList.contains("has-file") && fileHistory.get(navCur + direction) === start;
   };
   function syncFileSwipeState() {
     fvCur?.report?.contentWindow?.postMessage({
@@ -13062,7 +12924,7 @@
       (event.type === "touchstart" && target.closest(".fv-img-stage"))));
   addEventListener("message", (e) => {
     if (e.origin !== "null" || !fvCur?.report || e.source !== fvCur.report.contentWindow ||
-        !$("#app").classList.contains("has-file")) return;
+        !(0, shared.$)("#app").classList.contains("has-file")) return;
     if (e.data?.type === "collie-file-swipe-ready") syncFileSwipeState();
     if (e.data?.type === "collie-file-swipe") swipeFile(e.data.direction);
     if (e.data?.type === "collie-file-image" && fvCur.scopedHTML) {
@@ -13072,15 +12934,15 @@
   });
 
   function showFileImage(url, alt, svg = false) {
-    const body = $("#fv-body");
+    const body = (0, shared.$)("#fv-body");
     body.innerHTML = `<div class="fv-img">
-      <div class="fv-img-stage" tabindex="0" aria-label="图片预览"><img alt="${esc(alt)}" draggable="false"></div>
+      <div class="fv-img-stage" tabindex="0" aria-label="图片预览"><img alt="${(0, shared.esc)(alt)}" draggable="false"></div>
       <button type="button" class="btn small fv-zoom" aria-pressed="false"><span>1x</span></button>
     </div>`;
-    const root = $(".fv-img", body), stage = $(".fv-img-stage", root), image = $("img", stage), button = $(".fv-zoom", root);
+    const root = (0, shared.$)(".fv-img", body), stage = (0, shared.$)(".fv-img-stage", root), image = (0, shared.$)("img", stage), button = (0, shared.$)(".fv-zoom", root);
     image.classList.toggle("is-svg", svg);
     image.src = url;
-    fileImageZoom = collieImageZoom.create({ root, stage, image, button, percent: $("span", button), narrow,
+    fileImageZoom = collieImageZoom.create({ root, stage, image, button, percent: (0, shared.$)("span", button), narrow:shared.narrow,
       canSwipe: () => canSwipeFile(-1) || canSwipeFile(1), canGo: canSwipeFile, onSwipe: swipeFile });
     fileImageZoom.render();
     stage.addEventListener("wheel", (ev) => {
@@ -13092,8 +12954,8 @@
   document.addEventListener("keydown", (e) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey ||
         e.target.closest("input, textarea, select, [contenteditable], dialog[open]") ||
-        (!pane.contains(e.target) && e.target !== document.body) || !$("#app").classList.contains("has-file") ||
-        !$(".fv-img", pane) || $("dialog[open]")) return;
+        (!pane.contains(e.target) && e.target !== document.body) || !(0, shared.$)("#app").classList.contains("has-file") ||
+        !(0, shared.$)(".fv-img", pane) || (0, shared.$)("dialog[open]")) return;
     fileImageZoom.key(e);
   });
   pane.addEventListener("click", (e) => {
@@ -13102,19 +12964,19 @@
   });
   document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
   let fileDragW = 0;
-  dragGrip($("#fv-grip"), {
+  dragGrip((0, shared.$)("#fv-grip"), {
     onStart: fileMax,
     onMove: (x, max) => setFileW(fileDragW = Math.max(Math.min(innerWidth - x, max), 360)),
-    onEnd: () => store.set("fileW", Math.round(fileDragW)),
+    onEnd: () => shared.store.set("fileW", Math.round(fileDragW)),
   });
 
   // ───────────────────────────── a run of replies, beside the chat
   // Wide screens: a column right of the conversation, its width dragged and
   // remembered. Narrow ones: full screen, sliding in from the right.
-  const runPane = $("#run-view"), runBody = $("#run-body"), runBox = $("#run-thread"), runInput = $("#run-input");
+  const runPane = (0, shared.$)("#run-view"), runBody = (0, shared.$)("#run-body"), runBox = (0, shared.$)("#run-thread"), runInput = (0, shared.$)("#run-input");
   const RUN_MIN = 360, RUN_W = 420;
   const setRunW = (w) => document.documentElement.style.setProperty("--run-w", Math.round(w) + "px");
-  const runMax = () => Math.max(RUN_MIN, innerWidth - $(".side").offsetWidth - MAIN_MIN - besideW("run"));
+  const runMax = () => Math.max(RUN_MIN, innerWidth - (0, shared.$)(".side").offsetWidth - MAIN_MIN - besideW("run"));
   const ICON_RUN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v8a4 4 0 0 0 4 4h8"/><path d="M15 12l4 4-4 4"/></svg>`;
   // Under a run's latest message in the chat: how many replies, and the way in.
   function runMore(e) {
@@ -13122,11 +12984,11 @@
     const t = r && runs.threads.get(r);
     if (!t) return "";
     const on = runOpen?.root === r;
-    return `<button type="button" class="run-more${on ? " on" : ""}" data-run="${esc(r)}" aria-expanded="${on}">${ICON_RUN}<span>${t.items.length} 条回复</span>${ICON_MORE}</button>`;
+    return `<button type="button" class="run-more${on ? " on" : ""}" data-run="${(0, shared.esc)(r)}" aria-expanded="${on}">${ICON_RUN}<span>${t.items.length} 条回复</span>${ICON_MORE}</button>`;
   }
   // The chat's buttons follow which run is open, without redrawing the chat.
   const markRunMore = () => {
-    for (const b of $$("#super-thread .run-more")) {
+    for (const b of (0, shared.$$)("#super-thread .run-more")) {
       const on = b.dataset.run === runOpen?.root;
       b.classList.toggle("on", on);
       b.setAttribute("aria-expanded", String(on));
@@ -13150,13 +13012,13 @@
     clearTimeout(runTimer);
     runOpen = { root, anchor: focus || talkKey(t.latest) };
     if (!roomFor("run", RUN_MIN)) closeFilePane();
-    setRunW(Math.max(Math.min(store.get("runW", 0) || RUN_W, runMax()), RUN_MIN));
+    setRunW(Math.max(Math.min(shared.store.get("runW", 0) || RUN_W, runMax()), RUN_MIN));
     if (runPane.hidden) { runPane.hidden = false; runSig = ""; runPane.offsetWidth; }
-    $("#app").classList.add("has-run");
-    $("#run-composer")._selectDraft();
+    (0, shared.$)("#app").classList.add("has-run");
+    (0, shared.$)("#run-composer")._selectDraft();
     markRunMore();
     renderRun({ focus, bottom: !focus });
-    if (!touchMQ.matches) runInput.focus({ preventScroll: true });
+    if (!shared.touchMQ.matches) runInput.focus({ preventScroll: true });
     return true;
   }
   // Closing it by hand takes back its step in history.
@@ -13179,7 +13041,7 @@
   function closeRun() {
     if (!runOpen) return;
     runOpen = null;
-    $("#app").classList.remove("has-run");
+    (0, shared.$)("#app").classList.remove("has-run");
     markRunMore();
     clearTimeout(runTimer);
     runTimer = setTimeout(() => { runPane.hidden = true; runBox.innerHTML = runSig = ""; }, 360);
@@ -13189,7 +13051,7 @@
     if (!runOpen) return;
     const root = runs.member.get(runOpen.anchor) || runOpen.root, t = runs.threads.get(root);
     if (!t) { closeRun(); return; }
-    if (runOpen.root !== root) { runOpen.root = root; $("#run-composer")._selectDraft(); markRunMore(); }
+    if (runOpen.root !== root) { runOpen.root = root; (0, shared.$)("#run-composer")._selectDraft(); markRunMore(); }
     const { allEntries, pinIds, replyOpts } = drawn;
     let html = "", prevKey = "", prevRole = "";
     for (const e of [t.root, ...t.items]) {
@@ -13200,7 +13062,7 @@
       }
       // Its quote only when it answers something other than the line above.
       const p = t.parentOf(e);
-      const quote = p && p !== prevKey ? quoteLine(e.re, `href="#" data-goto="${esc(p)}"`) : "";
+      const quote = p && p !== prevKey ? quoteLine(e.re, `href="#" data-goto="${(0, shared.esc)(p)}"`) : "";
       const opts = e.role === "collie" && (e.options?.length || e.check) ? replyOpts(e, allEntries.indexOf(e)) : "";
       html += talkHTML(e, { quote, cont: e.role === "collie" && prevRole === "collie", pinned: !!(e.id && pinIds.has(e.id)), opts });
       prevKey = talkKey(e); prevRole = e.role;
@@ -13208,11 +13070,11 @@
     if (html === runSig && !o.focus && !o.bottom) return;
     const atBottom = runBody.scrollHeight - runBody.scrollTop - runBody.clientHeight <= AT_BOTTOM_PX;
     if (html !== runSig) runBox.innerHTML = runSig = html;
-    $("#run-title").textContent = (t.root.stub ? plainLine(t.root.text) : clientPinSummary(t.root)) || runWho(t.root);
+    (0, shared.$)("#run-title").textContent = (t.root.stub ? plainLine(t.root.text) : clientPinSummary(t.root)) || runWho(t.root);
     const hit = o.focus && runBox.querySelector(`.msg[data-id="${CSS.escape(o.focus)}"]`);
     if (hit) {
       runBody.scrollTop = centerTop(runBody, hit);
-      replayClass(hit, "flash");
+      (0, shared.replayClass)(hit, "flash");
     } else if (o.bottom || atBottom) {
       runBody.scrollTop = runBody.scrollHeight;
     }
@@ -13224,18 +13086,18 @@
   runPane.addEventListener("click", (e) => { if (e.target.closest("[data-run-close]")) dismissRun(); });
   // Esc closes what is on top: a file beside it, a list or a dialog goes first.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !runOpen || composing(e) || $("#app").classList.contains("has-file")) return;
-    if (pendingOpen || !$("#task-panel").hidden || hdrStatus.openId || document.querySelector("dialog[open]")) return;
+    if (e.key !== "Escape" || !runOpen || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
+    if (pendingOpen || !(0, shared.$)("#task-panel").hidden || hdrStatus.openId || document.querySelector("dialog[open]")) return;
     dismissRun();
   });
   let runDragW = 0;
-  dragGrip($("#run-grip"), {
+  dragGrip((0, shared.$)("#run-grip"), {
     onStart: runMax,
     onMove: (x, max) => setRunW(runDragW = Math.max(Math.min(innerWidth - besideW("run") - x, max), RUN_MIN)),
-    onEnd: () => store.set("runW", Math.round(runDragW)),
+    onEnd: () => shared.store.set("runW", Math.round(runDragW)),
   });
   // Your reply goes on the chosen quote, or the run's latest message.
-  bindComposer($("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {
+  bindComposer((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {
     const t = runOpen && runs.threads.get(runOpen.root);
     if (!t) throw new Error("这串回复已经关上了");
     const picked = owner?.reply;
@@ -13247,13 +13109,13 @@
     } catch (err) {
       if (picked) {
         owner.reply ||= picked;
-        if ($("#run-composer")._selectDraft?.() === owner) drawRunReply(owner);
+        if ((0, shared.$)("#run-composer")._selectDraft?.() === owner) drawRunReply(owner);
       }
       throw err;
     }
   }, () => targetNow().machine, null, null, () => runOpen?.root, (d) => drawRunReply(d));
 
-  const md = createRenderer({
+  const md = (0, shared.createRenderer)({
     fileLinkAttrs, filePattern: FILE_RE, imagePattern: IMG_EXT, thumbnailURL: (path, machine) => thumbs.get(thumbKey(path, machine)),
     detectCodeLang, highlightCode,
   });
@@ -13301,7 +13163,7 @@
   const sendKeys = (keys) => sendToPane("keys", { keys });
   const sendText = (text) => sendToPane("text", { text });
 
-  $("#keys").addEventListener("click", (e) => {
+  (0, shared.$)("#keys").addEventListener("click", (e) => {
     const b = e.target.closest("button");
     if (!b || !current) return;
     if (screenWheel && curMode() === "screen") {
@@ -13311,11 +13173,11 @@
     }
     if (b.dataset.k) sendKeys([b.dataset.k]); else if (b.dataset.t) sendText(b.dataset.t);
   });
-  $("#keys").addEventListener("mousedown", (e) => e.preventDefault());
+  (0, shared.$)("#keys").addEventListener("mousedown", (e) => e.preventDefault());
 
   function bindComposerLinkPreview(input) {
     const editor = input.parentElement;
-    const preview = $(".composer-link-preview", editor);
+    const preview = (0, shared.$)(".composer-link-preview", editor);
     const maxPreviewLength = 20_000;
     let frame = 0, previous, width, composing = false;
     const draw = () => {
@@ -13324,9 +13186,9 @@
       if (input.value !== previous) {
         previous = input.value;
         let hasLink = false;
-        const html = previous.length <= maxPreviewLength ? replaceBareURLs(esc(previous), (url) => {
+        const html = previous.length <= maxPreviewLength ? (0, shared.replaceBareURLs)((0, shared.esc)(previous), (url) => {
           hasLink = true;
-          return `<span>${esc(url)}</span>`;
+          return `<span>${(0, shared.esc)(url)}</span>`;
         }) : "";
         preview.hidden = !hasLink;
         preview.innerHTML = hasLink ? html + (previous.endsWith("\n") ? "\u200b" : "") : "";
@@ -13367,7 +13229,7 @@
   // past the cap, needs none of that; only text that overflows or went away.
   function grow(el) {
     el._drawLinkPreview?.();
-    const max = (window.visualViewport?.height || innerHeight) * (shortMQ.matches ? 0.25 : 0.4), len = el.value.length, longer = len >= (el._len ?? 0);
+    const max = (window.visualViewport?.height || innerHeight) * (shared.shortMQ.matches ? 0.25 : 0.4), len = el.value.length, longer = len >= (el._len ?? 0);
     el._len = len;
     if (longer && (el.scrollHeight <= el.clientHeight || el.offsetHeight >= Math.floor(max))) return;
     el.style.height = "auto";
@@ -13383,15 +13245,15 @@
   ].map(([act, label, icon]) => `<button type="button" class="po" role="menuitem" data-attach="${act}"><span class="pi">${icon}</span><span class="pl"><span>${label}</span></span></button>`).join("");
   document.body.append(attachPop);
   // A computer with no camera can't take a photo (a phone's file input asks the system).
-  const camItem = $('[data-attach="camera"]', attachPop);
+  const camItem = (0, shared.$)('[data-attach="camera"]', attachPop);
   const checkCamera = () => {
-    if (touchMQ.matches) { camItem.disabled = false; return; }
+    if (shared.touchMQ.matches) { camItem.disabled = false; return; }
     camItem.disabled = true;
     navigator.mediaDevices?.enumerateDevices().then((ds) => { camItem.disabled = !ds.some((d) => d.kind === "videoinput"); }, () => {});
   };
   checkCamera();
   navigator.mediaDevices?.addEventListener?.("devicechange", checkCamera);
-  touchMQ.addEventListener("change", checkCamera);
+  shared.touchMQ.addEventListener("change", checkCamera);
   let attachOpen = null; // { btn, pickers }
   function positionAttach() {
     if (!attachOpen) return;
@@ -13412,7 +13274,7 @@
     attachPop.hidden = false;
     btn.setAttribute("aria-expanded", "true");
     positionAttach();
-    $(".po:not([disabled])", attachPop)?.focus({ preventScroll: true });
+    (0, shared.$)(".po:not([disabled])", attachPop)?.focus({ preventScroll: true });
   }
   function closeAttach(refocus) {
     if (!attachOpen) return;
@@ -13430,7 +13292,7 @@
     pick(); // still inside the tap: a file picker only opens from one
   });
   attachPop.addEventListener("keydown", (e) => {
-    const items = $$(".po:not([disabled])", attachPop), i = items.indexOf(document.activeElement);
+    const items = (0, shared.$$)(".po:not([disabled])", attachPop), i = items.indexOf(document.activeElement);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus(); }
     else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); e.stopPropagation(); closeAttach(true); }
   });
@@ -13440,7 +13302,7 @@
   // message list, which must not dismiss the menu right after it opens.
   document.addEventListener("scroll", (e) => { if (attachOpen && e.target instanceof Element && e.target.contains(attachOpen.btn)) closeAttach(); }, true);
   // A photo from a computer's camera: its picture live, 拍照 keeps a frame.
-  const camDlg = $("#cam"), camVideo = $("#cam video");
+  const camDlg = (0, shared.$)("#cam"), camVideo = (0, shared.$)("#cam video");
   let camDone = null;
   async function takePhoto() {
     if (camDone) return null;
@@ -13464,8 +13326,8 @@
     }
   }
   camDlg.addEventListener("close", () => camDone?.(null));
-  $('[data-cam="cancel"]', camDlg).addEventListener("click", () => camDlg.close());
-  $('[data-cam="shoot"]', camDlg).addEventListener("click", () => {
+  (0, shared.$)('[data-cam="cancel"]', camDlg).addEventListener("click", () => camDlg.close());
+  (0, shared.$)('[data-cam="shoot"]', camDlg).addEventListener("click", () => {
     if (!camVideo.videoWidth) return; // no picture yet
     const c = document.createElement("canvas");
     c.width = camVideo.videoWidth; c.height = camVideo.videoHeight;
@@ -13515,13 +13377,13 @@
     }
   }
   function bindFiles(form, selectDraft, visibleFiles, onDraw, saveFiles = () => {}) {
-    const box = $(".files", form), picker = $('input[type="file"]', form);
+    const box = (0, shared.$)(".files", form), picker = (0, shared.$)('input[type="file"]', form);
     const draw = () => {
       const files = visibleFiles();
       box.hidden = !files.length;
-      box.innerHTML = files.map((f, i) => `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${esc(f.err || f.path || "上传中…")}">
-        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${esc("预览 " + f.name)}" title="预览"><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
-        <span class="fn">${esc(f.name)}</span><span class="fs">${f.err ? "失败" : f.path ? fmtSize(f.size) : "上传中"}</span>
+      box.innerHTML = files.map((f, i) => `<span class="file ${f.err ? "err" : f.path ? "" : "busy"}" title="${(0, shared.esc)(f.err || f.path || "上传中…")}">
+        ${f.thumb ? `<button type="button" class="fthumb" data-view="${i}" aria-label="${(0, shared.esc)("预览 " + f.name)}" title="预览"><img src="${f.thumb}" alt=""></button>` : `<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>`}
+        <span class="fn">${(0, shared.esc)(f.name)}</span><span class="fs">${f.err ? "失败" : f.path ? fmtSize(f.size) : "上传中"}</span>
         ${f.err ? `<button type="button" data-retry="${i}" title="重新上传">${RETRY_SVG}</button>` : ""}<button type="button" data-rm="${i}" title="移除">×</button></span>`).join("");
       onDraw?.(files);
     };
@@ -13624,11 +13486,11 @@
       });
     };
     bindPicker(picker);
-    $(".attach", form).addEventListener("click", (e) => {
+    (0, shared.$)(".attach", form).addEventListener("click", (e) => {
       const draft = selectDraft();
       openAttach(e.currentTarget, {
         // The native file input opens a phone camera, the page handles desktops.
-        camera: () => touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => toast("打不开摄像头：" + err.message, "attn")),
+        camera: () => shared.touchMQ.matches ? pick(camera, draft) : takePhoto().then((f) => f && add([f], draft), (err) => toast("打不开摄像头：" + err.message, "attn")),
         photos: () => pick(photos, draft),
         files: () => pickFiles(draft),
       });
@@ -13680,7 +13542,7 @@
       saveFiles(draft);
       draw();
     });
-    const ta = $("textarea", form);
+    const ta = (0, shared.$)("textarea", form);
     ta.addEventListener("paste", (e) => {
       const files = [...(e.clipboardData?.files || [])];
       if (files.length) { e.preventDefault(); add(files, selectDraft()); }
@@ -13736,8 +13598,8 @@
   function userBody(text) {
     // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
     const links = [];
-    const escaped = replaceBareLinks(esc(text), (html) => `<!--${links.push(html) - 1}-->`, true);
-    const files = escaped.replace(FILE_RE, (_, pre, p) => `${pre}<a ${fileLinkAttrs(unesc(p), p, "打开这个文件")}>${p}</a>`);
+    const escaped = (0, shared.replaceBareLinks)((0, shared.esc)(text), (html) => `<!--${links.push(html) - 1}-->`, true);
+    const files = escaped.replace(FILE_RE, (_, pre, p) => `${pre}<a ${fileLinkAttrs((0, shared.unesc)(p), p, "打开这个文件")}>${p}</a>`);
     return withImages(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
   }
   // A user message's attachments: images as thumbnails, other files by name
@@ -13750,7 +13612,7 @@
       quote = quoteLine({ who: qm[1], text: qm[2] });
       t = t.slice(qm[0].length);
     }
-    const file = fileQuotes.renderSent(t);
+    const file = shared.fileQuotes.renderSent(t);
     t = file.text;
     quote += file.html;
     const i = t.lastIndexOf("附件：\n");
@@ -13760,7 +13622,7 @@
     const name = (p) => p.split("/").pop().replace(/^[0-9a-f]{6}-/, "");
     return quote + userBody(t.slice(0, i).trimEnd())
       + (imgs.length ? `<span class="thumbs">${imgs.map(thumbBtn).join("")}</span>` : "")
-      + (rest.length ? `<span class="att">${rest.map((p) => `<a ${fileLinkAttrs(p, esc(p), esc(p))}>📎 ${esc(name(p))}</a>`).join("")}</span>` : "");
+      + (rest.length ? `<span class="att">${rest.map((p) => `<a ${fileLinkAttrs(p, (0, shared.esc)(p), (0, shared.esc)(p))}>📎 ${(0, shared.esc)(name(p))}</a>`).join("")}</span>` : "");
   }
 
   const draftStorage = collieShareStorage;
@@ -13774,10 +13636,10 @@
     for (const name of Object.keys(localStorage)) {
       if (!name.startsWith(prefix)) continue;
       const oldKey = name.slice(prefix.length), key = draftStorage.draftKey(...JSON.parse(oldKey));
-      const saved = store.get("draft." + oldKey);
+      const saved = shared.store.get("draft." + oldKey);
       const empty = draftStorage.emptyDraft();
       if (saved && !await draftStorage.writeDraft(key, session, empty, { ...empty, ...saved }, false, true)) return;
-      store.del("draft." + oldKey);
+      shared.store.del("draft." + oldKey);
     }
   }
   const legacyDrafts = migrateDraftText().catch((err) => console.warn("migrating local drafts:", err));
@@ -13792,10 +13654,10 @@
   });
   function scheduleDraftPrune(key) {
     if (key) justSavedDrafts.add(key);
-    if (draftPruneTimer || document.hidden || $("#app").hidden || !localShareStateReady) return;
+    if (draftPruneTimer || document.hidden || (0, shared.$)("#app").hidden || !localShareStateReady) return;
     draftPruneTimer = setTimeout(async () => {
       draftPruneTimer = null;
-      if ($("#app").hidden) return;
+      if ((0, shared.$)("#app").hidden) return;
       try {
         await legacyDrafts;
         const protectedKeys = new Set(justSavedDrafts);
@@ -13812,7 +13674,7 @@
         if (!removed.length) return;
         await syncDraftIndex();
         sharePicker.refresh();
-        notifyDraftChange("", true);
+        (0, shared.notifyDraftChange)("", true);
       } catch (err) { console.warn("clearing expired drafts:", err); }
     }, 250);
   }
@@ -13887,7 +13749,7 @@
         } else draftIndex.delete(draft.key);
         if (draft.version === version && !draft.pending) apply(draft, record, false);
         else if (draft.pending) draft.needsSync = true;
-        notifyDraftChange(draft.key);
+        (0, shared.notifyDraftChange)(draft.key);
         if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
       }).catch((err) => console.warn("saving draft:", err));
       return draft.writing;
@@ -13929,7 +13791,7 @@
       return active;
     };
     const fileBox = machine && bindFiles(form, selectDraft, () => active.files, null, save);
-    onDraftChange(({ key, indexOnly }) => {
+    (0, shared.onDraftChange)(({ key, indexOnly }) => {
       if (indexOnly) return;
       if (key == null) {
         for (const draft of drafts.values()) {
@@ -13943,7 +13805,7 @@
       const draft = drafts.get(key);
       if (draft) draft.loading = reload(draft);
     });
-    const quoteBox = fileQuotes.bindDraft(form, input, selectDraft, {
+    const quoteBox = shared.fileQuotes.bindDraft(form, input, selectDraft, {
       name: () => describeFeedback(feedbackContext(form))?.name || "当前会话",
       changed: drawFeedback, save, toast, open: (q) => openFile(q.path, false, { machine: q.machine, origin: feedbackContext(form) }),
     });
@@ -13998,15 +13860,15 @@
       (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
     if (slashOf) input._slashPrefetch = bindSlash(input, slashOf);
     input.addEventListener("input", () => { form._saveDraft(); grow(input); });
-    const hint = () => { input.enterKeyHint = touchMQ.matches ? "enter" : "send"; };
-    hint(); touchMQ.addEventListener("change", hint);
+    const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
+    hint(); shared.touchMQ.addEventListener("change", hint);
     input.addEventListener("keydown", (e) => {
       if (isSendKey(e)) { e.preventDefault(); form.requestSubmit(); }
     });
     // Show the message at once, then wait for earlier sends to this destination
     // and for these files. Only the same draft can take a failed message back.
     const queue = (owner, text, files, restore, quotes = []) => {
-      const message = fileQuotes.format(quotes, text);
+      const message = shared.fileQuotes.format(quotes, text);
       const ready = owner.last.then(() => withFiles(fileBox, files, message, owner));
       const shown = withLocalFiles(message, files);
       const deliver = async () => {
@@ -14079,7 +13941,7 @@
     });
   }
 
-  bindComposer($("#composer"), $("#input"), async (draft, ready, owner) => {
+  bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner) => {
     const id = current;
     if (!id) throw new Error("没有选中会话");
     const re = owner?.reply;
@@ -14097,7 +13959,7 @@
     } catch (err) {
       if (re) {
         owner.reply ||= re;
-        if ($("#composer")._selectDraft?.() === owner) drawPaneReply(owner);
+        if ((0, shared.$)("#composer")._selectDraft?.() === owner) drawPaneReply(owner);
       }
       throw err;
     }
@@ -14109,13 +13971,13 @@
   // ───────────────────────────── menus
   document.addEventListener("click", (e) => {
     const opener = e.target.closest("[data-menu]");
-    $$(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
-    if (opener) { const m = $("#" + opener.dataset.menu); m.hidden = !m.hidden; }
+    (0, shared.$$)(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
+    if (opener) { const m = (0, shared.$)("#" + opener.dataset.menu); m.hidden = !m.hidden; }
   });
 
-  const routerPicker = $("#router-picker");
-  const routerPickerForm = $("#router-picker-form");
-  const routerPickerGo = $("#router-picker-go");
+  const routerPicker = (0, shared.$)("#router-picker");
+  const routerPickerForm = (0, shared.$)("#router-picker-form");
+  const routerPickerGo = (0, shared.$)("#router-picker-go");
   let routerPickerSubmitting = false;
   let routerPickerOpener;
   routerPicker.addEventListener("close", () => {
@@ -14127,7 +13989,7 @@
     const device = state.machines?.find((m) => m.id === machine);
     for (const option of select.options) {
       const note = device && !machineUp(device) ? "电脑离线"
-        : Array.isArray(device?.agents) && !device.agents.includes(shortKind(option.value)) ? "未安装" : "";
+        : Array.isArray(device?.agents) && !device.agents.includes((0, shared.shortKind)(option.value)) ? "未安装" : "";
       option.disabled = !!note;
       option.dataset.sub = note;
     }
@@ -14150,7 +14012,7 @@
   }
 
   function routerPickerSame(router, selected) {
-    return router.alive && shortKind(selected.kind) === shortKind(router.kind)
+    return router.alive && (0, shared.shortKind)(selected.kind) === (0, shared.shortKind)(router.kind)
       && selected.machine === (router.machine || "") && selected.alias === (router.alias || "")
       && selected.model === (router.launch_model || "") && selected.effort === (router.launch_effort || "");
   }
@@ -14164,22 +14026,22 @@
   async function openRouterPicker(opener) {
     if (routerPicker.open || routerPickerSubmitting) return;
     const mode = opener.dataset.routerPicker;
-    routerPickerOpener = mode === "switch" ? $('[data-menu="collie-menu"]') : opener;
+    routerPickerOpener = mode === "switch" ? (0, shared.$)('[data-menu="collie-menu"]') : opener;
     const router = sup.router || {};
     const currentMachine = router.machine || "";
-    const currentKind = aliasKind(shortKind(router.kind || "claude"));
+    const currentKind = aliasKind((0, shared.shortKind)(router.kind || "claude"));
     const title = mode === "recovery" ? "换 Agent 重试" : mode === "start" ? "选择 Agent 启动" : "切换 Agent";
-    $("#router-picker-title").textContent = title;
+    (0, shared.$)("#router-picker-title").textContent = title;
     const note = !router.alive ? "Collie 会按所选选项启动，并读取已有的记忆。"
       : mode === "recovery" && router.problem ? "Collie 会同步已有记忆，再按所选选项开启新会话。旧对话仍可翻看。"
       : "当前会话先写入记忆，再按所选选项开启新会话。旧对话仍可翻看。";
-    $("#router-picker-note").textContent = note + (router.alive && router.pending
+    (0, shared.$)("#router-picker-note").textContent = note + (router.alive && router.pending
       ? " 有已保存的设置尚未生效，请点「重启后生效」或选择不同的配置。" : "");
-    $("#router-picker-fields").innerHTML = `
+    (0, shared.$)("#router-picker-fields").innerHTML = `
       ${agentKindHTML("router", currentKind, "Collie 自己用的 agent")}
       ${modelPick("router", router.launch_model, router.launch_effort, router.alias)}
-      ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${esc(currentMachine)}">`}`;
-    $$("#router-picker-fields select").forEach(enhance);
+      ${many(currentMachine) ? routerMachineField(currentMachine) : `<input type="hidden" name="router_machine" value="${(0, shared.esc)(currentMachine)}">`}`;
+    (0, shared.$$)("#router-picker-fields select").forEach(enhance);
     const kind = routerPickerForm.elements.router_kind;
     let loading = true;
     const selectionChanged = () => {
@@ -14191,7 +14053,7 @@
     };
     routerPickerForm.onchange = selectionChanged;
     selectionChanged();
-    const error = $("#router-picker-error");
+    const error = (0, shared.$)("#router-picker-error");
     const showError = (message) => { error.textContent = message; error.hidden = !message; };
     showError("");
     routerPicker.showModal();
@@ -14219,7 +14081,7 @@
       routerPicker.close();
       toast(result.handover ? "已请求交接，完成后切换" : "正在启动 Collie");
     } catch (err) {
-      const error = $("#router-picker-error");
+      const error = (0, shared.$)("#router-picker-error");
       error.hidden = false;
       error.textContent = err.message;
     } finally {
@@ -14232,7 +14094,7 @@
     if (e.target.closest("[data-router-devices]")) location.hash = "#/devices";
     if (e.target.closest("[data-router-settings]")) {
       autoTab = "settings";
-      store.set("autoTab", autoTab);
+      shared.store.set("autoTab", autoTab);
       location.hash = "#/auto";
     }
     const opener = e.target.closest("[data-router-picker]");
@@ -14254,7 +14116,7 @@
         if (!(await ask({ title: `关闭工作区「${v.workspace_label || v.workspace_id}」？`, text: "里面的进程会被结束。", ok: "关闭", warn: true }))) return;
         await api(`/api/workspaces/${encodeURIComponent(v.workspace_id)}/close`, { method: "POST", body: {} });
         state = { ...state, agents: state.agents.filter((a) => a.workspace_id !== v.workspace_id), shells: state.shells.filter((a) => a.workspace_id !== v.workspace_id) };
-        if (store.get("last") === location.hash) store.set("last", "#/collie");
+        if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
         goBack(true);
       }
       if (act === "router-open") {
@@ -14284,27 +14146,27 @@
   });
 
   // ───────────────────────────── launcher
-  const sheet = $("#launch");
-  const cwdInput = $("#l-cwd");
-  const nameInput = $("#l-name");
+  const sheet = (0, shared.$)("#launch");
+  const cwdInput = (0, shared.$)("#l-cwd");
+  const nameInput = (0, shared.$)("#l-name");
   let nameTouched = false;
 
   let launchModels, launchInfo, launchKey, launchOpen = 0, launchEdit = 0;
   let pickMachine = "";
-  const launchKind = () => $("input[name=kind]:checked")?.value;
+  const launchKind = () => (0, shared.$)("input[name=kind]:checked")?.value;
 
   function suggestName() {
     if (!nameTouched) nameInput.value = "";
     // A terminal needs only a computer and a folder.
     const shell = launchKind() === "shell";
-    $$("#launch .agent-only").forEach((f) => f.hidden = shell);
-    if (!$("#launch-go").disabled) $("#launch-go").textContent = shell ? "打开" : "启动";
+    (0, shared.$$)("#launch .agent-only").forEach((f) => f.hidden = shell);
+    if (!(0, shared.$)("#launch-go").disabled) (0, shared.$)("#launch-go").textContent = shell ? "打开" : "启动";
     if (!shell) refreshLaunchModels();
   }
   // Model and effort for a new agent: "" leaves it to that computer's settings.
   function refreshLaunchModels(useAliasEffort = false, refresh = false) {
     const kind = launchKind(), machine = pickMachine, key = kind + "@" + machine;
-    const mSel = $("#l-model"), eSel = $("#l-effort"), aSel = $("#l-alias");
+    const mSel = (0, shared.$)("#l-model"), eSel = (0, shared.$)("#l-effort"), aSel = (0, shared.$)("#l-alias");
     if (launchKey !== key) {
       launchKey = key;
       launchInfo = null;
@@ -14335,8 +14197,8 @@
         return;
       }
       const model = mSel.value, def = info.default ? modelName(info.default) : "";
-      mSel._html = mSel.innerHTML = `<option value="" data-short="默认模型" data-sub="${esc(info.default ? "现在是 " + info.default : "agent 自己的设置")}">默认${def ? "（" + esc(def) + "）" : ""}</option>` +
-        (info.models || []).map((m) => `<option value="${esc(m.id)}" data-sub="${esc(modelName(m.id) !== m.id ? m.id : "")}">${esc(modelName(m.id))}</option>`).join("");
+      mSel._html = mSel.innerHTML = `<option value="" data-short="默认模型" data-sub="${(0, shared.esc)(info.default ? "现在是 " + info.default : "agent 自己的设置")}">默认${def ? "（" + (0, shared.esc)(def) + "）" : ""}</option>` +
+        (info.models || []).map((m) => `<option value="${(0, shared.esc)(m.id)}" data-sub="${(0, shared.esc)(modelName(m.id) !== m.id ? m.id : "")}">${(0, shared.esc)(modelName(m.id))}</option>`).join("");
       mSel.value = (info.models || []).some((m) => m.id === model) ? model : "";
       fillLaunchEfforts(info, effort);
       syncPick(mSel);
@@ -14344,28 +14206,28 @@
     launchModels = ready;
     return ready;
   }
-  $("#l-alias").addEventListener("change", () => refreshLaunchModels(true));
-  function fillLaunchEfforts(info, want, model = $("#l-model").value) {
-    const eSel = $("#l-effort");
+  (0, shared.$)("#l-alias").addEventListener("change", () => refreshLaunchModels(true));
+  function fillLaunchEfforts(info, want, model = (0, shared.$)("#l-model").value) {
+    const eSel = (0, shared.$)("#l-effort");
     const cur = (info.models || []).find((m) => m.id === model);
     const effs = effortsOf(info, cur);
     const defE = info.default_effort || "";
-    eSel.innerHTML = `<option value="" data-short="思考 · ${esc(EFFORT_LABEL[defE] || defE || "默认")}">默认（${esc(EFFORT_LABEL[defE] || defE || "agent 自己定")}）</option>` +
-      effs.map((e) => `<option value="${esc(e)}" data-short="思考 · ${esc(EFFORT_LABEL[e] || e)}">${esc(EFFORT_LABEL[e] || e)}</option>`).join("");
+    eSel.innerHTML = `<option value="" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "默认")}">默认（${(0, shared.esc)(EFFORT_LABEL[defE] || defE || "agent 自己定")}）</option>` +
+      effs.map((e) => `<option value="${(0, shared.esc)(e)}" data-short="思考 · ${(0, shared.esc)(EFFORT_LABEL[e] || e)}">${(0, shared.esc)(EFFORT_LABEL[e] || e)}</option>`).join("");
     eSel.value = effs.includes(want) ? want : "";
     eSel.hidden = effs.length === 0;
     syncPick(eSel);
   }
-  $("#l-model").addEventListener("change", () => {
-    if (launchInfo) fillLaunchEfforts(launchInfo, $("#l-effort").value);
+  (0, shared.$)("#l-model").addEventListener("change", () => {
+    if (launchInfo) fillLaunchEfforts(launchInfo, (0, shared.$)("#l-effort").value);
   });
   const recentKey = (machine = pickMachine) => "recentDirs" + (machine ? ":" + machine : "");
   // Other hubs' computers too: a session can be started there by hand.
   function renderMachinePick() {
     const ms = machineChoices(undefined, true);
-    $("#l-machine-field").hidden = ms.length < 2;
+    (0, shared.$)("#l-machine-field").hidden = ms.length < 2;
     if (!ms.some((m) => m.id === pickMachine)) pickMachine = ms[0]?.id || "";
-    const sel = $("#l-machine"), html = machineOptions(ms, pickMachine);
+    const sel = (0, shared.$)("#l-machine"), html = machineOptions(ms, pickMachine);
     if (sel._html !== html) { sel._html = html; sel.innerHTML = html; }
     sel.value = pickMachine;
     syncPick(sel);
@@ -14374,51 +14236,51 @@
   // Agents the chosen computer doesn't have can't be picked.
   function markKinds() {
     const have = (state.machines || []).find((m) => m.id === pickMachine)?.agents;
-    for (const r of $$("input[name=kind]")) {
-      const k = shortKind(r.value);
+    for (const r of (0, shared.$$)("input[name=kind]")) {
+      const k = (0, shared.shortKind)(r.value);
       const card = r.closest(".kind-card"), small = card.querySelector("small");
       small.dataset.cmd ||= small.textContent;
-      const missing = Array.isArray(have) && k in AGENT_LABEL && !have.includes(k);
+      const missing = Array.isArray(have) && k in shared.AGENT_LABEL && !have.includes(k);
       r.disabled = missing;
       card.classList.toggle("missing", missing);
-      card.title = missing ? "这台电脑上没装 " + AGENT_LABEL[k] : "";
+      card.title = missing ? "这台电脑上没装 " + shared.AGENT_LABEL[k] : "";
       small.textContent = missing ? "没装" : small.dataset.cmd;
     }
-    if ($("input[name=kind]:checked")?.disabled) {
-      const first = $$("input[name=kind]").find((r) => !r.disabled);
+    if ((0, shared.$)("input[name=kind]:checked")?.disabled) {
+      const first = (0, shared.$$)("input[name=kind]").find((r) => !r.disabled);
       if (first) { first.checked = true; first.dispatchEvent(new Event("change")); }
     }
   }
   function resetDir() {
-    const recent = store.get(recentKey(), []);
+    const recent = shared.store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
-    $("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${esc(d)}">${esc(d)}</button>`).join("");
+    (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
     browse(cwdInput.value);
   }
-  $("#l-machine").addEventListener("change", (e) => {
+  (0, shared.$)("#l-machine").addEventListener("change", (e) => {
     pickMachine = e.target.value;
-    store.set("machine", pickMachine);
+    shared.store.set("machine", pickMachine);
     renderMachinePick();
-    $("#dirs").innerHTML = "";
+    (0, shared.$)("#dirs").innerHTML = "";
     resetDir();
     suggestName();
   });
   function openLauncher({ machine, prompt = "" } = {}) {
     launchOpen++;
     nameTouched = false;
-    $("#launch-error").textContent = "";
-    $("#l-prompt").value = prompt;
+    (0, shared.$)("#launch-error").textContent = "";
+    (0, shared.$)("#l-prompt").value = prompt;
     // The computer picked here last; never picked: the one work goes to by default.
-    pickMachine = machine ?? store.get("machine", null) ?? targetDefault?.machine ?? "";
+    pickMachine = machine ?? shared.store.get("machine", null) ?? targetDefault?.machine ?? "";
     renderMachinePick();
-    const recent = store.get(recentKey(), []);
+    const recent = shared.store.get(recentKey(), []);
     cwdInput.value = recent[0] || "~";
-    $("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${esc(d)}">${esc(d)}</button>`).join("");
-    const radio = $(`input[name=kind][value="${store.get("kind", "claude")}"]`);
+    (0, shared.$)("#recent").innerHTML = recent.slice(0, 6).map((d) => `<button type="button" data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</button>`).join("");
+    const radio = (0, shared.$)(`input[name=kind][value="${shared.store.get("kind", "claude")}"]`);
     if (radio && !radio.disabled) radio.checked = true;
     markKinds();
-    if (prompt && $("input[name=kind]:checked")?.value === "shell") {
-      const agent = $$("input[name=kind]").find((input) => input.value !== "shell" && !input.disabled);
+    if (prompt && (0, shared.$)("input[name=kind]:checked")?.value === "shell") {
+      const agent = (0, shared.$$)("input[name=kind]").find((input) => input.value !== "shell" && !input.disabled);
       if (agent) agent.checked = true;
     }
     suggestName();
@@ -14426,61 +14288,61 @@
     sheet.showModal();
     if (prefs.notify() && "Notification" in window && Notification.permission === "default") Notification.requestPermission();
   }
-  $("#new-btn").addEventListener("click", () => openLauncher());
-  $$("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
+  (0, shared.$)("#new-btn").addEventListener("click", () => openLauncher());
+  (0, shared.$$)("input[name=kind]").forEach((r) => r.addEventListener("change", suggestName));
   nameInput.addEventListener("input", () => { nameTouched = true; });
-  $("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) { cwdInput.value = d; browse(d); } });
+  (0, shared.$)("#recent").addEventListener("click", (e) => { const d = e.target.closest("button")?.dataset.d; if (d) { cwdInput.value = d; browse(d); } });
 
   let browseTimer, browseSeq = 0;
   async function browse(p) {
     const seq = ++browseSeq;
     try {
       const r = await api("/api/dirs?path=" + encodeURIComponent(p) + (pickMachine ? "&machine=" + encodeURIComponent(pickMachine) : ""));
-      if (seq === browseSeq && p === cwdInput.value) $("#dirs").innerHTML = r.dirs.map((d) => `<li data-d="${esc(d)}">${esc(d)}</li>`).join("");
-    } catch { if (seq === browseSeq) $("#dirs").innerHTML = ""; }
+      if (seq === browseSeq && p === cwdInput.value) (0, shared.$)("#dirs").innerHTML = r.dirs.map((d) => `<li data-d="${(0, shared.esc)(d)}">${(0, shared.esc)(d)}</li>`).join("");
+    } catch { if (seq === browseSeq) (0, shared.$)("#dirs").innerHTML = ""; }
   }
   cwdInput.addEventListener("input", () => { clearTimeout(browseTimer); browseTimer = setTimeout(() => browse(cwdInput.value), 250); });
-  $("#dirs").addEventListener("click", (e) => {
+  (0, shared.$)("#dirs").addEventListener("click", (e) => {
     const d = e.target.closest("li")?.dataset.d;
     if (!d) return;
     cwdInput.value = (cwdInput.value.replace(/\/+$/, "") || "~") + "/" + d;
     browse(cwdInput.value);
   });
-  $("#dir-up").addEventListener("click", () => {
+  (0, shared.$)("#dir-up").addEventListener("click", () => {
     const v = cwdInput.value.replace(/\/+$/, "");
     const up = v.includes("/") ? v.slice(0, v.lastIndexOf("/")) || "/" : "~";
     cwdInput.value = up;
     browse(up);
   });
-  $("#launch-form").addEventListener("change", () => launchEdit++);
-  $("#launch-form").addEventListener("submit", async (e) => {
+  (0, shared.$)("#launch-form").addEventListener("change", () => launchEdit++);
+  (0, shared.$)("#launch-form").addEventListener("submit", async (e) => {
     if (e.submitter?.value !== "go") return;
     e.preventDefault();
     const kind = launchKind(), machine = pickMachine, shell = kind === "shell";
     const body = { kind, cwd: cwdInput.value.trim(), machine, require_cwd: true };
     const opening = launchOpen, edit = launchEdit;
-    const go = $("#launch-go");
+    const go = (0, shared.$)("#launch-go");
     if (go.disabled) return;
     go.disabled = true; go.textContent = shell ? "打开中…" : "启动中…";
-    $("#launch-error").textContent = "";
+    (0, shared.$)("#launch-error").textContent = "";
     try {
       if (!shell) {
-        const alias = $("#l-alias").value;
-        const model = $("#l-model").value, effort = $("#l-effort").value;
-        Object.assign(body, { name: nameInput.value.trim(), prompt: $("#l-prompt").value, model: "", effort: "", alias: "" });
+        const alias = (0, shared.$)("#l-alias").value;
+        const model = (0, shared.$)("#l-model").value, effort = (0, shared.$)("#l-effort").value;
+        Object.assign(body, { name: nameInput.value.trim(), prompt: (0, shared.$)("#l-prompt").value, model: "", effort: "", alias: "" });
         if (alias || model || effort) {
           const ready = launchInfo?.error ? refreshLaunchModels(false, true) : launchModels;
           await ready;
           if (!sheet.open || opening !== launchOpen) return;
           if (edit !== launchEdit || ready !== launchModels || machine !== pickMachine || kind !== launchKind() ||
-              body.cwd !== cwdInput.value.trim() || body.name !== nameInput.value.trim() || body.prompt !== $("#l-prompt").value) {
+              body.cwd !== cwdInput.value.trim() || body.name !== nameInput.value.trim() || body.prompt !== (0, shared.$)("#l-prompt").value) {
             throw new Error("启动选项已更改，请确认后重新启动");
           }
           if (launchInfo.error) throw new Error("无法核对这台电脑的模型和档位，请重试：" + launchInfo.error.message);
-          if (alias !== $("#l-alias").value || !alias && (model !== $("#l-model").value || effort !== $("#l-effort").value)) {
+          if (alias !== (0, shared.$)("#l-alias").value || !alias && (model !== (0, shared.$)("#l-model").value || effort !== (0, shared.$)("#l-effort").value)) {
             throw new Error("所选模型或档位在这台电脑上不可用，请重新选择");
           }
-          Object.assign(body, { model: $("#l-model").value, effort: $("#l-effort").value, alias });
+          Object.assign(body, { model: (0, shared.$)("#l-model").value, effort: (0, shared.$)("#l-effort").value, alias });
         }
       }
       const hub = hubOf(machine);
@@ -14488,16 +14350,16 @@
       const r = await api(checkedHub ? "/api/agents/launch" : "/api/agents", {
         body, hub: hub || false, missingRouteMessage: checkedHub ? "目标 Collie 需要更新后才能核对启动目录" : "",
       });
-      store.set("kind", body.kind);
+      shared.store.set("kind", body.kind);
       if (body.cwd) {
         const key = recentKey(machine);
-        store.set(key, [body.cwd, ...store.get(key, []).filter((d) => d !== body.cwd)].slice(0, 8));
+        shared.store.set(key, [body.cwd, ...shared.store.get(key, []).filter((d) => d !== body.cwd)].slice(0, 8));
       }
       sheet.close();
       if (r.warning) toast(r.warning, "attn");
       location.hash = "#/p/" + encodeURIComponent(r.pane_id);
     } catch (err) {
-      const error = $("#launch-error");
+      const error = (0, shared.$)("#launch-error");
       error.textContent = err.message;
       error.scrollIntoView({ block: "nearest" });
     } finally { go.disabled = false; go.textContent = launchKind() === "shell" ? "打开" : "启动"; }
@@ -14522,7 +14384,7 @@
       if (f?.closest?.(".auto-body")) requestAnimationFrame(() => f.scrollIntoView({ block: "nearest" }));
     }
     document.documentElement.classList.toggle("kb-open", kb);
-    if ($("#toasts")?.childElementCount) syncToastPos();
+    if ((0, shared.$)("#toasts")?.childElementCount) syncToastPos();
     if (attachOpen) positionAttach();
   }
   window.visualViewport?.addEventListener("resize", setVH);
@@ -14540,15 +14402,15 @@
       if (was > 0 && r.height > 0 && r.height < was && (el._atBottom || el.scrollHeight - el.scrollTop - was <= AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
     }
   });
-  $$(".viewer, #log, #screen").forEach((el) => {
+  (0, shared.$$)(".viewer, #log, #screen").forEach((el) => {
     el._atBottom = true;
     el.addEventListener("scroll", () => { el._atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_PX; }, { passive: true });
     pinObs.observe(el);
   });
   const toastObs = new ResizeObserver(() => {
-    if ($("#toasts")?.childElementCount) syncToastPos();
+    if ((0, shared.$)("#toasts")?.childElementCount) syncToastPos();
   });
-  $$(".composer, .main, .side-foot").forEach((el) => toastObs.observe(el));
+  (0, shared.$$)(".composer, .main, .side-foot").forEach((el) => toastObs.observe(el));
 
   // ───────────────────────────── boot
   function stripLarkJumpParams() {
@@ -14571,18 +14433,18 @@
   // Bump SNAP_VERSION when what saveSnap stores changes shape.
   const SNAP_KEY = "snap", SNAP_VERSION = 1, SNAP_ENTRIES = 80;
   function saveSnap() {
-    if (!booted || $("#app").hidden || localState === initialPaneState) return;
+    if (!booted || (0, shared.$)("#app").hidden || localState === initialPaneState) return;
     const entries = sup.entries.slice(-SNAP_ENTRIES);
-    store.set(SNAP_KEY, { v: SNAP_VERSION,
+    shared.store.set(SNAP_KEY, { v: SNAP_VERSION,
       sup: { ...sup, read: superRead.read, entries, earlier: sup.earlier || entries.length < sup.entries.length },
       local: localState, remote: [...remote].map(([k, r]) => [k, r.state]), ext, hist, marks, auto: autoData });
   }
   function loadSnap() {
-    const v = store.get(SNAP_KEY, null);
+    const v = shared.store.get(SNAP_KEY, null);
     if (v?.v !== SNAP_VERSION) return false;
     sup = normSup(v.sup);
     superRead.receive(sup.read);
-    $("#nav-wb").hidden = !wbOn();
+    (0, shared.$)("#nav-wb").hidden = !wbOn();
     for (const [k, st] of v.remote || []) remote.set(k, { state: st });
     setLocalState(v.local);
     ext = v.ext || []; hist = v.hist || []; marks = v.marks || {}; autoData = v.auto || {};
@@ -14591,18 +14453,18 @@
     return true;
   }
   async function dropSnap(all) {
-    store.del(SNAP_KEY);
+    shared.store.del(SNAP_KEY);
     olderPrefetch.cancel();
     inboxOlderPrefetch.cancel();
     devSeq++;
     lastDevices = deviceListRequest = browserCodeRequest = null;
     browserCodeError = false;
     pairing = { browser: null, machine: null };
-    if (workbenchInbox() && !$("#wb-messages").hidden) {
+    if (workbenchInbox() && !(0, shared.$)("#wb-messages").hidden) {
       closeInboxConv(true, false);
       closeWorkbenchInbox();
-      $("#wb-messages-overview").replaceChildren();
-      $("#wb-messages-overview")._markup = "";
+      (0, shared.$)("#wb-messages-overview").replaceChildren();
+      (0, shared.$)("#wb-messages-overview")._markup = "";
     }
     workbench.reset();
     inboxDetails.clear();
@@ -14616,8 +14478,8 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) saveSnap(); });
   addEventListener("pagehide", saveSnap);
   function showApp() {
-    $("#login").hidden = true;
-    $("#app").hidden = false;
+    (0, shared.$)("#login").hidden = true;
+    (0, shared.$)("#app").hidden = false;
     applySendShortcut();
     applyMode();
     booted = false;
@@ -14627,7 +14489,7 @@
     // gets the session list underneath, so the system back gesture lands
     // there instead of leaving the app.
     const deep = location.hash;
-    if (narrow() && typeof history.state?.collieIdx !== "number" && deep.length > 2) {
+    if ((0, shared.narrow)() && typeof history.state?.collieIdx !== "number" && deep.length > 2) {
       history.replaceState({ collieIdx: 0 }, "", "#/");
       navTrail.clear();
       navTrail.set(0, "#/");
@@ -14643,24 +14505,24 @@
   // The installed app (index.html links the manifest; the demo doesn't).
   let swRegistered = false;
   function registerSW() {
-    if (swRegistered || !("serviceWorker" in navigator) || !isSecureContext || !$('link[rel="manifest"]')) return;
+    if (swRegistered || !("serviceWorker" in navigator) || !isSecureContext || !(0, shared.$)('link[rel="manifest"]')) return;
     swRegistered = true;
     // This page came from the old copy when a new release takes over.
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) offerReload(); });
+    navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) (0, shared.offerReload)(); });
     navigator.serviceWorker.register("/sw.js").catch((err) => console.warn("service worker:", err));
   }
 
   // Offline hosts stop returning their panes. Keep their last known rows in
   // the picker so a missing connection is visible and can explain itself.
-  let knownShareTargets = store.get("share-targets", []);
+  let knownShareTargets = shared.store.get("share-targets", []);
   const shareHostDown = (id) => {
     const m = (state.machines || []).find((x) => x.id === id);
     return m ? m.online === false || (m.local && state.ok === false)
       : hubSuffix(id) ? !remote.get(hubSuffix(id).slice(1))?.online : !id && state.ok === false;
   };
   function rememberShareTargets(rows) {
-    if ($("#app").hidden) return;
+    if ((0, shared.$)("#app").hidden) return;
     const external = new Map(ext.map((e) => [e.id, e]));
     const eligible = rows.filter((r) => r.kind && r.src !== "hist" &&
       (r.src === "pane" || external.get(r.id)?.can_send || shareHostDown(r.machine)));
@@ -14681,10 +14543,10 @@
     const combined = [...fresh, ...retained];
     if (JSON.stringify(combined) !== JSON.stringify(knownShareTargets)) {
       knownShareTargets = combined;
-      store.set("share-targets", combined);
+      shared.store.set("share-targets", combined);
     }
   }
-  const shareForm = (row) => $(row.src === "pane" ? "#composer" : "#x-composer");
+  const shareForm = (row) => (0, shared.$)(row.src === "pane" ? "#composer" : "#x-composer");
   const shareTargetLive = (row) => row.src === "ext" ? ext.some((e) => e.id === row.id && e.can_send) : !!find(row.id);
   const shareGroups = () => {
     const main = mainChatTarget();
@@ -14698,9 +14560,9 @@
       (row.src === "ext" ? sendable : panes).has(row.id));
     const groups = sideGroups(targets, "all").map((g) => ({
       ...g, rows: g.rows.map((r) => {
-        const computer = machineName(r.machine), kind = KIND_LABEL[r.kind] || r.kind;
+        const computer = machineName(r.machine), kind = shared.KIND_LABEL[r.kind] || r.kind;
         const home = (state.machines || []).find((m) => m.id === r.machine)?.home;
-        const displayDir = home && r.cwd?.startsWith(home + "/") ? "~" + r.cwd.slice(home.length) : tilde(r.cwd);
+        const displayDir = home && r.cwd?.startsWith(home + "/") ? "~" + r.cwd.slice(home.length) : (0, shared.tilde)(r.cwd);
         return {
           ...r, computer, kind, displayDir, project: g.label, offline: shareHostDown(r.machine),
           href: "#/" + (r.src === "pane" ? "p/" : "x/") + encodeURIComponent(r.id),
@@ -14719,27 +14581,27 @@
     if (row.src === "pane" && curMode() !== "chat") setMode("chat");
     const { form, node } = row.src === "collie" ? mainChatTarget() : { form: shareForm(row), node: row.machine };
     const merged = await form._appendShare(text, files, node);
-    const box = $(".cbox", form);
+    const box = (0, shared.$)(".cbox", form);
     box.classList.add("sh-merged");
-    if (files.length) $$(".files .file", form).slice(-files.length).forEach((f) => f.classList.add("sh-new"));
+    if (files.length) (0, shared.$$)(".files .file", form).slice(-files.length).forEach((f) => f.classList.add("sh-new"));
     setTimeout(() => box.classList.remove("sh-merged"), 1600);
     return merged;
   };
   function shareRowHTML(row, { selected, unavailable, same, nameHTML, sub, end }) {
     const presentation = row.src === "collie"
-      ? { name: row.name, navIcon: $("#nav-collie .nav-ico").outerHTML }
-      : row.presentation || { name: row.name, owned: row.worker, glyph: sessionGlyph(shortKind(row.kind), row.surface) };
-    const attrs = ` data-share-target="${esc(row.href)}" aria-pressed="${selected}"${unavailable ? ' aria-disabled="true"' : ""}${same ? " data-same-name" : ""}`;
+      ? { name: row.name, navIcon: (0, shared.$)("#nav-collie .nav-ico").outerHTML }
+      : row.presentation || { name: row.name, owned: row.worker, glyph: (0, shared.sessionGlyph)((0, shared.shortKind)(row.kind), row.surface) };
+    const attrs = ` data-share-target="${(0, shared.esc)(row.href)}" aria-pressed="${selected}"${unavailable ? ' aria-disabled="true"' : ""}${same ? " data-same-name" : ""}`;
     return sessionRowHTML(presentation, { attrs, active: selected, nameHTML, sub, end });
   }
   const sharePicker = collieShare.createPicker({
-    dialog: $("#share-sheet"), esc, ico, fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: sessionGroupTitle,
+    dialog: (0, shared.$)("#share-sheet"), esc:shared.esc, ico:shared.ico, fmtSize, groups: shareGroups, renderRow: shareRowHTML, groupTitle: sessionGroupTitle,
     defaultTarget: "#/collie",
-    recent: () => store.get("share-recent", store.get("last", "")),
-    openTarget: openShareTarget, toast, leave: () => { replaceHash(narrow() ? "#/" : "#/collie"); if (!$("#app").hidden) route(); },
+    recent: () => shared.store.get("share-recent", shared.store.get("last", "")),
+    openTarget: openShareTarget, toast, leave: () => { replaceHash((0, shared.narrow)() ? "#/" : "#/collie"); if (!(0, shared.$)("#app").hidden) route(); },
   });
 
-  onDraftChange(({ key }) => {
+  (0, shared.onDraftChange)(({ key }) => {
     if (key == null) {
       workbench.clearAnswers();
       draftsSignedOut = true;
@@ -14749,7 +14611,7 @@
       missingSince.clear();
       nextDraftPrune = Infinity;
       knownShareTargets = [];
-      $("#app").hidden = true;
+      (0, shared.$)("#app").hidden = true;
       sharePicker.clear();
       showLogin();
     } else syncDraftIndex().then(() => sharePicker.refresh());
@@ -14765,7 +14627,7 @@
     const t = q.get("t"), code = q.get("pair");
     if (t || code) {
       try { if (code) await pair(code); else await login(t); }
-      catch (err) { if (code) { $("#login-error").textContent = err.message; } }
+      catch (err) { if (code) { (0, shared.$)("#login-error").textContent = err.message; } }
       q.delete("t"); q.delete("pair");
       const rest = q.toString();
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
@@ -14783,7 +14645,7 @@
       if (signing !== signOutVersion || localState !== startingState) return;
       localShareStateReady = true;
       setLocalState(data);
-      if (!startupContentShown || $("#app").hidden) return;
+      if (!startupContentShown || (0, shared.$)("#app").hidden) return;
       renderSide();
       if (view === "pane") renderHead();
       if (view === "collie") renderSuper();
@@ -14825,7 +14687,7 @@
       showApp();
     }
     scheduleDraftPrune();
-    sharePicker.auth(ses.status === "fulfilled" || $("#login").hidden);
+    sharePicker.auth(ses.status === "fulfilled" || (0, shared.$)("#login").hidden);
     connect();
     loadExternal();
     fetchHeaderStatus();
@@ -14848,13 +14710,13 @@
   // only on a secure origin, which the LAN address is not.
   async function offerLocalApp() {
     const local = ["127.0.0.1", "localhost", "[::1]"].includes(location.hostname);
-    if (local || !matchMedia("(pointer: fine)").matches || store.get("local-app-off", false)) return;
+    if (local || !matchMedia("(pointer: fine)").matches || shared.store.get("local-app-off", false)) return;
     let r;
     try { r = await api("/api/local-app"); } catch { return; }
     if (!r.url) return;
-    $("#local-app").hidden = false;
-    $("#local-app-open").title = r.url;
-    $("#local-app-open").onclick = async (e) => {
+    (0, shared.$)("#local-app").hidden = false;
+    (0, shared.$)("#local-app-open").title = r.url;
+    (0, shared.$)("#local-app-open").onclick = async (e) => {
       e.preventDefault();
       try {
         // A one-time code signs the new address in, like scanning a QR code.
@@ -14862,7 +14724,8 @@
         location.href = `${r.url}/?pair=${encodeURIComponent(p.code)}${location.hash}`;
       } catch (err) { toast(err.message, "attn"); }
     };
-    $("#local-app-x").onclick = () => { store.set("local-app-off", true); $("#local-app").hidden = true; };
+    (0, shared.$)("#local-app-x").onclick = () => { shared.store.set("local-app-off", true); (0, shared.$)("#local-app").hidden = true; };
   }
   boot();
-})();
+});
+collieApp.start();

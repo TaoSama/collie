@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 // web/ext.js: extension list ordering and WeChat nickname/avatar settings.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -193,7 +194,7 @@ test("pinning old messages keeps the order in All, Unread, and Pinned", () => {
 });
 
 test("redrawing rows during search refreshes the pin and unread counts", () => {
-  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const app = readAppSource();
   const start = app.indexOf("  function drawInboxSearchRows(");
   const end = app.indexOf("  async function refreshInboxSearch(", start);
   const rows = {}, readAll = {}, count = {}, meta = {}, filters = { scrollLeft: 4 };
@@ -436,7 +437,7 @@ test("Feishu rich-text quotations align with the conversation bubble body", () =
 });
 
 test("inbox search keeps a tagged link in the query on the current hub", async () => {
-  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const app = readAppSource();
   const query = "搜索 #/p/test!other-hub";
   const requests = [];
   const context = vm.createContext({
@@ -467,7 +468,7 @@ test("inbox search keeps a tagged link in the query on the current hub", async (
 });
 
 test("an outstanding conversation search cannot update the GitHub inbox", async () => {
-  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const app = readAppSource();
   const start = app.indexOf("  async function refreshInboxSearch(");
   const end = app.indexOf("  function setInboxQuery(", start);
   let github = false;

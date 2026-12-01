@@ -1,9 +1,9 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const link = app.match(/^  const collieEntryLink = .*$/m)[0];
 const begin = app.indexOf("  async function boot()");
 const end = app.indexOf("  // On a computer", begin);

@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -95,7 +96,7 @@ test("Today keeps routine timers on the timeline and surfaces failures and decis
 });
 
 function loadWorkbenchActivity(globals) {
-  const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const source = readAppSource();
   const start = source.indexOf("  function workbenchActivity(");
   const end = source.indexOf("  function workbenchInboxAttention(", start);
   assert.ok(start >= 0 && end > start);

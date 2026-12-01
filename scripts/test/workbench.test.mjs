@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 // web/workbench.js: how the workbench orders its groups and modules, and
 // names new ones. node --test scripts/test/*.test.mjs
 import { test } from "node:test";
@@ -128,7 +129,7 @@ test("workbench home links delegate to goHome and keep modifier clicks native", 
 });
 
 test("returning from a workbench module pops its parent route or replaces the deep link", () => {
-  const src = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const src = readAppSource();
   const start = src.indexOf("const normHash =");
   const end = src.indexOf("function fallbackHash()");
   assert.ok(start > 0 && end > start, "expected routing helpers in web/app.js");

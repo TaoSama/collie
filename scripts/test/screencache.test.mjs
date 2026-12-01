@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 // web/screencache.js: local scroll cache, delta decoder, Claude sticky-row fix,
 // and real scrollbar state for Claude, Codex, and agy.
 import { test } from "node:test";
@@ -364,7 +365,7 @@ test("Claude cold-opened at verified top: multi-step drag down to bottom never s
 });
 
 function screenPipeline() {
-  const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+  const app = readAppSource();
   const section = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
   const painted = [];
   let finish, selectionChanged;

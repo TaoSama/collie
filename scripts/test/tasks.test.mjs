@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 // web/tasks.js: what the task panel reads out of a task file.
 // node --test scripts/test/*.test.mjs
 import { test } from "node:test";
@@ -11,7 +12,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
   vm.runInNewContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), ctx);
 }
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
-const app = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const app = readAppSource();
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {

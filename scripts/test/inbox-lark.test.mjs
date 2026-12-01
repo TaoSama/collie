@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -248,7 +249,7 @@ test("the topic feed truncates card text and renders only explicit post titles",
 });
 
 test("confirming an AI draft retains the selected topic reply or publish payload", async () => {
-  const app = source("app.js");
+  const app = readAppSource();
   const start = app.indexOf("  const inboxReplies = new Set();");
   const end = app.indexOf("  const inboxCardActions = new Set();", start);
   assert.ok(start >= 0 && end > start);

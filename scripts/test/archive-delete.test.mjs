@@ -1,10 +1,11 @@
+import { readAppSource } from "./app-source.cjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
 
 const readWeb = (name) => readFileSync(new URL("../../web/" + name, import.meta.url), "utf8");
-const app = readWeb("app.js");
+const app = readAppSource();
 const api = app.slice(app.indexOf("  async function api("), app.indexOf("  // EventSource can't set headers"));
 const component = readWeb("archive-delete.js");
 const requestPlan = "/api/session-lifecycle/deletion-plan";

@@ -1,9 +1,9 @@
+import { readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const source = readFileSync(new URL("../../web/app.js", import.meta.url), "utf8");
+const source = readAppSource();
 const values = source.indexOf("  function workerAgentValues(");
 const start = source.indexOf("  const showRouterArgs =");
 const end = source.indexOf("  function bindAgentSettings(", start);
