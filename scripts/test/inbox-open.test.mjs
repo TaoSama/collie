@@ -12,7 +12,15 @@ function fixture(ids = ["one", "two"]) {
   const reads = [], previews = [], draws = [], seen = [], writes = [], frames = [], canceled = [], merges = [], progress = [];
   const previewDelays = [];
   let messages = null;
-  const unreadButton = { hasAttribute: () => false, classList: { toggle() {} } };
+  const makeButton = () => {
+    const classes = new Set();
+    return { setAttribute() {}, classList: {
+      toggle: (name, enabled) => enabled ? classes.add(name) : classes.delete(name),
+      contains: (name) => classes.has(name),
+    } };
+  };
+  const unreadButton = makeButton(), bottomButton = makeButton(), mentionButton = makeButton();
+  let hasMention = false, holdScroll = false, finishScroll;
   const context = {
     window: {},
     onMerge: (...args) => merges.push(args),
@@ -37,6 +45,8 @@ function fixture(ids = ["one", "two"]) {
       if (selector === "#inbox-detail .lark-topic-feed") return messages?.classList.contains("lark-topic-feed") ? messages : null;
       if (selector === "#inbox-detail .conv-msgs") return messages;
       if (selector === "#inbox-detail [data-conv-jump-unread]") return unreadButton;
+      if (selector === "#inbox-detail [data-conv-jump-bottom]") return bottomButton;
+      if (selector === "#inbox-detail [data-conv-jump-mention]") return hasMention ? mentionButton : null;
       if (selector === "#auto-body") return { addEventListener() {} };
       return null;
     },
@@ -44,6 +54,11 @@ function fixture(ids = ["one", "two"]) {
     sleep: () => new Promise((resolve) => previewDelays.push(resolve)),
     requestAnimationFrame: (fn) => frames.push(fn),
     narrow: () => false,
+    matchMedia: () => ({ matches: true }),
+    async scrollToAsync(msgs, top) {
+      msgs.scrollTop = top;
+      if (holdScroll) await new Promise((resolve) => { finishScroll = resolve; });
+    },
     syncInboxChrome() {},
     toast() {},
     currentDetail: (id, detail, top, bottom, fromPoll, preview) => draws.push({ id, detail, top, bottom, fromPoll, preview }),
@@ -66,12 +81,15 @@ function fixture(ids = ["one", "two"]) {
     section("  function openInboxConv(", "  function syncInboxConv("),
     section("  function resolveInboxUnread(", "  async function extConfigure("),
     section("  function clearInboxDetails(", "  // The 接入 page open:"),
-    "({ openInboxConv, engageInboxPreview, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
+    "({ openInboxConv, engageInboxPreview, closeInboxConv, setConv, forgetInboxExtension, refreshInboxAfterBlur, captureInboxMessagePosition, placeInboxMessages, syncConvJumps, jumpInboxBottom, setMention: (id) => { inboxUnread.mentionId = id; }, topicChanged: topicHooks.topicChanged, loadInboxOlder, loadConv, history: () => inboxOlder, loaded: () => inboxLoading?.promise })",
   ].join("\n"), context);
   const detail = (index, text, topic = false) => ({
     conv: { ...convs[index] }, msgs: [{ id: "msg", text }], lark: { topic_mode: topic },
   });
-  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, previewDelays,
+  return { ...run, convs, draws, detail, reads, previews, seen, writes, frames, canceled, merges, progress, unreadButton, mentionButton, bottomButton, previewDelays,
+    showMention: (id) => { hasMention = true; run.setMention(id); },
+    delayScroll: () => { holdScroll = true; },
+    finishScroll: () => { holdScroll = false; finishScroll(); },
     showMessages: (element) => { messages = element; },
   };
 }
@@ -239,7 +257,7 @@ test("forgetting an extension drops its selected detail and ignores a late reply
 });
 
 
-function messageList({ topic = false, top = 0, anchorTop = 2400 } = {}) {
+function messageList({ topic = false, top = 0, anchorTop = 2400, mentionTop = 3500 } = {}) {
   const height = 4000, viewport = 600;
   const scroller = {
     scrollHeight: height,
@@ -257,7 +275,12 @@ function messageList({ topic = false, top = 0, anchorTop = 2400 } = {}) {
     getBoundingClientRect: () => ({ top: anchorTop - top, bottom: anchorTop - top + 100 }),
   };
   scroller.children = [anchor];
-  scroller.querySelector = (selector) => selector === (topic ? '[data-msg-id="sample"]' : "[data-unread-anchor]") ? anchor : null;
+  const mention = { getBoundingClientRect: () => ({ top: mentionTop - top, bottom: mentionTop - top + 100 }) };
+  scroller.querySelector = (selector) => {
+    if (selector === '[data-msg-id="mention"]') return mention;
+    if (selector === '[data-msg-id="sample"]' || (!topic && selector === "[data-unread-anchor]")) return anchor;
+    return null;
+  };
   return scroller;
 }
 
@@ -275,6 +298,59 @@ test("opening an unread ordinary conversation shows the latest message and the u
   f.syncConvJumps();
   assert.equal(msgs.scrollTop, msgs.scrollHeight - msgs.clientHeight);
   assert.equal(f.unreadButton.hidden, false);
+});
+
+test("a visible mention falls back to the unread jump and offscreen mentions retain priority", async () => {
+  const f = fixture();
+  f.convs[0].unread = 4;
+  f.openInboxConv("one");
+  const loaded = f.loaded();
+  f.reads[0].resolve(f.detail(0, "history"));
+  await loaded;
+
+  const msgs = messageList({ top: 3400 });
+  f.showMessages(msgs);
+  f.showMention("mention");
+  f.syncConvJumps();
+  assert.equal(f.mentionButton.hidden, true);
+  assert.equal(f.unreadButton.hidden, false);
+  assert.equal(f.unreadButton.classList.contains("below"), false);
+
+  msgs.scrollTop = 2000;
+  f.syncConvJumps();
+  assert.equal(f.unreadButton.hidden, true);
+  assert.equal(f.mentionButton.hidden, false);
+  assert.equal(f.mentionButton.classList.contains("below"), true);
+});
+
+test("jumping to latest stores an anchored return position scoped to the conversation", async () => {
+  const f = fixture(["larkx:one", "larkx:two"]);
+  f.openInboxConv("larkx:one");
+  const msgs = messageList({ top: 2450 });
+  f.showMessages(msgs);
+  f.syncConvJumps();
+  f.delayScroll();
+  const pending = f.jumpInboxBottom(f.bottomButton);
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.classList.contains("points-up"), false);
+  f.finishScroll();
+  await pending;
+  assert.equal(msgs.scrollTop, 3400);
+  assert.equal(f.bottomButton.hidden, false);
+  assert.equal(f.bottomButton.classList.contains("points-up"), true);
+  assert.equal(f.bottomButton.title, "返回上次阅读位置");
+
+  const refreshed = messageList({ top: 3400, anchorTop: 2550 });
+  f.showMessages(refreshed);
+  await f.jumpInboxBottom(f.bottomButton);
+  assert.equal(refreshed.scrollTop, 2600);
+  assert.equal(f.bottomButton.classList.contains("points-up"), false);
+  await f.jumpInboxBottom(f.bottomButton);
+  assert.equal(refreshed.scrollTop, 3400);
+
+  f.openInboxConv("larkx:two");
+  f.syncConvJumps();
+  assert.equal(f.bottomButton.hidden, true);
 });
 
 test("returning to a read topic feed restores its anchor through a parent redraw", async () => {

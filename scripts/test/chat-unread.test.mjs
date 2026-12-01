@@ -35,8 +35,8 @@ test("read-position receipts cannot rewind the shared watermark", () => {
   assert.equal(read.stage(), "unread");
 });
 
-test("unread jump lands at the divider, then at the latest message and marks read", async () => {
-  let click;
+test("unread jump goes to the divider, then to latest and back after marking read", async () => {
+  let click, movedBy = 0;
   const positions = [];
   const sc = { scrollTop: 100, scrollHeight: 1600, clientHeight: 500, addEventListener() {}, getBoundingClientRect: () => ({ top: 50 }) };
   const elements = {
@@ -46,24 +46,33 @@ test("unread jump lands at the divider, then at the latest message and marks rea
   };
   const ctx = context({
     $: (selector) => elements[selector], snapshot, view: "collie", navCur: 0, jumpSeq: 0,
-    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpHiding: false,
+    superScrollRAF: 0, readPlacement: 0, olderFailedBefore: "e2", superJumpBack: null,
     activeCollieRestore: null, performance, cancelAnimationFrame() {}, addEventListener() {},
     updateSuperJump() {}, markProgrammaticScroll() {}, captureViewScroll() {}, replayClass() {},
+    captureCollieAnchor: () => ({ anchorId: "e15", anchorOffset: 16 }),
+    collieAnchorTop: (_, place) => place.scrollTop + movedBy,
     matchMedia: () => ({ matches: true }),
     async loadSuperReadAnchor(id) { assert.equal(id, "e15"); },
     superMessage: (id) => id === "e15",
     async scrollToAsync(_, top) { positions.push(top); sc.scrollTop = Math.min(top, 1100); },
-    markSuperRead() { positions.push("read"); },
+    markRead: () => positions.push("read"),
   });
   vm.runInContext(`
     const superRead = window.collieChatUnread.create();
     superRead.receive(snapshot);
+    const markSuperRead = () => { superRead.seeLatest(); markRead(); };
+    ${section("  function superJumpStage(", "  function updateSuperJump(")}
+    ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck")}
   `, ctx);
   await click();
   assert.deepEqual(positions, [436]);
   await click();
   assert.deepEqual(positions, [436, 1600, "read"]);
+  movedBy = 35;
+  await click();
+  await click();
+  assert.deepEqual(positions, [436, 1600, "read", 471, 1600, "read"]);
 });
 
 test("a historical quick option keeps the same reading anchor at exactly the same offset", async () => {

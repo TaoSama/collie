@@ -891,7 +891,8 @@
             || (c.on ? "打开以后的消息会出现在这里" : "暂无消息")}</div></div>`}
         ${d.history_unavailable ? `<div class="conv-banner warn">暂时无法从飞书读取最近消息</div>` : ""}
         <div class="conv-jumps" aria-label="消息快速跳转">
-          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${mentionJump ? "跳转到第一条未读 @ 消息" : opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn || mentionJump ? "" : " hidden"}${mentionJump ? " data-conv-jump-mention" : ""}${mentionJump && opts.mentionLoading ? ' aria-busy="true" disabled' : ""}>${ico("arrow-up")}<span>${mentionJump ? "@ 你" : `${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}`}</span></button>
+          ${mentionJump ? `<button type="button" class="conv-jump conv-jump-unread" data-conv-jump-mention title="跳转到第一条未读 @ 消息" hidden${opts.mentionLoading ? ' aria-busy="true" disabled' : ""}>${ico("arrow-up")}<span>@ 你</span></button>` : ""}
+          <button type="button" class="conv-jump conv-jump-unread" data-conv-jump-unread title="${opts.unreadExact ? "跳转到第一条未读" : "跳转到未读范围参考"}"${showUnreadBtn && !mentionJump ? "" : " hidden"}>${ico("arrow-up")}<span>${unreadCount} ${topicFeed ? "个未读话题" : "条未读"}</span></button>
           <button type="button" class="conv-jump conv-jump-bottom" data-conv-jump-bottom aria-label="跳到最新消息" title="跳到最新消息" hidden>${ico("arrow-down")}</button>
         </div>
       </div>

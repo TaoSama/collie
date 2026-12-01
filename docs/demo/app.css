@@ -1198,6 +1198,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
   animation: super-jump-in .14s ease-out;
 }
 .super-jump svg { width: 16px; height: 16px; stroke-width: calc(1.75 * var(--stroke)); }
+.super-jump.points-up > svg { transform: rotate(180deg); }
 .super-jump:hover { background: var(--bg); border-color: var(--fg-4); color: var(--fg); }
 .super-jump:active { transform: translateX(-50%) scale(.94); }
 .super-jump:focus-visible { outline: none; box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--fg) 14%, transparent), var(--shadow-sm); }
@@ -2747,7 +2748,7 @@ select.picked { display: none; }
   color: var(--info); font-size: var(--fs-small); font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
 }
-.conv-jump-unread.below > svg { transform: rotate(180deg); }
+.conv-jump-bottom.points-up > svg, .conv-jump-unread.below > svg { transform: rotate(180deg); }
 .conv-jump-unread:hover { background: color-mix(in srgb, var(--info) 8%, var(--bg)); border-color: var(--info); }
 .conv-jump-bottom { width: 36px; height: 36px; padding: 0; border-radius: 50%; color: var(--fg); }
 /* Bottom 3-mode action dock: direct reply, AI draft & confirm, send to Collie. */
