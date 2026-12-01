@@ -164,7 +164,7 @@ func TestPromptTakenMidTurnIsNotLeftInTheBox(t *testing.T) {
 	if len(p.said) != 1 || f.count("pane.send_keys") != 0 {
 		t.Errorf("said %d times, %d extra keys", len(p.said), f.count("pane.send_keys"))
 	}
-	if l := screenPrompt("❯ [collie] 1 new event\n  #t7 · chat:main\n────\n❯\n────\n", "[collie] 1 new e"); l.typed || l.seen != 1 {
+	if l := screenPrompt("❯ [collie] 1 new event\n  #t7 · chat:main\n────\n❯\n────\n", "[collie] 1 new e"); l.typed != "" || l.seen != 1 {
 		t.Errorf("empty box read as %+v", l)
 	}
 }
@@ -215,6 +215,35 @@ func TestPromptEnterWhenNotInLog(t *testing.T) {
 	}
 	if _, found, ok := logHas(p.log, "#t7 · chat:main", 0); !ok || !found {
 		t.Errorf("log lacks the brief: found %v ok %v", found, ok)
+	}
+}
+
+func TestPromptPressesEnterForPasteOnContinuation(t *testing.T) {
+	f, sp, p := simAgent(t)
+	withLog(t, sp, p)
+	p.boxOnContinuation, p.dropEnters = true, 1
+	var receipt deliveryReceipt
+	if err := sp.s.herdr.prompt(context.Background(), "worker-1", brief, "#t7 · ", &receipt); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.said) != 1 || p.said[0] != brief || f.count("pane.send_keys") != 1 ||
+		f.count("agent.prompt") != 1 || receipt.Confirmed == nil {
+		t.Fatalf("said %q with %d prompts, %d extra keys, receipt %+v", p.said, f.count("agent.prompt"), f.count("pane.send_keys"), receipt)
+	}
+}
+
+func TestPromptDistinguishesNewPasteFromPreexistingDraft(t *testing.T) {
+	const probe = "#t7 · "
+	before := screenPrompt("────\n❯ [collie] 1 new event\n\n  [Pasted text #1 +3 lines]\n────", probe)
+	after := screenPrompt("────\n❯ [collie] 1 new event\n\n  [Pasted text #1 +3 lines][Pasted text #2 +3 lines]\n────", probe)
+	if got := judgePrompt(before, after); got != promptTyped {
+		t.Fatalf("new paste judged %v, want promptTyped", got)
+	}
+	if got := judgePrompt(before, before); got == promptTyped {
+		t.Fatal("unchanged input judged promptTyped")
+	}
+	if l := screenPrompt("────\n❯ [collie] 1 new event\n\n  #t7 · chat:main\n  > quoted text\n────", probe); l.typed == "" || l.seen != 0 {
+		t.Fatalf("expanded draft read as %+v", l)
 	}
 }
 

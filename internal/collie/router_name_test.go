@@ -57,9 +57,10 @@ type fakePane struct {
 	hangUp bool
 	// log is the agent's Claude session log, which gets what it takes;
 	// staleBox keeps drawing a taken message in the input box.
-	log      string
-	staleBox bool
-	drawn    string
+	log               string
+	staleBox          bool
+	boxOnContinuation bool
+	drawn             string
 }
 
 func (p *fakePane) enter() {
@@ -104,6 +105,9 @@ func (p *fakePane) simScreen() string {
 	}
 	if strings.Contains(box, "\n") {
 		box = fmt.Sprintf("[Pasted text #1 +%d lines]", strings.Count(box, "\n"))
+		if p.boxOnContinuation {
+			box = "[collie] 1 new event\n\n  " + box
+		}
 	}
 	// herdr reads lines without their trailing spaces: an empty box is "❯".
 	b.WriteString(strings.TrimRight("────\n❯ "+box, " ") + "\n────\n")

@@ -125,9 +125,7 @@ func claudeEffortSuggestion(raw string) bool {
 	return cursor && !needsSuggestion
 }
 
-func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
-	raw := strings.Split(screen, "\n")
-	lines := strings.Split(plainClaudeEffort(screen), "\n")
+func claudePromptRules(lines []string) (top, bottom int, ok bool) {
 	last := -1
 	for i := len(lines) - 1; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
@@ -138,11 +136,21 @@ func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
 			last = i
 			continue
 		}
-		input := strings.TrimSpace(strings.Join(lines[i+1:last], "\n"))
-		empty := input == "❯" || claudeEffortSuggestion(strings.Join(raw[i+1:last], "\n"))
-		return strings.TrimSpace(strings.Join(lines[:i], "\n")), empty, strings.HasPrefix(input, "❯")
+		return i, last, true
 	}
-	return "", false, false
+	return 0, 0, false
+}
+
+func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
+	raw := strings.Split(screen, "\n")
+	lines := strings.Split(plainClaudeEffort(screen), "\n")
+	top, bottom, ok := claudePromptRules(lines)
+	if !ok {
+		return "", false, false
+	}
+	input := strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n"))
+	empty = input == "❯" || claudeEffortSuggestion(strings.Join(raw[top+1:bottom], "\n"))
+	return strings.TrimSpace(strings.Join(lines[:top], "\n")), empty, strings.HasPrefix(input, "❯")
 }
 
 // claudeEffortReceipt accepts a reply to the latest submitted command.

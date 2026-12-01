@@ -116,8 +116,8 @@ func (v promptVerdict) why() string {
 type promptLook struct {
 	status string
 	seq    uint64
-	seen   int  // probe occurrences above the input box
-	typed  bool // the input box holds the probe or a collapsed paste
+	seen   int    // probe occurrences above the input box
+	typed  string // the input box, when it holds the probe or a collapsed paste
 }
 
 // lookPrompt reads the agent's state and screen, and finds probe on it.
@@ -188,9 +188,9 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 			if !noBaseline {
 				v, last = judgePrompt(before, now), now
 				if v == promptIn {
-					return v, last, now.seen > before.seen && !now.typed
+					return v, last, now.seen > before.seen && now.typed == ""
 				}
-			} else if !now.typed && now.seen > 0 {
+			} else if now.typed == "" && now.seen > 0 {
 				return promptIn, now, true
 			}
 		}
@@ -210,7 +210,7 @@ func judgePrompt(before, now promptLook) promptVerdict {
 	switch {
 	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
 		return promptIn
-	case now.typed && !before.typed:
+	case now.typed != "" && now.typed != before.typed:
 		return promptTyped
 	case now.seen > before.seen:
 		return promptIn
@@ -225,24 +225,28 @@ func judgePrompt(before, now promptLook) promptVerdict {
 // box, and a message taken for one left in it.
 var emptyBoxRe = regexp.MustCompile(`^\s*(?:[│┃|]\s*)?[❯›>]\s*$`)
 
-// screenPrompt finds the input box (the last prompt line) on a screen and
-// whether it, or the lines above it, show probe.
+// screenPrompt finds the input box and whether it, or the lines above it,
+// show probe. In Claude the event ID or paste badge can be on a continuation
+// line between the rules.
 func screenPrompt(screen, probe string) promptLook {
 	lines := strings.Split(screen, "\n")
-	box := -1
-	for i := len(lines) - 1; i >= 0; i-- {
-		if (promptLineRe.MatchString(lines[i]) || emptyBoxRe.MatchString(lines[i])) && !menuLineRe.MatchString(lines[i]) {
-			box = i
-			break
+	top, bottom, ruled := claudePromptRules(lines)
+	above := lines
+	var in string
+	if ruled && top+1 < bottom && strings.HasPrefix(strings.TrimSpace(lines[top+1]), "❯") {
+		in, above = strings.Join(lines[top+1:bottom], "\n"), lines[:top]
+	} else {
+		for i := len(lines) - 1; i >= 0; i-- {
+			if (promptLineRe.MatchString(lines[i]) || emptyBoxRe.MatchString(lines[i])) && !menuLineRe.MatchString(lines[i]) {
+				in, above = lines[i], lines[:i]
+				break
+			}
 		}
 	}
 	var l promptLook
-	above := lines
-	if box >= 0 {
-		in := lines[box]
-		l.typed = (probe != "" && strings.Contains(in, probe)) ||
-			strings.Contains(in, "[Pasted text") || strings.Contains(in, "[Pasted Content")
-		above = lines[:box]
+	if (probe != "" && strings.Contains(in, probe)) ||
+		strings.Contains(in, "[Pasted text") || strings.Contains(in, "[Pasted Content") {
+		l.typed = in
 	}
 	if probe != "" {
 		for _, s := range above {
