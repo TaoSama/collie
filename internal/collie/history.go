@@ -30,6 +30,7 @@ type Ended struct {
 	Scheduled   bool      `json:"scheduled,omitempty"`
 	Pinned      bool      `json:"pinned,omitempty"`
 	WorkerOwned bool      `json:"-"`
+	StopReason  string    `json:"stop_reason,omitempty"`
 }
 
 const maxEnded = 40
@@ -190,13 +191,17 @@ func (s *Server) watchEndings(ctx context.Context) {
 				s.recordSessionRunning(kind, a.Machine, a.Session)
 			}
 			owned := false
+			reason := ""
 			if s.sup != nil {
 				s.sup.mu.Lock()
 				w := s.sup.st.Workers[a.Name]
 				owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
+				if owned && w.RuntimeError {
+					reason = "runtime_error"
+				}
 				s.sup.mu.Unlock()
 			}
-			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerOwned: owned}}
+			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerOwned: owned, StopReason: reason}}
 			s.forgetSession(kind, a.Machine, a.Session)
 		}
 		for id, p := range prev {

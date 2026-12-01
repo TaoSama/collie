@@ -13,12 +13,12 @@ function sliceBetween(startMarker, endMarker) {
   return app.slice(start, end);
 }
 
-const groupsCode = sliceBetween("  const RECENT_N = 8;", "  function sideRows() {");
+const groupsCode = sliceBetween("  const RECENT_N = 8;", "  function lifecycleRow(");
 const sideGroupsCode = sliceBetween("  function sideGroups(", "  const sideHere =");
 const renderCode = sliceBetween("  function renderSessions() {", "  // Look up the open session again");
 const clickCode = sliceBetween('  $(".side-scroll").addEventListener("click",', "  // ───────────────────────────── the app's own confirm");
 
-function createSidebarFixture(initialStore = {}) {
+function createSidebarFixture(initialStore = {}, cold = {}) {
   const saved = { ...initialStore };
   const elements = {
     "#side-groups": { _html: "", innerHTML: "" },
@@ -33,17 +33,23 @@ function createSidebarFixture(initialStore = {}) {
     { id: "p4", kind: "", bucket: "term", rank: 4, t: 5, machine: "", cwd: "/repo/a", term: "zsh", html: "<li>term-1</li>" },
   ];
 
+  const loads = [];
   const runtime = vm.runInNewContext([
     groupsCode,
     sideGroupsCode,
     "function readOnOpen() {}",
     "function loadVisibleLifecycle() {}",
+    "function loadLifecycle(group) { loads.push(group); }",
+    "function lifecycleRow(row) { return row; }",
     "function sideRows() { return mockRows; }",
     renderCode,
     clickCode,
     "({ renderSessions, getState: () => ({ sideView, sideKind, sideFold: { ...sideFold } }) })",
   ].join("\n"), {
     mockRows: rows,
+    lifecycle: cold.pages || {},
+    lifecycleCounts: cold.counts || { kind: null, counts: {} },
+    loads,
     AGENT_KINDS: [["claude", "Claude"], ["codex", "Codex"], ["agy", "Antigravity"]],
     store: {
       get: (k, d) => (k in saved ? JSON.parse(JSON.stringify(saved[k])) : d),
@@ -111,7 +117,7 @@ function createSidebarFixture(initialStore = {}) {
     assert.equal(prevented, true);
   }
 
-  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved };
+  return { ...runtime, parseDetails, clickView, clickKind, clickGroupSummary, saved, elements, loads };
 }
 
 test("status groups stay collapsible when a CLI kind filter is active", () => {
@@ -155,4 +161,24 @@ test("terminal status group defaults folded overall, opens when filtered to term
 
   f.clickGroupSummary("status:term");
   assert.equal(f.parseDetails()["status:term"].open, true);
+});
+
+test("cold groups use independent counts and cursors without changing the CLI chips", () => {
+  const f = createSidebarFixture({ sideView: "status" }, {
+    pages: {
+      stopped: { rows: [], kind: "", next: "1:s-stopped" },
+      archived: { rows: [], kind: "", next: "" },
+    },
+    counts: { kind: "", counts: { stopped: 22, archived: 0 } },
+  });
+  f.renderSessions();
+  assert.deepEqual(f.parseDetails()["status:stopped"], { dflt: "1", open: false });
+  assert.equal(f.parseDetails()["status:archived"], undefined);
+  assert.match(f.elements["#side-groups"].innerHTML, /已停止<\/span><span class="count">22/);
+  assert.match(f.elements["#side-only"].innerHTML, /Codex <span class="k">2/);
+  f.clickGroupSummary("status:stopped");
+  assert.deepEqual(f.loads, ["stopped"]);
+  assert.equal(f.parseDetails()["status:stopped"].open, true);
+  assert.match(f.elements["#side-groups"].innerHTML, /data-lifecycle-more="stopped"/);
+  assert.doesNotMatch(f.elements["#side-groups"].innerHTML, /data-lifecycle-more="archived"/);
 });

@@ -88,6 +88,14 @@ func (s *Server) routed(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		var legacy http.HandlerFunc
+		if nativeArchiveRoute(r.Pattern) {
+			var err error
+			body, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+			if err != nil {
+				writeJSON(w, 400, map[string]any{"error": "invalid JSON body"})
+				return
+			}
+		}
 		if r.Pattern == paneSubmitRoute {
 			// Retain the submitted body in case the node predates this route.
 			var err error
@@ -176,6 +184,19 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 				return err
 			}
 			pane := r.PathValue("id")
+			if nativeArchiveRoute(r.Pattern) && resp.StatusCode == http.StatusOK {
+				var input struct{ Kind string }
+				var outcome struct {
+					OK   bool
+					Note string
+				}
+				if json.Unmarshal(body, &input) == nil && json.Unmarshal(b, &outcome) == nil && outcome.OK && outcome.Note == "" {
+					if kind := externalKinds[input.Kind]; kind != "" {
+						id, _ := split(pane)
+						s.recordNativeArchiveChange(r.Context(), machine, kind, id, r.Pattern == sessionArchiveRoute)
+					}
+				}
+			}
 			if r.Pattern == paneLastRoute {
 				screen := resp.Header.Get(nodeTerminalFallbackHeader) == "1"
 				resp.Header.Del(nodeTerminalFallbackHeader)
@@ -484,6 +505,7 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("POST "+diskScanPath, s.startDiskScan)
 	api("GET /api/history", s.listHistory)
 	api("GET "+sessionLifecyclePath, s.listLifecycle)
+	api("GET "+sessionLifecyclePath+"/counts", s.lifecycleCounts)
 	api("GET "+sessionLifecyclePath+"/{id}", s.getLifecycle)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("GET /api/marks", s.listMarks)

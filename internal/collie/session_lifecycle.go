@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS session_lifecycle (
 	cwd TEXT NOT NULL DEFAULT '', surface TEXT NOT NULL DEFAULT '',
 	stopped INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0,
 	native INTEGER NOT NULL DEFAULT 0, owned INTEGER NOT NULL DEFAULT 0,
-	version INTEGER NOT NULL DEFAULT 0
+	version INTEGER NOT NULL DEFAULT 0, stop_reason TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS session_lifecycle_stopped ON session_lifecycle(stopped DESC, id DESC)
 	WHERE stopped > 0 AND archived = 0 AND native = 0;
@@ -92,9 +92,18 @@ func migrateSessionLifecycle(db *sql.DB) error {
 	}
 	defer tx.Rollback()
 	var done string
+	var hasReason int
+	if err := tx.QueryRow(`SELECT count(*) FROM pragma_table_info('session_lifecycle') WHERE name='stop_reason'`).Scan(&hasReason); err != nil {
+		return err
+	}
+	if hasReason == 0 {
+		if _, err := tx.Exec(`ALTER TABLE session_lifecycle ADD COLUMN stop_reason TEXT NOT NULL DEFAULT ''`); err != nil {
+			return err
+		}
+	}
 	err = tx.QueryRow(`SELECT v FROM kv WHERE k='session_lifecycle_migrated'`).Scan(&done)
 	if err == nil {
-		return nil
+		return tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
@@ -143,12 +152,13 @@ func writeStopped(ctx context.Context, db lifecycleExec, e *Ended) error {
 	}
 	key := sessionKey(e.Machine, externalKinds[e.Kind], e.Session)
 	_, err := db.ExecContext(ctx, `INSERT INTO session_lifecycle
-		(key,id,machine,kind,session,name,title,cwd,surface,stopped,owned)
-		VALUES (?,?,?,?,?,?,?,?,'cli',?,?)
+		(key,id,machine,kind,session,name,title,cwd,surface,stopped,owned,stop_reason)
+		VALUES (?,?,?,?,?,?,?,?,'cli',?,?,?)
 		ON CONFLICT(key) DO UPDATE SET stopped=max(stopped,excluded.stopped), name=excluded.name,
 			title=COALESCE(NULLIF(excluded.title,''),title), cwd=COALESCE(NULLIF(excluded.cwd,''),cwd),
-			owned=max(owned,excluded.owned)`,
-		key, lifecycleID(key), e.Machine, externalKinds[e.Kind], e.Session, e.Name, e.Title, e.Cwd, e.Ended.UnixMilli(), e.WorkerOwned)
+			owned=max(owned,excluded.owned),
+			stop_reason=CASE WHEN excluded.stopped>=stopped THEN excluded.stop_reason ELSE stop_reason END`,
+		key, lifecycleID(key), e.Machine, externalKinds[e.Kind], e.Session, e.Name, e.Title, e.Cwd, e.Ended.UnixMilli(), e.WorkerOwned, e.StopReason)
 	return err
 }
 
@@ -184,7 +194,7 @@ func lifecycleTime(ms int64) time.Time {
 	return time.UnixMilli(ms)
 }
 
-const lifecycleColumns = `id,machine,kind,session,name,title,cwd,surface,stopped,archived,native,owned,version`
+const lifecycleColumns = `id,machine,kind,session,name,title,cwd,surface,stopped,archived,native,owned,version,stop_reason`
 
 type lifecycleScanner interface{ Scan(...any) error }
 
@@ -192,7 +202,7 @@ func scanLifecycle(row lifecycleScanner) (sessionLifecycle, error) {
 	var entry sessionLifecycle
 	var stopped, archived, native int64
 	err := row.Scan(&entry.ID, &entry.Machine, &entry.Kind, &entry.Session, &entry.Name, &entry.Title,
-		&entry.Cwd, &entry.Surface, &stopped, &archived, &native, &entry.Owned, &entry.Version)
+		&entry.Cwd, &entry.Surface, &stopped, &archived, &native, &entry.Owned, &entry.Version, &entry.StopReason)
 	entry.StoppedAt, entry.ArchivedAt, entry.NativeAt = lifecycleTime(stopped), lifecycleTime(archived), lifecycleTime(native)
 	entry.Ended.Ended = lifecycleTime(max(stopped, archived, native))
 	if machine, hub, found := strings.Cut(entry.Machine, "~"); found {
@@ -273,6 +283,23 @@ func (s *Server) listLifecycle(w http.ResponseWriter, r *http.Request) {
 		next = strconv.FormatInt(t.UnixMilli(), 10) + ":" + last.ID
 	}
 	writeJSON(w, 200, map[string]any{"sessions": list, "next": next})
+}
+
+func (s *Server) lifecycleCounts(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("kind")
+	s.refreshNativeArchiveInventory(r.Context())
+	var stopped, archived int
+	err := s.sup.db.QueryRowContext(r.Context(), `SELECT
+		count(*) FILTER (WHERE stopped>0 AND archived=0 AND native=0),
+		count(*) FILTER (WHERE archived>0 OR native>0)
+		FROM session_lifecycle WHERE ?='' OR kind=?`, kind, kind).Scan(&stopped, &archived)
+	if err != nil {
+		if r.Context().Err() == nil {
+			writeLifecycleError(w, err)
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]int{"stopped": stopped, "archived": archived})
 }
 
 func (s *Server) getLifecycle(w http.ResponseWriter, r *http.Request) {

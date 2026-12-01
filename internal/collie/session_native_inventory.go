@@ -2,19 +2,12 @@ package collie
 
 import (
 	"context"
-	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"net/http"
-	"net/url"
-	"os"
-	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -26,20 +19,22 @@ const nativeArchivePageSize = 200
 
 type nativeArchiveInventory struct {
 	sync.Mutex
-	at         time.Time
-	refreshing bool
+	at       time.Time
+	done     chan struct{}
+	revision uint64
 }
 
 type nativeArchiveIndex struct {
 	sync.Mutex
-	at   time.Time
-	rows []nativeArchive
+	at      time.Time
+	catalog nativeArchiveCatalog
 }
 
 type nativeArchives struct {
-	Sessions []nativeArchive `json:"sessions"`
-	Next     int             `json:"next,omitempty"`
-	Version  int64           `json:"version"`
+	Sessions   []nativeArchive `json:"sessions"`
+	Next       int             `json:"next,omitempty"`
+	Version    int64           `json:"version"`
+	Incomplete []string        `json:"incomplete,omitempty"`
 }
 
 type nativeArchive struct {
@@ -71,212 +66,82 @@ func (s *Server) nodeNativeArchives(w http.ResponseWriter, r *http.Request) {
 	index.Lock()
 	defer index.Unlock()
 	if time.Since(index.at) >= nativeArchiveTTL {
-		list, err := s.readNativeArchives(r.Context())
-		if err != nil {
-			writeLifecycleError(w, err)
+		catalog := s.readNativeArchives(r.Context())
+		if r.Context().Err() != nil {
 			return
 		}
-		index.rows, index.at = list, time.Now()
+		index.catalog, index.at = catalog, time.Now()
 	}
-	if stamp != 0 && stamp != index.at.UnixNano() || start > len(index.rows) {
+	if stamp != 0 && stamp != index.at.UnixNano() || start > len(index.catalog.rows) {
 		writeJSON(w, 409, map[string]string{"error": "归档列表已更新"})
 		return
 	}
-	end := min(start+nativeArchivePageSize, len(index.rows))
-	page := nativeArchives{Sessions: index.rows[start:end], Version: index.at.UnixNano()}
-	if end < len(index.rows) {
+	end := min(start+nativeArchivePageSize, len(index.catalog.rows))
+	page := nativeArchives{Sessions: index.catalog.rows[start:end], Version: index.at.UnixNano(), Incomplete: index.catalog.incomplete}
+	if end < len(index.catalog.rows) {
 		page.Next = end
 	}
 	writeJSON(w, 200, page)
 }
 
-func (s *Server) readNativeArchives(ctx context.Context) ([]nativeArchive, error) {
-	list, err := s.readCodexArchives(ctx)
-	if err != nil {
-		return nil, err
-	}
-	for _, root := range slices.Compact([]string{s.agyCLIHome(), filepath.Join(s.home, ".gemini", "antigravity")}) {
-		entries, err := readAgyArchives(ctx, root)
-		if err != nil {
-			return nil, err
-		}
-		list = append(list, entries...)
-	}
-	return list, nil
-}
-
-func archiveReadDB(path string) (*sql.DB, error) {
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(500)"}
-	return sql.Open("sqlite", dsn.String())
-}
-
-func archiveColumns(ctx context.Context, db *sql.DB, query string) (map[string]bool, error) {
-	rows, err := db.QueryContext(ctx, query)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	cols := map[string]bool{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		cols[name] = true
-	}
-	return cols, rows.Err()
-}
-
-func (s *Server) readCodexArchives(ctx context.Context) ([]nativeArchive, error) {
-	path := s.codexStateDB()
-	if path == "" {
-		return s.legacyCodexArchives(ctx)
-	}
-	db, err := archiveReadDB(path)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	cols, err := archiveColumns(ctx, db, `SELECT name FROM pragma_table_info('threads')`)
-	if err != nil {
-		return nil, err
-	}
-	if !cols["id"] || !cols["archived"] {
-		return s.legacyCodexArchives(ctx)
-	}
-	names := []string{}
-	for _, col := range []string{"name", "title", "first_user_message"} {
-		if cols[col] {
-			names = append(names, "NULLIF("+col+", '')")
-		}
-	}
-	title := "''"
-	if len(names) > 0 {
-		title = "COALESCE(" + strings.Join(names, ",") + ",'')"
-	}
-	cwd, stamp := "''", "1"
-	if cols["cwd"] {
-		cwd = "COALESCE(cwd,'')"
-	}
-	for _, col := range []string{"updated_at", "updated_at_ms", "archived_at", "archived_at_ms"} {
-		if cols[col] {
-			expr := col
-			if !strings.HasSuffix(col, "_ms") {
-				expr += "*1000"
-			}
-			stamp = "COALESCE(NULLIF(" + expr + ",0)," + stamp + ")"
-		}
-	}
-	rows, err := db.QueryContext(ctx, `SELECT id,`+title+`,`+cwd+`,`+stamp+` FROM threads WHERE archived=1`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []nativeArchive
-	for rows.Next() {
-		a := nativeArchive{Kind: "codex", Surface: surfaceCLI}
-		if err := rows.Scan(&a.ID, &a.Title, &a.Cwd, &a.At); err != nil {
-			return nil, err
-		}
-		if s.isWorkbenchRouterDir(a.Cwd) || isWBAskPrompt(a.Title) {
-			continue
-		}
-		a.Title = messageTitle(a.Title)
-		if validLifecycleSession(a.ID) {
-			list = append(list, a)
-		}
-	}
-	return list, rows.Err()
-}
-
-var archivedRolloutName = regexp.MustCompile(`^rollout-.*-([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})\.jsonl(?:\.zst)?$`)
-
-func (s *Server) legacyCodexArchives(ctx context.Context) ([]nativeArchive, error) {
-	root := filepath.Join(s.codexHome(), "archived_sessions")
-	var list []nativeArchive
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if d.IsDir() {
-			return nil
-		}
-		id := archivedRolloutName.FindStringSubmatch(d.Name())
-		if len(id) == 0 {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		if info.Mode().IsRegular() {
-			list = append(list, nativeArchive{Kind: "codex", ID: id[1], At: info.ModTime().UnixMilli(), Surface: surfaceCLI})
-		}
-		return nil
-	})
-	if errors.Is(err, os.ErrNotExist) {
-		err = nil
-	}
-	return list, err
-}
-
-func readAgyArchives(ctx context.Context, root string) ([]nativeArchive, error) {
-	path := filepath.Join(root, "conversation_summaries.db")
-	if !isFile(path) {
-		return nil, nil
-	}
-	db, err := archiveReadDB(path)
-	if err != nil {
-		return nil, err
-	}
-	defer db.Close()
-	cols, err := archiveColumns(ctx, db, `SELECT name FROM pragma_table_info('conversations_fts')`)
-	if err != nil || !cols["archived"] {
-		return nil, err
-	}
-	rows, err := db.QueryContext(ctx, agyArchivedSQL)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var list []nativeArchive
-	for rows.Next() {
-		a := nativeArchive{Kind: "agy", Surface: surfaceCLI, At: 1}
-		if err := rows.Scan(&a.ID); err != nil {
-			return nil, err
-		}
-		if !validLifecycleSession(a.ID) {
-			continue
-		}
-		if fi, err := os.Stat(filepath.Join(root, "conversations", a.ID+".db")); err == nil {
-			a.At = fi.ModTime().UnixMilli()
-		}
-		list = append(list, a)
-	}
-	return list, rows.Err()
-}
-
 type nativeArchiveSnapshot struct {
-	machine string
-	rows    []nativeArchive
-	err     error
+	machine    string
+	rows       []nativeArchive
+	incomplete []string
+	err        error
 }
 
-func (s *Server) refreshNativeArchiveInventory(parent context.Context) {
+// A Collie-initiated native write supersedes inventory read before it finished.
+func (s *Server) recordNativeArchiveChange(ctx context.Context, machine, kind, id string, archived bool) {
+	index := &s.nativeIndex
+	index.Lock()
+	index.at = time.Time{}
+	index.Unlock()
 	cache := &s.nativeInventory
 	cache.Lock()
-	if cache.refreshing || time.Since(cache.at) < nativeArchiveTTL {
+	defer cache.Unlock()
+	cache.revision++
+	cache.at = time.Time{}
+	if s.sup == nil {
+		return
+	}
+	at := int64(0)
+	if archived {
+		at = time.Now().UnixMilli()
+	}
+	if _, err := s.sup.db.ExecContext(ctx, `UPDATE session_lifecycle SET native=? WHERE key=?`,
+		at, sessionKey(machine, kind, id)); err != nil {
+		log.Printf("record native archive change: %v", err)
+		return
+	}
+	s.lifecycleVersion.Add(1)
+}
+
+func (s *Server) refreshNativeArchiveInventory(request context.Context) {
+	cache := &s.nativeInventory
+	cache.Lock()
+	if time.Since(cache.at) < nativeArchiveTTL {
 		cache.Unlock()
 		return
 	}
-	cache.refreshing = true
+	if cache.done == nil {
+		cache.done = make(chan struct{})
+		go s.refreshNativeArchives(cache.revision)
+	}
+	done := cache.done
 	cache.Unlock()
+	select {
+	case <-request.Done():
+	case <-done:
+	}
+}
+
+func (s *Server) refreshNativeArchives(revision uint64) {
+	cache := &s.nativeInventory
 	defer func() {
 		cache.Lock()
-		cache.at, cache.refreshing = time.Now(), false
+		close(cache.done)
+		cache.done = nil
 		cache.Unlock()
 	}()
 	var machines []string
@@ -289,22 +154,22 @@ func (s *Server) refreshNativeArchiveInventory(parent context.Context) {
 		}
 		s.herdr.mu.RUnlock()
 	}
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	replies := make(chan nativeArchiveSnapshot, len(machines)+1)
 	go func() {
-		rows, err := s.readNativeArchives(ctx)
-		replies <- nativeArchiveSnapshot{rows: rows, err: err}
+		catalog := s.readNativeArchives(ctx)
+		replies <- nativeArchiveSnapshot{rows: catalog.rows, incomplete: catalog.incomplete}
 	}()
-	for _, m := range machines {
+	for _, machine := range machines {
 		go func(machine string) {
 			client, err := s.herdr.Client(machine)
-			var rows []nativeArchive
+			var catalog nativeArchiveCatalog
 			if err == nil {
-				rows, err = fetchNodeArchives(ctx, client)
+				catalog, err = fetchNodeArchives(ctx, client)
 			}
-			replies <- nativeArchiveSnapshot{machine: machine, rows: rows, err: err}
-		}(m)
+			replies <- nativeArchiveSnapshot{machine: machine, rows: catalog.rows, incomplete: catalog.incomplete, err: err}
+		}(machine)
 	}
 	for range len(machines) + 1 {
 		select {
@@ -319,11 +184,22 @@ func (s *Server) refreshNativeArchiveInventory(parent context.Context) {
 				log.Printf("read native archives on %q: %v", snap.machine, snap.err)
 				continue
 			}
-			if err := s.saveNativeArchiveSnapshot(ctx, snap); err != nil {
-				log.Printf("save native archives on %q: %v", snap.machine, err)
+			cache.Lock()
+			if cache.revision == revision && ctx.Err() == nil {
+				save, stop := context.WithTimeout(context.Background(), 2*time.Second)
+				if err := s.saveNativeArchiveSnapshot(save, snap); err != nil {
+					log.Printf("save native archives on %q: %v", snap.machine, err)
+				}
+				stop()
 			}
+			cache.Unlock()
 		}
 	}
+	cache.Lock()
+	if cache.revision == revision && ctx.Err() == nil {
+		cache.at = time.Now()
+	}
+	cache.Unlock()
 }
 
 func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchiveSnapshot) error {
@@ -332,19 +208,19 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 		return err
 	}
 	defer tx.Rollback()
-	seen := map[string]int64{}
-	rows, err := tx.QueryContext(ctx, `SELECT key,native FROM session_lifecycle WHERE machine=? AND native>0`, snap.machine)
+	seen := map[string]nativeArchive{}
+	rows, err := tx.QueryContext(ctx, `SELECT key,kind,native,title,cwd,surface FROM session_lifecycle WHERE machine=? AND native>0`, snap.machine)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var key string
-		var stamp int64
-		if err := rows.Scan(&key, &stamp); err != nil {
+		var previous nativeArchive
+		if err := rows.Scan(&key, &previous.Kind, &previous.At, &previous.Title, &previous.Cwd, &previous.Surface); err != nil {
 			rows.Close()
 			return err
 		}
-		seen[key] = stamp
+		seen[key] = previous
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -365,9 +241,10 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 		if !hasOwnArchive(a.Kind) || !validLifecycleSession(a.ID) {
 			continue
 		}
-		oldAt := seen[key]
+		previous := seen[key]
 		delete(seen, key)
-		if oldAt == max(1, a.At) {
+		if previous.At == max(1, a.At) && (a.Title == "" || a.Title == previous.Title) &&
+			(a.Cwd == "" || a.Cwd == previous.Cwd) && (a.Surface == "" || a.Surface == previous.Surface) {
 			continue
 		}
 		changed = true
@@ -380,7 +257,10 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 			return fmt.Errorf("insert native archive: %w", err)
 		}
 	}
-	for key := range seen {
+	for key, previous := range seen {
+		if !hasOwnArchive(previous.Kind) || slices.Contains(snap.incomplete, previous.Kind) {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE session_lifecycle SET native=0 WHERE key=?`, key); err != nil {
 			return err
 		}
@@ -395,21 +275,32 @@ func (s *Server) saveNativeArchiveSnapshot(ctx context.Context, snap nativeArchi
 	return nil
 }
 
-func fetchNodeArchives(ctx context.Context, client *http.Client) ([]nativeArchive, error) {
-	var out []nativeArchive
+func fetchNodeArchives(ctx context.Context, client *http.Client) (nativeArchiveCatalog, error) {
+	catalog, err := fetchNativeArchivePages(ctx, client)
+	var status *nodeStatusError
+	if errors.As(err, &status) && status.Code == http.StatusConflict {
+		return fetchNativeArchivePages(ctx, client)
+	}
+	return catalog, err
+}
+
+func fetchNativeArchivePages(ctx context.Context, client *http.Client) (nativeArchiveCatalog, error) {
+	var out nativeArchiveCatalog
 	path := nativeArchivePath
-	for {
+	for range 100 {
 		var page nativeArchives
 		if err := nodeJSON(ctx, client, http.MethodGet, path, nil, &page); err != nil {
-			return nil, err
+			return nativeArchiveCatalog{}, err
 		}
-		out = append(out, page.Sessions...)
+		out.rows = append(out.rows, page.Sessions...)
+		out.incomplete = page.Incomplete
 		if page.Next == 0 {
 			return out, nil
 		}
-		if page.Next != len(out) || page.Version <= 0 {
-			return nil, errors.New("invalid native archive page")
+		if page.Next != len(out.rows) || page.Version <= 0 {
+			return nativeArchiveCatalog{}, errors.New("invalid native archive page")
 		}
 		path = fmt.Sprintf("%s?start=%d&version=%d", nativeArchivePath, page.Next, page.Version)
 	}
+	return nativeArchiveCatalog{}, errors.New("too many native archive pages")
 }

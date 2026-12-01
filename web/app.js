@@ -876,9 +876,9 @@
     const slots = (dot ? `<span class="row-slot">${dot}</span>` : "") + schedIco(scheduled);
     return slots ? `<span class="item-end">${slots}</span>` : "";
   };
-  const rowActsHTML = (id, key, pinned, archived) => {
+  const rowActsHTML = (id, key, pinned, archived, canPin = true) => {
     if (!key) return "";
-    const pinBtn = archived ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${esc(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${ICON_PIN}</button>`;
+    const pinBtn = archived || !canPin ? "" : `<button type="button" class="row-act pin-act${pinned ? " on" : ""}" data-row-act="pin" data-row="${esc(id)}" title="${pinned ? "取消置顶" : "置顶"}" aria-label="${pinned ? "取消置顶" : "置顶"}" aria-pressed="${pinned ? "true" : "false"}">${ICON_PIN}</button>`;
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${esc(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
   };
@@ -891,8 +891,8 @@
       <span class="body"><div class="name">${name}</div><div class="sub">${esc(sub)}</div></span>
       ${end}</${tag}>`;
   }
-  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active }) {
-    const acts = rowActsHTML(id, key, pinned, archived);
+  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin }) {
+    const acts = rowActsHTML(id, key, pinned, archived, canPin);
     return `<li class="${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}">${sessionRowHTML(row, { href, attrs, active })}${acts}</li>`;
   }
   function panePresentation(v) {
@@ -7312,9 +7312,11 @@
     archived: { rows: [], next: "", kind: null },
   };
   let lifecycleDetail = null;
+  const lifecycleCounts = { kind: null, counts: {}, request: null };
   const lifecycleID = (id) => id.startsWith("s-");
   const isArchivedHistory = (h) => !!(h?.archived_at || h?.native_at);
-  const archiveLabel = (h) => h.archived_at ? "手动归档" : h.native_at ? "CLI 原生归档" : h.owned ? "Collie 派出" : "";
+  const archiveLabel = (h) => h.archived_at ? "手动归档" : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
+    : h.stop_reason === "runtime_error" ? "异常退出" : h.stopped_at ? "会话已退出" : "";
   const historyEntry = (id) => lifecycleDetail?.id === id ? lifecycleDetail
     : lifecycle.stopped.rows.find((h) => h.id === id) || lifecycle.archived.rows.find((h) => h.id === id) || hist.find((h) => h.id === id);
   async function loadLifecycleDetails(id) {
@@ -7352,14 +7354,34 @@
       }
     }
   }
+  async function loadLifecycleCounts() {
+    const kind = sideKind;
+    if (sideView !== "status" || kind === "term" || lifecycleCounts.request?.kind === kind) return;
+    lifecycleCounts.request?.abort();
+    const request = new AbortController();
+    request.kind = kind;
+    lifecycleCounts.request = request;
+    try {
+      const counts = await api("/api/session-lifecycle/counts?" + new URLSearchParams({ kind }), { signal: request.signal });
+      if (lifecycleCounts.request !== request) return;
+      lifecycleCounts.kind = kind;
+      lifecycleCounts.counts = counts;
+      renderSessions();
+    } catch (err) {
+      if (err.name !== "AbortError") console.warn("读取会话分组计数", err);
+    } finally {
+      if (lifecycleCounts.request === request) lifecycleCounts.request = null;
+    }
+  }
   function loadVisibleLifecycle() {
     if (sideView !== "status") return;
+    loadLifecycleCounts();
     for (const group of Object.keys(lifecycle)) {
       if (sideFold["status:" + group] === false) loadLifecycle(group);
     }
   }
   setInterval(() => {
-    if (!document.hidden && sideView === "status" && sideFold["status:archived"] === false) loadLifecycle("archived");
+    if (!document.hidden && sideView === "status") loadVisibleLifecycle();
   }, 20000);
   async function lifecycleChanged() {
     loadMarks();
@@ -7375,10 +7397,13 @@
   }
   async function unarchiveLifecycle(h) {
     try {
+      if (h.native_at || (h.kind === "claude" && h.surface === "desktop")) {
+        await api(`/api/sessions/${sessionPath(h)}/unarchive`, { body: { kind: h.kind, surface: h.surface } });
+      }
       await setMark(markKey(h.machine, h.kind, h.session), {
         collie_archived: false, expected_version: h.version,
       });
-      toast(h.native_at ? "已取消 Collie 归档" : "已取消归档");
+      toast("已取消归档");
       await lifecycleChanged();
     } catch (err) {
       toast(err.message, "attn");
@@ -7430,14 +7455,15 @@
     $("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
     $("#x-status").className = "status ended";
     $("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
-    $("#x-cwd").textContent = h ? (h.machine ? machineName(h.machine) + " · " : "") + tilde(h.cwd) : "";
+    $("#x-cwd").textContent = h ? [h.machine ? machineName(h.machine) : "", h.cwd ? tilde(h.cwd) : ""].filter(Boolean).join(" · ") : "";
     $("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
       : on ? `继续会${h.machine ? "在 " + machineName(h.machine) + " 上" : ""}用同一个会话重新打开 ${KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
       : `${machineName(h.machine)} 现在不在线，连上后才能继续。`;
     const b = $("#x-takeover");
-    b.textContent = archived ? h.native_at ? "取消 Collie 归档" : "取消归档" : "继续这个会话";
+    b.textContent = archived ? "取消归档" : "继续这个会话";
     b.hidden = cold ? archived ? !h?.archived_at : !h?.stopped_at : false;
     b.disabled = cold && archived ? false : !on || (cold && !h?.cwd);
+    b.title = cold && !archived && b.disabled ? (on ? "找不到原工作目录" : "这台电脑不在线") : "";
     $("#x-forget").hidden = !h || cold;
   }
   async function openHist(hid, restore = null) {
@@ -7465,6 +7491,10 @@
     renderHistHead(hid);
     const h = historyEntry(hid);
     if (!h) { el.innerHTML = ""; el._restore = null; return; }
+    if (hubSuffix(h.machine) && !hubOf(h.machine)) {
+      await hubsLoaded;
+      if (!stillOpening() || !hubOf(h.machine)) return;
+    }
     const q = new URLSearchParams({ kind: h.kind, session: h.session, cwd: h.cwd });
     if (h.machine) q.set("machine", h.machine);
     const abort = opening.abort = new AbortController();
@@ -7585,10 +7615,10 @@
     const key = markKey(h.machine, h.kind, h.session), mark = marks[key];
     const name = mark?.title || histName(h);
     const archived = isArchivedHistory(h);
-    const t = [h.archived_at, h.native_at, h.stopped_at].filter(Boolean).sort().at(-1);
+    const t = h.ended;
     const row = { name, glyph: sessionGlyph(h.kind, h.surface || "cli"), ended: true,
       sub: [AGENT_LABEL[h.kind], archiveLabel(h), machineName(h.machine), t ? ago(t) : ""].filter(Boolean).join(" · ") };
-    const html = sideSessionHTML(row, { id, key: archived && !h.archived_at ? "" : key, archived,
+    const html = sideSessionHTML(row, { id, key: archived && !h.archived_at ? "" : key, archived, canPin: false,
       href: "#/h/" + encodeURIComponent(h.id), attrs: ` data-row="${esc(id)}"`, active: view === "ext" && extCur === id });
     return { id, html, key, mark, machine: h.machine || "", kind: h.kind, src: "hist", session: h.session,
       name, cwd: h.cwd, surface: h.surface || "cli", rank: ENDED_RANK, t: Date.parse(t), lifecycle: h };
@@ -7762,7 +7792,7 @@
       const dflt = !!cold || (!g.project && g.key === "term" && sideKind !== "term");
       const folded = fk in sideFold ? sideFold[fk] : dflt;
       const busy = g.key === "going" ? g.rows.filter((r) => r.rank <= 1).length : 0;
-      const count = busy ? `${busy} 个在跑` : g.rows.length || "";
+      const count = g.count ?? (busy ? `${busy} 个在跑` : g.rows.length || "");
       const empty = g.key === "going" && !g.rows.length
         ? `<li class="empty-hint">没有在跑的会话。点右上角 + 新建，或让 Collie 派一个。</li>` : "";
       return `<details class="group ${g.project ? "proj" : ""}" data-fold="${esc(fk)}" data-dflt="${dflt ? 1 : 0}" ${folded ? "" : "open"}>
@@ -7781,7 +7811,8 @@
       const recentKeys = new Set();
       for (const [key, label] of STATUS_GROUPS) {
         const page = lifecycle[key];
-        if (!page) continue;
+        const count = lifecycleCounts.kind === sideKind ? lifecycleCounts.counts[key] : 0;
+        if (!page || !count) continue;
         const cold = (page.kind === sideKind ? page.rows : []).map(lifecycleRow)
           .filter((r) => !hotKeys.has(r.key));
         for (const row of cold) {
@@ -7789,10 +7820,13 @@
           recentKeys.add(row.key);
         }
         const terminal = groups.findIndex((g) => g.key === "term");
-        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold });
+        groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count });
       }
-      const recent = groups.find((g) => g.key === "recent");
-      if (recent) recent.rows = recent.rows.filter((r) => !recentKeys.has(r.key));
+      const recent = groups.findIndex((g) => g.key === "recent");
+      if (recent >= 0) {
+        groups[recent].rows = groups[recent].rows.filter((r) => !recentKeys.has(r.key));
+        if (!groups[recent].rows.length) groups.splice(recent, 1);
+      }
     }
     const html = groups.map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
       : sideKind ? "没有这个 agent 的会话。" : on !== null ? "这台电脑上没有会话。" : "没有会话。点右上角 + 新建，或让 Collie 派一个。"}</p>`;
@@ -8085,9 +8119,9 @@
       : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", "复制对话 ID", false]]
       : [
       ["rename", "重命名", !typesRename(row) && !row.session],
-      [unread ? "read" : "unread", unread ? "标记为已读" : "标记为未读", !row.key],
+      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? "标记为已读" : "标记为未读", !row.key]]),
       ["copy", "复制对话 ID", !row.session],
-      ...(archived ? [] : [["pin", row.pinned ? "取消置顶" : "置顶", !row.key]]),
+      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? "取消置顶" : "置顶", !row.key]]),
       ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
     ctxPop.innerHTML = `<div class="ph">${esc(row.term || row.name)}</div>` + items.map(([act, label, off]) =>

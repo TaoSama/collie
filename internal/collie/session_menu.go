@@ -50,6 +50,13 @@ func (s *Server) renameSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
+const sessionArchiveRoute = "POST /api/sessions/{id}/archive"
+const sessionUnarchiveRoute = "POST /api/sessions/{id}/unarchive"
+
+func nativeArchiveRoute(pattern string) bool {
+	return pattern == sessionArchiveRoute || pattern == sessionUnarchiveRoute
+}
+
 func (s *Server) archiveSession(w http.ResponseWriter, r *http.Request) {
 	s.setNativeArchive(w, r, true)
 }
@@ -139,7 +146,8 @@ func (s *Server) setNativeArchive(w http.ResponseWriter, r *http.Request, archiv
 	defer cancel()
 	var note string
 	var err error
-	switch externalKinds[body.Kind] {
+	kind := externalKinds[body.Kind]
+	switch kind {
 	case "codex":
 		if archived {
 			err = s.codexArchive(ctx, id, body.JustClosed)
@@ -171,6 +179,9 @@ func (s *Server) setNativeArchive(w http.ResponseWriter, r *http.Request, archiv
 	}
 	forgetDesktopRows()
 	forgetArchived()
+	if note == "" {
+		s.recordNativeArchiveChange(r.Context(), "", kind, id, archived)
+	}
 	writeJSON(w, 200, map[string]any{"ok": true, "note": note})
 }
 
