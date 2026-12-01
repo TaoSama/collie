@@ -169,6 +169,48 @@ test("workbench shows extension readiness while home feeds are still loading", a
   assert.deepEqual({ ...project(cfg).moduleSummaries }, {});
 });
 
+test("workbench refreshes only when a home summary source changes", async () => {
+  let now = 0, changes = 0;
+  const Clock = class extends Date { static now() { return now; } };
+  const { collieWorkbenchReadouts } = loadWorkbench(["readouts"], {
+    Date: Clock, AbortController, setInterval: () => 1,
+    console: { warn() {} },
+  });
+  let feed = { records: { text: "地点记录", empty: true }, tracks: { text: "轨迹" } };
+  const { open, project } = collieWorkbenchReadouts.mount({
+    async api(path) {
+      if (path.endsWith("source=extension")) return { summaries: { home: { text: "已就绪" } } };
+      if (!feed) throw new Error("feed unavailable");
+      return { summaries: structuredClone(feed) };
+    },
+    onChange: () => { changes++; },
+  });
+  const cfg = {};
+  async function poll() {
+    changes = 0;
+    open(cfg, true);
+    await new Promise(setImmediate);
+    now += 30_000;
+    return changes;
+  }
+  assert.equal(await poll(), 2);
+  feed = { tracks: { text: "轨迹", empty: false }, records: { text: "地点记录", empty: true } };
+  assert.equal(await poll(), 0);
+  feed.records.empty = false;
+  assert.equal(await poll(), 1);
+  feed.records.text = "新地点记录";
+  assert.equal(await poll(), 1);
+  feed = { ...feed, route: feed.tracks };
+  delete feed.tracks;
+  assert.equal(await poll(), 1);
+  feed = null;
+  assert.equal(await poll(), 1);
+  assert.deepEqual({ ...project(cfg).moduleSummaries }, { home: { text: "已就绪" } });
+  assert.equal(await poll(), 0);
+  feed = {};
+  assert.equal(await poll(), 0);
+});
+
 test("triage records prune expired entries, restore prior marks and ignore stale undo", async () => {
   let now = new Date(2026, 10, 30, 12).getTime();
   const Clock = class extends Date { static now() { return now; } };

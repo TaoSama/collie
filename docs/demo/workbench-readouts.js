@@ -107,15 +107,20 @@
     }
 
     async function loadHomeSummaries(source, request) {
+      let summaries;
       try {
-        const { summaries } = await api("/api/wb/home-summaries?source=" + source, { signal: request.controller.signal });
-        if (active !== request) return;
-        moduleSummaries[source] = summaries;
+        ({ summaries } = await api("/api/wb/home-summaries?source=" + source, { signal: request.controller.signal }));
       } catch (err) {
         if (active !== request) return;
-        delete moduleSummaries[source];
         console.warn("读取工作台首页摘要失败", err);
       }
+      if (active !== request) return;
+      summaries ??= {};
+      const previous = moduleSummaries[source] || {};
+      const entries = Object.entries(summaries);
+      if (entries.length === Object.keys(previous).length && entries.every(([id, summary]) =>
+        previous[id]?.text === summary.text && !!previous[id]?.empty === !!summary.empty)) return;
+      moduleSummaries[source] = summaries;
       onChange?.();
     }
 
