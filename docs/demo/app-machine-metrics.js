@@ -1,0 +1,361 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get sysm() { return sysm; },
+    get mcOpen() { return mcOpen; },
+    get sysmAt() { return sysmAt; }, set sysmAt(value) { sysmAt = value; },
+    get lastDevices() { return lastDevices; }, set lastDevices(value) { lastDevices = value; },
+    get machineDisk() { return machineDisk; },
+    get pollSysmon() { return pollSysmon; },
+    get machineList() { return machineList; },
+    get machineCards() { return machineCards; },
+    get machineDetail() { return machineDetail; }, set machineDetail(value) { machineDetail = value; },
+    get diagnosticStates() { return diagnosticStates; },
+    get drawDevicesBody() { return drawDevicesBody; },
+    get openMachineDetail() { return openMachineDetail; },
+    get selectMachineTab() { return selectMachineTab; },
+    get expandDiagnostic() { return expandDiagnostic; },
+    get runMachineDiagnostics() { return runMachineDiagnostics; },
+    get DEV_VIEW() { return DEV_VIEW; },
+    get DEVICE_PREVIEW_MS() { return DEVICE_PREVIEW_MS; },
+  };
+
+  // ───────────────────────────── computer cards
+  // Each computer's CPU, memory, network, tokens and disk over the last hour,
+  // as its collie samples them (GET /api/sysmon, routed to the computer).
+  // Only the samples after the last one held are asked for again.
+  const SYS_SPAN = 3600; // seconds a card draws
+  const SYS_ASK_MS = 8000; // a computer slower than this keeps its last report
+  const sysm = new Map(); // machine id ("" for the hub's own) → { r, samples, key, html }
+  const mcOpen = new Set(); // cards with their details open
+  let sysmAt = 0, lastDevices = null;
+  const MACHINE_ICON = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>';
+  const num = (v, d) => (v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(Math.min(d, 1)) : v.toFixed(d));
+  const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+  const unitOf = (n) => Math.max(0, Math.min(UNITS.length - 1, Math.floor(Math.log(Math.max(n, 1)) / Math.log(1024))));
+  const inUnit = (n, u) => num(n / 1024 ** u, 2);
+  const bytesText = (n) => n == null ? "—" : `${inUnit(n, unitOf(n))} ${UNITS[unitOf(n)]}`;
+  // "8.48 / 124 GB"; units apart when they differ ("757 GB / 5.04 TB").
+  const ofText = (used, total) => {
+    if (!total) return "";
+    const u = unitOf(total);
+    return unitOf(used) === u ? `${inUnit(used, u)} / ${inUnit(total, u)} ${UNITS[u]}` : `${bytesText(used)} / ${bytesText(total)}`;
+  };
+  const diskSize = (bytes) => bytesText(bytes).replace(/\.(\d*?)0+ /, (_, fraction) => (fraction ? "." + fraction : "") + " ");
+  const machineDisk = window.collieMachineDisk.mount({
+    api:shared.api, esc:shared.esc, ico:shared.ico, narrow:shared.narrow, when:shared.when, fullTime:shared.fullTime, copy:shared.copy, toast:shared.toast, install: shared.INSTALL, size: diskSize,
+    launch(machine, entry, size) {
+      (0, shared.openLauncher)({
+        machine: machine.id,
+        prompt: `看一下 ${JSON.stringify(entry.path)}（${size}）能不能安全清理。先列出其中占用最大的内容、它们属于哪个项目以及清理建议，等我在会话里确认后再动手。路径仅作为文件名使用。`,
+      });
+    },
+  });
+  const rateText = (n) => n == null ? "—" : bytesText(n) + "/s";
+  const pctText = (v) => v == null ? "—" : v.toFixed(1) + "%";
+  const tokText = (n) => n < 1e3 ? String(Math.round(n)) : n < 1e6 ? num(n / 1e3, 1) + "K" : n < 1e9 ? num(n / 1e6, 1) + "M" : num(n / 1e9, 2) + "B";
+  const level = (v, warn, bad) => v == null ? "" : v >= bad ? "bad" : v >= warn ? "warn" : "";
+
+  // A line per series over the last hour; a gap in the samples breaks it.
+  let sparkSeq = 0;
+  function spark(points, series, top, end, every) {
+    const W = 160, H = 40;
+    const runs = series.map((sr) => {
+      const out = []; let run = [], prev = null;
+      for (const p of points) {
+        const v = sr.read(p);
+        if (v == null || (prev != null && p.t - prev > every * 2.5)) { if (run.length) out.push(run); run = []; }
+        if (v != null) run.push({ t: p.t, v });
+        prev = v == null ? null : p.t;
+      }
+      if (run.length) out.push(run);
+      return out.filter((r) => r.length > 1);
+    });
+    if (!runs.some((r) => r.length)) return `<div class="mc-wait">采样中…</div>`;
+    const max = Math.max(top, ...runs.flat(2).map((p) => p.v));
+    const x = (t) => (((t - (end - SYS_SPAN)) / SYS_SPAN) * W).toFixed(1);
+    const y = (v) => (H - 2 - (Math.max(0, v) / max) * (H - 4)).toFixed(1);
+    const id = "mcf" + ++sparkSeq, wash = series.length === 1;
+    const defs = wash ? `<defs><linearGradient id="${id}" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="${series[0].color}" stop-opacity=".14"/><stop offset="1" stop-color="${series[0].color}" stop-opacity="0"/></linearGradient></defs>` : "";
+    const body = runs.map((rs, i) => rs.map((r) => {
+      const line = r.map((p) => `${x(p.t)},${y(p.v)}`).join(" ");
+      return (wash ? `<polygon points="${x(r[0].t)},${H} ${line} ${x(r[r.length - 1].t)},${H}" fill="url(#${id})"/>` : "")
+        + `<polyline points="${line}" fill="none" stroke="${series[i].color}"/>`;
+    }).join("")).join("");
+    return `<svg class="mc-spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${defs}${body}</svg>`;
+  }
+
+  // Asked at most every 9 s (each ask ends within SYS_ASK_MS, so they never
+  // pile up); a computer that doesn't answer keeps what it said last, and one
+  // whose collie is too old to say anything shows no figures.
+  async function pollSysmon(ids) {
+    sysmAt = Date.now();
+    for (const id of sysm.keys()) if (!ids.includes(id)) sysm.delete(id);
+    await Promise.all(ids.map(async (id) => {
+      const cur = sysm.get(id) || { samples: [] };
+      sysm.set(id, cur);
+      try {
+        const r = await (0, shared.api)(`/api/sysmon?machine=${encodeURIComponent(id)}&since=${cur.samples.at(-1)?.t || 0}`, { signal: AbortSignal.timeout(SYS_ASK_MS) });
+        const end = r.samples.at(-1)?.t || cur.samples.at(-1)?.t || 0;
+        cur.samples = [...cur.samples, ...r.samples].filter((p) => p.t > end - SYS_SPAN);
+        cur.r = r;
+      } catch (err) {
+        if (err.name !== "TimeoutError") cur.r = null;
+      }
+    }));
+    const box = (0, shared.$)("#dev-machines");
+    if (box && lastDevices && shared.view === "devices") box.innerHTML = machineCards(lastDevices);
+    else if (machineDetail?.tab === "disk") (0, shared.drawFleetUp)();
+  }
+
+  // Drawn again only when a new sample or minute of tokens came.
+  function metricsHTML(m) {
+    const st = sysm.get(m.id), r = st?.r;
+    if (!r) return "";
+    const key = `${st.samples.at(-1)?.t}:${r.tokens?.minute}:${r.tokens?.today}`;
+    if (st.key !== key) st.key = key, st.html = drawMetrics(m.id, st, r);
+    return st.html;
+  }
+  function drawMetrics(id, st, r) {
+    const pts = st.samples, last = pts.at(-1) || {}, end = last.t || Date.now() / 1000, every = r.every || 10;
+    const mem = last.mem_total ? (last.mem_used / last.mem_total) * 100 : null;
+    const disk = last.disk_total ? (last.disk_used / last.disk_total) * 100 : null;
+    const memPct = (p) => (p.mem_total ? (p.mem_used / p.mem_total) * 100 : null);
+    const tk = r.tokens || { recent: [] };
+    const tokPts = (tk.recent || []).map((v, i, a) => ({ t: tk.minute - (a.length - 1 - i) * 60, v }));
+    const cell = (label, value, detail, chart, cls = "") => `<div class="mc-cell"><div class="mc-l">${label}</div>
+      <div class="mc-v ${cls}">${value}</div><div class="mc-d">${detail}</div>${chart}</div>`;
+    const disks = (r.disks || []).map((d) => `${d.mount} ${ofText(d.used, d.total)}`).join("\n");
+    return `<div class="mc-grid">
+      ${cell("CPU", pctText(last.cpu), last.load == null ? "" : "负载 " + num(last.load, 2), spark(pts, [{ color: "var(--c-cpu)", read: (p) => p.cpu }], 100, end, every), level(last.cpu, 75, 90))}
+      ${cell("内存", pctText(mem), ofText(last.mem_used, last.mem_total), spark(pts, [{ color: "var(--c-mem)", read: memPct }], 100, end, every), level(mem, 80, 90))}
+      ${cell("网络", `<span class="c-rx">↓</span> ${rateText(last.rx)}`, `<span class="c-tx">↑</span> ${rateText(last.tx)}`,
+        spark(pts, [{ color: "var(--c-rx)", read: (p) => p.rx }, { color: "var(--c-tx)", read: (p) => p.tx }], 1, end, every))}
+      ${cell("Token", `${tokText(tk.per_minute || 0)}/分`, `今天 ${tokText(tk.today || 0)}`, spark(tokPts, [{ color: "var(--c-cpu)", read: (p) => p.v }], 1, tk.minute + 60, 60))}
+    </div>
+    ${disk == null ? "" : `<button type="button" class="mc-disk" data-machine-detail="${(0, shared.esc)(id)}" data-machine-open-tab="disk" title="${(0, shared.esc)(disks)}"><span class="mc-l">磁盘</span>
+      <span class="mc-bar"><i class="${level(disk, 80, 90)}" style="width:${disk.toFixed(1)}%"></i></span>
+      <span class="mc-dv ${level(disk, 80, 90)}">${pctText(disk)}</span><span class="mc-d">${ofText(last.disk_used, last.disk_total)}</span>
+      <span class="mc-disk-link">去向${(0, shared.ico)("chevron-right")}</span></button>`}`;
+  }
+
+  // What a computer is and has: the details under its card.
+  function detailsHTML(m, latest) {
+    const r = sysm.get(m.id)?.r, sys = r?.system || {}, ver = r?.versions || {};
+    const row = (k, v) => v ? `<div class="mc-kv"><span>${k}</span><span>${v}</span></div>` : "";
+    const up = sys.boot ? Math.floor((Date.now() / 1000 - sys.boot) / 86400) : null;
+    const agents = shared.AGENT_KINDS.map(([k, label]) => !Array.isArray(m.agents) ? "" : m.agents.includes(k)
+      ? `<span>${(0, shared.esc)(label)} ${(0, shared.esc)(ver[k] || "")}</span>` : `<span class="tag attn" title="找不到 ${k} 命令：装一个，再重连这台电脑">没装 ${(0, shared.esc)(label)}</span>`).join("");
+    const cmd = shared.INSTALL + (m.hub ? " hub" : " node");
+    return `<div class="mc-more">
+      ${row("系统", (0, shared.esc)([sys.os || m.os, sys.kernel].filter(Boolean).join(" · ")))}
+      ${row("型号", (0, shared.esc)(sys.model || ""))}
+      ${row("CPU", (0, shared.esc)([sys.cpu, sys.cores ? sys.cores + " 核" : ""].filter(Boolean).join(" · ")))}
+      ${row("开机", up == null ? "" : `${(0, shared.when)(sys.boot * 1000)}（已运行 ${up} 天）`)}
+      ${row("磁盘", [...(r?.disks || []).map((d) => `<span class="mono">${(0, shared.esc)(d.mount)}</span> ${ofText(d.used, d.total)}`),
+        `<button type="button" class="mc-disk-link" data-machine-detail="${(0, shared.esc)(m.id)}" data-machine-open-tab="disk">磁盘去向${(0, shared.ico)("chevron-right")}</button>`].join("<br>"))}
+      ${row("Agent", `<span class="mc-tags">${agents}</span>`)}
+      ${row("herdr", m.online ? (0, shared.esc)(ver.herdr || "没检测到") : "")}
+      ${row("Collie", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
+      ${row("目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
+      ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? "装 hub 时加过 --url 等参数的话照样带上" : "", m.id, m.name)}
+      ${m.hub ? "" : `<div class="mc-acts"><button class="btn ghost small" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">移除这台电脑</button></div>`}
+    </div>`;
+  }
+
+  function machineCard(m, latest) {
+    const r = sysm.get(m.id)?.r, sys = r?.system || {}, ver = r?.versions || {};
+    const sub = [sys.os || m.os, sys.cpu].filter(Boolean).join(" · ");
+    const mine = shared.state.agents.filter((a) => (a.machine || "") === m.id && !(0, shared.isLocalRouter)(a));
+    const busy = mine.filter((a) => (shared.RANK[a.status] ?? 3) <= 1).length;
+    const said = !m.online ? `离线 · 上次 ${(0, shared.when)(m.last_seen)}` : mine.length ? `${mine.length} 个 Agent${busy ? `，${busy} 个在工作` : ""}` : "没有 Agent";
+    const shown = [...shared.AGENT_KINDS.map(([k]) => k), "herdr"].filter((k) => ver[k]).map((k) => `${k} ${ver[k]}`);
+    const open = mcOpen.has(m.id);
+    return `<section class="mc ${m.online ? "" : "off"}">
+      <header class="mc-h"><span class="mc-ic">${MACHINE_ICON}</span><div class="mc-t">
+        <div class="mc-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span>${(0, shared.isOld)(m.version, latest) ? '<span class="tag attn">可更新</span>' : ""}</div>
+        <p class="mc-sub" title="${(0, shared.esc)(sub)}">${(0, shared.esc)(sub)}</p></div></header>
+      ${m.online ? metricsHTML(m) : ""}
+      ${open ? detailsHTML(m, latest) : ""}
+      <footer class="mc-f"><span>${said}</span><span class="mc-ver" title="${(0, shared.esc)(shown.join(" · "))}">${shown.map((v) => `<span>${(0, shared.esc)(v)}</span>`).join("")}</span>
+        <button type="button" class="mc-diag" data-machine-detail="${(0, shared.esc)(m.id)}">${(0, shared.ico)("list-checks")}自检</button>
+        <button type="button" class="mc-tg" data-mc="${(0, shared.esc)(m.id)}" aria-expanded="${open}">${open ? "收起" : "详情"}<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg></button></footer>
+    </section>`;
+  }
+
+  const machineList = (r) => collieMachines.order([...r.devices.filter((d) => d.kind === "machine"),
+    { id: "", name: r.hub.name, hub: true, online: true, version: r.hub.version, agents: r.hub.agents, home: r.hub.home }], (m) => m.hub);
+  function machineCards(r) {
+    for (const id of mcOpen) if (id && !r.devices.some((d) => d.id === id)) mcOpen.delete(id);
+    return machineList(r).map((m) => machineCard(m, r.latest)).join("");
+  }
+
+  // The same detail shell hosts the disk and diagnostics tabs.
+  let machineDetail = null;
+  const diagnosticStates = new Map();
+  function machineDetailHTML(r) {
+    const m = machineList(r).find((m) => m.id === machineDetail?.id);
+    if (!m) return "";
+    const st = sysm.get(m.id), sys = st?.r?.system || {}, sample = st?.samples.at(-1);
+    const sub = [sys.os || m.os, sys.cpu, sample?.mem_total && diskSize(sample.mem_total) + " 内存"].filter(Boolean).join(" · ");
+    const tab = machineDetail.tab, ds = diagnosticStates.get(m.id);
+    const tabs = [["disk", "磁盘"], ["diag", "自检"]].map(([key, label]) =>
+      `<button type="button" role="tab" id="mx-tab-${key}" aria-controls="mx-body" class="${key === tab ? "on" : ""}" aria-selected="${key === tab}" data-machine-tab="${key}">${label}</button>`).join("");
+    return `<section id="mx" class="mx ${m.online ? "" : "off"}">
+      <div class="mx-top"><button type="button" class="mx-back" data-machine-back>${(0, shared.ico)("chevron-left")}全部电脑</button></div>
+      <header class="mx-head"><span class="mc-ic">${(0, shared.ico)("laptop")}</span><div class="mx-t">
+        <div class="mx-n"><b>${(0, shared.esc)(m.name)}</b>${m.hub ? '<span class="tag">hub</span>' : ""}<span class="mc-on"><i></i>${m.online ? "在线" : "离线"}</span></div>
+        <p class="mx-sub">${(0, shared.esc)(sub)}</p></div><div class="seg mx-seg" role="tablist" aria-label="这台电脑">${tabs}</div></header>
+      <div id="mx-body" data-machine-panel="${tab}" role="tabpanel" aria-labelledby="mx-tab-${tab}">${tab === "disk"
+        ? ""
+        : collieDiagnostics.render(m, { ...ds, old: m.diagnostics === false || ds?.oldVersion === m.version && ds?.old }, { esc:shared.esc, bytesText, updateCmd: shared.INSTALL + (m.hub ? " hub" : " node") })}</div></section>`;
+  }
+
+  function drawDevicesBody(body, html, r) {
+    if (body._html !== html) body.innerHTML = body._html = html;
+    const panel = body.querySelector('[data-machine-panel="disk"]');
+    if (panel) {
+      const machine = machineList(r).find((m) => m.id === machineDetail.id);
+      machineDisk.attach(panel, machine, sysm.get(machine.id)?.samples.at(-1));
+    } else machineDisk.detach();
+  }
+
+  const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
+  function openMachineDetail(id, tab = "diag") {
+    const body = (0, shared.$)("#devices-body");
+    machineDetail = { id, tab, scrollTop: body.scrollTop };
+    (0, shared.markProgrammaticScroll)();
+    body.scrollTop = 0;
+    return selectMachineTab(tab);
+  }
+
+  async function selectMachineTab(tab) {
+    machineDetail.tab = tab;
+    if (tab === "disk") {
+      (0, shared.drawFleetUp)();
+      return;
+    }
+    const { id } = machineDetail;
+    let ds = diagnosticStates.get(id);
+    if (!ds) {
+      ds = { open: new Set(), partial: [], loading: true };
+      diagnosticStates.set(id, ds);
+    } else if (ds.run || ds.loading) {
+      (0, shared.drawFleetUp)();
+      return;
+    } else {
+      ds.loading = true;
+      ds.report = null;
+    }
+    (0, shared.drawFleetUp)();
+    try { ds.report = await (0, shared.api)(diagnosticsURL(id)); }
+    catch (err) { (0, shared.toast)(err.message, "attn"); }
+    finally { ds.loading = false; (0, shared.drawFleetUp)(); }
+  }
+
+  function expandDiagnostic(id, force = false) {
+    const { open } = diagnosticStates.get(machineDetail.id);
+    const row = (0, shared.$)(`[data-diag-check="${id}"]`);
+    if (!row || row.disabled) return;
+    const expanded = force || !open.has(id);
+    if (expanded) open.add(id);
+    else open.delete(id);
+    row.setAttribute("aria-expanded", expanded);
+    (0, shared.$)(`#dg-${id}`).hidden = !expanded;
+    if (force) { row.focus({ preventScroll: true }); row.scrollIntoView({ block: "nearest" }); }
+  }
+
+  async function runMachineDiagnostics() {
+    const id = machineDetail.id, ds = diagnosticStates.get(id);
+    if (ds.run || ds.loading) return;
+    const m = machineList(lastDevices).find((m) => m.id === id);
+    if (!m?.online) return;
+    ds.run = new AbortController();
+    ds.partial = [];
+    const { signal } = ds.run;
+    (0, shared.drawFleetUp)();
+    try {
+      ds.report = await (0, shared.api)(diagnosticsURL(id), {
+        method: "POST", signal, incomplete: "自检没有测完，请重试",
+        progress(c) { ds.partial.push(c); (0, shared.drawFleetUp)(); },
+      });
+      ds.old = false;
+    } catch (err) {
+      if (err.code === "old_node") { ds.old = true; ds.oldVersion = m.version; }
+      else if (err.code === "offline") await (0, shared.loadDevices)();
+      else if (!signal.aborted) (0, shared.toast)(err.message, "attn");
+    } finally {
+      ds.run = null;
+      (0, shared.drawFleetUp)();
+    }
+  }
+
+  // What each tab shows, from /api/devices (the hubs tab needs none: other
+  // hubs are this browser's own list).
+  const DEV_VIEW = {
+    machines: (r) => machineDetailHTML(r) || `${(0, shared.versionBar)(r)}${(0, shared.fleetUpBar)(r)}<div class="mc-list" id="dev-machines">${machineCards(r)}</div>`,
+    connect: (r) => devPairing(r) + devHubs() + devBrowsers(r),
+  };
+  function devBrowsers(r) {
+      const browsers = r.devices.filter((d) => d.kind !== "machine");
+      return `
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("smartphone", "手机和浏览器")}</div><ul class="rows">
+        ${browsers.length ? browsers.map((d) => `<li class="row dev-row">
+          <span class="dev-ico">${(0, shared.ico)(/iphone|ipad|android|手机|mobile/i.test(d.name) ? "smartphone" : "monitor")}</span>
+          <div><div class="meta"><b>${(0, shared.esc)(d.name)}</b>${d.current ? '<span class="tag">当前</span>' : ""}<span>最近 ${(0, shared.when)(d.last_seen)}</span></div></div>
+          <button class="btn ghost small" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">移除</button></li>`).join("")
+        : `<li class="empty-row with-ico">${(0, shared.ico)("smartphone")}<div>还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。</div></li>`}
+      </ul></div>`;
+  }
+  const devHubs = () => `
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("server", "其他 hub")}</div><p class="pair-hint">别的网络里的 Collie hub（云电脑、家里的电脑）。和这台 hub 不通也没关系：只要这个浏览器能打开它，它的会话就会出现在侧栏里。</p>
+        <ul class="rows">${shared.hubs.map((h) => { const on = shared.remote.get(h.key)?.online; return `<li class="row dev-row">
+          <span class="dot ${on ? "online" : "offline"}"></span>
+          <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? "在线" : "连不上"}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
+          <button class="btn ghost small" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">移除</button></li>`; }).join("")}
+        </ul>
+        <form id="add-hub" class="hub-add">
+          <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴那个 hub「设备 → 连接」里手机的链接">
+          <input name="name" autocomplete="off" placeholder="叫它什么（可选）">
+          <button class="btn primary small">添加</button>
+        </form>
+        <p class="pair-hint muted">那个 hub 也要是 v0.2.4 以后的版本。</p>
+      </div>`;
+  function devPairing(r) {
+      const addrs = r.addresses || [];
+      if (!addrs.includes(shared.devAddr)) shared.devAddr = addrs[0] || location.origin;
+      const fresh = (k) => shared.pairing[k] && shared.pairing[k].expires - Date.now() > 15000;
+      const pb = fresh("browser") ? shared.pairing.browser : null;
+      const phoneURL = pb ? `${shared.devAddr}/?pair=${pb.code}` : "";
+      const pm = fresh("machine") ? shared.pairing.machine : null;
+      const nodeCmd = pm ? `collie node --hub ${shared.devAddr} --code ${pm.code}` : "";
+      const installCmd = pm ? `${shared.INSTALL} node --hub ${shared.devAddr} --code ${pm.code}` : "";
+      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === shared.devAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
+      return `
+      <p class="panel-intro">Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。</p>
+
+      <div class="pair-grid">
+        <div class="card pair-card">
+          <div class="card-h">${(0, shared.cardTitle)("smartphone", "连接手机或平板")}</div>
+          <div class="qr-wrap">${pb ? `<img class="qr" alt="配对二维码" src="demo-qr.png?text=${encodeURIComponent(phoneURL)}">`
+            : shared.browserCodeError ? '<button class="btn small" id="retry-browser-code">生成失败，重试</button>' : '<span role="status">正在生成二维码…</span>'}</div>
+          <p class="pair-hint">用相机扫一下，在浏览器里打开即可，之后可「添加到主屏幕」。${pb ? `<b>${(0, shared.left)(pb)}</b> 内有效，只能用一次。` : ""}</p>
+          <div class="code"><span>${(0, shared.esc)(phoneURL)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(phoneURL)}" title="复制"${pb ? "" : " disabled"}><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+          ${addrSel}
+        </div>
+
+        <div class="card pair-card">
+          <div class="card-h">${(0, shared.cardTitle)("laptop", "连接一台电脑")}</div>
+          <p class="pair-hint">在要加入的电脑上运行以下命令。脚本会安装 Collie 发布版并启动后台服务。</p>
+          ${pm ? `<div class="code big"><span>${(0, shared.esc)(installCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(installCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+               <p class="pair-hint">已经装了 collie 的话：</p>
+               <div class="code"><span>${(0, shared.esc)(nodeCmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(nodeCmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div>
+               <p class="pair-hint"><b>${(0, shared.left)(pm)}</b> 内有效，只能用一次。之后它会自动重连。</p>`
+             : `<button class="btn primary small" id="new-node-code">生成连接命令</button>`}
+          <p class="pair-hint muted">需要这台电脑能访问上面的地址（同一内网或 VPN）。</p>
+        </div>
+      </div>`;
+  }
+
+  const DEVICE_PREVIEW_MS = 30_000;
+});

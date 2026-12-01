@@ -1,0 +1,124 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get prefs() { return prefs; },
+    get sendShortcut() { return sendShortcut; },
+    get applySendShortcut() { return applySendShortcut; },
+    get isSendKey() { return isSendKey; },
+    get renderPrefs() { return renderPrefs; },
+  };
+
+  // ───────────────────────────── preferences (per device, in localStorage)
+  const prefs = {
+    theme: () => shared.store.get("theme", "system"),
+    skin: () => shared.store.get("skin", "default"),
+    text: () => shared.store.get("text", "normal"),
+    sendKey: () => shared.store.get("sendKey", "enter"),
+    notify: () => shared.store.get("notify", true),
+    fold: () => shared.store.get("fold", true),
+    readOnly: () => shared.store.get("showReadOnly", false),
+  };
+  const modEnterLabel = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ Enter" : "Ctrl Enter";
+  const sendShortcut = () => prefs.sendKey() === "mod" ? modEnterLabel : "Enter";
+  function applySendShortcut() {
+    const title = shared.touchMQ.matches ? "发送" : `发送 (${sendShortcut()})`;
+    (0, shared.$$)(".composer button.send").forEach((button) => { button.title = title; });
+  }
+  shared.touchMQ.addEventListener("change", applySendShortcut);
+  function isSendKey(e) {
+    if (e.key !== "Enter" || e.shiftKey || (0, shared.composing)(e) || shared.touchMQ.matches) return false;
+    const mod = e.metaKey || e.ctrlKey;
+    return prefs.sendKey() === "mod" ? mod : !mod;
+  }
+  const darkMQ = matchMedia("(prefers-color-scheme: dark)");
+  // Skins (skins.css) restyle the whole app in both themes; 默认 sets none.
+  const skins = [["default", "默认"], ["codex", "Codex"], ["linear", "Linear"], ["kami", "Kami"]];
+  function applyLook() {
+    const root = document.documentElement;
+    const t = prefs.theme(), x = prefs.text(), sk = prefs.skin();
+    root.dataset.theme = t === "light" || t === "dark" ? t : darkMQ.matches ? "dark" : "light";
+    if (sk === "default" || !skins.some(([v]) => v === sk)) delete root.dataset.skin; else root.dataset.skin = sk;
+    if (x === "normal") delete root.dataset.text; else root.dataset.text = x;
+    const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
+    (0, shared.$$)('meta[name="theme-color"]').forEach((m) => { m.removeAttribute("media"); m.content = bg; });
+    dispatchEvent(new Event("collie:theme"));
+  }
+  darkMQ.addEventListener("change", applyLook);
+  addEventListener("storage", (ev) => {
+    if (!ev.key || ["collie.theme", "collie.skin", "collie.text"].includes(ev.key)) applyLook();
+  });
+  applyLook();
+
+  function renderPrefs(restore = null) {
+    // Warm the skins' web font so picking one doesn't swap fonts mid-view.
+    document.fonts?.load('400 14px "Inter Variable"').catch(() => { /* falls back to the system stack */ });
+    const seg = (key, cur, opts) => `<div class="seg" data-pref="${key}">${opts.map(([v, label]) =>
+      `<button type="button" data-v="${v}" class="${v === cur ? "on" : ""}">${label}</button>`).join("")}</div>`;
+    const sw = (key, on) => `<button type="button" class="switch" role="switch" aria-checked="${on}" data-pref="${key}"></button>`;
+    const row = (title, sub, ctl) => `<div class="pref"><div class="pl"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}</div>${ctl}</div>`;
+    const perm = !("Notification" in window) ? "这个浏览器不支持通知（手机上通常要先添加到主屏幕）"
+      : Notification.permission === "denied" ? "浏览器已拒绝通知，需要在浏览器的网站设置里打开"
+      : "页面在后台时，agent 需要你确认或完成任务会弹通知";
+    (0, shared.$)("#prefs-body").innerHTML = `<div class="prefs">
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("palette", "外观")}</div>
+        ${row("主题", "跟随系统时，设备切到深色模式这里也跟着变", seg("theme", prefs.theme(), [["system", '<span class="theme-swatch system"></span>跟随系统'], ["light", '<span class="theme-swatch light"></span>浅色'], ["dark", '<span class="theme-swatch dark"></span>深色']]))}
+        ${row("皮肤", "整套界面的配色和形状，浅色和深色都有", seg("skin", prefs.skin(), skins.map(([v, label]) => [v, `<span class="skin-swatch ${v}"></span>${label}`])))}
+        ${row("对话文字", "", seg("text", prefs.text(), [["small", "小"], ["normal", "标准"], ["large", "大"]]))}
+      </div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("messages-square", "对话")}</div>
+        ${row("打开 agent 时显示", "对话：从会话记录整理的消息；屏幕：终端原样；日志：自动换行的滚动输出", seg("mode2", (0, shared.defaultMode)(), [["chat", "对话"], ["screen", "屏幕"], ["log", "日志"]]))}
+        ${row("发送消息", "另一种按法用来换行；Shift+Enter 总是换行", seg("sendKey", prefs.sendKey(), [["enter", "Enter"], ["mod", modEnterLabel]]))}
+        ${row("折叠连续的工具步骤", "超过 3 步时收成一行，只露出最后一步", sw("fold", prefs.fold()))}
+      </div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("panel-left", "侧边栏")}</div>
+        ${row("显示其他终端里的只读会话", "在 iTerm、VS Code、tmux 或桌面版里开的会话，Collie 发不了消息、只能看的那些", sw("showReadOnly", prefs.readOnly()))}
+      </div>
+      <div class="card"><div class="card-h">${(0, shared.cardTitle)("bell", "通知")}</div>
+        ${row("浏览器通知", (0, shared.esc)(perm), sw("notify", prefs.notify() && (!("Notification" in window) || Notification.permission !== "denied")))}
+        ${prefs.notify() ? row("后台推送", (0, shared.esc)(shared.pushSub ? "已开：需要你选或确认的事由 hub 推送，页面关掉、锁屏也能收到" + (0, shared.pushLastLine)()
+          : shared.pushWhy ? "没开成：" + shared.pushWhy : "正在连接…"), shared.pushSub ? '<button type="button" class="btn small" data-act="push-test">发一条试试</button>'
+          : shared.pushWhy ? '<button type="button" class="btn small" data-act="push-retry">重试</button>' : "") : ""}
+      </div>
+      <p class="panel-intro">Collie 本身的设置（它自己用哪个 agent、派活默认在哪台电脑、通知机器人）在 <a href="#/auto" data-auto-tab="settings">自动化 → 设置</a>；电脑和手机的连接在 <a href="#/devices">设备</a>。</p>
+    </div>`;
+    if (restore) (0, shared.restoreSimpleScroll)((0, shared.$)("#prefs-body"), restore);
+  }
+  (0, shared.$)("#prefs-body").addEventListener("click", async (e) => {
+    const link = e.target.closest("a[data-auto-tab]");
+    if (link) shared.autoTab = link.dataset.autoTab;
+    const act = e.target.closest("button[data-act]")?.dataset.act;
+    if (act === "push-test") {
+      (0, shared.toast)("5 秒后推送，可以先锁屏或切到别的 app");
+      try {
+        const r = await (0, shared.api)("/api/push/test", { body: { endpoint: shared.pushSub?.endpoint || "" } });
+        shared.pushLast = r.last || null;
+        (0, shared.toast)("推送服务已收下，看看通知栏");
+      } catch (err) { (0, shared.toast)("推送失败：" + err.message, "attn"); await (0, shared.syncPush)(); }
+      if (shared.view === "prefs") renderPrefs();
+      return;
+    }
+    if (act === "push-retry") { await (0, shared.syncPush)(); return; }
+    const b = e.target.closest(".seg[data-pref] button, button.switch[data-pref]");
+    if (!b) return;
+    if (b.classList.contains("switch")) {
+      const key = b.dataset.pref, on = b.getAttribute("aria-checked") !== "true";
+      if (key === "notify" && on && "Notification" in window && Notification.permission !== "granted") {
+        const p = await Notification.requestPermission();
+        if (p !== "granted") { (0, shared.toast)("浏览器没有允许通知", "attn"); renderPrefs(); return; }
+      }
+      shared.store.set(key, on);
+      if (key === "showReadOnly") (0, shared.renderSessions)();
+      if (key === "notify") {
+        renderPrefs();
+        await (on ? (0, shared.syncPush)() : (0, shared.dropPush)());
+      }
+    } else {
+      const key = b.closest("[data-pref]").dataset.pref, v = b.dataset.v;
+      shared.store.set(key, v);
+      if (key === "theme" || key === "skin" || key === "text") applyLook();
+      if (key === "sendKey") applySendShortcut();
+    }
+    renderPrefs();
+  });
+
+});

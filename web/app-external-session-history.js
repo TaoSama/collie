@@ -1,0 +1,340 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get ext() { return ext; }, set ext(value) { ext = value; },
+    get extTimer() { return extTimer; }, set extTimer(value) { extTimer = value; },
+    get extStream() { return extStream; }, set extStream(value) { extStream = value; },
+    get extCur() { return extCur; }, set extCur(value) { extCur = value; },
+    get sessionListsVersion() { return sessionListsVersion; }, set sessionListsVersion(value) { sessionListsVersion = value; },
+    get localExtReady() { return localExtReady; }, set localExtReady(value) { localExtReady = value; },
+    get localShareStateReady() { return localShareStateReady; }, set localShareStateReady(value) { localShareStateReady = value; },
+    get shareHubsReady() { return shareHubsReady; }, set shareHubsReady(value) { shareHubsReady = value; },
+    get loadExternal() { return loadExternal; },
+    get hist() { return hist; }, set hist(value) { hist = value; },
+    get lifecycle() { return lifecycle; },
+    get lifecycleCounts() { return lifecycleCounts; },
+    get lifecycleID() { return lifecycleID; },
+    get isArchivedHistory() { return isArchivedHistory; },
+    get archiveLabel() { return archiveLabel; },
+    get historyEntry() { return historyEntry; },
+    get loadLifecycle() { return loadLifecycle; },
+    get loadVisibleLifecycle() { return loadVisibleLifecycle; },
+    get lifecycleChanged() { return lifecycleChanged; },
+    get unarchiveLifecycle() { return unarchiveLifecycle; },
+    get workerHist() { return workerHist; },
+    get routerHist() { return routerHist; },
+    get loadHistory() { return loadHistory; },
+    get ago() { return ago; },
+    get histName() { return histName; },
+    get renderHistHead() { return renderHistHead; },
+    get openHist() { return openHist; },
+    get continueHist() { return continueHist; },
+    get extName() { return extName; },
+    get RECENT_N() { return RECENT_N; },
+    get FOLDER_SVG() { return FOLDER_SVG; },
+    get SIDE_KINDS() { return SIDE_KINDS; },
+  };
+
+  // ───────────────────────────── agents in other terminals (outside herdr)
+  let ext = [], extTimer, extStream = null, extCur = null;
+  let sessionListsVersion = 0;
+  let localExtReady = false, localShareStateReady = false, shareHubsReady = false;
+  async function loadExternal() {
+    if (document.hidden && ext.length) return;
+    const version = sessionListsVersion;
+    let result;
+    try { result = await (0, shared.api)("/api/external"); } catch {
+      if (version !== sessionListsVersion) return;
+      localExtReady = false;
+      for (const key of shared.missingSince.keys()) if (!(0, shared.draftMissingFromLists)(key)) shared.missingSince.delete(key);
+      return;
+    }
+    const rows = (result.sessions || []).concat(...await fromHubs("/api/external", "ext"));
+    if (version !== sessionListsVersion) return;
+    ext = rows;
+    localExtReady = true;
+    (0, shared.renderExt)();
+    if (shared.view === "ext") (0, shared.renderExtHead)();
+    if (shared.view === "wb") shared.workbench.refreshAgenda();
+  }
+
+  // The same list from every other hub, ids tagged; a hub that doesn't
+  // answer keeps what it showed last until it is marked offline.
+  async function fromHubs(path, field) {
+    return Promise.all(shared.hubs.map(async (h) => {
+      const r = shared.remote.get(h.key);
+      if (!r) return [];
+      if (!r.online) return (r[field] = []);
+      try {
+        const d = await (0, shared.api)(path, { hub: h });
+        r[field + "Ready"] = true;
+        r[field] = (d.sessions || []).map((e) => ({
+          ...(0, shared.tagIds)(e, h.key), id: (0, shared.tagged)(e.id, h.key), machine: (0, shared.tagged)(e.machine, h.key), hub: h.key,
+        }));
+      } catch {}
+      return r[field] || [];
+    }));
+  }
+
+  // ───────────────────────────── ended sessions: read them, continue them
+  let hist = [];
+  const lifecycle = {
+    stopped: { rows: [], next: "", kind: null },
+    archived: { rows: [], next: "", kind: null },
+  };
+  let lifecycleDetail = null;
+  const lifecycleCounts = { kind: null, counts: {}, request: null };
+  const lifecycleID = (id) => id.startsWith("s-");
+  const isArchivedHistory = (h) => !!(h?.archived_at || h?.native_at);
+  const autoArchiveLabel = { task_closed: "任务完成", stopped: "自动归档" };
+  const archiveLabel = (h) => h.archived_at ? (autoArchiveLabel[h.auto_reason] || "手动归档")
+    : h.native_at ? (h.surface === "desktop" ? "原生归档" : "CLI 原生归档")
+    : h.stop_reason === "runtime_error" ? "异常退出" : h.owned ? "Collie 派出" : h.stopped_at ? "会话已退出" : "";
+  const historyEntry = (id) => lifecycleDetail?.id === id ? lifecycleDetail
+    : lifecycle.stopped.rows.find((h) => h.id === id) || lifecycle.archived.rows.find((h) => h.id === id) || hist.find((h) => h.id === id);
+  async function loadLifecycleDetails(id) {
+    const next = await (0, shared.api)("/api/session-lifecycle/" + encodeURIComponent(id));
+    if (shared.view === "ext" && extCur === "h:" + id) lifecycleDetail = next;
+  }
+  async function loadLifecycle(group, more = false) {
+    const page = lifecycle[group];
+    const kind = shared.sideKind;
+    if (shared.sideView !== "status" || kind === "term" || shared.sideFold["status:" + group] !== false) return;
+    if (more && (page.kind !== kind || !page.next)) return;
+    const q = new URLSearchParams({ group });
+    if (kind) q.set("kind", kind);
+    if (more) q.set("before", page.next);
+    else if (page.kind === kind && page.rows.length > 20) q.set("limit", page.rows.length);
+    if (page.request && page.request.query === q.toString()) return;
+    page.request?.abort();
+    const request = new AbortController();
+    request.query = q.toString();
+    page.request = request;
+    try {
+      const result = await (0, shared.api)("/api/session-lifecycle?" + q, { signal: request.signal });
+      if (page.request !== request) return;
+      const rows = new Map((more ? page.rows : []).map((h) => [h.id, h]));
+      for (const h of result.sessions || []) rows.set(h.id, h);
+      page.kind = kind;
+      page.rows = [...rows.values()]; page.next = result.next || "";
+      if (group === "archived" && !more && shared.sideKind === kind) loadLifecycleCounts();
+    } catch (err) {
+      if (err.name !== "AbortError" && page.request === request) (0, shared.toast)(err.message, "attn");
+    } finally {
+      if (page.request === request) {
+        page.request = null;
+        (0, shared.renderSessions)();
+      }
+    }
+  }
+  async function loadLifecycleCounts() {
+    const kind = shared.sideKind;
+    if (shared.sideView !== "status" || kind === "term" || lifecycleCounts.request?.kind === kind) return;
+    lifecycleCounts.request?.abort();
+    const request = new AbortController();
+    request.kind = kind;
+    lifecycleCounts.request = request;
+    try {
+      const counts = await (0, shared.api)("/api/session-lifecycle/counts?" + new URLSearchParams({ kind }), { signal: request.signal });
+      if (lifecycleCounts.request !== request) return;
+      lifecycleCounts.kind = kind;
+      lifecycleCounts.counts = counts;
+      (0, shared.renderSessions)();
+    } catch (err) {
+      if (err.name !== "AbortError") console.warn("读取会话分组计数", err);
+    } finally {
+      if (lifecycleCounts.request === request) lifecycleCounts.request = null;
+    }
+  }
+  function loadVisibleLifecycle() {
+    if (shared.sideView !== "status") return;
+    loadLifecycleCounts();
+    for (const group of Object.keys(lifecycle)) {
+      if (shared.sideFold["status:" + group] === false) loadLifecycle(group);
+    }
+  }
+  setInterval(() => {
+    if (!document.hidden && shared.sideView === "status" && shared.sideFold["status:archived"] === false) loadLifecycle("archived");
+  }, 20000);
+  async function lifecycleChanged() {
+    (0, shared.loadMarks)();
+    loadVisibleLifecycle();
+    if (shared.view !== "ext" || !extCur?.startsWith("h:s-")) return;
+    const id = extCur.slice(2);
+    try {
+      await loadLifecycleDetails(id);
+      if (extCur === "h:" + id) renderHistHead(id);
+    } catch (err) {
+      if (err.status !== 404) console.warn("refresh session history", err);
+    }
+  }
+  async function unarchiveLifecycle(h) {
+    try {
+      if (h.native_at || (!h.auto_reason && h.kind === "claude" && h.surface === "desktop")) {
+        await (0, shared.api)(`/api/sessions/${(0, shared.sessionPath)(h)}/unarchive`, { body: { kind: h.kind, surface: h.surface } });
+      }
+      await (0, shared.setMark)((0, shared.markKey)(h.machine, h.kind, h.session), {
+        collie_archived: false, expected_version: h.version,
+      });
+      (0, shared.toast)("已取消归档");
+      await lifecycleChanged();
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      if (err.status === 409) await lifecycleChanged();
+    }
+  }
+  // workerHist: the ended session named name that a line at time at was
+  // about: the first of that name to end after it.
+  const workerHist = (name, at) => {
+    const t = new Date(at);
+    let best = null;
+    for (const h of hist) if (h.name === name && new Date(h.ended) >= t && (!best || new Date(h.ended) < new Date(best.ended))) best = h;
+    return best;
+  };
+  // routerHist: the ended Collie session closest in time to an older
+  // handover/dream line written before explicit "h:<id>" refs.
+  const routerHist = (at) => {
+    const t = +new Date(at);
+    if (!t) return null;
+    let best = null, bestDiff = 10 * 60e3;
+    for (const h of hist) {
+      if (!(0, shared.isRouterHistory)(h)) continue;
+      const d = Math.abs(+new Date(h.ended) - t);
+      if (d < bestDiff) { best = h; bestDiff = d; }
+    }
+    return best;
+  };
+  async function loadHistory() {
+    (0, shared.loadMarks)();
+    const version = sessionListsVersion;
+    let local;
+    try { local = (await (0, shared.api)("/api/history")).sessions || []; } catch { return; }
+    const rows = local.concat(...await fromHubs("/api/history", "hist"));
+    if (version !== sessionListsVersion) return;
+    hist = rows;
+    renderHist();
+    if (shared.view === "collie") (0, shared.renderSuper)();
+    if (shared.view === "ext" && extCur?.startsWith("h:")) renderHistHead(extCur.slice(2));
+  }
+  const ago = (t) => {
+    const s = (Date.now() - new Date(t)) / 1000;
+    return s < 90 ? "刚刚" : s < 3600 ? Math.round(s / 60) + " 分钟前" : s < 86400 ? Math.round(s / 3600) + " 小时前" : Math.round(s / 86400) + " 天前";
+  };
+  const histName = (h) => h.title || (h.name && !(0, shared.autoName)(h.name) ? h.name : h.cwd ? (0, shared.base)((0, shared.tilde)(h.cwd)) : h.session);
+  const histOnline = (h) => !h.machine || (shared.state.machines || []).some((m) => m.id === h.machine && m.online);
+  const renderHist = () => (0, shared.renderSessions)();
+  function renderHistHead(hid) {
+    const h = historyEntry(hid);
+    const cold = lifecycleID(hid), archived = cold && isArchivedHistory(h);
+    const on = h && histOnline(h);
+    (0, shared.$)("#x-name").textContent = h ? histName(h) : "已结束的会话";
+    (0, shared.$)("#x-kind").textContent = h ? (cold ? shared.AGENT_LABEL[h.kind] : shared.KIND_LABEL[h.kind]) || h.kind : "";
+    (0, shared.$)("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
+    (0, shared.$)("#x-status").className = "status ended";
+    (0, shared.$)("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
+    (0, shared.$)("#x-cwd").textContent = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
+    (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
+      : on ? `继续会${h.machine ? "在 " + (0, shared.machineName)(h.machine) + " 上" : ""}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
+      : `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`;
+    const b = (0, shared.$)("#x-takeover");
+    b.textContent = archived ? "取消归档" : "继续这个会话";
+    b.hidden = cold ? archived ? !h?.archived_at : !h?.stopped_at : false;
+    b.disabled = cold && archived ? false : !on || (cold && !h?.cwd);
+    b.title = cold && !archived && b.disabled ? (on ? "找不到原工作目录" : "这台电脑不在线") : "";
+    (0, shared.$)("#x-forget").hidden = !h || cold;
+  }
+  async function openHist(hid, restore = null) {
+    const el = (0, shared.$)("#x-thread");
+    const opening = (0, shared.resetEarlier)(el, null);
+    const mine = () => shared.view === "ext" && extCur === "h:" + hid;
+    const stillOpening = () => mine() && el._earlier === opening;
+    el._msgs = null;
+    el._restore = restore && !restore.atBottom ? restore : null;
+    if ((0, shared.hubSuffix)(hid) && !(0, shared.hubOf)(hid)) {
+      await shared.hubsLoaded;
+      if (!stillOpening() || !(0, shared.hubOf)(hid)) return;
+    }
+    (0, shared.primeThread)(el, "h:" + hid, historyEntry(hid)?.machine);
+    if (lifecycleID(hid)) {
+      try { await loadLifecycleDetails(hid); } catch (err) {
+        if (stillOpening()) {
+          renderHistHead(hid);
+          el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
+        }
+        return;
+      }
+    } else if (!historyEntry(hid)) await loadHistory();
+    if (!stillOpening()) return;
+    renderHistHead(hid);
+    const h = historyEntry(hid);
+    if (!h) { el.innerHTML = ""; el._restore = null; return; }
+    if ((0, shared.hubSuffix)(h.machine) && !(0, shared.hubOf)(h.machine)) {
+      await shared.hubsLoaded;
+      if (!stillOpening() || !(0, shared.hubOf)(h.machine)) return;
+    }
+    const q = new URLSearchParams({ kind: h.kind, session: h.session, cwd: h.cwd });
+    if (h.machine) q.set("machine", h.machine);
+    const abort = opening.abort = new AbortController();
+    let r;
+    try {
+      r = await (0, shared.api)("/api/transcript?" + q + "&stream=1", {
+        signal: abort.signal, progress: (p) => { if (stillOpening()) (0, shared.setThreadProgress)(el, p); },
+      });
+    } catch (err) {
+      if (stillOpening()) {
+        el._restore = null;
+        el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(err.message)}</div>`;
+      }
+      return;
+    }
+    if (!stillOpening()) return;
+    (0, shared.resetEarlier)(el, (c) => `/api/transcript?${q}&before=${c}`);
+    el._msgs = r.messages || []; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
+    (0, shared.keepThread)("h:" + hid, el._msgs);
+    el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, "这个会话没有消息。"); };
+    el._redraw();
+  }
+  const RESUME = { claude: (s) => ["--resume", s], codex: (s) => ["resume", s], agy: (s) => ["--conversation", s] };
+  async function continueHist(hid) {
+    const h = historyEntry(hid);
+    if (!h || !RESUME[h.kind] || (lifecycleID(hid) && (isArchivedHistory(h) || !h.stopped_at || !h.cwd))) return;
+    const b = (0, shared.$)("#x-takeover");
+    b.disabled = true; b.textContent = "正在打开…";
+    try {
+      const r = await (0, shared.api)("/api/agents", { body: {
+        kind: h.kind, cwd: h.cwd, machine: h.machine || "", name: "", label: histName(h).slice(0, 40), args: RESUME[h.kind](h.session),
+      } });
+      if (r.warning) (0, shared.toast)(r.warning);
+      if (!lifecycleID(hid)) {
+        await (0, shared.api)(`/api/history/${encodeURIComponent(h.id)}/delete`, { body: {} }).catch(() => {});
+        hist = hist.filter((x) => x.id !== h.id);
+      }
+      renderHist();
+      (0, shared.replaceHash)("#/p/" + encodeURIComponent(r.pane_id));
+      (0, shared.route)();
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      renderHistHead(hid);
+    }
+  }
+  (0, shared.$)("#x-forget").addEventListener("click", async () => {
+    const hid = extCur?.startsWith("h:") && extCur.slice(2);
+    if (!hid) return;
+    try { await (0, shared.api)(`/api/history/${encodeURIComponent(hid)}/delete`, { body: {} }); } catch (err) { (0, shared.toast)(err.message, "attn"); return; }
+    hist = hist.filter((x) => x.id !== hid);
+    renderHist();
+    if (shared.store.get("last") === location.hash) shared.store.set("last", "#/collie");
+    (0, shared.goBack)(true);
+  });
+  const extName = (e) => e.title || (e.cwd ? e.cwd.split("/").filter(Boolean).pop() : "") || shared.KIND_LABEL[e.kind] || e.kind;
+  // The sidebar lists sessions by project (the repository they run in), what
+  // needs you on top. The view shows them all, one computer's, or by what
+  // you need: what needs you, what just finished, what is going on now
+  // (herdr agents, yours and Collie's, and other apps' running sessions),
+  // what rests, then what you did lately (other apps' resting conversations
+  // and ended herdr sessions, merged). A kind narrows to one agent or the
+  // terminals.
+  const RECENT_N = 8;
+  const FOLDER_SVG = '<svg class="gico" viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/></svg>';
+  const SIDE_KINDS = [...shared.AGENT_KINDS, ["term", "终端"]];
+});

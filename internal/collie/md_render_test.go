@@ -245,8 +245,8 @@ const stripTags = (h) => h.replace(/<[^>]+>/g, "");
 console.log("ALL_MD_MATH_TESTS_PASSED");`, "ALL_MD_MATH_TESTS_PASSED")
 }
 
-// appJSHarness runs web/app.js in a stubbed page: loadApp(expose) returns the
-// functions named in expose (a comma-separated list of its locals).
+// appJSHarness runs the app scripts in a stubbed page and exposes the given
+// shared bindings for the renderer tests.
 const appJSHarness = `
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -254,10 +254,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = process.argv[1];
-const { readAppSource } = require(path.join(root, "scripts/test/app-source.cjs"));
-const appSrc = readAppSource();
+const { readAppFiles } = require(path.join(root, "scripts/test/app-source.cjs"));
 
-function loadApp(expose, extra = {}) {
+function loadApp(expose, extra = {}, local = {}) {
   const noop = () => {};
   const stubEl = () => ({
     hidden: false,
@@ -331,9 +330,22 @@ function loadApp(expose, extra = {}) {
   ctx.globalThis = ctx;
   Object.assign(ctx, extra);
 
-  const marker = "  boot();\n})();";
-  assert.ok(appSrc.includes(marker), "expected boot() tail in web/app.js");
-  const instrumented = appSrc.replace(marker, "  globalThis.__collieTest = { " + expose + " };\n})();");
+  const scripts = readAppFiles();
+  // A test may need a private binding from its owning module.
+  for (const [file, names] of Object.entries(local)) {
+    const script = scripts.find((part) => part.name === file);
+    assert.ok(script && script.source.includes("  yield {\n"), "expected bindings in " + file);
+    const getters = names.map((name) => "    get " + name + "() { return " + name + "; },\n").join("");
+    script.source = script.source.replace("  yield {\n", "  yield {\n" + getters);
+  }
+  const boot = scripts.at(-1);
+  const marker = "\n  boot();\n});";
+  assert.ok(boot.source.includes(marker), "expected boot() tail in web/app.js");
+  const bindings = expose.split(",").map((part) => {
+    const name = part.trim();
+    return name + ": shared." + name;
+  }).join(", ");
+  boot.source = boot.source.replace(marker, "\n  globalThis.__collieTest = { " + bindings + " };\n});");
   // The scripts app.js uses go first, as on the page.
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(root, "web/icons.js"), "utf8"), ctx, { filename: "web/icons.js" });
@@ -372,7 +384,7 @@ function loadApp(expose, extra = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/share-storage.js"), "utf8"), ctx, { filename: "web/share-storage.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/share.js"), "utf8"), ctx, { filename: "web/share.js" });
   ctx.collieShareStorage.epoch = async () => 0;
-  vm.runInContext(instrumented, ctx, { filename: "web/app.js" });
+  for (const { name, source } of scripts) vm.runInContext(source, ctx, { filename: "web/" + name });
   return { ...ctx.__collieTest, ctx, warnings };
 }
 

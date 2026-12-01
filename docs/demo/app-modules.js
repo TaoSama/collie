@@ -4,9 +4,12 @@ const collieApp = (() => {
   const state = Object.create(null);
   const modules = [];
   return {
+    // Each classic script registers a suspended initializer. Its first yield
+    // publishes live bindings without running its original statements.
     register(init) { modules.push(init(state)); },
     start() {
-      // Install live bindings before any initializer runs, as in a single scope.
+      // Copy descriptors without reading the values. A function can be called
+      // before its module starts, while let and const keep their normal TDZ.
       for (const module of modules) {
         const { value: bindings } = module.next();
         if (bindings) Object.defineProperties(state, Object.getOwnPropertyDescriptors(bindings));

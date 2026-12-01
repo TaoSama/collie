@@ -1,0 +1,175 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get devSeq() { return devSeq; }, set devSeq(value) { devSeq = value; },
+    get lastDevicesAt() { return lastDevicesAt; }, set lastDevicesAt(value) { lastDevicesAt = value; },
+    get deviceListRequest() { return deviceListRequest; }, set deviceListRequest(value) { deviceListRequest = value; },
+    get browserCodeRequest() { return browserCodeRequest; }, set browserCodeRequest(value) { browserCodeRequest = value; },
+    get browserCodeError() { return browserCodeError; }, set browserCodeError(value) { browserCodeError = value; },
+    get loadDevices() { return loadDevices; },
+    get copy() { return copy; },
+  };
+
+  let devSeq = 0, lastDevicesAt = 0, deviceListRequest, browserCodeRequest, browserCodeError = false;
+  function deviceList() {
+    if (!deviceListRequest) {
+      const request = (0, shared.api)("/api/devices").finally(() => {
+        if (deviceListRequest === request) deviceListRequest = null;
+      });
+      deviceListRequest = request;
+    }
+    return deviceListRequest;
+  }
+  function browserCode() {
+    if (shared.pairing.browser?.expires - Date.now() > 15000) return null;
+    if (!browserCodeRequest) {
+      const request = (0, shared.newCode)("browser").then(() => {
+        if (browserCodeRequest === request) browserCodeError = false;
+      }, (err) => {
+        if (browserCodeRequest !== request || err.message === "unauthorized") return;
+        browserCodeError = true;
+        console.warn("loading device pairing code:", err);
+      }).finally(() => {
+        if (browserCodeRequest === request) browserCodeRequest = null;
+      });
+      browserCodeRequest = request;
+    }
+    return browserCodeRequest;
+  }
+  async function loadDevices(restore = null) {
+    const seq = ++devSeq, tab = shared.devTab, body = (0, shared.$)("#devices-body");
+    const keepTop = !restore && body.clientHeight > 0 ? { scrollTop: body.scrollTop, atBottom: body.scrollHeight - body.scrollTop - body.clientHeight <= shared.AT_BOTTOM_PX } : null;
+    const listing = deviceList();
+    const code = tab === "connect" ? browserCode() : null;
+    const current = () => seq === devSeq && shared.view === "devices" && shared.devTab === tab;
+    let r;
+    try {
+      r = await listing;
+    } catch (err) {
+      if (current()) (0, shared.drawDevicesBody)(body, `<p class="panel-intro">${(0, shared.esc)(err.message)}</p>`);
+      return;
+    }
+    if (!current()) return;
+    shared.lastDevices = r;
+    lastDevicesAt = Date.now();
+    if (tab === "machines" && Date.now() - shared.sysmAt > 9000) (0, shared.pollSysmon)(["", ...r.devices.filter((d) => d.kind === "machine" && d.online).map((d) => d.id)]);
+    const draw = () => {
+      if (!current()) return;
+      const keepOpen = (shared.pickOpen && shared.pickOpen.id === "dev-addr") || document.activeElement?.id === "dev-addr" || document.activeElement?.closest?.("#add-hub");
+      if (keepOpen) return;
+      const typed = [...document.querySelectorAll("#add-hub input")].map((i) => i.value);
+      (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[tab](r), r);
+      document.querySelectorAll("#add-hub input").forEach((i, n) => { i.value = typed[n] || ""; });
+    };
+    draw();
+    if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+    else if (keepTop && !keepTop.atBottom) { (0, shared.markProgrammaticScroll)(); body.scrollTop = keepTop.scrollTop; }
+    if (code) {
+      await code;
+      draw();
+    }
+  }
+
+  (0, shared.$)("#devices-body").addEventListener("change", (e) => {
+    if (e.target.id === "dev-addr") { shared.devAddr = e.target.value; shared.store.set("pairAddr", shared.devAddr); e.target.blur(); loadDevices(); }
+  });
+  // Adding another hub: its phone link carries a one-time pairing code; trade
+  // it for a token of its own (the cookie that link would set can't be used
+  // from this page) and keep the token here, for every browser of this hub.
+  (0, shared.$)("#devices-body").addEventListener("submit", async (e) => {
+    if (e.target.id !== "add-hub") return;
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector("button");
+    let u;
+    try { u = new URL(f.link.value.trim()); } catch { (0, shared.toast)("链接不对：要以 http:// 或 https:// 开头", "attn"); return; }
+    const code = u.searchParams.get("pair");
+    if (!code) { (0, shared.toast)("链接里没有配对码（?pair=…），在那个 hub 的「设备 → 连接」里复制手机的链接", "attn"); return; }
+    const url = (u.origin + u.pathname).replace(/\/+$/, "");
+    if (url === location.origin) { (0, shared.toast)("这就是当前这个 hub", "attn"); return; }
+    if (location.protocol === "https:" && u.protocol === "http:") { (0, shared.toast)("这个页面是 https，浏览器不让它连 http 的 hub", "attn"); return; }
+    btn.disabled = true;
+    try {
+      let res;
+      try {
+        res = await fetch(url + "/api/pair", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "omit",
+          body: JSON.stringify({ code, kind: "browser", name: "hub " + location.host, want_token: true }) });
+      } catch { throw new Error("这个浏览器连不上 " + url + "（或者它还是旧版本，不允许跨站访问）"); }
+      const d = await res.json().catch(() => ({}));
+      if (!res.ok || !d.token) throw new Error(d.error || (res.ok ? "那个 hub 是旧版本，先升级到 v0.2.4" : res.statusText));
+      const key = "h" + Math.random().toString(36).slice(2, 8);
+      const name = f.name.value.trim().slice(0, 30) || u.hostname.split(".")[0];
+      const next = [...shared.hubs, { key, name, url, token: d.token }];
+      shared.hubs = (await (0, shared.api)("/api/hubs", { body: { hubs: next } })).hubs;
+      f.reset();
+      (0, shared.toast)(`已添加 ${name}`);
+      await (0, shared.loadHubs)();
+      setTimeout(shared.loadExternal, 1500);
+      loadDevices();
+    } catch (err) { (0, shared.toast)(err.message, "attn"); }
+    finally { btn.disabled = false; }
+  });
+  (0, shared.$)("#devices-body").addEventListener("click", async (e) => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    try {
+      if (b.dataset.copy) { await copy(b.dataset.copy); (0, shared.toast)("已复制"); }
+      else if (b.id === "retry-browser-code") { browserCodeError = false; await loadDevices(); }
+      else if (b.dataset.machineDetail !== undefined) await (0, shared.openMachineDetail)(b.dataset.machineDetail, b.dataset.machineOpenTab);
+      else if (b.dataset.machineBack !== undefined) {
+        const top = shared.machineDetail.scrollTop;
+        shared.machineDetail = null;
+        (0, shared.drawFleetUp)();
+        (0, shared.$)("#devices-body").scrollTop = top;
+      } else if (b.dataset.machineTab && b.dataset.machineTab !== shared.machineDetail.tab) await (0, shared.selectMachineTab)(b.dataset.machineTab);
+      else if (b.dataset.diagCheck) (0, shared.expandDiagnostic)(b.dataset.diagCheck);
+      else if (b.dataset.diagAct) {
+        const ds = shared.diagnosticStates.get(shared.machineDetail.id);
+        switch (b.dataset.diagAct) {
+          case "run": await (0, shared.runMachineDiagnostics)(); break;
+          case "stop": ds.run.abort(); break;
+          case "copy": {
+            const m = (0, shared.machineList)(shared.lastDevices).find((m) => m.id === shared.machineDetail.id);
+            await copy(collieDiagnostics.copyReport(m.name, ds.report)); (0, shared.toast)("已复制自检结果");
+            break;
+          }
+          case "command": await copy(collieDiagnostics.verifyCommand); (0, shared.toast)("已复制核对命令"); break;
+          case "proxy": (0, shared.expandDiagnostic)("proxy", true); break;
+          case "disk": await (0, shared.selectMachineTab)("disk"); (0, shared.$)("#devices-body").scrollTop = 0; break;
+        }
+      } else if (b.dataset.mc !== undefined) {
+        const id = b.dataset.mc;
+        if (!shared.mcOpen.delete(id)) shared.mcOpen.add(id);
+        if (shared.lastDevices) (0, shared.$)("#dev-machines").innerHTML = (0, shared.machineCards)(shared.lastDevices);
+      } else if (b.id === "new-node-code") { await (0, shared.newCode)("machine"); loadDevices(); }
+      else if (b.dataset.fleetUp === "start") await (0, shared.startFleetUp)();
+      else if (b.dataset.fleetUp === "retry") await (0, shared.runFleetUp)();
+      else if (b.dataset.fleetUp === "stop") { shared.fleetUp = null; loadDevices(); }
+      else if (b.dataset.update !== undefined) {
+        const id = b.dataset.update;
+        if (!(await (0, shared.ask)({ title: `更新「${b.dataset.name}」上的 Collie？`, ok: "更新", text: `它会下载新版并重启，大约十几秒连不上${id ? "" : "（这是 hub，页面会短暂断开）"}；里面的 agent 不受影响。` }))) return;
+        b.disabled = true; b.textContent = "更新中…";
+        const r = await (0, shared.api)("/api/update?" + new URLSearchParams(id ? { machine: id } : {}), { body: {} });
+        (0, shared.toast)(r.latest ? "已经是最新版" : `已更新到 ${r.version}，正在重启`);
+        setTimeout(() => { loadDevices(); (0, shared.checkUpdates)(); }, 12000);
+      }
+      else if (b.dataset.delHub) {
+        if (!(await (0, shared.ask)({ title: `不再显示「${b.dataset.name}」的会话？`, text: "那个 hub 本身不受影响。", ok: "不再显示" }))) return;
+        shared.hubs = (await (0, shared.api)("/api/hubs", { body: { hubs: shared.hubs.filter((h) => h.key !== b.dataset.delHub) } })).hubs;
+        await (0, shared.loadHubs)(); (0, shared.loadExternal)(); (0, shared.loadHistory)(); loadDevices();
+      }
+      else if (b.dataset.delDev) {
+        if (!(await (0, shared.ask)({ title: `移除「${b.dataset.name}」？`, text: "它需要重新配对才能再连进来。", ok: "移除", warn: true }))) return;
+        await (0, shared.api)(`/api/devices/${encodeURIComponent(b.dataset.delDev)}/delete`, { body: {} });
+        shared.machineDisk.forget(b.dataset.delDev);
+        shared.diagnosticStates.delete(b.dataset.delDev);
+        loadDevices();
+      }
+    } catch (err) { (0, shared.toast)(err.message, "attn"); }
+  });
+
+  // Clipboard API needs a secure context; plain-http LAN addresses fall back.
+  async function copy(text) {
+    if (!await (0, shared.copyText)(text)) throw new Error("复制失败");
+  }
+
+});

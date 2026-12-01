@@ -6,7 +6,9 @@ import "testing"
 // model lists; an id no list names shows as it is.
 func TestWebModelNames(t *testing.T) {
 	runAppJS(t, `
-const { modelName, learnModels, aliasPins, followAlias } = loadApp("modelName, learnModels, aliasPins, followAlias");
+const { modelName, learnModels, aliasPins, followAlias } = loadApp(
+  "modelName, learnModels, aliasPins, followAlias", {}, { "app-model-pickers.js": ["learnModels"] },
+);
 const eq = (id, want) => assert.equal(modelName(id), want, id);
 
 eq("claude-opus-5-5[1m]", "Opus 5.5");

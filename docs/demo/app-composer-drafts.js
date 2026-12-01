@@ -1,0 +1,433 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get withFiles() { return withFiles; },
+    get imagesIn() { return imagesIn; },
+    get plainLine() { return plainLine; },
+    get userText() { return userText; },
+    get draftStorage() { return draftStorage; },
+    get openDraftSession() { return openDraftSession; },
+    get draftSession() { return draftSession; }, set draftSession(value) { draftSession = value; },
+    get draftsSignedOut() { return draftsSignedOut; }, set draftsSignedOut(value) { draftsSignedOut = value; },
+    get signOutVersion() { return signOutVersion; }, set signOutVersion(value) { signOutVersion = value; },
+    get legacyDrafts() { return legacyDrafts; },
+    get draftIndex() { return draftIndex; }, set draftIndex(value) { draftIndex = value; },
+    get draftNotice() { return draftNotice; }, set draftNotice(value) { draftNotice = value; },
+    get draftSources() { return draftSources; }, set draftSources(value) { draftSources = value; },
+    get nextDraftPrune() { return nextDraftPrune; }, set nextDraftPrune(value) { nextDraftPrune = value; },
+    get missingSince() { return missingSince; },
+    get scheduleDraftPrune() { return scheduleDraftPrune; },
+    get draftMissingFromLists() { return draftMissingFromLists; },
+    get syncDraftIndex() { return syncDraftIndex; },
+    get bindComposer() { return bindComposer; },
+  };
+
+  function withLocalFiles(text, files) {
+    if (!files.length) return { text, local: [] };
+    const local = [];
+    const ps = files.map((f) => {
+      if (f.path) return f.path;
+      const p = `${shared.LOCAL_PATH}${Math.random().toString(16).slice(2, 8).padEnd(6, "0")}-${f.name}`;
+      if (f.thumb) {
+        shared.thumbs.set(p, f.thumb);
+        shared.thumbMeta.set(p, { size: f.size, machine: "", path: p, thumb: false });
+        local.push(p);
+      }
+      return p;
+    });
+    return { text: attachText(text, ps), local };
+  }
+  const forgetLocal = (ps) => ps.forEach((p) => { shared.thumbs.delete(p); shared.thumbMeta.delete(p); });
+  const attachText = (text, paths) => (text.trim() ? text.trim() + "\n\n" : "") + "附件：\n" + paths.join("\n");
+  async function withFiles(fileBox, files, text, owner) {
+    if (!files.length) return text;
+    await fileBox.ready(files, owner);
+    if (files.some((f) => f.err)) throw new Error("有文件没传上去，点 ↻ 重传或移除后再发");
+    return attachText(text, files.map((f) => f.path));
+  }
+  // Images a Collie message points at (a screenshot a worker took) show
+  // under it, so you need not open each one.
+  const IMG_PATH = /(?:^|[\s(（`"'：:，、,;；>])((?:~|\/)[^\s`"'()（）<>，、,;；]*\.(?:png|jpe?g|gif|webp|svg))(?=$|[\s)）`"'，。、,;；!?！？])/gim;
+  function imagesIn(t) {
+    const clean = String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ");
+    const ps = [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))].slice(0, 6);
+    return ps.length ? `<span class="thumbs">${ps.map(shared.thumbBtn).join("")}</span>` : "";
+  }
+  // Markdown as one plain line, for quotes: no marks, list dashes or breaks.
+  const plainLine = (t) => (t || "").split("\n").map((l) => l.replace(/^\s*(?:[-*+]|\d+\.|#+|>)\s+/, "").trim()).filter(Boolean).join(" ")
+    .replace(/\\([!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~])/g, "$1")
+    .replace(/\*\*|__|`/g, "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  function userBody(text) {
+    // Keep generated anchors out of file and image matching. Escaped text cannot contain HTML comments.
+    const links = [];
+    const escaped = (0, shared.replaceBareLinks)((0, shared.esc)(text), (html) => `<!--${links.push(html) - 1}-->`, true);
+    const files = escaped.replace(shared.FILE_RE, (_, pre, p) => `${pre}<a ${(0, shared.fileLinkAttrs)((0, shared.unesc)(p), p, "打开这个文件")}>${p}</a>`);
+    return (0, shared.withImages)(files).replace(/<!--(\d+)-->/g, (_, i) => links[i]);
+  }
+  // A user message's attachments: images as thumbnails, other files by name
+  // (not server paths).
+  const QUOTE_PREFIX_RE = /^> 引用 ([^：\n]{1,40})：([^\n]+)(?:\n\n|\n|$)/;
+  function userText(t) {
+    let quote = "";
+    const qm = QUOTE_PREFIX_RE.exec(t);
+    if (qm) {
+      quote = (0, shared.quoteLine)({ who: qm[1], text: qm[2] });
+      t = t.slice(qm[0].length);
+    }
+    const file = shared.fileQuotes.renderSent(t);
+    t = file.text;
+    quote += file.html;
+    const i = t.lastIndexOf("附件：\n");
+    if (i < 0) return quote + userBody(t);
+    const paths = t.slice(i + 4).split("\n").map((p) => p.trim()).filter(Boolean);
+    const imgs = paths.filter((p) => shared.IMG_EXT.test(p)), rest = paths.filter((p) => !shared.IMG_EXT.test(p));
+    const name = (p) => p.split("/").pop().replace(/^[0-9a-f]{6}-/, "");
+    return quote + userBody(t.slice(0, i).trimEnd())
+      + (imgs.length ? `<span class="thumbs">${imgs.map(shared.thumbBtn).join("")}</span>` : "")
+      + (rest.length ? `<span class="att">${rest.map((p) => `<a ${(0, shared.fileLinkAttrs)(p, (0, shared.esc)(p), (0, shared.esc)(p))}>📎 ${(0, shared.esc)(name(p))}</a>`).join("")}</span>` : "");
+  }
+
+  const draftStorage = collieShareStorage;
+  const openDraftSession = () => draftStorage.epoch().catch((err) => { console.warn("opening local drafts:", err); return null; });
+  let draftSession = openDraftSession(), draftsSignedOut = false, signOutVersion = 0;
+  // Keep text from preview builds through the first persisted-drafts release.
+  async function migrateDraftText() {
+    const session = await draftSession;
+    if (session == null) return;
+    const prefix = "collie.draft.";
+    for (const name of Object.keys(localStorage)) {
+      if (!name.startsWith(prefix)) continue;
+      const oldKey = name.slice(prefix.length), key = draftStorage.draftKey(...JSON.parse(oldKey));
+      const saved = shared.store.get("draft." + oldKey);
+      const empty = draftStorage.emptyDraft();
+      if (saved && !await draftStorage.writeDraft(key, session, empty, { ...empty, ...saved }, false, true)) return;
+      shared.store.del("draft." + oldKey);
+    }
+  }
+  const legacyDrafts = migrateDraftText().catch((err) => console.warn("migrating local drafts:", err));
+  let draftIndex = new Map(), draftNotice = 0;
+  let draftPruneTimer, draftSources = "", nextDraftPrune = Infinity;
+  const missingSince = new Map();
+  const justSavedDrafts = new Set();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { scheduleDraftPrune(); return; }
+    missingSince.clear();
+    nextDraftPrune = Infinity;
+  });
+  function scheduleDraftPrune(key) {
+    if (key) justSavedDrafts.add(key);
+    if (draftPruneTimer || document.hidden || (0, shared.$)("#app").hidden || !shared.localShareStateReady) return;
+    draftPruneTimer = setTimeout(async () => {
+      draftPruneTimer = null;
+      if ((0, shared.$)("#app").hidden) return;
+      try {
+        await legacyDrafts;
+        const protectedKeys = new Set(justSavedDrafts);
+        justSavedDrafts.clear();
+        const now = Date.now();
+        nextDraftPrune = Infinity;
+        const removed = await draftStorage.pruneDrafts((key) => {
+          const missing = !document.hidden && !protectedKeys.has(key) && !justSavedDrafts.has(key) && draftMissingFromLists(key);
+          const due = draftStorage.orphanDeadline(missingSince, key, missing, now);
+          if (due > now) nextDraftPrune = Math.min(nextDraftPrune, due);
+          return due !== 0 && due <= now;
+        });
+        for (const key of removed) missingSince.delete(key);
+        if (!removed.length) return;
+        await syncDraftIndex();
+        shared.sharePicker.refresh();
+        (0, shared.notifyDraftChange)("", true);
+      } catch (err) { console.warn("clearing expired drafts:", err); }
+    }, 250);
+  }
+  function draftMissingFromLists(key) {
+    const [form, id, node] = JSON.parse(key);
+    if (!id || !["composer", "x-composer"].includes(form) || (0, shared.shareHostDown)(node)) return false;
+    if (node && !shared.state.machines?.some((m) => m.id === node)) return false;
+    if (id === (form === "composer" ? shared.current : shared.extCur)) return false;
+    const hub = shared.remote.get((0, shared.hubSuffix)(node).slice(1));
+    if (form === "composer") return !(0, shared.find)(id) && ((0, shared.hubSuffix)(node) ? !!hub?.online : shared.localState.ok === true);
+    return !shared.ext.some((e) => e.id === id) && ((0, shared.hubSuffix)(node) ? !!hub?.extReady : shared.localExtReady);
+  }
+  const refreshDraftIndex = async () => {
+    const notice = ++draftNotice;
+    const entries = await draftStorage.draftIndex();
+    if (notice === draftNotice) draftIndex = new Map(entries.map((record) => [record.key, record]));
+  };
+  function syncDraftIndex() {
+    return refreshDraftIndex().catch((err) => console.warn("reading draft index:", err));
+  }
+  const fileSnapshot = ({ file, name, size, path }) => ({ file, name, size, path });
+  const snapshotDraft = (draft) => ({
+    text: draft.text, reply: draft.reply, quotes: draft.quotes.map((q) => ({ ...q })), files: draft.files.map((f) => ({
+      ...fileSnapshot(f), id: f.id, stamp: f.stamp, err: f.err, edits: f.edits, orig: f.orig && fileSnapshot(f.orig),
+    })),
+  });
+
+  const draftFilesDiffer = (before, after) => before.length !== after.length ||
+    after.some((f, i) => f.id !== before[i]?.id || f.stamp !== before[i]?.stamp);
+  const sameDraftReply = (a, b) => a?.entry === b?.entry && a?.who === b?.who && a?.text === b?.text;
+
+  function bindComposer(form, input, send, machine, onEmpty, slashOf, scope = () => "", onSelect) {
+    const drafts = new Map();
+    const keyOf = (id, node) => draftStorage.draftKey(form.id, id, node);
+    let active;
+    const draw = (draft) => {
+      if (draft !== active) return;
+      if (input.value !== draft.text) input.value = draft.text;
+      (0, shared.grow)(input);
+      fileBox?.draw();
+      onSelect?.(draft);
+      quoteBox.draw(draft);
+    };
+    const apply = (draft, record, resume) => {
+      const filesChanged = draftFilesDiffer(draft.files, record.files);
+      const quotes = record.quotes || [], quotesChanged = draftStorage.draftQuotesDiffer(draft.quotes, quotes);
+      const changed = draft.text !== record.text || !sameDraftReply(draft.reply, record.reply) || filesChanged || quotesChanged;
+      draft.text = record.text;
+      draft.reply = record.reply;
+      if (quotesChanged) draft.quotes = quotes;
+      if (filesChanged) fileBox?.restore(draft, record.files, resume);
+      draft.baseline = snapshotDraft(draft);
+      if (changed) draw(draft);
+      if (quotesChanged) (0, shared.drawFeedback)();
+    };
+    const save = (draft) => {
+      if (active === draft && input.value !== draft.text) draft.text = input.value;
+      const before = draft.baseline, next = snapshotDraft(draft);
+      const filesChanged = draftFilesDiffer(before.files, next.files);
+      const quotesChanged = draftStorage.draftQuotesDiffer(before.quotes, next.quotes);
+      if (draftsSignedOut || draft.revoked ||
+          (!filesChanged && !quotesChanged && before.text === next.text && before.reply === next.reply)) return draft.writing;
+      const version = ++draft.version, sessionPromise = draftSession;
+      draft.baseline = next;
+      draft.writing = draft.writing.then(async () => {
+        const session = await sessionPromise;
+        if (session == null || draft.revoked) return;
+        const record = await draftStorage.writeDraft(draft.key, session, before, next, filesChanged);
+        if (!record || draft.revoked) return;
+        if (draftStorage.hasDraft(record)) {
+          draftIndex.set(draft.key, draftStorage.draftMeta({ ...record, key: draft.key, at: Date.now() }));
+        } else draftIndex.delete(draft.key);
+        if (draft.version === version && !draft.pending) apply(draft, record, false);
+        else if (draft.pending) draft.needsSync = true;
+        (0, shared.notifyDraftChange)(draft.key);
+        if (filesChanged && next.files.length || !draftStorage.hasDraft(before)) scheduleDraftPrune(draft.key);
+      }).catch((err) => console.warn("saving draft:", err));
+      return draft.writing;
+    };
+    const reload = (draft, resume = false) => {
+      const version = draft.version;
+      const ready = draft.writing.then(async () => {
+        await legacyDrafts;
+        const record = await draftStorage.getDraft(draft.key);
+        if (draft.pending) { draft.needsSync = true; return; }
+        if (version !== draft.version || draft.revoked || (!record && resume)) return;
+        apply(draft, record || draftStorage.emptyDraft(), resume);
+      }).catch((err) => console.warn("restoring draft:", err)).finally(() => {
+        if (draft.loading === ready) draft.loading = null;
+      });
+      return ready;
+    };
+    const draftFor = form._draftFor = (id, node) => {
+      const key = keyOf(id, node);
+      if (!drafts.has(key)) {
+        const draft = {
+          key, machine: node, hub: (0, shared.hubOf)(node), text: active ? "" : input.value, reply: null, files: [], quotes: [],
+          restored: "", pending: 0, last: Promise.resolve(), writing: Promise.resolve(), submits: 0, version: 0,
+        };
+        draft.baseline = snapshotDraft(draft);
+        drafts.set(key, draft);
+        draft.loading = reload(draft, true);
+      }
+      return drafts.get(key);
+    };
+    const selectDraft = form._selectDraft = () => {
+      const node = machine?.() || "", next = draftFor(scope(), node);
+      if (active === next) { active.hub = (0, shared.hubOf)(node); return active; }
+      if (active && active.text !== input.value) save(active);
+      active = next;
+      if (!active.loading) active.loading = reload(active);
+      active.hub = (0, shared.hubOf)(node);
+      draw(active);
+      return active;
+    };
+    const fileBox = machine && (0, shared.bindFiles)(form, selectDraft, () => active.files, null, save);
+    (0, shared.onDraftChange)(({ key, indexOnly }) => {
+      if (indexOnly) return;
+      if (key == null) {
+        for (const draft of drafts.values()) {
+          draft.revoked = true;
+          apply(draft, draftStorage.emptyDraft(), false);
+        }
+        drafts.clear();
+        active = null;
+        return;
+      }
+      const draft = drafts.get(key);
+      if (draft) draft.loading = reload(draft);
+    });
+    const quoteBox = shared.fileQuotes.bindDraft(form, input, selectDraft, {
+      name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || "当前会话",
+      changed: shared.drawFeedback, save, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
+    });
+    form._quoteDrafts = () => drafts.values();
+    form._refreshQuotes = (draft, focus) => {
+      save(draft);
+      if (draft !== active) return false;
+      quoteBox.draw(active);
+      if (focus) quoteBox.focus(focus);
+      return true;
+    };
+    form._saveDraft = () => {
+      const value = input.value, draft = selectDraft();
+      draft.text = value;
+      save(draft);
+    };
+    form._draftInfo = (id, node) => {
+      const key = keyOf(id, node), draft = drafts.get(key);
+      const stored = draftIndex.get(key);
+      const text = !!draft?.text.trim() || !!stored?.text;
+      return { text, any: text || !!draft?.reply || !!draft?.files.length || !!draft?.quotes.length || !!stored };
+    };
+    form._appendShare = async (text, files, node) => {
+      const draft = selectDraft();
+      await draft.loading;
+      await draft.writing;
+      const session = await draftSession;
+      if (draft.revoked || draftsSignedOut || draft.machine !== node ||
+          (session != null && session !== await draftStorage.epoch())) throw new Error("分享会话已变更");
+      const before = draft.text, submits = draft.submits;
+      const suffix = text ? (before ? "\n\n" : "") + text : "";
+      const setText = (value) => { draft.text = value; draw(draft); };
+      if (suffix) setText(before + suffix);
+      const { added, saved } = fileBox.add(files, draft);
+      const ids = new Set(added.map((f) => f.id));
+      const undo = async () => {
+        if (draft.revoked || draft.submits !== submits) return false;
+        const value = draft === active ? input.value : draft.text;
+        const at = suffix ? collieShare.undoPosition(value, before.length, suffix) : -1;
+        const removed = draft.files.filter((f) => ids.has(f.id));
+        if (at < 0 && !removed.length) return false;
+        if (at >= 0) setText(value.slice(0, at) + value.slice(at + suffix.length));
+        removed.forEach(fileBox.release);
+        draft.files = draft.files.filter((f) => !ids.has(f.id));
+        draw(draft);
+        await save(draft);
+        return true;
+      };
+      return { saved, undo };
+    };
+    form._hasDraft = () => [...drafts.values()].some((draft) =>
+      (draft !== active && draft.text.trim()) || draft.files.length || draft.pending || draft.reply || draft.quotes.length);
+    if (slashOf) input._slashPrefetch = (0, shared.bindSlash)(input, slashOf);
+    input.addEventListener("input", () => { form._saveDraft(); (0, shared.grow)(input); });
+    const hint = () => { input.enterKeyHint = shared.touchMQ.matches ? "enter" : "send"; };
+    hint(); shared.touchMQ.addEventListener("change", hint);
+    input.addEventListener("keydown", (e) => {
+      if ((0, shared.isSendKey)(e)) { e.preventDefault(); form.requestSubmit(); }
+    });
+    // Show the message at once, then wait for earlier sends to this destination
+    // and for these files. Only the same draft can take a failed message back.
+    const queue = (owner, text, files, restore, quotes = []) => {
+      const message = shared.fileQuotes.format(quotes, text);
+      const ready = owner.last.then(() => withFiles(fileBox, files, message, owner));
+      const shown = withLocalFiles(message, files);
+      const deliver = async () => {
+        const sent = send(shown.text, ready, owner, files.length > 0);
+        save(owner);
+        return sent;
+      };
+      owner.pending++;
+      owner.last = Promise.all([ready, deliver()]).then(() => {
+        if (files.length) files.forEach(fileBox.release);
+      }, (err) => {
+        if (restore && !owner.revoked) {
+          const value = owner === active ? input.value : owner.text;
+          const head = value.startsWith(owner.restored) ? owner.restored : "";
+          const tail = value.slice(head.length).replace(/^\n/, "");
+          owner.restored = head ? head + "\n" + text : text;
+          owner.text = tail.trim() ? owner.restored + "\n" + tail : owner.restored;
+          owner.files = files.concat(owner.files);
+          owner.quotes = quotes.concat(owner.quotes);
+          if (owner === active) {
+            input.value = owner.text;
+            (0, shared.grow)(input);
+            fileBox?.draw();
+            quoteBox.draw(owner);
+          }
+          save(owner);
+          if (quotes.length) (0, shared.drawFeedback)();
+        }
+        (0, shared.toast)(err.message, "attn");
+      }).finally(() => {
+        owner.pending--;
+        if (!owner.pending && owner.needsSync && !owner.revoked) {
+          owner.needsSync = false;
+          owner.loading = reload(owner);
+        }
+        forgetLocal(shown.local);
+      });
+      return owner.last;
+    };
+    form._sendText = (text) => queue(selectDraft(), text, [], false);
+    let awaitingSubmit = false;
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (awaitingSubmit) return;
+      const owner = selectDraft();
+      if (owner.loading) {
+        const before = snapshotDraft(owner), text = input.value;
+        awaitingSubmit = true;
+        try { while (owner.loading) await owner.loading; } finally { awaitingSubmit = false; }
+        if (active !== owner || draftsSignedOut || owner.revoked) return;
+        if (text !== input.value || draftFilesDiffer(before.files, owner.files) ||
+            !sameDraftReply(before.reply, owner.reply) || draftStorage.draftQuotesDiffer(before.quotes, owner.quotes)) {
+          (0, shared.toast)("草稿已更新，请确认后再发");
+          return;
+        }
+      }
+      if (active !== owner || draftsSignedOut || owner.revoked) return;
+      const text = input.value, files = owner.files, quotes = owner.quotes;
+      if (!text.trim() && !files.length && !quotes.length) { onEmpty?.(); return; }
+      owner.submits++;
+      input.value = owner.text = owner.restored = "";
+      owner.files = [];
+      owner.quotes = [];
+      save(owner);
+      (0, shared.grow)(input);
+      fileBox?.draw();
+      quoteBox.draw(owner);
+      if (quotes.length) (0, shared.drawFeedback)();
+      return queue(owner, text, files, true, quotes);
+    });
+  }
+
+  bindComposer((0, shared.$)("#composer"), (0, shared.$)("#input"), async (draft, ready, owner) => {
+    const id = shared.current;
+    if (!id) throw new Error("没有选中会话");
+    const re = owner?.reply;
+    if (re) { owner.reply = null; (0, shared.drawPaneReply)(owner); }
+    const shown = re ? (0, shared.withQuotePrefix)(draft, re) : draft;
+    const sendReady = re ? Promise.resolve(ready).then((t) => (0, shared.withQuotePrefix)(t, re)) : ready;
+    try {
+      await (0, shared.trackSend)("p:" + id, shown, sendReady, async (text) => {
+        try {
+          await (0, shared.api)((0, shared.paneURL)(id, "submit"), { body: { text } });
+        } catch (err) {
+          throw new Error(err.message.includes("blocked") ? "agent 正在等你确认，先处理上面的确认卡片" : err.message);
+        }
+      });
+    } catch (err) {
+      if (re) {
+        owner.reply ||= re;
+        if ((0, shared.$)("#composer")._selectDraft?.() === owner) (0, shared.drawPaneReply)(owner);
+      }
+      throw err;
+    }
+  }, () => (0, shared.paneDraftMachine)(shared.current || ""), () => (0, shared.sendKeys)(["enter"]), () => {
+    const v = (0, shared.find)(shared.current);
+    return v?.is_agent ? (0, shared.slashCtx)(v.machine, v.kind, v.cwd, true) : null;
+  }, () => shared.current, (d) => (0, shared.drawPaneReply)(d));
+
+});

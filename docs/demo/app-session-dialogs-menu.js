@@ -1,0 +1,312 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get busy() { return busy; },
+    get ask() { return ask; },
+    get deleteArchivedSession() { return deleteArchivedSession; },
+    get CTX_ICONS() { return CTX_ICONS; },
+    get closeCtx() { return closeCtx; },
+    get sessionPath() { return sessionPath; },
+  };
+
+  // ───────────────────────────── the app's own confirm and prompt
+  // ask() resolves true (or the text typed, when given a value to edit) on
+  // OK, null when cancelled; warn colours OK for what can't be taken back.
+  const askDlg = (0, shared.$)("#ask");
+  // askEnd answers the ask on screen; replacing it answers the old one null.
+  let askEnd = null;
+  // A button working on what it was clicked for: a spinner, no second click (app.css .btn[aria-busy]).
+  function busy(b, on = true, label) {
+    if (!b) return;
+    if (on) b.setAttribute("aria-busy", "true"); else b.removeAttribute("aria-busy");
+    if (label) b.textContent = label;
+  }
+  function ask({ title, text = "", value, ok = "确定", warn = false }) {
+    askEnd?.("");
+    if (askDlg.open) askDlg.close("");
+    (0, shared.$)("#ask-title").textContent = title;
+    (0, shared.$)("#ask-text").textContent = text;
+    (0, shared.$)("#ask-text").hidden = !text;
+    const input = (0, shared.$)("#ask-input"), okBtn = (0, shared.$)("#ask-ok");
+    (0, shared.$)("#ask-field").hidden = value === undefined;
+    input.value = value ?? "";
+    okBtn.textContent = ok;
+    okBtn.classList.toggle("warn", warn);
+    askDlg.returnValue = "";
+    askDlg.showModal();
+    if (value === undefined) okBtn.focus(); else { input.focus(); input.select(); }
+    return new Promise((resolve) => askEnd = (rv) => { askEnd = null; resolve(rv !== "ok" ? null : value === undefined ? true : input.value); });
+  }
+  // A close queued by replacing an ask arrives once the new one is open: not its answer.
+  askDlg.addEventListener("close", () => { if (!askDlg.open) askEnd?.(askDlg.returnValue); });
+  askDlg.addEventListener("click", (e) => { if (e.target.closest("[data-ask-cancel]") || e.target === askDlg) askDlg.close(""); });
+  // Enter that picks an input-method word must not submit.
+  (0, shared.$)("#ask-input").addEventListener("keydown", (e) => { if (e.key === "Enter" && (0, shared.composing)(e)) e.preventDefault(); });
+
+  let archiveDeleteDialog;
+  function deleteArchivedSession(row, trigger) {
+    archiveDeleteDialog ??= collieArchiveDelete({ api:shared.api, ask, busy, esc:shared.esc, machineName:shared.machineName, kindLabels: shared.AGENT_LABEL,
+      deleted({ id, session, kind, machine }) {
+        shared.sessionListsVersion++;
+        const key = (0, shared.markKey)(machine, kind, session);
+        let closeCurrent = shared.extCur === "h:" + id;
+        if (key) {
+          const matches = (row) => (0, shared.markKey)(row.machine, row.kind, row.session) === key;
+          closeCurrent ||= shared.ext.some((row) => row.id === shared.extCur && matches(row))
+            || shared.hist.some((row) => "h:" + row.id === shared.extCur && matches(row));
+          shared.ext = shared.ext.filter((row) => !matches(row));
+          shared.hist = shared.hist.filter((row) => !matches(row));
+        }
+        const page = shared.lifecycle.archived;
+        page.request?.abort();
+        page.request = null;
+        shared.lifecycleCounts.request?.abort();
+        shared.lifecycleCounts.request = null;
+        page.rows = page.rows.filter((h) => h.id !== id);
+        if (closeCurrent) location.hash = (0, shared.narrow)() ? "#/" : "#/collie";
+        (0, shared.loadVisibleLifecycle)();
+        (0, shared.renderSessions)();
+      },
+      async remaining() {
+        shared.sideKind = "";
+        shared.store.set("sideKind", shared.sideKind);
+        await (0, shared.loadLifecycle)("archived");
+        (0, shared.$)('[data-fold="status:archived"]')?.scrollIntoView({ block: "nearest" });
+      },
+      focus(row) {
+        const item = row && (0, shared.$$)("#side-groups .item[data-row]").find((el) => el.dataset.row === row.id);
+        (item || (0, shared.$)('[data-fold="status:archived"] summary'))?.focus();
+      },
+    });
+    return archiveDeleteDialog(row, trigger);
+  }
+
+  // ───────────────────────────── a session's menu
+  // Right-click a session (or hold it on a touch screen): rename it, mark it
+  // unread, copy its id, or archive it in Collie.
+  // A terminal's menu only closes it.
+  const ctxPop = document.createElement("div");
+  ctxPop.className = "pick-pop ctx-menu"; ctxPop.hidden = true; ctxPop.setAttribute("role", "menu");
+  const ctxBack = document.createElement("div");
+  ctxBack.className = "pick-back"; ctxBack.hidden = true;
+  document.body.append(ctxBack, ctxPop);
+  let ctxRow = null;
+  const CTX_ICONS = {
+    rename: '<svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></svg>',
+    unread: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/></svg>',
+    read: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>',
+    copy: '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+    pin: shared.ICON_PIN,
+    archive: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="4.5" rx="1.5"/><path d="M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9M10 13h4"/></svg>',
+    delete: '<svg viewBox="0 0 24 24"><path d="M3 6h18m-2 0v14a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V6m3 0V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2m-6 4v7m4-7v7"/></svg>',
+    close: '<svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  };
+  // A running Claude Code renames itself by its /rename; the others by their own API.
+  const typesRename = (r) => r.src === "pane" && r.kind === "claude";
+  function openCtx(row, x, y) {
+    (0, shared.closePick)();
+    (0, shared.closeAttach)();
+    ctxRow = row;
+    const unread = !!row.mark?.unread;
+    const archived = (0, shared.isCollieArchived)(row) || (0, shared.isArchivedHistory)(row.lifecycle);
+    const items = row.term ? [["close", "关闭", false]]
+      : row.lifecycle?.native_at && !row.lifecycle.archived_at ? [["copy", "复制对话 ID", false]]
+      : [
+      ["rename", "重命名", !typesRename(row) && !row.session],
+      ...(row.lifecycle ? [] : [[unread ? "read" : "unread", unread ? "标记为已读" : "标记为未读", !row.key]]),
+      ["copy", "复制对话 ID", !row.session],
+      ...(archived || row.lifecycle ? [] : [["pin", row.pinned ? "取消置顶" : "置顶", !row.key]]),
+      ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
+    ];
+    if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", "删除", false]);
+    ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) =>
+      `<button type="button" class="po${act === "close" || act === "delete" ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`).join("");
+    // A phone or a touch screen (an unfolded phone is wider than narrow())
+    // gets it in the middle, as the app's confirm; a mouse, at the pointer.
+    const center = (0, shared.narrow)() || shared.touchMQ.matches;
+    ctxPop.classList.toggle("center", center);
+    ctxBack.hidden = !center;
+    ctxPop.hidden = false;
+    if (center) ctxPop.style.cssText = "";
+    else {
+      ctxPop.style.minWidth = "180px";
+      const w = ctxPop.offsetWidth, h = ctxPop.offsetHeight;
+      ctxPop.style.left = Math.min(Math.max(8, x), innerWidth - w - 8) + "px";
+      ctxPop.style.top = Math.min(Math.max(8, y), innerHeight - h - 8) + "px";
+    }
+    (0, shared.$)(".po:not([disabled])", ctxPop)?.focus({ preventScroll: true });
+  }
+  function closeCtx() { ctxPop.hidden = true; ctxBack.hidden = true; ctxRow = null; }
+  const sideBox = (0, shared.$)("#side-groups");
+  // Holding a session on a touch screen opens the menu too (iOS sends no
+  // contextmenu for a link); the tap that ends the hold doesn't open it.
+  const HOLD_MS = 500, HOLD_SLOP = 10;
+  let hold = null;
+  const dropHold = () => { if (hold) clearTimeout(hold.t); };
+  sideBox.addEventListener("contextmenu", (e) => {
+    const row = shared.sideByRow.get(e.target.closest(".item[data-row]")?.dataset.row);
+    if (!row) return;
+    e.preventDefault();
+    dropHold();
+    if (hold) hold.fired = true;
+    openCtx(row, e.clientX, e.clientY);
+  });
+  sideBox.addEventListener("pointerdown", (e) => {
+    hold = null;
+    const a = e.pointerType === "touch" && e.target.closest(".item[data-row]");
+    if (!a) return;
+    hold = { x: e.clientX, y: e.clientY, fired: false };
+    hold.t = setTimeout(() => {
+      const row = shared.sideByRow.get(a.dataset.row);
+      if (!hold || !row) return;
+      hold.fired = true;
+      if (!shared.view) { shared.lastSideRow = row.id; (0, shared.renderSessions)(); }
+      openCtx(row, hold.x, hold.y);
+    }, HOLD_MS);
+  });
+  sideBox.addEventListener("pointermove", (e) => {
+    if (hold && !hold.fired && Math.hypot(e.clientX - hold.x, e.clientY - hold.y) > HOLD_SLOP) { dropHold(); hold = null; }
+  });
+  sideBox.addEventListener("pointerup", dropHold);
+  sideBox.addEventListener("pointercancel", () => { dropHold(); hold = null; });
+  // Lifting the finger after the menu opened would send compatibility mouse
+  // events that close it again (and open the row); cancel them.
+  sideBox.addEventListener("touchend", (e) => { if (hold?.fired) e.preventDefault(); }, { passive: false });
+  sideBox.addEventListener("click", (e) => {
+    const actBtn = e.target.closest("[data-row-act]");
+    if (actBtn) {
+      e.preventDefault();
+      e.stopPropagation();
+      const row = shared.sideByRow.get(actBtn.dataset.row);
+      if (row) {
+        const p = actBtn.dataset.rowAct === "pin" ? pinRow(row, !row.pinned)
+          : row.lifecycle?.archived_at ? (0, shared.unarchiveLifecycle)(row.lifecycle) : archiveRow(row, !(0, shared.isCollieArchived)(row));
+        p.catch((err) => (0, shared.toast)(err.message, "attn"));
+      }
+      hold = null;
+      return;
+    }
+    if (hold?.fired) { e.preventDefault(); e.stopPropagation(); }
+    hold = null;
+  }, true);
+  ctxBack.addEventListener("click", closeCtx);
+  document.addEventListener("mousedown", (e) => { if (!ctxPop.hidden && !ctxPop.contains(e.target)) closeCtx(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !ctxPop.hidden) closeCtx(); });
+  addEventListener("resize", () => { if (!ctxPop.hidden) closeCtx(); });
+  ctxPop.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-ctx]");
+    if (!b || !ctxRow) return;
+    const row = ctxRow, act = b.dataset.ctx;
+    closeCtx();
+    try { await ctxAct(row, act); } catch (err) { (0, shared.toast)(err.message, "attn"); }
+  });
+  // The session's id with its computer (and hub), so the request goes there.
+  const sessionPath = (r) => {
+    const [m, hub] = (0, shared.machineParts)(r.machine);
+    return encodeURIComponent(r.session + (m ? "@" + m : "") + (hub ? "!" + hub : ""));
+  };
+  async function ctxAct(r, act) {
+    if (act === "delete") return deleteArchivedSession(r);
+    if (act === "archive" && r.lifecycle?.archived_at) return (0, shared.unarchiveLifecycle)(r.lifecycle);
+    if (act === "copy") { await (0, shared.copy)(r.session); (0, shared.toast)("已复制 " + r.session); }
+    else if (act === "unread" || act === "read") await (0, shared.setMark)(r.key, { unread: act === "unread" });
+    else if (act === "rename") await renameRow(r);
+    else if (act === "pin") await pinRow(r, !r.pinned);
+    else if (act === "archive") await archiveRow(r, !(0, shared.isCollieArchived)(r));
+    else if (act === "close") await closeTerm(r);
+  }
+  async function renameRow(r) {
+    const name = (await ask({ title: "重命名", value: r.name, ok: "改名" }))?.replace(/\s+/g, " ").trim();
+    if (!name || name === r.name) return;
+    if (typesRename(r)) {
+      // Typed into it: only while it waits for you, not mid-task or on a question.
+      if (!["idle", "done"].includes(r.status)) throw new Error("它正在干活或在等你确认：等它停下来再改名");
+      await (0, shared.api)((0, shared.paneURL)(r.id, "text"), { body: { text: "/rename " + name, enter: true } });
+    } else {
+      await (0, shared.api)(`/api/sessions/${sessionPath(r)}/rename`, { body: { kind: r.kind, name } });
+      if (r.src !== "pane") await (0, shared.setMark)(r.key, { title: name });
+      if (r.src === "ext") (0, shared.loadExternal)();
+    }
+    (0, shared.toast)("已改名为「" + name + "」");
+  }
+  const changingPin = new Set();
+  async function pinRow(r, pinned) {
+    if (!r.key || changingPin.has(r.key)) return;
+    changingPin.add(r.key);
+    try {
+      const nativeCodex = r.kind === "codex";
+      const nativeAgy = r.kind === "agy" && r.src === "ext" && r.surface !== "cli";
+      if (nativeCodex || nativeAgy) {
+        await (0, shared.api)(`/api/sessions/${sessionPath(r)}/pin`, { body: { kind: r.kind, surface: r.surface || "", pinned } });
+      }
+      if (!nativeCodex) {
+        await (0, shared.setMark)(r.key, { pinned });
+      }
+      if (nativeCodex || nativeAgy) {
+        if (r.src === "pane") { const a = shared.state.agents.find((x) => x.pane_id === r.id); if (a) a.pinned = pinned; }
+        else if (r.src === "ext") { const e = shared.ext.find((x) => x.id === r.id); if (e) e.pinned = pinned; }
+        else if (r.src === "hist") { const h = shared.hist.find((x) => "h:" + x.id === r.id); if (h) h.pinned = pinned; }
+        (0, shared.renderSessions)();
+        if (r.src === "ext") (0, shared.loadExternal)();
+        if (r.src === "hist") (0, shared.loadHistory)();
+      }
+      (0, shared.toast)(pinned ? "已置顶" : "已取消置顶");
+    } finally {
+      changingPin.delete(r.key);
+    }
+  }
+  const changingArchive = new Set();
+  async function archiveRow(r, archived) {
+    if (changingArchive.has(r.key)) return;
+    const closePane = archived && r.kind === "codex" && r.src === "pane";
+    const busy = r.status === "working" || r.status === "blocked";
+    if (archived && !await ask({
+      title: `归档「${r.name}」？`,
+      text: closePane ? (busy ? "这个 Codex 窗格有正在运行的任务，关闭会中断任务，随后同步归档。"
+        : "会先关闭这个 Codex 窗格，再同步归档。")
+        : "Collie 会尝试同步归档。",
+      ok: "归档",
+    })) return;
+    if (closePane && (0, shared.find)(r.id)?.session !== r.session) {
+      (0, shared.toast)("窗格里的会话已变化，请重新选择要归档的会话", "attn");
+      return;
+    }
+    const undo = archived ? { action: { label: "撤销", onClick: () => archiveRow(r, false) } } : undefined;
+    changingArchive.add(r.key);
+    try {
+      if (archived) await (0, shared.setMark)(r.key, { collie_archived: true, archive: { name: r.name, cwd: r.cwd, surface: r.surface } });
+      const agent = shared.AGENT_LABEL[r.kind] || r.kind;
+      let result;
+      try {
+        if (closePane) {
+          await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: {} });
+          shared.state = { ...shared.state, agents: shared.state.agents.filter((a) => a.pane_id !== r.id) };
+          if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+        }
+        result = await (0, shared.api)(`/api/sessions/${sessionPath(r)}/${archived ? "archive" : "unarchive"}`, { body: { kind: r.kind, surface: r.surface, just_closed: closePane } });
+      } catch (err) {
+        const action = archived ? "已在 Collie 归档，但" : "取消归档失败，";
+        const detail = [404, 405].includes(err.status) ? "这台电脑的 Collie 版本可能较旧" : err.status ? err.message : "连接不到这台电脑，请重试";
+        (0, shared.toast)(`${action} ${agent} 那边没改成：${detail}`, "attn", undo);
+        return;
+      }
+      if (!archived) await (0, shared.setMark)(r.key, { collie_archived: false });
+      const done = archived ? "已归档" : "已取消归档";
+      if (result.note) (0, shared.toast)(`已在 Collie ${archived ? "归档" : "取消归档"}。${result.note}`, "attn", undo);
+      else (0, shared.toast)(done, "", undo);
+      (0, shared.loadExternal)();
+      (0, shared.loadHistory)();
+    } finally {
+      changingArchive.delete(r.key);
+    }
+  }
+  async function closeTerm(r) {
+    if (!await ask({ title: `关闭终端「${r.term}」？`, text: "里面在跑的进程会被结束。", ok: "关闭", warn: true })) return;
+    await (0, shared.api)((0, shared.paneURL)(r.id, "close"), { body: {} });
+    shared.state = { ...shared.state, shells: shared.state.shells.filter((a) => a.pane_id !== r.id) };
+    if (shared.store.get("last") === "#/p/" + encodeURIComponent(r.id)) shared.store.set("last", "#/collie");
+    if (shared.view === "pane" && shared.current === r.id) (0, shared.goBack)(true);
+    (0, shared.renderSessions)();
+    (0, shared.toast)("已关闭");
+  }
+});

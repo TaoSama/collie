@@ -1,0 +1,246 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get showFilePane() { return showFilePane; },
+    get closeFilePane() { return closeFilePane; },
+    get dismissFile() { return dismissFile; },
+    get syncFile() { return syncFile; },
+    get syncFileSwipeState() { return syncFileSwipeState; },
+    get showFileImage() { return showFileImage; },
+  };
+
+  document.addEventListener("click", (e) => {
+    const copy = e.target.closest(".md-code-copy");
+    if (copy) {
+      const code = copy.closest(".md-code").querySelector("pre > code");
+      (0, shared.copyText)(code.textContent).then((ok) => (0, shared.toast)(ok ? "已复制代码" : "复制失败", ok ? "" : "attn"));
+      return;
+    }
+    const t = e.target.closest(".thumb[data-img]");
+    if (t) {
+      e.preventDefault();
+      if (t.closest("#fv-body")) {
+        openReaderLink(t.dataset.img, t.dataset.imgMachine);
+        return;
+      }
+      const { items, index } = (0, shared.collectGallery)(t, (0, shared.thumbItem)(t));
+      (0, shared.openLightbox)(items, index);
+      return;
+    }
+    const mb = e.target.closest(".md-img-btn[data-img-url]");
+    if (mb) {
+      e.preventDefault();
+      if (mb.closest("#fv-body")) {
+        openReaderLink(mb.dataset.imgUrl, undefined, { imageURL: mb.dataset.imgUrl, alt: mb.dataset.imgAlt });
+        return;
+      }
+      const { items, index } = (0, shared.collectGallery)(mb, { url: mb.dataset.imgUrl, alt: mb.dataset.imgAlt || "" });
+      (0, shared.openLightbox)(items, index);
+      return;
+    }
+    const a = e.target.closest("a.fpath");
+    if (a) {
+      e.preventDefault();
+      if (a.dataset.relativeFile) {
+        const wide = !!a.closest("#rv-body"), source = wide ? shared.rvCur : shared.fvCur;
+        if (!source) return;
+        const path = (0, shared.relativeFilePath)(source.path, a.dataset.relativeFile);
+        if (wide) {
+          (0, shared.captureViewScroll)();
+          location.hash = (0, shared.wideFileHash)(path, source.machine, shared.wideFeedback.from ? shared.wideFeedback : null, true);
+        } else openReaderLink(path, source.machine);
+        return;
+      }
+      const path = a.dataset.path || "";
+      if (a.closest("#fv-body")) {
+        openReaderLink(path, shared.fvCur?.machine);
+        return;
+      }
+      if (shared.IMG_EXT.test(path)) {
+        const { items, index } = (0, shared.collectGallery)(a, { path });
+        (0, shared.openLightbox)(items, index);
+        return;
+      }
+      if (shared.view === "file") {
+        location.hash = (0, shared.wideFileHash)(path, shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null);
+        return;
+      }
+      (0, shared.openFile)(path, false, { origin: a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined });
+      return;
+    }
+    const wideImg = e.target.closest(".rv-img img[data-wide-img]");
+    if (wideImg) {
+      e.preventDefault();
+      (0, shared.openLightbox)([{ path: wideImg.dataset.wideImg, alt: wideImg.getAttribute("alt") || "" }], 0);
+      return;
+    }
+    const rawImg = e.target.closest(".msg img, .mem-body img, .fv-md img, .rv-md img");
+    if (rawImg && !rawImg.closest(".avatar, a[href]")) {
+      const u = rawImg.currentSrc || rawImg.getAttribute("src") || "";
+      if (u) {
+        e.preventDefault();
+        if (rawImg.closest("#fv-body")) {
+          openReaderLink(u, undefined, { imageURL: u, alt: rawImg.alt });
+          return;
+        }
+        const { items, index } = (0, shared.collectGallery)(rawImg, { url: u, alt: rawImg.getAttribute("alt") || "" });
+        (0, shared.openLightbox)(items, index);
+      }
+    }
+  });
+  // Wide screens: a panel to the right of the conversation, which stays
+  // usable; its width is dragged and remembered. Narrow ones: full screen.
+  const pane = (0, shared.$)("#file-view");
+  const setFileW = (w) => document.documentElement.style.setProperty("--file-w", Math.round(w) + "px");
+  // The widest the panel may be.
+  const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("file");
+  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
+  // Open, it is a step in history of its own, as a run is (layerStep).
+  function showFilePane(path, fromHistory = false, { machine, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt } = {}) {
+    clearTimeout(paneTimer);
+    const previous = (0, shared.$)("#app").classList.contains("has-file") && history.state?.file;
+    const replace = !relative && previous;
+    const start = fromHistory ? history.state.file.start ?? shared.navCur
+      : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
+    fileEntry = { path, machine, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, start };
+    if (!fromHistory) {
+      if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
+      else (0, shared.layerStep)({ file: fileEntry });
+      fileIdx = shared.navCur; fileShut = -1;
+    }
+    shared.fileHistory.set(shared.navCur, start);
+    if (!(0, shared.roomFor)("file", 360)) (0, shared.dismissRun)();
+    // Until it has been dragged: a little under half the window.
+    setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
+    if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
+    (0, shared.$)("#app").classList.add("has-file");
+  }
+  function closeFilePane() {
+    (0, shared.$)("#app").classList.remove("has-file");
+    shared.fileSeq++;
+    shared.fileImageZoom = null;
+    shared.quoteSelection.clear();
+    (0, shared.closeFeedbackMenu)();
+    (0, shared.$)("#fv-body > :is(.fv-html-sandbox, .fv-img)")?.remove();
+    clearTimeout(paneTimer);
+    paneTimer = setTimeout(() => {
+      pane.hidden = true;
+      if (shared.fileUrl) URL.revokeObjectURL(shared.fileUrl), shared.fileUrl = "";
+    }, 360);
+  }
+  function stepFileHistory(steps) {
+    // history.go also counts a report iframe's own navigation. Traverse
+    // by the app's entry when the browser exposes the Navigation API.
+    const nav = window.navigation, current = nav?.currentEntry;
+    const target = current && nav.entries()[current.index + steps];
+    if (target) {
+      nav.traverseTo(target.key).finished.catch((err) => {
+        if (err.name !== "AbortError") console.warn("切换文件：", err);
+      });
+    } else history.go(steps);
+  }
+  // The back button and system gesture step through linked files. Close and
+  // Escape dismiss the whole viewer in one action.
+  function dismissFile(back = false) {
+    if (history.state?.file && shared.navCur === fileIdx) {
+      stepFileHistory(back ? -1 : fileEntry.start - shared.navCur - 1);
+      return;
+    }
+    closeFilePane();
+    fileShut = fileEntry.start;
+    if (history.state?.file) history.replaceState({ ...history.state, file: undefined }, "");
+  }
+  // After going back or forward: closed when back before the step that
+  // opened it; opened again going forward onto that step.
+  function syncFile() {
+    let f = history.state?.file;
+    if (typeof f === "string") f = { path: f };
+    // Returning from a delivery artifact should skip entries from the viewer
+    // it replaced, including any links opened inside that viewer.
+    const replaced = f && fileEntry?.inPane && !f.inPane && f.start === fileEntry.start && shared.navCur < fileIdx;
+    if (f && (replaced || (f.start ?? shared.navCur) === fileShut)) {
+      history.replaceState({ ...history.state, file: undefined }, "");
+      f = null;
+    }
+    const open = (0, shared.$)("#app").classList.contains("has-file");
+    if (!f) { if (open && shared.navCur < fileIdx) closeFilePane(); return; }
+    const stepped = shared.navCur !== fileIdx && (f.scrollTop != null || shared.fileHistory.has(shared.navCur));
+    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
+        fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
+      fileIdx = shared.navCur;
+      if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
+      else if (f.deliveryTask) (0, shared.openDeliveryPR)(f.deliveryTask, null, true);
+      else (0, shared.openFile)(f.path, true, f);
+    }
+  }
+  function openReaderLink(path, machine, image = {}) {
+    history.replaceState({ ...history.state, file: {
+      ...fileEntry, machine: shared.fvCur?.machine ?? fileEntry.machine, scrollTop: (0, shared.$)("#fv-body").scrollTop,
+    } }, "");
+    (0, shared.openFile)(path, false, { machine, origin: shared.feedbackOrigin, relative: true, ...image });
+  }
+  const canSwipeFile = (direction) => {
+    const start = history.state?.file?.start;
+    return (direction === -1 || direction === 1) && start != null && shared.navCur === fileIdx &&
+      (0, shared.$)("#app").classList.contains("has-file") && shared.fileHistory.get(shared.navCur + direction) === start;
+  };
+  function syncFileSwipeState() {
+    shared.fvCur?.report?.contentWindow?.postMessage({
+      type: "collie-file-swipe-state", back: canSwipeFile(-1), forward: canSwipeFile(1),
+    }, "*");
+  }
+  function swipeFile(direction) {
+    if (canSwipeFile(direction)) stepFileHistory(direction);
+  }
+  collieHTMLSelection.bindSwipe(pane, canSwipeFile, swipeFile, (target, event) =>
+    Boolean(target.closest("button, .fv-grip, .fv-img.is-zoomed") ||
+      (event.type === "touchstart" && target.closest(".fv-img-stage"))));
+  addEventListener("message", (e) => {
+    if (e.origin !== "null" || !shared.fvCur?.report || e.source !== shared.fvCur.report.contentWindow ||
+        !(0, shared.$)("#app").classList.contains("has-file")) return;
+    if (e.data?.type === "collie-file-swipe-ready") syncFileSwipeState();
+    if (e.data?.type === "collie-file-swipe") swipeFile(e.data.direction);
+    if (e.data?.type === "collie-file-image" && shared.fvCur.scopedHTML) {
+      const url = collieHTMLSelection.scopedImage(e.data.url, shared.fvCur.frame.src);
+      if (url) openReaderLink((0, shared.baseFileName)(url.href), undefined, { imageURL: url.href });
+    }
+  });
+
+  function showFileImage(url, alt, svg = false) {
+    const body = (0, shared.$)("#fv-body");
+    body.innerHTML = `<div class="fv-img">
+      <div class="fv-img-stage" tabindex="0" aria-label="图片预览"><img alt="${(0, shared.esc)(alt)}" draggable="false"></div>
+      <button type="button" class="btn small fv-zoom" aria-pressed="false"><span>1x</span></button>
+    </div>`;
+    const root = (0, shared.$)(".fv-img", body), stage = (0, shared.$)(".fv-img-stage", root), image = (0, shared.$)("img", stage), button = (0, shared.$)(".fv-zoom", root);
+    image.classList.toggle("is-svg", svg);
+    image.src = url;
+    shared.fileImageZoom = collieImageZoom.create({ root, stage, image, button, percent: (0, shared.$)("span", button), narrow:shared.narrow,
+      canSwipe: () => canSwipeFile(-1) || canSwipeFile(1), canGo: canSwipeFile, onSwipe: swipeFile });
+    shared.fileImageZoom.render();
+    stage.addEventListener("wheel", (ev) => {
+      if (!ev.ctrlKey && Math.abs(ev.deltaX) > Math.abs(ev.deltaY)) return;
+      ev.preventDefault();
+      shared.fileImageZoom.wheel(ev, ev.deltaY * (ev.deltaMode === 1 ? 16 : 1));
+    }, { passive: false });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey ||
+        e.target.closest("input, textarea, select, [contenteditable], dialog[open]") ||
+        (!pane.contains(e.target) && e.target !== document.body) || !(0, shared.$)("#app").classList.contains("has-file") ||
+        !(0, shared.$)(".fv-img", pane) || (0, shared.$)("dialog[open]")) return;
+    shared.fileImageZoom.key(e);
+  });
+  pane.addEventListener("click", (e) => {
+    const button = e.target.closest("[data-fv-close]");
+    if (button) dismissFile(button.classList.contains("fv-back"));
+  });
+  document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
+  let fileDragW = 0;
+  (0, shared.dragGrip)((0, shared.$)("#fv-grip"), {
+    onStart: fileMax,
+    onMove: (x, max) => setFileW(fileDragW = Math.max(Math.min(innerWidth - x, max), 360)),
+    onEnd: () => shared.store.set("fileW", Math.round(fileDragW)),
+  });
+
+});

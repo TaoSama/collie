@@ -1,0 +1,246 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get openDevices() { return openDevices; },
+    get newCode() { return newCode; },
+    get left() { return left; },
+    get INSTALL() { return INSTALL; },
+    get cmpVer() { return cmpVer; },
+    get isOld() { return isOld; },
+    get checkUpdates() { return checkUpdates; },
+    get verTag() { return verTag; },
+    get updateRow() { return updateRow; },
+    get versionBar() { return versionBar; },
+    get fleetUp() { return fleetUp; }, set fleetUp(value) { fleetUp = value; },
+    get fleetUpBar() { return fleetUpBar; },
+    get drawFleetUp() { return drawFleetUp; },
+    get startFleetUp() { return startFleetUp; },
+    get runFleetUp() { return runFleetUp; },
+  };
+
+  function openDevices(restore = null) {
+    if (!(shared.devTab in shared.DEV_VIEW)) shared.store.set("devTab", shared.devTab = "connect"); // a tab merged into 连接
+    if (shared.devTab !== "machines") {
+      shared.machineDetail = null;
+      shared.machineDisk.detach();
+    }
+    (0, shared.markTab)("#dev-tabs", shared.devTab);
+    clearInterval(shared.devTimer);
+    const body = (0, shared.$)("#devices-body");
+    if (shared.lastDevices && Date.now() - shared.lastDevicesAt < shared.DEVICE_PREVIEW_MS) {
+      (0, shared.drawDevicesBody)(body, shared.DEV_VIEW[shared.devTab](shared.lastDevices), shared.lastDevices);
+    } else {
+      (0, shared.drawDevicesBody)(body, '<div class="card"><p class="fv-note" role="status">正在读取设备…</p></div>');
+    }
+    if (restore) (0, shared.restoreSimpleScroll)(body, restore);
+    (0, shared.loadDevices)(restore);
+    shared.devTimer = setInterval(() => (0, shared.loadDevices)(), 5000);
+  }
+
+  async function newCode(kind) {
+    const active = shared.pairing;
+    const r = await (0, shared.api)("/api/pair/new", { body: { kind } });
+    if (shared.pairing === active) shared.pairing[kind] = { code: r.code, expires: new Date(r.expires).getTime() };
+    return r;
+  }
+
+  const left = (p) => { const s = Math.max(0, Math.round((p.expires - Date.now()) / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
+
+  // A newer release: the footer says so, the devices page says where and how.
+  const INSTALL = "curl -fsSL https://collie.taoai.site/install.sh | sh -s --";
+  // cmpVer orders dotted version numbers: <0, 0 or >0.
+  const cmpVer = (x, y) => {
+    const a = String(x).split(".").map(Number), b = String(y).split(".").map(Number);
+    for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) - (b[i] || 0);
+    return 0;
+  };
+  const RELEASE = /^v\d+\.\d+\.\d+$/;
+  const isOld = (have, latest) => RELEASE.test(have || "") && RELEASE.test(latest || "") && cmpVer(have.slice(1), latest.slice(1)) < 0;
+  const versionFoot = (0, shared.$)(".foot-devices");
+  const versionAnchor = (0, shared.$)("#nav-devices");
+  const versionTip = (0, shared.$)("#version-tip");
+  const versionTipDelay = 300;
+  const versionCacheMs = 60 * 1000;
+  let versionTimer, versionRequest, versionCache, versionCachedAt = 0;
+  let versionHovered = false, versionFocused = false, versionDismissed = false;
+
+  const versionTipWanted = () => !shared.touchMQ.matches && !versionDismissed && (versionHovered || versionFocused);
+  function hideVersionTip() {
+    clearTimeout(versionTimer);
+    versionTip.hidden = true;
+    versionAnchor.removeAttribute("aria-describedby");
+  }
+  function renderVersionTip(have, latest) {
+    const number = (v) => `<span class="mono">${(0, shared.esc)(v || "—")}</span>`;
+    if (have && have === latest) return `<span>已是最新</span> ${number(have)}`;
+    const old = isOld(have, latest);
+    return `<span class="version-tip-version">当前 ${number(have)}</span>
+      <span aria-hidden="true">${old ? "→" : "·"}</span>
+      <span class="version-tip-version">最新 ${number(latest)}</span>
+      ${old ? '<span class="version-tip-new">有新版</span>' : ""}`;
+  }
+  async function showVersionTip() {
+    if (!versionTipWanted()) return;
+    try {
+      if (!versionCache || Date.now() - versionCachedAt >= versionCacheMs) {
+        versionRequest ??= (0, shared.api)("/api/devices").then((r) => {
+          versionCache = { have: r.hub?.version, latest: r.latest };
+          versionCachedAt = Date.now();
+        }).finally(() => { versionRequest = null; });
+        await versionRequest;
+      }
+      if (!versionTipWanted() || !(versionCache.have || versionCache.latest)) return;
+      versionTip.innerHTML = renderVersionTip(versionCache.have, versionCache.latest);
+      versionTip.hidden = false;
+      versionAnchor.setAttribute("aria-describedby", versionTip.id);
+    } catch (error) {
+      hideVersionTip();
+      console.warn("Could not read the computer versions", error);
+    }
+  }
+  versionFoot.addEventListener("pointerenter", (e) => {
+    if (shared.touchMQ.matches || e.pointerType === "touch") return;
+    versionHovered = true;
+    if (!versionFocused) versionDismissed = false;
+    clearTimeout(versionTimer);
+    versionTimer = setTimeout(showVersionTip, versionTipDelay);
+  });
+  versionFoot.addEventListener("pointerleave", () => {
+    versionHovered = false;
+    if (!versionFocused) hideVersionTip();
+  });
+  versionAnchor.addEventListener("focus", () => {
+    if (!versionAnchor.matches(":focus-visible")) return;
+    versionFocused = true;
+    versionDismissed = false;
+    clearTimeout(versionTimer);
+    showVersionTip();
+  });
+  versionAnchor.addEventListener("blur", () => {
+    versionFocused = false;
+    if (!versionHovered) hideVersionTip();
+  });
+  versionAnchor.addEventListener("click", () => {
+    versionDismissed = true;
+    hideVersionTip();
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !versionTipWanted()) return;
+    versionDismissed = true;
+    hideVersionTip();
+  });
+  shared.touchMQ.addEventListener("change", (e) => {
+    if (!e.matches) return;
+    versionHovered = versionFocused = false;
+    hideVersionTip();
+  });
+  async function checkUpdates() {
+    try {
+      const r = await (0, shared.api)("/api/version");
+      const n = (0, shared.$)("#update-note");
+      n.hidden = !r.outdated?.length;
+      n.title = r.outdated?.length ? `Collie ${r.latest} 已发布，可以更新：${r.outdated.join("、")}（看「设备」页）` : "";
+    } catch {}
+  }
+  checkUpdates();
+  setInterval(checkUpdates, 30 * 60 * 1000);
+  // 有新版 opens the computers, where 全部更新 is.
+  (0, shared.$)("#update-note").addEventListener("click", () => {
+    shared.devTab = "machines"; shared.store.set("devTab", shared.devTab);
+    shared.scrollByRoute.delete("devices:machines");
+  });
+  const verTag = (have, latest, cmd) => !have ? "" : isOld(have, latest)
+    ? `<span class="tag attn" title="${(0, shared.esc)("更新：" + cmd)}">${(0, shared.esc)(have)} → ${(0, shared.esc)(latest)}</span>` : `<span>${(0, shared.esc)(have)}</span>`;
+  const updateRow = (have, latest, cmd, note, id, name) => isOld(have, latest)
+    ? `<div class="update-cmd"><p class="pair-hint">有新版本 ${(0, shared.esc)(latest)}。<button class="btn small primary" data-update="${(0, shared.esc)(id)}" data-name="${(0, shared.esc)(name)}">更新到 ${(0, shared.esc)(latest)}</button></p><p class="pair-hint muted">点了没反应的话，在这台电脑上运行${note ? "（" + (0, shared.esc)(note) + "）" : ""}：</p><div class="code"><span>${(0, shared.esc)(cmd)}</span><button class="icon-btn" data-copy="${(0, shared.esc)(cmd)}" title="复制"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg></button></div></div>` : "";
+
+  const versionBar = (r) => {
+    const have = r.hub?.version || "", latest = r.latest || "";
+    return `<div class="mc-ver-bar"><span>当前版本<span class="mono">${(0, shared.esc)(have || "—")}</span></span><span>最新版本<span class="mono">${(0, shared.esc)(latest || "—")}</span></span>${isOld(have, latest) ? '<span class="pill attn">有新版本</span>' : ""}</div>`;
+  };
+
+  // Update all: every computer behind the latest release, one at a time and
+  // the hub last (its restart drops this page for a moment). Each has to come
+  // back on the new release before the next one starts; a failure stops there
+  // and 重试 picks up from it.
+  const FLEET_UP_WAIT_MS = 3 * 60 * 1000, FLEET_UP_POLL_MS = 3000;
+  let fleetUp = null; // { latest, order: [{ id, name, local }], i, error }
+  let fleetUpBusy = false; // checking, asking or updating: one run at a time
+  function fleetUpBar(r) {
+    const f = fleetUp;
+    if (fleetUpBusy && !f) return `<div class="fleet-up"><p class="pair-hint">正在查最新版本…</p></div>`;
+    if (f) {
+      const m = f.order[f.i];
+      const text = f.error ? `更新 ${(0, shared.esc)(m.name)} 没成功：${(0, shared.esc)(f.error)}`
+        : `正在更新 ${(0, shared.esc)(m.name)}（${f.i + 1}/${f.order.length}）到 ${(0, shared.esc)(f.latest)}…${m.local ? "页面会断开一会儿" : ""}`;
+      return `<div class="fleet-up${f.error ? " failed" : ""}"><p class="pair-hint">${text}</p>${f.error && !fleetUpBusy
+        ? `<button class="btn small primary" data-fleet-up="retry">重试</button><button class="btn small ghost" data-fleet-up="stop">算了</button>` : ""}</div>`;
+    }
+    const old = (0, shared.machineList)(r).filter((m) => m.online && isOld(m.version, r.latest));
+    if (!old.length) return "";
+    return `<div class="fleet-up"><p class="pair-hint">${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}</p>
+      <button class="btn small primary" data-fleet-up="start">全部更新</button></div>`;
+  }
+  function drawFleetUp() {
+    if (shared.view !== "devices" || shared.devTab !== "machines" || !shared.lastDevices) return;
+    (0, shared.drawDevicesBody)((0, shared.$)("#devices-body"), shared.DEV_VIEW.machines(shared.lastDevices), shared.lastDevices);
+  }
+  async function startFleetUp() {
+    if (fleetUpBusy) return;
+    fleetUpBusy = true; drawFleetUp();
+    try {
+      const v = await (0, shared.api)("/api/version?refresh=1");
+      const behind = (v.machines || []).filter((m) => m.outdated);
+      if (!behind.length) { (0, shared.toast)("都已经是最新版"); (0, shared.loadDevices)(); checkUpdates(); return; }
+      const order = [...behind.filter((m) => !m.local), ...behind.filter((m) => m.local)];
+      const hub = order.some((m) => m.local);
+      if (!(await (0, shared.ask)({ title: `把 ${order.length} 台电脑更新到 ${v.latest}？`, ok: "全部更新",
+        text: `一台一台来：${order.map((m) => m.name).join("、")}。每台下载新版后重启，十几秒连不上，里面的 agent 不受影响${hub ? "；hub 放在最后，那时页面会短暂断开" : ""}。` }))) return;
+      fleetUp = { latest: v.latest, order, i: 0, error: "" };
+      await updateFleet();
+    } finally {
+      fleetUpBusy = false; drawFleetUp();
+    }
+  }
+  async function runFleetUp() {
+    if (fleetUpBusy || !fleetUp) return;
+    fleetUpBusy = true;
+    try { await updateFleet(); } finally { fleetUpBusy = false; drawFleetUp(); }
+  }
+  async function updateFleet() {
+    const f = fleetUp;
+    f.error = "";
+    for (; f.i < f.order.length; f.i++) {
+      const m = f.order[f.i];
+      drawFleetUp();
+      try {
+        const r = await (0, shared.api)("/api/update?" + new URLSearchParams(m.local ? {} : { machine: m.id }), { body: {} });
+        if (!r.latest) await backOnRelease(m, f.latest);
+      } catch (err) {
+        f.error = err.message;
+        drawFleetUp();
+        (0, shared.toast)(`更新 ${m.name} 没成功`, "attn");
+        return;
+      }
+    }
+    fleetUp = null;
+    (0, shared.toast)(`全部更新到 ${f.latest}`);
+    (0, shared.loadDevices)(); checkUpdates();
+  }
+  // backOnRelease waits for m to answer again, running latest.
+  async function backOnRelease(m, latest) {
+    for (const until = Date.now() + FLEET_UP_WAIT_MS; Date.now() < until;) {
+      await (0, shared.sleep)(FLEET_UP_POLL_MS);
+      try {
+        const v = await (0, shared.api)("/api/version");
+        // A hub on a release from before machines were listed says only its own.
+        const now = v.machines ? v.machines.find((x) => x.id === m.id) : m.local && { online: true, version: v.version };
+        if (now?.online && now.version === latest) return;
+      } catch (err) {
+        if (err.message === "unauthorized") throw err;
+      } // else the hub itself restarting
+    }
+    throw new Error(`${FLEET_UP_WAIT_MS / 60000} 分钟内没回到新版本，展开它的卡片看看`);
+  }
+
+});

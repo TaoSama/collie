@@ -1,0 +1,420 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get renderHead() { return renderHead; },
+    get renderSessionChips() { return renderSessionChips; },
+    get defaultMode() { return defaultMode; },
+    get paneMode() { return paneMode; },
+    get rememberPaneMode() { return rememberPaneMode; },
+    get stream() { return stream; }, set stream(value) { stream = value; },
+    get term() { return term; }, set term(value) { term = value; },
+    get size() { return size; }, set size(value) { size = value; },
+    get prevScreenLines() { return prevScreenLines; }, set prevScreenLines(value) { prevScreenLines = value; },
+    get sseScreenLines() { return sseScreenLines; }, set sseScreenLines(value) { sseScreenLines = value; },
+    get pendingScreen() { return pendingScreen; }, set pendingScreen(value) { pendingScreen = value; },
+    get screenFresh() { return screenFresh; }, set screenFresh(value) { screenFresh = value; },
+    get screenWheel() { return screenWheel; }, set screenWheel(value) { screenWheel = value; },
+    get screenKind() { return screenKind; }, set screenKind(value) { screenKind = value; },
+    get screenCursor() { return screenCursor; }, set screenCursor(value) { screenCursor = value; },
+    get screenCache() { return screenCache; },
+    get scrollSyncTimer() { return scrollSyncTimer; }, set scrollSyncTimer(value) { scrollSyncTimer = value; },
+    get topProbeTimer() { return topProbeTimer; }, set topProbeTimer(value) { topProbeTimer = value; },
+    get pageUpBusy() { return pageUpBusy; }, set pageUpBusy(value) { pageUpBusy = value; },
+    get homeFollowups() { return homeFollowups; }, set homeFollowups(value) { homeFollowups = value; },
+    get homeFollowupBusy() { return homeFollowupBusy; }, set homeFollowupBusy(value) { homeFollowupBusy = value; },
+    get lastSseSeq() { return lastSseSeq; }, set lastSseSeq(value) { lastSseSeq = value; },
+    get lastScreenRevision() { return lastScreenRevision; }, set lastScreenRevision(value) { lastScreenRevision = value; },
+    get wheelGen() { return wheelGen; }, set wheelGen(value) { wheelGen = value; },
+    get pendingScrollPerf() { return pendingScrollPerf; }, set pendingScrollPerf(value) { pendingScrollPerf = value; },
+    get lastWheelRtt() { return lastWheelRtt; }, set lastWheelRtt(value) { lastWheelRtt = value; },
+    get screenPrependGen() { return screenPrependGen; }, set screenPrependGen(value) { screenPrependGen = value; },
+    get wheelUp() { return wheelUp; },
+    get wheelOut() { return wheelOut; },
+    get cancelScreenScrollTimers() { return cancelScreenScrollTimers; },
+    get setScreenWheel() { return setScreenWheel; },
+    get recordScreenPerf() { return recordScreenPerf; },
+    get curMode() { return curMode; },
+    get applyMode() { return applyMode; },
+    get setMode() { return setMode; },
+    get screenNearBottom() { return screenNearBottom; },
+    get hideJump() { return hideJump; },
+    get resetScreen() { return resetScreen; },
+    get loadTermScript() { return loadTermScript; },
+    get ensureTerm() { return ensureTerm; },
+  };
+
+  // ───────────────────────────── one agent: header
+  // CTX_WARN_PCT: a session this full is close to compacting.
+  const CTX_WARN_PCT = 80;
+  function renderHead() {
+    const v = (0, shared.find)(shared.current);
+    if (!v) return;
+    (0, shared.markSeen)(v);
+    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? "Collie 的终端" : v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
+    (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? `名字：${v.name}` : "";
+    (0, shared.$)("#d-kind").textContent = v.is_agent ? (shared.KIND_LABEL[v.kind] || v.kind) : "";
+    const role = (0, shared.isWorker)(v.name) ? "Collie 派出" : "";
+    (0, shared.$)("#d-worker").hidden = !role;
+    (0, shared.$)("#d-worker").textContent = role;
+    const st = (0, shared.$)("#d-status");
+    st.className = "status " + v.status;
+    st.innerHTML = `<span class="dot ${(0, shared.esc)(v.status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[v.status] || v.status)}`;
+    // With more than one computer, say which one it runs on; its own home
+    // folder shortens to ~ (big Linux boxes keep homes outside /home).
+    const ms = shared.state.machines || [];
+    const home = ms.find((m) => m.id === (v.machine || ""))?.home;
+    const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : (0, shared.tilde)(v.cwd);
+    (0, shared.$)("#d-cwd").textContent = (ms.length > 1 ? (0, shared.machineName)(v.machine) + " · " : "") + cwd;
+    const u = v.context, pct = u?.window ? Math.floor(u.used * 100 / u.window) : 0;
+    const dcx = (0, shared.$)("#d-ctx"), dcxHTML = pct ? (0, shared.ctxHTML)(pct, u.used, u.window) : "";
+    if (dcx._html !== dcxHTML) { dcx.innerHTML = dcx._html = dcxHTML; dcx.title = dcx.textContent; }
+    dcx.classList.toggle("warn", pct >= CTX_WARN_PCT);
+    renderSessionChips(v);
+    if (shared.view === "pane") (0, shared.maybeRefreshHeaderStatus)();
+    // The pane may have shown up before the page knew what it is (a fresh
+    // terminal): once it does, switch to the view that fits.
+    if (shared.view === "pane" && stream && (0, shared.$)("#viewer").dataset.mode !== curMode()) { (0, shared.closeStream)(); (0, shared.resetChat)(); resetScreen(); (0, shared.openStream)(); }
+    (0, shared.$)("#input")._slashPrefetch?.();
+    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? "直接在 Collie 的终端里输入…" : v.is_agent ? `给 ${shared.KIND_LABEL[v.kind] || v.kind} 发消息…` : "输入命令…";
+  }
+
+  // Claude's effort picker applies to the current session. Its model chip
+  // stays read-only. Codex can switch both through /model.
+  const CODEX_INLINE_MODEL = "0.164"; // codex's /model takes a model and --reasoning from here on
+  const SWITCH_OK = new Set(["idle", "done", "unknown"]); // a command typed mid-turn would be read as a message
+  const VERSIONS_KEEP_MS = 10 * 60e3;
+  const agentVers = new Map(); // machine → { t, p: its agents' versions }
+  function agentVersions(machine) {
+    const have = shared.sysm.get(machine)?.r?.versions;
+    if (have) return have;
+    const at = agentVers.get(machine);
+    if (at && Date.now() - at.t < VERSIONS_KEEP_MS) return at.p;
+    const p = (0, shared.api)(`/api/sysmon?machine=${encodeURIComponent(machine)}&since=${Math.ceil(Date.now() / 1000)}`)
+      .then((r) => r.versions || {}, () => { agentVers.delete(machine); return {}; });
+    agentVers.set(machine, { t: Date.now(), p });
+    return p;
+  }
+  // sess: what the chips show and for which pane; fixed says why they can't
+  // change whatever the agent is doing.
+  let sess = null, sessSeq = 0, sessBusy = false;
+  async function renderSessionChips(v, refresh = false) {
+    const kSel = (0, shared.$)("#p-kind"), aSel = (0, shared.$)("#p-alias"), mSel = (0, shared.$)("#p-model"), eSel = (0, shared.$)("#p-effort");
+    const w = (0, shared.isWorker)(v.name) ? shared.sup.workers.find((x) => x.name === v.name && !x.ended) : null;
+    const run = v.run || w?.run || ["", ""];
+    const kind = (0, shared.shortKind)(v.kind), machine = v.machine || "", remote = !!(0, shared.hubOf)(v.pane_id);
+    const show = v.is_agent && !(0, shared.isLocalRouter)(v) && shared.AGENT_KINDS.some(([k]) => k === kind);
+    const alias = show ? w?.alias || "" : ""; // a task Collie started through an alias
+    const key = show ? [v.pane_id, kind, machine, alias, ...run, shared.modelGen].join("|") : "";
+    if (sess?.key === key && !refresh) return lockSession();
+    const seq = ++sessSeq;
+    sess = { key };
+    kSel.hidden = mSel.hidden = eSel.hidden = !show;
+    aSel.hidden = !alias;
+    aSel.innerHTML = alias ? `<span class="pv"><span class="pt">${(0, shared.esc)(alias)}</span></span>` : "";
+    if (!refresh) {
+      (0, shared.setModelRetry)(mSel, null);
+      mSel.disabled = eSel.disabled = true;
+      for (const s of [mSel, eSel]) (0, shared.syncPick)(s);
+    }
+    if (!show) return;
+    kSel.innerHTML = `<span class="pv"><span class="pi">${shared.GLYPHS[kind] || shared.GLYPHS.agent}</span><span class="pt">${(0, shared.esc)(shared.KIND_LABEL[kind] || kind)}</span></span>`;
+    const [info, vers] = await Promise.all([remote ? {} : (0, shared.modelsFor)(kind, machine, refresh), kind === "codex" && !remote ? agentVersions(machine) : {}]);
+    if (seq !== sessSeq) return;
+    (0, shared.setModelRetry)(mSel, info, () => renderSessionChips(v, true));
+    const own = !run[0], model = run[0] || info.default || "", effort = run[1] || info.default_effort || "";
+    const list = [...(info.models || [])];
+    if (model && !list.some((m) => m.id === model)) list.unshift({ id: model });
+    mSel.innerHTML = (model ? "" : `<option value="" data-short="默认模型" disabled>agent 自己的设置</option>`)
+      + list.map((m) => `<option value="${(0, shared.esc)(m.id)}" data-short="${(0, shared.esc)((0, shared.modelName)(m.id))}" data-sub="${(0, shared.esc)([(0, shared.modelName)(m.id) !== m.id ? m.id : "", m.id === model && own ? "agent 自己的设置" : ""].filter(Boolean).join(" · "))}">${(0, shared.esc)((0, shared.modelName)(m.id))}</option>`).join("");
+    const effs = (0, shared.effortsOf)(info, list.find((m) => m.id === model));
+    const effOpt = (e, extra = "") => `<option value="${(0, shared.esc)(e)}" data-short="思考 · ${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || "默认")}" ${extra}>${(0, shared.esc)(shared.EFFORT_LABEL[e] || e || "agent 自己定")}</option>`;
+    eSel.innerHTML = (effs.includes(effort) ? "" : effOpt(effort, effort ? "" : "disabled")) + effs.map((e) => effOpt(e, `data-sub="${(0, shared.esc)(e)}"`)).join("");
+    mSel.value = model; eSel.value = effort;
+    eSel.hidden = !effs.length;
+    for (const s of [mSel, eSel]) (0, shared.syncPick)(s);
+    sess = { key, pane: v.pane_id, kind, machine, model, effort: run[1], tip: own ? "agent 自己的设置" : (0, shared.modelName)(run[0]) + (run[1] ? "，思考 " + (shared.EFFORT_LABEL[run[1]] || run[1]) : ""),
+      fixed: kind === "agy" ? "Antigravity 在会话里换模型或思考强度会改掉以后新会话的默认，这里只显示"
+        : remote ? "另一个 hub 上的会话，到那边去换"
+        : kind === "codex" && (0, shared.cmpVer)(vers.codex || "0", CODEX_INLINE_MODEL) < 0 ? `Codex ${CODEX_INLINE_MODEL} 起才能在会话里直接换，这台是 ${vers.codex || "未知版本"}` : "",
+      missing: !list.length };
+    lockSession();
+  }
+  // The chips change only while the agent rests and no switch is under way.
+  function lockSession() {
+    const mSel = (0, shared.$)("#p-model"), eSel = (0, shared.$)("#p-effort");
+    if (!sess?.pane) return;
+    const claude = sess.kind === "claude", status = (0, shared.find)(sess.pane)?.status;
+    const why = sess.fixed || (sessBusy ? "正在换…" : status === "blocked" || status === "waiting" ? "请先处理会话里的待确认事项"
+      : SWITCH_OK.has(status) && (!claude || status !== "unknown") ? "" : "agent 正在忙，停下来再换");
+    const modelWhy = claude ? "Claude 模型在这里仅显示" : why || (sess.missing && !mSel._modelRetry ? "没读到模型列表" : "");
+    const modelTitle = modelWhy || `换这个会话的模型（现在用的：${sess.tip}）`;
+    const effortTitle = why || (sess.missing ? "没读到模型列表" : "") || (claude ? "切换思考强度，仅对当前会话生效" : "换这个会话的思考强度");
+    const inhibitedEffort = !!why || sess.missing;
+    if (mSel.title === modelTitle && eSel.title === effortTitle && mSel.disabled === !!modelWhy && eSel.disabled === inhibitedEffort) return;
+    mSel.disabled = !!modelWhy; eSel.disabled = inhibitedEffort;
+    mSel.title = modelTitle; eSel.title = effortTitle;
+    for (const s of [mSel, eSel]) (0, shared.syncPick)(s);
+  }
+  async function switchSession(change) {
+    const s = sess;
+    if (!s?.pane || sessBusy) return;
+    const to = { model: change.model ?? s.model, effort: change.effort ?? s.effort };
+    // A new model may not have the old level; its own default then.
+    if (change.model && to.effort) {
+      const info = await (0, shared.modelsFor)(s.kind, s.machine);
+      const effs = (0, shared.effortsOf)(info, (info.models || []).find((m) => m.id === to.model));
+      if (effs.length && !effs.includes(to.effort)) to.effort = effs.includes(info.default_effort) ? info.default_effort : effs[0];
+    }
+    sessBusy = true; lockSession();
+    try {
+      const result = await (0, shared.api)((0, shared.paneURL)(s.pane, "model"), { body: { kind: s.kind, ...to, from: [s.model, s.effort || ""] } });
+      const v = (0, shared.find)(s.pane);
+      if (s.kind === "claude") {
+        if (v) v.run = [v.run?.[0] || "", result.effort];
+        (0, shared.toast)(`当前会话的思考强度已切到 ${shared.EFFORT_LABEL[result.effort] || result.effort}`);
+        return;
+      }
+      if (v) v.run = [to.model, to.effort];
+      (0, shared.toast)(`已在会话里切到 ${(0, shared.modelName)(to.model)}${to.effort ? " · 思考 " + (shared.EFFORT_LABEL[to.effort] || to.effort) : ""}`);
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      if (sess === s) sess = { key: "" }; // show what it was again
+    } finally {
+      sessBusy = false;
+      const v = (0, shared.find)(shared.current);
+      if (v) renderSessionChips(v);
+    }
+  }
+  (0, shared.$)("#p-model").addEventListener("change", (e) => switchSession({ model: e.target.value }));
+  (0, shared.$)("#p-effort").addEventListener("change", (e) => switchSession({ effort: e.target.value }));
+
+  // ───────────────────────────── one agent: streams
+  const defaultMode = () => shared.store.get("mode2", "chat");
+  const PANE_MODE_LIMIT = 200;
+  const paneModes = () => new Map(shared.store.get("paneModes", []));
+  const paneMode = (pane) => paneModes().get(pane) || defaultMode();
+  function rememberPaneMode(pane, mode) {
+    const modes = paneModes();
+    const choice = mode || modes.get(pane);
+    if (!choice) return;
+    modes.delete(pane);
+    modes.set(pane, choice);
+    shared.store.set("paneModes", [...modes].slice(-PANE_MODE_LIMIT));
+  }
+  function migratePaneModes() {
+    const prefix = "collie.paneMode:";
+    try {
+      const keys = Object.keys(localStorage).filter((key) => key.startsWith(prefix));
+      if (!keys.length) return;
+      const old = new Map();
+      for (const key of keys) {
+        const pane = key.slice(prefix.length), mode = shared.store.get(key.slice("collie.".length));
+        if (pane && pane !== "null" && ["chat", "screen", "log"].includes(mode)) old.set(pane, mode);
+      }
+      for (const [pane, mode] of paneModes()) {
+        old.delete(pane);
+        old.set(pane, mode);
+      }
+      localStorage.setItem("collie.paneModes", JSON.stringify([...old].slice(-PANE_MODE_LIMIT)));
+      for (const key of keys) localStorage.removeItem(key);
+    } catch (err) { console.warn("migrating pane view preferences:", err); }
+  }
+  migratePaneModes();
+  let stream = null;
+  let term = null;
+  let size = { cols: 0, rows: 0 };
+  let prevScreenLines = null;
+  let sseScreenLines = null;
+  let pendingScreen = null;
+  let screenFresh = true;
+  let screenWheel = false; // the frame says: hand the wheel to the program (paneWheel)
+  let screenKind = "";
+  let screenCursor = false;
+  const screenCache = window.collieScreenCache.createScreenCache();
+  let scrollSyncTimer = null;
+  let topProbeTimer = null;
+  let pageUpBusy = false;
+  let homeFollowups = 0;
+  let homeFollowupBusy = false;
+  let lastSseSeq = 0, lastScreenRevision = 0;
+  let wheelGen = 0;
+  let pendingScrollPerf = null;
+  let lastWheelRtt = 80;
+  let screenPrependGen = 0;
+  const screenPerfLog = (window.__collieScreenPerf = []);
+  const wheelUp = window.collieWheel.tracker(); // how far that turned the program's view up
+  // Wheel reports go out BURST at a time, strictly one request in flight
+  // (wheel.js sender), without waiting behind unrelated sendChain work. Upward
+  // wheel sends ask the server to return the updated frame inline as a compact
+  // diff (wait: true, diff: true, base_seq) so cold misses over remote hubs
+  // finish in 1 RTT and fit in a single TCP segment.
+  const wheelOut = window.collieWheel.sender((pane, text) => {
+    const isUp = text.includes("\x1b[<64;");
+    const genBefore = screenPrependGen;
+    const wg = wheelGen;
+    const tSent = performance.now();
+    return (0, shared.postScreenText)(pane, text, isUp)
+      .then((frame) => {
+        const rtt = performance.now() - tSent;
+        lastWheelRtt = lastWheelRtt * 0.6 + rtt * 0.4;
+        if (wg !== wheelGen || pane !== shared.current || curMode() !== "screen") return;
+        if (frame) (0, shared.paintScreenFrame)(frame);
+        if (isUp && screenPrependGen === genBefore) {
+          (0, shared.armTopProbe)(Math.max(400, Math.round(lastWheelRtt * 1.5 + 220)));
+        }
+      })
+      .catch((e) => { if (e?.name !== "TimeoutError" && e?.name !== "AbortError") (0, shared.toast)(e.message); });
+  });
+  function cancelScreenScrollTimers() {
+    wheelGen++;
+    clearTimeout(scrollSyncTimer); scrollSyncTimer = null;
+    clearTimeout(topProbeTimer); topProbeTimer = null;
+    pendingScrollPerf = null;
+    pageUpBusy = false;
+    homeFollowups = 0;
+    homeFollowupBusy = false;
+  }
+  function setScreenWheel(on) {
+    const want = !!on;
+    const v = (0, shared.$)("#viewer");
+    if (want) v.dataset.wheel = "1"; else delete v.dataset.wheel;
+    if (screenWheel !== want) {
+      screenWheel = want;
+      (0, shared.fitTerm)();
+    }
+  }
+  function recordScreenPerf(entry) {
+    screenPerfLog.push(entry);
+    if (screenPerfLog.length > 80) screenPerfLog.shift();
+  }
+
+  // A plain shell has no conversation to show, so it opens on the screen.
+  const isShell = () => { const v = (0, shared.find)(shared.current); return !!v && !v.is_agent; };
+  let shellMode = null; // a shell's own pick; never overwrites the agent default
+  const curMode = () => {
+    const fallback = defaultMode();
+    if (shared.view !== "pane" || !shared.current) return fallback;
+    return isShell() ? (shellMode || (fallback === "chat" ? "screen" : fallback)) : paneMode(shared.current);
+  };
+  function applyMode() {
+    const m = curMode();
+    (0, shared.$)("#viewer").dataset.mode = m;
+    (0, shared.$)("#detail").classList.toggle("chat-mode", m === "chat");
+    (0, shared.$)("#detail").classList.toggle("shell", isShell());
+    if (m === "chat") hideJump();
+    (0, shared.$$)("#mode-seg button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.mode === m);
+      if (b.dataset.mode === "chat") b.hidden = isShell();
+    });
+  }
+  function setMode(m) {
+    if (shared.view !== "pane" || !shared.current) return;
+    if (isShell()) shellMode = m; else rememberPaneMode(shared.current, m);
+    applyMode();
+    (0, shared.closeStream)(); (0, shared.resetChat)(); resetScreen(); (0, shared.openStream)();
+  }
+  (0, shared.$$)("#mode-seg button").forEach((b) => b.addEventListener("click", () => setMode(b.dataset.mode)));
+
+  const screenNearBottom = () => {
+    const el = (0, shared.$)("#screen");
+    return el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+  };
+  function hideJump() {
+    const j = (0, shared.$)("#jump");
+    if (j.hidden) return;
+    const hadFocus = document.activeElement === j;
+    j.hidden = true;
+    if (hadFocus) (curMode() === "screen" ? (0, shared.$)("#screen") : (0, shared.$)("#log"))?.focus({ preventScroll: true });
+  }
+  function resetScreen() {
+    prevScreenLines = null;
+    sseScreenLines = null;
+    lastSseSeq = lastScreenRevision = 0;
+    pendingScreen = null;
+    (0, shared.setTermLook)(null);
+    screenFresh = true;
+    screenKind = "";
+    screenCursor = false;
+    setScreenWheel(false);
+    cancelScreenScrollTimers();
+    screenCache.reset();
+    size = { cols: 0, rows: 0 };
+    const sb = (0, shared.$)("#screen-sb");
+    if (sb) sb.hidden = true;
+    hideJump();
+    if (term) {
+      term.reset();
+      (0, shared.$)("#screen").scrollTop = 0;
+      (0, shared.$)("#screen").scrollLeft = 0;
+    }
+  }
+
+  let termScript;
+  function loadTermScript() {
+    if (!termScript) {
+      termScript = new Promise((resolve, reject) => {
+        const script = document.createElement("script");
+        script.src = "vendor/xterm.js";
+        const failed = () => {
+          script.remove();
+          reject(new Error("终端组件加载失败"));
+        };
+        script.onload = () => window.Terminal ? resolve() : failed();
+        script.onerror = failed;
+        document.head.append(script);
+      }).catch((err) => {
+        termScript = null;
+        throw err;
+      });
+    }
+    return termScript;
+  }
+  function ensureTerm() {
+    if (term || !window.Terminal) return;
+    const css = getComputedStyle(document.documentElement);
+    term = new Terminal({
+      cols: 120, rows: 40, fontFamily: css.getPropertyValue("--mono"), fontSize: 13, lineHeight: 1.15,
+      // The pane's cursor (marked in the frame): blinking while you type
+      // into it, an outline otherwise.
+      cursorBlink: true, cursorStyle: "block", cursorInactiveStyle: "outline",
+      scrollback: 0, allowTransparency: true, theme: (0, shared.termTheme)(),
+    });
+    // Native #screen handles 2D scrolling: never translate wheel into Up/Down
+    // arrow keys (\x1b[A/\x1b[B) or let xterm cancel horizontal touch pans.
+    term.attachCustomWheelEventHandler(() => false);
+    (0, shared.$)("#screen").addEventListener("touchmove", (e) => e.stopPropagation(), { capture: true, passive: true });
+    (0, shared.forwardScroll)();
+    term.open((0, shared.$)("#screen"));
+    term.onData((d) => { (0, shared.noteScreenActivity)(); (0, shared.typeIntoPane)(d); });
+    term.onSelectionChange(() => {
+      if (!term.hasSelection() && pendingScreen && curMode() === "screen") {
+        const p = pendingScreen;
+        pendingScreen = null;
+        (0, shared.paintScreenFrame)(p);
+      }
+    });
+    // The terminal is the input: tap or click it and type. (A drag that
+    // selected text, or scrolled the screen sideways, isn't a tap.)
+    (0, shared.$)("#screen").addEventListener("click", () => { if (!term.hasSelection()) term.focus(); });
+    for (const ev of ["pointerdown", "touchstart", "wheel", "keydown"]) {
+      (0, shared.$)("#screen").addEventListener(ev, shared.noteScreenActivity, { passive: true });
+    }
+    term.textarea?.setAttribute("enterkeyhint", "enter");
+    term.textarea?.addEventListener("focus", () => { (0, shared.$)("#viewer").classList.add("typing"); (0, shared.noteScreenActivity)(); });
+    term.textarea?.addEventListener("blur", () => (0, shared.$)("#viewer").classList.remove("typing"));
+    addEventListener("collie:theme", () => {
+      term.options.theme = (0, shared.termTheme)();
+      term.options.fontFamily = getComputedStyle(document.documentElement).getPropertyValue("--mono");
+      (0, shared.fitTerm)();
+      (0, shared.scheduleScreenResize)();
+    });
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        if (curMode() === "screen") { (0, shared.fitTerm)(); (0, shared.scheduleScreenResize)(); }
+      }).observe((0, shared.$)("#screen"));
+    }
+    document.fonts?.ready?.then(() => {
+      if (curMode() === "screen") { (0, shared.fitTerm)(); (0, shared.scheduleScreenResize)(); }
+    });
+  }
+});

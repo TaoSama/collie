@@ -1,0 +1,345 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get fileUrl() { return fileUrl; }, set fileUrl(value) { fileUrl = value; },
+    get wideFileUrl() { return wideFileUrl; }, set wideFileUrl(value) { wideFileUrl = value; },
+    get fileSeq() { return fileSeq; }, set fileSeq(value) { fileSeq = value; },
+    get wideSeq() { return wideSeq; }, set wideSeq(value) { wideSeq = value; },
+    get fvCur() { return fvCur; }, set fvCur(value) { fvCur = value; },
+    get rvCur() { return rvCur; }, set rvCur(value) { rvCur = value; },
+    get fileImageZoom() { return fileImageZoom; }, set fileImageZoom(value) { fileImageZoom = value; },
+    get FILE_DL_MAX() { return FILE_DL_MAX; },
+    get FILE_COPY_MAX() { return FILE_COPY_MAX; },
+    get relativeFilePath() { return relativeFilePath; },
+    get renderFileMarkdown() { return renderFileMarkdown; },
+    get wideFileHash() { return wideFileHash; },
+    get baseFileName() { return baseFileName; },
+    get downloadCurFile() { return downloadCurFile; },
+    get fetchFullTextForCopy() { return fetchFullTextForCopy; },
+    get syncFileBar() { return syncFileBar; },
+    get renderCodeBody() { return renderCodeBody; },
+    get renderHTMLFile() { return renderHTMLFile; },
+    get openDeliveryPR() { return openDeliveryPR; },
+    get openDeliveryDiff() { return openDeliveryDiff; },
+    get openFile() { return openFile; },
+  };
+
+  let fileUrl = "", wideFileUrl = "", fileSeq = 0, wideSeq = 0;
+  let fvCur = null, rvCur = null, fileImageZoom = null;
+  const FILE_DL_MAX = 100 * (1 << 20), FILE_COPY_MAX = 20 * (1 << 20);
+  function relativeFilePath(source, path) {
+    const parts = source.split("/");
+    parts.pop();
+    const root = parts.shift();
+    for (const part of path.split("/")) {
+      if (!part || part === ".") continue;
+      if (part === ".." && parts.length && parts.at(-1) !== "..") parts.pop();
+      else if (part !== ".." || root === "~") parts.push(part);
+    }
+    return root + "/" + parts.join("/");
+  }
+  function renderFileMarkdown(text, file) {
+    return (0, shared.md)(text, { sourceLines: true, relativeFiles: true,
+      fileImage: { machine: file.machine, resolve: (path) => relativeFilePath(file.path, path) } });
+  }
+  const wideFileHash = (path, machine, handoff = null, sameMachine = false) => {
+    const q = new URLSearchParams({ path });
+    if (machine || (machine === "" && (sameMachine || handoff || shared.HTML_EXT.test(path)))) q.set("machine", machine);
+    if (handoff) {
+      q.set("from", handoff.from);
+      q.set("feedback", handoff.target);
+    }
+    if (sameMachine) q.set("same", "1");
+    return "#/file?" + q.toString();
+  };
+  const baseFileName = (raw) => {
+    const s = String(raw || "").split(/[?#]/)[0].replace(/\/+$/, "");
+    const n = s.split("/").pop() || "";
+    try { return decodeURIComponent(n) || "download"; } catch { return n || "download"; }
+  };
+  function triggerBlobDownload(blob, fileName) {
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = u;
+    a.download = fileName;
+    a.style.display = "none";
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  }
+  async function downloadCurFile(cur) {
+    if (!cur?.reqPath) return;
+    if (cur.size > FILE_DL_MAX) {
+      (0, shared.toast)("文件超过 100 MB，无法通过网页直接下载", "attn");
+      return;
+    }
+    const fileName = baseFileName(cur.path || cur.reqPath);
+    const machine = cur.machine || "";
+    const q = `/api/file?path=${encodeURIComponent(cur.reqPath)}${machine || cur.kind === "html" ? "&machine=" + encodeURIComponent(machine) : ""}&download=1`;
+    if (window.__collieDemo && !cur.truncated && cur.blob) {
+      triggerBlobDownload(cur.blob, fileName);
+      return;
+    }
+    const r = (0, shared.routeReq)(q, undefined, cur.kind === "html" ? (0, shared.hubOf)(machine) || false : undefined);
+    if (window.__collieDemo || r.hub) {
+      try {
+        const res = await fetch(r.url, {
+          headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
+          credentials: r.hub ? "omit" : "same-origin",
+        });
+        if (!res.ok) {
+          let e = {};
+          try { e = await res.json(); } catch {}
+          throw new Error(e.error || "下载失败");
+        }
+        triggerBlobDownload(await res.blob(), fileName);
+      } catch (err) {
+        (0, shared.toast)(err.message || "下载失败", "attn");
+      }
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = q;
+    a.download = fileName;
+    a.style.display = "none";
+    document.body.append(a);
+    a.click();
+    a.remove();
+  }
+  async function fetchFullTextForCopy(cur) {
+    const q = `/api/file?path=${encodeURIComponent(cur.reqPath)}${cur.machine ? "&machine=" + encodeURIComponent(cur.machine) : ""}&download=1`;
+    const r = (0, shared.routeReq)(q);
+    const res = await fetch(r.url, {
+      headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
+      credentials: r.hub ? "omit" : "same-origin",
+    });
+    if (!res.ok) {
+      let e = {};
+      try { e = await res.json(); } catch {}
+      throw new Error(e.error || "拉取完整原文失败");
+    }
+    const full = await res.text();
+    cur.rawText = full;
+    cur.truncated = false;
+    return full;
+  }
+  function syncFileBar(prefix, { langLabel = "", copyable = false, copyTitle = "复制全文", downloadable = false, wideHref = "", wideTitle = "新标签宽屏阅读" }) {
+    const lEl = (0, shared.$)("#" + prefix + "-lang"), cWrap = (0, shared.$)("#" + prefix + "-copy-wrap"), cBtn = (0, shared.$)("#" + prefix + "-copy");
+    const dlBtn = (0, shared.$)("#" + prefix + "-dl"), wideBtn = prefix === "fv" ? (0, shared.$)("#fv-wide") : null;
+    if (lEl) { lEl.hidden = !langLabel; lEl.textContent = langLabel; }
+    if (dlBtn) dlBtn.hidden = !downloadable;
+    if (cWrap) cWrap.hidden = !copyable;
+    if (cBtn) {
+      cBtn.title = copyTitle;
+      cBtn.setAttribute("aria-label", copyTitle);
+      cBtn.removeAttribute("data-copied");
+      cBtn.removeAttribute("data-failed");
+      if (cBtn.nextElementSibling) cBtn.nextElementSibling.textContent = "";
+    }
+    if (wideBtn) {
+      wideBtn.hidden = !wideHref;
+      if (wideHref) {
+        wideBtn.href = wideHref;
+        wideBtn.title = wideTitle;
+        wideBtn.setAttribute("aria-label", wideTitle);
+      }
+    }
+  }
+  function renderCodeBody(body, path, text, cut, srcId, wrapCard = false) {
+    const lang = (0, shared.detectCodeLang)(path, true);
+    const norm = text.replace(/\r\n/g, "\n").replace(/\n$/, "");
+    let lines = 1;
+    for (let i = 0; i < norm.length && lines <= shared.HL_MAX_LINES + 1; i++) if (norm.charCodeAt(i) === 10) lines++;
+    let inner = "";
+    if (lang && norm.length <= shared.HL_MAX_BYTES && lines <= shared.HL_MAX_LINES) {
+      const nums = Array.from({ length: lines }, (_, i) => `<button type="button" tabindex="${i ? "-1" : "0"}" aria-label="第 ${i + 1} 行">${i + 1}</button>`).join("");
+      body.classList.add("is-code");
+      inner = `<div class="fv-code"><div class="fv-ln" role="group" aria-label="选择代码行">${nums}</div><pre class="fv-pre"><code id="${srcId}">${(0, shared.highlightCode)(norm, lang.id)}</code></pre></div>`;
+    } else if (lang) {
+      body.classList.add("is-code");
+      inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(norm)}</pre>`;
+    } else if (wrapCard) {
+      body.classList.add("is-code");
+      inner = `<pre class="fv-pre fv-large" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
+    } else {
+      inner = `<pre class="fv-pre" id="${srcId}">${(0, shared.esc)(text)}</pre>`;
+    }
+    body.innerHTML = wrapCard ? `<div class="rv-code-card">${inner}</div>${cut}` : `${inner}${cut}`;
+    return lang;
+  }
+  function renderHTMLFile(body, text, cur, previewURL) {
+    const frame = document.createElement("iframe");
+    frame.className = "fv-html-sandbox";
+    frame.title = "HTML 报告";
+    const pane = body.id === "fv-body";
+    if (pane) frame.name = "collie-file-pane";
+    cur.frame = frame;
+    if (previewURL) {
+      cur.report = frame;
+      cur.scopedHTML = true;
+      frame.setAttribute("sandbox", "allow-scripts");
+      frame.src = previewURL;
+      body.replaceChildren(frame);
+      return;
+    }
+    // The demo and legacy reader can only view a self-contained report.
+    frame.addEventListener("load", () => {
+      if (frame.parentNode !== body) return;
+      const report = frame.contentDocument?.querySelector('iframe[sandbox="allow-scripts"]');
+      if (report) {
+        cur.report = report;
+        report.srcdoc = collieHTMLSelection.reportDocument(text, collieHTMLSelection.bridge(true, pane, Boolean(cur.version)));
+      } else body.innerHTML = '<p class="fv-note">无法加载 HTML 阅读器</p>';
+    }, { once: true });
+    frame.src = "html-viewer.html";
+    body.replaceChildren(frame);
+  }
+  async function openDeliveryPR(task, pr, fromHistory = false) {
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
+    shared.quoteSelection.clear();
+    (0, shared.closeFeedbackMenu)();
+    fvCur = null;
+    body.classList.remove("is-code");
+    syncFileBar("fv", {});
+    (0, shared.$)("#fv-name").textContent = pr?.title || "GitHub PR";
+    (0, shared.$)("#fv-path").textContent = "";
+    body.innerHTML = '<p class="fv-note muted">读取中…</p>';
+    (0, shared.showFilePane)(task, fromHistory, { deliveryTask: task });
+    try {
+      pr ||= (await (0, shared.api)(shared.taskDelivery.endpoint(task), { hub: false })).pr;
+      if (seq !== fileSeq) return;
+      if (!pr) throw new Error("暂时无法读取此 PR");
+      (0, shared.$)("#fv-name").textContent = pr.title || "GitHub PR";
+      (0, shared.$)("#fv-path").textContent = `${pr.repository} #${pr.number}`;
+      syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: "在 GitHub 上打开" });
+      if (pr.status === "unavailable") {
+        body.innerHTML = '<p class="fv-note">暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。</p>';
+        return;
+      }
+      renderHTMLFile(body, collieTaskDelivery.prHTML(pr, shared.esc, document.documentElement.dataset.theme === "dark"), {});
+    } catch (err) {
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
+    }
+  }
+  async function openDeliveryDiff(task, change, fromHistory = false) {
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
+    shared.quoteSelection.clear();
+    (0, shared.closeFeedbackMenu)();
+    fvCur = null;
+    body.classList.remove("is-code");
+    syncFileBar("fv", {});
+    (0, shared.$)("#fv-name").textContent = change?.title || "代码改动";
+    (0, shared.$)("#fv-path").textContent = "";
+    body.innerHTML = '<p class="fv-note muted">读取中…</p>';
+    (0, shared.showFilePane)(task, fromHistory, { deliveryTask: task, deliveryDiff: true, inPane: true });
+    try {
+      const { change: actual, patch, truncated } = await (0, shared.api)(collieTaskDelivery.diffEndpoint(task), { hub: false });
+      if (seq !== fileSeq) return;
+      (0, shared.$)("#fv-name").textContent = actual.title || "代码改动";
+      (0, shared.$)("#fv-path").textContent = `${actual.base.slice(0, 7)} → ${actual.head.slice(0, 7)}`;
+      syncFileBar("fv", { langLabel: "Diff", copyable: !!patch, copyTitle: "复制改动" });
+      if (!patch) {
+        body.innerHTML = '<p class="fv-note">当前提交范围没有文件改动。</p>';
+        return;
+      }
+      body.classList.add("is-code");
+      const lines = patch.split("\n").map((line) => {
+        const role = line.startsWith("@@") || /^(diff |index |--- |\+\+\+ )/.test(line) ? "meta" :
+          line.startsWith("+") ? "add" : line.startsWith("-") ? "remove" : "";
+        return role ? `<span class="fv-diff-${role}">${(0, shared.esc)(line)}</span>` : (0, shared.esc)(line);
+      });
+      body.innerHTML = `<pre class="fv-pre fv-large" id="fv-code-src">${lines.join("\n")}</pre>` +
+        (truncated ? '<p class="fv-note muted">改动较长，仅显示前 1 MB。</p>' : "");
+    } catch (err) {
+      if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
+    }
+  }
+  async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
+    const sameMachine = machine !== undefined;
+    if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path }], 0); return; }
+    const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
+    fileImageZoom = null;
+    shared.quoteSelection.clear();
+    fvCur = null;
+    (0, shared.closeFeedbackMenu)();
+    const context = origin || (0, shared.feedbackContext)();
+    if (shared.feedbackOrigin !== context) shared.feedbackTarget = context;
+    shared.feedbackOrigin = context;
+    (0, shared.loadTargetDefault)();
+    body.classList.remove("is-code");
+    const isHTML = shared.HTML_EXT.test(path), initMachine = machine ?? (0, shared.fileContextMachine)();
+    syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine) });
+    (0, shared.$)("#fv-name").textContent = alt || baseFileName(path);
+    (0, shared.$)("#fv-path").textContent = path;
+    body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
+    (0, shared.showFilePane)(path, fromHistory, { machine, origin, relative, inPane, imageURL, alt });
+    if (imageURL) {
+      syncFileBar("fv", {});
+      (0, shared.showFileImage)(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
+      return;
+    }
+    const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
+    let f = null;
+    try {
+      f = await (0, shared.findFile)(path, tries, { sameMachine });
+    } catch (e) {
+      if (seq !== fileSeq) return;
+      syncFileBar("fv", {});
+      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
+      return;
+    }
+    if (seq !== fileSeq) return;
+    if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
+    const where = (shared.state.machines || []).length > 1 || f.machine ? (0, shared.machineName)(f.machine) + " · " : "";
+    (0, shared.$)("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
+    const canDl = f.size == null || f.size <= FILE_DL_MAX;
+    const wHref = (0, shared.feedbackFileLink)(path, f.machine || "", sameMachine);
+    fvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false, sameMachine };
+    if (f.oversized) {
+      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl });
+      body.innerHTML = '<p class="fv-note">HTML 文件超过 5 MB，无法预览。</p>';
+      return;
+    }
+    if (isHTML) {
+      const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
+      if (seq !== fileSeq) return;
+      (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
+      syncFileBar("fv", { langLabel: "HTML", downloadable: canDl, wideHref: wHref, wideTitle: "在浏览器中打开" });
+      renderHTMLFile(body, text, cur, f.previewURL);
+      (0, shared.drawFeedback)();
+      return;
+    }
+    if (f.kind === "image") {
+      syncFileBar("fv", { downloadable: canDl, wideHref: wHref });
+      fileUrl = URL.createObjectURL(new Blob([f.blob], { type: (0, shared.imgMime)(path) }));
+      (0, shared.showFileImage)(fileUrl, baseFileName(path), (0, shared.imgMime)(path) === "image/svg+xml");
+      return;
+    }
+    if (f.kind !== "text") {
+      syncFileBar("fv", { downloadable: canDl });
+      body.innerHTML = `<p class="fv-note">这个文件不是文本${f.size > 20 << 20 ? "，也太大了" : ""}，没法在这里预览${canDl ? "（可点右上角下载原件）" : ""}。</p>`;
+      return;
+    }
+    const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
+    if (seq !== fileSeq) return;
+    (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
+    const truncated = f.size > f.blob.size;
+    fvCur.rawText = text;
+    fvCur.truncated = truncated;
+    const cut = truncated ? `<p class="fv-note muted">文件有 ${(0, shared.fmtSize)(f.size)}，这里只预览前 1 MB（点右上角下载可获取完整原件）。</p>` : "";
+    if (shared.MD_EXT.test(path)) {
+      syncFileBar("fv", { langLabel: "Markdown", copyable: true, copyTitle: "复制 Markdown 源码", downloadable: canDl, wideHref: wHref });
+      body.innerHTML = `<div class="msg assistant fv-md" id="fv-code-src">${renderFileMarkdown(text, cur)}</div>${cut}`;
+    } else {
+      const lang = renderCodeBody(body, path, text, cut, "fv-code-src", false);
+      syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
+    }
+    (0, shared.bindQuoteRoot)(cur, "fv");
+    body.scrollTop = scrollTop;
+    body.scrollLeft = 0;
+  }
+});

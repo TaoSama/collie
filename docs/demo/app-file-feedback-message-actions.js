@@ -1,0 +1,289 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get updateFeedbackVersion() { return updateFeedbackVersion; },
+    get thumbKey() { return thumbKey; },
+    get thumbs() { return thumbs; },
+    get thumbMeta() { return thumbMeta; },
+    get thumbBtn() { return thumbBtn; },
+    get withImages() { return withImages; },
+    get IMG_CACHE() { return IMG_CACHE; },
+    get IMG_FIXED() { return IMG_FIXED; },
+    get showThumb() { return showThumb; },
+    get seedImage() { return seedImage; },
+    get quoteLine() { return quoteLine; },
+    get talkHTML() { return talkHTML; },
+    get copyText() { return copyText; },
+  };
+
+  function updateFeedbackVersion(file, latest) {
+    const key = shared.fileQuotes.fileKey(file);
+    let notify = false;
+    for (const { form, draft } of (0, shared.quoteDrafts)()) {
+      let updated = false;
+      for (const q of draft.quotes) {
+        if (shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
+        q.latest = latest;
+        updated = true;
+      }
+      if (updated && form._refreshQuotes(draft) && form.getClientRects().length) {
+        notify ||= draft.quotes.some((q) => shared.fileQuotes.fileKey(q) === key && q.version !== latest);
+      }
+    }
+    if (notify) (0, shared.toast)(`${file.path.split("/").pop()} 在你引用后更新了，引用里仍是你看到的那版`, "attn");
+  }
+  let feedbackChecking = false;
+  async function refreshFeedback() {
+    if (feedbackChecking || document.hidden || (0, shared.$)("#app").hidden) return;
+    const files = new Map();
+    for (const { draft } of (0, shared.quoteDrafts)()) {
+      for (const q of draft.quotes) files.set(shared.fileQuotes.fileKey(q), q);
+    }
+    feedbackChecking = true;
+    try {
+      await Promise.all([...files.values()].map(async (q) => {
+        try {
+          const result = await (0, shared.fetchFile)(q.path, q.machine, { signal: AbortSignal.timeout(5000), versionOnly: true });
+          if (result) updateFeedbackVersion(q, result.version);
+        } catch (err) { console.debug("检查引用版本：", err.message); }
+      }));
+    } finally { feedbackChecking = false; }
+  }
+  setInterval(refreshFeedback, 15000);
+  document.addEventListener("visibilitychange", refreshFeedback);
+  addEventListener("resize", shared.drawFeedback);
+
+  (0, shared.$)("#fv-dl")?.addEventListener("click", () => (0, shared.downloadCurFile)(shared.fvCur));
+  (0, shared.$)("#rv-dl")?.addEventListener("click", () => (0, shared.downloadCurFile)(shared.rvCur));
+  (0, shared.$)("#rv-home")?.addEventListener("click", (ev) => {
+    if (ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    if (shared.navCur > 0) {
+      ev.preventDefault();
+      (0, shared.goBack)();
+    }
+  });
+  // Images a message carries ("[image:~/.collie/images/….png]", saved from the
+  // agent's transcript on its computer) show as thumbnails; tap for the lightbox.
+  const IMG_TOKEN = /\[image:(~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg))\]\n?/gi;
+  // File preview images belong to one machine. Chat paths keep their existing lookup.
+  const thumbKey = (path, machine) => machine === undefined ? path : JSON.stringify([machine, path]);
+  const thumbs = new Map();    // key -> object URL, kept so redraws don't refetch
+  const thumbMeta = new Map(); // key -> { size, machine, path, thumb }
+  const IMG_RUN = /(?:\[image:~\/\.collie\/images\/[0-9a-f]+\.(?:png|jpe?g|gif|webp|svg)\]\n?)+/gi;
+  const thumbBtn = (p) => `<button type="button" class="thumb" data-img="${(0, shared.esc)(p)}" aria-label="${(0, shared.esc)("查看大图 " + (p.split("/").pop() || "图片"))}"><img alt=""${thumbs.get(p) ? ` src="${thumbs.get(p)}"` : ""}></button>`;
+  const withImages = (html) => html.includes("[image:") ? html.replace(IMG_RUN, (run) => `<span class="thumbs">${run.replace(IMG_TOKEN, (_, p) => thumbBtn(p))}</span>`) : html;
+  // Thumbnails are also kept in Cache Storage, so a reopened app shows them
+  // without asking any computer. Files Collie names itself (pictures saved from
+  // a transcript, uploads) never change; any other path is asked again after
+  // the kept copy shows. Signing out drops the cache with the other collie-*.
+  const IMG_CACHE = "collie-img", IMG_CACHE_MAX = 400, IMG_KEEP_MAX = 5 << 20, IMG_TRIM_EVERY = 20;
+  let imgPuts = IMG_TRIM_EVERY - 1; // trim on the first put, then every 20th
+  const IMG_FIXED = /\/\.collie\/(?:images|uploads)\//;
+  const imgKey = (p) => "/__img?p=" + encodeURIComponent(p);
+  const imgCache = () => (window.caches ? caches.open(IMG_CACHE) : Promise.reject(new Error("no Cache Storage")));
+  async function keptImage(path, key) {
+    try {
+      const res = await (await imgCache()).match(imgKey(key));
+      if (!res) return null;
+      const h = res.headers;
+      return { blob: await res.blob(), size: +h.get("X-File-Size") || 0, machine: h.get("X-File-Machine") || "",
+        path: h.get("X-File-Path") || path, thumb: h.get("X-File-Thumb") === "1" };
+    } catch (err) { console.warn("kept image:", err); return null; }
+  }
+  async function keepImage(key, f) {
+    if (f.blob.size > IMG_KEEP_MAX) return;
+    try {
+      const c = await imgCache();
+      await c.put(imgKey(key), new Response(f.blob, { headers: { "Content-Type": (0, shared.imgMime)(f.path), "X-File-Size": String(f.size),
+        "X-File-Machine": f.machine || "", "X-File-Path": f.path || "", "X-File-Thumb": f.thumb ? "1" : "" } }));
+      if (++imgPuts % IMG_TRIM_EVERY) return;
+      const ks = await c.keys();
+      for (const k of ks.slice(0, Math.max(0, ks.length - IMG_CACHE_MAX))) await c.delete(k);
+    } catch (err) { console.warn("keep image:", err); }
+  }
+  const sameBlob = async (a, b) => {
+    if (a.size !== b.size) return false;
+    const [x, y] = await Promise.all([a.arrayBuffer(), b.arrayBuffer()]).then((v) => v.map((u) => new Uint8Array(u)));
+    return x.every((v, i) => v === y[i]);
+  };
+  // Show the image in every matching thumbnail on the page.
+  function showThumb(p, f, machine) {
+    const key = thumbKey(p, machine);
+    const u = URL.createObjectURL(new Blob([f.blob], { type: (0, shared.imgMime)(p) })), old = thumbs.get(key);
+    if (old && shared.lbImg.getAttribute("src") !== old) URL.revokeObjectURL(old);
+    thumbs.set(key, u);
+    thumbMeta.set(key, { size: f.size, machine: f.machine, path: f.path, thumb: f.thumb });
+    for (const el of document.querySelectorAll(".thumb[data-img] img")) {
+      const button = el.parentElement;
+      if (thumbKey(button.dataset.img, button.dataset.imgMachine) === key) {
+        el.src = u;
+        button.classList.remove("broken");
+      }
+    }
+    return u;
+  }
+  async function loadThumb(img) {
+    const { img: p, imgMachine: machine } = img.parentElement.dataset;
+    const key = thumbKey(p, machine);
+    // File previews reuse thumbnails until a page reload revalidates the cached file.
+    if (thumbs.get(key)) { img.src = thumbs.get(key); return; }
+    if (p.startsWith(shared.LOCAL_PATH)) return; // a file of a message being sent, not on any computer
+    if (thumbs.has(key)) return; // on its way; it fills every copy when it lands
+    thumbs.set(key, "");
+    const kept = await keptImage(p, key);
+    if (kept) showThumb(p, kept, machine);
+    if (kept && IMG_FIXED.test(p)) return;
+    try {
+      const f = machine === undefined
+        ? await (0, shared.findFile)(p, (0, shared.fileTries)(), { thumb: true })
+        : await (0, shared.fetchFile)(p, machine, { thumb: true, sameMachine: true });
+      if (!f || f.kind !== "image") throw new Error("图片读不到");
+      if (kept && await sameBlob(kept.blob, f.blob)) return;
+      if (thumbMeta.get(key)?.thumb === false) return; // the lightbox brought the original meanwhile
+      showThumb(p, f, machine);
+      keepImage(key, f);
+    } catch (err) {
+      if (kept || thumbs.get(key)) return;
+      thumbs.delete(key);
+      img.parentElement.classList.add("broken");
+    }
+  }
+  // A picture you attach shows from your own copy once it is uploaded.
+  function seedImage(p, file, machine) {
+    if (!shared.IMG_EXT.test(p) || !file.type.startsWith("image/")) return;
+    const f = { blob: file, size: file.size, machine: machine || "", path: p, thumb: false };
+    showThumb(p, f);
+    keepImage(p, f);
+  }
+  // Under each Collie message, on hover: copy, quote, pin, and when it was said.
+  const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
+  const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
+  const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${pinned ? "取消钉住" : "钉住"}" aria-label="${pinned ? "取消钉住" : "钉住"}">${shared.ICON_PIN}</button>`;
+  const msgActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+      <button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>
+      ${pinActBtn(e.id, pinned)}
+      ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
+  // Under your own message, at its right edge: when you said it, copy, and pin.
+  const mineActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+      <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
+      ${pinActBtn(e.id, pinned)}</div>` : "";
+  // What a message answers, as a quiet line above it; attr makes it a link.
+  const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
+  // One of your messages or Collie's, in the chat or in a run beside it.
+  function inboxReminderHTML(entry) {
+    const reminder = entry.inbox_reminder;
+    if (!reminder || !(0, shared.inboxLink)(reminder.href)) return "";
+    const href = reminder.draft ? reminder.href + "?draft=" + entry.id : reminder.href;
+    const label = reminder.draft ? "打开收件箱草稿" : "打开收件箱";
+    if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
+    return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
+  }
+  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
+    const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
+    const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>已钉住</span></div>` : "";
+    if (e.role === "user") {
+      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
+    }
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${tip}>${pinBadge}${quote}${(0, shared.md)(e.text, { rich: true })}${(0, shared.imagesIn)(e.text)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+  }
+  async function copyText(t) {
+    if (navigator.clipboard && window.isSecureContext) {
+      try { await navigator.clipboard.writeText(t); return true; } catch {}
+    }
+    // Plain-HTTP LAN addresses have no Async Clipboard API: synchronous textarea fallback.
+    const ta = Object.assign(document.createElement("textarea"), { value: t });
+    ta.setAttribute("readonly", "");
+    ta.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
+    document.body.append(ta);
+    ta.select();
+    try { return document.execCommand("copy"); } catch { return false; } finally { ta.remove(); }
+  }
+  const copyTimers = new WeakMap();
+  let lastCopyMsg = "";
+  function reportCopy(button, ok) {
+    const tip = button.nextElementSibling;
+    clearTimeout(copyTimers.get(button));
+    button.removeAttribute("data-copied");
+    button.removeAttribute("data-failed");
+    let msg = ok ? "已复制" : "复制失败";
+    if (msg === lastCopyMsg) msg += "\u00A0";
+    lastCopyMsg = msg;
+    if (tip) tip.textContent = "";
+    void button.offsetWidth;
+    button.setAttribute(ok ? "data-copied" : "data-failed", "");
+    if (tip) requestAnimationFrame(() => { tip.textContent = msg; });
+    copyTimers.set(button, setTimeout(() => {
+      button.removeAttribute("data-copied");
+      button.removeAttribute("data-failed");
+      if (tip) tip.textContent = "";
+    }, 1500));
+  }
+  async function invokeCopy(button, target) {
+    const cur = target?.id === "fv-code-src" ? shared.fvCur : target?.id === "rv-code-src" ? shared.rvCur : null;
+    if (cur) {
+      if (cur.truncated) {
+        if (cur.size > shared.FILE_COPY_MAX) {
+          reportCopy(button, false);
+          (0, shared.toast)("文件超过 20 MB，请点下载按钮获取完整原件", "attn");
+          return;
+        }
+        try {
+          const full = await (0, shared.fetchFullTextForCopy)(cur);
+          const ok = await copyText(full);
+          reportCopy(button, ok);
+          if (!ok) (0, shared.toast)("完整全文已加载，再点一次即可复制");
+        } catch (err) {
+          reportCopy(button, false);
+          (0, shared.toast)(err.message || "复制失败", "attn");
+        }
+        return;
+      }
+      if (!cur.rawText) return;
+      reportCopy(button, await copyText(cur.rawText));
+      return;
+    }
+    const text = target?.textContent || "";
+    if (!text) return;
+    reportCopy(button, await copyText(text));
+  }
+  if ("CommandEvent" in window) {
+    document.addEventListener("command", (ev) => {
+      if (ev.command === "--copy") invokeCopy(ev.source, ev.target);
+    }, true);
+  } else {
+    document.addEventListener("click", (ev) => {
+      const btn = ev.target.closest('button[command="--copy"]');
+      if (!btn) return;
+      const target = document.getElementById(btn.getAttribute("commandfor"));
+      if (target) invokeCopy(btn, target);
+    });
+  }
+  document.addEventListener("click", async (ev) => {
+    const pb = ev.target.closest(".pin-btn[data-pin]");
+    if (pb) { ev.preventDefault(); (0, shared.togglePin)(pb.dataset.pin); return; }
+    const b = ev.target.closest("[data-copy]");
+    if (!b) return;
+    const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.copy);
+    if (e) (0, shared.toast)(await copyText(e.text) ? "已复制" : "复制失败", "");
+  });
+  // A reply's quote of your message: take you to it.
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest("a.re[data-goto]");
+    if (!a) return;
+    e.preventDefault();
+    (0, shared.jumpToEntry)(a.dataset.goto);
+  });
+  // No hover on a phone: tap a Collie chat message to see when it was said.
+  document.addEventListener("click", (e) => {
+    if (!matchMedia("(hover: none)").matches) return;
+    const m = e.target.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)");
+    if (m && e.target.closest("a, button, .thumb, img")) return;
+    for (const x of document.querySelectorAll(":is(#v-collie, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
+    m?.classList.toggle("show-time");
+  });
+  new MutationObserver(() => {
+    for (const img of document.querySelectorAll(".thumb img:not([src])")) if (!img.dataset.asked) { img.dataset.asked = 1; loadThumb(img); }
+  }).observe(document.body, { childList: true, subtree: true });
+
+});

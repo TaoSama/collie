@@ -1,0 +1,394 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get DIRECT_TIMEOUT_MS() { return DIRECT_TIMEOUT_MS; },
+    get paneMachine() { return paneMachine; },
+    get directOf() { return directOf; },
+    get directOfMachine() { return directOfMachine; },
+    get directAt() { return directAt; },
+    get directURL() { return directURL; },
+    get probeDirect() { return probeDirect; },
+    get probeDirectMachine() { return probeDirectMachine; },
+    get dropDirect() { return dropDirect; },
+    get dropDirectMachine() { return dropDirectMachine; },
+    get postPane() { return postPane; },
+    get showRaw() { return showRaw; }, set showRaw(value) { showRaw = value; },
+    get resetChat() { return resetChat; },
+    get openChat() { return openChat; },
+    get scroller() { return scroller; },
+    get nearBottom() { return nearBottom; },
+    get stick() { return stick; },
+    get applyPatch() { return applyPatch; },
+    get threadMsgs() { return threadMsgs; },
+    get trackSend() { return trackSend; },
+    get withSending() { return withSending; },
+    get earlierCursor() { return earlierCursor; },
+    get resetEarlier() { return resetEarlier; },
+    get loadEarlier() { return loadEarlier; },
+    get primeThread() { return primeThread; },
+    get setThreadProgress() { return setThreadProgress; },
+    get threadLoadError() { return threadLoadError; },
+    get keepThread() { return keepThread; },
+    get took() { return took; },
+  };
+
+  // ───────────────────────────── terminals straight from this computer
+  // A pane on the computer this browser runs on can be reached at that
+  // node's local port (direct.go) instead of through the hub: a keystroke
+  // and its echo then stay on the machine. The hub offers it only to a
+  // browser at the node's address. A rejected token goes through the hub.
+  const DIRECT_RETRY_MS = 5 * 60e3, DIRECT_TIMEOUT_MS = 3000;
+  const directs = new Map(); // machine → { base, token, until } | { until } (none for now) | a probe
+  const paneMachine = (id) => !id || (0, shared.hubOf)(id) || !id.includes("@") ? "" : id.slice(id.lastIndexOf("@") + 1);
+  function directOf(id) { return directOfMachine(paneMachine(id)); }
+  function directOfMachine(m) {
+    const d = directs.get(m);
+    return d?.base && Date.now() < d.until ? d : null;
+  }
+  const directAt = (d, path) => `${d.base}${path}${path.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(d.token)}`;
+  const directURL = (d, id, rest) => directAt(d, `/api/panes/${encodeURIComponent(id.slice(0, id.lastIndexOf("@")))}/${rest}`);
+  function probeDirect(id) { return probeDirectMachine(paneMachine(id)); }
+  function probeDirectMachine(m) {
+    const d = directs.get(m);
+    if (!m) return Promise.resolve(null);
+    if (d instanceof Promise) return d;
+    if (d && Date.now() < d.until) return Promise.resolve(directOfMachine(m));
+    const probe = (async () => {
+      let got = null;
+      try {
+        const r = await (0, shared.api)("/api/direct", { body: { machine: m } });
+        if (r.url && r.token && (await fetch(`${r.url}/api/hello?access_token=${encodeURIComponent(r.token)}`)).ok) {
+          got = { base: r.url, token: r.token, until: Date.now() + Math.max(60, (r.ttl || 0) - 600) * 1000 };
+        }
+      } catch {} // not this computer, an older hub or node, or the browser won't: the hub's way
+      directs.set(m, got || { until: Date.now() + DIRECT_RETRY_MS });
+      return got;
+    })();
+    directs.set(m, probe);
+    return probe;
+  }
+  // The node restarted (its tokens with it) or stopped: ask again soon.
+  function dropDirect(id) { dropDirectMachine(paneMachine(id)); }
+  function dropDirectMachine(m) {
+    if (m && directs.get(m)?.base) directs.set(m, { until: Date.now() + 5000 });
+  }
+  async function postPane(id, kind, body, opts = {}) {
+    const signal = opts.timeoutMs && typeof AbortSignal !== "undefined" && AbortSignal.timeout
+      ? AbortSignal.timeout(opts.timeoutMs)
+      : opts.signal;
+    const d = directOf(id);
+    if (d) {
+      try {
+        const res = await fetch(directURL(d, id, kind), {
+          method: "POST", body: JSON.stringify(body), keepalive: !!opts.keepalive,
+          signal: signal || AbortSignal.timeout(DIRECT_TIMEOUT_MS),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) return data;
+        if (res.status !== 401) throw new Error(data.error || res.statusText);
+      } catch (err) {
+        if (!(err instanceof TypeError) && err.name !== "TimeoutError") throw err; // the node answered: a real error
+        dropDirect(id);
+        throw new Error("无法确认终端已执行这次输入，请先检查终端", { cause: err });
+      }
+      dropDirect(id);
+    }
+    return (0, shared.api)((0, shared.paneURL)(id, kind), { body, signal, keepalive: !!opts.keepalive });
+  }
+
+  // ───────────────────────────── one agent: conversation
+  let showRaw = false;
+  function resetChat() {
+    const th = (0, shared.$)("#thread");
+    resetEarlier(th, th._earlier?.url);
+    th.innerHTML = "";
+    th.classList.remove("asking");
+    (0, shared.$)("#live").hidden = true;
+    (0, shared.$)("#live").innerHTML = "";
+    th._sig = ""; th._msgs = null; th._blocks = null; th._restore = null; showRaw = false;
+  }
+  function openChat(id, restore = null) {
+    const th = (0, shared.$)("#thread"), key = "p:" + id;
+    resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
+    th._restore = restore && !restore.atBottom ? restore : null;
+    if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
+    const showPane = (msgs) => { keepThread(key, msgs); (0, shared.drawThread)(withSending(key, msgs)); };
+    const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat")) }), ({ listen, ready, retrying }) => {
+      let received = false, unstructured = false;
+      const drawn = () => { received = true; ready(); };
+      // The server starts each connection with a reset before the snapshot.
+      // Keep the previous frame until the snapshot can replace or extend it.
+      listen("reset", () => { if (received) resetChat(); });
+      listen("meta", (e) => { unstructured = JSON.parse(e.data).structured === false; });
+      listen("replay-progress", (e) => setThreadProgress(th, JSON.parse(e.data)));
+      listen("load-error", (e) => { (0, shared.closeStream)(); threadLoadError(th, e); });
+      listen("patch", (e) => {
+        showPane(applyPatch(th, JSON.parse(e.data), retrying && !received));
+        drawn();
+      });
+      listen("messages", (e) => { // an older computer
+        resetEarlier(th, th._earlier?.url);
+        th._msgs = null;
+        showPane(JSON.parse(e.data));
+        drawn();
+      });
+      const fallback = (text) => {
+        if (th._msgs) resetChat();
+        (0, shared.drawFallback)(text);
+        drawn();
+      };
+      listen("log", (e) => fallback(JSON.parse(e.data).text));
+      listen("live", (e) => {
+        if (!received && unstructured) fallback("");
+        const l = JSON.parse(e.data);
+        (0, shared.drawLive)(l);
+        if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
+      });
+      listen("gone", () => { (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
+    });
+    th._redraw = () => {
+      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, threadMsgs(th)));
+    };
+  }
+  // Threads on a .viewer.chatbg scroll the viewer around them.
+  const scroller = (el) => el.closest(".viewer.chatbg") || el;
+  const nearBottom = (el) => { const s = scroller(el); return s.scrollHeight - s.scrollTop - s.clientHeight < 80; };
+  const stick = (el, was) => {
+    if (!was) return;
+    const s = scroller(el);
+    s.scrollTop = s.scrollHeight;
+    requestAnimationFrame(() => { s.scrollTop = s.scrollHeight; }); // after images and code lay out
+  };
+
+  // A stream sends {base, from, msgs}: the first (and every reconnect) has
+  // from === base and carries the whole view; later ones replace the
+  // messages from position `from` on, and `base` moves when old ones fall off.
+  function applyPatch(el, p, reconnecting = false) {
+    let list = el._msgs, base = el._base;
+    const sameGeneration = p.generation && p.generation === el._generation;
+    if (!list || el._generation !== p.generation || p.from === p.base || p.from < base || p.from > base + list.length) {
+      const hasHistory = el._older || el._earlier?.loading;
+      const join = reconnecting && sameGeneration && hasHistory && p.from === p.base ? reconnectOverlap(el, p) : -1;
+      if (join < 0) resetEarlier(el, el._earlier?.url);
+      if (join > 0) {
+        if (!el._older) el._olderEarlier = el._liveEarlier; // keep an in-flight page's cursor
+        el._older = (el._older || []).concat(list.slice(0, join));
+      }
+      list = []; base = p.from;
+    }
+    list = list.slice(0, p.from - base).concat(p.msgs);
+    if (p.base > base) {
+      if (el._older) el._older = el._older.concat(list.slice(0, p.base - base));
+      list = list.slice(p.base - base); base = p.base;
+    }
+    el._msgs = list; el._base = base; el._generation = p.generation; el._liveEarlier = p.earlier || 0;
+    return threadMsgs(el);
+  }
+  // Absolute positions can change when the server reopens the log from its tail.
+  // Join at the byte cursor and matching messages, keeping the loaded prefix.
+  function reconnectOverlap(el, p) {
+    const before = el._msgs || [], after = p.msgs;
+    const oldCursor = el._liveEarlier, newCursor = p.earlier || 0;
+    if (!after.length || newCursor < oldCursor) return -1;
+    // Tool results can arrive between snapshots. The call itself stays put.
+    const key = (m) => m.kind === "tool" ? JSON.stringify([m.kind, m.name, m.input]) : JSON.stringify(m);
+    const matchesAt = (start) => {
+      const count = Math.min(before.length - start, after.length);
+      return count > 0 && before.slice(start, start + count).every((m, i) => key(m) === key(after[i]));
+    };
+    if (newCursor === oldCursor) return matchesAt(0) ? 0 : -1;
+    const matches = before.map((_, i) => i).slice(1).filter((i) => matchesAt(i));
+    return matches.length === 1 ? matches[0] : -1;
+  }
+  // A thread's messages: the older ones loaded on request, then the live view.
+  const threadMsgs = (el) => (el._older || []).concat(el._msgs || []);
+
+  // What you sent shows at the end of its thread at once, dimmed, until the
+  // agent's own record of it arrives (keyed "p:<pane>" or "x:<session>").
+  // One whose record never matches (the agent rewrote it) goes once sent
+  // and given time to show up.
+  const SENDING_STALE_MS = 20000;
+  const sendingByKey = new Map();
+  const userCount = (msgs, t) => msgs.reduce((n, m) => n + (m.kind === "user" && (0, shared.normMsg)(m.text) === t ? 1 : 0), 0);
+  function sendingThread(key) {
+    if (shared.view === "pane" && key === "p:" + shared.current && (0, shared.curMode)() === "chat") return (0, shared.$)("#thread");
+    if (shared.view === "ext" && key === "x:" + shared.extCur) return (0, shared.$)("#x-thread");
+    return null;
+  }
+  function redrawSending(key, bottom) {
+    const el = sendingThread(key);
+    if (!el?._redraw) return;
+    if (bottom) { el._restore = null; el._fresh = true; }
+    el._redraw();
+  }
+  // The record it waits for is one more than those already there, and
+  // than the same text still on its way.
+  function setSendingText(mine, text) {
+    const t = (0, shared.normMsg)(text), el = sendingThread(mine.key);
+    mine.text = text;
+    mine.base = userCount(el ? threadMsgs(el) : threadCache.get(mine.key) || [], t)
+      + (sendingByKey.get(mine.key) || []).filter((m) => m !== mine && (0, shared.normMsg)(m.text) === t).length;
+  }
+  function dropSending(mine) {
+    const left = (sendingByKey.get(mine.key) || []).filter((m) => m !== mine);
+    if (left.length) sendingByKey.set(mine.key, left); else sendingByKey.delete(mine.key);
+    redrawSending(mine.key);
+  }
+  // Shows a message in thread `key` at once, then posts its final text.
+  async function trackSend(key, draft, ready, post) {
+    const mine = { key, sent: 0 };
+    setSendingText(mine, draft);
+    sendingByKey.set(key, (sendingByKey.get(key) || []).concat(mine));
+    redrawSending(key, true);
+    try {
+      const text = await ready;
+      setSendingText(mine, text);
+      await post(text);
+    } catch (err) {
+      dropSending(mine);
+      throw err;
+    }
+    mine.sent = Date.now();
+    setTimeout(() => redrawSending(key), SENDING_STALE_MS + 100);
+  }
+  function withSending(key, msgs) {
+    const list = sendingByKey.get(key);
+    if (!list) return msgs;
+    const now = Date.now();
+    const left = list.filter((m) => userCount(msgs, (0, shared.normMsg)(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
+    if (left.length) sendingByKey.set(key, left); else sendingByKey.delete(key);
+    return left.length ? msgs.concat(left.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;
+  }
+  const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;
+  function resetEarlier(el, url) {
+    el._earlier?.abort?.abort();
+    if (el._loading) {
+      clearTimeout(el._loading.timer);
+      el._loading = null;
+    }
+    el._older = null; el._olderEarlier = 0; el._liveEarlier = 0; el._generation = undefined;
+    // Each opening or replacement has its own state, even for the same URL.
+    const earlier = el._earlier = { url, loading: false, failed: false };
+    el._loadMore = url && (() => { earlier.failed = false; loadEarlier(el, earlier); });
+    return earlier;
+  }
+
+  // Scrolled to the top of a conversation: fetch the page before the oldest
+  // message shown, keeping the reader's place.
+  async function loadEarlier(el, earlier = el._earlier) {
+    if (!earlier?.url || earlier !== el._earlier || earlier.loading || earlier.failed) return;
+    const cursor = earlierCursor(el);
+    if (!cursor) return;
+    const generation = el._generation;
+    const matches = () => earlier === el._earlier && earlierCursor(el) === cursor;
+    earlier.loading = true;
+    el._redraw?.();
+    try {
+      const url = earlier.url(cursor) + (generation ? "&generation=" + encodeURIComponent(generation) : "");
+      const r = await (0, shared.api)(url);
+      if (matches() && (!generation || r.generation === generation)) {
+        el._older = (r.messages || []).concat(el._older || []);
+        el._olderEarlier = r.earlier || 0;
+      }
+    } catch (err) {
+      if (matches()) {
+        earlier.failed = true; // scrolling up tries again; nothing loops on its own
+        (0, shared.toast)(err.message, "attn");
+      }
+    } finally {
+      earlier.loading = false;
+      if (earlier === el._earlier) {
+        const s = scroller(el), fromBottom = s.scrollHeight - s.scrollTop;
+        el._redraw?.();
+        s.scrollTop = s.scrollHeight - fromBottom;
+      }
+    }
+  }
+  // Any conversation scrolled to its top brings in the page before: each
+  // thread says how (_loadMore), this one listener notices.
+  document.addEventListener("scroll", (ev) => {
+    if (performance.now() < shared.programmaticScrollUntil) return;
+    const s = ev.target;
+    if (!(s instanceof Element) || s.scrollTop >= 40 || s.scrollHeight <= s.clientHeight + 100) return;
+    const el = s._loadMore ? s : [...s.querySelectorAll(".thread")].find((t) => t._loadMore && (t.parentElement === s || scroller(t) === s));
+    el?._loadMore();
+  }, { capture: true, passive: true });
+
+  // Opening a thread: what was on screen last time shows at once and the live
+  // stream updates it; a thread never opened shows a skeleton of a
+  // conversation, so nothing jumps when the messages land.
+  const threadCache = new Map();
+  const THREAD_PROGRESS_DELAY = 400;
+  const SKELETON = `<div class="thread-skel" aria-label="读取中">${["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("")}</div>`;
+  function primeThread(el, key, machine) {
+    el._sig = ""; el._blocks = null; el._fresh = true;
+    const got = key && threadCache.get(key);
+    if (got) { (0, shared.drawThread)(got, el); el._fresh = true; return; }
+    el.innerHTML = SKELETON;
+    const skeleton = el.firstElementChild;
+    const loading = el._loading = {
+      skeleton,
+      text: machine ? `正在从 ${(0, shared.machineName)(machine)} 读取会话…` : "正在读取会话…",
+    };
+    loading.timer = setTimeout(() => {
+      if (el._loading !== loading || el.firstElementChild !== skeleton) return;
+      const tip = loading.tip = document.createElement("div");
+      tip.className = "thread-progress";
+      tip.innerHTML = `<span class="ring" role="progressbar" aria-labelledby="${el.id}-progress-label"></span><span id="${el.id}-progress-label" role="status"></span><span class="pct" aria-hidden="true"></span>`;
+      skeleton.prepend(tip);
+      drawThreadProgress(loading);
+    }, THREAD_PROGRESS_DELAY);
+  }
+  function setThreadProgress(el, progress) {
+    const loading = el._loading;
+    if (!loading || el.firstElementChild !== loading.skeleton) return;
+    loading.text = "正在解压 Codex 会话…";
+    loading.percent = progress.total > 0 ? Math.min(100, Math.floor(progress.read * 100 / progress.total)) : null;
+    if (loading.tip) drawThreadProgress(loading);
+  }
+  function drawThreadProgress({ tip, text, percent }) {
+    const [ring, label, pct] = tip.children;
+    if (label.textContent !== text) label.textContent = text;
+    const known = percent != null;
+    tip.classList.toggle("determinate", known);
+    if (known) {
+      ring.style.setProperty("--progress", percent + "%");
+      ring.setAttribute("aria-valuenow", percent);
+    } else {
+      ring.removeAttribute("aria-valuenow");
+    }
+    pct.textContent = known ? percent + "%" : "";
+  }
+  function threadLoadError(el, ev) {
+    el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(JSON.parse(ev.data).error)}</div>`;
+  }
+  function keepThread(key, msgs) {
+    if (!key || !msgs || !msgs.length) return;
+    threadCache.delete(key);
+    threadCache.set(key, msgs.slice(-120));
+    while (threadCache.size > 20) threadCache.delete(threadCache.keys().next().value);
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const b = ev.target.closest("[data-act=ask-reveal]");
+    if (!b || !shared.extCur) return;
+    b.disabled = true;
+    try { await (0, shared.api)(`/api/external/${encodeURIComponent(shared.extCur)}/reveal`, { body: {} }); (0, shared.toast)("已在电脑上的 Claude 桌面版打开这个会话"); }
+    catch (err) { (0, shared.toast)(err.message, "attn"); }
+    finally { b.disabled = false; }
+  });
+  // An end-of-turn button sends its label without taking the draft or its files.
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-act=ask-reply]");
+    if (!b) return;
+    const form = b.closest("section.view")?.querySelector("form.composer:not([hidden])");
+    if (!form?._sendText) { (0, shared.toast)("这里没法发消息，去电脑上回答", "attn"); return; }
+    b.disabled = true;
+    form._sendText(b.dataset.text).finally(() => { b.disabled = false; });
+  });
+  // How long a turn took: "41s", "4m 41s", "1h 5m".
+  const took = (ms) => {
+    const t = Math.max(1, Math.round(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t / 60) % 60;
+    return h ? `${h}h ${m}m` : m ? `${m}m ${t % 60}s` : `${t}s`;
+  };
+});
