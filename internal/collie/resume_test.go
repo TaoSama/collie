@@ -217,6 +217,22 @@ func TestResumeCarriesAlias(t *testing.T) {
 	}
 }
 
+func TestResumeKeepsOrOverridesFeishuRequest(t *testing.T) {
+	old := &Worker{LarkRequestTrigger: "t1"}
+	keep := spawnBody{}
+	keep.carryOver(old)
+	if keep.Re == nil || *keep.Re != "t1" {
+		t.Fatalf("resume lost the request: %v", keep.Re)
+	}
+	for _, explicit := range []string{"t2", ""} {
+		body := spawnBody{Re: &explicit}
+		body.carryOver(old)
+		if body.Re == nil || *body.Re != explicit {
+			t.Fatalf("resume did not honor --re %q: %v", explicit, body.Re)
+		}
+	}
+}
+
 func TestSpawnNameRaceClosesOnlyNewWorkspace(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)

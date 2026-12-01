@@ -473,16 +473,16 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
-	if _, _, ok := channelOf(body.Thread); ok && s.ext != nil {
+	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
 		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
-		if strings.HasPrefix(body.Thread, larkBotSource+":") && body.Re != "" && kind == extproto.KindResult {
+		if ext == larkBotID && ref != "" && kind == extproto.KindResult {
 			kind = extproto.KindAnswer
 		}
-		if strings.HasPrefix(body.Thread, larkBotSource+":") && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && body.Re == "" {
+		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		sent, err := s.ext.sendOutFiles(body.Thread, body.Text, kind, s.sup.routerRunInfo(), strings.TrimPrefix(body.Re, "#"), body.Files)
+		sent, err := s.ext.sendOutFiles(body.Thread, body.Text, kind, s.sup.routerRunInfo(), ref, body.Files)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
@@ -584,6 +584,7 @@ type spawnBody struct {
 	Alias     *string `json:"alias"` // absent: the default; "": none
 	Subscribe *bool   `json:"subscribe"`
 	Resume    string  `json:"resume"` // a stopped worker to carry on from
+	Re        *string `json:"re"`     // absent on resume: keep the original Feishu request
 }
 
 // carryOver fills in what a resumed worker keeps from old, unless asked
@@ -605,6 +606,9 @@ func (b *spawnBody) carryOver(old *Worker) (session string) {
 	if b.Thread == "" {
 		b.Thread = old.Thread
 	}
+	if b.Re == nil && old.LarkRequestTrigger != "" {
+		b.Re = &old.LarkRequestTrigger
+	}
 	return old.Session
 }
 
@@ -613,6 +617,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	specifiedRequest := body.Re != nil
 	session := ""
 	if body.Resume != "" {
 		old, err := s.sup.resumeFrom(body.Resume)
@@ -649,6 +654,25 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Subscribe != nil {
 		sub = *body.Subscribe
 	}
+	var request string
+	if body.Re != nil {
+		request = strings.TrimPrefix(strings.TrimSpace(*body.Re), "#")
+	}
+	if specifiedRequest && strings.TrimSpace(*body.Re) != "" {
+		s.sup.mu.Lock()
+		t, err := s.sup.deliveryTriggerLocked(request)
+		valid := t != nil && isLarkSource(t.Source) && t.Ref != ""
+		s.sup.mu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": "无法核对派发引用"})
+			return
+		}
+		if !valid {
+			spawnErr := launchError("configuration", fmt.Errorf("%s is not a Feishu request event", request))
+			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+			return
+		}
+	}
 	machine := s.sup.settings().WorkerMachine
 	if session != "" {
 		machine = *body.Machine // an id already
@@ -656,7 +680,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		machine = s.machineByName(*body.Machine)
 	}
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
-		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session})
+		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request})
 	if err != nil {
 		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 		return

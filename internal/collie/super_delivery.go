@@ -179,6 +179,9 @@ func (sp *Super) deliveryPrompt(target string, list []*Trigger, lark larkDeliver
 			}
 		}
 		fmt.Fprintf(&b, " · %s\n", t.At.Format("15:04"))
+		if t.LarkRequestTrigger != "" {
+			fmt.Fprintf(&b, "Original Feishu request: #%s\n", t.LarkRequestTrigger)
+		}
 		text := t.Text
 		if lark.mode != "" {
 			lark.writePrompt(&b, t, target)

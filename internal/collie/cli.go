@@ -265,6 +265,7 @@ func cliSpawn(args []string) error {
 	noAlias := fs.Bool("no-alias", false, "start the agent's own command, not the default alias")
 	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
 	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory, alias and conversation")
+	re := fs.String("re", "", "the original Feishu request event (#t123); defaults to the saved request on --resume")
 	force := cliTextFlags(fs, "spawn")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -280,6 +281,9 @@ func cliSpawn(args []string) error {
 	}
 	body := map[string]any{"kind": *kind, "cwd": *cwd, "name": *name, "task": t, "by": by(), "model": *model, "effort": *effort, "resume": *resume}
 	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "re" {
+			body["re"] = *re
+		}
 		if f.Name == "subscribe" {
 			body["subscribe"] = *sub
 		}

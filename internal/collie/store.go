@@ -27,6 +27,8 @@ type Trigger struct {
 	Receipt     *deliveryReceipt           `json:"delivery_receipt,omitempty"`
 	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
+	// LarkRequestTrigger is the original request copied onto a worker report.
+	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
@@ -77,6 +79,8 @@ type Worker struct {
 	// `spawn --resume` can carry on where it left off.
 	Session       string `json:"session,omitempty"`
 	CompletionSeq uint64 `json:"completion_seq,omitempty"`
+	// LarkRequestTrigger anchors reports from a worker dispatched for a Feishu request.
+	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
 	// each turn's last message goes back there instead of to the Router.
 	Conv             string `json:"conv,omitempty"`

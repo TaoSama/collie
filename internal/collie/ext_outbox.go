@@ -114,13 +114,28 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		ask = ConvAsk{AskMsg: topic}
 	}
 	var anchorErr error
-	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress) {
+	workerRequest := false
+	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
+		(kind == extproto.KindResult && conv.Ext == larkxID)) {
 		h.sp.mu.Lock()
 		t, err := h.sp.deliveryTriggerLocked(trig)
+		if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" {
+			if kind == extproto.KindResult {
+				kind = extproto.KindAnswer
+			}
+			// Use the original request for both the quote and send-time authorization.
+			if t.LarkRequestTrigger != "" {
+				workerRequest = true
+				trig = t.LarkRequestTrigger
+				t, err = h.sp.deliveryTriggerLocked(trig)
+			}
+		}
 		h.sp.mu.Unlock()
 		switch {
 		case err != nil:
 			anchorErr = err
+		case kind == extproto.KindResult:
+			// An ordinary larkx timer result sends without a quote.
 		case t == nil || t.Thread != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
 		case conv.Ext == larkBotID && t.Source == "timer":
@@ -212,7 +227,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
 		o.ReplyTo = ask.AskMsg
 	}
-	if conv.Ext == larkxID && conv.Kind != chatGroup && o.ReplyTo != "" {
+	if conv.Ext == larkxID && o.ReplyTo != "" && (conv.Kind != chatGroup || workerRequest) {
 		o.ReplyMode = "quote"
 	}
 	if err := h.store.putOut(o); err != nil {

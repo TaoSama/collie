@@ -373,7 +373,7 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 	}
 	if t != nil {
 		if isLarkSource(t.Source) {
-			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\n", t.ID)
+			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, t.Thread)
 			writeInboxHref(&b, t.Thread)
 			b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
 			return b.String(), true
@@ -381,6 +381,9 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
+		}
+		if t.LarkRequestTrigger != "" {
+			fmt.Fprintf(&b, "original Feishu request: #%s\n", t.LarkRequestTrigger)
 		}
 		writeInboxHref(&b, t.Thread)
 		fmt.Fprintf(&b, "\n%s\n", t.Text)

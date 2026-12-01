@@ -46,12 +46,13 @@ type SpawnSpec struct {
 	Kind, Cwd, Task, Thread, Name, By, Machine, Model, Effort string
 	// Alias launches it through one of the computer's shell aliases: nil for
 	// the default worker alias (which goes with the default kind), "" for none.
-	Alias          *string
-	Subscribe      bool
-	Resume         string
-	Conv           string // extension conversation whose first request is already queued
-	Restricted     bool
-	BotAgentLaunch string
+	Alias              *string
+	Subscribe          bool
+	Resume             string
+	LarkRequestTrigger string
+	Conv               string // extension conversation whose first request is already queued
+	Restricted         bool
+	BotAgentLaunch     string
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -148,6 +149,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
 	w.BotAgentLaunch = spec.BotAgentLaunch
+	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback
 	where := ""
 	if !m.Local {
@@ -355,6 +357,7 @@ func (sp *Super) Report(name, text string) error {
 	updated.LastReport, updated.ReportAt = text, time.Now()
 	updated.clearResume()
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
+	t.LarkRequestTrigger = w.LarkRequestTrigger
 	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: "done"}
 	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
 		return err
