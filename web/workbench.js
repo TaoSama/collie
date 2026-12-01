@@ -76,7 +76,7 @@
     const $ = (s) => document.querySelector(s);
     const ico = (name, fb = "") => window.collieIcons?.svg(name) || fb;
     let cfg = null, cur = "", seq = 0, frame = null, coldView, saving = false;
-    const { pages, shell } = window.collieWorkbenchShell;
+    const { messagesPage, messagesPath, pages, shell } = window.collieWorkbenchShell;
     const views = window.collieWorkbenchViews.mount({ api, esc, ico });
     const switcher = $("#wb-switcher");
     const canRead = (m) => m?.ext_view?.capabilities?.includes("read");
@@ -92,7 +92,8 @@
       if (!m.icon && m.kind === "web") return ico("globe", esc(DEFAULT_ICON.web));
       return esc(m.icon || DEFAULT_ICON[m.kind] || "•");
     }
-    const href = (m) => (m.kind === "link" ? "#/" + (LINKS[m.url]?.[0] || "collie") : "#/wb/" + encodeURIComponent(m.id));
+    const href = (m) => m.kind !== "link" ? "#/wb/" + encodeURIComponent(m.id)
+      : m.url === "auto:inbox" ? messagesPath : "#/" + (LINKS[m.url]?.[0] || "collie");
     const linkAttr = (m) => (m.kind === "link" ? ` data-wb-link="${esc(m.url)}"` : "");
     const layout = shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share: SHARE, links: LINKS, states: views.states, canRead });
     const rawSnapshot = app.agenda || (() => ({}));
@@ -147,6 +148,10 @@
       if (!onAgenda() && !page && (!m || m.kind === "link")) { goHome(true); return; }
       updateShell(m);
       const main = $("#wb-main");
+      if (cur === messagesPage) {
+        if (main._key !== cur) { unmountView(); main.replaceChildren(); main._key = cur; }
+        return;
+      }
       if (onAgenda()) {
         if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
         agenda.show(main, cfg, detailID());
@@ -493,7 +498,7 @@
       if (onAgenda()) agenda.refresh();
       else if (cfg && (cur === "_/modules" || cur === "_/overview")) render();
     }
-    return { open, close, reset, current: () => cur, refreshAgenda };
+    return { open, close, reset, current: () => cur, refreshAgenda, refreshInboxCount: () => layout.updateInboxCount(snapshot().inbox?.unread) };
   }
 
   window.collieWorkbench = { arrange, freeId, shift, mount, LINKS, SHARE };

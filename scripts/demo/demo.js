@@ -726,8 +726,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "wechat:demo00123456789abcdefghijklm@im.wechat", ext: "wechat", chat: "demo00123456789abcdefghijklm@im.wechat", label: "微信", name: "微信ClawBot", kind: "dm", last_at: ago(6), preview: "你: 好的，谢谢", on: true, owner: true, send_as: "bot", send_media: "all", no_footer: true, handler: "collie" },
     { id: "larkx:oc_5", ext: "larkx", chat: "oc_5", label: "飞书", name: "发布值班群", kind: "group", last_at: ago(2), preview: "陈敏: 好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。", unread: 11, at_me: true, on: false, send_as: "self", send_media: "none", handler: "agent" },
     { id: "larkx:oc_1", ext: "larkx", chat: "oc_1", label: "飞书", name: "产品周会", kind: "group", last_at: ago(3), preview: "张三: /ai 帮我总结今天的讨论", on: true, handler: "agent", worker: "lark-产品周会" },
-    { id: "larkx:oc_7", ext: "larkx", chat: "oc_7", label: "飞书", name: "数据库值班群", kind: "group", last_at: ago(8), preview: "飞书日历: [日历] 发布复盘", unread: 2, on: false, handler: "agent" },
-    { id: "larkx:oc_2", ext: "larkx", chat: "oc_2", label: "飞书", name: "李四", kind: "dm", last_at: ago(25), preview: "李四: 明天的评审改到下午了吗", unread: 1, on: false, handler: "agent" },
+    { id: "larkx:oc_7", ext: "larkx", chat: "oc_7", label: "飞书", name: "数据库值班群", kind: "group", tags: ["alert"], last_at: ago(5), preview: "值班助手: [告警] 只读副本延迟升至 2.1 秒", unread: 3, on: false, handler: "agent" },
+    { id: "larkx:oc_2", ext: "larkx", chat: "oc_2", label: "飞书", name: "李四", kind: "dm", last_at: ago(1), preview: "李四: 明天的评审改到下午了吗", unread: 1, on: false, handler: "agent" },
     { id: "larkx:oc_8", ext: "larkx", chat: "oc_8", label: "飞书", name: "前端体验优化专项", kind: "group", last_at: ago(34), preview: "林悦: 收件箱手机端和 800px 半屏的改动看下设计图", unread: 3, on: false, handler: "agent" },
     { id: "larkx:oc_9", ext: "larkx", chat: "oc_9", label: "飞书", name: "支付链路压测群", kind: "group", last_at: ago(52), preview: "周涛: P99 降到 28.5ms 了，复合索引很稳", unread: 1, on: false, handler: "agent" },
     { id: "larkx:oc_10", ext: "larkx", chat: "oc_10", label: "飞书", name: "林悦", kind: "dm", last_at: ago(75), preview: "林悦: 暗色模式对比度我都复查完了", on: false, handler: "agent" },
@@ -779,8 +779,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "r19", conv: "larkx:oc_5", at: ago(2), sender_name: "陈敏", avatar: face("#7c3aed", "陈"), text: "好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。" },
   ];
   inboxMsgs["larkx:oc_2"] = [
+    { id: "l-old-1", conv: "larkx:oc_2", at: ago(25 * 60), mine: true, text: "方案文档补了验收标准，评审前可以先看最后一节。" },
+    { id: "l-old-2", conv: "larkx:oc_2", at: ago(25 * 60 - 12), sender_name: "李四", avatar: face("#0f766e", "李"), text: "好，我也把接口测试的结果整理出来。" },
+    { id: "l-old-3", conv: "larkx:oc_2", at: ago(25 * 60 - 20), mine: true, text: "多谢，我会放到评审材料里。" },
     { id: "l1", conv: "larkx:oc_2", at: ago(180), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的方案评审原定上午 10 点，会议室还没约到。" },
-    { id: "l2", conv: "larkx:oc_2", at: ago(25), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
+    { id: "l2", conv: "larkx:oc_2", at: ago(1), sender_name: "李四", avatar: face("#0f766e", "李"), text: "明天的评审改到下午了吗" },
   ];
   inboxMsgs["larkx:oc_bot1"] = [
     { id: "b1", conv: "larkx:oc_bot1", at: ago(14), sender_name: "会议纪要助手", text: "[卡片] 周会纪要已生成", view: { kind: "card", title: "周会纪要已生成", tone: "blue", nodes: [{ kind: "markdown", text: "**产品周会** 的纪要已生成，共 3 项待办。" }, { kind: "actions", children: [{ kind: "button", text: "查看纪要", url: "https://example.com/minutes", tone: "primary" }] }] } },
@@ -806,6 +809,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     {"id": "d7", "conv": "larkx:oc_7", "at": ago(20), "sender_name": "", "mine": true, "text": "/ai 帮我总结一下这次告警"},
     { id: "out:o7", conv: "larkx:oc_7", at: ago(18), mine: true, ref: "o7", text: "这次告警是连接池耗尽，22:40 扩容后已恢复，错误率回到 0.08%。\n\n🤖 AI 代答，仅供参考 · Claude Code · Opus 5.5 · 41秒" },
     {"id": "d9", "conv": "larkx:oc_7", "at": ago(8), "sender_name": "飞书日历", "mine": false, "text": "[日历] 发布复盘 · 11-27 15:00", "view": {"kind": "calendar", "title": "发布复盘", "start": "2026-11-27T15:00:00+08:00", "end": "2026-11-27T15:30:00+08:00", "all_day": false, "url": "", "nodes": [{"kind": "note", "text": "线上会议"}]}},
+    { id: "d10", conv: "larkx:oc_7", at: ago(5), sender_name: "值班助手", text: "[告警] 只读副本延迟升至 2.1 秒" },
   ];
 
 
@@ -983,7 +987,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const tag = (++seq).toString(16).padStart(6, "0");
       return json({ path: `/home/alex/.collie/uploads/20261127/${tag}-${name}`, name, size });
     }
-    if (p === "/api/inbox") return json({ convs: inboxConvs.map(demoConv), trigger: extData.trigger || "/ai", read_back: {}, channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
+    if (p === "/api/inbox") {
+      const channelSync = Object.fromEntries(extData.extensions.filter(({ manifest }) => ["larkx", "wechat"].includes(manifest.id))
+        .map(({ manifest, setting }) => {
+          const machine = extData.machines.find(({ id }) => id === setting.machine)?.name;
+          return [manifest.id, setting.enabled ? { state: "healthy", checked_at: ago(manifest.id === "wechat" ? 2 : 0), machine }
+            : { state: "off" }];
+        }));
+      const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
+      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, channel_sync: channelSync,
+        channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
+    }
     if (p.startsWith("/api/inbox/channel/github/")) {
       if (p.endsWith("/sync")) { gh.at = ago(0); return json(ghView()); }
       const it = ghItems.find((item) => item.id === body.id && body.login === gh.login);

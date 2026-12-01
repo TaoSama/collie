@@ -429,6 +429,8 @@
   function inboxPlace(r, channel, sub) {
     const chs = channels(r);
     if (channel === AI_ON) return { chs, on: true, sub: "" };
+    const messages = window.collieWorkbenchMessages;
+    if (messages && channel === messages.channel) return { chs, all: true, sub: messages.filterFor(sub)[0] };
     const ch = chs.find((x) => x.id === channel) || chs[0];
     const s = ch && SUBS.find(([k, , , , mixed]) => k === (sub || "") && (!mixed || ch.mixed));
     return { chs, ch, sub: s ? s[0] : "" };
@@ -436,6 +438,7 @@
   function inboxShown(r, channel, sub, query = "", matches) {
     const p = inboxPlace(r, channel, sub);
     let list = p.on ? listed(r).filter((c) => c.on)
+      : p.all ? window.collieWorkbenchMessages.show(listed(r), p.sub)
       : (p.ch ? p.ch.convs.filter(SUBS.find(([k]) => k === p.sub)[2]) : []);
     const q = String(query || "").trim().toLowerCase();
     if (q) {
@@ -518,6 +521,8 @@
       const line = c.ext === "larkx" ? collieInboxMessage.legacyPreview(c.preview) : c.preview || "";
       const preview = c.kind === "dm" && line.startsWith(name + ": ") ? line.slice(name.length + 2) : line;
       const pinLabel = c.pinned ? "取消置顶" : "置顶";
+      const mention = atMe(c) ? `<span class="inbox-at">${p.all ? "@我" : "[有人@我]"}</span>` : "";
+      const alarm = p.all && window.collieWorkbenchMessages.alert(c) ? '<span class="wb-messages-alert">告警</span>' : "";
       return `<li class="inbox-item">
         <div class="inbox-swipe pin" aria-hidden="true">${ico("pin")}<span>${pinLabel}</span></div>
         ${n ? `<div class="inbox-swipe read" aria-hidden="true">${ico("check")}<span>标为已读</span></div>` : ""}
@@ -528,7 +533,7 @@
               <button type="button" class="row-act pin-act${c.pinned ? " on" : ""}" data-inbox-row-act="pin" aria-label="${pinLabel}" aria-pressed="${!!c.pinned}" title="${pinLabel}">${ico("pin")}</button>
               ${n ? `<button type="button" class="row-act" data-inbox-row-act="read" aria-label="标为已读" title="标为已读">${ico("check")}</button>` : ""}
             </span></div>
-            <div class="inbox-l2"><span class="inbox-prev">${atMe(c) ? `<span class="inbox-at">[有人@我]</span>` : ""}${hi(preview, q)}</span>${inboxUnreadBadge(n, c.muted)}</div>
+            <div class="inbox-l2"><span class="inbox-prev">${mention}${alarm}${hi(preview, q)}</span>${inboxUnreadBadge(n, c.muted)}</div>
             ${c.on ? outLine(c.out) : ""}
           </div>
         </div>
@@ -536,6 +541,7 @@
     };
     if (shown.length) return shown.map(row).join("");
     if (q) return `<li class="empty-row inbox-empty-q"><div>没有匹配「${esc(q)}」的会话</div><button type="button" class="btn small ghost" data-inbox-search-clear>清空搜索</button></li>`;
+    if (p.all) return `<li class="empty-row">${window.collieWorkbenchMessages.filterFor(p.sub)[3]}</li>`;
     return `<li class="empty-row">${p.sub === "pinned" ? "还没有置顶会话" : p.sub ? "都读过了" : "没有会话"}</li>`;
   }
 
@@ -547,8 +553,8 @@
     const query = String(opts.query || "");
     const helpOpen = !!opts.helpOpen;
     const introText = inboxIntro(r);
-    if (!convs.length && !r?.channels?.github) return `<p class="panel-intro">${introText}</p><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div>`;
     const p = inboxPlace(r, channel, sub);
+    if (!convs.length && !r?.channels?.github && !p.all) return `<p class="panel-intro">${introText}</p><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div>`;
     if (!convs.length && !p.on) return `<div class="inbox-split">${channelsHTML(p, r, helpOpen)}<div class="inbox-col"><div class="card"><div class="empty-row with-ico">${ico("inbox")}<div>还没有会话。先在 <a href="#/auto" data-auto-tab="hooks">接入</a> 打开一个扩展并登录</div></div></div></div></div>`;
     const shown = inboxShown(r, channel, sub, query, opts.matches);
     const unreadHere = shown.some((c) => c.unread > 0);
@@ -559,7 +565,7 @@
     const issueBanner = issue ? `<div class="conv-banner warn inbox-channel-banner" role="status"><span>${esc(chLabel)}${esc(issue.label)}，消息已停止同步</span><a href="#/auto/hooks/ext/${encodeURIComponent(p.ch.id)}">${issue.login ? "去登录" : "查看接入"}</a></div>` : "";
     const filters = inboxFiltersHTML(p);
     const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
-    const head = filters
+    const head = p.all ? "" : filters
       ? `<div class="inbox-filter-rail" data-inbox-filters="${esc(p.ch.id)}">${arrow(-1, "chevron-left", "向左滚动筛选")}${filters}${arrow(1, "chevron-right", "向右滚动筛选")}</div>`
       : `<div class="inbox-head"><span class="inbox-head-t">${esc(chLabel)}<span class="muted">${shown.length}</span></span></div>`;
     const search = `<div class="inbox-search">
@@ -606,6 +612,7 @@
   function convHTML(d, trigger, opts = {}) {
     if (!d) return `<div class="card conv-card"><div class="empty-row">正在读取…</div></div>`;
     const c = d.conv, msgs = d.msgs || [], outs = d.outbox || {};
+    const messageAlert = opts.workbench && window.collieWorkbenchMessages.alert(c);
     const chName = c.label || (c.ext === "wechat" ? "微信" : "飞书");
     const lark = c.ext === "larkx" ? d.lark : null;
     const { topicRoot, topicMsgs, topicFilter = "all", larkReply, larkPublish } = opts;
@@ -783,7 +790,7 @@
           <div class="cbar conv-cbar">
             ${attachBtn}
             <span class="spacer"></span>
-            <button type="button" class="btn primary small conv-act-btn" data-conv-send-collie>${ico("bot")}<span>发给 Collie</span></button>
+            <button type="button" class="btn primary small conv-act-btn" data-conv-send-collie${messageAlert ? " data-wb-inbox-watch" : ""}>${ico("bot")}<span>${messageAlert ? "交给 Collie 盯着" : "发给 Collie"}</span></button>
           </div>
           <input type="file" multiple hidden>
         </div>`;
@@ -802,6 +809,7 @@
         </div>
         <div class="conv-head-acts">
           ${topicRoot ? collieInboxLark.subscribeButton(topicRoot, true) : ""}
+          ${opts.workbench && !topicRoot && (c.unread > 0 || unreadCount > 0) ? `<button type="button" class="btn small ghost" data-wb-inbox-done>${messageAlert ? "标为已看" : "不用回"}</button>` : ""}
           <div class="conv-ai-pill" title="处理这个会话：打开后自动响应 ${esc(trigger || "/ai")}">
             <span class="conv-ai-lab">AI</span>
             <button type="button" class="switch" role="switch" aria-checked="${!!c.on}" aria-label="处理这个会话" data-conv-on></button>
@@ -862,5 +870,12 @@
   // A small logo beside an extension's name, once its list has been read.
   function logo(id) { const u = icons[id]; return u ? `<img class="src-logo" src="${esc(u)}" alt="">` : ""; }
 
-  window.collieExt = { usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }), hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace, convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf };
+  window.collieExt = {
+    usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help) => ({ nav: channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }),
+    hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
+    get workbenchChannel() { return window.collieWorkbenchMessages.channel; },
+    workbenchMessagesHTML: (r, filter) => window.collieWorkbenchMessages.header(r, filter, listed(r), { esc, when, shortTime }),
+    workbenchAlert: (conv) => !!conv && window.collieWorkbenchMessages.alert(conv),
+    convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf,
+  };
 })();
