@@ -3418,6 +3418,16 @@ select.picked { display: none; }
   .view .hs-chev { width: 14px; height: 14px; }
   .view .hs-panel { max-width: 100%; }
 }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse),
+       (min-width: 761px) and (max-width: 1000px) and (min-height: 501px) and (pointer: coarse) {
+  #v-collie { --chat-gutter: 16px; }
+  #v-collie > .d-head, #super-composer {
+    padding-inline: calc(var(--chat-gutter) + var(--view-safe-left, 0px))
+                    calc(var(--chat-gutter) + var(--view-safe-right, 0px));
+  }
+  #v-collie :is(.crew, #super-thread) { padding-inline: var(--chat-gutter); }
+  #collie-hdr-slots .hs-trigger { margin-inline: 0; padding-inline: 0; }
+}
 @media (max-width: 410px) {
   .hs-mobile { font-size: var(--fs-tiny); gap: 4px; }
 }
