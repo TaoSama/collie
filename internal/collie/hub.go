@@ -483,6 +483,8 @@ func (s *Server) hubRoutes(mux *http.ServeMux) {
 	api("GET "+diskScanPath, s.getDiskScan)
 	api("POST "+diskScanPath, s.startDiskScan)
 	api("GET /api/history", s.listHistory)
+	api("GET "+sessionLifecyclePath, s.listLifecycle)
+	api("GET "+sessionLifecyclePath+"/{id}", s.getLifecycle)
 	api("POST /api/history/{id}/delete", s.deleteHistory)
 	api("GET /api/marks", s.listMarks)
 	api("POST /api/marks", s.setMark)
@@ -682,12 +684,13 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	m := &Machine{
 		ID: d.ID, Name: d.Name, OS: r.Header.Get("X-Collie-OS"), Home: r.Header.Get("X-Collie-Home"),
 		Bin: r.Header.Get("X-Collie-Bin"), Version: r.Header.Get("X-Collie-Version"), Agents: parseAgentsHeader(r.Header.Get("X-Collie-Agents")), Online: true, Since: time.Now(),
-		conn:        &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
-		ext:         streamDialer(open, nodeStreamExt),
-		snap:        &listSnap{},
-		diagnostics: r.Header.Get(nodeDiagnosticsHeader) == "1",
-		diskScan:    r.Header.Get(nodeDiskScanHeader) == "1",
-		wbPrivate:   r.Header.Get(nodeWBPrivateHeader) == "1",
+		conn:           &herdrConn{dial: streamDialer(open, nodeStreamHerdr)},
+		ext:            streamDialer(open, nodeStreamExt),
+		snap:           &listSnap{},
+		diagnostics:    r.Header.Get(nodeDiagnosticsHeader) == "1",
+		diskScan:       r.Header.Get(nodeDiskScanHeader) == "1",
+		wbPrivate:      r.Header.Get(nodeWBPrivateHeader) == "1",
+		nativeArchives: r.Header.Get(nodeNativeArchivesHeader) == "1",
 		client: &http.Client{Transport: &http.Transport{
 			DialContext:         func(ctx context.Context, _, _ string) (net.Conn, error) { return httpDial(ctx) },
 			MaxIdleConnsPerHost: 8, IdleConnTimeout: 60 * time.Second, ResponseHeaderTimeout: 0,

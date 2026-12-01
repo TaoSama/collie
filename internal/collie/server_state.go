@@ -182,7 +182,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		ch = c
 	}
 	workerSummary := r.URL.Query().Get("workers") == "summary"
-	var lastState, lastSuper []byte
+	var lastState, lastSuper, lastLifecycle []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
 	tick := time.NewTicker(1 * time.Second)
@@ -196,6 +196,9 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 			if _, err := sse.sendChangedJSON("super", s.superState(r.Context()).wireView(workerSummary), &lastSuper); err != nil {
 				return
 			}
+		}
+		if _, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle); err != nil {
+			return
 		}
 		if _, err := sse.sendChangedJSON("state", s.state(r.Context()), &lastState); err != nil {
 			return

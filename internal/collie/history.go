@@ -17,18 +17,19 @@ import (
 // so they can be read and continued later.
 
 type Ended struct {
-	ID        string    `json:"id"`
-	Kind      string    `json:"kind"` // claude | codex | agy
-	Machine   string    `json:"machine,omitempty"`
-	Cwd       string    `json:"cwd"`
-	Title     string    `json:"title,omitempty"`
-	Name      string    `json:"name,omitempty"`
-	IsRouter  *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
-	Session   string    `json:"session"`
-	Ended     time.Time `json:"ended"`
-	HumanAt   time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
-	Scheduled bool      `json:"scheduled,omitempty"`
-	Pinned    bool      `json:"pinned,omitempty"`
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"` // claude | codex | agy
+	Machine     string    `json:"machine,omitempty"`
+	Cwd         string    `json:"cwd"`
+	Title       string    `json:"title,omitempty"`
+	Name        string    `json:"name,omitempty"`
+	IsRouter    *bool     `json:"is_router,omitempty"` // nil for records written before roles were stored
+	Session     string    `json:"session"`
+	Ended       time.Time `json:"ended"`
+	HumanAt     time.Time `json:"human_at,omitzero"` // the human's last message in it, else its start
+	Scheduled   bool      `json:"scheduled,omitempty"`
+	Pinned      bool      `json:"pinned,omitempty"`
+	WorkerOwned bool      `json:"-"`
 }
 
 const maxEnded = 40
@@ -67,6 +68,7 @@ func (s *Server) saveHistory() {
 }
 
 func (s *Server) remember(e *Ended) {
+	s.recordStopped(e)
 	history.Lock()
 	defer history.Unlock()
 	s.loadHistory()
@@ -184,7 +186,17 @@ func (s *Server) watchEndings(ctx context.Context) {
 			if kind == "antigravity" {
 				kind = "agy"
 			}
-			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt}}
+			if p := prev[a.PaneID]; p == nil || p.Session != a.Session {
+				s.recordSessionRunning(kind, a.Machine, a.Session)
+			}
+			owned := false
+			if s.sup != nil {
+				s.sup.mu.Lock()
+				w := s.sup.st.Workers[a.Name]
+				owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
+				s.sup.mu.Unlock()
+			}
+			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerOwned: owned}}
 			s.forgetSession(kind, a.Machine, a.Session)
 		}
 		for id, p := range prev {

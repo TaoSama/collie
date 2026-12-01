@@ -43,14 +43,18 @@ type Server struct {
 	diskScanRuns    sync.Map    // machine ID → active hub request
 	diskScanRunning atomic.Bool // this machine's filesystem walker
 
-	models   modelCache
-	aliases  aliasBook   // hub only: launcher aliases each computer has
-	sysmon   *sysMonitor // this computer's load and tokens; nil in tests
-	wakes    paneWake    // streams to nudge when input reaches a pane
-	screens  screenMetaCache
-	resizer  paneResizer  // temporary PTY resizes for narrow screen-mode viewers
-	direct   directTokens // node only: tokens for a browser on this computer
-	previews previewStore
+	models           modelCache
+	aliases          aliasBook   // hub only: launcher aliases each computer has
+	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
+	wakes            paneWake    // streams to nudge when input reaches a pane
+	screens          screenMetaCache
+	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
+	direct           directTokens // node only: tokens for a browser on this computer
+	previews         previewStore
+	marks            sessionMarks
+	lifecycleVersion atomic.Uint64
+	nativeInventory  nativeArchiveInventory
+	nativeIndex      nativeArchiveIndex
 
 	signupAvatars signupAvatarStore
 
@@ -165,6 +169,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
+	mux.HandleFunc("GET "+nativeArchivePath, s.nodeNativeArchives)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	return mux

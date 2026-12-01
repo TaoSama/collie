@@ -1,7 +1,10 @@
 package collie
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"maps"
 	"net/http"
@@ -10,10 +13,8 @@ import (
 	"time"
 )
 
-// Marks are what the hub keeps about a session for you, whichever computer
-// it is on: marked unread, archived in Collie, and the name you gave it.
-// The page keys them by computer, agent and session.
-
+// Marks store unread, title and pin preferences. Local archive state lives
+// in the lifecycle table and is projected onto older marks clients.
 type sessionArchive struct {
 	Name    string `json:"name,omitempty"`
 	Cwd     string `json:"cwd,omitempty"`
@@ -34,42 +35,63 @@ func (m *sessionMark) empty() bool {
 	return !m.Unread && !m.Archived && !m.CollieArchived && !m.Pinned && m.Title == ""
 }
 
-// Keep all archived sessions so they can be restored. Other marks age out.
 const maxMarks = 2000
 
-var marks = struct {
+type sessionMarks struct {
 	sync.Mutex
 	m      map[string]*sessionMark
 	loaded bool
-}{}
-
-func (s *Server) loadMarksLocked() {
-	if marks.loaded {
-		return
-	}
-	marks.loaded, marks.m = true, map[string]*sessionMark{}
-	var raw string
-	if s.sup != nil && s.sup.db.QueryRow(`SELECT v FROM kv WHERE k='session_marks'`).Scan(&raw) == nil {
-		if err := json.Unmarshal([]byte(raw), &marks.m); err != nil {
-			log.Printf("read session marks: %v", err)
-			marks.m = map[string]*sessionMark{}
-		}
-	}
 }
 
-func (s *Server) saveMarks(next map[string]*sessionMark) error {
+func (s *Server) loadMarksLocked(ctx context.Context) error {
+	marks := &s.marks
+	if marks.loaded {
+		return nil
+	}
+	next := map[string]*sessionMark{}
+	if s.sup != nil {
+		var raw string
+		err := s.sup.db.QueryRowContext(ctx, `SELECT v FROM kv WHERE k='session_marks'`).Scan(&raw)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if err == nil {
+			if err := json.Unmarshal([]byte(raw), &next); err != nil {
+				return err
+			}
+		}
+	}
+	if next == nil {
+		next = map[string]*sessionMark{}
+	}
+	for key, m := range next {
+		if m == nil {
+			delete(next, key)
+			continue
+		}
+		m.Archived, m.CollieArchived, m.Archive = false, false, nil
+		if m.empty() {
+			delete(next, key)
+		}
+	}
+	marks.loaded, marks.m = true, next
+	return nil
+}
+
+var errArchiveVersion = errors.New("归档状态已变化，请刷新后重试")
+
+func (s *Server) saveMarks(ctx context.Context, next map[string]*sessionMark, key string,
+	archived *bool, info *sessionArchive, expected *int64) error {
 	if len(next) > maxMarks {
 		keys := make([]string, 0, len(next))
 		for key, mark := range next {
-			if !mark.CollieArchived && !mark.Archived && !mark.Pinned {
+			if !mark.Pinned && !mark.CollieArchived && !mark.Archived {
 				keys = append(keys, key)
 			}
 		}
-		if len(keys) > maxMarks {
-			sort.Slice(keys, func(i, j int) bool { return next[keys[i]].At.Before(next[keys[j]].At) })
-			for _, key := range keys[:len(keys)-maxMarks] {
-				delete(next, key)
-			}
+		sort.Slice(keys, func(i, j int) bool { return next[keys[i]].At.Before(next[keys[j]].At) })
+		for _, key := range keys[:max(0, len(keys)-maxMarks)] {
+			delete(next, key)
 		}
 	}
 	if s.sup == nil {
@@ -79,29 +101,104 @@ func (s *Server) saveMarks(next map[string]*sessionMark) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.sup.db.Exec(`INSERT INTO kv(k,v) VALUES('session_marks',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
-	return err
+	if archived == nil {
+		_, err = s.sup.db.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('session_marks',?)
+			ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b))
+		return err
+	}
+	tx, err := s.sup.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if expected != nil {
+		var version int64
+		err := tx.QueryRowContext(ctx, `SELECT version FROM session_lifecycle WHERE key=?`, key).Scan(&version)
+		if errors.Is(err, sql.ErrNoRows) || err == nil && version != *expected {
+			return errArchiveVersion
+		}
+		if err != nil {
+			return err
+		}
+	}
+	var at int64
+	if *archived {
+		at = time.Now().UnixMilli()
+	}
+	if err := writeLocalArchive(ctx, tx, key, info, at); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO kv(k,v) VALUES('session_marks',?)
+		ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(b)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
-// listMarks: GET /api/marks.
+func (s *Server) marksView(ctx context.Context) (map[string]*sessionMark, error) {
+	next := maps.Clone(s.marks.m)
+	if s.sup == nil {
+		return next, nil
+	}
+	rows, err := s.sup.db.QueryContext(ctx, `SELECT key,title,cwd,surface,archived FROM session_lifecycle WHERE archived>0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var key string
+		var info sessionArchive
+		var at int64
+		if err := rows.Scan(&key, &info.Name, &info.Cwd, &info.Surface, &at); err != nil {
+			return nil, err
+		}
+		var mark sessionMark
+		if existing := next[key]; existing != nil {
+			mark = *existing
+		}
+		mark.CollieArchived, mark.Archive = true, &info
+		if t := time.UnixMilli(at); t.After(mark.At) {
+			mark.At = t
+		}
+		next[key] = &mark
+	}
+	return next, rows.Err()
+}
+
+func (s *Server) respondMarks(w http.ResponseWriter, r *http.Request) {
+	out, err := s.marksView(r.Context())
+	if err != nil {
+		writeLifecycleError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"marks": out})
+}
+
 func (s *Server) listMarks(w http.ResponseWriter, r *http.Request) {
-	marks.Lock()
-	defer marks.Unlock()
-	s.loadMarksLocked()
-	writeJSON(w, 200, map[string]any{"marks": marks.m})
+	s.marks.Lock()
+	defer s.marks.Unlock()
+	if err := s.loadMarksLocked(r.Context()); err != nil {
+		writeLifecycleError(w, err)
+		return
+	}
+	s.respondMarks(w, r)
 }
 
-// setMark: POST /api/marks {key, unread?, collie_archived?, title?}; what is left
-// out stays as it was.
+func writeMarksSaveError(w http.ResponseWriter, err error) {
+	log.Printf("save session marks: %v", err)
+	writeJSON(w, 500, map[string]any{"error": "Collie 没能保存这次更改，请重试"})
+}
+
 func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Key            string          `json:"key"`
-		Unread         *bool           `json:"unread"`
-		Archived       *bool           `json:"archived"`
-		CollieArchived *bool           `json:"collie_archived"`
-		Archive        *sessionArchive `json:"archive"`
-		Pinned         *bool           `json:"pinned"`
-		Title          *string         `json:"title"`
+		Key             string          `json:"key"`
+		Unread          *bool           `json:"unread"`
+		Archived        *bool           `json:"archived"`
+		CollieArchived  *bool           `json:"collie_archived"`
+		Archive         *sessionArchive `json:"archive"`
+		ExpectedVersion *int64          `json:"expected_version"`
+		Pinned          *bool           `json:"pinned"`
+		Title           *string         `json:"title"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -110,47 +207,63 @@ func (s *Server) setMark(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "缺少 key"})
 		return
 	}
-	marks.Lock()
-	defer marks.Unlock()
-	s.loadMarksLocked()
-	var m sessionMark
-	if old := marks.m[body.Key]; old != nil {
-		m = *old
+	archiveChange := body.CollieArchived
+	if archiveChange == nil {
+		archiveChange = body.Archived
 	}
-	if body.Unread != nil {
-		m.Unread = *body.Unread
-	}
-	if body.Archived != nil {
-		m.Archived = *body.Archived
-	}
-	if body.CollieArchived != nil {
-		m.CollieArchived = *body.CollieArchived
-		m.Archived = false
-		if body.Archive != nil {
-			m.Archive = body.Archive
-		}
-		if !m.CollieArchived {
-			m.Archive = nil
+	if archiveChange != nil {
+		if _, _, _, ok := splitSessionKey(body.Key); !ok {
+			writeJSON(w, 400, map[string]any{"error": "无法识别这个会话"})
+			return
 		}
 	}
-	if body.Pinned != nil {
-		m.Pinned = *body.Pinned
-	}
-	if body.Title != nil {
-		m.Title = *body.Title
-	}
-	m.At = time.Now()
-	next := maps.Clone(marks.m)
-	if m.empty() {
-		delete(next, body.Key)
-	} else {
-		next[body.Key] = &m
-	}
-	if err := s.saveMarks(next); err != nil {
-		log.Printf("save session marks: %v", err)
-		writeJSON(w, 500, map[string]any{"error": "Collie 没能保存这次更改，请重试"})
+	s.marks.Lock()
+	defer s.marks.Unlock()
+	if err := s.loadMarksLocked(r.Context()); err != nil {
+		writeMarksSaveError(w, err)
 		return
 	}
-	marks.m = next
-	writeJSON(w, 200, map[string]any{"marks": marks.m})
+	var mark sessionMark
+	if old := s.marks.m[body.Key]; old != nil {
+		mark = *old
+	}
+	if body.Unread != nil {
+		mark.Unread = *body.Unread
+	}
+	if body.Pinned != nil {
+		mark.Pinned = *body.Pinned
+	}
+	if body.Title != nil {
+		mark.Title = *body.Title
+	}
+	if s.sup == nil {
+		if body.Archived != nil {
+			mark.Archived = *body.Archived
+		}
+		if body.CollieArchived != nil {
+			mark.CollieArchived, mark.Archived = *body.CollieArchived, false
+			mark.Archive = body.Archive
+		}
+	}
+	mark.At = time.Now()
+	next := maps.Clone(s.marks.m)
+	if mark.empty() {
+		delete(next, body.Key)
+	} else {
+		next[body.Key] = &mark
+	}
+	if err := s.saveMarks(r.Context(), next, body.Key, archiveChange, body.Archive, body.ExpectedVersion); err != nil {
+		if errors.Is(err, errArchiveVersion) {
+			writeJSON(w, 409, map[string]string{"error": err.Error()})
+		} else {
+			log.Printf("save session marks: %v", err)
+			writeJSON(w, 500, map[string]string{"error": "Collie 没能保存这次更改，请重试"})
+		}
+		return
+	}
+	s.marks.m = next
+	if archiveChange != nil {
+		s.lifecycleVersion.Add(1)
+	}
+	s.respondMarks(w, r)
 }

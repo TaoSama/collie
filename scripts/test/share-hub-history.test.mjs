@@ -34,9 +34,10 @@ test("opening remote hub history routes both hub-local and node transcripts via 
   vm.runInContext([
     section("  const tagged =", "  async function api("),
     section("  async function fromHubs(", "  // ───────────────────────────── ended sessions"),
+    section("  let hist = [];", "  async function loadLifecycleDetails("),
     section("  async function openHist(", "  const RESUME"),
     `globalThis.tagIds = tagIds;
-     let hist, view = "ext", extCur;
+     let view = "ext", extCur;
      globalThis.open = async (id) => {
        hist = (await fromHubs("/api/history", "hist")).flat();
        extCur = "h:" + id + "!other";

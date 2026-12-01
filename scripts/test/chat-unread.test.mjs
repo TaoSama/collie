@@ -203,7 +203,7 @@ test("incoming SSE snapshots stay pinned and only changed read receipts redraw",
   const ctx = context({
     EventSource, document: { hidden: false }, view: "collie", viewScroller: () => sc,
     activeCollieRestore: null, liveEv: null, readOpenPending: false, readSending: false,
-    rows, normSup: (data) => data, applyWorkbench() {}, notifyPending() {}, renderSide() {},
+    rows, normSup: (data) => data, applyWorkbench() {}, notifyPending() {}, renderSide() {}, lifecycleChanged() {},
     pendingSays: [], targetNow: () => ({}), target: null, modelNow: () => ({}),
     toast: (msg) => assert.fail(msg),
     paint(rowCount, unreadCount, stage, bottom) {

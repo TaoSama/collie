@@ -266,14 +266,6 @@ done
 }
 
 func TestMarksPinnedSetAndClear(t *testing.T) {
-	marks.Lock()
-	marks.m, marks.loaded = nil, false
-	marks.Unlock()
-	t.Cleanup(func() {
-		marks.Lock()
-		marks.m, marks.loaded = nil, false
-		marks.Unlock()
-	})
 	s := &Server{}
 	post := func(body string) map[string]*sessionMark {
 		w := httptest.NewRecorder()

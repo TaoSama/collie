@@ -37,6 +37,7 @@ function createSidebarFixture(initialStore = {}) {
     groupsCode,
     sideGroupsCode,
     "function readOnOpen() {}",
+    "function loadVisibleLifecycle() {}",
     "function sideRows() { return mockRows; }",
     renderCode,
     clickCode,

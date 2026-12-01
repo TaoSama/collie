@@ -41,9 +41,6 @@ func TestClaudeRenameAppendsCustomTitle(t *testing.T) {
 }
 
 func TestMarksSetAndClear(t *testing.T) {
-	marks.Lock()
-	marks.m, marks.loaded = nil, false
-	marks.Unlock()
 	s := &Server{}
 	post := func(body string) map[string]*sessionMark {
 		w := httptest.NewRecorder()
@@ -117,13 +114,6 @@ func TestAgyAnnotateSaysWhenTheAppCannotLoadIt(t *testing.T) {
 }
 
 func TestCollieArchivePersistsAndCanBeCleared(t *testing.T) {
-	resetMarks := func() {
-		marks.Lock()
-		defer marks.Unlock()
-		marks.m, marks.loaded = nil, false
-	}
-	resetMarks()
-	t.Cleanup(resetMarks)
 	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -149,9 +139,9 @@ func TestCollieArchivePersistsAndCanBeCleared(t *testing.T) {
 	}
 	reload := func() map[string]*sessionMark {
 		t.Helper()
-		resetMarks()
 		w := httptest.NewRecorder()
-		s.listMarks(w, httptest.NewRequest("GET", "/api/marks", nil))
+		reader := &Server{sup: &Super{db: db}}
+		reader.listMarks(w, httptest.NewRequest("GET", "/api/marks", nil))
 		var response struct{ Marks map[string]*sessionMark }
 		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
 			t.Fatal(err)

@@ -562,9 +562,12 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 		}
 		root := s.codexHome()
 		for _, ext := range []string{".jsonl", ".jsonl" + codexZstSuffix} {
-			if m, _ := filepath.Glob(filepath.Join(root, "sessions", "*", "*", "*", "rollout-*-"+value+ext)); len(m) > 0 {
-				if p := codexRollout(strings.TrimSuffix(m[len(m)-1], codexZstSuffix)); p != "" {
-					return p, "codex"
+			for _, dir := range []string{filepath.Join(root, "sessions", "*", "*", "*"), filepath.Join(root, "archived_sessions")} {
+				pattern := filepath.Join(dir, "rollout-*-"+value+ext)
+				if m, _ := filepath.Glob(pattern); len(m) > 0 {
+					if p := codexRollout(strings.TrimSuffix(m[len(m)-1], codexZstSuffix)); p != "" {
+						return p, "codex"
+					}
 				}
 			}
 		}
