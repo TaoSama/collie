@@ -133,6 +133,15 @@
     { name: "fix-flaky-test", kind: "codex", cwd: "/home/alex/code/shop-api", task: "找出 TestOrdersPagination 偶发失败的原因并修好", thread: "chat:main", pane_id: "w5:p1", workspace_id: "w5", machine: "", created_by: "collie", created_at: ago(14), status: "working", run: ["gpt-6.1-sol", "medium"], alias: "cx" },
     { name: "release-notes", kind: "claude", cwd: "/Users/alex/code/shop-web", task: "根据 v1.3..main 的提交写 v1.4 发布说明", thread: "chat:main", pane_id: "w6:p1@macbook", workspace_id: "w6@macbook", machine: "macbook", created_by: "collie", created_at: ago(14), status: "done", last_report: "CHANGELOG 已更新：6 条改动，2 条需要注意的升级事项。", report_at: ago(6), run: ["sonnet", "low"] },
   ];
+  const endedWorker = { ...workers[0], name: "verify-pagination", task: "补齐订单分页回归用例，核对空页边界", status: "gone", ended: true, pane_id: "", session: "s3", created_at: ago(60 * 23) };
+  workers.push(endedWorker);
+  const pagination = agents.find((a) => a.name === "fix-flaky-test");
+  const release = agents.find((a) => a.name === "release-notes");
+  pagination.status = release.status = "idle";
+  pagination.topic = "修复订单分页";
+  workers[0].status = "retrying";
+  workers[0].task = "找出订单分页用例 TestOrdersPagination 偶发失败的原因并修好";
+  workers[1].status = "error";
   let seq = 100;
   const dismissed = new Set();
   const entry = (role, text, o = {}) => ({ id: "e" + (++seq), role, thread: "chat:main", text, at: o.at || new Date().toISOString(), ...o });
@@ -322,10 +331,11 @@
     { id: "cx-7", kind: "codex", pid: 0, cwd: "/Users/alex/code/shop-web", app: "Codex 桌面版", surface: "desktop", started: ago(300), session: "s7", title: "检查结算页的无障碍问题", updated: ago(70), machine: "macbook", status: "idle", can_send: true, live: true, scheduled: true },
   ];
   const history = [
-    { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: "codex-3", session: "s3", ended: ago(60 * 20), topic: "升级 Go 到 1.25" },
+    { id: "h1", kind: "codex", cwd: "/home/alex/code/shop-api", name: endedWorker.name, session: "s3", ended: ago(60 * 20), title: "补齐订单分页回归用例" },
     { id: "h2", kind: "claude", cwd: "/Users/alex/code/shop-web", name: "claude-4", session: "s4", ended: ago(60 * 30), topic: "图片懒加载", machine: "macbook" },
   ];
   const extChats = {
+    "h:h1": [{ kind: "user", text: endedWorker.task }, { kind: "assistant", text: "已补齐订单分页的边界用例，回归通过。" }],
     x1: [{ kind: "user", text: "根据这周的 commit 帮我写周报，分成已完成、进行中、下周计划。" }, { kind: "assistant", text: "**已完成**\n- 订单列表分页修复\n- 迁移脚本整理（41 → 33）\n\n**进行中**\n- 首页暗色模式\n\n**下周计划**\n- v1.4 发布" }],
     "cx-7": [{ kind: "user", text: "检查结算页有哪些无障碍问题。" }, { kind: "assistant", text: "找到 4 处：两个按钮缺少可读名称，金额颜色对比度不够，错误提示没有关联到输入框。" }],
     "cd-2": [{ kind: "user", text: "购物车的状态现在分散在三个 context 里，合并成一个 store。" }, { kind: "assistant", text: "合并完成，三个 context 换成了一个 `useCart` store，组件改动 9 处，测试全部通过。" }],

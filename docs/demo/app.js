@@ -87,7 +87,7 @@
   const KIND_LABEL = { claude: "claude", codex: "codex", agy: "antigravity", antigravity: "antigravity" };
   const STATUS_LABEL = {
     idle: "空闲", working: "工作中", compacting: "正在压缩上下文", waiting: "在等后台任务", blocked: "等你确认", done: "已完成", unknown: "运行中", shell: "终端",
-    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败",
+    asleep: "休眠中", starting: "启动中", gone: "已退出", failed: "启动失败", retrying: "重试中", error: "运行出错",
   };
   const ROUTER = "collie";
   const isLocalRouter = (a) => a.is_router && !a.hub;
@@ -830,7 +830,8 @@
   const paneOf = (name) => name === ROUTER ? routerPane() : state.agents.find((a) => a.name === name)?.pane_id;
   // A worker's status as the sidebar shows it (which knows when it waits on
   // background work), else as Collie last saw it.
-  const workerStatus = (w) => (!w.ended && state.agents.find((a) => a.name === w.name)?.status) || w.status;
+  const recoveryStatus = (s) => s === "retrying" || s === "error";
+  const workerStatus = (w) => recoveryStatus(w.status) ? w.status : (!w.ended && state.agents.find((a) => a.name === w.name)?.status) || w.status;
   const workerBusy = (w) => !w.ended && ["working", "compacting", "starting", "waiting"].includes(workerStatus(w));
   const find = (id) => state.agents.find((a) => a.pane_id === id) || state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
@@ -879,8 +880,11 @@
       : v.is_agent ? `${named}${KIND_LABEL[v.kind] || v.kind} · ${where}${base(tilde(v.cwd))}` : where + tilde(v.cwd);
     const name = v.is_agent ? title(v) : termName(v);
     const owned = isCollieOwned(v) && !isLocalRouter(v);
-    const dot = `<span class="dot ${esc(v.status)}" title="${esc(STATUS_LABEL[v.status] || v.status)}"></span>`;
-    return { name, sub, glyph: glyph(v), owned, dot, scheduled: v.scheduled };
+    const worker = !v.hub && sup.workers.find((w) => !w.ended && w.pane_id === v.pane_id);
+    const status = worker && recoveryStatus(worker.status) ? worker.status : v.status;
+    const label = STATUS_LABEL[status] || status;
+    const dot = `<span class="dot ${esc(status)}" title="${esc(label)}"></span>`;
+    return { name, sub: recoveryStatus(status) ? label + " · " + sub : sub, glyph: glyph(v), owned, dot, scheduled: v.scheduled };
   }
 
   const machineName = (id) => (state.machines || []).find((m) => m.id === (id || ""))?.name || id || "本机";
@@ -1938,7 +1942,7 @@
     const headEl = $("#super-search-head"), listEl = $("#super-search-list");
     const isMac = /Mac|iPhone|iPad/.test(navigator.platform || "");
     if (btn && matchMedia("(pointer: fine)").matches) {
-      btn.title = `搜索对话 (${isMac ? "⌘K" : "Ctrl+K"})`;
+      btn.title = `搜索对话或任务 (${isMac ? "⌘K" : "Ctrl+K"})`;
     }
     const highlightSnippet = (snippet, q) => {
       const text = String(snippet || "");
@@ -1979,7 +1983,22 @@
       input.setAttribute("aria-expanded", "false");
       input.removeAttribute("aria-activedescendant");
     };
-    const renderSearchResults = (q, hits, total, hasMore) => {
+    const taskHits = (q) => {
+      const terms = q.toLowerCase().split(/\s+/);
+      return sup.workers.flatMap((w) => {
+        const live = !w.ended && state.agents.find((a) => !a.hub && a.pane_id === w.pane_id);
+        const ended = w.ended && hist.find((h) => !h.hub && h.session && h.session === w.session);
+        if (!live && !ended) return [];
+        const label = live?.topic || ended?.title || w.name;
+        const text = [label, w.name, w.task].join(" ").toLowerCase();
+        if (!terms.every((t) => text.includes(t))) return [];
+        return [{ worker: true, label, snippet: [w.name !== label ? w.name : "", w.task].filter(Boolean).join(" · "), at: w.created_at, status: ended ? "已结束" : recoveryStatus(w.status) ? STATUS_LABEL[w.status] : "会话打开中",
+          href: live ? "#/p/" + encodeURIComponent(live.pane_id) : "#/h/" + encodeURIComponent(ended.id) }];
+      });
+    };
+    const renderSearchResults = (q, messages, total, hasMore, loading = false) => {
+      const tasks = q ? taskHits(q) : [];
+      const hits = [...tasks, ...messages];
       searchQuery = q;
       searchHits = hits;
       searchTotal = total;
@@ -1994,20 +2013,26 @@
         return;
       }
       metaEl.hidden = false;
-      metaEl.textContent = hasMore ? `${hits.length}/${total} 条` : `${total} 条`;
+      metaEl.textContent = tasks.length ? `${tasks.length + total} 条` : hasMore ? `${messages.length}/${total} 条` : `${total} 条`;
       if (!hits.length) {
         headEl.hidden = true;
-        listEl.innerHTML = `<div class="ss-empty">没有找到包含「${esc(q)}」的对话</div>`;
+        listEl.innerHTML = `<div class="ss-empty">${loading ? "正在搜索…" : `没有找到包含「${esc(q)}」的对话或任务`}</div>`;
         searchIdx = -1;
         showSearchPanel();
         input.removeAttribute("aria-activedescendant");
         return;
       }
       headEl.hidden = false;
-      headEl.innerHTML = `<span>${hasMore ? `找到 ${total} 条，显示最近 ${hits.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
+      headEl.innerHTML = `<span>${tasks.length ? `${tasks.length} 个任务${loading ? "" : ` · ${total} 条消息`}` : hasMore ? `找到 ${total} 条，显示最近 ${messages.length} 条` : `找到 ${total} 条相关消息`}</span><span class="ss-hint">↑↓ 选择 · ↵ 定位</span>`;
       searchIdx = 0;
       listEl.innerHTML = hits.map((h, i) => {
         const who = h.role === "user" ? "你" : "Collie";
+        if (h.worker) {
+          return `<button type="button" class="ss-item" id="ss-opt-${i}" role="option" aria-selected="false">
+            <div class="ss-top"><span class="ss-who user">${highlightSnippet(h.label, q)}</span><span class="ss-when">任务 · ${esc(h.status)}</span></div>
+            <div class="ss-snip">${highlightSnippet(h.snippet, q)}</div>
+          </button>`;
+        }
         const at = +new Date(h.at) || 0;
         return `<button type="button" class="ss-item${i === 0 ? " active" : ""}" id="ss-opt-${i}" role="option" aria-selected="${i === 0}" data-hit-id="${esc(h.id)}">
           <div class="ss-top"><span class="ss-who ${h.role === "user" ? "user" : "collie"}">${who}</span><span class="ss-when"${at ? ` title="${esc(fullTime(at))}"` : ""}>${esc(at ? sepTime(at) : "")}</span></div>
@@ -2025,6 +2050,7 @@
         renderSearchResults("", [], 0, false);
         return;
       }
+      renderSearchResults(q, [], 0, false, true);
       const ctrl = new AbortController();
       searchAbort = ctrl;
       try {
@@ -2040,6 +2066,7 @@
         renderSearchResults(q, data.results || [], data.total || 0, !!data.has_more);
       } catch (err) {
         if (err?.name === "AbortError" || seq !== searchSeq) return;
+        renderSearchResults(q, [], 0, false);
       }
     };
     const openSuperSearch = (selectExisting = false) => {
@@ -2070,11 +2097,17 @@
         else btn.focus({ preventScroll: true });
       }
     };
-    const selectSearchHit = (id) => {
-      if (!id) return;
+    const selectSearchHit = (hit) => {
+      if (!hit) return;
+      if (hit.href) {
+        window.__collieHideSearchPanel();
+        input.blur();
+        location.hash = hit.href;
+        return;
+      }
       window.__collieHideSearchPanel();
       if (narrow()) input?.blur();
-      jumpToEntry(id);
+      jumpToEntry(hit.id);
     };
     btn?.addEventListener("click", (e) => {
       e.preventDefault();
@@ -2091,7 +2124,8 @@
       input.focus({ preventScroll: true });
     });
     closeBtn?.addEventListener("click", () => closeSuperSearch(true));
-    input?.addEventListener("input", () => {
+    input?.addEventListener("input", (event) => {
+      if (event.isComposing) return;
       const raw = input.value;
       clearBtn.hidden = !raw.length;
       clearTimeout(searchTimer);
@@ -2125,7 +2159,7 @@
         if (!q) return;
         if (q === searchQuery && searchHits.length) {
           const hit = searchHits[Math.max(0, searchIdx)];
-          if (hit?.id) selectSearchHit(hit.id);
+          selectSearchHit(hit);
         } else {
           clearTimeout(searchTimer);
           runSuperSearch(q);
@@ -2142,10 +2176,10 @@
       }
     });
     listEl?.addEventListener("click", (e) => {
-      const item = e.target.closest(".ss-item[data-hit-id]");
+      const item = e.target.closest(".ss-item");
       if (item) {
         e.preventDefault();
-        selectSearchHit(item.dataset.hitId);
+        selectSearchHit(searchHits[$$(".ss-item", listEl).indexOf(item)]);
       }
     });
     document.addEventListener("mousedown", (e) => {
@@ -2945,7 +2979,8 @@
     if (view === "collie") renderTarget();
     const crewHTML = active.map((w) => {
       const pane = paneOf(w.name);
-      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(workerStatus(w))}" title="${esc(STATUS_LABEL[workerStatus(w)] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(KIND_LABEL[w.kind] || w.kind)}</span></a>`;
+      const status = workerStatus(w);
+      return `<a class="chip" ${pane ? `href="#/p/${encodeURIComponent(pane)}"` : ""}><span class="dot ${esc(status)}" title="${esc(STATUS_LABEL[status] || "")}"></span>${esc(workerLabel(w))}<span class="k">${esc(recoveryStatus(status) ? STATUS_LABEL[status] : KIND_LABEL[w.kind] || w.kind)}</span></a>`;
     }).join("");
     if (crewHTML !== prevCrew) {
       crew.innerHTML = crewHTML;
