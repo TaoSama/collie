@@ -123,6 +123,28 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
   .wb-head-tools .wb-search { width: auto; }
   .wb-head-tools .wb-search > span, .wb-head-tools .wb-search .wb-key { display: none; }
 }
+@media (width > 760px) and ((height > 500px) or (not (pointer: coarse))) {
+  #v-wb:has(> .wb-assistant[open]) .wb-head {
+    container: wb-assistant-head / inline-size;
+    flex-wrap: wrap;
+    align-content: center;
+    row-gap: 0;
+  }
+  @container wb-assistant-head (width < 720px) {
+    .wb-head .wb-path { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); }
+    .wb-head-tools .wb-search { width: auto; }
+    .wb-head-tools .wb-search > span, .wb-head-tools .wb-search .wb-key { display: none; }
+  }
+  @container wb-assistant-head (width < 560px) {
+    .wb-head-tools .wb-share { gap: 0; font-size: 0; }
+    .wb-head-tools .wb-share > svg { display: none; }
+  }
+  @container wb-assistant-head (width < 300px) {
+    .wb-head .wb-path { flex-basis: 100%; column-gap: 6px; }
+    .wb-head .wb-acts { margin-inline-start: auto; }
+    .wb-head .wb-head-tools { gap: 2px; }
+  }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   #v-wb { grid-template: "head" 48px "main" minmax(0, 1fr) "tabs" auto / minmax(0, 1fr); }
   #v-wb.wb-agenda-open { grid-template: "main" minmax(0, 1fr) "tabs" auto / minmax(0, 1fr); }

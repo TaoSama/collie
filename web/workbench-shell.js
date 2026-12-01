@@ -26,7 +26,7 @@
       ? `${label} ${value}` : value;
   }
 
-  function shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share, links, states, canRead }) {
+  function shell({ $, esc, ico, icon, href, linkAttr, host, arrange, share, links, states, canRead, readable }) {
     const currentAttr = (selected) => selected ? ' aria-current="page"' : "";
     const action = (attr, label, name) =>
       `<button type="button" class="icon-btn wb-icon-btn" ${attr} title="${esc(label)}" aria-label="${esc(label)}">${ico(name)}</button>`;
@@ -228,11 +228,11 @@
         ...(m.hub_login ? ["hub 保管登录"] : []),
       ].filter(Boolean).join(" · ") : messageMeta;
       const search = ready ? `<button type="button" class="icon-btn wb-search" data-wb-switch aria-label="搜索模块" title="搜索模块">${ico("search")}<span>搜索或执行</span>${keyboardHint}</button>` : "";
-      const send = m?.feed || (canRead(m) && m.ext_view?.state === "ready");
+      const send = readable(m);
       const refresh = m?.embed === "iframe" || m?.kind === "extension";
       const open = m?.kind === "web";
       const tool = (attrs, label, glyph) => `<button type="button" class="wb-item" ${attrs}><span class="wb-ico">${ico(glyph)}</span><span>${label}</span></button>`;
-      const assistant = send ? `<button type="button" class="icon-btn wb-assist" data-wb-assist aria-label="本页助手" aria-haspopup="dialog">${ico("sparkles")}<span>助手</span></button>` : "";
+      const assistant = send ? `<button type="button" class="icon-btn wb-assist" data-wb-assist aria-label="本页助手" aria-haspopup="dialog" aria-controls="wb-assistant" aria-expanded="${$("#wb-assistant").open === true}">${ico("sparkles")}<span>助手</span></button>` : "";
       const mobileMenu = (label, content) => `<details class="wb-mobile-tools wb-mobile-only">
         <summary class="icon-btn wb-icon-btn" aria-label="${label}" title="${label}">${ico("ellipsis")}</summary>
         <div class="wb-tools-menu">${content}</div></details>`;

@@ -197,6 +197,7 @@ func TestWorkbenchExtensionLifecycle(t *testing.T) {
 	sp.st.Workers["outer"] = &Worker{Name: "outer", PaneID: "worker-pane", Thread: extThreadPrefix + "fixture"}
 	sp.mu.Unlock()
 	check(call("GET", "/api/super/wb/ls?pane=worker-pane", "", ""), 200, `"modules":[]`)
+	check(call("GET", read+"?pane=worker-pane", "", ""), 403, "敏感")
 	check(call("GET", read+"?pane=worker-pane&human=1", "", ""), 403, "敏感")
 	check(call("POST", path+"/prepare", `{"action":"update"}`, ""), 403, "Collie")
 	check(call("POST", path+"/prepare", `{"action":"missing"}`, "fixture"), 409, "不可用")
