@@ -12,19 +12,28 @@ import (
 )
 
 const nodeTaskDeliveryPath = "/api/task-delivery"
-const taskDeliveryTimeout = 15 * time.Second
+const (
+	taskDeliveryTimeout     = 15 * time.Second
+	deliveryRemotePRTimeout = 8 * time.Second
+	deliveryHubPRTimeout    = 7 * time.Second
+	deliveryCursorTimeout   = 2 * time.Second
+)
 
 type taskDelivery struct {
-	Status string        `json:"status"`
-	PR     *deliveryPull `json:"pr,omitempty"`
+	Candidate string          `json:"candidate,omitempty"`
+	Status    string          `json:"status"`
+	PR        *deliveryPull   `json:"pr,omitempty"`
+	Version   uint64          `json:"version"`
+	Cursor    *deliveryCursor `json:"cursor,omitempty"`
 }
 
 type taskDeliveryRequest struct {
-	PR      string    `json:"pr,omitempty"`
-	Cwd     string    `json:"cwd,omitempty"`
-	Session string    `json:"session,omitempty"`
-	Kind    string    `json:"kind,omitempty"`
-	Since   time.Time `json:"since,omitzero"`
+	PR      string          `json:"pr,omitempty"`
+	Cwd     string          `json:"cwd,omitempty"`
+	Session string          `json:"session,omitempty"`
+	Kind    string          `json:"kind,omitempty"`
+	Capture bool            `json:"capture,omitempty"`
+	Cursor  *deliveryCursor `json:"cursor,omitempty"`
 }
 
 func (s *Server) nodeTaskDelivery(w http.ResponseWriter, r *http.Request) {
@@ -54,6 +63,43 @@ func (s *Server) taskDeliveryOn(ctx context.Context, machine string, req taskDel
 type deliveryBinding struct {
 	URL     string `json:"url"`
 	Machine string `json:"machine"`
+	Title   string `json:"title,omitempty"`
+	Version uint64 `json:"version,omitempty"`
+}
+
+func (b deliveryBinding) revision() uint64 {
+	if b.URL != "" && b.Version == 0 {
+		return 1
+	}
+	return b.Version
+}
+
+func (s *Server) lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryRequest) (taskDelivery, string, error) {
+	return lookupTaskDelivery(ctx, machine, req, s.taskDeliveryOn)
+}
+
+func lookupTaskDelivery(ctx context.Context, machine string, req taskDeliveryRequest, on func(context.Context, string, taskDeliveryRequest) (taskDelivery, error)) (taskDelivery, string, error) {
+	timeout := taskDeliveryTimeout
+	if machine != "" && req.PR != "" {
+		timeout = deliveryRemotePRTimeout
+	}
+	first, cancel := context.WithTimeout(ctx, timeout)
+	result, err := on(first, machine, req)
+	cancel()
+	if err == nil && req.PR != "" && result.PR == nil {
+		err = errors.New("delivery endpoint returned no PR")
+	}
+	if err == nil || machine == "" || req.PR == "" || ctx.Err() != nil {
+		return result, machine, err
+	}
+	// Use the original request to give the hub its own budget after a node timeout.
+	fallback, done := context.WithTimeout(ctx, deliveryHubPRTimeout)
+	defer done()
+	result, err = on(fallback, "", req)
+	if err == nil && result.PR == nil {
+		err = errors.New("delivery endpoint returned no PR")
+	}
+	return result, "", err
 }
 
 // Resolve task and worker on the hub. The browser supplies neither a directory
@@ -66,14 +112,16 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Query().Get("path")
 	var manual string
+	var version uint64
 	if r.Method == http.MethodPost {
 		var form struct {
-			URL string `json:"url"`
+			URL     string `json:"url"`
+			Version uint64 `json:"version"`
 		}
 		if !decode(w, r, &form) {
 			return
 		}
-		manual = parseDeliveryPR(form.URL).URL()
+		manual, version = parseDeliveryPR(form.URL).URL(), form.Version
 		if manual == "" {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "请粘贴 GitHub PR 链接"})
 			return
@@ -94,11 +142,16 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	if manual != "" && version != binding.revision() {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "PR 绑定已有更新，请重新打开交付"})
+		return
+	}
 	var req taskDeliveryRequest
 	var machine string
 	if worker != nil {
 		machine = worker.Machine
-		req = taskDeliveryRequest{Cwd: worker.Cwd, Session: worker.Session, Kind: worker.Kind, Since: task.DeliverySince}
+		req = worker.request()
+		req.Cursor = task.DeliveryCursor
 	}
 	if manual != "" {
 		req = taskDeliveryRequest{PR: manual}
@@ -107,24 +160,23 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 		machine = binding.Machine
 	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), taskDeliveryTimeout)
-	defer cancel()
-	result, err := s.taskDeliveryOn(ctx, machine, req)
-	// The worker's node may hold access to a private repository. Try the
-	// hub's credentials too when checking a URL someone explicitly supplied.
-	if err != nil && machine != "" && req.PR != "" {
-		machine = ""
-		result, err = s.taskDeliveryOn(ctx, machine, req)
-	}
+	result, machine, err := s.lookupTaskDelivery(r.Context(), machine, req)
 	if err != nil && manual != "" {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "无法读取此 PR，请检查链接及 GitHub 访问权限"})
 		return
 	}
 	if err != nil {
 		result = taskDelivery{Status: "unknown"}
+		if binding.URL != "" {
+			ref := parseDeliveryPR(binding.URL)
+			result.Status = "unavailable"
+			result.PR = &deliveryPull{URL: ref.URL(), Title: binding.Title, Status: "unavailable", Repository: filepath.Base(ref.repo), Number: ref.number}
+		}
 	}
+	result.Version = binding.revision()
 	if manual != "" {
-		if err := sp.saveDeliveryBinding(path, binding, deliveryBinding{URL: manual, Machine: machine}); err != nil {
+		next := deliveryBinding{URL: manual, Machine: machine, Title: result.PR.Title, Version: version + 1}
+		if err := sp.saveDeliveryBinding(path, binding, next); err != nil {
 			switch {
 			case errors.Is(err, errTaskMissing):
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "任务已关闭"})
@@ -135,12 +187,13 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
+		result.Version = next.revision()
 	} else if req.PR == "" {
 		// An explicit binding or worker reassignment can win while the node
 		// is querying GitHub. Discard the stale discovery in that case.
 		current, currentWorker, bound, err := sp.taskDeliverySnapshot(path)
-		if err != nil || bound.URL != "" || !current.DeliverySince.Equal(task.DeliverySince) ||
-			worker != nil && (currentWorker == nil || *currentWorker != *worker) {
+		if err != nil || bound.URL != "" || current.Worker != task.Worker || !current.WorkerCreated.Equal(task.WorkerCreated) || current.DeliveryCursor != task.DeliveryCursor ||
+			!sameDeliveryWorker(currentWorker, worker) {
 			result = taskDelivery{Status: "unknown"}
 		}
 	}
@@ -154,6 +207,48 @@ func deliveryTaskExists(sp *Super, path string) bool {
 
 type deliveryWorker struct {
 	Machine, Cwd, Session, Kind string
+	CreatedAt                   time.Time
+}
+
+func workerDeliveryIdentity(w *Worker) *deliveryWorker {
+	if w == nil || w.Restricted || w.Conv != "" {
+		return nil
+	}
+	return &deliveryWorker{w.Machine, w.Cwd, w.Session, w.Kind, w.CreatedAt}
+}
+
+func sameDeliveryWorker(a, b *deliveryWorker) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func (w *deliveryWorker) request() taskDeliveryRequest {
+	return taskDeliveryRequest{Cwd: w.Cwd, Session: w.Session, Kind: w.Kind}
+}
+
+func (s *Server) captureTaskDelivery(ctx context.Context, update *TaskUpdate) {
+	if update.Worker == "" {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	worker := workerDeliveryIdentity(sp.st.Workers[update.Worker])
+	current := sp.st.TaskFollowups[update.Path]
+	assigned := current != nil && current.Worker == update.Worker && worker != nil && current.WorkerCreated.Equal(worker.CreatedAt) && current.DeliveryCursor != nil && current.DeliveryCursor.Session == worker.Session
+	sp.mu.Unlock()
+	if worker == nil || worker.Session == "" || assigned {
+		return
+	}
+	req := worker.request()
+	req.Capture = true
+	ctx, cancel := context.WithTimeout(ctx, deliveryCursorTimeout)
+	defer cancel()
+	result, err := s.taskDeliveryOn(ctx, worker.Machine, req)
+	if err == nil && result.Cursor != nil {
+		update.deliveryWorker, update.deliveryCursor = worker, result.Cursor
+	}
 }
 
 func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorker, deliveryBinding, error) {
@@ -166,9 +261,7 @@ func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorke
 			return task, nil, deliveryBinding{}, errTaskMissing
 		}
 		task = *t
-		if w := sp.taskWorkerLocked(t); w != nil && !w.Restricted && w.Conv == "" {
-			worker = &deliveryWorker{w.Machine, w.Cwd, w.Session, w.Kind}
-		}
+		worker = workerDeliveryIdentity(sp.taskWorkerLocked(t))
 	}
 	var raw string
 	var binding deliveryBinding

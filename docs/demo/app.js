@@ -1319,6 +1319,7 @@
     if (workbenchInbox() && (next !== "wb" || id !== wbMessagesPage)) closeWorkbenchInbox();
     if (view === "wb" && next !== "wb") workbench.close();
     if (next !== "collie") {
+      taskDelivery.reset();
       readPlacement++;
       readOpenPending = false;
       pendingOpen = false;
@@ -11430,9 +11431,13 @@
       pr ||= (await api(taskDelivery.endpoint(task), { hub: false })).pr;
       if (seq !== fileSeq) return;
       if (!pr) throw new Error("暂时无法读取此 PR");
-      $("#fv-name").textContent = pr.title;
+      $("#fv-name").textContent = pr.title || "GitHub PR";
       $("#fv-path").textContent = `${pr.repository} #${pr.number}`;
       syncFileBar("fv", { langLabel: "PR", wideHref: pr.url, wideTitle: "在 GitHub 上打开" });
+      if (pr.status === "unavailable") {
+        body.innerHTML = '<p class="fv-note">暂时无法读取此 PR。可在 GitHub 上打开，或返回交付重新绑定。</p>';
+        return;
+      }
       renderHTMLFile(body, collieTaskDelivery.prHTML(pr, esc, document.documentElement.dataset.theme === "dark"), {});
     } catch (err) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${esc(err.message)}</p>`;
@@ -12798,7 +12803,7 @@
     }
     const open = $("#app").classList.contains("has-file");
     if (!f) { if (open && navCur < fileIdx) closeFilePane(); return; }
-    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || (f.scrollTop != null && navCur !== fileIdx)) {
+    if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine || fileEntry.deliveryTask !== f.deliveryTask || (f.scrollTop != null && navCur !== fileIdx)) {
       fileIdx = navCur;
       if (f.deliveryTask) openDeliveryPR(f.deliveryTask, null, true);
       else openFile(f.path, true, f);

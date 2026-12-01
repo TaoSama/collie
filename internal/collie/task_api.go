@@ -13,7 +13,7 @@ func (s *Server) superTaskList(w http.ResponseWriter, r *http.Request) {
 func (s *Server) superTask(w http.ResponseWriter, r *http.Request) {
 	var update TaskUpdate
 	if decode(w, r, &update) {
-		s.writeTaskUpdate(w, update)
+		s.writeTaskUpdate(w, r, update)
 	}
 }
 
@@ -39,10 +39,11 @@ func (s *Server) superTaskRemind(w http.ResponseWriter, r *http.Request) {
 		}
 		body.At = at
 	}
-	s.writeTaskUpdate(w, TaskUpdate{Action: "remind", Path: body.Path, Version: body.Version, At: body.At})
+	s.writeTaskUpdate(w, r, TaskUpdate{Action: "remind", Path: body.Path, Version: body.Version, At: body.At})
 }
 
-func (s *Server) writeTaskUpdate(w http.ResponseWriter, update TaskUpdate) {
+func (s *Server) writeTaskUpdate(w http.ResponseWriter, r *http.Request, update TaskUpdate) {
+	s.captureTaskDelivery(r.Context(), &update)
 	task, err := s.sup.updateTask(update)
 	switch {
 	case err == nil:

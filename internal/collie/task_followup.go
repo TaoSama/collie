@@ -32,7 +32,6 @@ type TaskFollowup struct {
 	Path           string    `json:"path"`
 	Worker         string    `json:"worker,omitempty"`
 	WorkerCreated  time.Time `json:"worker_created,omitempty"`
-	DeliverySince  time.Time `json:"delivery_since,omitzero"`
 	Long           bool      `json:"long,omitempty"`
 	Waiting        bool      `json:"waiting,omitempty"`
 	Decision       string    `json:"decision,omitempty"`
@@ -54,6 +53,8 @@ type TaskFollowup struct {
 	ReviewKind     string    `json:"review_kind,omitempty"`
 	ReviewAt       time.Time `json:"review_at,omitempty"`
 	ReviewRetried  bool      `json:"review_retried,omitempty"`
+
+	DeliveryCursor *deliveryCursor `json:"delivery_cursor,omitempty"`
 }
 
 type TaskUpdate struct {
@@ -66,6 +67,9 @@ type TaskUpdate struct {
 	Activity bool      `json:"activity,omitempty"`
 	At       time.Time `json:"at,omitzero"`
 	Version  uint64    `json:"version,omitempty"`
+
+	deliveryWorker *deliveryWorker
+	deliveryCursor *deliveryCursor
 }
 
 func validTaskPath(path string) bool {
@@ -87,6 +91,7 @@ func (sp *Super) taskWorkerLocked(task *TaskFollowup) *Worker {
 // a link while the business decision remains in the follow-up record.
 func (sp *Super) taskViewLocked(task *TaskFollowup, now time.Time) TaskFollowup {
 	view := *task
+	view.DeliveryCursor = nil
 	view.Owner = task.Worker
 	view.Status = "active"
 	view.PastDecisions = nil
@@ -182,9 +187,12 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 			return nil, taskInvalid("worker is not active")
 		}
 		if !worker.CreatedAt.Equal(next.WorkerCreated) || next.Worker != worker.Name {
-			next.DeliverySince = now
+			next.DeliveryCursor = nil
 			next.Worker, next.WorkerCreated = worker.Name, worker.CreatedAt
 			next.OfflineAt, next.Missed = time.Time{}, 0
+		}
+		if update.deliveryCursor != nil && sameDeliveryWorker(workerDeliveryIdentity(worker), update.deliveryWorker) {
+			next.DeliveryCursor = update.deliveryCursor
 		}
 	}
 

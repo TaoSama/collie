@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ import (
 
 func TestDeliveryPRURL(t *testing.T) {
 	const valid = "https://github.com/example/project/pull/12"
-	for _, input := range []string{valid, valid + "/?tab=files#diff"} {
+	for _, input := range []string{valid, valid + "/?tab=files#diff", valid + "/files#diff", valid + "/commits", valid + "/checks/", valid + "/changes"} {
 		if got := parseDeliveryPR(input).URL(); got != valid {
 			t.Fatalf("parse %q = %q", input, got)
 		}
@@ -42,25 +43,28 @@ func TestDeliveryPushFromToolResult(t *testing.T) {
 		}
 		return line
 	}
-	call := transcriptRow(at, map[string]string{
-		"type": "function_call", "name": "exec_command", "call_id": "push",
-		"arguments": `{"cmd":"git -C ../worktree push origin HEAD","workdir":` + quoteForDeliveryTest(t, cwd) + `}`,
-	})
 	for _, test := range []struct {
-		name, output string
-		since        time.Time
-		want         bool
+		name, command, output string
+		want                  bool
 	}{
-		{"same run", output, at, true},
-		{"earlier run", output, at.Add(time.Nanosecond), false},
-		{"failed command", strings.Replace(output, "code 0", "code 1", 1), at, false},
-		{"already up to date", "Process exited with code 0\nOutput:\nEverything up-to-date", at, false},
+		{"push", "git -C ../worktree push origin HEAD", output, true},
+		{"force with lease", "cd ../worktree && git status && git push --force-with-lease", strings.Replace(output, "   1234567..89abcde  work -> work", " + 1234567...89abcde  work -> work (forced update)", 1), true},
+		{"dry long", "git push --dry-run origin HEAD", output, false},
+		{"dry short", "git push -n origin HEAD", output, false},
+		{"dry combined", "git push -fn origin HEAD", output, false},
+		{"dry quoted", "git push '--dry-run' origin HEAD", output, false},
+		{"failed command", "git push origin HEAD", strings.Replace(output, "code 0", "code 1", 1), false},
+		{"already up to date", "git push origin HEAD", "Process exited with code 0\nOutput:\nEverything up-to-date", false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			call := transcriptRow(at, map[string]string{
+				"type": "function_call", "name": "exec_command", "call_id": "push",
+				"arguments": `{"cmd":` + quoteForDeliveryTest(t, test.command) + `,"workdir":` + quoteForDeliveryTest(t, cwd) + `}`,
+			})
 			result := transcriptRow(at.Add(time.Second), map[string]string{"type": "function_call_output", "call_id": "push", "output": test.output})
 			calls := map[string]deliveryPushCall{}
-			deliveryPushLine(call, "codex", cwd, test.since, calls)
-			got := deliveryPushLine(result, "codex", cwd, test.since, calls)
+			deliveryPushLine(call, "codex", cwd, calls)
+			got := deliveryPushLine(result, "codex", cwd, calls)
 			if !test.want {
 				if len(got) != 0 {
 					t.Fatalf("unexpected push: %+v", got)
@@ -100,12 +104,16 @@ func TestDeliveryPullDiscoveryRequiresSameHeadAndPush(t *testing.T) {
 	bin := t.TempDir()
 	gh := `#!/bin/sh
 case "$6" in
+  repos/example/project) printf '%s' "$DELIVERY_TEST_REPO" ;;
   repos/example/project/pulls)
     case "$DELIVERY_TEST_LIST" in
       missing) printf '[]' ;;
       failure) exit 1 ;;
+      by-branch)
+        case "$8" in *:linked) exit 1 ;; *) printf '[]' ;; esac ;;
       *) printf '[%s]' "$DELIVERY_TEST_PR" ;;
     esac ;;
+  repos/example/failure/pulls) exit 1 ;;
   repos/example/project/pulls/12) printf '%s' "$DELIVERY_TEST_PR" ;;
   *) exit 2 ;;
 esac
@@ -130,15 +138,76 @@ esac
 		t.Run(test.name, func(t *testing.T) {
 			t.Setenv("DELIVERY_TEST_LIST", test.list)
 			t.Setenv("DELIVERY_TEST_PR", test.pr)
-			got, err := discoverDeliveryPull(ctx, dir, test.pushes)
+			t.Setenv("DELIVERY_TEST_REPO", `{"fork":false}`)
+			got, err := (&Server{}).discoverDeliveryPull(ctx, dir, test.pushes, true)
 			if (err != nil) != test.fails || got.Status != test.status {
 				t.Fatalf("discovery = %+v, %v; want %s", got, err, test.status)
+			}
+			if test.name == "unproven" && got.Candidate != "https://github.com/example/project/pull/12" {
+				t.Fatalf("unproven PR candidate = %q", got.Candidate)
 			}
 			if got.Status == "linked" && (got.PR == nil || got.PR.Repository != "project" || got.PR.Head != head) {
 				t.Fatalf("linked PR = %+v", got.PR)
 			}
 		})
 	}
+	t.Setenv("DELIVERY_TEST_LIST", "missing")
+	t.Setenv("DELIVERY_TEST_REPO", `{"fork":false}`)
+	for _, test := range []struct {
+		name     string
+		pushes   []deliveryPush
+		complete bool
+	}{
+		{"different branch", []deliveryPush{{Dir: dir, Repo: push.Repo, Branch: "other", Head: push.Head}}, true},
+		{"different remote", []deliveryPush{{Dir: dir, Repo: "other/project", Branch: "work", Head: push.Head}}, true},
+		{"other repo or removed worktree", []deliveryPush{{Dir: filepath.Join(dir, "missing"), Repo: push.Repo, Branch: "work", Head: push.Head}}, true},
+		{"incomplete transcript", nil, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := (&Server{}).discoverDeliveryCheckouts(ctx, dir, test.pushes, test.complete)
+			if err != nil || got.Status != "unknown" {
+				t.Fatalf("unexpected certainty: %+v, %v", got, err)
+			}
+		})
+	}
+	t.Run("linked worktree query failure", func(t *testing.T) {
+		t.Setenv("DELIVERY_TEST_LIST", "by-branch")
+		linked := filepath.Join(t.TempDir(), "linked")
+		if _, err := deliveryGit(ctx, dir, "worktree", "add", "-b", "linked", linked); err != nil {
+			t.Fatal(err)
+		}
+		got, err := (&Server{}).discoverDeliveryCheckouts(ctx, dir, []deliveryPush{{Dir: linked, Repo: push.Repo, Branch: "linked", Head: push.Head}}, true)
+		if err == nil || got.Status != "unknown" {
+			t.Fatalf("worktree failure: %+v, %v", got, err)
+		}
+	})
+	t.Run("unconfigured fork upstream", func(t *testing.T) {
+		t.Setenv("DELIVERY_TEST_REPO", `{"fork":true,"parent":{"full_name":"upstream/project"},"source":{"full_name":"upstream/project"}}`)
+		got, err := (&Server{}).discoverDeliveryPull(ctx, dir, nil, true)
+		if err != nil || got.Status != "unknown" {
+			t.Fatalf("fork: %+v, %v", got, err)
+		}
+	})
+	t.Run("mixed remotes", func(t *testing.T) {
+		if _, err := deliveryGit(ctx, dir, "remote", "add", "other", "https://forge.example.com/example/project.git"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := (&Server{}).discoverDeliveryPull(ctx, dir, nil, true)
+		if err != nil || got.Status != "unknown" {
+			t.Fatalf("mixed remotes: %+v, %v", got, err)
+		}
+	})
+	t.Run("proven match with unrelated failing remote", func(t *testing.T) {
+		t.Setenv("DELIVERY_TEST_LIST", "")
+		t.Setenv("DELIVERY_TEST_PR", pr)
+		if _, err := deliveryGit(ctx, dir, "remote", "add", "broken", "https://github.com/example/failure.git"); err != nil {
+			t.Fatal(err)
+		}
+		got, err := (&Server{}).discoverDeliveryPull(ctx, dir, []deliveryPush{push}, true)
+		if err != nil || got.Status != "linked" {
+			t.Fatalf("proven match: %+v, %v", got, err)
+		}
+	})
 }
 
 func TestDeliveryBindingSurvivesReloadAndRejectsStaleWrite(t *testing.T) {
@@ -165,6 +234,9 @@ func TestDeliveryBindingSurvivesReloadAndRejectsStaleWrite(t *testing.T) {
 	if err := sp.saveDeliveryBinding(task, before, first); err != nil {
 		t.Fatal(err)
 	}
+	if rec := call("POST", path, map[string]any{"url": next.URL, "version": 0}); rec.Code != 409 {
+		t.Fatalf("stale browser binding: %d %s", rec.Code, rec.Body)
+	}
 	if err := sp.saveDeliveryBinding(task, before, next); err != errTaskConflict {
 		t.Fatalf("stale update: %v", err)
 	}
@@ -178,5 +250,62 @@ func TestDeliveryBindingSurvivesReloadAndRejectsStaleWrite(t *testing.T) {
 	_, _, got, err = sp.taskDeliverySnapshot(task)
 	if err != nil || got != next {
 		t.Fatalf("updated binding in DB: %+v %v", got, err)
+	}
+}
+
+func TestDeliveryHubFallbackHasItsOwnBudget(t *testing.T) {
+	req := taskDeliveryRequest{PR: "https://github.com/example/project/pull/1"}
+	var nodeCtx context.Context
+	result, machine, err := lookupTaskDelivery(context.Background(), "node", req,
+		func(ctx context.Context, machine string, req taskDeliveryRequest) (taskDelivery, error) {
+			if machine != "" {
+				nodeCtx = ctx
+				return taskDelivery{}, context.DeadlineExceeded
+			}
+			if !errors.Is(nodeCtx.Err(), context.Canceled) || ctx.Err() != nil {
+				t.Fatalf("node context = %v, hub context = %v", nodeCtx.Err(), ctx.Err())
+			}
+			return taskDelivery{Status: "linked", PR: &deliveryPull{URL: req.PR}}, nil
+		})
+	if err != nil || machine != "" || result.Status != "linked" {
+		t.Fatalf("fallback = %+v, %q, %v", result, machine, err)
+	}
+}
+
+func TestDeliveryCursorUsesClaudeTranscriptOrder(t *testing.T) {
+	config := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", config)
+	path := filepath.Join(config, "projects", "project", "session.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const older = `{"type":"assistant","cwd":"/project","timestamp":"2030-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":"old","name":"Bash","input":{"command":"git push origin work"}}]}}`
+	const call = `{"type":"assistant","cwd":"/project","timestamp":"2000-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":"new","name":"Bash","input":{"command":"git commit -m fix && git push --force-with-lease"}}]}}`
+	output := func(id, stamp string) string {
+		return `{"type":"user","timestamp":"` + stamp + `","message":{"content":[{"type":"tool_result","tool_use_id":"` + id + `","content":"To git@github.com:example/project.git\n + 1234567...89abcde work -> work (forced update)"}]}}`
+	}
+	if err := os.WriteFile(path, []byte(older+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{home: t.TempDir()}
+	req := taskDeliveryRequest{Session: "session", Kind: "claude", Cwd: "/project"}
+	req.Cursor = s.captureDeliveryCursor(req)
+	if req.Cursor == nil {
+		t.Fatal("missing cursor")
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Join([]string{output("old", "2030-01-01T00:00:01Z"), call, output("new", "2000-01-01T00:00:01Z"), ""}, "\n")); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got, complete := s.deliveryPushes(context.Background(), req, "/project")
+	if !complete || len(got) != 1 || got[0].Head != "89abcde" || got[0].Started.Year() != 2000 {
+		t.Fatalf("pushes = %+v, complete = %v", got, complete)
 	}
 }

@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"io"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,24 +24,66 @@ type deliveryPushCall struct {
 	at  time.Time
 }
 
-var deliveryPushCommand = regexp.MustCompile(`^git[ \t]+(?:-C[ \t]+(?:"([^"]+)"|'([^']+)'|([^ \t]+))[ \t]+)?push(?:[ \t]|$)`)
-var deliveryPushResult = regexp.MustCompile(`^(?:[[:space:]]*\*[[:space:]]+\[new branch\]|[[:space:]+]*[0-9a-f]{7,64}\.{2,3}([0-9a-f]{7,64}))[[:space:]]+\S+[[:space:]]+->[[:space:]]+(\S+)[[:space:]]*$`)
+var deliveryPushResult = regexp.MustCompile(`^(?:[[:space:]]*\*[[:space:]]+\[new branch\]|[[:space:]+]*[0-9a-f]{7,64}\.{2,3}([0-9a-f]{7,64}))[[:space:]]+\S+[[:space:]]+->[[:space:]]+(\S+)(?:[[:space:]]+\(forced update\))?[[:space:]]*$`)
 var deliveryExitSuccess = regexp.MustCompile(`(?m)^Process exited with code 0\r?$`)
 
 func deliveryPushDir(command, cwd string) string {
-	match := deliveryPushCommand.FindStringSubmatch(strings.TrimSpace(command))
-	if match == nil || !filepath.IsAbs(cwd) {
+	words, err := shellSplit(strings.TrimSpace(command))
+	if err != nil || !filepath.IsAbs(cwd) {
 		return ""
 	}
-	for _, dir := range match[1:] {
-		if dir != "" {
-			if filepath.IsAbs(dir) {
-				return filepath.Clean(dir)
+	var from int
+	for i, word := range words {
+		if !word.op {
+			continue
+		}
+		part := words[from:i]
+		if word.text != "&&" || len(part) < 2 {
+			return ""
+		}
+		switch {
+		case len(part) == 2 && part[0].text == "cd":
+			cwd = deliveryShellDir(cwd, part[1].text)
+			if cwd == "" {
+				return ""
 			}
-			return filepath.Join(cwd, dir)
+		case part[0].text == "git" && (part[1].text == "add" || part[1].text == "commit" || part[1].text == "status"):
+			// These commands cannot change the parent shell's directory.
+		default:
+			return ""
+		}
+		from = i + 1
+	}
+	words = words[from:]
+	if len(words) < 2 || words[0].text != "git" {
+		return ""
+	}
+	args := words[1:]
+	if len(args) >= 3 && args[0].text == "-C" {
+		cwd = deliveryShellDir(cwd, args[1].text)
+		args = args[2:]
+	}
+	if cwd == "" || args[0].text != "push" {
+		return ""
+	}
+	for _, arg := range args[1:] {
+		if strings.ContainsAny(arg.text, "$`<>") || arg.text == "--dry-run" ||
+			strings.HasPrefix(arg.text, "--dry-run=") ||
+			strings.HasPrefix(arg.text, "-") && !strings.HasPrefix(arg.text, "--") && strings.Contains(arg.text, "n") {
+			return ""
 		}
 	}
 	return filepath.Clean(cwd)
+}
+
+func deliveryShellDir(cwd, path string) string {
+	if path == "" || strings.HasPrefix(path, "-") || strings.ContainsAny(path, "$`<>~*?[") {
+		return ""
+	}
+	if filepath.IsAbs(path) {
+		return filepath.Clean(path)
+	}
+	return filepath.Join(cwd, path)
 }
 
 func deliveryResultPushes(call deliveryPushCall, finished time.Time, output string) []deliveryPush {
@@ -48,63 +92,124 @@ func deliveryResultPushes(call deliveryPushCall, finished time.Time, output stri
 	}
 	var pushes []deliveryPush
 	var repo string
+	var seenRemote bool
 	for line := range strings.SplitSeq(output, "\n") {
 		if remote, ok := strings.CutPrefix(line, "To "); ok {
-			repo = deliveryGitHubRepo(remote)
-		} else if match := deliveryPushResult.FindStringSubmatch(line); repo != "" && match != nil {
+			repo, seenRemote = deliveryGitHubRepo(remote), true
+		} else if match := deliveryPushResult.FindStringSubmatch(line); seenRemote && match != nil {
 			pushes = append(pushes, deliveryPush{call.dir, repo, match[2], match[1], call.at, finished})
 		}
+	}
+	if seenRemote && len(pushes) == 0 {
+		return []deliveryPush{{Dir: call.dir}}
 	}
 	return pushes
 }
 
-func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cwd string) []deliveryPush {
-	if req.Since.IsZero() || req.Session == "" || (req.Kind != "claude" && req.Kind != "codex") {
+type deliveryCursor struct {
+	Session    string `json:"session"`
+	Anchor     string `json:"anchor"`
+	Generation string `json:"generation"`
+	Offset     int64  `json:"offset"`
+}
+
+func (s *Server) deliveryTranscript(req taskDeliveryRequest) (string, string) {
+	if req.Session == "" || s.isWorkbenchRouterDir(s.expand(req.Cwd)) || (req.Kind != "claude" && req.Kind != "codex") {
+		return "", ""
+	}
+	return s.findTranscript(req.Kind, "id", req.Session, "", s.expand(req.Cwd))
+}
+
+func (s *Server) captureDeliveryCursor(req taskDeliveryRequest) *deliveryCursor {
+	path, _ := s.deliveryTranscript(req)
+	if path == "" || compressedCodex(path, req.Kind) {
 		return nil
 	}
-	path, format := s.findTranscript(req.Kind, "id", req.Session, "", cwd)
-	if path == "" {
+	f, err := os.Open(path)
+	if err != nil {
 		return nil
+	}
+	defer closeCodexFile(f)
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	generation := transcriptGeneration(path, f, info)
+	anchor := deliveryCursorAnchor(f, info.Size())
+	if generation == "" || anchor == "" {
+		return nil
+	}
+	return &deliveryCursor{Session: req.Session, Generation: generation, Anchor: anchor, Offset: info.Size()}
+}
+
+func deliveryCursorAnchor(f *os.File, offset int64) string {
+	size := min(offset, 256)
+	buf := make([]byte, size)
+	if _, err := f.ReadAt(buf, offset-size); err != nil {
+		return ""
+	}
+	return sha256Hex(buf)
+}
+
+func (s *Server) deliveryPushes(ctx context.Context, req taskDeliveryRequest, cwd string) ([]deliveryPush, bool) {
+	cursor := req.Cursor
+	if cursor == nil || cursor.Session != req.Session {
+		return nil, false
+	}
+	path, format := s.deliveryTranscript(req)
+	if path == "" || compressedCodex(path, format) {
+		return nil, false
 	}
 	f, release, err := openTranscript(ctx, path, format, nil)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer release()
 	fi, err := f.Stat()
-	if err != nil {
-		return nil
+	if err != nil || cursor.Offset < 0 || cursor.Offset > fi.Size() || transcriptGeneration(path, f, fi) != cursor.Generation || deliveryCursorAnchor(f, cursor.Offset) != cursor.Anchor {
+		return nil, false
 	}
 	offset := max(0, fi.Size()-deliveryTranscriptLimit)
 	if _, err := f.Seek(offset, 0); err != nil {
-		return nil
-	}
-	lines := bufio.NewScanner(f)
-	lines.Buffer(make([]byte, 64<<10), deliveryTranscriptLimit)
-	if offset > 0 {
-		lines.Scan() // may start within a record
+		return nil, false
 	}
 
-	// Use the conversation parser's privacy boundary before considering raw
-	// tool results, which retain the shell output omitted by the display.
+	// Read only the captured file extent. A partial record at EOF is left
+	// for the next read, and cannot prove the absence of a push.
+	lines := bufio.NewReader(io.LimitReader(f, fi.Size()-offset))
+	if offset > 0 {
+		row, err := lines.ReadBytes('\n')
+		if err != nil {
+			return nil, false
+		}
+		offset += int64(len(row))
+	}
+	complete := offset <= cursor.Offset
 	tr := newTranscript(path, format)
 	tr.ordinary = true
 	tr.wbTurn = offset > 0
 	calls := map[string]deliveryPushCall{}
 	var pushes []deliveryPush
-	for lines.Scan() && ctx.Err() == nil {
-		line := lines.Bytes()
-		tr.line(line)
+	for ctx.Err() == nil {
+		row, err := lines.ReadBytes('\n')
+		if err != nil {
+			return pushes, complete && err == io.EOF && len(row) == 0 && offset == fi.Size() && len(calls) == 0
+		}
+		start := offset
+		offset += int64(len(row))
+		if start >= cursor.Offset && !json.Valid(row) {
+			complete = false
+		}
+		tr.line(row)
 		if tr.wbTurn {
 			clear(calls)
-			continue
+		} else if start >= cursor.Offset {
+			pushes = append(pushes, deliveryPushLine(row, format, cwd, calls)...)
+		} else if offset > cursor.Offset {
+			complete = false
 		}
-		pushes = append(pushes, deliveryPushLine(line, format, cwd, req.Since, calls)...)
 	}
-	if lines.Err() != nil || ctx.Err() != nil {
-		return nil
-	}
-	return pushes
+	return nil, false
 }
 
 type deliveryShellArgs struct {
@@ -113,7 +218,7 @@ type deliveryShellArgs struct {
 	Workdir string `json:"workdir"`
 }
 
-func deliveryPushLine(line []byte, format, cwd string, since time.Time, calls map[string]deliveryPushCall) []deliveryPush {
+func deliveryPushLine(line []byte, format, cwd string, calls map[string]deliveryPushCall) []deliveryPush {
 	var entry struct {
 		Type      string    `json:"type"`
 		At        time.Time `json:"timestamp"`
@@ -133,7 +238,7 @@ func deliveryPushLine(line []byte, format, cwd string, since time.Time, calls ma
 			Output    string `json:"output"`
 		} `json:"payload"`
 	}
-	if json.Unmarshal(line, &entry) != nil || entry.At.Before(since) || entry.Sidechain || entry.Metadata.Compaction {
+	if json.Unmarshal(line, &entry) != nil || entry.At.IsZero() || entry.Sidechain || entry.Metadata.Compaction {
 		return nil
 	}
 	if format == "codex" {

@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,10 +14,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-var deliveryPRPath = regexp.MustCompile(`^/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)/?$`)
+var deliveryPRPath = regexp.MustCompile(`^/([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)(?:/(?:files|commits|checks|changes))?/?$`)
 var deliveryRepoPath = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
 
 type deliveryPRRef struct {
@@ -78,6 +80,7 @@ type deliveryPull struct {
 	Body       string `json:"body,omitempty"`
 	Status     string `json:"status"`
 	Head       string `json:"head"`
+	HeadRef    string `json:"head_ref"`
 	Base       string `json:"base"`
 	Additions  int    `json:"additions"`
 	Deletions  int    `json:"deletions"`
@@ -88,7 +91,7 @@ type githubPull struct {
 	Number int    `json:"number"`
 	URL    string `json:"html_url"`
 	Title  string `json:"title"`
-	Body   string `json:"body_text"`
+	Body   string `json:"body"`
 	State  string `json:"state"`
 	Draft  bool   `json:"draft"`
 	Merged bool   `json:"merged"`
@@ -117,20 +120,76 @@ func deliveryGit(ctx context.Context, cwd string, args ...string) (string, error
 	return strings.TrimSpace(string(out)), err
 }
 
-func deliveryGitHub(ctx context.Context, endpoint string, out any, params ...string) error {
+const (
+	deliveryGitHubTTL       = 15 * time.Second
+	deliveryGitHubBackoff   = 30 * time.Second
+	deliveryGitHubMaxCached = 64
+	deliveryGitHubPage      = 30
+)
+
+type deliveryGitHubEntry struct {
+	raw   []byte
+	until time.Time
+}
+
+type deliveryGitHubCache struct {
+	mu      sync.Mutex
+	entries map[string]deliveryGitHubEntry
+	retryAt time.Time
+}
+
+func (s *Server) deliveryGitHub(ctx context.Context, endpoint string, out any, params ...string) error {
+	key := strings.Join(append([]string{endpoint}, params...), "\x00")
+	cache := &s.deliveryGitHubCache
+	cache.mu.Lock()
+	cached := cache.entries[key]
+	now := time.Now()
+	backoff := now.Before(cache.retryAt)
+	cache.mu.Unlock()
+	if now.Before(cached.until) {
+		return json.Unmarshal(cached.raw, out)
+	}
+	if backoff {
+		return errors.New("GitHub API retry delayed")
+	}
+
 	args := append([]string{"api", "--hostname", "github.com", "--method", "GET", endpoint}, params...)
 	cmd := exec.CommandContext(ctx, "gh", args...)
 	cmd.Env = append(os.Environ(), "GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1")
 	raw, err := cmd.Output()
 	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && (bytes.Contains(exit.Stderr, []byte("(HTTP 429)")) ||
+			bytes.Contains(exit.Stderr, []byte("(HTTP 403)")) && bytes.Contains(bytes.ToLower(exit.Stderr), []byte("rate limit"))) {
+			cache.mu.Lock()
+			cache.retryAt = time.Now().Add(deliveryGitHubBackoff)
+			cache.mu.Unlock()
+		}
 		return err
 	}
-	return json.Unmarshal(raw, out)
+	if err := json.Unmarshal(raw, out); err != nil {
+		return err
+	}
+	if len(raw) <= 256<<10 {
+		cache.mu.Lock()
+		if len(cache.entries) >= deliveryGitHubMaxCached {
+			for stale := range cache.entries {
+				delete(cache.entries, stale)
+				break
+			}
+		}
+		if cache.entries == nil {
+			cache.entries = make(map[string]deliveryGitHubEntry)
+		}
+		cache.entries[key] = deliveryGitHubEntry{raw, time.Now().Add(deliveryGitHubTTL)}
+		cache.mu.Unlock()
+	}
+	return nil
 }
 
-func readDeliveryPull(ctx context.Context, ref deliveryPRRef) (taskDelivery, error) {
+func (s *Server) readDeliveryPull(ctx context.Context, ref deliveryPRRef) (taskDelivery, error) {
 	var pr githubPull
-	err := deliveryGitHub(ctx, fmt.Sprintf("repos/%s/pulls/%d", ref.repo, ref.number), &pr, "-H", "Accept: application/vnd.github.text+json")
+	err := s.deliveryGitHub(ctx, fmt.Sprintf("repos/%s/pulls/%d", ref.repo, ref.number), &pr, "-H", "Accept: application/vnd.github.raw+json")
 	if err != nil {
 		return taskDelivery{}, err
 	}
@@ -146,47 +205,87 @@ func readDeliveryPull(ctx context.Context, ref deliveryPRRef) (taskDelivery, err
 	}
 	return taskDelivery{Status: "linked", PR: &deliveryPull{
 		URL: got.URL(), Title: pr.Title, Repository: filepath.Base(got.repo), Number: got.number,
-		Body: pr.Body, Status: status, Head: pr.Head.SHA, Base: pr.Base.Ref,
+		Body: pr.Body, Status: status, Head: pr.Head.SHA, HeadRef: pr.Head.Ref, Base: pr.Base.Ref,
 		Additions: pr.Additions, Deletions: pr.Deletions, Files: pr.Files,
 	}}, nil
 }
 
 func (s *Server) readTaskDelivery(ctx context.Context, req taskDeliveryRequest) (taskDelivery, error) {
+	if req.Capture {
+		return taskDelivery{Cursor: s.captureDeliveryCursor(req)}, nil
+	}
 	if req.PR != "" {
 		ref := parseDeliveryPR(req.PR)
 		if ref.number == 0 {
 			return taskDelivery{}, errors.New("invalid GitHub PR")
 		}
-		return readDeliveryPull(ctx, ref)
+		return s.readDeliveryPull(ctx, ref)
 	}
 	unknown := taskDelivery{Status: "unknown"}
-	if req.Cwd == "" || s.isWorkbenchRouterDir(req.Cwd) {
+	cwd := s.expand(req.Cwd)
+	if req.Cwd == "" || s.isWorkbenchRouterDir(cwd) {
 		return unknown, nil
 	}
-	cwd := s.expand(req.Cwd)
+	pushes, complete := s.deliveryPushes(ctx, req, cwd)
+	return s.discoverDeliveryCheckouts(ctx, cwd, pushes, complete)
+}
+
+func (s *Server) discoverDeliveryCheckouts(ctx context.Context, cwd string, pushes []deliveryPush, complete bool) (taskDelivery, error) {
+	unknown := taskDelivery{Status: "unknown"}
 	common, err := deliveryGit(ctx, cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return unknown, nil
 	}
-	pushes := s.deliveryPushes(ctx, req, cwd)
-	// A terminal command can use a linked worktree, while the pane keeps
-	// the original checkout as its directory.
-	seen := map[string]bool{cwd: true}
-	for _, push := range slices.Backward(pushes) {
-		if seen[push.Dir] {
-			continue
-		}
-		seen[push.Dir] = true
-		if other, err := deliveryGit(ctx, push.Dir, "rev-parse", "--path-format=absolute", "--git-common-dir"); err == nil && other == common {
-			if result, err := discoverDeliveryPull(ctx, push.Dir, pushes); err == nil && result.PR != nil {
-				return result, nil
+	// A worker can push from a linked worktree while its pane keeps the
+	// original cwd. Every observed checkout contributes to the result.
+	checkouts := map[string][]deliveryPush{cwd: nil}
+	for _, push := range pushes {
+		checkouts[push.Dir] = append(checkouts[push.Dir], push)
+	}
+	var linked *deliveryPull
+	candidates := map[string]bool{}
+	var queryErr error
+	coverage := complete && len(checkouts) == 1
+	for dir, observations := range checkouts {
+		if dir != cwd {
+			complete = false
+			other, err := deliveryGit(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+			if err != nil || other != common {
+				continue
 			}
 		}
+		result, err := s.discoverDeliveryPull(ctx, dir, observations, coverage)
+		if err != nil {
+			queryErr = err
+		}
+		if result.Candidate != "" {
+			candidates[result.Candidate] = true
+		}
+		if result.PR != nil {
+			if linked != nil && !strings.EqualFold(linked.URL, result.PR.URL) {
+				return unknown, nil
+			}
+			linked = result.PR
+		}
+		if result.Status != "none" {
+			complete = false
+		}
 	}
-	return discoverDeliveryPull(ctx, cwd, pushes)
+	if linked != nil {
+		return taskDelivery{Status: "linked", PR: linked}, nil
+	}
+	if complete {
+		return taskDelivery{Status: "none"}, nil
+	}
+	if len(candidates) == 1 && len(checkouts) == 1 && queryErr == nil {
+		for url := range candidates {
+			unknown.Candidate = url
+		}
+	}
+	return unknown, queryErr
 }
 
-func discoverDeliveryPull(ctx context.Context, cwd string, pushes []deliveryPush) (taskDelivery, error) {
+func (s *Server) discoverDeliveryPull(ctx context.Context, cwd string, pushes []deliveryPush, complete bool) (taskDelivery, error) {
 	unknown := taskDelivery{Status: "unknown"}
 	branch, err := deliveryGit(ctx, cwd, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
@@ -200,43 +299,77 @@ func discoverDeliveryPull(ctx context.Context, cwd string, pushes []deliveryPush
 	if err != nil {
 		return unknown, nil
 	}
-	repos := map[string]string{} // repository → remote used for its tracking reflog
+	bases := map[string]bool{}
+	pushRemotes := map[string]string{} // head repository → remote for its tracking reflog
 	for line := range strings.SplitSeq(remotes, "\n") {
 		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[2] != "(fetch)" {
+		if len(fields) != 3 {
+			complete = false
 			continue
 		}
-		if repo := deliveryGitHubRepo(fields[1]); repo != "" {
-			repos[repo] = fields[0]
+		repo := deliveryGitHubRepo(fields[1])
+		if repo == "" {
+			complete = false
+			continue
+		}
+		bases[repo] = true
+		if fields[2] == "(push)" {
+			pushRemotes[repo] = fields[0]
 		}
 	}
-	if len(repos) == 0 {
+	if len(pushRemotes) == 0 || !complete && len(pushes) == 0 {
 		return unknown, nil
 	}
+	pushed := map[string]bool{}
+	for _, p := range pushes {
+		remote := pushRemotes[p.Repo]
+		if remote == "" || p.Branch != branch {
+			complete = false
+			continue
+		}
+		if _, checked := pushed[p.Repo]; !checked {
+			pushed[p.Repo] = pushedDeliveryHead(ctx, cwd, branch, head, p.Repo, remote, pushes)
+		}
+	}
+
+	owners := map[string]bool{}
+	for repo := range pushRemotes {
+		// When coverage is incomplete, only query heads that can be linked.
+		if complete || pushed[repo] {
+			owner, _, _ := strings.Cut(repo, "/")
+			owners[owner] = true
+		}
+	}
 	var match deliveryPRRef
-	hasCandidate := false
+	candidates := map[deliveryPRRef]bool{}
+	var truncated bool
 	var queryErr error
-	for base := range repos {
-		for headRepo, remote := range repos {
-			owner, _, _ := strings.Cut(headRepo, "/")
+	for base := range bases {
+		for owner := range owners {
 			var prs []githubPull
 			endpoint := "repos/" + base + "/pulls"
-			if err := deliveryGitHub(ctx, endpoint, &prs, "-f", "head="+owner+":"+branch, "-f", "state=all", "-f", "per_page=100"); err != nil {
+			err := s.deliveryGitHub(ctx, endpoint, &prs, "-f", "head="+owner+":"+branch, "-f", "state=all", "-f", "per_page="+strconv.Itoa(deliveryGitHubPage))
+			if err != nil {
 				queryErr = err
+				complete = false
 				continue
 			}
-			if len(prs) == 100 {
-				hasCandidate = true
+			// Even a stray result means the query cannot certify absence.
+			truncated = truncated || len(prs) >= deliveryGitHubPage
+			if prs == nil || len(prs) != 0 {
+				complete = false
 			}
 			for _, pr := range prs {
-				if pr.Head.Ref != branch || !strings.EqualFold(pr.Head.Repo.Name, headRepo) || !strings.EqualFold(pr.Base.Repo.Name, base) {
-					continue
-				}
-				hasCandidate = true
-				if pr.Head.SHA != head || !pushedDeliveryHead(ctx, cwd, branch, head, headRepo, remote, pushes) {
+				headRepo := strings.ToLower(pr.Head.Repo.Name)
+				if pr.Head.Ref != branch || pr.Head.SHA != head || pushRemotes[headRepo] == "" ||
+					!strings.EqualFold(pr.Base.Repo.Name, base) || pr.Number <= 0 {
 					continue
 				}
 				ref := deliveryPRRef{base, pr.Number}
+				candidates[ref] = true
+				if !pushed[headRepo] {
+					continue
+				}
 				if match.number != 0 && match != ref {
 					return unknown, nil
 				}
@@ -244,21 +377,41 @@ func discoverDeliveryPull(ctx context.Context, cwd string, pushes []deliveryPush
 			}
 		}
 	}
-	if queryErr != nil {
-		return unknown, queryErr
-	}
-	if match.number != 0 {
-		result, err := readDeliveryPull(ctx, match)
+	if match.number != 0 && !truncated {
+		result, err := s.readDeliveryPull(ctx, match)
 		// A push can race the separate details request.
 		if err == nil && result.PR.Head != head {
 			return unknown, nil
 		}
 		return result, err
 	}
-	if hasCandidate {
-		return unknown, nil
+	if complete {
+		for repo := range pushRemotes {
+			var repoInfo struct {
+				Fork   *bool `json:"fork"`
+				Parent struct {
+					Name string `json:"full_name"`
+				} `json:"parent"`
+				Source struct {
+					Name string `json:"full_name"`
+				} `json:"source"`
+			}
+			if err := s.deliveryGitHub(ctx, "repos/"+repo, &repoInfo); err != nil {
+				return unknown, err
+			}
+			if repoInfo.Fork == nil || *repoInfo.Fork &&
+				(!bases[strings.ToLower(repoInfo.Parent.Name)] || !bases[strings.ToLower(repoInfo.Source.Name)]) {
+				return unknown, nil
+			}
+		}
+		return taskDelivery{Status: "none"}, nil
 	}
-	return taskDelivery{Status: "none"}, nil
+	if len(candidates) == 1 && queryErr == nil && !truncated {
+		for candidate := range candidates {
+			unknown.Candidate = candidate.URL()
+		}
+	}
+	return unknown, queryErr
 }
 
 func pushedDeliveryHead(ctx context.Context, cwd, branch, head, repo, remote string, pushes []deliveryPush) bool {

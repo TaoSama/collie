@@ -43,6 +43,8 @@ type Server struct {
 	diskScanRuns    sync.Map    // machine ID → active hub request
 	diskScanRunning atomic.Bool // this machine's filesystem walker
 
+	deliveryGitHubCache deliveryGitHubCache
+
 	models           modelCache
 	aliases          aliasBook   // hub only: launcher aliases each computer has
 	sysmon           *sysMonitor // this computer's load and tokens; nil in tests
