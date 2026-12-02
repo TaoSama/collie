@@ -107,11 +107,20 @@
     </ul>`;
   }
 
+  function messageIndex(messages) {
+    const index = new Map();
+    for (const message of messages) {
+      const id = rawID(message);
+      if (!index.has(id)) index.set(id, message);
+    }
+    return index;
+  }
+
   function messageQuote(quote, messages, topicRoot) {
     if (!quote) return "";
     const label = esc(`回复 ${quote.sender_name}：${quote.summary}`);
     const original = rawID(topicRoot || {}) === quote.message_id ? topicRoot
-      : messages.find((m) => rawID(m) === quote.message_id);
+      : messages.get(quote.message_id);
     return original
       ? `<button type="button" class="lark-message-quote" data-conv-jump-quote="${esc(original.id)}" title="${label}">${label}</button>`
       : `<div class="lark-message-quote" title="${label}">${label}</div>`;
@@ -543,5 +552,5 @@
     return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down || groupReceipts?.interacting() };
   }
 
-  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };
+  window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };
 })();

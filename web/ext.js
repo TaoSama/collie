@@ -665,6 +665,7 @@
     const outAlert = badOuts.length ? `<div class="conv-banner warn">${outLine(badOuts[badOuts.length - 1])}</div>` : "";
     const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="#/collie">查看对话 →</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="关闭提示">${ico("x")}</button></div>` : "";
 
+    let indexedList, quoteIndex;
     const msg = (m, i, list, topicUnreadAnchor = false) => {
       const o = m.ref ? outs[m.ref] : null;
       const rich = m.view && !m.ref && (m.view.kind !== "forward" || m.view.forward);
@@ -687,7 +688,11 @@
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
       const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id })
         : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? collieInboxMessage.plainText(text) : esc(text);
-      const quote = c.ext === "larkx" ? collieInboxLark.messageQuote(m.reply_quote, list, topicRoot) : "";
+      if (c.ext === "larkx" && m.reply_quote && indexedList !== list) {
+        indexedList = list;
+        quoteIndex = collieInboxLark.messageIndex(list);
+      }
+      const quote = c.ext === "larkx" && m.reply_quote ? collieInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot) : "";
       const receipt = c.ext === "larkx" ? collieInboxLark.messageReceipt(c, m) : "";
       const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
       const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";

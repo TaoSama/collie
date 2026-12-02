@@ -298,3 +298,29 @@ test("a missing or superseded linked root leaves the topic composer closed", asy
   assert.equal(await opening, false);
   assert.equal(g.binding.opts().topicRoot, null);
 });
+
+
+test("conversation quotes read source IDs once and retain the first match", () => {
+  const window = { collieIcons: { svg: () => "" } };
+  const ctx = { window, collieInboxMessage: { legacyPreview: String, plainText: String } };
+  for (const file of ["inbox-lark.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
+  ctx.collieInboxLark = window.collieInboxLark;
+  ctx.collieInboxLark.init(String);
+  const ext = window.collieExt;
+  ext.init({ esc: String, hhmm: String, fullTime: String, calendarDate: String });
+  let reads = 0;
+  const msgs = Array.from({ length: 320 }, (_, i) => ({
+    id: "row-" + i, get source_id() { reads++; return i < 2 ? "duplicate" : "source-" + i; },
+    at: "2026-12-02T03:00:00Z", text: "正文",
+    ...(i < 160 ? {} : { reply_quote: { message_id: i === 160 ? "duplicate" : "missing", sender_name: "甲", summary: "原文" } }),
+  }));
+  const html = ext.convHTML({ conv: { id: "example", ext: "larkx", kind: "group" }, msgs });
+  assert.equal(reads, 320);
+  assert.deepEqual([...html.matchAll(/data-conv-jump-quote="([^"]+)"/g)].map((m) => m[1]), ["row-0"]);
+  assert.equal(html.match(/<div class="lark-message-quote"/g).length, 159);
+  const topicRoot = { id: "root", source_id: "duplicate", thread_id: "topic", text: "原文" };
+  const topicHTML = ext.convHTML({ conv: { id: "example", ext: "larkx", kind: "group" }, lark: { topic_mode: true } }, "", {
+    topicRoot, topicMsgs: [topicRoot, { ...msgs[160], thread_id: "topic" }],
+  });
+  assert.match(topicHTML, /data-conv-jump-quote="root"/);
+});
