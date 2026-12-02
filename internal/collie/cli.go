@@ -182,7 +182,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	to := fs.String("to", "", "send to an extension's own chat with the human (e.g. wechat), only when they asked for it")
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
 	var files flagList
-	fs.Var(&files, "file", "a picture or file on this computer to send with it, to an extension conversation (repeatable; over 40 MB it goes as a 24-hour download link)")
+	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path or machine:/absolute/path")
 	force := cliTextFlags(fs, "reply")
 	if err := parseArgs(fs, args); err != nil {
 		return nil, err
@@ -213,6 +213,19 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	if len(files) > 0 {
 		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {
 			return nil, fmt.Errorf("工作台私有问答不支持 --file")
+		}
+		if *to == "" && isReplyFileThread(*thread) {
+			for _, file := range files {
+				machine, file, err := splitReplyFile(file)
+				if err != nil {
+					return nil, err
+				}
+				if machine == "" && !isRegularReplyFile(file) {
+					return nil, fmt.Errorf("--file %q: expected an existing regular file", file)
+				}
+			}
+			body["file_paths"] = []string(files)
+			return body, nil
 		}
 		blobs, err := readReplyFiles(files)
 		if err != nil {

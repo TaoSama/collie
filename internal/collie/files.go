@@ -124,6 +124,9 @@ func (s *Server) readFile(w http.ResponseWriter, r *http.Request) {
 	case fi.IsDir():
 		writeJSON(w, 400, map[string]any{"error": "这是一个文件夹"})
 		return
+	case !fi.Mode().IsRegular():
+		writeJSON(w, 400, map[string]any{"error": "仅支持普通文件"})
+		return
 	}
 	if !download && as == "html" && fi.Size() > fileHTMLMax {
 		writeJSON(w, 413, map[string]any{"error": "HTML 文件超过 5 MB，无法预览"})

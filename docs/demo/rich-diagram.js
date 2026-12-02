@@ -7,7 +7,7 @@
   let requested = false;
 
   function resize() {
-    parent.postMessage({ type: "collie-diagram-size", height: document.body.scrollHeight }, "*");
+    parent.postMessage({ type: "collie-diagram-size", height: Math.ceil(document.body.getBoundingClientRect().height) }, "*");
   }
 
   function raiseNote(event, node, detail) {
@@ -27,21 +27,21 @@
       return "";
     }).trim();
     try {
-      if (!/^(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b/.test(source) || /%%\s*\{/.test(source)) throw new Error("Expected a flowchart");
+      const kind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?)(?=\s|$)/.exec(source)?.[1];
+      if (!kind || /%%\s*\{/.test(source)) throw new Error("Unsupported diagram or configuration directive");
       mermaid.initialize({
         startOnLoad: false, securityLevel: "strict", htmlLabels: false,
         maxTextSize: 12000, maxEdges: 200, theme: "neutral",
         flowchart: { htmlLabels: false, useMaxWidth: true },
       });
-      const { svg } = await mermaid.render("collie-flow", source, host);
+      const { svg } = await mermaid.render("collie-diagram", source, host);
       host.innerHTML = svg;
       for (const link of host.querySelectorAll("a")) {
-        link.removeAttribute("href");
-        link.removeAttribute("xlink:href");
-        link.removeAttribute("target");
+        link.replaceWith(...link.childNodes);
       }
-      for (const node of host.querySelectorAll("g.node")) {
-        const id = node.id.match(/^collie-flow-flowchart-(.*)-\d+$/)?.[1];
+      for (const node of host.querySelectorAll("g.node, g:has(> rect.actor[name])")) {
+        const id = node.getAttribute("data-id") || node.id.match(/^collie-diagram-(?:flowchart|state)-(.*)-\d+$/)?.[1] ||
+          node.querySelector(":scope > rect.actor[name]")?.getAttribute("name");
         const detail = notes.get(id);
         if (!detail) continue;
         node.setAttribute("tabindex", "0");
@@ -53,7 +53,7 @@
           if (event.key === "Enter" || event.key === " ") raiseNote(event, node, detail);
         });
       }
-      note.textContent = notes.size ? "选择节点查看说明" : "";
+      note.textContent = host.querySelector('[role="button"]') ? "选择节点查看说明" : "";
       new ResizeObserver(resize).observe(document.body);
       resize();
     } catch (error) {

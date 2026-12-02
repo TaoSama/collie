@@ -230,6 +230,10 @@ func (sp *Super) writeRouterFiles() error {
 	words := sp.st.Settings.ReplyChars
 	wkind := sp.st.Settings.WorkerKind
 	wcwd := sp.s.tilde(sp.st.Settings.WorkerCwd)
+	mode := "bypass"
+	if sp.st.Settings.AskPermissions {
+		mode = "ask-before-tool"
+	}
 	machine := sp.routerOnLocked()
 	sp.mu.Unlock()
 	tdir, tbin := sp.routerTarget(machine)
@@ -242,7 +246,7 @@ func (sp *Super) writeRouterFiles() error {
 	if sp.s.workbenchOn() {
 		wbDoc = routerWBDoc
 	}
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WKIND}}", wkind, "{{WCWD}}", wcwd, "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10)).Replace(strings.Replace(routerDoc, "{{WB}}", wbDoc, 1))
+	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WKIND}}", wkind, "{{WCWD}}", wcwd, "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.Replace(routerDoc, "{{WB}}", wbDoc, 1))
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err

@@ -223,10 +223,10 @@ func cleanOptions(raw []string) []string {
 // Reply posts Collie's message to a conversation thread, with optional quote,
 // quick-reply buttons or --check review flag, and returns any soft warning for the CLI.
 func (sp *Super) Reply(thread, text, reID string, options []string, check ...bool) (*Entry, string) {
-	return sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil)
+	return sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil, nil)
 }
 
-func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder) (*Entry, string) {
+func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -235,7 +235,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files}
 	sp.appendEntryLocked(e)
 	sp.mu.Unlock()
 	var warn string

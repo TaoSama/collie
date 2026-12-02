@@ -81,6 +81,80 @@ test("renders typed blocks and stores visual markup as escaped source", () => {
   assert.match(md("```timeline\nunknown | Verify\n```", { rich: true }), /<pre><code>unknown/);
 });
 
+test("details render a native disclosure and keep normal Markdown in its body", () => {
+  const source = [
+    "<details open>", "<summary>Check & compare</summary>",
+    "- **Ready**", "- [x] Verified", "",
+    "| Case | Result |", "| --- | --- |", "| A | Pass |",
+    "<details><summary>Nested | details</summary>",
+    "[report](https://example.test/report)", "```go", "var x = 1", "```",
+    "</details>", "</details>",
+  ].join("\n");
+  const html = md(source, { rich: true });
+  assert.match(html, /<details class="rich-details" open><summary>Check &amp; compare<\/summary>/);
+  assert.match(html, /<li><strong>Ready<\/strong><\/li>/);
+  assert.match(html, /<input type="checkbox" disabled checked/);
+  assert.match(html, /<table>.*<td>Pass<\/td>/);
+  assert.match(html, /<details class="rich-details"><summary>Nested \| details<\/summary>/);
+  assert.match(html, /<a href="https:\/\/example.test\/report"/);
+  assert.match(html, /<pre><code data-lang="go">/);
+  assert.equal(html.match(/<\/details>/g).length, 2);
+  assert.doesNotMatch(md(source), /<details/);
+});
+
+test("details escape HTML and ignore malformed structures and code", () => {
+  const sources = [
+    ['<details onclick="alert(1)">', "<summary>Bad</summary>", "</details>"],
+    ["<details>", '<summary onclick="alert(1)">Bad</summary>', "</details>"],
+    ["<details>", "<summary>Missing close</summary>", "<details>", "<summary>Nested</summary>", "</details>"],
+    ["</details>", "<summary>Orphan</summary>"],
+    ["````html", "```", "<details><summary>Code</summary>", "</details>", "````"],
+    ["~~~html", "<details><summary>Code</summary>", "</details>", "~~~"],
+    ["`<details><summary>Inline</summary></details>`"],
+  ];
+  for (const source of sources) assert.doesNotMatch(md(source.join("\n"), { rich: true }), /<details|<summary/);
+  const source = ["<details>", '<summary><img src=x onerror="alert(1)"></summary>',
+    "<script>alert(1)</script>", '<img src=x onerror="alert(1)">', "</details>"].join("\n");
+  const html = md(source, { rich: true });
+  assert.match(html, /<summary>&lt;img/);
+  assert.match(html, /&lt;script&gt;alert/);
+  assert.doesNotMatch(html, /<script|<img|<[^>]* onerror=/);
+});
+
+test("Mermaid only passes supported directives to the strict renderer", async () => {
+  const sources = [
+    "flowchart LR\nA --> B", "graph TD\nA --> B", "sequenceDiagram\nA->>B: Hi",
+    "stateDiagram\n[*] --> Ready", "stateDiagram-v2\n[*] --> Ready",
+    "pie\nTitle", "stateDiagram-v3\n[*] --> Ready", "sequenceDiagram\n%%{init:{}}%%",
+    "---\nconfig:\n  securityLevel: loose\n---\nflowchart LR",
+  ];
+  for (const [index, source] of sources.entries()) {
+    let handler, rendered, config;
+    const messages = [];
+    const parent = { postMessage: (message) => messages.push(message.type) };
+    const host = { querySelector: () => null, querySelectorAll: () => [] };
+    vm.runInNewContext(read("web/rich-diagram.js"), {
+      document: { querySelector: () => host, body: { getBoundingClientRect: () => ({ height: 123.4 }) }, documentElement: {} },
+      parent, window: { addEventListener: (_, fn) => { handler = fn; } },
+      ResizeObserver: class { observe() {} }, console: { warn() {} },
+      mermaid: {
+        initialize: (options) => { config = options; },
+        render: async (_, input) => { rendered = input; return { svg: "<svg></svg>" }; },
+      },
+    });
+    await handler({ source: parent, data: { type: "collie-diagram-render", source, palette: {} } });
+    if (index < 5) {
+      assert.equal(rendered, source);
+      assert.equal(config.securityLevel, "strict");
+      assert.equal(config.htmlLabels, false);
+      assert.deepEqual(messages, ["collie-diagram-size"]);
+    } else {
+      assert.equal(rendered, undefined);
+      assert.deepEqual(messages, ["collie-diagram-error"]);
+    }
+  }
+});
+
 // A container reaches the fixture via its host bridge. Keep the browser URL
 // on localhost so its secure-context service worker works over HTTP.
 const endpoint = process.env.COLLIE_TEST_CDP;
@@ -91,7 +165,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const refs = [...read("web/index.html").matchAll(/<(?:script|link)\b[^>]*\s(?:src|href)="(\/[^"]+)"/g)].map((m) => m[1]);
   const deferred = read("internal/collie/server_web.go").split("var deferredShellFiles = []string{")[1].split("}")[0];
   const assets = ["/", ...refs, ...[...deferred.matchAll(/"([^"]+)"/g)].map((m) => m[1])];
-  const main = `<!doctype html><meta charset="utf-8">${[...appStyles, "/rich-text.css"].map((path) => `<link rel="stylesheet" href="${path}">`).join("")}
+  const main = `<!doctype html><meta charset="utf-8"><link rel="icon" href="/icon.svg">${[...appStyles, "/rich-text.css"].map((path) => `<link rel="stylesheet" href="${path}">`).join("")}
     <main id="thread"></main>
     ${["icons", "markdown", "rich-content", "rich-text"].map((name) => `<script src="/${name}.js"></script>`).join("")}`;
   const sw = read("web/sw.js").replace("__BUILD__", "rich-test").replace('["__SHELL__"]', JSON.stringify(assets));
@@ -104,6 +178,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     if (!assets.includes(path)) { res.statusCode = 404; return res.end(); }
     if (path.endsWith(".js")) res.setHeader("Content-Type", "text/javascript");
     if (path.endsWith(".css")) res.setHeader("Content-Type", "text/css");
+    if (path.endsWith(".svg")) res.setHeader("Content-Type", "image/svg+xml");
     res.end(readFileSync(new URL("../../web" + path, import.meta.url)));
   });
   await new Promise((resolve) => server.listen(0, fixtureHost, resolve));
@@ -114,14 +189,22 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const isolated = await browser.newContext({ serviceWorkers: "allow", proxy });
   t.after(async () => { await isolated.close(); await browser.close(); });
   const page = await isolated.newPage();
-  page.on("console", (event) => { if (event.type() === "warning") t.diagnostic(event.text()); });
+  const errors = [], external = [];
+  page.on("console", (event) => { if (["error", "warning"].includes(event.type())) errors.push(event.text()); });
+  page.on("pageerror", (error) => errors.push(error.message));
+  page.on("request", (req) => { if (!req.url().startsWith(`http://localhost:${port}/`)) external.push(req.url()); });
   await page.goto(`http://localhost:${port}/`);
+  assert.equal(requests.includes("/vendor/mermaid/mermaid.tiny.js"), false);
   await page.evaluate(() => navigator.serviceWorker.register("/sw.js"));
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await isolated.setOffline(true);
   await page.reload();
   const src = [
-    "```mermaid Demo flow", "flowchart LR", "A[Start] --> B[Done]", "%% @note A Check first", "```", "",
+    "```mermaid Demo flow", "flowchart LR", "A[Start] --> B[Done]", "%% @note A Check first", 'click B "https://outside.test/diagram"', "```", "",
+    "```mermaid Demo sequence", "sequenceDiagram", "Client->>Server: Request", "Server-->>Client: Response", "%% @note Client From the browser", "```", "",
+    "```mermaid Demo state", "stateDiagram-v2", "[*] --> Ready", "Ready --> Done", "%% @note Ready Waiting to start", "```", "",
+    "```mermaid Legacy state", "stateDiagram", "[*] --> Ready", "Ready --> Done", "```", "",
+    "<details><summary>Markdown disclosure</summary>", "- **Visible after opening**", "</details>", "",
     "```svg Safe chart", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30" onload="window.test = false">',
     '<defs><linearGradient id="r"><stop offset="1" stop-color="red"/></linearGradient></defs>',
     '<rect width="100" height="30" fill="url(#r)" data-note="Sample 32" aria-label="Sample"/>',
@@ -141,8 +224,27 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     };
     window.redraw();
   }, src);
-  const diagram = page.frameLocator("iframe.rich-diagram");
+  assert.equal(requests.filter((path) => path === "/vendor/mermaid/mermaid.tiny.js").length, 1);
+  const diagram = page.frameLocator('iframe[title="Demo flow"]');
   await diagram.locator("svg").waitFor();
+  assert.equal(await diagram.locator("a").count(), 0);
+  for (const [title, label, node, note] of [
+    ["Demo sequence", "Request", "Client", "From the browser"],
+    ["Demo state", "Ready", "Ready", "Waiting to start"],
+  ]) {
+    const card = page.locator(`figure:has-text("${title}")`);
+    await card.scrollIntoViewIfNeeded();
+    const frame = page.frameLocator(`iframe[title="${title}"]`);
+    await frame.getByText(label, { exact: true }).first().waitFor();
+    await frame.getByRole("button", { name: node, exact: true }).first().click();
+    assert.equal(await frame.getByRole("status").textContent(), note);
+  }
+  await page.locator("figure:has-text('Legacy state')").scrollIntoViewIfNeeded();
+  await page.frameLocator('iframe[title="Legacy state"]').getByText("Ready", { exact: true }).waitFor();
+  const disclosure = page.locator(".rich-details");
+  assert.equal(await disclosure.getByText("Visible after opening").isVisible(), false);
+  await disclosure.locator("summary").click();
+  await disclosure.getByText("Visible after opening").waitFor();
   await diagram.getByRole("button", { name: "Start" }).click();
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
   assert.equal(await page.evaluate(() => {
@@ -154,7 +256,8 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   }), true);
   assert.equal(await page.locator('[data-id="t3"]').textContent(), "Another message");
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
-  await page.getByRole("button", { name: "放大流程图" }).click();
+  assert.equal(await page.locator(".rich-details").evaluate((el) => el.open), true);
+  await page.getByRole("button", { name: "放大图表" }).first().click();
   await page.locator(".rich-dialog").frameLocator("iframe").locator("svg").waitFor();
   await page.getByRole("button", { name: "关闭", exact: true }).click();
 
@@ -179,5 +282,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     document.documentElement.dataset.theme = "dark";
   }));
   assert.notEqual(await html.locator("body").evaluate((el) => getComputedStyle(el).color), light);
+  assert.deepEqual(external, []);
+  assert.deepEqual(errors, []);
   assert.equal(requests.filter((path) => path === "/vendor/mermaid/mermaid.tiny.js").length, 1);
 });

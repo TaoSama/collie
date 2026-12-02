@@ -296,7 +296,7 @@
       }
       return -1;
     };
-    function extractSessionFences(text, storeCode) {
+    function extractFences(text, storeCode, spans, blocks) {
       const openFence = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/gm;
       let result = "", cursor = 0, open;
       while ((open = openFence.exec(text))) {
@@ -308,6 +308,7 @@
         const close = closeFence.exec(text);
         let code = text.slice(contentStart, close ? close.index : text.length);
         if (indent) code = code.replace(new RegExp("^ {1," + indent.length + "}", "gm"), "");
+        if (spans) spans.set(blocks.length, text.slice(open.index, close ? close.index : text.length).split("\n").length - Number(!close));
         result += text.slice(cursor, open.index) + storeCode(info, code);
         if (!close) return result;
         cursor = openFence.lastIndex = close.index + close[0].length;
@@ -330,7 +331,7 @@
         return `\u0000${blocks.length - 1}\u0000`;
       };
       let text = src.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
-      text = session ? extractSessionFences(text, storeCode)
+      text = session || rich ? extractFences(text, storeCode, spans, blocks)
         : text.replace(/```([^\n`]*)\n([\s\S]*?)(```|$)/g, (match, info, code) => {
           spans?.set(blocks.length, match.split("\n").length - 1);
           return storeCode(info, code);
@@ -548,6 +549,7 @@
       const cells = (row) => row.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
       const isSep = (row) => /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(row) && row.includes("-");
       const lines = text.split("\n");
+      const details = rich?.detailsBlocks(lines);
       let offset = 0;
       const source = lines.map((line, i) => {
         const n = i + 1 + offset;
@@ -563,6 +565,7 @@
       for (let li = 0; li < lines.length; li++) {
         const line = lines[li], n = source[li];
         let m;
+        if (details?.has(li)) { flushPara(); flushList(); out.push(details.get(li)); continue; }
         if (line.includes("|") && li + 1 < lines.length && isSep(lines[li + 1]) && lines[li + 1].includes("|")) {
           flushPara(); flushList();
           const head = cells(line);
@@ -572,7 +575,7 @@
           });
           const rows = [], rowSources = [];
           li += 2;
-          while (li < lines.length && lines[li].includes("|") && lines[li].trim()) {
+          while (li < lines.length && !details?.has(li) && lines[li].includes("|") && lines[li].trim()) {
             rows.push(cells(lines[li]));
             rowSources.push(source[li]);
             li++;

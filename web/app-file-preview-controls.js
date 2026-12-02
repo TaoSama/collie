@@ -51,13 +51,13 @@ collieApp.register(function* (shared) {
         } else openReaderLink(path, source.machine);
         return;
       }
-      const path = a.dataset.path || "";
+      const path = a.dataset.path || "", machine = a.dataset.fileMachine;
       if (a.closest("#fv-body")) {
         openReaderLink(path, shared.fvCur?.machine);
         return;
       }
       if (shared.IMG_EXT.test(path)) {
-        const { items, index } = (0, shared.collectGallery)(a, { path });
+        const { items, index } = (0, shared.collectGallery)(a, { path, machine });
         (0, shared.openLightbox)(items, index);
         return;
       }
@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
         location.hash = (0, shared.wideFileHash)(path, shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null);
         return;
       }
-      (0, shared.openFile)(path, false, { origin: a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined });
+      (0, shared.openFile)(path, false, { machine, origin: a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined });
       return;
     }
     const wideImg = e.target.closest(".rv-img img[data-wide-img]");

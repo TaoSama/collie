@@ -425,6 +425,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		To       string     `json:"to"`
 		Progress bool       `json:"progress"`
 		Files    []sendFile `json:"files"`
+		Paths    []string   `json:"file_paths"`
 		Inbox    string     `json:"inbox"`
 		Draft    string     `json:"draft"`
 	}
@@ -438,7 +439,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimPrefix(strings.TrimSpace(body.Re), "#")
 	if strings.HasPrefix(ref, wbAskReplyPrefix) {
 		if (body.Thread != "" && body.Thread != mainThread) || body.To != "" || body.Check || len(body.Options) > 0 ||
-			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files) > 0 {
+			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files)+len(body.Paths) > 0 {
 			writeJSON(w, 400, map[string]any{"error": "工作台私有问答仅支持直接回复"})
 			return
 		}
@@ -454,8 +455,12 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请用 Collie 投递时提供的私有引用回复工作台问题"})
 		return
 	}
-	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)); err != nil {
+	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)+len(body.Paths)); err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(body.Paths) > 0 && (!isReplyFileThread(body.Thread) || body.To != "" || body.Progress || len(body.Files) > 0) {
+		writeJSON(w, 400, map[string]string{"error": "file paths are only supported in chat threads"})
 		return
 	}
 	if body.To != "" {
@@ -498,11 +503,16 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "--file only goes to an extension conversation (ext:… thread or --to)"})
 		return
 	}
+	files, err := s.replyFiles(r, body.Paths)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
 	var reminder *inboxReminder
 	if body.Inbox != "" {
 		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
 	}
-	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder)
+	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn

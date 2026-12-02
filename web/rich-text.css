@@ -134,3 +134,49 @@
   .rich-kpi > div:nth-child(odd) { padding-inline-start: 0; border: 0; }
   .rich-card [data-rich-expand], .rich-dialog-head button { width: 44px; height: 44px; }
 }
+
+.msg .rich-details {
+  margin: .65em 0;
+  padding: 4px 10px;
+  background: var(--bg-2);
+  border-radius: calc(8px * var(--round));
+}
+.rich-details > summary {
+  padding-block: 4px;
+  color: var(--t-secondary);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.rich-details > summary:hover { color: var(--fg); }
+.rich-details-body { min-width: 0; margin: 4px 0; }
+.rich-details-body > :first-child { margin-top: 0; }
+.rich-details-body > :last-child { margin-bottom: 0; }
+
+.msg ul.reply-files {
+  display: grid;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+.reply-files > li { min-width: 0; }
+.msg a.reply-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--btn-h);
+  padding: 4px 9px;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(8px * var(--round));
+  background: var(--bg-2);
+  color: var(--fg);
+  text-decoration: none;
+  font-size: var(--fs-meta);
+}
+.msg a.reply-file:hover { background: var(--bg-3); }
+.reply-file > span:not(.ico) { min-width: 0; overflow-wrap: anywhere; }
+.reply-file > .ico { flex: none; color: var(--t-icon); }
+.reply-file > .ico:last-child { margin-inline-start: auto; }

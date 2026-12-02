@@ -106,7 +106,7 @@ collieApp.register(function* (shared) {
         item = { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
       } else if (el.matches("a.fpath[data-path]")) {
         const p = el.dataset.path || "";
-        if (shared.IMG_EXT.test(p)) item = { path: p, alt: "" };
+        if (shared.IMG_EXT.test(p)) item = { path: p, machine: el.dataset.fileMachine, alt: "" };
       } else if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
         const u = el.currentSrc || el.getAttribute("src") || "";
         if (u) item = { url: u, alt: el.getAttribute("alt") || "" };

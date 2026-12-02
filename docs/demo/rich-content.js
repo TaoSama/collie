@@ -14,9 +14,9 @@
     const title = label.join(" ");
     if (kind === "mermaid" || kind === "svg" || kind === "html-card") {
       const card = kind === "html-card" ? "html" : kind;
-      const heading = title || { mermaid: "流程图", svg: "矢量图", html: "HTML 卡片" }[card];
+      const heading = title || { mermaid: "图表", svg: "矢量图", html: "HTML 卡片" }[card];
       return `<figure class="rich-card" data-rich-card="${card}">
-        <figcaption>${esc(heading)}${kind === "mermaid" ? `<button type="button" data-rich-expand aria-label="放大流程图" title="放大流程图">${icon("maximize-2")}</button>` : ""}</figcaption>
+        <figcaption>${esc(heading)}${kind === "mermaid" ? `<button type="button" data-rich-expand aria-label="放大图表" title="放大图表">${icon("maximize-2")}</button>` : ""}</figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
       </figure>`;
     }
@@ -65,5 +65,34 @@
     return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}${label}</strong>${body.length ? `<div>${body.map(inlineText).join("<br>")}</div>` : ""}</aside>`;
   }
 
-  window.collieRichContent = { fence, inline, highlight, listItem, calloutMarker, callout };
+  // The input is already escaped and fences are opaque placeholders.
+  function detailsBlocks(lines) {
+    const openTag = /^ {0,3}&lt;details( open)?&gt;[ \t]*(.*?)\s*$/;
+    const summaryTag = /^ {0,3}&lt;summary&gt;(.*?)&lt;\/summary&gt;\s*$/;
+    const closeTag = /^ {0,3}&lt;\/details&gt;\s*$/;
+    const stack = [], matches = new Map();
+    for (let i = 0; i < lines.length; i++) {
+      const open = openTag.exec(lines[i]);
+      if (open) {
+        const separate = !open[2];
+        const title = summaryTag.exec(separate ? lines[i + 1] : open[2])?.[1];
+        const valid = Boolean(title?.trim()) && !title.includes("\u0000");
+        stack.push({ start: i, separate, title, open: !!open[1], valid });
+        if (valid && separate) i++;
+      } else if (closeTag.test(lines[i]) && stack.length) {
+        const block = stack.pop();
+        if (block.valid) matches.set(block.start, { ...block, end: i });
+      }
+    }
+    const blocks = new Map();
+    for (const { start, end, separate, title, open } of matches.values()) {
+      if (stack.length && start >= stack[0].start) continue;
+      blocks.set(start, `<details class="rich-details"${open ? " open" : ""}><summary>${title}</summary><div class="rich-details-body">`);
+      if (separate) blocks.set(start + 1, "");
+      blocks.set(end, "</div></details>");
+    }
+    return blocks;
+  }
+
+  window.collieRichContent = { fence, inline, highlight, listItem, calloutMarker, callout, detailsBlocks };
 })();

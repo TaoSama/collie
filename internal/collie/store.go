@@ -136,6 +136,7 @@ type Entry struct {
 	// Marked by Collie (--check) when a reply without options still awaits the human's review or action.
 	Check         bool           `json:"check,omitempty"`
 	InboxReminder *inboxReminder `json:"inbox_reminder,omitempty"`
+	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
 	Ask       *DialogAsk       `json:"ask,omitempty"`
 	TriggerID string           `json:"trigger_id,omitempty"`

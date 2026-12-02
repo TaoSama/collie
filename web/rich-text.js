@@ -146,16 +146,22 @@
   const base = new URL(".", document.currentScript.src);
   let diagramScripts;
   const diagramStyle = `
+    html{background:var(--bg-2);color-scheme:var(--diagram-scheme, light)}
     body{margin:0;color:var(--fg);font:var(--fs-small)/var(--lh-ui) var(--sans)}
     svg{display:block;width:100%;height:auto;max-height:350px;margin:auto}
     svg .node :is(rect,polygon,path,circle,ellipse){fill:var(--bg)!important;stroke:var(--line-2)!important}
     svg .node :is(text,tspan){fill:var(--fg)!important}
+    svg :is(rect.actor,.labelBox){fill:var(--bg)!important;stroke:var(--line-2)!important}
+    svg :is(text.actor,.labelText,.loopText,.messageText),
+    svg :is(text.actor,.labelText,.loopText,.messageText) tspan{fill:var(--fg)!important}
+    svg :is(.actor-line,.loopLine,.messageLine0,.messageLine1,.transition){stroke:var(--t-meta)!important}
     svg :is(.flowchart-link,.edge-thickness-normal){stroke:var(--t-meta)!important}
     svg marker path{stroke:var(--t-meta)!important;fill:var(--t-meta)!important}
     svg .edgeLabel :is(rect,.labelBkg){fill:var(--bg-2)!important}
     svg .edgeLabel text{fill:var(--t-meta)!important}
+    svg .node :is(.state-start,.state-end){fill:var(--t-meta)!important}
     [role=button]{cursor:pointer}
-    svg .node:is(:focus-visible,[aria-pressed=true]) :is(rect,polygon,path,circle,ellipse){stroke:var(--info)!important}
+    svg [role=button]:is(:focus-visible,[aria-pressed=true]) :is(rect,polygon,path,circle,ellipse){stroke:var(--info)!important}
     #note:not(:empty){margin-top:5px;color:var(--t-meta)}`;
 
   function cachedScript(path) {
@@ -173,13 +179,14 @@
   }
 
   function syncDiagram(frame) {
-    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: palette() }, "*");
+    const colors = { ...palette(), "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light" };
+    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors }, "*");
   }
   function showDiagramError(canvas, source) {
     canvas.replaceChildren();
     const note = document.createElement("p");
     note.className = "rich-visual-note";
-    note.textContent = "无法渲染流程图";
+    note.textContent = "无法渲染图表";
     const code = document.createElement("pre");
     code.textContent = source;
     canvas.append(note, code);
@@ -277,7 +284,7 @@
     const kept = new Set();
     const nodes = [...template.content.childNodes].map((row) => {
       if (row.nodeType !== Node.ELEMENT_NODE || !row.matches(".say")) return row;
-      const msg = row.querySelector(".msg[data-id]:has([data-rich-card])");
+      const msg = row.querySelector(".msg[data-id]:has([data-rich-card], .rich-details)");
       const id = msg?.dataset.id;
       if (!id) return row;
       const markup = row.outerHTML;
@@ -353,7 +360,7 @@
       const canvas = document.createElement("div");
       canvas.className = "rich-canvas";
       const details = document.createElement("details");
-      details.innerHTML = `<summary>流程图源码</summary><pre>${esc(source)}</pre>`;
+      details.innerHTML = `<summary>图表源码</summary><pre>${esc(source)}</pre>`;
       dialog.append(canvas, details);
       void mountDiagram(canvas, title, source);
     } else {
