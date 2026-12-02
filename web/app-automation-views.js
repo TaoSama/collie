@@ -200,7 +200,7 @@ collieApp.register(function* (shared) {
       // Do not clobber active typing in the search bar or bottom composer on background poll.
       const active = document.activeElement;
       const typingSearch = active?.matches?.("[data-inbox-search]");
-      const typingDock = fromPoll && active?.matches?.("[data-conv-input], [data-conv-draft-text]");
+      const typingDock = fromPoll && active?.matches?.("[data-conv-input], [data-conv-draft-text], [data-doc-input]");
       const interactingCard = !!(active?.closest?.(".im-card") || shared.pickOpen?.closest?.(".im-card"));
       const attachInInbox = !!(shared.attachOpen && (0, shared.$)("#inbox-detail")?.contains(shared.attachOpen.btn));
       const uploadingInbox = !!(shared.inboxCur && (0, shared.selectInboxFiles)().files.some((f) => !f.path && !f.err));
@@ -282,6 +282,7 @@ collieApp.register(function* (shared) {
           m2.parentElement.querySelector("[data-conv-jump-bottom]:not([hidden])")?.focus({ preventScroll: true });
         }
       }
+      window.collieInboxDocs?.mount(body);
       (0, shared.bindInboxComposer)();
       (0, shared.scheduleInboxReads)();
       (0, shared.syncInboxDraftProgress)();

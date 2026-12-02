@@ -39,6 +39,10 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "请指定一个会话"})
 		return
 	}
+	if c, ok := s.ext.store.conv(body.IDs[0]); ok && c.Kind == "doc" {
+		s.readLarkDoc(w, c, "", body.IfCurrent)
+		return
+	}
 	position := body.IfCurrent
 	c, ok, err := s.ext.store.changeConv(body.IDs[0], func(c *InboxConv) error {
 		sameTime := c.LastAt.Equal(position.LastAt)
@@ -85,7 +89,9 @@ func (r *extRun) syncRead(ctx context.Context) {
 	}
 	var chats []string
 	for _, c := range r.h.store.list(r.man.ID) {
-		chats = append(chats, c.Chat)
+		if c.Kind != "doc" {
+			chats = append(chats, c.Chat)
+		}
 	}
 	for part := range slices.Chunk(chats, extReadBatch) {
 		var res extproto.ReadStates
@@ -142,6 +148,12 @@ func (h *extHost) readConvs(ids []string) int {
 	byExt := map[string][]string{}
 	n := 0
 	for _, id := range ids {
+		if c, ok := h.store.conv(id); ok && c.Kind == "doc" {
+			if h.showLarkDoc(c) && h.store.markLarkDoc(c.ID, "", nil) == nil {
+				n++
+			}
+			continue
+		}
 		var had bool
 		c, ok := h.store.update(id, func(c *InboxConv) { had = c.Unread > 0 || c.AppUnread > 0; c.markRead() })
 		if !ok {

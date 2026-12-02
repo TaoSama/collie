@@ -27,15 +27,17 @@ const (
 
 // InboxConv is one chat of an extension.
 type InboxConv struct {
-	ID      string    `json:"id"` // <ext>:<chat>
-	Ext     string    `json:"ext"`
-	Chat    string    `json:"chat"`
-	Name    string    `json:"name"`
-	Kind    string    `json:"kind"` // dm | group | self
-	LastAt  time.Time `json:"last_at"`
-	Preview string    `json:"preview,omitempty"`
-	Unread  int       `json:"unread,omitempty"`
-	Pinned  bool      `json:"pinned,omitempty"`
+	ID       string                  `json:"id"` // <ext>:<chat>
+	Ext      string                  `json:"ext"`
+	Chat     string                  `json:"chat"`
+	Name     string                  `json:"name"`
+	Kind     string                  `json:"kind"` // dm | group | self
+	LastAt   time.Time               `json:"last_at"`
+	Preview  string                  `json:"preview,omitempty"`
+	Unread   int                     `json:"unread,omitempty"`
+	Doc      *extproto.LarkDocSource `json:"doc_source,omitempty"`
+	DocAlias string                  `json:"doc_alias,omitempty"`
+	Pinned   bool                    `json:"pinned,omitempty"`
 	// AtMe: an unread message @-mentions you, or everyone.
 	AtMe bool `json:"at_me,omitempty"`
 	// AppUnread: the chat app's own unread count (capability read), counted
@@ -174,15 +176,16 @@ func (c *InboxConv) setAsk(topic string, change func(*ConvAsk)) {
 // InboxMsg is one message of an open conversation.
 type InboxMsg struct {
 	extproto.LarkMessage
-	SourceID   string    `json:"source_id,omitempty"` // real ID when a recent message matches a local outbox item
-	ID         string    `json:"id"`
-	Conv       string    `json:"conv"`
-	At         time.Time `json:"at"`
-	Sender     string    `json:"sender,omitempty"`
-	SenderName string    `json:"sender_name,omitempty"`
-	Avatar     string    `json:"avatar,omitempty"` // the sender's picture: the source's address, the hub's on the page
-	Mine       bool      `json:"mine,omitempty"`
-	AtMe       bool      `json:"at_me,omitempty"`
+	DocNotice  *extproto.LarkDocNotice `json:"doc_notice,omitempty"`
+	SourceID   string                  `json:"source_id,omitempty"` // real ID when a recent message matches a local outbox item
+	ID         string                  `json:"id"`
+	Conv       string                  `json:"conv"`
+	At         time.Time               `json:"at"`
+	Sender     string                  `json:"sender,omitempty"`
+	SenderName string                  `json:"sender_name,omitempty"`
+	Avatar     string                  `json:"avatar,omitempty"` // the sender's picture: the source's address, the hub's on the page
+	Mine       bool                    `json:"mine,omitempty"`
+	AtMe       bool                    `json:"at_me,omitempty"`
 	// Human: sent directly by the signed-in human from Collie's inbox (no AI badge).
 	Human bool   `json:"human,omitempty"`
 	Text  string `json:"text"`
@@ -272,6 +275,9 @@ func (st *extStore) conv(id string) (InboxConv, bool) {
 	c := st.convs[id]
 	if c == nil {
 		return InboxConv{}, false
+	}
+	if target := st.convs[c.DocAlias]; c.DocAlias != "" && target != nil {
+		c = target
 	}
 	return *c, true
 }

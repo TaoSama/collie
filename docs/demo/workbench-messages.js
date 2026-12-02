@@ -17,6 +17,7 @@
     ["at", ...classic("at"), "没有未读的 @ 消息"],
     ["dm", ...classic("dm"), "没有未读的单聊"],
     ["group", ...classic("group"), "没有未读的群聊"],
+    ["doc", ...classic("doc"), "没有文档评论"],
     ["alarm", "线上告警", alert, "没有线上告警"],
   ];
   const filterSpec = (key) => filters.find(([id]) => id === key) || filters[0];
@@ -24,7 +25,7 @@
     (c) => scope === aiChannel ? c.on : c.ext === scope);
   const hasPinnedFilter = (scope) => scope !== channel && scope !== aiChannel && scope !== "github";
   const filterFor = (r, key, scope = channel) => (key === "alarm" && !scopeConvs(r, scope).some(alert)) ||
-    (key === "pinned" && !hasPinnedFilter(scope)) ? "need" : filterSpec(key)[0];
+    (key === "pinned" && !hasPinnedFilter(scope)) || (key === "doc" && scope !== channel && scope !== "larkx") ? "need" : filterSpec(key)[0];
   const show = (r, key, scope = channel) => scopeConvs(r, scope).filter(filterSpec(filterFor(r, key, scope))[2]);
   const countNeed = (r) => listed(r).filter(need).length;
   const emptyText = (key) => filterSpec(key)[3];
@@ -65,7 +66,7 @@
     const hasAlerts = convs.some(alert);
     const active = filterFor(r, key, scope);
     const buttons = filters
-      .filter(([id]) => (id !== "alarm" || hasAlerts) && (id !== "pinned" || hasPinnedFilter(scope)))
+      .filter(([id]) => (id !== "alarm" || hasAlerts) && (id !== "pinned" || hasPinnedFilter(scope)) && (id !== "doc" || scope === channel || scope === "larkx"))
       .map(([id, label, pick]) => chip(id, label, convs.filter(pick).length, "", id === active, "", true));
     const place = inboxPlace(r, scope, active, true);
     const shown = place.github ? [] : inboxShown(r, scope, active, query, matches, true);

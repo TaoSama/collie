@@ -48,6 +48,9 @@ type inboxDraft struct {
 //   - sendMedia: "all" (images & files supported over channel.send) or "none" (text only, e.g. larkx)
 //   - noFooter: true when the extension suppresses the AI footer (e.g. WeChat)
 func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter bool) {
+	if c.Kind == "doc" {
+		return "none", "none", true
+	}
 	m := h.manifest(c.Ext)
 	if m == nil || (!m.has(capSend) && m.Contributes.Connector.SendAction == "") {
 		return "none", "none", false
@@ -433,6 +436,10 @@ func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.ext.store.conv(body.ID)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "找不到这个会话"})
+		return
+	}
+	if c.Kind == "doc" {
+		docError(w, http.StatusBadRequest, "请从文档评论详情发起草稿", "")
 		return
 	}
 	if c.sendsAsBot() || c.Ext == "wechat" {

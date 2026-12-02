@@ -129,7 +129,8 @@ test("a remote decision keeps the approval request and flash on the same hub", a
 test("the demo returns an open dialog decision for its blocked pane", async () => {
   const demo = readFileSync(new URL("../demo/demo.js", import.meta.url), "utf8");
   const window = { fetch: () => assert.fail("demo request left the browser") };
-  vm.runInNewContext(demo, {
+  const docs = readFileSync(new URL("../demo/inbox-docs-demo.js", import.meta.url), "utf8");
+  vm.runInNewContext(docs + "\n" + demo, {
     window, location: new URL("https://demo.example/?clean"), URL, URLSearchParams,
     Response, setTimeout,
   });

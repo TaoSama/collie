@@ -25,9 +25,9 @@ func (st *extStore) searchMessages(ctx context.Context, query string) ([]string,
 	}
 	// Match the history the inbox can show from storage. Closed chats only
 	// expose Collie's sends from this table, as in inboxConv.
-	rows, err := st.db.QueryContext(ctx, `SELECT m.conv, json_extract(m.data, '$.text')
+	rows, err := st.db.QueryContext(ctx, `SELECT m.conv, json_extract(m.data, '$.text') || ' ' || COALESCE(json_extract(m.data, '$.sender_name'), '')
 		FROM ext_msgs m JOIN ext_convs c ON c.id = m.conv
-		WHERE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> ''`)
+		WHERE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> '' OR json_extract(c.data, '$.kind') = 'doc'`)
 	if err != nil {
 		return nil, err
 	}

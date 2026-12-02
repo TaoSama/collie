@@ -416,7 +416,9 @@
     ["dm", "单聊", (c) => unread(c) && (c.kind === "dm" || c.kind === "self") && !isBot(c), "user", true],
     ["at", "@我", atMe, "at-sign", true],
     ["group", "群聊", (c) => unread(c) && c.kind === "group", "users", true],
+    ["doc", "文档评论", (c) => c.kind === "doc", "file-text"],
   ];
+  const channelSubs = (ch) => SUBS.filter(([key]) => key !== "doc" || ch.id === "larkx");
   const listed = (r) => (r?.convs || []).filter((c) => !c.hidden); // folded, or switched off in 接入
   // The channels, by id: label, chats, and whether it has both kinds of chat.
   function channels(r) {
@@ -439,7 +441,7 @@
     };
     if (channel === AI_ON) return { chs, on: true, sub: "" };
     const ch = chs.find((x) => x.id === channel) || chs[0];
-    const s = ch && SUBS.find(([k, , , , mixed]) => k === (sub || "") && (!mixed || ch.mixed));
+    const s = ch && channelSubs(ch).find(([k, , , , mixed]) => k === (sub || "") && (!mixed || ch.mixed));
     return { chs, ch, sub: s ? s[0] : "" };
   }
   function inboxShown(r, channel, sub, query = "", matches, workbench = false) {
@@ -506,7 +508,7 @@
       const tone = n && k === "at" ? " attn" : n && k && k !== "pinned" ? " info" : "";
       return inboxChipHTML(k, l, n, icon, on, tone);
     };
-    return inboxChipsHTML(`筛选${p.ch.label}会话`, SUBS.map(chip).join(""));
+    return inboxChipsHTML(`筛选${p.ch.label}会话`, channelSubs(p.ch).map(chip).join(""));
   }
 
   const inboxUnreadTitle = (n, muted) => `${n} 条未读${muted ? "（免打扰）" : ""}`;
@@ -639,6 +641,7 @@
   function convHTML(d, trigger, opts = {}) {
     if (!d) return `<div class="card conv-card"><div class="empty-row">正在读取…</div></div>`;
     const c = d.conv, msgs = d.msgs || [], outs = d.outbox || {};
+    if (c.kind === "doc") return window.collieInboxDocs.render(d);
     const workbench = !!opts.workbench;
     const messageAlert = workbench && window.collieWorkbenchMessages.alert(c);
     const chName = c.label || (c.ext === "wechat" ? "微信" : "飞书");
