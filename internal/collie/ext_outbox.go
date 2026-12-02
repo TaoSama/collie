@@ -99,7 +99,7 @@ func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig strin
 	return h.sendOutMessage(thread, text, kind, ri, trig, files, nil)
 }
 
-func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRouterRun func() runInfo) (*OutboxItem, error) {
+func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRun func() runInfo) (*OutboxItem, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -155,8 +155,10 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			}
 		}
 	}
-	if resolveRouterRun != nil && !workerRequest && anchorErr == nil && kind != extproto.KindProgress {
-		ri = resolveRouterRun()
+	m := h.manifest(conv.Ext)
+	withFooter := kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter)
+	if withFooter && resolveRun != nil && !workerRequest && anchorErr == nil {
+		ri = resolveRun()
 	}
 	if text = strings.TrimSpace(text); text == "" {
 		text = "（这一轮没有文字回复）"
@@ -194,7 +196,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	o := &OutboxItem{Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now()}
 	footer := ""
-	if m := h.manifest(conv.Ext); kind != extproto.KindProgress && (m == nil || !m.Contributes.Channel.NoFooter) {
+	if withFooter {
 		footer = renderFooter(h.footer(), vars)
 	}
 	if err := h.checkLarkSend(conv, o, true, text, footer); err != nil {

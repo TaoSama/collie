@@ -39,6 +39,7 @@ collieApp.register(function* (shared) {
     const body = (0, shared.$)("#auto-body");
     body._sig = body._dsig = body._place = "";
     body._inboxSearchSig = null;
+    window.collieInboxDocs?.release(body.querySelector(".doc-card"));
     body.replaceChildren();
     (0, shared.$)("#v-auto").append(body);
     (0, shared.$)("#wb-messages").hidden = true;
@@ -64,6 +65,7 @@ collieApp.register(function* (shared) {
     const sources = (0, shared.autoSources)(tab, (0, shared.hooksSub)()), cached = shared.autoData[sources[0]];
     const missingFile = tab === "memory" && shared.memReveal && !cached?.files?.some((file) => file.name === shared.memReveal);
     const have = missingFile ? null : cached;
+    if (tab !== "inbox" || !have) window.collieInboxDocs?.release(body.querySelector(".doc-card"));
     if (tab === "memory" && have && shared.memParked?.sig === (0, shared.memSig)(have)) {
       body.replaceChildren(...shared.memParked.nodes);
       body._memSig = shared.memParked.sig;
@@ -143,6 +145,7 @@ collieApp.register(function* (shared) {
       if (stillOpen()) {
         const body = (0, shared.$)("#auto-body");
         body._sig = body._dsig = body._whSig = body._memSig = "";
+        window.collieInboxDocs?.release(body.querySelector(".doc-card"));
         body.innerHTML = `<div class="card"><div class="skel-err"><p class="ext-warn bad">${(0, shared.esc)(err.message)}</p><button type="button" class="btn small" data-auto-retry="${(0, shared.esc)(sources[0])}">重试</button></div></div>`;
       }
     }
@@ -190,6 +193,7 @@ collieApp.register(function* (shared) {
       const channel = (0, shared.selectedInboxChannel)(), sub = (0, shared.selectedInboxFilter)(channel);
       if ((0, shared.showGitHubInbox)() && r?.channels?.github) {
         body._sig = body._dsig = "";
+        window.collieInboxDocs?.release(body.querySelector(".doc-card"));
         shared.githubInbox.draw(r.channels.github, collieExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)()), fromPoll);
         shared.inboxFilters.mount();
         (0, shared.syncInboxChrome)();
@@ -282,7 +286,6 @@ collieApp.register(function* (shared) {
           m2.parentElement.querySelector("[data-conv-jump-bottom]:not([hidden])")?.focus({ preventScroll: true });
         }
       }
-      window.collieInboxDocs?.mount(body);
       (0, shared.bindInboxComposer)();
       (0, shared.scheduleInboxReads)();
       (0, shared.syncInboxDraftProgress)();

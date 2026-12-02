@@ -130,6 +130,7 @@ test("task cards distinguish answerable decisions, decision history and new Mark
     window: ctx.window,
     collieTaskDelivery: ctx.window.collieTaskDelivery,
     taskFiles: [file],
+    taskParseCache: ctx.window.collieTasks.parseCache(),
     taskFollowup: {},
     taskTab: "active",
     foldedTaskGroups: new Set(),
@@ -198,7 +199,7 @@ function taskLoader() {
     history: { state: null },
     window: ctx.window,
     foldedTaskGroups: new Set(),
-    taskCompletions: { clear() {}, refresh() {} },
+    taskCompletions: { clear() {}, refresh() {}, snapshot: () => null },
     AbortSignal: { timeout(ms) {
       const controller = new AbortController();
       timeouts.push({ ms, controller });
@@ -208,12 +209,14 @@ function taskLoader() {
     view: "collie",
     taskAuthenticated: false,
     taskAt: 0,
+    taskTab: "active",
     taskScrollRestore: 0,
     taskFiles: null,
     taskFollowup: {},
     taskTimezone: "",
     taskErr: "",
     taskLoad: null,
+    taskParseCache: ctx.window.collieTasks.parseCache(),
     taskPanel: { hidden: true },
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskReminder: { open: false },
@@ -353,6 +356,67 @@ test("an active task edit invalidates the snapshot and detaches an older refresh
   assert.equal(panel.taskPanel.innerHTML, "after edit");
 });
 
+
+test("task panel reuses Markdown across redraws and clears it on edit, replacement and sign-out", async () => {
+  const { panel, requests } = taskLoader();
+  const name = "tasks/a.md", text = "# a · Review notes\n目标：Read the notes";
+  const cache = panel.taskParseCache, parsed = [];
+  const worker = { name: "a", status: "working" };
+  Object.assign(panel, {
+    collieTaskDelivery: ctx.window.collieTaskDelivery,
+    activePending: () => [],
+    taskWorkers: () => [worker],
+    workerStatus: (w) => w.status,
+    workerBusy: (w) => w.status === "working",
+    taskChipHTML: () => "",
+    esc: String,
+  });
+  vm.runInContext(appSection("  const TASK_STATE =", "  // A worker on a task"), panel);
+  const load = async (fileText) => {
+    const loaded = panel.loadTasks(true);
+    requests.at(-1).resolve({ files: [{ name, text: fileText }] });
+    await loaded;
+  };
+
+  await load(text);
+  panel.taskParseCache = { get: ctx.window.collieTasks.parse };
+  const uncachedHTML = panel.taskPanelHTML();
+  const get = cache.get;
+  cache.get = (...args) => {
+    const result = get(...args);
+    parsed.push(result);
+    return result;
+  };
+  panel.taskParseCache = cache;
+  assert.match(uncachedHTML, /tp-st work/);
+  assert.equal(panel.taskPanelHTML(), uncachedHTML);
+  await load(text);
+  assert.equal(panel.taskPanelHTML(), uncachedHTML);
+  assert.equal(parsed[1], parsed[0]);
+
+  worker.status = "blocked";
+  assert.match(panel.taskPanelHTML(), /tp-st wait/);
+  assert.equal(parsed.at(-1), parsed[0]);
+  panel.taskFollowup[name] = { status: "waiting", decision: "e2" };
+  assert.match(panel.taskPanelHTML(), /data-task-decision="e2"/);
+  assert.equal(parsed.at(-1), parsed[0]);
+
+  panel.taskMemoryChanged(name);
+  await load(text);
+  panel.taskPanelHTML();
+  assert.notEqual(parsed.at(-1), parsed[0]);
+  const beforeReplace = parsed.at(-1);
+  await load("# a · Revised notes");
+  await load(text);
+  panel.taskPanelHTML();
+  assert.notEqual(parsed.at(-1), beforeReplace);
+
+  const beforeSignOut = parsed.at(-1);
+  panel.resetTaskPanel();
+  await load(text);
+  panel.taskPanelHTML();
+  assert.notEqual(parsed.at(-1), beforeSignOut);
+});
 
 test("completed task links remain usable when only the Workbench link is gated", () => {
   const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };

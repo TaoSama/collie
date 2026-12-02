@@ -37,6 +37,26 @@
     return { slug, title: title || slug, next, goal: goal.startsWith(title) ? "" : goal, phase };
   }
 
+  function parseCache() {
+    const entries = new Map();
+    return {
+      get(name, text) {
+        const cached = entries.get(name);
+        if (cached && cached.text === text) return cached.parsed;
+        const parsed = parse(name, text);
+        entries.set(name, { text, parsed });
+        return parsed;
+      },
+      retain(files) {
+        const texts = new Map(files.map(({ name, text }) => [name, text]));
+        for (const [name, cached] of entries) {
+          if (!texts.has(name) || texts.get(name) !== cached.text) entries.delete(name);
+        }
+      },
+      clear() { entries.clear(); },
+    };
+  }
+
   const donePath = (name) => /^tasks\/done\/[^/]+\.md$/.test(name);
   const timeFormat = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
@@ -124,5 +144,5 @@
     return { clear, refresh, snapshot: () => midnight(new Date()).toISOString() === day ? snapshot : null };
   }
 
-  window.collieTasks = { parse, donePath, projectLabels, groupsHTML, tabsHTML, doneRow, completionSource };
+  window.collieTasks = { parse, parseCache, donePath, projectLabels, groupsHTML, tabsHTML, doneRow, completionSource };
 })();

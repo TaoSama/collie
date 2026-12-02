@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -90,9 +89,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}
-	msgs := slices.DeleteFunc(s.ext.store.msgs(c.ID, time.Time{}), func(m InboxMsg) bool {
-		return strings.HasPrefix(m.ID, "doc-content:")
-	})
+	msgs := s.ext.store.larkDocNotices(c.ID)
 	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": map[string]any{}, "requested": r.URL.Query().Get("id")}
 	if r.URL.Query().Get("preview") == "1" {
 		writeExtView(w, r, out)
@@ -171,12 +168,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	var notice *extproto.LarkDocNotice
 	if req.Notice != "" {
-		for _, m := range s.ext.store.msgs(c.ID, time.Time{}) {
-			if m.ID == "doc:"+req.Notice {
-				notice = m.DocNotice
-				break
-			}
-		}
+		notice = s.ext.store.larkDocNotice(c.ID, req.Notice)
 		if notice == nil {
 			docError(w, http.StatusNotFound, "找不到这条文档通知", "")
 			return

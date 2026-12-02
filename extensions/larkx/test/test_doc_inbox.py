@@ -106,6 +106,35 @@ class DocumentFeedTest(unittest.TestCase):
         self.assertIn("7000000000000000014", [params.get("cursor") for params in pages])
         self.assertTrue(checkpoints[-1][ACCOUNT + ":done"]["complete"])
 
+    def test_delivery_indexes_unread_once_per_feed_and_batch(self):
+        backend = MockFeed()
+        alternate, unused = "1003", "1004"
+        alternate_mid = "7000000000000000014"
+        feeds = {FEED: {"token": TOKEN, "type": 8, "unreadMessageIds": [MID]},
+                 alternate: {"token": "alternate", "type": 8, "unreadMessageIds": [alternate_mid]},
+                 unused: {"token": "unused", "type": 8}}
+        messages = {
+            OTHER: {"id": OTHER, "docFeedId": FEED, "type": 2, "createTime": 3},
+            alternate_mid: {"id": alternate_mid, "docFeedId": alternate, "type": 2, "createTime": 2},
+            MID: {"id": MID, "docFeedId": FEED, "type": 2, "createTime": 1},
+            "7000000000000000015": {"docFeedId": unused, "type": 0},
+        }
+
+        def deliver():
+            events = []
+            self.assertEqual(backend.doc_feed.deliver(backend.client, ACCOUNT, feeds, messages, events.append), 3)
+            return [(notice["feed_id"], notice["id"], notice["unread"])
+                    for notice in (event["doc"]["notice"] for event in events)]
+
+        with patch.object(doc_feed, "_unread", wraps=doc_feed._unread) as unread:
+            self.assertEqual(deliver(), [(FEED, MID, True), (alternate, alternate_mid, True), (FEED, OTHER, False)])
+            self.assertEqual(unread.call_count, 2)
+            self.assertEqual([call.args[0] for call in unread.call_args_list], [feeds[FEED], feeds[alternate]])
+            feeds[FEED]["unreadMessageIds"] = [OTHER]
+            del feeds[alternate]["unreadMessageIds"]
+            self.assertEqual(deliver(), [(FEED, MID, False), (alternate, alternate_mid, False), (FEED, OTHER, True)])
+            self.assertEqual(unread.call_count, 4)
+
     def test_incomplete_push_hydrates_source_and_filters_known_ids(self):
         backend = MockFeed()
         request = U.L.docs.PushDocFeedRequest(status=1)

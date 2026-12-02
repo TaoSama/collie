@@ -24,6 +24,7 @@ collieApp.register(function* (shared) {
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
   let taskTab = "active", taskScrollRestore = 0;
   const foldedTaskGroups = new Set();
+  const taskParseCache = window.collieTasks.parseCache();
   const taskCompletions = window.collieTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
     renderTaskPanel();
     if (shared.view === "wb" && shared.sup.workbench === true) shared.workbench.refreshAgenda();
@@ -38,7 +39,7 @@ collieApp.register(function* (shared) {
   function taskPanelHTML() {
     const pend = new Set((0, shared.activePending)().map((p) => p.task));
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
-      const t = window.collieTasks.parse(f.name, f.text), ws = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
+      const t = taskParseCache.get(f.name, f.text), ws = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
       const followup = taskFollowup[f.name];
       const state = followup?.decision || ws.some((w) => (0, shared.workerStatus)(w) === "blocked" || pend.has(w.name)) ? "wait" : ws.some(shared.workerBusy) ? "work"
         : t.phase === "ask" && !(followup?.waiting && followup.last_decision) ? "wait" : t.phase === "ship" ? "ship" : ws.length ? "idle" : "";
@@ -149,6 +150,7 @@ collieApp.register(function* (shared) {
     if (taskAuthenticated && shared.view === "collie" && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
   }
   function clearTaskSnapshot() {
+    taskParseCache.clear();
     taskLoad = taskFiles = null;
     taskFollowup = {};
     taskAt = 0;
@@ -184,6 +186,7 @@ collieApp.register(function* (shared) {
       if (taskLoad !== request) return;
       signal.throwIfAborted();
       taskFiles = data.files || [];
+      taskParseCache.retain(taskFiles);
       taskFollowup = data.followup || {};
       taskTimezone = data.timezone || "";
       taskErr = "";

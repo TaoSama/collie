@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,6 +58,59 @@ func TestRouterReplyUsesLiveModelAndExplicitLarkAnchor(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("reply did not reach the connector")
+	}
+}
+
+func TestNoFooterRepliesSkipRunProbes(t *testing.T) {
+	f := newBotTestFixture(t)
+	sp := f.sp
+	m := fakeManifest("footerless", "receive")
+	m.Contributes.Channel.NoFooter = true
+	f.h.cat[m.ID] = m
+	c, _, err := f.h.fileIncoming(m, incomingMsg{ID: "seed", Chat: "chat", ChatKind: "dm", At: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	thread := c.thread()
+	rec := httptest.NewRecorder()
+	sp.s.superReply(rec, httptest.NewRequest(http.MethodPost, "/api/super/reply",
+		strings.NewReader(fmt.Sprintf(`{"thread":%q,"text":"router answer"}`, thread))))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reply = %d %s", rec.Code, rec.Body)
+	}
+	if calls := f.terminal.count("agent.list"); calls != 0 {
+		t.Errorf("router reply made %d live agent lookups", calls)
+	}
+
+	var contextCalls atomic.Int32
+	hub, machine := remoteNode(t, f.terminal, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/panes/pane/last":
+			writeJSON(w, http.StatusOK, map[string]string{"text": "worker answer"})
+		case "/api/context":
+			contextCalls.Add(1)
+			writeJSON(w, http.StatusOK, ctxUsage{Model: "test-live-model"})
+		default:
+			http.NotFound(w, r)
+		}
+	}), true)
+	sp.s.herdr = hub
+	w := &Worker{Name: "worker", Kind: "codex", Thread: thread, Conv: c.ID, PaneID: join("pane", machine.ID)}
+	sp.workerSettled(t.Context(), w, false)
+	if calls := contextCalls.Load(); calls != 0 {
+		t.Errorf("worker reply made %d live context lookups", calls)
+	}
+
+	outs := f.h.store.outs("conv = ?", c.ID)
+	if len(outs) != 2 {
+		t.Fatalf("queued %d replies, want 2", len(outs))
+	}
+	pending := map[string]bool{"router answer": true, "worker answer": true}
+	for _, o := range outs {
+		if !pending[o.Text] || o.Footer != "" {
+			t.Fatalf("unexpected queued reply: %+v", o)
+		}
+		delete(pending, o.Text)
 	}
 }
 

@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,64 @@ func TestLarkDocNoticePersistence(t *testing.T) {
 	matches, err := st.searchMessages(t.Context(), "示例作者", m.Doc.Source.Account)
 	if err != nil || !slices.Contains(matches, id) {
 		t.Fatalf("document author search = %v, %v", matches, err)
+	}
+}
+
+func TestLarkDocNoticeQueries(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	st := h.store
+	at := time.Now().UTC()
+	event := fixtureLarkDoc(at)
+	other := fixtureLarkDoc(at)
+	other.Doc.Source.Account = "other"
+	other.ChatID = larkDocChat(other.Doc.Source)
+	other.Doc.Notice.CommentID = "other_comment"
+	for _, m := range []extproto.Message{event, other} {
+		if err := st.receiveLarkDoc(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	conv := convID(larkxID, event.ChatID)
+	tx, err := st.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rollbackLarkDoc(tx)
+	insert := func(id string, at time.Time, notice *extproto.LarkDocNotice) {
+		t.Helper()
+		if _, err := putInboxMsg(tx, InboxMsg{ID: id, Conv: conv, At: at, DocNotice: notice}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacy := "doc:" + fixtureDocOtherNotice
+	insert(legacy, at.Add(-time.Minute), nil)
+	for n := 38; n > 0; n-- {
+		id := strconv.Itoa(n)
+		insert("doc:"+id, at.Add(time.Duration(n)*time.Second), &extproto.LarkDocNotice{ID: id})
+	}
+	for n := range 960 {
+		insert("doc-content:"+strconv.Itoa(n), at, nil)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := st.readMsgs(conv, time.Time{})
+	if err != nil || len(all) != 1000 {
+		t.Fatalf("full rows = %d, err = %v", len(all), err)
+	}
+	want := slices.DeleteFunc(all, func(m InboxMsg) bool { return strings.HasPrefix(m.ID, "doc-content:") })
+	got := st.larkDocNotices(conv)
+	if len(got) != 40 || got[0].ID != legacy || got[0].DocNotice != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("document rows = %d, expected 40 rows in the original time order including the legacy row", len(got))
+	}
+	for _, m := range []extproto.Message{event, other} {
+		if notice := st.larkDocNotice(convID(larkxID, m.ChatID), fixtureDocNotice); !reflect.DeepEqual(notice, &m.Doc.Notice) {
+			t.Fatalf("document notice = %+v, want %+v", notice, m.Doc.Notice)
+		}
+	}
+	if st.larkDocNotice(conv, fixtureDocOtherNotice) != nil || st.larkDocNotice(convID(larkxID, other.ChatID), "1") != nil {
+		t.Fatal("a legacy row or another conversation supplied structured notice details")
 	}
 }
 

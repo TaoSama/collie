@@ -119,6 +119,7 @@ class DocFeed:
         backend = self.backend
         count = 0
         author_names = {}
+        unread_by_feed = {}
         try:
             authors = list(dict.fromkeys(str(m.get("fromId")) for m in messages.values()
                                          if m.get("fromId") and int(m.get("type") or 0) in KINDS))
@@ -143,7 +144,9 @@ class DocFeed:
             sender = str(message.get("fromId") or "")
             rich = message.get("richText")
             body = (richtext.to_text(backend.U.L, rich).strip() if rich else "") or message.get("content") or ""
-            notice = {"id": mid, "feed_id": feed_id, "kind": kind, "unread": mid in _unread(feed)}
+            if feed_id not in unread_by_feed:
+                unread_by_feed[feed_id] = _unread(feed)
+            notice = {"id": mid, "feed_id": feed_id, "kind": kind, "unread": mid in unread_by_feed[feed_id]}
             # DocMessage IDs are notification IDs. Use only explicitly typed IDs from the source.
             for field in ("commentId", "replyId"):
                 value = message.get(field)

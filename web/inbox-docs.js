@@ -165,10 +165,17 @@
     </article>`;
   }
 
-  function mounted(root, state) {
-    const scroller = root.querySelector(".doc-scroll");
+  function mount(card) {
+    if (!card || card._releaseDoc) return;
+    const state = options(card.dataset.docCard), scroller = card.querySelector(".doc-scroll");
+    const rememberScroll = () => { state.scroll = scroller.scrollTop; };
+    let visible;
+    card._releaseDoc = () => {
+      scroller.removeEventListener("scroll", rememberScroll);
+      visible?.disconnect();
+    };
     scroller.scrollTop = state.scroll;
-    scroller.addEventListener("scroll", () => { state.scroll = scroller.scrollTop; }, { passive: true });
+    scroller.addEventListener("scroll", rememberScroll, { passive: true });
     const firstLine = scroller.querySelector(".doc-message");
     const pending = state.notices.filter((row) => {
       const n = row.doc_notice;
@@ -176,29 +183,41 @@
         (row.id === state.notice && !state.thread || n.comment_id && n.comment_id === state.thread);
     });
     if (!firstLine || !pending.length) return;
-    const visible = new IntersectionObserver(([entry], observer) => {
-      if (!root.isConnected) { observer.disconnect(); return; }
+    visible = new IntersectionObserver(([entry], observer) => {
+      if (!card.isConnected) { observer.disconnect(); return; }
       if (!entry.isIntersecting) return;
       observer.disconnect();
-      for (const row of pending) root.dispatchEvent(new CustomEvent("doc-visible", { bubbles: true, detail: row.doc_notice.id }));
+      for (const row of pending) card.dispatchEvent(new CustomEvent("doc-visible", { bubbles: true, detail: row.doc_notice.id }));
     }, { root: scroller });
     visible.observe(firstLine);
-    root._docObserver = visible;
+  }
+
+  function release(card) {
+    if (!card?._releaseDoc) return;
+    card._releaseDoc();
+    delete card._releaseDoc;
+  }
+
+  function replaceCard(previous, next) {
+    release(previous);
+    previous.replaceWith(next);
+    mount(next);
+  }
+
+  function redraw(state, focus = "") {
+    const previous = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
+    if (!previous) return;
+    const template = document.createElement("template");
+    template.innerHTML = render(state.detail);
+    const next = template.content.firstElementChild;
+    replaceCard(previous, next);
+    if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
   }
 
   function bind(request, reminderUsed, toast) {
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) =>
       request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } });
-    const redraw = (state, focus = "") => {
-      const old = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
-      if (!old) return;
-      old._docObserver?.disconnect();
-      old.outerHTML = render(state.detail);
-      const next = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
-      mounted(next, state);
-      if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
-    };
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
       if (!state.threads.has(id)) throw new Error("这条评论暂无法定位");
@@ -428,33 +447,19 @@
     if (draft.text?.trim()) return false;
     state.drafts.set(key, { ...draft, text, reminder });
     state.mode = "direct";
-    const card = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
-    if (card) {
-      card._docObserver?.disconnect();
-      const root = card.parentElement;
-      card.outerHTML = render(detail);
-      mount(root);
-    }
+    redraw(state);
     return true;
-  }
-
-  function mount(root) {
-    const card = root.querySelector(".doc-card");
-    if (!card || card._docMounted) return;
-    card._docMounted = true;
-    mounted(card, options(card.dataset.docCard));
   }
 
   function patch(previous, next) {
     if (previous?.dataset.docCard !== next?.dataset.docCard || !previous?.dataset.docCard) return false;
-    previous._docObserver?.disconnect();
     const focused = document.activeElement;
     const name = previous.contains(focused) ? [...focused.attributes].find((attr) => attr.name.startsWith("data-doc-")) : null;
     const selector = name ? `[${name.name}="${CSS.escape(name.value)}"]` : "";
     const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
     const open = previous.querySelector(".doc-context[open]");
     if (open) next.querySelector(".doc-context")?.setAttribute("open", "");
-    previous.replaceWith(next);
+    replaceCard(previous, next);
     const same = selector && next.querySelector(selector);
     if (same) {
       same.focus({ preventScroll: true });
@@ -463,5 +468,5 @@
     return true;
   }
 
-  window.collieInboxDocs = { bind, mount, patch, prefill, render };
+  window.collieInboxDocs = { bind, mount, patch, prefill, release, render };
 })();

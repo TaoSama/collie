@@ -134,7 +134,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(ctx, &snapshot), trigger); err != nil {
+		if _, err := sp.s.ext.sendOutMessage(w.Thread, text, extproto.KindAnswer, runInfo{}, trigger, nil, func() runInfo {
+			return sp.workerRunInfo(ctx, &snapshot)
+		}); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
 			if !errors.Is(err, errLarkCredential) {
 				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Collie 中查看原会话。", w.Name))

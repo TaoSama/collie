@@ -446,6 +446,24 @@ func (st *extStore) readMsgs(conv string, since time.Time) ([]InboxMsg, error) {
 	return out, err
 }
 
+func (st *extStore) larkDocNotices(conv string) []InboxMsg {
+	var out []InboxMsg
+	if err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND at > ? AND id NOT GLOB 'doc-content:*' ORDER BY at`,
+		func(m *InboxMsg) { out = append(out, *m) }, conv, time.Time{}.UnixMilli()); err != nil {
+		log.Printf("inbox: read document notices: %v", err)
+	}
+	return out
+}
+
+func (st *extStore) larkDocNotice(conv, id string) *extproto.LarkDocNotice {
+	var notice *extproto.LarkDocNotice
+	if err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv = ? AND id = ? AND at > ?`,
+		func(m *InboxMsg) { notice = m.DocNotice }, conv, "doc:"+id, time.Time{}.UnixMilli()); err != nil {
+		log.Printf("inbox: read document notice: %v", err)
+	}
+	return notice
+}
+
 func (st *extStore) dropMsgs(conv string) {
 	if _, err := st.db.Exec(`DELETE FROM ext_msgs WHERE conv = ?`, conv); err != nil {
 		log.Printf("ext: drop messages: %v", err)

@@ -21,6 +21,7 @@ function fixture(tab, { workbench = false } = {}) {
   const finishedIcons = new Promise((resolve) => { pendingIcon = resolve; });
   const source = workbench || tab === "inbox" ? "inbox" : "triggers";
   const runtime = {
+    window: {},
     $: () => body, view: workbench ? "wb" : "auto", autoTab: tab, autoData, autoErr, current: null,
     inboxLink: () => null, hooksSub: () => "", memEditing: false, botWizard: null,
     shownAutoTab: () => workbench ? "inbox" : runtime.autoTab,
