@@ -24,6 +24,8 @@ cp scripts/demo/github.svg scripts/demo/github.LICENSE "$out/ext-icons/"
 for file in web/app.js web/app-*.js; do
   sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' "$file" > "$out/${file##*/}"
 done
+# Install the date and summary fixtures after demo.js.
+cat scripts/demo/workbench-agenda-demo.js >> "$out/workbench-today-data.js"
 # Install the Leader settings mock after demo.js and before the app starts.
 cat scripts/demo/leader-settings-demo.js >> "$out/app-automation-settings.js"
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \

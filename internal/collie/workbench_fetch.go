@@ -49,9 +49,24 @@ func (wb *workbench) read(ctx context.Context, m WBModule) (wbReadResult, error)
 // fetchFeed GETs a feed with its token. Markdown and text come back as they
 // are, JSON indented in a code block; anything else is an error.
 func fetchFeed(ctx context.Context, c *http.Client, feed, token string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", feed, nil)
+	body, isJSON, err := fetchFeedBody(ctx, c, feed, token)
 	if err != nil {
 		return "", err
+	}
+	if !isJSON {
+		return string(body), nil
+	}
+	var out bytes.Buffer
+	if err := json.Indent(&out, body, "", "  "); err != nil {
+		return "", fmt.Errorf("返回的 JSON 无效：%w", err)
+	}
+	return "```json\n" + out.String() + "\n```\n", nil
+}
+
+func fetchFeedBody(ctx context.Context, c *http.Client, feed, token string) ([]byte, bool, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", feed, nil)
+	if err != nil {
+		return nil, false, err
 	}
 	req.Header.Set("Accept", "text/markdown, application/json;q=0.9, text/plain;q=0.8")
 	if token != "" {
@@ -59,32 +74,31 @@ func fetchFeed(ctx context.Context, c *http.Client, feed, token string) (string,
 	}
 	resp, err := c.Do(req)
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, wbMaxBody))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, wbMaxBody+1))
 	if err != nil {
-		return "", err
+		return nil, false, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		hint := ""
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 			hint = "（token 不对或已吊销）"
 		}
-		return "", fmt.Errorf("HTTP %d%s", resp.StatusCode, hint)
+		return nil, false, fmt.Errorf("HTTP %d%s", resp.StatusCode, hint)
+	}
+	if len(b) > wbMaxBody {
+		return nil, false, fmt.Errorf("数据超出读取上限")
 	}
 	ct, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	switch {
 	case ct == "application/json" || strings.HasSuffix(ct, "+json"):
-		var out bytes.Buffer
-		if err := json.Indent(&out, b, "", "  "); err != nil {
-			return "", fmt.Errorf("返回的 JSON 无效：%w", err)
-		}
-		return "```json\n" + out.String() + "\n```\n", nil
+		return b, true, nil
 	case strings.HasPrefix(ct, "text/"):
-		return string(b), nil
+		return b, false, nil
 	default:
-		return "", fmt.Errorf("不认识的内容类型 %q（要 markdown、文本或 JSON）", ct)
+		return nil, false, fmt.Errorf("不认识的内容类型 %q（要 markdown、文本或 JSON）", ct)
 	}
 }
 

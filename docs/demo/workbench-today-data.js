@@ -11,7 +11,7 @@
     const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
     const context = task ? [{ label: "任务", text: task }] : [];
     return {
-      id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
+      id, key: "decision:" + id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
       source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
       tag: "待你确认",
@@ -36,7 +36,7 @@
         terminalPanes.add(entry.ask.pane);
         if (entry.ask.done?.at) {
           if (timeline) rows.push({
-            at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
+            key: "decision:" + entry.id, at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
@@ -49,7 +49,7 @@
         if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
           handled.add(original.id);
           rows.push({
-            at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
+            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
             href: "#/d/" + encodeURIComponent(original.id),
           });
         }
@@ -70,7 +70,7 @@
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
         item.review = review;
-        if (timeline) rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
+        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
       } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > now.getTime();
         if (later) item.review = review;
@@ -87,6 +87,18 @@
       .filter((row) => row.title && Number.isFinite(row.date.getTime()))
       .sort((a, b) => a.date - b.date);
     return { ordered, pending, active };
+  }
+
+  function dayRows(ordered, extra, start, end, isPlan) {
+    const includes = (row) => row.date >= start && row.date < end;
+    const added = (extra || []).map((row) => ({
+      ...row, title: titleLine(row.title), date: new Date(row.at),
+      attrs: row.link === "auto:timers" ? ' data-wb-link="auto:timers"' : "",
+    })).filter((row) => row.title && includes(row));
+    const keys = new Set(added.map((row) => row.key).filter(Boolean));
+    const local = ordered.filter((row) => includes(row) && !keys.has(row.key) &&
+      !(isPlan && extra && row.kind === "event" && row.source === "定时"));
+    return [...local, ...added].sort((a, b) => a.date - b.date);
   }
 
   function releaseTag(text) {
@@ -133,5 +145,37 @@
     return items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
   }
 
-  window.collieWorkbenchTodayData = { agendaItems, outcomeItems, itemPath };
+  window.collieWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
+})();
+// Example agenda and module summaries for the offline demo.
+(() => {
+  const fetchDemo = window.fetch.bind(window);
+  const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+
+  window.fetch = (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
+      return Promise.resolve(json({ summaries: {
+        books: { text: "阅读笔记 · " + new Date().toISOString().slice(0, 10) },
+        ledger: { text: "共 12 条记录" },
+      } }));
+    }
+    if (!url.pathname.endsWith("/api/wb/agenda")) return fetchDemo(input, init);
+
+    const from = new Date(url.searchParams.get("from"));
+    const at = (hour) => {
+      const date = new Date(from);
+      date.setHours(hour);
+      return date.toISOString();
+    };
+    const history = url.searchParams.get("mode") === "history";
+    const rows = history ? [
+      { title: "验收浅色与深色主题", kind: "done", source: "任务 · 已结案", at: at(10), href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md" },
+      { title: "核对订单列表回归结果", kind: "done", source: "Leader · 已完成", at: at(14), href: "#/collie" },
+    ] : [
+      { title: "复查订单分页回归结果", kind: "event", source: "定时", link: "auto:timers", at: at(9), href: "#/auto" },
+      { title: "跟进构建缓存验证", kind: "event", source: "任务跟进", at: at(15), href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md" },
+    ];
+    return Promise.resolve(json({ rows }));
+  };
 })();

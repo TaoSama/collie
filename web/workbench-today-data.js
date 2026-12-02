@@ -11,7 +11,7 @@
     const quote = entry?.re?.text ? { who: entry.re.who, text: entry.re.text } : null;
     const context = task ? [{ label: "任务", text: task }] : [];
     return {
-      id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
+      id, key: "decision:" + id, title, at: pending.at, kind: "need", pane: entry?.ask?.pane,
       source: terminal ? "Collie · 会话确认" : task ? "Collie · 任务确认" : "Collie · 待确认",
       suggestion: pending.options?.length || entry?.ask?.choices?.length ? "需要你在原决策里选择" : "需要你查看原决策",
       tag: "待你确认",
@@ -36,7 +36,7 @@
         terminalPanes.add(entry.ask.pane);
         if (entry.ask.done?.at) {
           if (timeline) rows.push({
-            at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
+            key: "decision:" + entry.id, at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
@@ -49,7 +49,7 @@
         if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
           handled.add(original.id);
           rows.push({
-            at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
+            key: "decision:" + original.id, at: entry.at, title: titleLine(original.text), source: "Collie · 已回复", kind: "done",
             href: "#/d/" + encodeURIComponent(original.id),
           });
         }
@@ -70,7 +70,7 @@
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
         item.review = review;
-        if (timeline) rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
+        if (timeline) rows.push({ id: item.id, key: "decision:" + item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
       } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > now.getTime();
         if (later) item.review = review;
@@ -87,6 +87,18 @@
       .filter((row) => row.title && Number.isFinite(row.date.getTime()))
       .sort((a, b) => a.date - b.date);
     return { ordered, pending, active };
+  }
+
+  function dayRows(ordered, extra, start, end, isPlan) {
+    const includes = (row) => row.date >= start && row.date < end;
+    const added = (extra || []).map((row) => ({
+      ...row, title: titleLine(row.title), date: new Date(row.at),
+      attrs: row.link === "auto:timers" ? ' data-wb-link="auto:timers"' : "",
+    })).filter((row) => row.title && includes(row));
+    const keys = new Set(added.map((row) => row.key).filter(Boolean));
+    const local = ordered.filter((row) => includes(row) && !keys.has(row.key) &&
+      !(isPlan && extra && row.kind === "event" && row.source === "定时"));
+    return [...local, ...added].sort((a, b) => a.date - b.date);
   }
 
   function releaseTag(text) {
@@ -133,5 +145,5 @@
     return items.filter((item) => item.title).sort((a, b) => new Date(b.at) - new Date(a.at));
   }
 
-  window.collieWorkbenchTodayData = { agendaItems, outcomeItems, itemPath };
+  window.collieWorkbenchTodayData = { agendaItems, dayRows, outcomeItems, itemPath };
 })();

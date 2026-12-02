@@ -2,19 +2,18 @@ package collie
 
 import (
 	"context"
-	"fmt"
 	"net/http"
-	"regexp"
-	"strconv"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 const (
-	wbHomeFeedTimeout   = 2500 * time.Millisecond
-	wbHomeFeedWorkers   = 3
-	wbHomeAssistantView = "homeassistant:overview"
+	wbHomeFeedTimeout = 2500 * time.Millisecond
+	wbHomeFeedWorkers = 3
 )
 
 type wbHomeSummary struct {
@@ -27,63 +26,148 @@ func (s *Server) wbHomeSummaries(w http.ResponseWriter, r *http.Request) {
 	modules := s.sup.wb.config().Modules
 	var summaries map[string]wbHomeSummary
 	if r.URL.Query().Get("source") == "extension" {
-		summaries = s.wbHomeExtensionSummaries(modules)
+		summaries = s.wbHomeExtensionSummaries(r.Context(), modules)
 	} else {
 		summaries = s.sup.wb.homeFeedSummaries(r.Context(), modules)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"summaries": summaries})
 }
 
-func (s *Server) wbHomeExtensionSummaries(modules []WBModule) map[string]wbHomeSummary {
-	summaries := map[string]wbHomeSummary{}
-	view := s.ext.wbTarget(wbHomeAssistantView)
-	if view.State != "ready" {
-		return summaries
+func (s *Server) wbHomeExtensionSummaries(ctx context.Context, modules []WBModule) map[string]wbHomeSummary {
+	if s.ext == nil {
+		return map[string]wbHomeSummary{}
 	}
-	summary := wbHomeSummary{Text: "原生视图已就绪"}
-	nativeID := ""
-	for _, m := range modules {
-		switch {
-		case m.Kind == wbKindWeb && strings.EqualFold(m.Title, view.Extension):
-			summaries[m.ID] = summary
-			return summaries
-		case nativeID == "" && m.Kind == wbKindExtension && m.Extension == view.Key:
-			nativeID = m.ID
+	// The authenticated home route serves live summaries with Cache-Control: no-store,
+	// including those for sensitive views.
+	// A web module can stand in for the single render view of an extension
+	// with the same display name. Use a pinned native module for other views.
+	views := s.ext.wbAvailable()
+	webViews := make(map[string][]wbExtensionView)
+	for _, view := range views {
+		if slices.Contains(view.Capabilities, wbCapRender) {
+			name := strings.ToLower(view.Extension)
+			webViews[name] = append(webViews[name], view)
 		}
 	}
-	if nativeID != "" {
-		summaries[nativeID] = summary
+	targets := make(map[string]string)
+	webKeys := make(map[string]bool)
+	for _, m := range modules {
+		matches := webViews[strings.ToLower(m.Title)]
+		if m.Kind == wbKindWeb && len(matches) == 1 && !webKeys[matches[0].Key] {
+			targets[m.ID] = matches[0].Key
+			webKeys[matches[0].Key] = true
+		}
 	}
-	return summaries
+	for _, m := range modules {
+		if m.Kind == wbKindExtension && !webKeys[m.Extension] {
+			targets[m.ID] = m.Extension
+		}
+	}
+	return collectWBHomeSummaries(ctx, modules, func(ctx context.Context, m WBModule) wbHomeSummary {
+		key := targets[m.ID]
+		if key == "" {
+			return wbHomeSummary{}
+		}
+		target := s.ext.wbTarget(key)
+		if target.State != "ready" || !target.supports(wbCapRender) {
+			return wbHomeSummary{}
+		}
+		var view extproto.WorkbenchView
+		err := target.call(ctx, extproto.MWorkbenchRender, target.request(), &view, extproto.WorkbenchMaxView)
+		if err != nil || view.Version != extproto.WorkbenchVersion ||
+			validateWBView(&view, target.supports(wbCapAction) && !target.NoWrites) != nil {
+			return wbHomeSummary{Text: "暂时无法读取视图状态", Empty: true}
+		}
+		return wbHomeViewSummary(view)
+	})
+}
+
+func wbHomeViewSummary(view extproto.WorkbenchView) wbHomeSummary {
+	if summary := wbHomeLine(view.Summary); summary != "" {
+		return wbHomeSummary{Text: summary}
+	}
+	status := wbHomeLine(view.Status)
+	lowerStatus := strings.ToLower(status)
+	for _, offline := range []string{"连接中断", "未连接", "正在连接", "未授权", "需要授权", "授权过期", "授权失败", "需要在「接入」授权", "offline", "disconnected"} {
+		if strings.Contains(lowerStatus, offline) {
+			return wbHomeSummary{Text: status, Empty: true}
+		}
+	}
+	var metric, state string
+	for _, section := range view.Sections {
+		for _, row := range section.Rows {
+			label, value := wbHomeLine(row.Label), wbHomeLine(row.Value)
+			switch strings.ToLower(value) {
+			case "", "暂无数据", "不可用", "unknown", "unavailable", "—", "-":
+				continue
+			}
+			if label == "" {
+				continue
+			}
+			if row.Kind == "metric" && metric == "" {
+				metric = label + " " + value
+			}
+			if row.Kind == "text" && (state == "" || value == "开启" && !strings.HasSuffix(state, " 开启")) {
+				state = label + " " + value
+			}
+		}
+	}
+	if state != "" && metric != "" {
+		return wbHomeSummary{Text: wbHomeLine(state + " · " + metric)}
+	}
+	if text := state + metric; text != "" {
+		return wbHomeSummary{Text: wbHomeLine(text)}
+	}
+	if status == "" {
+		status = "原生视图已就绪"
+	}
+	return wbHomeSummary{Text: status, Empty: true}
+}
+
+func wbHomeLine(text string) string {
+	return clip(oneLine(text), 120)
 }
 
 func (wb *workbench) homeFeedSummaries(ctx context.Context, modules []WBModule) map[string]wbHomeSummary {
-	feeds := make(chan WBModule, len(modules))
+	var feeds []WBModule
 	for _, m := range modules {
 		if m.Kind == wbKindWeb && m.Feed != "" && (m.Share == wbShareRead || m.Share == wbShareKeep) {
-			feeds <- m
+			feeds = append(feeds, m)
 		}
 	}
-	close(feeds)
+	return collectWBHomeSummaries(ctx, feeds, func(ctx context.Context, m WBModule) wbHomeSummary {
+		token, err := wb.token(m.ID)
+		if err != nil {
+			return wbHomeSummary{}
+		}
+		body, isJSON, err := fetchFeedBody(ctx, wb.client, m.Feed, token)
+		if err != nil {
+			return wbHomeSummary{}
+		}
+		return parseHomeFeedSummary(body, isJSON)
+	})
+}
+
+func collectWBHomeSummaries(ctx context.Context, modules []WBModule, read func(context.Context, WBModule) wbHomeSummary) map[string]wbHomeSummary {
 	ctx, cancel := context.WithTimeout(ctx, wbHomeFeedTimeout)
 	defer cancel()
-
 	summaries := map[string]wbHomeSummary{}
 	var mu sync.Mutex
 	var workers sync.WaitGroup
-	for range min(wbHomeFeedWorkers, len(feeds)) {
+	pending := make(chan WBModule, len(modules))
+	for _, module := range modules {
+		pending <- module
+	}
+	close(pending)
+	for range min(wbHomeFeedWorkers, len(modules)) {
 		workers.Go(func() {
-			for m := range feeds {
+			for module := range pending {
 				if ctx.Err() != nil {
 					return
 				}
-				result, err := wb.read(ctx, m)
-				if err != nil {
-					continue
-				}
-				if summary, ok := parseHomeFeedSummary(result.body); ok {
+				if summary := read(ctx, module); summary.Text != "" {
 					mu.Lock()
-					summaries[m.ID] = summary
+					summaries[module.ID] = summary
 					mu.Unlock()
 				}
 			}
@@ -91,28 +175,4 @@ func (wb *workbench) homeFeedSummaries(ctx context.Context, modules []WBModule) 
 	}
 	workers.Wait()
 	return summaries
-}
-
-// Only extract the count lines from the feed's summary bullets. Detail lines
-// can contain private addresses and must never be sent to the home page.
-var (
-	feedPlaces = regexp.MustCompile(`(?m)^- 地点记录 records：([0-9]+) 条（去过 [0-9]+，想去 [0-9]+）\r?$`)
-	feedTracks = regexp.MustCompile(`(?m)^- 导入轨迹与路点 tracks：([0-9]+) 个\r?$`)
-)
-
-func parseHomeFeedSummary(body string) (wbHomeSummary, bool) {
-	places := feedPlaces.FindAllStringSubmatch(body, 2)
-	tracks := feedTracks.FindAllStringSubmatch(body, 2)
-	if len(places) != 1 || len(tracks) != 1 {
-		return wbHomeSummary{}, false
-	}
-	placeCount, placeErr := strconv.ParseUint(places[0][1], 10, 64)
-	trackCount, trackErr := strconv.ParseUint(tracks[0][1], 10, 64)
-	if placeErr != nil || trackErr != nil {
-		return wbHomeSummary{}, false
-	}
-	return wbHomeSummary{
-		Text:  fmt.Sprintf("地点记录 %d 条 · 轨迹 %d 个", placeCount, trackCount),
-		Empty: placeCount == 0 && trackCount == 0,
-	}, true
 }

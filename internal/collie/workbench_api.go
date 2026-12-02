@@ -11,6 +11,7 @@ func (s *Server) wbRoutes(mux *http.ServeMux) {
 	api := func(pattern string, h http.HandlerFunc) { mux.Handle(pattern, s.auth(s.wbOnly(h))) }
 	api("GET /api/wb", s.wbGet)
 	api("GET /api/wb/home-summaries", s.wbHomeSummaries)
+	api("GET /api/wb/agenda", s.wbAgenda)
 	api("GET /api/wb/worker-progress", s.wbWorkerProgress)
 	api("POST /api/wb", s.wbSave)
 	render := s.auth(s.wbOnly(s.wbRender))

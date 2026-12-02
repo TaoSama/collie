@@ -12,12 +12,13 @@
   }
 
   const compact = (raw, max) => window.collieWorkbenchText.line(raw, max);
-  const { agendaItems, outcomeItems } = window.collieWorkbenchTodayData;
+  const { agendaItems, dayRows, outcomeItems } = window.collieWorkbenchTodayData;
 
   function mount({ api, esc, ico, snapshot, arrange, completedTasks, loadCompletedTasks, openTaskFile }) {
     const { inboxPath } = window.collieWorkbenchShell;
     let target = null, cfg = null, detail = "", day = 0, briefOpen = false, hideDone = true;
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
+    let dateRequest = null, dateAgenda = null;
     let files = [], filesRequest = null, filesState = "loading";
     let completionsFirst = false;
     function prepare(state = snapshot() || {}, timeline = true) {
@@ -36,14 +37,14 @@
       const tag = row.tag || (row.kind === "alert" ? "告警" : "");
       const selected = row.id === detail;
       const suggestion = row.suggestion ? `<span class="wb-agenda-suggestion">${ico("sparkles")}<span>${esc(row.suggestion)}</span>
-        <a class="wb-agenda-action" href="${row.actionHref || row.href}"${row.attrs || ""} aria-label="${esc(row.action + " " + row.title)}">${row.action}</a>
+        <a class="wb-agenda-action" href="${esc(row.actionHref || row.href)}"${row.attrs || ""} aria-label="${esc(row.action + " " + row.title)}">${row.action}</a>
       </span>` : "";
       return `<div class="wb-agenda-row is-${row.kind}${selected ? " is-selected" : ""}">
         <time datetime="${row.date.toISOString()}">${longDate ? `${row.date.getMonth() + 1}/${row.date.getDate()}` : timeFormat.format(row.date)}</time>
         <span class="wb-agenda-rail" aria-hidden="true"></span>
         <div class="wb-agenda-row-body">
           <div class="wb-agenda-row-title">
-            <a class="wb-agenda-row-link" href="${row.href}"${row.attrs || ""}${selected ? ' aria-current="true"' : ""}>${esc(row.title)}</a>
+            <a class="wb-agenda-row-link" href="${esc(row.href)}"${row.attrs || ""}${selected ? ' aria-current="true"' : ""}>${esc(row.title)}</a>
             ${tag ? `<span class="wb-agenda-tag">${esc(tag)}</span>` : ""}
           </div>
           <span class="wb-agenda-source">${esc(row.source)}</span>${suggestion}
@@ -137,25 +138,26 @@
       return `<section class="wb-agenda-mobile-glance" aria-label="一眼概览">${[...readings, ...glance.flatMap((group) => group.summaries)].map(readingHTML).join("")}</section>`;
     }
 
-    function briefHTML(rows, pending, now, future, state) {
+    function briefHTML(rows, pending, now, future, state, agendaState) {
       const needs = rows.filter((row) => row.kind === "need");
       const first = needs[0];
       const earlier = day === 0 ? Math.max(0, pending - needs.length) : 0;
       const shortLink = (row) => {
         const label = window.collieWorkbenchText.briefTitle(row.title) || (row.kind === "event" ? "查看定时" : "查看待确认事项");
-        return `<a href="${row.href}"${row.attrs || ""}>${esc(label)}</a>`;
+        return `<a href="${esc(row.href)}"${row.attrs || ""}>${esc(label)}</a>`;
       };
       const least = first
         ? `时间线有 ${needs.length} 件待你确认，最早的一件来自 ${timeFormat.format(first.date)}，可以先看 ${shortLink(first)}`
         : "这天的时间线暂无待确认记录";
       const pendingSentence = least + (earlier ? `，另有 <a href="#/collie">${earlier} 件较早的事</a>待确认。` : "。");
 
-      const scheduled = rows.filter((row) => row.kind === "event" && row.date > now);
+      const scheduled = rows.filter((row) => row.kind === "event" && row.source === "定时" && row.date > now);
       const next = scheduled[0] || future.find((row) => row.kind === "event");
-      let scheduleSentence = timerState === "loading" ? "正在读取定时安排。" : "暂时无法读取定时安排。";
-      if (timerState === "ready") {
+      const scheduleState = day === 1 ? agendaState : timerState;
+      let scheduleSentence = scheduleState === "loading" ? "正在读取定时安排。" : "暂时无法读取定时安排。";
+      if (scheduleState === "ready") {
         if (scheduled.length) {
-          scheduleSentence = `这天还有 ${scheduled.length} 项定时，最近的一项 ${timeFormat.format(next.date)} 触发：${shortLink(next)}。`;
+          scheduleSentence = `${day === 1 ? "明天有" : "这天还有"} ${scheduled.length} 项定时，最近的一项 ${timeFormat.format(next.date)} 触发：${shortLink(next)}。`;
         } else if (next) {
           const date = `${next.date.getMonth() + 1} 月 ${next.date.getDate()} 日`;
           scheduleSentence = `下一项定时是 ${date} ${timeFormat.format(next.date)} 的 ${shortLink(next)}。`;
@@ -170,8 +172,13 @@
       const currentWork = live ? `Collie 当前有 ${activeCount(state)} 项任务在运行` : "";
       const unread = hasInboxCount
         ? `<a href="${inboxPath}">收件箱</a>有 ${state.inbox.unread} 个未读会话` : "";
-      const activitySentence = [currentWork, unread, alerts ? `时间线记录了 ${alerts} 条运行异常` : ""].filter(Boolean).join("，");
-      const sources = ["待确认", timerState === "ready" ? "定时" : "", "任务状态", hasInboxCount ? "收件箱" : ""].filter(Boolean).join("、");
+      const done = rows.filter((row) => row.kind === "done" && row.source !== "定时 · 已触发").length;
+      const followups = rows.filter((row) => row.kind === "event" && row.source === "任务跟进").length;
+      const daySummary = day === -1
+        ? (agendaState === "loading" ? "正在读取昨日完成记录" : agendaState === "error" ? "暂时无法读取昨日完成记录" : `完成 ${done} 项任务或确认`)
+        : day === 1 && followups ? `另有 ${followups} 项任务跟进` : "";
+      const activitySentence = [daySummary, currentWork, unread, alerts ? `时间线记录了 ${alerts} 条运行异常` : ""].filter(Boolean).join("，");
+      const sources = ["待确认", scheduleState === "ready" ? "定时" : "", "任务状态", hasInboxCount ? "收件箱" : ""].filter(Boolean).join("、");
       return `<section class="wb-agenda-brief${briefOpen ? " is-expanded" : ""}" aria-label="Collie 概况">
         <div class="wb-agenda-brief-label">${ico("sparkles")}<span>Collie · ${["昨日", "今日", "明日"][day + 1]}简报</span><span class="wb-agenda-brief-sources">· 读取了${sources}</span></div>
         <p tabindex="-1">${pendingSentence}<br>${scheduleSentence}${activitySentence ? "<br>" + activitySentence + "。" : ""}</p>
@@ -197,7 +204,8 @@
 
     function content({ now, state, items: { ordered, pending, active } }) {
       const start = dayStart(now, day), end = dayStart(now, day + 1);
-      const rows = ordered.filter((row) => row.date >= start && row.date < end);
+      const date = dateAgenda?.from === start.getTime() && day !== 0 ? dateAgenda : null;
+      const rows = dayRows(ordered, date?.rows, start, end, day === 1);
       const future = day === 0 ? ordered.filter((row) => row.date >= end && row.date < dayStart(now, 8)) : [];
       const glance = glanceData(state, active);
       const taskSummary = completionsFirst && day === 0 && !detail ? completedTasks?.() : null;
@@ -216,7 +224,7 @@
             <p class="wb-agenda-sub">${sub}</p>
             ${day === 0 ? `${mobileGlanceHTML(glance)}<a class="wb-agenda-capture" href="#/collie" aria-label="打开 Collie 对话">${ico("plus")}<span>记一笔、加个待办，或者问 Collie</span></a>` : ""}
             ${taskResults}
-            ${briefHTML(rows, active, now, future, state)}
+            ${briefHTML(rows, active, now, future, state, date?.state || "loading")}
             ${day === 0 ? window.collieWorkbenchTodayStatus.render({ esc, ico, rows, pending, state, now, detail,
               outcomes: outcomeItems(state, outcomeFiles, start, end), filesState }) : ""}
             ${timelineHTML(rows, now)}
@@ -326,6 +334,7 @@
         day = Number(nav.dataset.wbAgendaDay);
         briefOpen = false;
         paint({ resetDay: true });
+        loadDateAgenda();
         if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       } else if (event.target.closest("[data-wb-agenda-done]")) {
         hideDone = !hideDone;
@@ -354,6 +363,33 @@
         timerState = "error";
       } finally {
         if (request === controller) request = null;
+      }
+      paint();
+    }
+
+    async function loadDateAgenda() {
+      if (day === 0) {
+        dateRequest?.abort();
+        dateRequest = null;
+        return;
+      }
+      const now = new Date(), start = dayStart(now, day), end = dayStart(now, day + 1);
+      const from = start.getTime();
+      if (dateRequest && dateAgenda?.from === from) return;
+      dateRequest?.abort();
+      const controller = dateRequest = new AbortController();
+      if (dateAgenda?.from !== from) dateAgenda = { from, state: "loading" };
+      const query = new URLSearchParams({ mode: day < 0 ? "history" : "plan", from: start.toISOString(), to: end.toISOString() });
+      try {
+        const data = await api("/api/wb/agenda?" + query, { signal: controller.signal });
+        if (dateRequest !== controller) return;
+        dateAgenda = { from, rows: data.rows || [], state: "ready" };
+      } catch (err) {
+        if (dateRequest !== controller || controller.signal.aborted) return;
+        console.warn("reading workbench date agenda:", err);
+        if (dateAgenda.state !== "ready") dateAgenda = { from, state: "error" };
+      } finally {
+        if (dateRequest === controller) dateRequest = null;
       }
       paint();
     }
@@ -387,6 +423,7 @@
           if (document.hidden) return;
           paint();
           loadTimers();
+          loadDateAgenda();
           loadClosed();
           if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
         }, 60_000);
@@ -408,6 +445,8 @@
     function hide() {
       request?.abort();
       request = null;
+      dateRequest?.abort();
+      dateRequest = dateAgenda = null;
       filesRequest?.abort();
       filesRequest = null;
       files = [];

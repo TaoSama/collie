@@ -1,0 +1,32 @@
+// Example agenda and module summaries for the offline demo.
+(() => {
+  const fetchDemo = window.fetch.bind(window);
+  const json = (data) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+
+  window.fetch = (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url, location.href);
+    if (url.pathname.endsWith("/api/wb/home-summaries") && url.searchParams.get("source") === "feed") {
+      return Promise.resolve(json({ summaries: {
+        books: { text: "阅读笔记 · " + new Date().toISOString().slice(0, 10) },
+        ledger: { text: "共 12 条记录" },
+      } }));
+    }
+    if (!url.pathname.endsWith("/api/wb/agenda")) return fetchDemo(input, init);
+
+    const from = new Date(url.searchParams.get("from"));
+    const at = (hour) => {
+      const date = new Date(from);
+      date.setHours(hour);
+      return date.toISOString();
+    };
+    const history = url.searchParams.get("mode") === "history";
+    const rows = history ? [
+      { title: "验收浅色与深色主题", kind: "done", source: "任务 · 已结案", at: at(10), href: "#/auto/memory?file=tasks%2Fdone%2Fdark-mode-fix.md" },
+      { title: "核对订单列表回归结果", kind: "done", source: "Leader · 已完成", at: at(14), href: "#/collie" },
+    ] : [
+      { title: "复查订单分页回归结果", kind: "event", source: "定时", link: "auto:timers", at: at(9), href: "#/auto" },
+      { title: "跟进构建缓存验证", kind: "event", source: "任务跟进", at: at(15), href: "#/auto/memory?file=tasks%2Fdone%2Fci-cache.md" },
+    ];
+    return Promise.resolve(json({ rows }));
+  };
+})();

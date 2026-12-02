@@ -6,7 +6,9 @@
 
 「今天」简报和时间线使用已记录的 Collie 待确认、事件和定时。点待确认条目可展开原文、编辑交给 Collie 的草稿，或打开原决策。稍后和完成只管理当前浏览器的工作台，支持撤销。当天简报之后显示待处理、正在进行和成果。消息、决策、会话及结案记录可打开原处。常规定时留在时间线，定时产生的异常或待确认事项进入待处理区。
 
-「一眼」和领域概览使用已固定扩展的读数，以及收件箱、定时和电脑已有的统计。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Collie。
+「昨天」按完成时间归集任务结案、顶层 Leader 完成和确认结果，可在时间线展开。简报的完成数只统计任务和确认。「明天」用浏览器所在时区划分日期，定时沿用 hub 的排程时区，包含当天的周期定时、一次性定时和任务跟进。最多列出 200 项安排，每条定时最多列出 24 次。
+
+「一眼」和领域概览使用已固定扩展的读数，以及收件箱、定时和电脑已有的统计。已认证浏览器可读取敏感模块的首页实时摘要，摘要接口使用 `Cache-Control: no-store`。有摘要可读的模块可以在本页助手中预览摘要，或带着当前模块的上下文问 Collie。
 
 工作台是内置扩展（`extensions/workbench/`，`runtime.feature`），在「接入」里打开才生效，默认关闭，升级也不自动打开。关闭时：侧栏入口隐藏，`#/wb` 回首页；`/api/wb*` 和 `/api/super/wb/*` 回 409，`collie wb` 跟着报错；ROUTER.md 里不写 `collie wb` 那段；keep 快照停；做梦不看工作台；其他扩展声明的模块也不显示。数据（模块、布局、token、快照、记忆笔记）一律不删，重新打开原样回来。开关一变，hub 推一次 super 事件（`workbench` 字段）并重写 ROUTER.md。
 
@@ -16,6 +18,7 @@
   - `url` 是人看的页面。`embed` 为 `iframe` 时嵌在工作台里，为 `tab` 时提供打开新标签的按钮。
   - 添加时，hub 用 `POST /api/wb/probe` 读页面每一跳的 `X-Frame-Options` 和 CSP `frame-ancestors`，再预选 `embed`。探测结果只作预选：浏览器登录后看到的响应头可能不同，人可以手动改。
   - `feed` 是给 Agent 读的数据地址，返回 markdown、文本或 JSON。只读 token 存在 hub 的 `COLLIE_HOME/wb/secrets.json`（0600），接口只回 `has_token`。
+  - 首页读取 read 或 keep 档的 feed。Markdown 表格可用「标题 / 更新时间」等列，JSON 可用 `records`、`rows` 或 `items` 数组，也可用 `tables` 包含多组记录。摘要优先显示日期最新的记录，数据可提供 `total` 和 `updated_at` 作为汇总。
 - **由 hub 保管登录**（`hub_login`，默认关）：在任一设备登录一次，所有设备共用，见下一节。
 - **快捷入口**（`kind: link`）：打开 Collie 自己的页面。目标只能取 `wbLinks`（`internal/collie/workbench.go`）里的值，前端的 `LINKS`（`web/workbench.js`）和它一一对应，`scripts/test/workbench.test.mjs` 会核对两边是否一致。
 - **扩展视图**（`kind: extension`）：在「添加模块 → 扩展视图」选择已启用扩展声明的视图。扩展停用或运行电脑离线时，模块留在原分组。

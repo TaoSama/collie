@@ -277,6 +277,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .wb-agenda-mobile-glance .wb-agenda-reading:not(.is-module-summary):nth-child(even) {
+    justify-content: flex-end;
+  }
+  .wb-agenda-mobile-glance .wb-agenda-reading:not(.is-module-summary) > :last-child { flex-shrink: 0; }
   .wb-agenda-mobile-glance .wb-agenda-reading > :last-child { font-weight: 500; color: var(--fg); }
   .wb-agenda-mobile-glance .is-module-summary {
     grid-column: 1 / -1;
