@@ -158,6 +158,18 @@
 .d-meta > .muted:empty { display: none; }
 .d-meta > .mono { flex-shrink: 40; min-width: 4em; }
 .d-meta > .ctx { flex-shrink: 0; }
+.d-head:has(> .cwd-tip) { position: relative; }
+.cwd-tip {
+  position: absolute; inset: 100% 16px auto; z-index: 6;
+  width: max-content; max-width: min(72ch, calc(100% - 32px)); padding: 8px 10px;
+  border: var(--bw) solid var(--line); border-radius: calc(8px * var(--round));
+  background: var(--bg); box-shadow: var(--shadow-pop); color: var(--fg);
+  font: var(--fs-small)/var(--lh-ui) var(--mono);
+  white-space: pre-wrap; overflow-wrap: anywhere; pointer-events: none;
+}
+@media (hover: none) {
+  .cwd-tip { display: none; }
+}
 #pane-reconnect { color: var(--info); }
 #pane-reconnect:empty { position: absolute; }
 

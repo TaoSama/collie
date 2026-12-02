@@ -64,7 +64,7 @@ collieApp.register(function* (shared) {
     const ms = shared.state.machines || [];
     const home = ms.find((m) => m.id === (v.machine || ""))?.home;
     const cwd = home && (v.cwd || "").startsWith(home) ? "~" + v.cwd.slice(home.length) : (0, shared.tilde)(v.cwd);
-    (0, shared.$)("#d-cwd").textContent = (ms.length > 1 ? (0, shared.machineName)(v.machine) + " · " : "") + cwd;
+    (0, shared.renderSessionCwd)("d-cwd", (ms.length > 1 ? (0, shared.machineName)(v.machine) + " · " : "") + cwd, v.cwd);
     const u = v.context, pct = u?.window ? Math.floor(u.used * 100 / u.window) : 0;
     const dcx = (0, shared.$)("#d-ctx"), dcxHTML = pct ? (0, shared.ctxHTML)(pct, u.used, u.window) : "";
     if (dcx._html !== dcxHTML) { dcx.innerHTML = dcx._html = dcxHTML; dcx.title = dcx.textContent; }
