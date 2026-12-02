@@ -80,7 +80,7 @@ func (s *Server) replyFiles(r *http.Request, paths []string) ([]replyFile, error
 		}
 		// Remote references can be created while the node is offline. The
 		// authenticated reader checks the target when the viewer opens it.
-		if machine == "" && origin == "" && !isRegularReplyFile(file) {
+		if machine == "" && !isRegularReplyFile(file) {
 			return nil, fmt.Errorf("--file %d: expected an existing regular file", i+1)
 		}
 		files = append(files, replyFile{Name: path.Base(file), Path: file, Machine: machine})

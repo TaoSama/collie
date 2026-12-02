@@ -22,7 +22,7 @@
     for (const [name, value] of Object.entries(event.data.palette)) document.documentElement.style.setProperty(name, value);
     if (requested) return;
     requested = true;
-    const source = event.data.source.trim().replace(/^\s*%%\s+@note\s+([-\w]+)[ \t]+([^\n]+)$/gm, (_, id, description) => {
+    const source = event.data.source.trim().replace(/^\s*%%\s+@note\s+([-\p{L}\p{M}\p{N}_]+)[ \t]+([^\n]+)$/gmu, (_, id, description) => {
       notes.set(id, description.trim());
       return "";
     }).trim();

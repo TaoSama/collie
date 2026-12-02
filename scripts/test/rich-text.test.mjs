@@ -81,6 +81,12 @@ test("renders typed blocks and stores visual markup as escaped source", () => {
   assert.match(md("```timeline\nunknown | Verify\n```", { rich: true }), /<pre><code>unknown/);
 });
 
+test("rich fenced blocks keep the source range and following line", () => {
+  const html = md("```go\nvar x = 1\n```\nAfter", { rich: true, sourceLines: true });
+  assert.match(html, /<pre data-source-line="1" data-source-end="3">/);
+  assert.match(html, /<span data-source-line="4">After<\/span>/);
+});
+
 test("details render a native disclosure and keep normal Markdown in its body", () => {
   const source = [
     "<details open>", "<summary>Check & compare</summary>",
@@ -202,7 +208,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const src = [
     "```mermaid Demo flow", "flowchart LR", "A[Start] --> B[Done]", "%% @note A Check first", 'click B "https://outside.test/diagram"', "```", "",
     "```mermaid Demo sequence", "sequenceDiagram", "Client->>Server: Request", "Server-->>Client: Response", "%% @note Client From the browser", "```", "",
-    "```mermaid Demo state", "stateDiagram-v2", "[*] --> Ready", "Ready --> Done", "%% @note Ready Waiting to start", "```", "",
+    "```mermaid Demo state", "stateDiagram-v2", "[*] --> 待处理", "待处理 --> Done", "%% @note 待处理 Waiting to start", "```", "",
     "```mermaid Legacy state", "stateDiagram", "[*] --> Ready", "Ready --> Done", "```", "",
     "<details><summary>Markdown disclosure</summary>", "- **Visible after opening**", "</details>", "",
     "```svg Safe chart", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30" onload="window.test = false">',
@@ -230,7 +236,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await diagram.locator("a").count(), 0);
   for (const [title, label, node, note] of [
     ["Demo sequence", "Request", "Client", "From the browser"],
-    ["Demo state", "Ready", "Ready", "Waiting to start"],
+    ["Demo state", "待处理", "待处理", "Waiting to start"],
   ]) {
     const card = page.locator(`figure:has-text("${title}")`);
     await card.scrollIntoViewIfNeeded();

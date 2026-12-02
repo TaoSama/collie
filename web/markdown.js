@@ -308,7 +308,7 @@
         const close = closeFence.exec(text);
         let code = text.slice(contentStart, close ? close.index : text.length);
         if (indent) code = code.replace(new RegExp("^ {1," + indent.length + "}", "gm"), "");
-        if (spans) spans.set(blocks.length, text.slice(open.index, close ? close.index : text.length).split("\n").length - Number(!close));
+        if (spans) spans.set(blocks.length, text.slice(open.index, close ? close.index : text.length).split("\n").length - 1);
         result += text.slice(cursor, open.index) + storeCode(info, code);
         if (!close) return result;
         cursor = openFence.lastIndex = close.index + close[0].length;

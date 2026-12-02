@@ -40,6 +40,9 @@ func TestRouterDocWorkflowCommands(t *testing.T) {
 		"task list", "task review SLUG --version N", "15m twice, then 30m twice, then 1h",
 		"task wait SLUG --decision ENTRY", "task resolve SLUG --detail",
 		"task close SLUG --outcome done", "task close SLUG --outcome abandoned", "tasks/done/",
+		"Rich blocks render only in Collie chat threads.",
+		"`ext:` conversations, `draft:` replies and private Workbench (`wbask`) replies.",
+		"paths on this computer only", "--opt \"Done, continue\"",
 		"reply --re wbask-", "reply --inbox LINK", "--draft TEXT", "ext list", "ext do",
 		"reply --thread THREAD --re WORKER_EVENT_ID", "reply --to wechat", "spawn --re ID",
 	} {

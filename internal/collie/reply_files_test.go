@@ -78,12 +78,17 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		t.Fatalf("expected file paths only, got %+v", body)
 	}
 	serve(200, "master", body)
-	serve(200, "node-token", map[string]any{"text": "Node report", "thread": "chat:other", "file_paths": []string{"/work/test.md"}})
+	serve(200, "node-token", map[string]any{"text": "Node report", "thread": "chat:other", "file_paths": []string{"/work/test.md", "hub:" + local}})
 
 	for _, invalid := range []string{"", "/./", dir, filepath.Join(dir, "missing"), "relative.md", "node-1:", "node-1:relative", "no-such-machine:/report.md", "/bad\x00path"} {
 		t.Run(invalid, func(t *testing.T) {
 			serve(400, "master", map[string]any{"text": "Invalid", "file_paths": []string{local, invalid}})
 		})
+	}
+	for _, prefix := range []string{"hub:", "local:"} {
+		for _, invalid := range []string{dir, filepath.Join(dir, "missing")} {
+			serve(400, "node-token", map[string]any{"text": "Invalid", "file_paths": []string{prefix + invalid}})
+		}
 	}
 	for _, thread := range []string{"ext:wechat:test", "draft:e1", "workbench:asks"} {
 		serve(400, "master", map[string]any{"text": "Invalid", "thread": thread, "file_paths": []string{local}})
@@ -113,7 +118,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reloaded.Entries) != 2 || !slices.Equal(reloaded.Entries[0].Files, want) ||
-		!slices.Equal(reloaded.Entries[1].Files, []replyFile{{Name: "test.md", Path: "/work/test.md", Machine: machine.ID}}) {
+		!slices.Equal(reloaded.Entries[1].Files, []replyFile{{Name: "test.md", Path: "/work/test.md", Machine: machine.ID}, want[0]}) {
 		t.Fatalf("unexpected stored entries: %+v", reloaded.Entries)
 	}
 }
