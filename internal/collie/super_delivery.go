@@ -105,7 +105,7 @@ const maxDeliveryBatch = 20
 // their own turns. Keep other receipt-backed prompts on their own retry policy.
 func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 	for _, t := range list {
-		if target == routerName && isRouterHandoff(t) {
+		if routerHandoffDelivery(t, target) {
 			return []*Trigger{t}, true
 		}
 	}
@@ -148,6 +148,10 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 		}
 	}
 	return list, tracked
+}
+
+func routerHandoffDelivery(t *Trigger, target string) bool {
+	return target == routerName && isRouterHandoff(t)
 }
 
 func tracksDelivery(t *Trigger, target string) bool {

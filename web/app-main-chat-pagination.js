@@ -9,6 +9,7 @@ collieApp.register(function* (shared) {
     get inboxOlderPrefetch() { return inboxOlderPrefetch; },
     get prefetchOlder() { return prefetchOlder; },
     get chatEntries() { return chatEntries; },
+    get receiptAttemptIsNewer() { return receiptAttemptIsNewer; },
     get canLoadOlder() { return canLoadOlder; },
     get loadOlder() { return loadOlder; },
     get centerTop() { return centerTop; },
@@ -56,6 +57,9 @@ collieApp.register(function* (shared) {
     const before = chatEntries().find((e) => e.id)?.id;
     if (before) olderPrefetch.prime(olderPageURL(before));
   }
+  function receiptAttemptIsNewer(receipt, entry) {
+    return Number(receipt.trigger_id.slice(1)) > Number(entry.trigger_id?.slice(1) || 0);
+  }
   function chatEntries() {
     const have = new Set(shared.sup.entries.map((e) => e.id));
     const clients = new Set(shared.sup.entries.map((e) => e.client_id).filter(Boolean));
@@ -66,10 +70,12 @@ collieApp.register(function* (shared) {
     const late = shared.sup.late_receipts;
     if (late && older.length) {
       older = older.map((e) => {
-        const receipt = late[e.trigger_id];
+        const receipt = late[e.id];
+        if (!receipt?.trigger_id || receipt.entry_id !== e.id || receipt === e.receipt) return e;
         const state = e.receipt?.state;
-        return (state === "unknown" || state === "sending") && receipt?.entry_id === e.id && state !== receipt.state
-          ? { ...e, receipt } : e;
+        const pending = state === "unknown" || state === "sending" || state === "queued" || state === "offline";
+        return receiptAttemptIsNewer(receipt, e) || (receipt.trigger_id === e.trigger_id && pending)
+          ? { ...e, trigger_id: receipt.trigger_id, receipt } : e;
       });
     }
     const old = older.length ? older.filter((e) => !have.has(e.id)) : [];

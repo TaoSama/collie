@@ -147,11 +147,15 @@ func TestDeleteReceiptRemovesUnreadAndSearchHit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sp.failReceiptsLocked([]*Trigger{tr}, "发送失败", "")
+	sp.rememberReceiptLocked(tr)
 	w := httptest.NewRecorder()
 	sp.s.superReceiptAction(w, httptest.NewRequest("POST", "/api/super/receipts",
 		strings.NewReader(`{"action":"delete","ids":["`+e.ID+`"]}`)))
 	if w.Code != 200 || sp.mainRead.Unread != 0 || sp.Search(mainThread, e.Text, 1).Total != 0 {
 		t.Fatalf("delete: %d %s, unread=%d", w.Code, w.Body, sp.mainRead.Unread)
+	}
+	if late := sp.lateReceiptViewsLocked(time.Now(), nil); len(late) != 0 || len(sp.lateReceipts) != 0 {
+		t.Fatal("deleted receipt remained in the late-update cache")
 	}
 	reloaded, err := loadState(sp.db)
 	if err != nil || !reloaded.Entries[0].Removed {

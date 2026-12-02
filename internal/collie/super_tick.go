@@ -111,7 +111,9 @@ func (sp *Super) tick(parent context.Context) {
 	if !ok {
 		// The follow-up clock and the daily batch do not need a live pane.
 		now := time.Now()
-		sp.startReceiptReconcile(parent, now, nil)
+		if sp.s.herdr != nil {
+			sp.startReceiptReconcile(parent, now, nil, sp.awayMachines(answered, now))
+		}
 		sp.mu.Lock()
 		sp.expireAgentSwitchLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
@@ -127,7 +129,7 @@ func (sp *Super) tick(parent context.Context) {
 	now := time.Now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
-	sp.startReceiptReconcile(parent, now, live)
+	sp.startReceiptReconcile(parent, now, live, away)
 	router := live[routerName]
 	routerIdle := router.Status == "done" || router.Status == "idle"
 	sp.mu.Lock()
@@ -385,6 +387,11 @@ func (sp *Super) awayMachines(answered map[string]bool, now time.Time) map[strin
 		}
 	}
 	ids[sp.routerMachineLocked()] = true
+	for _, t := range sp.st.Triggers {
+		for _, attempt := range t.Deliveries {
+			ids[machineOf(attempt.Pane)] = true
+		}
+	}
 	away := map[string]bool{}
 	for id := range sp.unanswered {
 		if !ids[id] || answered[id] {

@@ -43,6 +43,9 @@ func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 }
 
 func (sp *Super) rememberReceiptLocked(t *Trigger) {
+	if t.Source == wbAskSource || t.Receipt == nil || t.Receipt.EntryID == "" {
+		return
+	}
 	if !slices.Contains(sp.lateReceipts, t) {
 		sp.lateReceipts = append(sp.lateReceipts, t)
 		if len(sp.lateReceipts) > superSnapshotEntries {
@@ -55,7 +58,13 @@ func (sp *Super) rememberReceiptLocked(t *Trigger) {
 func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]receiptMachine) map[string]*deliveryReceipt {
 	sp.lateReceipts = slices.DeleteFunc(sp.lateReceipts, func(t *Trigger) bool {
 		r := t.Receipt
+		if !sp.currentReceiptLocked(t) {
+			return true
+		}
 		at := r.Finished
+		if at == nil {
+			return false
+		}
 		if r.Confirmed != nil && r.Confirmed.After(*at) {
 			at = r.Confirmed
 		}
@@ -66,7 +75,7 @@ func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]recei
 	}
 	views := make(map[string]*deliveryReceipt, len(sp.lateReceipts))
 	for _, t := range sp.lateReceipts {
-		views[t.ID] = sp.receiptViewLocked(t, machines)
+		views[t.Receipt.EntryID] = sp.receiptViewLocked(t, machines)
 	}
 	return views
 }
@@ -177,7 +186,7 @@ func (sp *Super) readDeliveredEvent(ctx context.Context, pane, kind, id string) 
 
 func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
 	if !slices.ContainsFunc(list, func(t *Trigger) bool {
-		return tracksDelivery(t, target) && t.Receipt.Confirmed == nil
+		return routerHandoffDelivery(t, target) || tracksDelivery(t, target) && t.Receipt.Confirmed == nil
 	}) {
 		return false
 	}
@@ -213,7 +222,7 @@ func (sp *Super) routerBusySendingLocked() bool {
 	return sp.routerSending || sp.deliveryAwaitingReadBackLocked(routerName, "")
 }
 
-func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live map[string]liveAgent) {
+func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live map[string]liveAgent, away map[string]bool) {
 	sp.mu.Lock()
 	if !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
 		r := t.Receipt
@@ -225,7 +234,7 @@ func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live 
 	if !sp.receiptReconciling && sp.deliveryAwaitingReadBackLocked("", "") {
 		sp.receiptReconciling = true
 		go func() {
-			sp.reconcilePendingReceipts(ctx, now, live)
+			sp.reconcilePendingReceipts(ctx, now, live, away)
 			sp.mu.Lock()
 			sp.receiptReconciling = false
 			sp.mu.Unlock()
@@ -234,7 +243,7 @@ func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live 
 	sp.mu.Unlock()
 }
 
-func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {
+func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, live map[string]liveAgent, away map[string]bool) {
 	type batchKey struct {
 		target, pane string
 		at           time.Time
@@ -257,6 +266,9 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 
 	var checks sync.WaitGroup
 	for key, items := range pending {
+		if machine := machineOf(key.pane); machine != "" && away[machine] {
+			continue
+		}
 		checks.Go(func() {
 			var evidence deliveryReceipt
 			readBack := items[0].readBack

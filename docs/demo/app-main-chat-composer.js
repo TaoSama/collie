@@ -184,15 +184,19 @@ collieApp.register(function* (shared) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
   const receiptActions = new Set();
+  function receiptDetailSignature(r) {
+    return `${r.state}:${!!r.submitted}:${!!r.confirmed}:${!!r.retry}`;
+  }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
-    receiptDialog.dataset.state = entry.receipt.state;
+    receiptDialog.dataset.signature = receiptDetailSignature(entry.receipt);
     collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
   }
   function refreshReceiptDetail(entries) {
     if (!receiptDialog.open) return;
-    const entry = entries.find((e) => e.id === receiptDialog.dataset.entry);
-    if (entry?.receipt && entry.receipt.state !== receiptDialog.dataset.state) showReceiptDetail(entry);
+    const id = receiptDialog.dataset.entry;
+    const entry = entries.find((e) => e.id === id || e.client_id === id);
+    if (entry?.receipt && receiptDetailSignature(entry.receipt) !== receiptDialog.dataset.signature) showReceiptDetail(entry);
   }
   async function onReceiptAction(ev) {
     const b = ev.target.closest("[data-receipt-action]");
@@ -224,7 +228,13 @@ collieApp.register(function* (shared) {
         const ids = action === "cancel-all" ? shared.sup.offline_receipts.map((r) => r.entry_id) : [id];
         const res = await (0, shared.api)("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
         const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
-        shared.older = shared.older.map((e) => changed.has(e.id) ? { ...e, receipt: changed.get(e.id) } : e);
+        shared.older = shared.older.map((e) => {
+          const receipt = changed.get(e.id);
+          if (!receipt) return e;
+          if ((action === "retry" || action === "resend") && receipt.trigger_id &&
+              !(0, shared.receiptAttemptIsNewer)(receipt, e)) return e;
+          return { ...e, trigger_id: receipt.trigger_id || e.trigger_id, receipt };
+        });
         (0, shared.renderSuper)();
       }
       if (receiptDialog.open) receiptDialog.close();

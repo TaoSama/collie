@@ -70,6 +70,43 @@ func TestWBAskRouterDelivery(t *testing.T) {
 	}
 }
 
+func TestReceiptPrivateWorkbenchNeverAppearsInMainSnapshot(t *testing.T) {
+	for _, confirmed := range []bool{true, false} {
+		f, sp, router := simAgent(t)
+		promptConfirmWait = 120 * time.Millisecond
+		const pane = "wA:p1"
+		router.name, router.cwd = routerName, sp.routerDir()
+		ack, err := sp.s.createWBAsk([32]byte{}, wbAskRequest{ClientID: "private-turn", Question: "私有问题"}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ask := sp.st.trigger(ack.Trigger)
+		var text string
+		router.onPrompt = func(prompt string) { text = prompt }
+		sp.deliver(t.Context(), routerName, []*Trigger{ask})
+		pending := ask.Deliveries[routerName].ReadBack
+		if pending == nil {
+			t.Fatal("expected private read-back to enter its grace period")
+		}
+		if confirmed {
+			router.said = []string{text}
+		}
+		live := map[string]liveAgent{routerName: {Pane: pane, Kind: "claude"}}
+		sp.reconcilePendingReceipts(t.Context(), pending.Until, live, nil)
+		want := "unknown"
+		if confirmed {
+			want = "in_session"
+		}
+		if ask.Receipt.State != want || len(sp.lateReceipts) != 0 {
+			t.Fatalf("unexpected private receipt or public update: %s, %v", ask.Receipt.State, sp.lateReceipts)
+		}
+		sp.rememberReceiptLocked(ask)
+		if got := sp.s.superState(t.Context()).LateReceipts; len(got) != 0 || f.count("agent.prompt") != 1 {
+			t.Fatal("private receipt entered the main snapshot or was resent")
+		}
+	}
+}
+
 func TestWBAskRouterStallLetsChatThrough(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)

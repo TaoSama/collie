@@ -12,6 +12,7 @@ import (
 // A receipt records only observed milestones. In particular, accepting input
 // and finding it in the terminal or transcript do not establish that it was read.
 type deliveryReceipt struct {
+	TriggerID  string     `json:"trigger_id,omitempty"`
 	EntryID    string     `json:"entry_id,omitempty"`
 	State      string     `json:"state"`
 	Target     string     `json:"target,omitempty"`
@@ -62,7 +63,7 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 	if t.Receipt != nil {
 		r = *t.Receipt
 	}
-	r.Received = &t.At
+	r.Received, r.TriggerID = &t.At, t.ID
 	if r.Target == routerName && t.Status == "queued" && len(t.Deliveries) == 0 {
 		r.Machine = sp.routerOnLocked()
 	}
@@ -318,5 +319,6 @@ func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) er
 	if index >= 0 {
 		sp.st.Entries[index] = &row
 	}
+	sp.rememberReceiptLocked(next)
 	return nil
 }

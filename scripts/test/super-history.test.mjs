@@ -74,19 +74,81 @@ test("approaching older history reuses one request when the reader reaches the t
   assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["early", "latest"]);
 });
 
-test("late receipt updates replace the matching cached attempt without reopening history", () => {
-  const unknown = { state: "unknown" };
-  const confirmed = { entry_id: "e1", state: "in_session" };
+test("cached receipt follows a retry and rejects a superseded attempt", () => {
+  const queued = { entry_id: "e1", trigger_id: "t7", state: "queued" };
+  const confirmed = { ...queued, state: "in_session" };
+  const oldUpdate = { entry_id: "e1", trigger_id: "t2", state: "delivered" };
   const run = vm.runInNewContext(app.slice(start, end) + `
-    let sup = { entries: [], late_receipts: {t2: confirmed, t4: confirmed} };
+    let sup = { entries: [] };
     older = [
-      { id: "e1", trigger_id: "t2", receipt: unknown },
-      { id: "e3", trigger_id: "t4", receipt: unknown },
-      { id: "e5", trigger_id: "t6", receipt: unknown },
+      { id: "e1", trigger_id: "t2", receipt: { state: "unknown" } },
+      { id: "e3", trigger_id: "t4", receipt: { state: "unknown" } },
     ];
-    ({ chatEntries, clear: () => { delete sup.late_receipts; } });
-  `, { pendingSays: [], unknown, confirmed });
-  assert.deepEqual(Array.from(run.chatEntries(), (e) => e.receipt.state), ["in_session", "unknown", "unknown"]);
-  run.clear();
+    ({ chatEntries, receive: (late_receipts) => { sup.late_receipts = late_receipts; } });
+  `, { pendingSays: [] });
+  run.receive({ e1: queued, e3: queued });
+  assert.deepEqual(Array.from(run.chatEntries(), (e) => [e.trigger_id, e.receipt.state]), [["t7", "queued"], ["t4", "unknown"]]);
+  run.receive({ e1: oldUpdate });
+  assert.equal(run.chatEntries()[0].receipt, queued);
+  run.receive({ e1: confirmed });
   assert.equal(run.chatEntries()[0].receipt, confirmed);
+  run.receive(undefined);
+  assert.equal(run.chatEntries()[0].receipt, confirmed);
+});
+
+test("open receipt detail follows a client ID and refreshes milestones in the same state", () => {
+  const begin = app.indexOf("  function receiptDetailSignature(");
+  const end = app.indexOf("  async function onReceiptAction(", begin);
+  assert.ok(begin >= 0 && end > begin);
+  const draws = [];
+  const receiptDialog = { open: true, dataset: {} };
+  const run = vm.runInNewContext(app.slice(begin, end) + "({ showReceiptDetail, refreshReceiptDetail });", {
+    receiptDialog, receiptSession() {}, receiptDetailTime() {}, esc() {},
+    collieDeliveryReceipts: { detail(_dialog, entry) { draws.push(entry); } },
+  });
+  const optimistic = { client_id: "local", receipt: { state: "sending" } };
+  const accepted = { id: "e1", ...optimistic, receipt: { state: "sending", submitted: "now" } };
+  run.showReceiptDetail(optimistic);
+  run.refreshReceiptDetail([accepted]);
+  run.refreshReceiptDetail([accepted]);
+  const failed = { ...accepted, receipt: { state: "unknown" } };
+  const retryable = { ...failed, receipt: { ...failed.receipt, retry: true } };
+  run.refreshReceiptDetail([failed]);
+  run.refreshReceiptDetail([retryable]);
+  assert.deepEqual(draws, [optimistic, accepted, failed, retryable]);
+  assert.equal(receiptDialog.dataset.entry, "e1");
+});
+
+test("the resend response updates the cached trigger and preserves a newer SSE attempt", async () => {
+  const begin = app.indexOf("  async function onReceiptAction(");
+  const stop = app.indexOf("  for (const parent of", begin);
+  assert.ok(begin >= 0 && stop > begin);
+  const original = { id: "e1", trigger_id: "t2", receipt: { state: "unknown" } };
+  const button = { dataset: { receiptAction: "resend", receiptId: "e1" } };
+  let resolveRequest;
+  const context = vm.createContext({
+    older: [original], pendingSays: [], receiptActions: new Set(), receiptDialog: { open: false },
+    api: () => new Promise((resolve) => { resolveRequest = resolve; }),
+    renderSuper() {}, toast(message) { assert.fail(message); },
+  });
+  const onReceiptAction = vm.runInContext(app.slice(start, end) + app.slice(begin, stop) + `
+    let sup = { entries: [] };
+    older = globalThis.older;
+    const cachedRows = chatEntries;
+    ({ onReceiptAction, cachedRows, replace: (rows) => { older = rows; } });
+  `, context);
+  const click = () => onReceiptAction.onReceiptAction({ target: { closest: () => button } });
+  const queued = { entry_id: "e1", trigger_id: "t7", state: "queued" };
+  let send = click();
+  resolveRequest({ receipts: [queued] });
+  await send;
+  assert.equal(onReceiptAction.cachedRows()[0].trigger_id, "t7");
+  assert.equal(onReceiptAction.cachedRows()[0].receipt, queued);
+
+  send = click();
+  const newer = { ...original, trigger_id: "t9", receipt: { state: "in_session" } };
+  onReceiptAction.replace([newer]);
+  resolveRequest({ receipts: [queued] });
+  await send;
+  assert.equal(onReceiptAction.cachedRows()[0], newer);
 });

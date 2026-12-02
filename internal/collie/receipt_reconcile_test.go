@@ -67,7 +67,7 @@ func TestReceiptGraceKeepsOtherSessionsDelivering(t *testing.T) {
 	pane.enter()
 	f.mu.Unlock()
 	live := map[string]liveAgent{"worker-1": {Pane: "wA:p1", Kind: "claude"}}
-	sp.reconcilePendingReceipts(t.Context(), time.Now(), live)
+	sp.reconcilePendingReceipts(t.Context(), time.Now(), live, nil)
 	sp.mu.Lock()
 	assertReconciledReceipt(t, sp, tr, "in_session")
 	sp.mu.Unlock()
@@ -104,10 +104,42 @@ func TestReceiptRestoresGraceFromInterruptedSubmission(t *testing.T) {
 		t.Fatalf("interrupted receipt did not resume the read-back window: %+v", got)
 	}
 	pane.said = []string{"[collie] 1 new event\n\n#" + tr.ID + " · chat:main · router"}
-	sp.reconcilePendingReceipts(t.Context(), time.Now(), live)
+	sp.reconcilePendingReceipts(t.Context(), time.Now(), live, nil)
 	assertReconciledReceipt(t, sp, tr, "in_session")
 	if f.count("agent.prompt") != 0 || f.count("pane.send_text") != 0 {
 		t.Fatal("recovery repeated an interrupted submission")
+	}
+}
+
+func TestReceiptRestartWaitsForAwayNode(t *testing.T) {
+	for _, reconnect := range []bool{true, false} {
+		_, sp, _ := simAgent(t)
+		tr := queueWorkerReceipt(t, sp)
+		pane := join("wA:p1", "node")
+		sp.st.Workers["worker-1"].Machine = "node"
+		sp.st.Workers["worker-1"].PaneID = pane
+		if !sp.beginDeliveryLocked("worker-1", pane, []*Trigger{tr}, false) {
+			t.Fatal("journal interrupted submission")
+		}
+		now := time.Now().Add(receiptReadBackWait + time.Second)
+		away := sp.awayMachines(nil, now)
+		sp.recoverDeliveries(t.Context(), away, nil)
+		sp.reconcilePendingReceipts(t.Context(), now, nil, away)
+		if got := sp.receiptViewLocked(tr, nil); got.State != "sending" || got.Retry {
+			t.Fatalf("receipt expired while its node was reconnecting: %+v", got)
+		}
+		var answered map[string]bool
+		if reconnect {
+			answered = map[string]bool{"node": true}
+		} else {
+			now = now.Add(awayGrace)
+		}
+		// An answered machine listing with no original pane, or an exhausted
+		// away grace, lets an expired receipt settle.
+		sp.reconcilePendingReceipts(t.Context(), now, nil, sp.awayMachines(answered, now))
+		if got := sp.receiptViewLocked(tr, nil); got.State != "unknown" {
+			t.Fatalf("expired receipt stayed pending: %+v", got)
+		}
 	}
 }
 
@@ -117,11 +149,11 @@ func expireTestReceipt(t *testing.T, sp *Super, tr *Trigger, target string) {
 	if a.ReadBack == nil {
 		t.Fatalf("missing grace period: %+v", tr.Receipt)
 	}
-	sp.reconcilePendingReceipts(t.Context(), a.ReadBack.Until.Add(-time.Nanosecond), nil)
+	sp.reconcilePendingReceipts(t.Context(), a.ReadBack.Until.Add(-time.Nanosecond), nil, nil)
 	if got := sp.receiptViewLocked(tr, nil); got.State != "sending" {
 		t.Fatalf("receipt expired before the deadline: %+v", got)
 	}
-	sp.reconcilePendingReceipts(t.Context(), a.ReadBack.Until, nil)
+	sp.reconcilePendingReceipts(t.Context(), a.ReadBack.Until, nil, nil)
 }
 
 func TestUnknownReceiptReconcilesExactEvidence(t *testing.T) {
@@ -171,7 +203,7 @@ func TestUnknownReceiptReconcilesExactEvidence(t *testing.T) {
 				t.Fatal("receipt update did not wake SSE subscribers")
 			}
 			assertReconciledReceipt(t, sp, tr, "in_session")
-			if update := sp.lateReceiptViewsLocked(time.Now(), nil)[tr.ID]; update == nil || update.State != "in_session" {
+			if update := sp.lateReceiptViewsLocked(time.Now(), nil)[tr.Receipt.EntryID]; update == nil || update.State != "in_session" {
 				t.Fatalf("missing cached-chat update: %+v", update)
 			}
 			if f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 || f.count("pane.send_keys") != 0 {
@@ -290,6 +322,15 @@ func TestUnknownReceiptReconcileSkipsClosedExpiredAndResent(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("resend: %d %s", rec.Code, rec.Body)
 	}
+	next := sp.st.trigger(sp.st.Entries[0].TriggerID)
+	var action struct{ Receipts []deliveryReceipt }
+	if err := json.Unmarshal(rec.Body.Bytes(), &action); err != nil || len(action.Receipts) != 1 || action.Receipts[0].TriggerID != next.ID {
+		t.Fatalf("resend response is missing the new attempt: %+v %v", action, err)
+	}
+	updates := sp.lateReceiptViewsLocked(time.Now(), sp.s.receiptMachines())
+	if got := updates[tr.Receipt.EntryID]; len(updates) != 1 || len(sp.lateReceipts) != 1 || got == nil || got.TriggerID != next.ID || got.State != "queued" {
+		t.Fatalf("snapshot should expose only the current queued attempt: %+v", got)
+	}
 	sp.receiptReconcileAt = time.Time{}
 	sp.reconcileUnknownReceipts(t.Context(), now.Add(receiptReconcileEvery), live)
 	if err := sp.report(t.Context(), "worker-1", "旧尝试的报告", tr.ID); err != nil {
@@ -298,6 +339,13 @@ func TestUnknownReceiptReconcileSkipsClosedExpiredAndResent(t *testing.T) {
 	if tr.Receipt.State != "unknown" || sp.st.trigger(sp.st.Entries[0].TriggerID).Status != "queued" ||
 		f.count("pane.read") != read {
 		t.Fatal("late evidence touched the superseded receipt or its replacement")
+	}
+	pane.onPrompt = nil
+	promptConfirmWait = time.Second
+	sp.deliver(t.Context(), "worker-1", []*Trigger{next})
+	update := sp.lateReceiptViewsLocked(time.Now(), nil)[tr.Receipt.EntryID]
+	if update == nil || update.TriggerID != next.ID || update.State != "in_session" {
+		t.Fatalf("snapshot did not include the retry's fast confirmation: %+v", update)
 	}
 }
 

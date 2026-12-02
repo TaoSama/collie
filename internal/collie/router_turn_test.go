@@ -364,6 +364,46 @@ func TestRouterScreenErrorAfterClaudeTool(t *testing.T) {
 	}
 }
 
+func TestRouterHandoffReceiptConfirmsAfterFastReadBack(t *testing.T) {
+	f, sp, replacement := simAgent(t)
+	promptConfirmWait = 120 * time.Millisecond
+	const pane = "wA:p1"
+	replacement.name, replacement.cwd = routerName, sp.routerDir()
+	_, original, err := sp.sayLocked("original work", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sp.beginDeliveryLocked(routerName, "old:p1", []*Trigger{original}, false) {
+		t.Fatal("journal original delivery")
+	}
+	sp.finishDeliveryLocked(routerName, []*Trigger{original}, false, "")
+	if err := sp.queueRouterHandoffLocked(pane); err != nil {
+		t.Fatal(err)
+	}
+	handoff := sp.st.trigger(sp.routerTurn.Handoff)
+	var text string
+	replacement.onPrompt = func(prompt string) { text = prompt }
+	sp.deliver(t.Context(), routerName, []*Trigger{handoff})
+	pending := handoff.Deliveries[routerName].ReadBack
+	if text == "" || pending == nil || pending.Submitted == nil || handoff.Receipt != nil || sp.routerTurn.HandoffUnconfirmed {
+		t.Fatalf("handoff did not enter its grace period: %+v", handoff)
+	}
+	live := map[string]liveAgent{routerName: {Pane: pane, Kind: "claude"}}
+	sp.reconcilePendingReceipts(t.Context(), pending.Until.Add(-time.Second), live, nil)
+	if handoff.Status != "queued" || sp.routerTurn.HandoffUnconfirmed {
+		t.Fatal("handoff failed before its deadline")
+	}
+
+	replacement.said = []string{text}
+	sp.reconcilePendingReceipts(t.Context(), pending.Until.Add(-time.Second), live, nil)
+	turn := sp.routerTurn
+	if handoff.Status != "delivered" || turn.Pane != pane || turn.HandoffUnconfirmed ||
+		!slices.Equal(turn.Triggers, []string{original.ID}) || len(sp.lateReceipts) != 0 ||
+		f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
+		t.Fatalf("late handoff was not confirmed exactly once: %+v, %+v", handoff, turn)
+	}
+}
+
 func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 	isolateHistory(t)
 	for _, mode := range []string{"prompt unconfirmed", "restore journal", "upgrade failed handoff"} {
@@ -403,7 +443,17 @@ func TestRouterUnconfirmedHandoffCanSwitchAgain(t *testing.T) {
 				}
 			}
 			sp = reopenRouterHub(t, sp)
-			sp.tick(t.Context())
+			if mode == "upgrade failed handoff" {
+				sp.tick(t.Context())
+			} else {
+				live := map[string]liveAgent{routerName: {Pane: pane, Kind: "claude"}}
+				sp.recoverDeliveries(t.Context(), nil, live)
+				pending := sp.st.trigger(id).Deliveries[routerName].ReadBack
+				if pending == nil {
+					t.Fatal("handoff lacks a read-back grace period")
+				}
+				sp.reconcilePendingReceipts(t.Context(), pending.Until, live, nil)
+			}
 			turn := sp.routerTurn
 			failed, err := triggerByID(sp.db, id)
 			if err != nil || failed == nil || failed.Status != "failed" ||

@@ -83,7 +83,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	var notice *Entry
 	var staged []*Trigger
 	for _, t := range list {
-		if tracksDelivery(t, target) && t.Deliveries[target].ReadBack != nil {
+		if tracksDelivery(t, target) && t.Receipt.EntryID != "" && t.Deliveries[target].ReadBack != nil {
 			staged = append(staged, t)
 		}
 	}
@@ -331,7 +331,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 			}
 			probe := "#" + t.ID + " · "
 			logProbe := probe
-			if tracksDelivery(t, dest.target) {
+			if tracksDelivery(t, dest.target) || routerHandoffDelivery(t, dest.target) {
 				logProbe = "\n" + probe
 			}
 			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, logProbe) {
