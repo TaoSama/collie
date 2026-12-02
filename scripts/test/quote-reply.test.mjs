@@ -1,249 +1,6 @@
-import { readAppSource } from "./app-source.cjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import vm from "node:vm";
-
-const app = readAppSource();
-function section(start, end) {
-  const first = app.indexOf(start);
-  const last = app.indexOf(end, first + start.length);
-  assert.ok(first >= 0 && last > first, `missing section: ${start}`);
-  return app.slice(first, last);
-}
-
-const quoteSrc = [
-  section("  // Markdown as one plain line, for quotes:", "  const draftStorage ="),
-  section("  const FILE_RE =", "\n"),
-  section("  const IMG_EXT =", "\n"),
-  section("  const quoteLine = (q, attr = \"\")", "  // One of your messages or Collie's"),
-  section("  // Quoting a message: rides along with what you send next", "  function receiptSession("),
-  section("  function revealMessageActions(", "  new MutationObserver("),
-].join("\n");
-
-function makeEl(id = "", { classes = [], dataset = {}, text = "", parent = null, hidden = false, tag = "DIV" } = {}) {
-  const listeners = new Map();
-  const children = [];
-  const cls = new Set(classes);
-  const el = {
-    id,
-    tagName: tag,
-    hidden,
-    dataset: { ...dataset },
-    value: "",
-    textContent: text,
-    innerText: text,
-    scrollTop: 0,
-    parentElement: parent,
-    focused: 0,
-    children,
-    classList: {
-      contains: (c) => cls.has(c),
-      add: (c) => cls.add(c),
-      remove: (c) => cls.delete(c),
-      toggle(c) {
-        if (cls.delete(c)) return false;
-        cls.add(c);
-        return true;
-      },
-    },
-    addEventListener(type, cb) {
-      listeners.set(type, [...(listeners.get(type) || []), cb]);
-    },
-    emit(type, ev = {}) {
-      for (const cb of listeners.get(type) || []) cb(ev);
-    },
-    focus() { el.focused++; },
-    setSelectionRange() {},
-    cloneNode() {
-      return {
-        innerText: el.innerText,
-        textContent: el.textContent,
-        querySelectorAll: () => [],
-      };
-    },
-    querySelector(sel) {
-      assert.equal(sel, ":scope > .msg");
-      return children.find((child) => child.classList.contains("msg")) || null;
-    },
-    closest(sel) {
-      let cur = el;
-      while (cur) {
-        if (matches(cur, sel)) return cur;
-        cur = cur.parentElement;
-      }
-      return null;
-    },
-  };
-  if (parent) parent.children.push(el);
-  return el;
-}
-
-function matches(el, sel) {
-  if (sel.trim() === ":is(#super-thread, #run-thread, #thread, #x-thread) .msg") {
-    return el.classList.contains("msg") && !!el.closest("#super-thread, #run-thread, #thread, #x-thread");
-  }
-  if (sel === ":is(#super-thread, #run-thread) > :is(.say, .mine)") {
-    return ["super-thread", "run-thread"].includes(el.parentElement?.id)
-      && (el.classList.contains("say") || el.classList.contains("mine"));
-  }
-  if (sel === ":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)") {
-    return el.classList.contains("msg") && !!el.closest("#v-collie, #run-view")
-      && ("time" in el.dataset || !!el.parentElement?.closest(".say, .mine"));
-  }
-  for (const raw of sel.split(",").map((s) => s.trim())) {
-    if (raw === ".re-btn[data-re]") {
-      if (el.classList.contains("re-btn") && el.dataset.re) return true;
-      continue;
-    }
-    if (raw === ".msg img" && el.tagName === "IMG" && el.parentElement?.closest(".msg")) return true;
-    if (raw.startsWith("#") && el.id === raw.slice(1)) return true;
-    if (raw.startsWith(".") && el.classList.contains(raw.slice(1))) return true;
-    if (/^[a-z]+$/i.test(raw) && el.tagName === raw.toUpperCase()) return true;
-  }
-  return false;
-}
-
-function createHarness() {
-  const docListeners = new Map();
-  let now = 0;
-  let nextTimerId = 1;
-  const timers = new Map();
-  const fakeSetTimeout = (fn, ms) => {
-    const id = nextTimerId++;
-    timers.set(id, { fn, at: now + ms });
-    return id;
-  };
-  const fakeClearTimeout = (id) => timers.delete(id);
-  const advance = (ms) => {
-    now += ms;
-    for (const [id, t] of [...timers.entries()]) {
-      if (t.at <= now) {
-        timers.delete(id);
-        t.fn();
-      }
-    }
-  };
-
-  let selectionText = "";
-  let selectionCleared = 0;
-
-  function makeDraftUI(formId, boxId, inputId) {
-    const form = makeEl(formId);
-    const box = makeEl(boxId, { hidden: true });
-    const who = makeEl("", { classes: ["re-who"], parent: box });
-    const text = makeEl("", { classes: ["re-t"], parent: box });
-    const cancel = makeEl("", { tag: "BUTTON", parent: box });
-    const input = makeEl(inputId, { tag: "TEXTAREA" });
-    const draft = { reply: null };
-    form._selectDraft = () => draft;
-    form._saveDraft = () => {};
-    return { form, box, who, text, cancel, input, draft };
-  }
-
-  const supUI = makeDraftUI("super-composer", "re-draft", "super-input");
-  const paneUI = makeDraftUI("composer", "pane-re-draft", "input");
-  const extUI = makeDraftUI("x-composer", "x-re-draft", "x-input");
-  const runUI = makeDraftUI("run-composer", "run-re-draft", "run-input");
-
-  const bySel = new Map([
-    ["#super-composer", supUI.form], ["#re-draft", supUI.box], ["#re-draft button", supUI.cancel], ["#super-input", supUI.input],
-    ["#composer", paneUI.form], ["#pane-re-draft", paneUI.box], ["#pane-re-draft button", paneUI.cancel], ["#input", paneUI.input],
-    ["#x-composer", extUI.form], ["#x-re-draft", extUI.box], ["#x-re-draft button", extUI.cancel], ["#x-input", extUI.input],
-    ["#run-composer", runUI.form], ["#run-re-draft", runUI.box], ["#run-re-draft button", runUI.cancel], ["#run-input", runUI.input],
-  ]);
-
-  const entries = [
-    { id: "e1", role: "collie", text: "**方案说明**：先出样机再实现" },
-    { id: "e2", role: "user", text: "好的，按这个来" },
-  ];
-
-  let hitTarget;
-  let noHover = true;
-  const messages = [];
-  const doc = {
-    elementFromPoint: () => hitTarget,
-    querySelectorAll(sel) {
-      assert.equal(sel, ":is(#v-collie, #run-view) .msg.show-time");
-      return messages.filter((msg) => msg.classList.contains("show-time"));
-    },
-    addEventListener(type, cb, options) {
-      const capture = options === true || options?.capture === true;
-      docListeners.set(type, [...(docListeners.get(type) || []), { cb, capture }]);
-    },
-    emit(type, ev = {}) {
-      hitTarget = ev.hitTarget ?? ev.target;
-      const event = {
-        isPrimary: true,
-        pointerType: "mouse",
-        button: 0,
-        clientX: 100,
-        clientY: 100,
-        defaultPrevented: false,
-        stopped: false,
-        preventDefault() { this.defaultPrevented = true; },
-        stopPropagation() { this.stopped = true; },
-        ...ev,
-      };
-      const listeners = docListeners.get(type) || [];
-      for (const { cb, capture } of listeners) if (capture) cb(event);
-      if (!event.stopped) for (const { cb, capture } of listeners) if (!capture) cb(event);
-      return event;
-    },
-  };
-
-  const ctx = vm.createContext({
-    $: (sel, root) => {
-      if (root) {
-        const ui = [supUI, paneUI, extUI, runUI].find((u) => u.box === root);
-        if (ui && sel === ".re-who") return ui.who;
-        if (ui && sel === ".re-t") return ui.text;
-        return null;
-      }
-      return bySel.get(sel) || null;
-    },
-    document: doc,
-    matchMedia: (query) => {
-      assert.equal(query, "(hover: none)");
-      return { matches: noHover };
-    },
-    window: {
-      getSelection: () => ({
-        toString: () => selectionText,
-        removeAllRanges: () => { selectionText = ""; selectionCleared++; },
-      }),
-    },
-    setTimeout: fakeSetTimeout,
-    clearTimeout: fakeClearTimeout,
-    withImages: (s) => s,
-    thumbBtn: (p) => `[thumb:${p}]`,
-    fileLinkAttrs: (p) => `data-path="${p}"`,
-    chatEntries: () => entries,
-    ext: [{ id: "ext1", kind: "codex", name: "Codex Session" }],
-    extCur: "ext1",
-    current: "w1:p1",
-    find: () => ({ pane_id: "w1:p1", kind: "claude", name: "worker-a" }),
-    title: (v) => v.name,
-  });
-
-  for (const file of ["markdown", "html-selection", "file-quotes"]) {
-    vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), ctx);
-    Object.assign(ctx, ctx.window);
-  }
-  Object.assign(ctx, ctx.window.collieMarkdown);
-  ctx.fileQuotes = ctx.window.collieFileQuotes;
-  vm.runInContext(
-    quoteSrc + "\nglobalThis.exports = { withQuotePrefix, userText, clipQuote, setReply };",
-    ctx
-  );
-
-  return {
-    ctx, doc, advance, supUI, paneUI, extUI, runUI, messages,
-    setNoHover(value) { noHover = value; },
-    setSelection(s) { selectionText = s; },
-    getSelectionCleared: () => selectionCleared,
-  };
-}
+import { createHarness, makeEl } from "./quote-reply-harness.mjs";
 
 test("long-pressing a Collie or user message quotes directly into composer and focuses input", () => {
   const { doc, advance, supUI } = createHarness();
@@ -364,6 +121,8 @@ test("mobile tap toggles actions across both chat views and leaves interactive t
   const link = makeEl("", { tag: "A", parent: msg });
   const button = makeEl("", { tag: "BUTTON", parent: msg });
   const quote = makeEl("", { classes: ["re"], parent: msg });
+  const thumb = makeEl("", { classes: ["thumb"], parent: msg });
+  const opt = makeEl("", { tag: "BUTTON", classes: ["reply-opt"], parent: msg });
   const run = makeEl("run-view");
   const runThread = makeEl("run-thread", { parent: run });
   const mine = makeEl("", { classes: ["mine"], parent: runThread });
@@ -381,15 +140,19 @@ test("mobile tap toggles actions across both chat views and leaves interactive t
     assert.deepEqual(shown(), []);
   }
   tap(button, row);
-  assert.deepEqual(shown(), [msg]);
-  for (const target of [image, link, button, quote]) {
-    tap(target);
+  assert.deepEqual(shown(), []);
+  tap(text);
+  for (const target of [image, link, button, quote, thumb, opt]) {
+    tap(target, row);
     assert.deepEqual(shown(), [msg]);
   }
 
   tap(mine);
   assert.deepEqual(shown(), [userMsg]);
   tap(time);
+  assert.deepEqual(shown(), [userMsg]);
+  const action = makeEl("", { tag: "BUTTON", parent: actions });
+  doc.emit("click", { target: action, hitTarget: runThread, detail: 1, clientX: 0, clientY: 0 });
   assert.deepEqual(shown(), [userMsg]);
   setSelection("selected text");
   tap(mine);
@@ -410,28 +173,50 @@ test("mobile tap toggles actions across both chat views and leaves interactive t
   assert.deepEqual(shown(), []);
 });
 
-test("opening actions scrolls only when the buttons fall outside the chat viewer", () => {
-  const { doc, messages } = createHarness();
-  const view = makeEl("v-collie");
-  const viewer = makeEl("", { classes: ["viewer"], parent: view });
-  const thread = makeEl("super-thread", { parent: viewer });
-  const row = makeEl("", { classes: ["say"], parent: thread });
-  const msg = makeEl("", { classes: ["msg"], parent: row });
-  messages.push(msg);
-  viewer.getBoundingClientRect = () => ({ top: 50, bottom: 600 });
-  let buttonBounds;
-  row.querySelector = () => ({ getBoundingClientRect: () => buttonBounds });
-  const tap = () => doc.emit("click", { target: msg, detail: 1 });
+for (const [viewId, threadId, rowClass] of [
+  ["v-collie", "super-thread", "say"],
+  ["run-view", "run-thread", "mine"],
+]) {
+  test(`opening actions in ${viewId} scrolls only when the controls are clipped`, () => {
+    const { doc, messages, jump, getScrollMarks } = createHarness();
+    const view = makeEl(viewId);
+    const viewer = makeEl("", { classes: ["viewer"], parent: view });
+    const thread = makeEl(threadId, { parent: viewer });
+    const row = makeEl("", { classes: [rowClass], parent: thread });
+    const msg = makeEl("", { classes: ["msg"], parent: row });
+    const actions = makeEl("", { classes: ["msg-acts"], parent: rowClass === "say" ? msg : row });
+    const button = makeEl("", { tag: "BUTTON", parent: actions });
+    const time = makeEl("", { classes: ["t"], parent: actions });
+    messages.push(msg);
+    viewer.getBoundingClientRect = () => ({ top: 50, bottom: 600 });
+    jump.getBoundingClientRect = () => ({ left: 150, right: 194, top: 550, bottom: 594, width: 44 });
+    let top, bottom, timeRight;
+    button.getBoundingClientRect = () => ({ top, bottom, left: 50, right: 76, width: 26, height: 26 });
+    time.getBoundingClientRect = () => ({ top: top + 5, bottom: bottom - 5, left: 120, right: timeRight, width: timeRight - 120, height: 16 });
+    const tap = () => doc.emit("click", { target: row, detail: 1 });
 
-  viewer.scrollTop = 100;
-  for (const [top, bottom, expected] of [[610, 636, 144], [574, 600, 144], [40, 66, 126]]) {
-    buttonBounds = { top, bottom };
-    tap();
-    assert.equal(viewer.scrollTop, expected);
-    tap();
-    assert.equal(viewer.scrollTop, expected);
-  }
-});
+    for (const scenario of [
+      { top: 610, bottom: 636, delta: 44 },
+      { top: 574, bottom: 600, delta: 0 },
+      { top: 40, bottom: 66, delta: -18 },
+      { top: 574, bottom: 600, jump: true, timeRight: 148, delta: 0 },
+      { top: 510, bottom: 536, jump: true, delta: 0 },
+      { top: 565, bottom: 591, jump: true, delta: viewId === "v-collie" ? 49 : 0 },
+      { top: 610, bottom: 636, jump: true, delta: viewId === "v-collie" ? 94 : 44 },
+    ]) {
+      ({ top, bottom, timeRight = 170 } = scenario);
+      jump.hidden = !scenario.jump;
+      viewer.scrollTop = 100;
+      const marks = getScrollMarks();
+      tap();
+      assert.equal(viewer.scrollTop, 100 + scenario.delta);
+      assert.equal(getScrollMarks(), marks + Number(scenario.delta !== 0));
+      tap();
+      assert.equal(viewer.scrollTop, 100 + scenario.delta);
+      assert.equal(getScrollMarks(), marks + Number(scenario.delta !== 0));
+    }
+  });
+}
 
 test("conflict guards: drag selection, scroll, interactive elements, active selection, and inbox do not trigger", () => {
   const { doc, advance, supUI, setSelection } = createHarness();

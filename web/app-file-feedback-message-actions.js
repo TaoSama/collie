@@ -276,23 +276,36 @@ collieApp.register(function* (shared) {
   });
   function revealMessageActions(msg) {
     const scroller = msg.closest(".viewer");
-    const button = scroller && msg.closest(".say, .mine")?.querySelector(".msg-acts button");
-    if (!button) return;
+    const actions = scroller && msg.closest(".say, .mine")?.querySelector(".msg-acts");
+    if (!actions) return;
+    const boxes = Array.from(actions.children, (el) => el.getBoundingClientRect())
+      .filter((box) => box.width && box.height);
+    if (!boxes.length) return;
     const bounds = scroller.getBoundingClientRect();
-    const { top, bottom } = button.getBoundingClientRect();
+    const top = Math.min(...boxes.map((box) => box.top));
+    const bottom = Math.max(...boxes.map((box) => box.bottom));
     const inset = 8;
-    if (bottom > bounds.bottom) scroller.scrollTop += bottom - bounds.bottom + inset;
-    else if (top < bounds.top) scroller.scrollTop -= bounds.top - top + inset;
+    let delta = 0;
+    if (bottom > bounds.bottom) delta = bottom - bounds.bottom + inset;
+    else if (top < bounds.top) delta = top - bounds.top - inset;
+    const jump = msg.closest("#v-collie") && (0, shared.$)("#super-jump:not([hidden])")?.getBoundingClientRect();
+    // Test the controls at their destination, where the jump button may cover the time.
+    if (jump?.width && boxes.some((box) => box.left < jump.right && box.right > jump.left
+        && box.top - delta < jump.bottom && box.bottom - delta > jump.top)) {
+      delta = bottom - jump.top + inset;
+    }
+    if (!delta) return;
+    (0, shared.markProgrammaticScroll)();
+    scroller.scrollTop += delta;
   }
   // Resolve the tap before other click handlers can move the message or open a drawer.
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented || !matchMedia("(hover: none)").matches) return;
     if (window.getSelection?.()?.toString()) return;
-    // Touch clicks can snap to a nearby control when the tap lands in a gap.
-    const target = e.detail ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
-    const m = target?.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
+    const target = e.target;
+    if (!target?.closest || target.closest(shared.MSG_ACTION_IGNORE)) return;
+    const m = target.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
       || (0, shared.chatRowMessage)(target);
-    if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
     for (const x of document.querySelectorAll(":is(#v-collie, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
     if (m?.classList.toggle("show-time")) revealMessageActions(m);
   }, true);
