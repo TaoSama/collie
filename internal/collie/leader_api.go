@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 )
 
 func (s *Server) leaderRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/leader/{action}", s.leaderCLI)
 	mux.Handle("POST /api/super/leader-mode", s.auth(http.HandlerFunc(s.saveLeaderSetting)))
 	mux.Handle("POST /api/super/leaders/{id}/stop", s.auth(http.HandlerFunc(s.stopLeader)))
 }
@@ -95,6 +97,7 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 		err = sp.saveLeaderLocked(nil, nil, mine, card)
 	default:
 		run.ID = randomToken()[:24]
+		run.RootID, run.Role, run.Deadline = run.ID, "leader", now.Add(leaderReviewWindow)
 		run.Name, run.Card, run.State, run.Created = "leader-"+run.ID, card.ID, "creating", now
 		card.Ref, card.Tone = run.ID, "leader"
 		card.Text = run.Title
@@ -130,6 +133,9 @@ func (s *Server) stopLeader(w http.ResponseWriter, r *http.Request) {
 }
 
 type leaderView struct {
+	Parent      string `json:"parent,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Decision    string `json:"decision,omitempty"`
 	ID          string `json:"id"`
 	Title       string `json:"title"`
 	Primitive   string `json:"primitive"`
@@ -153,8 +159,9 @@ func (sp *Super) leaderViewsLocked() []leaderView {
 	views := make([]leaderView, 0, len(runs))
 	for _, run := range runs {
 		views = append(views, leaderView{
+			Parent: run.Parent, Label: run.Label, Decision: run.Decision,
 			ID: run.ID, Title: clip(run.Title, 300), Primitive: run.Primitive, Alias: run.Alias, MachineName: run.MachineName,
-			Pane: run.Pane, State: run.State, Note: run.Note, Evidence: clip(run.Evidence, 800), Card: run.Card,
+			Pane: run.Pane, State: run.State, Note: run.Note, Evidence: clip(cmp.Or(run.Report, run.Evidence), 800), Card: run.Card,
 		})
 	}
 	return views

@@ -18,6 +18,7 @@ import (
 
 // spawnBody is what `collie spawn` sends.
 type spawnBody struct {
+	Parent    string  `json:"parent"`
 	Kind      string  `json:"kind"`
 	Cwd       string  `json:"cwd"`
 	Task      string  `json:"task"`
@@ -61,6 +62,10 @@ func (b *spawnBody) carryOver(old *Worker) (session string) {
 func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	var body spawnBody
 	if !decode(w, r, &body) {
+		return
+	}
+	if body.Parent != "" {
+		leaderHTTPError(w, http.StatusForbidden, "请在当前 Leader 会话内使用 --parent")
 		return
 	}
 	specifiedRequest := body.Re != nil

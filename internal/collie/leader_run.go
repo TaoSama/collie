@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"regexp"
@@ -14,7 +15,20 @@ const leaderActivationWindow = 45 * time.Second
 func (sp *Super) tickLeaders(ctx context.Context) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	sp.tickLeaderDecisionsLocked()
+	sp.tickLeaderOpsLocked(ctx)
 	for id, run := range sp.leaders.runs {
+		root := sp.leaders.runs[run.RootID]
+		if run.Parent != "" && root.State == "stopping" && run.State != "stopped" && run.State != "stopping" {
+			run.State = "stopping"
+			if err := sp.saveLeaderLocked(&run, nil); err != nil {
+				log.Printf("record cascading stop for Leader %s: %v", run.ID, err)
+				continue
+			}
+		}
+		if run.State == "stopping" && run.Parent == "" && sp.leaderHasChildrenLocked(run.ID) {
+			continue
+		}
 		if sp.leaders.busy[id] {
 			continue
 		}
@@ -54,6 +68,15 @@ func (sp *Super) updateLeader(run leaderRun, request, state string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	current := sp.leaders.runs[run.ID]
+	run.Deadline, run.Decision, run.DecisionType, run.DecisionFrom, run.Report = current.Deadline, current.Decision, current.DecisionType, current.DecisionFrom, current.Report
+	if current.State == "waiting_human" {
+		if run.State != "waiting_human" {
+			run.DecisionFrom = run.State
+		}
+		run.State = current.State
+	} else if current.State == "completed" && run.State != "stopping" && run.State != "stopped" {
+		run.State = current.State
+	}
 	if current.State == "stopping" && run.State != "stopped" {
 		current.Pane, current.Workspace = run.Pane, run.Workspace
 		run = current
@@ -79,11 +102,17 @@ func (sp *Super) launchLeader(ctx context.Context, run leaderRun) {
 		}
 	}
 	run.State = "booting"
+	token := randomToken()
+	run.CapabilityHash = hashToken(token)
 	if !sp.updateLeader(run, "launch", "sending") {
 		return
 	}
-	args := withBypass(modelArgs(run.Kind, run.Model, run.Effort), run.Kind, run.Ask)
-	run.Pane, run.Workspace, err = s.startAgentAs(ctx, run.Machine, run.Kind, run.Name, run.Cwd, run.Name, alias, args)
+	args := sp.leaderLaunchArgs(run)
+	env := map[string]string{leaderCapabilityEnv: run.ID + "." + token}
+	if run.Machine == "" {
+		env["COLLIE_HOME"] = sp.dir
+	}
+	run.Pane, run.Workspace, err = s.startAgentWithEnv(ctx, run.Machine, run.Kind, run.Name, run.Cwd, run.Name, alias, args, env)
 	if err != nil {
 		var he *HerdrError
 		if errors.As(err, &he) && he.Code == "agent_not_ready" && run.Pane != "" {
@@ -107,8 +136,15 @@ func (sp *Super) findLeaderWorkspace(ctx context.Context, run leaderRun) (string
 	var result struct {
 		Workspaces []Workspace `json:"workspaces"`
 	}
-	err := sp.s.herdr.Call(ctx, "workspace.list", map[string]any{"_machine": run.Machine}, &result)
+	m, err := sp.s.herdr.machine(run.Machine)
 	if err != nil {
+		return "", err
+	}
+	raw, err := m.conn.call(ctx, "workspace.list", nil)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
 		return "", err
 	}
 	for _, workspace := range result.Workspaces {
@@ -141,13 +177,9 @@ func (sp *Super) recoverLeaderWorkspace(ctx context.Context, run leaderRun) {
 }
 
 func (sp *Super) closeLeader(ctx context.Context, run leaderRun) {
-	ws := run.Workspace
-	if ws == "" {
-		var err error
-		ws, err = sp.findLeaderWorkspace(ctx, run)
-		if err != nil {
-			return
-		}
+	ws, err := sp.findLeaderWorkspace(ctx, run)
+	if err != nil {
+		return
 	}
 	if ws != "" && !sp.closeWorkspace(ctx, ws) {
 		return
@@ -184,6 +216,16 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 	var receipt deliveryReceipt
 	// Receipt mode only confirms the submission or presses Enter on a pending
 	// draft. It never repeats a possibly registered goal or timer.
+	if run.Parent != "" {
+		if err := h.prompt(ctx, run.Pane, run.Native, "", &receipt); err == nil {
+			run.State, run.Evidence = "running", "任务已送进会话"
+			sp.updateLeader(run, "native", "confirmed")
+		} else {
+			run.State, run.Evidence = "uncertain", "待核实任务是否送达"
+			sp.updateLeader(run, "native", "uncertain")
+		}
+		return
+	}
 	err := h.prompt(ctx, run.Pane, run.Native, "", &receipt)
 	if err != nil {
 		log.Printf("Leader %s native submission: %v", run.ID, err)

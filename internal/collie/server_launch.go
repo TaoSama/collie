@@ -163,6 +163,10 @@ func (s *Server) openShell(w http.ResponseWriter, r *http.Request, cwd, label, f
 // own command). An "agent_not_ready" error means the agent is up but sitting
 // on a dialog.
 func (s *Server) startAgentAs(ctx context.Context, machine, herdrKind, name, cwd, label string, alias *LauncherAlias, args []string) (paneID, wsID string, err error) {
+	return s.startAgentWithEnv(ctx, machine, herdrKind, name, cwd, label, alias, args, nil)
+}
+
+func (s *Server) startAgentWithEnv(ctx context.Context, machine, herdrKind, name, cwd, label string, alias *LauncherAlias, args []string, env map[string]string) (paneID, wsID string, err error) {
 	if err := s.agentMissing(machine, herdrKind); err != nil {
 		return "", "", err
 	}
@@ -171,7 +175,7 @@ func (s *Server) startAgentAs(ctx context.Context, machine, herdrKind, name, cwd
 		trustArgs = append(append([]string{}, alias.launchArgs()...), args...)
 	}
 	s.trustForStart(ctx, machine, herdrKind, cwd, trustArgs)
-	wsID, paneID, err = s.herdr.CreateWorkspace(ctx, machine, cwd, label)
+	wsID, paneID, err = s.herdr.createWorkspace(ctx, machine, cwd, label, env)
 	if err != nil {
 		return "", "", err
 	}

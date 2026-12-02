@@ -26,23 +26,36 @@ type leaderOp struct {
 	Action  string `json:"action"`
 	State   string `json:"state"`
 	Receipt string `json:"receipt,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Target  string `json:"target,omitempty"`
+	Text    string `json:"text,omitempty"`
 }
 
 type leaderRun struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Title       string    `json:"title"`
-	Primitive   string    `json:"primitive"`
-	Kind        string    `json:"kind"`
-	Alias       string    `json:"alias,omitempty"`
-	Machine     string    `json:"machine"`
-	MachineName string    `json:"machine_name"`
-	Pane        string    `json:"pane,omitempty"`
-	State       string    `json:"state"`
-	Note        string    `json:"note,omitempty"`
-	Evidence    string    `json:"evidence,omitempty"`
-	Card        string    `json:"card,omitempty"`
-	Created     time.Time `json:"created"`
+	RootID         string    `json:"root_run_id"`
+	Parent         string    `json:"parent_instance,omitempty"`
+	Role           string    `json:"role"`
+	Label          string    `json:"label,omitempty"`
+	CapabilityHash string    `json:"capability_hash,omitempty"`
+	Deadline       time.Time `json:"deadline"`
+	Decision       string    `json:"decision,omitempty"`
+	DecisionType   string    `json:"decision_type,omitempty"`
+	DecisionFrom   string    `json:"decision_from,omitempty"`
+	Report         string    `json:"report,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Title          string    `json:"title"`
+	Primitive      string    `json:"primitive"`
+	Kind           string    `json:"kind"`
+	Alias          string    `json:"alias,omitempty"`
+	Machine        string    `json:"machine"`
+	MachineName    string    `json:"machine_name"`
+	Pane           string    `json:"pane,omitempty"`
+	State          string    `json:"state"`
+	Note           string    `json:"note,omitempty"`
+	Evidence       string    `json:"evidence,omitempty"`
+	Card           string    `json:"card,omitempty"`
+	Created        time.Time `json:"created"`
 
 	SentAt         time.Time `json:"sent_at,omitempty"`
 	NativeEvidence int       `json:"native_evidence,omitempty"`
@@ -72,7 +85,12 @@ func loadLeaderBook(db *sql.DB) (leaderBook, error) {
 	default:
 		return b, err
 	}
-	err := loadRows(db, `SELECT data FROM leader_runs`, func(run *leaderRun) { b.runs[run.ID] = *run })
+	err := loadRows(db, `SELECT data FROM leader_runs`, func(run *leaderRun) {
+		if run.RootID == "" {
+			run.RootID, run.Role, run.Deadline = run.ID, "leader", run.Created.Add(leaderReviewWindow)
+		}
+		b.runs[run.ID] = *run
+	})
 	return b, err
 }
 

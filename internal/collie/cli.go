@@ -57,7 +57,15 @@ func cliPostResult(path string, body any) error {
 
 // cliDo makes one request to the hub; size is the body's length (-1 unknown).
 func cliDo(method, path string, rd io.Reader, size int64, contentType string, wait time.Duration) ([]byte, error) {
-	base, tok, err := cliTarget()
+	var base, tok string
+	var err error
+	leaderToken, scoped := os.LookupEnv(leaderCapabilityEnv)
+	if scoped {
+		base, path, err = leaderCLIAddress(path, leaderToken)
+		tok, method = leaderToken, http.MethodPost
+	} else {
+		base, tok, err = cliTarget()
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -69,6 +77,13 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		req.ContentLength = size
 	}
 	req.Header.Set("Authorization", "Bearer "+tok)
+	if scoped {
+		req.Header.Set("X-Collie-Leader-Pane", os.Getenv("HERDR_PANE_ID"))
+		if rd == nil {
+			req.Body = io.NopCloser(strings.NewReader("{}"))
+			req.ContentLength = 2
+		}
+	}
 	req.Header.Set("Content-Type", contentType)
 	resp, err := (&http.Client{Timeout: wait}).Do(req)
 	if err != nil {
@@ -263,118 +278,6 @@ func cliSay(args []string) error {
 		return err
 	}
 	return cliPostResult("/api/super/say", map[string]any{"text": t})
-}
-
-func cliSpawn(args []string) error {
-	fs := flag.NewFlagSet("spawn", flag.ExitOnError)
-	kind := fs.String("kind", "", "claude | codex | antigravity (default from settings)")
-	cwd := fs.String("cwd", "", "working directory (default from settings)")
-	thread := fs.String("thread", mainThread, "thread this work belongs to")
-	name := fs.String("name", "", "worker name (default kind-N)")
-	machine := fs.String("machine", "", "which computer (see `collie list`; default from settings)")
-	model := fs.String("model", "", "model to launch with (default from settings for the default kind)")
-	effort := fs.String("effort", "", "thinking effort: low | medium | high | xhigh | max ...")
-	alias := fs.String("alias", "", "start it through this shell alias on that computer (default from settings for the default kind)")
-	noAlias := fs.Bool("no-alias", false, "start the agent's own command, not the default alias")
-	sub := fs.Bool("subscribe", false, "route later events of --thread straight to this worker")
-	resume := fs.String("resume", "", "a stopped worker to carry on from: its computer, directory, alias and conversation")
-	re := fs.String("re", "", "the original Feishu request event (#t123); defaults to the saved request on --resume")
-	force := cliTextFlags(fs, "spawn")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	t, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
-	if err != nil {
-		return err
-	}
-	// The shell here may have turned "~" into this computer's home; the
-	// worker's computer reads "~" as its own.
-	if home, err := os.UserHomeDir(); err == nil && home != "/" {
-		*cwd = tildeIn(home, *cwd)
-	}
-	body := map[string]any{"kind": *kind, "cwd": *cwd, "name": *name, "task": t, "by": by(), "model": *model, "effort": *effort, "resume": *resume}
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "re" {
-			body["re"] = *re
-		}
-		if f.Name == "subscribe" {
-			body["subscribe"] = *sub
-		}
-		if f.Name == "machine" {
-			body["machine"] = *machine
-		}
-		if f.Name == "thread" {
-			body["thread"] = *thread
-		}
-		if f.Name == "alias" {
-			body["alias"] = *alias
-		}
-	})
-	if *noAlias {
-		if _, ok := body["alias"]; ok {
-			return fmt.Errorf("--alias and --no-alias don't go together")
-		}
-		body["alias"] = ""
-	}
-	return cliPostResult("/api/super/spawn", body)
-}
-
-func by() string {
-	if os.Getenv("HERDR_PANE_ID") != "" {
-		return routerName
-	}
-	return "cli"
-}
-
-func cliSend(args []string) error {
-	fs := flag.NewFlagSet("send", flag.ExitOnError)
-	thread := fs.String("thread", "", "thread (default: the worker's)")
-	force := cliTextFlags(fs, "send WORKER")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() == 0 {
-		return fmt.Errorf("usage: collie send <worker> [<text> | -]")
-	}
-	t, err := textArg(fs.Args()[1:], os.Stdin, isTerminal(os.Stdin), !*force)
-	if err != nil {
-		return err
-	}
-	return cliPostResult("/api/super/send", map[string]any{"to": fs.Arg(0), "text": t, "thread": *thread})
-}
-
-func cliReport(args []string) error {
-	fs := flag.NewFlagSet("report", flag.ExitOnError)
-	worker := fs.String("worker", "", "worker name (default: detected from the herdr pane)")
-	re := fs.String("re", "", "the delivered event ID this report answers")
-	force := cliTextFlags(fs, "report")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	t, err := textArg(fs.Args(), os.Stdin, isTerminal(os.Stdin), !*force)
-	if err != nil {
-		return err
-	}
-	return cliPostResult("/api/super/report", map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "re": *re})
-}
-
-func cliSubscribe(args []string) error {
-	fs := flag.NewFlagSet("subscribe", flag.ExitOnError)
-	off := fs.Bool("off", false, "unsubscribe")
-	if err := parseArgs(fs, args); err != nil {
-		return err
-	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: collie subscribe [--off] <worker> <thread>")
-	}
-	return cliPostResult("/api/super/subscribe", map[string]any{"worker": fs.Arg(0), "thread": fs.Arg(1), "off": *off})
-}
-
-func cliStop(args []string) error {
-	if len(args) != 1 {
-		return fmt.Errorf("usage: collie stop <worker>")
-	}
-	return cliPostResult("/api/super/stop", map[string]any{"worker": args[0]})
 }
 
 func cliAnswer(args []string) error {

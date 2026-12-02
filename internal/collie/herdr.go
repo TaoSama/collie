@@ -344,6 +344,10 @@ func (h *Herdr) PaneProcessInfo(ctx context.Context, paneID string) (PaneProcess
 // CreateWorkspace opens a new workspace (one shell pane) without stealing the
 // TUI user's focus and returns its root pane id.
 func (h *Herdr) CreateWorkspace(ctx context.Context, machine, cwd, label string) (workspaceID, paneID string, err error) {
+	return h.createWorkspace(ctx, machine, cwd, label, nil)
+}
+
+func (h *Herdr) createWorkspace(ctx context.Context, machine, cwd, label string, env map[string]string) (workspaceID, paneID string, err error) {
 	var r struct {
 		Workspace struct {
 			ID string `json:"workspace_id"`
@@ -353,6 +357,9 @@ func (h *Herdr) CreateWorkspace(ctx context.Context, machine, cwd, label string)
 		} `json:"root_pane"`
 	}
 	p := map[string]any{"label": label, "focus": false, "_machine": machine}
+	if len(env) > 0 {
+		p["env"] = env
+	}
 	if cwd != "" {
 		p["cwd"] = cwd
 	}

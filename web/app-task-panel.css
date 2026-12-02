@@ -123,3 +123,21 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .leader-detail-head .icon-btn { width: 40px; height: 40px; }
 }
+
+.leader-context > span, .leader-meta > span { margin-inline-start: 6px; }
+.leader-steps { margin-top: 8px; border-block: var(--bw) solid var(--line); }
+.leader-step { display: flex; align-items: center; gap: 8px; min-height: 40px; min-width: 0; padding: 4px 3px; color: var(--fg); text-decoration: none; }
+.leader-step + .leader-step { border-top: var(--bw) solid var(--line); }
+a.leader-step:hover, a.leader-step:focus-visible { background: var(--bg-2); color: var(--fg); text-decoration: none; }
+.leader-step-info { display: flex; align-items: baseline; flex: 1; gap: 6px; min-width: 0; }
+.leader-step-info > strong, .leader-step-info > small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.leader-step-info > small { color: var(--t-meta); }
+.leader-step > svg { width: 12px; height: 12px; color: var(--t-icon); flex: none; }
+li:has(> .leader-tree-toggle) { position: relative; }
+li:has(> .leader-tree-toggle) > .item { padding-inline-end: 36px; }
+li > .leader-tree-toggle { position: absolute; inset-block-start: 6px; inset-inline-end: 4px; width: 30px; height: 30px; }
+li > .leader-tree-toggle[aria-expanded="true"] > svg { transform: rotate(90deg); }
+li > .leader-tree { margin-inline-start: 16px; padding-inline-start: 5px; border-inline-start: var(--bw) solid var(--line); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .leader-step { min-height: 44px; }
+}

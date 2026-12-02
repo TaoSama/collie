@@ -206,8 +206,10 @@ collieApp.register(function* (shared) {
     hereSeen = here?.id || "";
     if (here?.mark?.unread) setMark(here.key, { unread: false }).catch((err) => (0, shared.toast)(err.message, "attn"));
   }
+  const foldedLeaders = new Set();
   function labelLeaderSessions(groups, rows) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
+    const byRun = new Map();
     for (const run of shared.sup.leaders || []) {
       const row = byPane.get(run.pane);
       if (!row?.presentation) continue;
@@ -218,10 +220,33 @@ collieApp.register(function* (shared) {
         href: "#/p/" + encodeURIComponent(row.id), attrs: ` data-row="${shared.esc(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
         active: shared.view === "pane" && shared.current === row.id,
       });
+      byRun.set(run.id, { run, row, children: [] });
     }
-    return groups;
+    const moved = new Set();
+    for (const { run, row } of byRun.values()) {
+      const parent = byRun.get(run.parent);
+      if (!parent || row.bucket === "attn" || row.pinned) continue;
+      parent.children.push(row.html);
+      moved.add(row.id);
+    }
+    for (const { run, row, children } of byRun.values()) {
+      if (!children.length) continue;
+      const id = shared.esc(run.id), collapsed = foldedLeaders.has(run.id), tree = "leader-tree-" + id;
+      row.html = row.html.slice(0, -5) + `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开子会话" : "收起子会话"}">${shared.ico("chevron-right")}</button>
+        <ul class="list leader-tree" id="${tree}"${collapsed ? " hidden" : ""}>${children.join("")}</ul></li>`;
+    }
+    return groups.map((group) => ({ ...group, rows: group.rows.filter((row) => !moved.has(row.id)) }))
+      .filter((group) => group.rows.length || group.count || group.key === "going" || group.key === "archived");
   }
-
+  shared.$("#side-groups").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-leader-tree]");
+    if (!button) return;
+    const id = button.dataset.leaderTree;
+    if (foldedLeaders.has(id)) foldedLeaders.delete(id);
+    else foldedLeaders.add(id);
+    renderSessions();
+    shared.$(`[data-leader-tree="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+  });
   function renderSessions() {
     const all = sideRows().filter((r) => !isCollieArchived(r));
     readOnOpen(all);

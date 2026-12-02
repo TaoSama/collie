@@ -38,6 +38,9 @@ func askExpired(e *Entry, now time.Time) bool {
 // waitsLocked: the message at Entries[i] asks and is still unsettled.
 func (sp *Super) waitsLocked(i int, now time.Time) bool {
 	e := sp.st.Entries[i]
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
 	if !askEntry(e) || sp.st.Dismissed[e.ID] || askExpired(e, now) {
 		return false
 	}
@@ -50,6 +53,9 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 // the associated task ending its wait.
 // quoted is quotesLocked().
 func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string]*Entry) bool {
+	if e.Tone == "leader-decision" {
+		return sp.leaderDecisionPendingLocked(e)
+	}
 	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && quoted[e.ID] == nil &&
 		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
