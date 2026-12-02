@@ -158,6 +158,7 @@
 .d-meta > .muted:empty { display: none; }
 .d-meta > .mono { flex-shrink: 40; min-width: 4em; }
 .d-meta > .ctx { flex-shrink: 0; }
+.session-cwd:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; border-radius: calc(4px * var(--round)); }
 .d-head:has(> .cwd-tip) { position: relative; }
 .cwd-tip {
   position: absolute; inset: 100% 16px auto; z-index: 6;

@@ -304,6 +304,7 @@ collieApp.register(function* (shared) {
       if ((0, shared.inboxOpen)()) (0, shared.syncInboxConv)();
       return;
     }
+    (0, shared.hideSessionCwdTips)();
     // Snapshot the departing view right before its DOM is hidden.
     if (prevView && performance.now() >= programmaticScrollUntil) {
       captureViewScroll(prevView, prevId, prevIdx);
