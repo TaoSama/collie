@@ -55,7 +55,7 @@ git fetch -q origin main && git checkout -q --detach "$TARGET"   # 本地 main �
     fi
     command -v claude >/dev/null || exit 1
     tmp_zdot=$(mktemp -d) || exit 1
-    trap 'rm -rf -- "$tmp_zdot"' EXIT
+    trap 'rmdir "$tmp_zdot"' EXIT
     ZDOTDIR="$tmp_zdot" sh scripts/check.sh
   )
   ```
