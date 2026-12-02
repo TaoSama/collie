@@ -108,7 +108,7 @@ test("touch quote uses the full chat row and the point between controls", () => 
   }
 });
 
-test("mobile tap toggles actions across both chat views and leaves interactive targets alone", () => {
+test("mobile tap toggles actions across both chat views and protects controls inside a message row", () => {
   const { doc, messages, setSelection, setNoHover, advance, supUI } = createHarness();
   const view = makeEl("v-collie");
   const thread = makeEl("super-thread", { parent: view });
@@ -160,6 +160,13 @@ test("mobile tap toggles actions across both chat views and leaves interactive t
   setSelection("");
   tap(runThread);
   assert.deepEqual(shown(), []);
+  for (const tag of ["TEXTAREA", "BUTTON"]) {
+    tap(text);
+    assert.deepEqual(shown(), [msg]);
+    const control = makeEl("", { tag, parent: view });
+    assert.equal(tap(control).defaultPrevented, false);
+    assert.deepEqual(shown(), [], `tap outside the message on ${tag} closes its actions`);
+  }
 
   doc.emit("pointerdown", { target: row, pointerType: "touch" });
   advance(480);

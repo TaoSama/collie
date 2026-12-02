@@ -303,9 +303,10 @@ collieApp.register(function* (shared) {
     if (e.defaultPrevented || !matchMedia("(hover: none)").matches) return;
     if (window.getSelection?.()?.toString()) return;
     const target = e.target;
-    if (!target?.closest || target.closest(shared.MSG_ACTION_IGNORE)) return;
+    if (!target?.closest) return;
     const m = target.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
       || (0, shared.chatRowMessage)(target);
+    if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
     for (const x of document.querySelectorAll(":is(#v-collie, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
     if (m?.classList.toggle("show-time")) revealMessageActions(m);
   }, true);
