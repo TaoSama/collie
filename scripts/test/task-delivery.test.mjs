@@ -26,6 +26,7 @@ function deliveryPanel(result, linked) {
   };
   const sheet = {
     events: {}, open: false,
+    getBoundingClientRect: () => ({ left: 20, right: 100, top: 20, bottom: 100 }),
     querySelector: selector => ({
       "[data-delivery-close]": close, ".task-delivery-body": contents, ".sheet-note": note,
     })[selector],
@@ -36,7 +37,7 @@ function deliveryPanel(result, linked) {
   const context = vm.createContext({
     window: { collieIcons: ctx.window.collieIcons },
     document: { querySelector: selector => selector === "#task-delivery" ? sheet : { classList: { contains: () => false } } },
-    location: { hash: "#/collie" }, AbortController, URLSearchParams,
+    location: { hash: "#/collie" }, AbortController, URLSearchParams, CSS: { escape: String },
     MutationObserver: class {
       constructor(callback) { onReaderClose = callback; }
       observe() {}
@@ -44,7 +45,8 @@ function deliveryPanel(result, linked) {
     },
   });
   vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
-  const delivery = context.window.collieTaskDelivery.create({}, {
+  const trigger = { focus: () => { focused = trigger; } };
+  const delivery = context.window.collieTaskDelivery.create({ querySelector: () => trigger }, {
     api: async (path, options) => {
       requests.push({ path, body: options.body });
       return options.body ? linked : result;
@@ -55,6 +57,11 @@ function deliveryPanel(result, linked) {
   });
   return {
     opened, requests, sheet,
+    get triggerFocused() { return focused === trigger; },
+    backdropClick(start, end) {
+      sheet.events.pointerdown({ target: sheet, button: 0, clientY: 45, ...start });
+      sheet.events.click({ target: sheet, clientY: 45, ...end });
+    },
     start: () => delivery.open("tasks/review.md", "Review"),
     get html() { return contents.innerHTML; },
     async bind() {
@@ -73,6 +80,20 @@ function deliveryPanel(result, linked) {
     },
   };
 }
+
+test("legacy delivery backdrop requires the click to start and end outside the dialog", async () => {
+  const panel = deliveryPanel({ status: "unknown" });
+  await panel.start();
+  panel.backdropClick({ clientX: 60, target: {} }, { clientX: 5 });
+  panel.backdropClick({ clientX: 60 }, { clientX: 5 });
+  panel.backdropClick({ clientX: 5 }, { clientX: 60 });
+  panel.backdropClick({ clientX: 60 }, { clientX: 60 });
+  panel.backdropClick({ clientX: 5, button: 2 }, { clientX: 5 });
+  assert.equal(panel.sheet.open, true);
+  panel.backdropClick({ clientX: 5 }, { clientX: 5 });
+  assert.equal(panel.sheet.open, false);
+  assert.equal(panel.triggerFocused, true);
+});
 
 test("delivery groups historical evidence and opens snapshots and diff on the chosen routes", async () => {
   const panel = deliveryPanel({

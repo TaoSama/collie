@@ -136,6 +136,19 @@
     }
 
     close.addEventListener("click", () => sheet.close());
+    if (!("closedBy" in sheet)) {
+      const onBackdrop = (e) => {
+        if (e.target !== sheet) return false;
+        const { left, right, top, bottom } = sheet.getBoundingClientRect();
+        return e.clientX < left || e.clientX > right || e.clientY < top || e.clientY > bottom;
+      };
+      let pressedBackdrop = false;
+      sheet.addEventListener("pointerdown", (e) => { pressedBackdrop = e.button === 0 && onBackdrop(e); });
+      sheet.addEventListener("click", (e) => {
+        if (pressedBackdrop && onBackdrop(e)) sheet.close();
+        pressedBackdrop = false;
+      });
+    }
     sheet.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); });
     sheet.addEventListener("close", () => {
       if (!active || reading || sheet.open) return;

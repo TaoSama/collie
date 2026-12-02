@@ -15,7 +15,8 @@ dialog.sheet > form { flex: 1 1 auto; min-height: 0; max-height: none; }
 .sheet-body { overflow: auto; flex: 1; min-height: 0; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
 .sheet-note { margin: 0; padding: 0 20px 4px; font-size: var(--fs-small); line-height: calc(var(--lh-ui) + 0.1); }
 .sheet .field { padding: 10px 20px; }
-/* Task delivery uses the same sheet and file reader as the rest of the app. */
+/* Some browsers focus the dialog itself. Keep the focus indicator on its controls. */
+.task-delivery:focus { outline: none; }
 .task-delivery .sheet-head { gap: 8px; }
 .task-delivery-body { padding: 10px 20px 16px; }
 .task-delivery-row {
