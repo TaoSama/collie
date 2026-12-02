@@ -1,6 +1,9 @@
 collieApp.register(function* (shared) {
   "use strict";
-  yield { get renderSessionCwd() { return renderSessionCwd; } };
+  yield {
+    get renderSessionCwd() { return renderSessionCwd; },
+    get hideSessionCwdTips() { return hideSessionCwdTips; },
+  };
 
   const hover = matchMedia("(hover: hover)");
   const entries = new Map();
@@ -23,16 +26,22 @@ collieApp.register(function* (shared) {
   }
 
   hover.addEventListener("change", () => {
+    hideSessionCwdTips();
     for (const { label, tip } of entries.values()) {
-      tip.hidden = true;
       updateCwdTabStop(label, tip.textContent);
     }
   });
+  window.addEventListener("blur", hideSessionCwdTips);
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") {
-      for (const { tip } of entries.values()) tip.hidden = true;
-    }
+    if (event.key === "Escape") hideSessionCwdTips();
   });
+  document.addEventListener("scroll", () => {
+    if (performance.now() >= shared.programmaticScrollUntil) hideSessionCwdTips();
+  }, { capture: true, passive: true });
+
+  function hideSessionCwdTips() {
+    for (const { tip } of entries.values()) tip.hidden = true;
+  }
 
   function updateCwdTabStop(label, cwd) {
     if (hover.matches && cwd) label.setAttribute("tabindex", "0");

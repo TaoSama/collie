@@ -4,6 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-session-cwd.js", import.meta.url), "utf8");
+const navigation = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
 const cwd = "/home/example/workspaces/a long & <literal> directory";
 const subtitle = "test-computer · ~/workspaces/a long & <literal> directory";
 
@@ -17,25 +18,46 @@ function node(id) {
   });
 }
 
-function fixture(hasHover = true) {
+function fixture({ routing = false } = {}) {
   const labels = [node("d-cwd"), node("x-cwd")];
   const tips = new Map(labels.map(({ id }) => [`#${id}-tip`, node(`${id}-tip`)]));
   const document = new EventTarget();
-  const media = Object.assign(new EventTarget(), { matches: hasHover });
-  let render;
-  vm.runInNewContext(source, {
-    document,
+  const window = new EventTarget();
+  const media = Object.assign(new EventTarget(), { matches: true });
+  const classList = { contains: () => false, toggle() {} };
+  document.body = { classList };
+  const location = { hash: "#/x/first" };
+  let now = 100;
+  const shared = {
+    $$: () => labels,
+    $: (selector) => selector.startsWith(".main >") ? null : tips.get(selector) || { classList },
+    programmaticScrollUntil: 0,
+    store: { set() {} }, sharePicker: { sync() {} }, taskDelivery: { reset() {} },
+    hdrStatus: {}, view: "ext", extCur: "first", current: null,
+    syncFileSwipeState() {}, syncFile() {}, syncHeaderStatus() {}, inboxOpen: () => false,
+    closeExt() {}, workbenchInbox: () => false, inboxLink: () => false, hideSearchPanel() {}, closeRun() {},
+    renderSide() {}, renderPrefs() {}, fitHeaderStatus() {}, maybeRefreshHeaderStatus() {},
+    openExt(id) { shared.extCur = id; shared.renderSessionCwd("x-cwd", "/example/" + id, "/example/" + id); },
+  };
+  const modules = [];
+  const context = {
+    document, window, location,
+    addEventListener: window.addEventListener.bind(window),
+    history: { state: { collieIdx: 0 } },
+    collieShare: { request: () => false },
+    performance: { now: () => now },
     matchMedia(query) {
       assert.equal(query, "(hover: hover)");
       return media;
     },
-    collieApp: { register(init) {
-      const module = init({ $$: () => labels, $: (selector) => tips.get(selector) });
-      render = module.next().value.renderSessionCwd;
-      module.next();
-    } },
-  });
-  return { document, labels, tips, render, media };
+    collieApp: { register(init) { modules.push(init(shared)); } },
+  };
+  const sandbox = vm.createContext(context);
+  if (routing) vm.runInContext(navigation, sandbox);
+  vm.runInContext(source, sandbox);
+  for (const mod of modules) Object.defineProperties(shared, Object.getOwnPropertyDescriptors(mod.next().value));
+  for (const mod of modules) mod.next();
+  return { document, window, labels, tips, render: shared.renderSessionCwd, media, location, shared, setNow: (value) => { now = value; } };
 }
 
 const pointer = (type, pointerType = "mouse") => Object.assign(new Event(type), { pointerType });
@@ -95,4 +117,50 @@ test("touch never opens the tooltip and switching to hoverless input removes the
   label.dispatchEvent(pointer("pointerenter"));
   assert.equal(tip.hidden, true);
   assert.equal(label.attrs.get("aria-describedby"), tip.id);
+});
+
+test("routing closes the tooltip on session or view changes and leaves it open on the same route", () => {
+  const { labels: [, label], tips, render, location, shared } = fixture({ routing: true });
+  const tip = tips.get("#x-cwd-tip");
+  render(label.id, subtitle, cwd);
+  label.dispatchEvent(pointer("pointerenter"));
+  shared.route();
+  assert.equal(tip.hidden, false);
+
+  location.hash = "#/x/second";
+  shared.route();
+  assert.equal(tip.textContent, "/example/second");
+  assert.equal(tip.hidden, true);
+
+  label.dispatchEvent(pointer("pointerenter"));
+  assert.equal(tip.hidden, false);
+  location.hash = "#/prefs";
+  shared.route();
+  assert.equal(tip.hidden, true);
+});
+
+test("window blur closes both directory tooltips", () => {
+  const { window, labels, tips, render } = fixture();
+  for (const label of labels) {
+    render(label.id, subtitle, cwd);
+    label.dispatchEvent(pointer("pointerenter"));
+  }
+  for (const tip of tips.values()) assert.equal(tip.hidden, false);
+  window.dispatchEvent(new Event("blur"));
+  for (const tip of tips.values()) assert.equal(tip.hidden, true);
+});
+
+test("scroll dismisses a focused tooltip after the programmatic scroll window", () => {
+  const { document, labels: [label], tips, render, shared, setNow } = fixture();
+  const tip = tips.get("#d-cwd-tip");
+  render(label.id, subtitle, cwd);
+  label.matches = (selector) => selector === ":focus-visible";
+  label.dispatchEvent(new Event("focus"));
+
+  shared.programmaticScrollUntil = 120;
+  document.dispatchEvent(new Event("scroll"));
+  assert.equal(tip.hidden, false);
+  setNow(120);
+  document.dispatchEvent(new Event("scroll"));
+  assert.equal(tip.hidden, true);
 });
