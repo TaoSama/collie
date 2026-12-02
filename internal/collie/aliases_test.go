@@ -433,7 +433,7 @@ func TestNodeJSONStatusError(t *testing.T) {
 }
 
 // The program is only on the PATH the rc file sets, and an alias of the same
-// name shadows it there (for example, alias codex='command codex --no-alt-screen').
+// name shadows it there (Linux host: alias codex='command codex --no-alt-screen').
 func TestBinInShellSeesThroughAlias(t *testing.T) {
 	sh := path.Base(loginShell())
 	if sh != "bash" && sh != "zsh" {
