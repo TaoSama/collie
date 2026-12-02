@@ -56,6 +56,7 @@ collieApp.register(function* (shared) {
     }) : "";
     u.jump = false;
   }
+  const INBOX_HISTORY_TIMEOUT_MS = 10_000;
   const inboxHistoryURL = (id, before) => "/api/inbox/conv?id=" + encodeURIComponent(id) + "&before=" + encodeURIComponent(before);
   function maybeLoadInboxOlder(list) {
     if (!shared.inboxCur || !shared.inboxOlder?.next || shared.inboxOlder.loading || shared.inboxOlder.error) return;
@@ -80,7 +81,9 @@ collieApp.register(function* (shared) {
     (0, shared.drawAuto)(shared.autoData.inbox, null, true, false, true);
     try {
       const url = inboxHistoryURL(id, history.next), primed = shared.inboxOlderPrefetch.get(url);
-      const page = (primed && await primed) || await (0, shared.api)(url);
+      const page = (primed && await primed) || await (0, shared.api)(url, {
+        signal: AbortSignal.timeout(INBOX_HISTORY_TIMEOUT_MS),
+      });
       if (shared.inboxCur !== id || shared.inboxOlder !== history) return;
       history.next = page.history?.next || "";
       const older = collieInboxHistory.applyReceipts(page.msgs || [], page.history);
@@ -90,7 +93,7 @@ collieApp.register(function* (shared) {
       if (page.history?.preview_pending) refreshOlderPreviews(id, history, url, older);
     } catch (err) {
       if (shared.inboxOlder === history) {
-        history.error = err.message;
+        history.error = err.name === "TimeoutError" ? "暂时无法加载更早的消息" : err.message;
         if (err.code === "history_cursor" || err.status === 409) history.next = "";
       }
     } finally {

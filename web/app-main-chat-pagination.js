@@ -18,7 +18,7 @@ collieApp.register(function* (shared) {
 
   let older = [], olderMore = null, olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
   const HISTORY_PREFETCH_MS = 10_000;
-  function historyPrefetch() {
+  function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
     function cancel() {
       if (!pending) return;
@@ -40,7 +40,7 @@ collieApp.register(function* (shared) {
     function get(url) {
       if (pending?.url === url && pending.until > Date.now()) {
         const { promise, timer } = pending;
-        clearTimeout(timer);
+        if (!keepTimeout) clearTimeout(timer);
         pending = null;
         return promise;
       }
@@ -49,7 +49,7 @@ collieApp.register(function* (shared) {
     }
     return { prime, get, cancel };
   }
-  const olderPrefetch = historyPrefetch(), inboxOlderPrefetch = historyPrefetch();
+  const olderPrefetch = historyPrefetch(), inboxOlderPrefetch = historyPrefetch({ keepTimeout: true });
   const olderPageURL = (before) => "/api/super/earlier?before=" + encodeURIComponent(before);
   function prefetchOlder() {
     if (shared.view !== "collie" || !canLoadOlder() || olderBusy || olderFailedBefore) return;
