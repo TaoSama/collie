@@ -274,14 +274,28 @@ collieApp.register(function* (shared) {
     e.preventDefault();
     (0, shared.jumpToEntry)(a.dataset.goto);
   });
-  // No hover on a phone: tap a Collie chat message to see when it was said.
+  function revealMessageActions(msg) {
+    const scroller = msg.closest(".viewer");
+    const button = scroller && msg.closest(".say, .mine")?.querySelector(".msg-acts button");
+    if (!button) return;
+    const bounds = scroller.getBoundingClientRect();
+    const { top, bottom } = button.getBoundingClientRect();
+    const inset = 8;
+    if (bottom > bounds.bottom) scroller.scrollTop += bottom - bounds.bottom + inset;
+    else if (top < bounds.top) scroller.scrollTop -= bounds.top - top + inset;
+  }
+  // Resolve the tap before other click handlers can move the message or open a drawer.
   document.addEventListener("click", (e) => {
-    if (!matchMedia("(hover: none)").matches) return;
-    const m = e.target.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)");
-    if (m && e.target.closest("a, button, .thumb, img")) return;
+    if (e.defaultPrevented || !matchMedia("(hover: none)").matches) return;
+    if (window.getSelection?.()?.toString()) return;
+    // Touch clicks can snap to a nearby control when the tap lands in a gap.
+    const target = e.detail ? document.elementFromPoint(e.clientX, e.clientY) : e.target;
+    const m = target?.closest(":is(#v-collie, #run-view) :is(.msg[data-time], .say .msg, .mine .msg)")
+      || (0, shared.chatRowMessage)(target);
+    if (m && target.closest(shared.MSG_ACTION_IGNORE)) return;
     for (const x of document.querySelectorAll(":is(#v-collie, #run-view) .msg.show-time")) if (x !== m) x.classList.remove("show-time");
-    m?.classList.toggle("show-time");
-  });
+    if (m?.classList.toggle("show-time")) revealMessageActions(m);
+  }, true);
   new MutationObserver(() => {
     for (const img of document.querySelectorAll(".thumb img:not([src])")) if (!img.dataset.asked) { img.dataset.asked = 1; loadThumb(img); }
   }).observe(document.body, { childList: true, subtree: true });

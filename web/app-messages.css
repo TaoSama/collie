@@ -167,7 +167,7 @@
 :is(#v-collie, #run-view) .mine .msg-acts { justify-content: flex-end; margin: 2px -6px -26px 0; }
 :is(#v-collie, #run-view) .say:has(+ .say.cont) .msg-acts { margin-bottom: 0; }
 :is(#v-collie, #run-view) .mine .msg-acts .t { margin: 0 6px 0 0; }
-:is(#v-collie, #run-view) .mine:hover .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time + .msg-acts { opacity: 1; pointer-events: auto; }
+:is(#v-collie, #run-view) .mine:hover .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { opacity: 1; pointer-events: auto; }
 .msg-acts button { display: grid; place-items: center; width: 26px; height: 26px; padding: 0; border: 0; border-radius: calc(6px * var(--round)); background: none; color: inherit; cursor: pointer; }
 .msg-acts button:hover { background: var(--bg-2); color: var(--fg); }
 .msg-acts button.pin-btn.on { color: var(--pin); }
@@ -183,7 +183,7 @@
 .pin-ind .pin-body { fill: color-mix(in srgb, currentColor 18%, transparent); }
 @media (hover: none) {
   .msg-acts, :is(#v-collie, #run-view) .mine .msg-acts { display: none; margin-bottom: 0; }
-  :is(#v-collie, #run-view) .msg.show-time .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time + .msg-acts { display: flex; }
+  :is(#v-collie, #run-view) .msg.show-time .msg-acts, :is(#v-collie, #run-view) .mine .msg.show-time ~ .msg-acts { display: flex; }
 }
 .re-draft {
   display: flex; align-items: center; gap: 6px;

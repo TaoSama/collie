@@ -7,6 +7,8 @@ collieApp.register(function* (shared) {
     get drawExtReply() { return drawExtReply; },
     get drawRunReply() { return drawRunReply; },
     get setReply() { return setReply; },
+    get chatRowMessage() { return chatRowMessage; },
+    get MSG_ACTION_IGNORE() { return MSG_ACTION_IGNORE; },
     get receiptHTML() { return receiptHTML; },
     get sendSuper() { return sendSuper; },
   };
@@ -107,8 +109,9 @@ collieApp.register(function* (shared) {
     }
     return null;
   }
+  const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
+  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
   const MSG_HOLD_MS = 480;
-  const MSG_HOLD_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
   let msgHold = null;
   const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };
   document.addEventListener("pointerdown", (ev) => {
@@ -119,8 +122,8 @@ collieApp.register(function* (shared) {
     // Touch targeting can snap a press in a gap to a nearby image or button.
     const target = isTouch ? document.elementFromPoint(ev.clientX, ev.clientY) : ev.target;
     const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
-      || (isTouch && target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg"));
-    if (!msgEl || target.closest(MSG_HOLD_IGNORE)) return;
+      || (isTouch && chatRowMessage(target));
+    if (!msgEl || target.closest(MSG_ACTION_IGNORE)) return;
     if (window.getSelection?.()?.toString().trim()) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
