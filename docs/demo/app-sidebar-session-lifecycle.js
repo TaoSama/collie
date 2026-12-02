@@ -206,6 +206,22 @@ collieApp.register(function* (shared) {
     hereSeen = here?.id || "";
     if (here?.mark?.unread) setMark(here.key, { unread: false }).catch((err) => (0, shared.toast)(err.message, "attn"));
   }
+  function labelLeaderSessions(groups, rows) {
+    const byPane = new Map(rows.map((row) => [row.id, row]));
+    for (const run of shared.sup.leaders || []) {
+      const row = byPane.get(run.pane);
+      if (!row?.presentation) continue;
+      row.presentation.name = run.title;
+      row.presentation.sub = [run.machine_name, run.alias || run.primitive].filter(Boolean).join(" · ");
+      row.html = shared.sideSessionHTML(row.presentation, {
+        id: row.id, key: row.key, pinned: row.pinned, archived: row.archived,
+        href: "#/p/" + encodeURIComponent(row.id), attrs: ` data-row="${shared.esc(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
+        active: shared.view === "pane" && shared.current === row.id,
+      });
+    }
+    return groups;
+  }
+
   function renderSessions() {
     const all = sideRows().filter((r) => !isCollieArchived(r));
     readOnOpen(all);
@@ -289,7 +305,7 @@ collieApp.register(function* (shared) {
         groups.splice(terminal < 0 ? groups.length : terminal, 0, { key, label, rows: cold, count, total: shared.lifecycleCounts.counts.archived_total });
       }
     }
-    const html = groups.map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
+    const html = labelLeaderSessions(groups, rows).map(groupHTML).join("") || `<p class="empty-hint">${sideKind === "term" ? "没有开着的终端。"
       : sideKind ? "没有这个 agent 的会话。" : on !== null ? "这台电脑上没有会话。" : "没有会话。点右上角 + 新建，或让 Collie 派一个。"}</p>`;
     const box = (0, shared.$)("#side-groups"), views = (0, shared.$)("#side-view"), bar = (0, shared.$)("#side-only");
     if (box._html !== html) box.innerHTML = box._html = html;

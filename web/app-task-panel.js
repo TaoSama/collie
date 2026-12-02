@@ -37,6 +37,8 @@ collieApp.register(function* (shared) {
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
+    const detail = shared.leaderDetailHTML();
+    if (detail) return detail;
     const pend = new Set((0, shared.activePending)().map((p) => p.task));
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
       const t = taskParseCache.get(f.name, f.text), ws = (0, shared.taskWorkers)(f.text).filter((w) => !w.ended);
@@ -75,7 +77,7 @@ collieApp.register(function* (shared) {
       const notice = done?.error ? "读取失败：" + (0, shared.esc)(done.error) : done ? "今天还没有完成的任务" : "加载中…";
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
     };
-    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? doneHTML() : activeHTML()}</div>`;
+    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? doneHTML() : shared.leaderListHTML() + activeHTML()}</div>`;
   }
   function taskFollowupHTML(f) {
     const delivery = collieTaskDelivery.action();
@@ -256,7 +258,10 @@ collieApp.register(function* (shared) {
       delete state.taskPanel;
       history.replaceState(state, "");
     }
-    if (!open) taskScrollRestore = 0;
+    if (!open) {
+      taskScrollRestore = 0;
+      shared.resetLeaderDetail();
+    }
     if (opening) {
       taskPanel.scrollTop = 0;
       taskScrollRestore = snapshot?.scrollTop ?? 0;
@@ -320,4 +325,110 @@ collieApp.register(function* (shared) {
     if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !(0, shared.$)("#task-delivery").open && !(0, shared.composing)(e)) toggleTaskPanel(false);
   });
 
+});
+
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get leaderCardHTML() { return cardHTML; },
+    get leaderListHTML() { return listHTML; },
+    get leaderDetailHTML() { return detailHTML; },
+    get resetLeaderDetail() { return resetDetail; },
+  };
+
+  const { esc, ico } = shared;
+  const expanded = new Set();
+  const runs = () => shared.sup.leaders || [];
+  const find = (id) => runs().find((run) => run.id === id);
+  const entryURL = (id) => "#/collie?entry=" + encodeURIComponent(id);
+  const status = {
+    creating: ["正在启动", "work", "working"], booting: ["正在启动", "work", "working"],
+    ready: ["等待会话就绪", "work", "working"], activating: ["正在核对", "work", "working"],
+    running: ["在做", "work", "working"], uncertain: ["待核实", "wait", "blocked"],
+    failed: ["启动失败", "wait", "failed"], stopping: ["停止中", "work", "working"],
+    stopped: ["已停止", "", "idle"], waiting_human: ["等你", "wait", "blocked"],
+    completed: ["已完成", "", "done"],
+  };
+  const mark = (run) => {
+    const [label, tone, dot] = status[run.state] || status.running;
+    return `<span class="tp-st ${tone}"><span class="dot ${dot}"></span>${label}</span>`;
+  };
+  const route = (run) => [run.primitive, run.machine_name, run.alias].filter(Boolean).map(esc).join(" · ");
+  const session = (run) => run.pane ? `<a class="btn small" href="#/p/${encodeURIComponent(run.pane)}">查看会话</a>` : "";
+  const stoppable = (run) => !["stopped", "stopping"].includes(run.state);
+  const stop = (run) => stoppable(run) ? `<button type="button" class="btn small danger" data-leader-stop="${esc(run.id)}">停止任务</button>` : "";
+  const evidence = (run) => [run.note, run.evidence].filter(Boolean).map((text) => `<p class="leader-evidence">${esc(text)}</p>`).join("");
+  let detail = "";
+
+  function cardHTML(entry) {
+    if (entry.tone === "leader-off") {
+      return `<div class="event leader-off" data-id="${esc(entry.id)}"><div>${esc(entry.text)}<div class="tp-actions"><button type="button" class="btn small" data-leader-guide="${esc(entry.ref)}">前往设置开启</button></div></div></div>`;
+    }
+    const run = entry.tone === "leader" && find(entry.ref);
+    if (!run) return "";
+    return `<div class="leader-message event" data-id="${esc(entry.id)}"><details class="leader-progress" data-leader-card="${esc(run.id)}"${expanded.has(run.id) ? " open" : ""}>
+      <summary>${ico("chevron-right")}<strong>${esc(run.title)}</strong>${mark(run)}
+        <span class="leader-context">${route(run)}</span></summary>
+      <div class="leader-progress-body">${evidence(run)}<div class="tp-actions">
+        ${session(run)}<button type="button" class="btn small" data-leader-open="${esc(run.id)}">查看任务</button>
+      </div></div></details></div>`;
+  }
+
+  function listHTML() {
+    const items = runs();
+    if (!items.length) return "";
+    return `<section class="tp-group leader-task-list">
+      <div class="tp-group-head">Leader 模式 <small>${items.length}</small></div>
+      ${items.map((run) => `<div class="tp-item">
+        <div class="tp-top"><button type="button" class="tp-name" data-leader-open="${esc(run.id)}">${esc(run.title)}</button>${mark(run)}</div>
+        <div class="leader-meta">${route(run)}</div>
+      </div>`).join("")}</section>`;
+  }
+
+  function detailHTML() {
+    const run = find(detail);
+    if (!run) return "";
+    return `<section aria-labelledby="leader-detail-title">
+      <header class="tp-header leader-detail-head">
+        <button type="button" class="icon-btn" data-leader-back aria-label="返回任务列表">${ico("chevron-left")}</button>
+        <h3 id="leader-detail-title" tabindex="-1">${esc(run.title)}</h3>${mark(run)}
+      </header>
+      <div class="leader-detail-body"><div class="leader-meta">${route(run)}</div>${evidence(run)}
+        <div class="tp-actions">${session(run)}<a class="btn small" href="${entryURL(run.card)}">查看对话</a>${stop(run)}</div>
+      </div></section>`;
+  }
+
+  function resetDetail() {
+    detail = "";
+  }
+
+  document.addEventListener("toggle", (event) => {
+    const id = event.target.dataset?.leaderCard;
+    if (!id) return;
+    if (event.target.open) expanded.add(id);
+    else expanded.delete(id);
+  }, true);
+
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.dataset.leaderOpen) {
+      event.stopPropagation();
+      if (shared.taskPanel.hidden) shared.toggleTaskPanel(true);
+      detail = button.dataset.leaderOpen;
+      shared.renderTaskPanel();
+      shared.$("#leader-detail-title")?.focus({ preventScroll: true });
+    } else if (button.hasAttribute("data-leader-back")) {
+      const id = detail;
+      resetDetail();
+      shared.renderTaskPanel();
+      shared.taskPanel.querySelector(`[data-leader-open="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+    } else if (button.dataset.leaderStop) {
+      const run = find(button.dataset.leaderStop);
+      if (!run || !await shared.ask({ title: "停止任务？", text: run.title, ok: "停止任务", warn: true })) return;
+      try {
+        await shared.api("/api/super/leaders/" + encodeURIComponent(run.id) + "/stop", { body: {} });
+      } catch (err) { shared.toast(err.message, "attn"); }
+    }
+  }, true);
 });

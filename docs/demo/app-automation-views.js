@@ -6,7 +6,80 @@ collieApp.register(function* (shared) {
     get openAuto() { return openAuto; },
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
+    get leaderSettingsHTML() { return leaderSettingsHTML; },
   };
+
+  let guideDraft = "";
+
+  function leaderSettingsHTML(settings = {}) {
+    return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
+      <header><h4 id="leader-settings-title">${shared.ico("settings-2")}实验性功能</h4></header>
+      <div class="leader-set-switch"><span id="leader-switch-label">Leader 模式</span>
+        <button type="button" id="leader-mode-switch" class="switch" role="switch"
+          aria-checked="${settings.experimental_leader_mode === true}" data-version="${Number(settings.version) || 0}"
+          aria-labelledby="leader-switch-label" aria-describedby="leader-syntax"></button></div>
+      <div id="leader-syntax">
+        <p><code>/goal [alias] 任务</code> · <code>/loop [alias] 任务</code> · <code>/ultracode [alias] 任务</code></p>
+        <p>alias 可省略，默认沿用「派活 Agent」。可在任务里指定电脑。</p>
+        <p><code>/goal ccx 去 macpro 执行发布验收</code></p>
+        <p><code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。</p>
+        <p><code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。</p>
+        <p><code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。</p>
+      </div></section>`;
+  }
+
+  function focusLeaderSettings() {
+    if (!guideDraft) return;
+    const section = shared.$("#leader-mode-settings");
+    if (!section) return;
+    section.classList.add("leader-settings-target");
+    section.scrollIntoView({ block: "end" });
+    section.querySelector("button").focus({ preventScroll: true });
+  }
+
+  async function saveSetting(button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const data = await shared.api("/api/super/leader-mode", { body: {
+        experimental_leader_mode: button.getAttribute("aria-checked") !== "true",
+        version: Number(button.dataset.version),
+      } });
+      shared.autoData.settings.leader_mode = data;
+      button.setAttribute("aria-checked", String(data.experimental_leader_mode));
+      button.dataset.version = data.version;
+      button.closest("section").classList.remove("leader-settings-target");
+      shared.toast(data.experimental_leader_mode ? "Leader 模式已开启" : "Leader 模式已关闭");
+      if (guideDraft && data.experimental_leader_mode) {
+        const input = shared.$("#super-input");
+        if (!input.value.trim()) {
+          input.value = guideDraft;
+          input.dispatchEvent(new Event("input", { bubbles: true }));
+        }
+        guideDraft = "";
+      }
+    } catch (err) {
+      shared.toast(err.message, "attn");
+      if (err.status === 409) shared.loadAuto();
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  document.addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    if (button.id === "leader-mode-switch") {
+      await saveSetting(button);
+    } else if (button.dataset.leaderGuide) {
+      const entry = shared.chatEntries().find((entry) => entry.id === button.dataset.leaderGuide);
+      if (!entry) return;
+      guideDraft = entry.text;
+      if (location.hash !== "#/auto") location.hash = "#/auto";
+      shared.store.set("autoTab", shared.autoTab = "settings");
+      if (shared.view === "auto") shared.openAuto();
+    }
+  });
 
   function openWorkbenchInbox(restore) {
     const body = (0, shared.$)("#auto-body"), host = (0, shared.$)("#wb-messages");
@@ -385,6 +458,7 @@ collieApp.register(function* (shared) {
         showLarkWho();
       }
       applyAfter();
+      if (tab === "settings") focusLeaderSettings();
     }
   }
 

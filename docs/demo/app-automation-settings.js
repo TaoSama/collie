@@ -338,6 +338,7 @@ collieApp.register(function* (shared) {
       </section>
 
       <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
+      ${shared.leaderSettingsHTML(r.leader_mode)}
     </form>`;
   }
 

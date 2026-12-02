@@ -195,6 +195,11 @@ collieApp.register(function* (shared) {
         const cont = e.role === "collie" && prev === "collie";
         prev = prevRole = e.role;
         const pinned = !!(e.id && pinIds.has(e.id));
+        const leaderCard = shared.leaderCardHTML(e);
+        if (leaderCard) {
+          html += leaderCard;
+          continue;
+        }
         if (e.role === "user") {
           html += (0, shared.talkHTML)(e, { quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;

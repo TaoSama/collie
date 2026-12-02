@@ -71,3 +71,55 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 }
 @media (prefers-reduced-motion: reduce) { .task-panel { animation: none; } }
 .danger { color: var(--danger); }
+
+.leader-message.event, .leader-off.event {
+  display: block;
+  width: min(100%, var(--col));
+  margin-inline: auto;
+  text-align: start;
+  white-space: normal;
+}
+.leader-progress {
+  width: 100%;
+  min-width: 0;
+  border: var(--bw) solid var(--line);
+  border-radius: calc(10px * var(--round));
+  background: var(--bg);
+}
+.leader-progress > summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  padding: 8px 10px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--fg);
+}
+.leader-progress > summary::-webkit-details-marker { display: none; }
+.leader-progress > summary > svg { width: 13px; height: 13px; color: var(--t-icon); }
+.leader-progress[open] > summary > svg { transform: rotate(90deg); }
+.leader-progress > summary strong { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+.leader-context { flex-basis: 100%; padding-inline-start: 21px; }
+.leader-context, .leader-meta, .leader-evidence, #leader-syntax {
+  font-size: var(--fs-small);
+  color: var(--t-meta);
+  overflow-wrap: anywhere;
+}
+.leader-progress-body { padding: 8px 10px; border-top: var(--bw) solid var(--line); }
+.leader-evidence { margin: 4px 0 8px; white-space: pre-wrap; }
+.leader-progress-body .tp-actions, .leader-off .tp-actions { margin-top: 8px; }
+.leader-detail-head { display: flex; align-items: center; justify-content: start; gap: 8px; }
+.leader-detail-head h3 { flex: 1; min-width: 0; overflow-wrap: anywhere; margin: 0; font-size: var(--fs-row-title); }
+.leader-detail-head .icon-btn { flex: none; }
+.leader-detail-body { padding: var(--card-py) var(--card-px); }
+.leader-detail-body .tp-actions { margin-top: 12px; flex-wrap: wrap; }
+.leader-task-list .tp-name { overflow-wrap: anywhere; }
+.leader-task-list .tp-st { flex: none; }
+.leader-set-switch { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-weight: var(--fw-medium); }
+#leader-syntax p { margin: 4px 0 0; }
+#leader-mode-settings.leader-settings-target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--sel-ring); }
+#auto-body:has(#leader-mode-settings) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .leader-detail-head .icon-btn { width: 40px; height: 40px; }
+}

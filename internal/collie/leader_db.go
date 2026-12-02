@@ -1,0 +1,125 @@
+package collie
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+const leaderSchema = `
+CREATE TABLE IF NOT EXISTS leader_runs (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS leader_ops (
+    actor_instance TEXT NOT NULL, request_id TEXT NOT NULL, data TEXT NOT NULL,
+    PRIMARY KEY (actor_instance, request_id)
+);
+`
+
+type leaderSettings struct {
+	Enabled bool  `json:"experimental_leader_mode"`
+	Version int64 `json:"version"`
+}
+
+type leaderOp struct {
+	Actor   string `json:"actor"`
+	Request string `json:"request"`
+	Action  string `json:"action"`
+	State   string `json:"state"`
+	Receipt string `json:"receipt,omitempty"`
+}
+
+type leaderRun struct {
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Title       string    `json:"title"`
+	Primitive   string    `json:"primitive"`
+	Kind        string    `json:"kind"`
+	Alias       string    `json:"alias,omitempty"`
+	Machine     string    `json:"machine"`
+	MachineName string    `json:"machine_name"`
+	Pane        string    `json:"pane,omitempty"`
+	State       string    `json:"state"`
+	Note        string    `json:"note,omitempty"`
+	Evidence    string    `json:"evidence,omitempty"`
+	Card        string    `json:"card,omitempty"`
+	Created     time.Time `json:"created"`
+
+	SentAt         time.Time `json:"sent_at,omitempty"`
+	NativeEvidence int       `json:"native_evidence,omitempty"`
+	Native         string    `json:"native"`
+	Workspace      string    `json:"workspace,omitempty"`
+	Cwd            string    `json:"cwd"`
+	Model          string    `json:"model,omitempty"`
+	Effort         string    `json:"effort,omitempty"`
+	Ask            bool      `json:"ask"`
+}
+
+type leaderBook struct {
+	settings leaderSettings
+	runs     map[string]leaderRun
+	busy     map[string]bool
+}
+
+func loadLeaderBook(db *sql.DB) (leaderBook, error) {
+	b := leaderBook{runs: map[string]leaderRun{}, busy: map[string]bool{}}
+	var data string
+	switch err := db.QueryRow(`SELECT v FROM kv WHERE k = 'experimental_leader_mode'`).Scan(&data); err {
+	case nil:
+		if err := json.Unmarshal([]byte(data), &b.settings); err != nil {
+			return b, fmt.Errorf("load Leader setting: %w", err)
+		}
+	case sql.ErrNoRows:
+	default:
+		return b, err
+	}
+	err := loadRows(db, `SELECT data FROM leader_runs`, func(run *leaderRun) { b.runs[run.ID] = *run })
+	return b, err
+}
+
+func writeLeaderJSON(tx *sql.Tx, object any, query string, keys ...any) error {
+	data, err := json.Marshal(object)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(query, append(keys, string(data))...)
+	return err
+}
+
+func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entry) error {
+	tx, err := sp.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if run != nil {
+		if err := writeLeaderJSON(tx, run, `INSERT INTO leader_runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, run.ID); err != nil {
+			return err
+		}
+	}
+	if op != nil {
+		if err := writeLeaderJSON(tx, op, `INSERT INTO leader_ops VALUES (?,?,?) ON CONFLICT(actor_instance,request_id) DO UPDATE SET data=excluded.data`, op.Actor, op.Request); err != nil {
+			return err
+		}
+	}
+	if len(entries) != 0 {
+		if err := writeStateSeq(tx, sp.st.Seq); err != nil {
+			return err
+		}
+		for _, e := range entries {
+			if err := writeEntry(tx, e); err != nil {
+				return err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if run != nil {
+		sp.leaders.runs[run.ID] = *run
+	}
+	for _, e := range entries {
+		sp.appendEntryLocked(e)
+	}
+	sp.notifySubscribersLocked()
+	return nil
+}

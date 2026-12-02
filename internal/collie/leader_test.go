@@ -1,0 +1,93 @@
+package collie
+
+import (
+	"net/http"
+	"testing"
+	"time"
+)
+
+func TestLeaderCommandParsing(t *testing.T) {
+	tests := []struct {
+		input, primitive, body string
+	}{
+		{" /goal ccx 去 laptop 执行验收", "/goal", "ccx 去 laptop 执行验收"},
+		{"/loop 30m 检查构建", "/loop", "30m 检查构建"},
+		{"/ultracode", "/ultracode", ""},
+		{"/goal\nnext", "/goal", "\nnext"},
+		{"/goals continue", "", ""},
+		{"test /goal continue", "", ""},
+	}
+	for _, tt := range tests {
+		if command, body := leaderPrimitive(tt.input); command != tt.primitive || body != tt.body {
+			t.Errorf("%q → %q %q", tt.input, command, body)
+		}
+	}
+	machines := []Machine{{Local: true, Name: "hub"}, {ID: "p", Name: "laptop"}, {ID: "d", Name: "desktop"}}
+	if id, err := leaderMachine("ccx 去 laptop 执行验收", "d", machines); err != nil || id != "p" {
+		t.Fatalf("machine = %q, %v", id, err)
+	}
+	if _, err := leaderMachine("去 laptop 和在 desktop 执行验收", "", machines); err == nil {
+		t.Fatal("accepted two target machines")
+	}
+}
+
+func TestLeaderNativeRouting(t *testing.T) {
+	tests := []struct {
+		primitive, kind, body, command string
+	}{
+		{"/goal", "codex", "check build", "/goal check build"},
+		{"/goal", "agy", "检查构建", "/goal 检查构建"},
+		{"/goal", "claude", "clear", ""},
+		{"/loop", "claude", "check build", "/loop check build"},
+		{"/loop", "codex", "30m check build", ""},
+		{"/loop", "agy", "30m 检查构建", "/schedule 按五字段 cron「*/30 * * * *」重复执行以下指令：检查构建"},
+		{"/loop", "agy", "check every 2 hours", "/schedule 按五字段 cron「0 */2 * * *」重复执行以下指令：check"},
+		{"/loop", "agy", "1d check", "/schedule 按五字段 cron「0 0 * * *」重复执行以下指令：check"},
+		{"/loop", "agy", "7m check", ""},
+		{"/loop", "agy", "90m check", ""},
+		{"/loop", "agy", "5m check every 5 minutes", ""},
+		{"/ultracode", "claude", "check", "ultracode: check"},
+		{"/ultracode", "agy", "check", ""},
+	}
+	for _, tt := range tests {
+		if got, _, err := leaderNative(tt.primitive, tt.kind, tt.body); got != tt.command || (err != nil) != (tt.command == "") {
+			t.Errorf("%+v: %q, %v", tt, got, err)
+		}
+	}
+}
+
+func TestLeaderSettingsAndChatIsolation(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	post := func(path string, body any, status int) {
+		t.Helper()
+		w := call(http.MethodPost, "/api/super/"+path, body)
+		if w.Code != status {
+			t.Fatalf("%s = %d: %s", path, w.Code, w.Body.String())
+		}
+	}
+	message := map[string]string{"text": "/goal check", "client_id": "once"}
+	post("say", message, http.StatusOK)
+	post("say", message, http.StatusOK)
+	if entries := sp.st.Entries; len(entries) != 2 || entries[1].Tone != "leader-off" || entries[1].Ref != entries[0].ID {
+		t.Fatalf("entries = %+v", entries)
+	}
+	if got := len(sp.st.Triggers); got != 0 {
+		t.Fatalf("sent disabled command to Router: %d triggers", got)
+	}
+	post("leader-mode", leaderSettings{Enabled: true}, http.StatusOK)
+	post("leader-mode", leaderSettings{}, http.StatusConflict)
+	book, err := loadLeaderBook(db)
+	if err != nil || book.settings != (leaderSettings{Enabled: true, Version: 1}) {
+		t.Fatalf("stored config = %+v, %v", book.settings, err)
+	}
+	sp.leaders = book
+	run := leaderRun{ID: "l1", Name: "leader-l1", Title: "check", State: "creating", Created: time.Now()}
+	if err := sp.saveLeaderLocked(&run, &leaderOp{Actor: run.ID, Request: "launch", State: "prepared"}); err != nil {
+		t.Fatal(err)
+	}
+	post("leaders/l1/stop", nil, http.StatusAccepted)
+	book, err = loadLeaderBook(db)
+	if err != nil || book.runs["l1"].State != "stopping" {
+		t.Fatalf("stored stop = %+v, %v", book.runs["l1"], err)
+	}
+}

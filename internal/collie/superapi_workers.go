@@ -1,0 +1,449 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---------------------------------------------------------------- workers
+
+// spawnBody is what `collie spawn` sends.
+type spawnBody struct {
+	Kind      string  `json:"kind"`
+	Cwd       string  `json:"cwd"`
+	Task      string  `json:"task"`
+	Thread    string  `json:"thread"`
+	Name      string  `json:"name"`
+	By        string  `json:"by"`
+	Machine   *string `json:"machine"`
+	Model     string  `json:"model"`
+	Effort    string  `json:"effort"`
+	Alias     *string `json:"alias"` // absent: the default; "": none
+	Subscribe *bool   `json:"subscribe"`
+	Resume    string  `json:"resume"` // a stopped worker to carry on from
+	Re        *string `json:"re"`     // absent on resume: keep the original Feishu request
+}
+
+// carryOver fills in what a resumed worker keeps from old, unless asked
+// otherwise, and returns the conversation to open.
+func (b *spawnBody) carryOver(old *Worker) (session string) {
+	// Its own computer, directory, agent and alias: that is where the conversation is.
+	b.Kind, b.Cwd = old.Kind, old.Cwd
+	m := old.Machine
+	b.Machine = &m
+	if b.Alias == nil {
+		b.Alias = old.Alias
+	}
+	if b.Name == "" {
+		b.Name = old.Name
+	}
+	if b.Model == "" && b.Effort == "" {
+		b.Model, b.Effort = old.Model, old.Effort
+	}
+	if b.Thread == "" {
+		b.Thread = old.Thread
+	}
+	if b.Re == nil && old.LarkRequestTrigger != "" {
+		b.Re = &old.LarkRequestTrigger
+	}
+	return old.Session
+}
+
+func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
+	var body spawnBody
+	if !decode(w, r, &body) {
+		return
+	}
+	specifiedRequest := body.Re != nil
+	session := ""
+	if body.Resume != "" {
+		old, err := s.sup.resumeFrom(body.Resume)
+		if err != nil {
+			writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
+			return
+		}
+		session = body.carryOver(old)
+	}
+	if strings.TrimSpace(body.Task) == "" {
+		spawnErr := launchError("configuration", errors.New("task is required"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+		return
+	}
+	if !modelNameRe.MatchString(body.Model) || !modelNameRe.MatchString(body.Effort) {
+		spawnErr := launchError("configuration", errors.New("invalid model or effort"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+		return
+	}
+	if body.Alias != nil && *body.Alias != "" && !aliasNameRe.MatchString(*body.Alias) {
+		spawnErr := launchError("configuration", errors.New("invalid alias"))
+		writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+		return
+	}
+	if body.By == "" {
+		body.By = routerName
+	}
+	if body.Thread == "" {
+		body.Thread = mainThread
+	}
+	// Workers subscribe to their own thread unless it is the shared main chat,
+	// which always stays with the router.
+	sub := body.Thread != mainThread
+	if body.Subscribe != nil {
+		sub = *body.Subscribe
+	}
+	var request string
+	if body.Re != nil {
+		request = strings.TrimPrefix(strings.TrimSpace(*body.Re), "#")
+	}
+	if specifiedRequest && strings.TrimSpace(*body.Re) != "" {
+		s.sup.mu.Lock()
+		t, err := s.sup.deliveryTriggerLocked(request)
+		valid := t != nil && isLarkSource(t.Source) && t.Ref != ""
+		s.sup.mu.Unlock()
+		if err != nil {
+			writeJSON(w, 500, map[string]any{"error": "无法核对派发引用"})
+			return
+		}
+		if !valid {
+			spawnErr := launchError("configuration", fmt.Errorf("%s is not a Feishu request event", request))
+			writeJSON(w, 400, launchErrorResponse(spawnErr.Error(), spawnErr, ""))
+			return
+		}
+	}
+	machine := s.sup.settings().WorkerMachine
+	if session != "" {
+		machine = *body.Machine // an id already
+	} else if body.Machine != nil {
+		machine = s.machineByName(*body.Machine)
+	}
+	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
+		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request})
+	if err != nil {
+		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
+		return
+	}
+	// Most failures (the computer's herdr down, a bad directory) show in the
+	// first seconds: say them now, so nobody hears "started" first.
+	status := "starting"
+	select {
+	case err := <-started:
+		if err != nil {
+			writeJSON(w, 502, launchErrorResponse("worker "+wk.Name+" failed to start: "+err.Error(), err, wk.PaneID))
+			return
+		}
+		status = "started"
+	case <-time.After(8 * time.Second):
+	}
+	res := map[string]any{"worker": wk.Name, "kind": wk.Kind, "status": status, "thread": wk.Thread, "cwd": wk.Cwd,
+		"note": "its agent is starting; you will get a [collie] event when it reports, finishes, gets blocked or fails. Tell the human it is on its way, not that it is done"}
+	if wk.CwdFallback != "" {
+		res["cwd_fallback"] = wk.CwdFallback
+	}
+	if body.Model != "" && wk.Alias != nil && *wk.Alias != "" {
+		res["model_ignored"] = fmt.Sprintf("alias %s starts it with the alias's own model, so --model %s was ignored; spawn with --no-alias to pick a model", *wk.Alias, body.Model)
+	}
+	if body.Name != "" && wk.Name != cleanWorkerName(body.Name) {
+		res["renamed"] = fmt.Sprintf("%q was taken, so this worker is %s: use that name to send to it, stop it or resume it", body.Name, wk.Name)
+	}
+	writeJSON(w, 202, res)
+}
+
+func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		To     string `json:"to"`
+		Text   string `json:"text"`
+		Thread string `json:"thread"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	wk := sp.st.Workers[body.To]
+	if wk == nil || wk.Ended {
+		sp.mu.Unlock()
+		writeJSON(w, 404, map[string]any{"error": "no running worker named " + body.To})
+		return
+	}
+	if body.Thread == "" {
+		body.Thread = wk.Thread
+	}
+	t, th := sp.prepareTriggerLocked("router", body.Thread, routerName, body.Text, "", body.To, "")
+	var e *Entry
+	if body.Thread == mainThread {
+		e = &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, Ref: wk.Name, Tone: "send", At: t.At,
+			Text: fmt.Sprintf("发给 %s：%s", wk.Name, clip(firstLine(body.Text), 120))}
+		trackReceipt(e, t, wk.Name, wk.Machine)
+	}
+	err := sp.commitTriggerLocked(t, th, e, nil)
+	sp.mu.Unlock()
+	if err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	writeJSON(w, 202, map[string]any{"trigger": t.ID, "note": "queued; delivered when the worker is free"})
+}
+
+func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Worker string `json:"worker"`
+		Pane   string `json:"pane"`
+		Text   string `json:"text"`
+		Re     string `json:"re"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	name := body.Worker
+	if name == "" && body.Pane != "" {
+		// A worker on another computer reports through that computer's token.
+		if _, d := s.identity(r); d != nil && d.Kind == "machine" {
+			body.Pane = join(body.Pane, d.ID)
+		}
+		name = s.sup.workerByPane(body.Pane)
+	}
+	if name == "" {
+		writeJSON(w, 400, map[string]any{"error": "could not tell which worker you are; pass --worker <name>"})
+		return
+	}
+	if err := s.sup.report(r.Context(), name, strings.TrimSpace(body.Text), body.Re); err != nil {
+		if errors.Is(err, errUnknownWorker) {
+			writeJSON(w, 404, map[string]any{"error": err.Error()})
+		} else {
+			queuedWriteError(w, err)
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) superSubscribe(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Worker string `json:"worker"`
+		Thread string `json:"thread"`
+		Off    bool   `json:"off"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if sp.st.Workers[body.Worker] == nil || body.Thread == "" {
+		writeJSON(w, 400, map[string]any{"error": "worker and thread are required"})
+		return
+	}
+	if body.Thread == mainThread && !body.Off {
+		writeJSON(w, 400, map[string]any{"error": "chat:main always routes to the router"})
+		return
+	}
+	th := sp.threadLocked(body.Thread)
+	if body.Off {
+		th.Subscribers = remove(th.Subscribers, body.Worker)
+	} else if !slices.Contains(th.Subscribers, body.Worker) {
+		th.Subscribers = append(th.Subscribers, body.Worker)
+	}
+	sp.changed()
+	writeJSON(w, 200, map[string]any{"thread": th.ID, "subscribers": th.Subscribers})
+}
+
+func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Worker string `json:"worker"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if err := s.stopWorker(r.Context(), body.Worker); err != nil {
+		if errors.Is(err, errUnknownWorker) {
+			writeJSON(w, 404, map[string]any{"error": err.Error()})
+		} else {
+			queuedWriteError(w, err)
+		}
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+var errUnknownWorker = errors.New("unknown worker")
+
+// stopWorker ends a worker's turn and closes its pane.
+func (s *Server) stopWorker(ctx context.Context, name string) error {
+	sp := s.sup
+	sp.mu.Lock()
+	wk := sp.st.Workers[name]
+	if wk == nil {
+		sp.mu.Unlock()
+		return errUnknownWorker
+	}
+	if wk.Stopped {
+		err := sp.flushLocked()
+		sp.mu.Unlock()
+		return err
+	}
+	old := *wk
+	wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
+	wk.PaneID, wk.WorkspaceID = "", ""
+	wk.Background, wk.BotAgentRetiring = nil, false
+	wk.clearResume()
+	wk.resumeSending = false
+	delete(sp.noAgent, name)
+	for _, th := range sp.st.Threads {
+		th.Subscribers = remove(th.Subscribers, name)
+	}
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
+			t.cancelWorkerDelivery(name)
+		}
+	}
+	sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
+	saveErr := sp.flushLocked()
+	sp.mu.Unlock()
+
+	if old.Session == "" && old.PaneID != "" {
+		// herdr does not always know (Antigravity): ask the pane's machine.
+		local, m := split(old.PaneID)
+		if ps := s.titlesFor(m, ctx)[local]; ps.Session != "" {
+			old.Session = ps.Session
+			sp.mu.Lock()
+			wk.setSession(old.Session)
+			sp.changed()
+			err := sp.flushLocked()
+			saveErr = errors.Join(saveErr, err)
+			sp.mu.Unlock()
+		}
+	}
+	if old.PaneID != "" {
+		// Esc stops the turn it is on, the way you would before closing it:
+		// Codex's turn lives in a shared daemon and would carry on without
+		// its window.
+		if err := s.herdr.SendKeys(ctx, old.PaneID, "esc"); err != nil {
+			log.Printf("stop %s: interrupt its pane: %v", name, err)
+		}
+		time.Sleep(700 * time.Millisecond)
+	}
+	if kinds[old.Kind] == "codex" && old.Session != "" {
+		// Its turn runs in Codex's shared daemon and outlives the terminal.
+		if err := s.stopCodexTurn(ctx, old.Machine, old.Session); err != nil {
+			log.Printf("stop %s: interrupt its codex turn: %v", name, err)
+		}
+	}
+	if old.WorkspaceID != "" && sp.closeWorkspace(ctx, old.WorkspaceID) {
+		s.herdr.forgetLiveName(old.PaneID, name)
+	}
+	return saveErr
+}
+
+func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	s.sup.flush() // a thread's listing reads the DB
+	if out, ok := s.sup.Show(id, idNum(r.URL.Query().Get("before"))); ok {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, out)
+		return
+	}
+	http.Error(w, "nothing found for "+id+" (ids look like t12, a thread like chat:main, or a worker name)", 404)
+}
+
+func (s *Server) superList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	io.WriteString(w, s.sup.List())
+}
+
+func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
+	sp := s.sup
+	sp.flush() // thread counts come from the DB
+	sp.mu.Lock()
+	ts := sp.st.Triggers
+	if len(ts) > 120 {
+		ts = ts[len(ts)-120:]
+	}
+	out := make([]*Trigger, 0, len(ts))
+	for i := len(ts) - 1; i >= 0; i-- {
+		cp := *ts[i]
+		cp.Text = clip(cp.Text, 600)
+		cp.LarkText = ""
+		out = append(out, &cp)
+	}
+	ths := make([]Thread, 0, len(sp.st.Threads))
+	for _, th := range sp.st.Threads {
+		cp := *th
+		cp.Subscribers = append([]string(nil), th.Subscribers...)
+		cp.Triggers = append([]string(nil), th.Triggers...)
+		ths = append(ths, cp)
+	}
+	sp.mu.Unlock()
+	sort.Slice(ths, func(i, j int) bool { return ths[i].LastAt.After(ths[j].LastAt) })
+	if len(ths) > 40 {
+		ths = ths[:40]
+	}
+	// Memory keeps only a thread's latest ids; the DB has them all.
+	ids := make([]string, len(ths))
+	for i, th := range ths {
+		ids[i] = th.ID
+	}
+	counts, err := threadTriggerCounts(sp.db, ids)
+	if err != nil {
+		log.Printf("count thread triggers: %v", err)
+		counts = map[string]int{}
+	}
+	result := map[string]any{"triggers": out, "threads": ths, "counts": counts}
+	if master, device := s.identity(r); s.ext != nil && (master || device != nil && device.Kind == "browser") {
+		result["lark_threads"] = s.larkThreadSummaries(ths)
+	}
+	writeJSON(w, 200, result)
+}
+
+// superAnswer: the router answers a dialog a worker is stuck on, by choice
+// number, label words or "esc". The human sees what it picked.
+func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Worker string `json:"worker"`
+		Choice string `json:"choice"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	wk := sp.st.Workers[body.Worker]
+	var pane string
+	if wk != nil && !wk.Ended {
+		pane = wk.PaneID
+	}
+	sp.mu.Unlock()
+	if pane == "" {
+		writeJSON(w, 404, map[string]any{"error": "no running worker " + body.Worker})
+		return
+	}
+	label, err := sp.answerPane(r.Context(), pane, byCollie, dialogSelection{Choice: body.Choice})
+	var none noChoiceError
+	switch {
+	case errors.Is(err, errNotAsking):
+		writeJSON(w, 409, map[string]any{"error": body.Worker + " isn't showing a dialog now"})
+		return
+	case errors.As(err, &none):
+		var list []string
+		for i, c := range none.choices {
+			list = append(list, fmt.Sprintf("%d. %s", i+1, c))
+		}
+		writeJSON(w, 400, map[string]any{"error": "no single choice matches " + strconv.Quote(body.Choice), "choices": list})
+		return
+	case err != nil:
+		fail(w, err)
+		return
+	}
+	sp.mu.Lock()
+	sp.addEntryLocked("event", wk.Thread, "替 "+wk.Name+" 选了："+clip(label, 80), wk.Name, "info")
+	sp.mu.Unlock()
+	writeJSON(w, 200, map[string]any{"ok": true, "picked": label})
+}

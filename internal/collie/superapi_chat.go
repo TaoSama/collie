@@ -1,0 +1,287 @@
+package collie
+
+import (
+	"database/sql"
+	"github.com/TaoSama/collie/internal/extproto"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// ---------------------------------------------------------------- conversation
+
+func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text     string  `json:"text"`
+		ClientID string  `json:"client_id"`
+		Machine  string  `json:"machine"` // where to dispatch this time, "" = the default
+		Kind     string  `json:"kind"`
+		Model    string  `json:"model"`
+		Effort   string  `json:"effort"`
+		Alias    *string `json:"alias"` // absent: the default; "": none
+		Re       string  `json:"re"`    // a message of Collie's (or the human's own) this answers
+	}
+	if !decode(w, r, &body) || strings.TrimSpace(body.Text) == "" {
+		if strings.TrimSpace(body.Text) == "" {
+			writeJSON(w, 400, map[string]any{"error": "empty message"})
+		}
+		return
+	}
+	if primitive, task := leaderPrimitive(body.Text); primitive != "" {
+		s.leaderSay(w, r, body.Text, body.Machine, body.Re, clip(body.ClientID, 80), primitive, task)
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	clientID := clip(body.ClientID, 80)
+	if clientID != "" {
+		var entry, trigger string
+		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', '') FROM entries
+            WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
+            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger)
+		if err != sql.ErrNoRows {
+			sp.mu.Unlock()
+			if err != nil {
+				queuedWriteError(w, err)
+			} else {
+				writeJSON(w, 200, map[string]any{"entry": entry, "trigger": trigger})
+			}
+			return
+		}
+	}
+	// The composer's "派到" chip: a one-off choice the router should honour.
+	st := sp.st.Settings
+	var hint []string
+	if m := s.machineByName(body.Machine); m != "" || body.Machine == "local" {
+		if m != st.WorkerMachine {
+			name := "hub"
+			if m != "" {
+				name = m
+			}
+			hint = append(hint, "--machine "+name)
+		}
+	}
+	if body.Kind == "agy" { // the composer's name for it
+		body.Kind = "antigravity"
+	}
+	_, known := kinds[body.Kind]
+	if known && kinds[body.Kind] != kinds[st.WorkerKind] {
+		hint = append(hint, "--kind "+body.Kind)
+	}
+	// Model and alias choices only differ from the defaults for the default kind.
+	defModel, defEffort, defAlias := "", "", ""
+	if !known || kinds[body.Kind] == kinds[st.WorkerKind] {
+		defModel, defEffort, defAlias = st.WorkerModel, st.WorkerEffort, st.WorkerAlias
+	}
+	alias := defAlias
+	if body.Alias != nil {
+		alias = *body.Alias
+	}
+	// An alias runs its own model: only the effort goes with one.
+	if m := strings.TrimSpace(body.Model); m != "" && m != defModel && alias == "" && modelNameRe.MatchString(m) {
+		hint = append(hint, "--model "+m)
+	}
+	if e := strings.TrimSpace(body.Effort); e != "" && e != defEffort && modelNameRe.MatchString(e) {
+		hint = append(hint, "--effort "+e)
+	}
+	if a := body.Alias; a != nil && *a != defAlias && (*a == "" || aliasNameRe.MatchString(*a)) {
+		if *a == "" {
+			hint = append(hint, "--no-alias")
+		} else {
+			hint = append(hint, "--alias "+*a)
+		}
+	}
+	note := ""
+	if len(hint) > 0 {
+		note = "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
+	}
+	e, t, err := sp.sayLocked(body.Text, body.Re, note, clientID)
+	sp.mu.Unlock()
+	if err != nil {
+		queuedWriteError(w, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"entry": e.ID, "trigger": t.ID})
+}
+
+// sayLocked is your message to Collie, answering its message reID if set;
+// note goes to Collie only.
+func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
+	re := sp.sayQuoteLocked(reID)
+	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re}
+	prompt := text
+	if re != nil { // which message they mean: Collie need not guess
+		said := "you said"
+		if re.Who == "你" {
+			said = "the human said"
+		}
+		prompt = "[In reply to what " + said + " earlier: \"" + clip(re.Text, 300) + "\"]\n" + prompt
+	}
+	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt+note, "", routerName, e.ID)
+	e.ClientID = clientID
+	trackReceipt(e, t, routerName, sp.routerOnLocked())
+	if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {
+		return nil, nil, err
+	}
+	return e, t, nil
+}
+
+func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Text     string     `json:"text"`
+		Thread   string     `json:"thread"`
+		Re       string     `json:"re"`
+		Options  []string   `json:"options"`
+		Check    bool       `json:"check"`
+		To       string     `json:"to"`
+		Progress bool       `json:"progress"`
+		Files    []sendFile `json:"files"`
+		Paths    []string   `json:"file_paths"`
+		Inbox    string     `json:"inbox"`
+		Draft    string     `json:"draft"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	if strings.TrimSpace(body.Text) == "" {
+		writeJSON(w, 400, map[string]any{"error": "empty reply"})
+		return
+	}
+	ref := strings.TrimPrefix(strings.TrimSpace(body.Re), "#")
+	if strings.HasPrefix(ref, wbAskReplyPrefix) {
+		if (body.Thread != "" && body.Thread != mainThread) || body.To != "" || body.Check || len(body.Options) > 0 ||
+			body.Progress || body.Inbox != "" || body.Draft != "" || len(body.Files)+len(body.Paths) > 0 {
+			writeJSON(w, 400, map[string]any{"error": "工作台私有问答仅支持直接回复"})
+			return
+		}
+		s.wbAskReply(w, ref, strings.TrimSpace(body.Text))
+		return
+	}
+	private, err := s.sup.wbAskPublicRef(ref)
+	if err != nil {
+		writeJSON(w, 500, map[string]any{"error": "无法核对回复引用"})
+		return
+	}
+	if private || strings.HasPrefix(ref, wbAskIDPrefix) || body.Thread == wbAskThread {
+		writeJSON(w, 400, map[string]any{"error": "请用 Collie 投递时提供的私有引用回复工作台问题"})
+		return
+	}
+	if err := validateInboxReminder(body.Inbox, body.Draft, body.Thread, body.To, body.Progress, len(body.Files)+len(body.Paths)); err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	if len(body.Paths) > 0 && (!isReplyFileThread(body.Thread) || body.To != "" || body.Progress || len(body.Files) > 0) {
+		writeJSON(w, 400, map[string]string{"error": "file paths are only supported in chat threads"})
+		return
+	}
+	if body.To != "" {
+		if s.ext == nil {
+			writeJSON(w, 400, map[string]any{"error": "extensions run on the hub"})
+			return
+		}
+		c, ok := s.ext.homeConv(r.Context(), body.To)
+		if !ok {
+			writeJSON(w, 400, map[string]any{"error": "no chat of " + body.To + " with the human yet (is the extension on and signed in?)"})
+			return
+		}
+		body.Thread = c.thread()
+	}
+	if draftID, ok := strings.CutPrefix(body.Thread, draftThreadPrefix); ok && s.ext != nil {
+		if !s.ext.completeDraft(draftID, body.Text, "") {
+			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
+		return
+	}
+	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
+		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
+		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
+			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
+			return
+		}
+		sent, err := s.ext.sendOutMessage(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
+			return s.sup.routerReplyRunInfo(r.Context())
+		})
+		if err != nil {
+			writeJSON(w, 400, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "sent": sent.Ref})
+		return
+	}
+	if len(body.Files) > 0 {
+		writeJSON(w, 400, map[string]any{"error": "--file only goes to an extension conversation (ext:… thread or --to)"})
+		return
+	}
+	files, err := s.replyFiles(r, body.Paths)
+	if err != nil {
+		writeJSON(w, 400, map[string]string{"error": err.Error()})
+		return
+	}
+	var reminder *inboxReminder
+	if body.Inbox != "" {
+		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
+	}
+	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files)
+	res := map[string]any{"ok": true, "entry": e.ID}
+	if warn != "" {
+		res["warning"] = warn
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) superDismiss(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID string `json:"id"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		writeJSON(w, 400, map[string]any{"error": "id is required"})
+		return
+	}
+	s.sup.Dismiss(id)
+	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID     string `json:"id"`
+		Pinned bool   `json:"pinned"`
+	}
+	if !decode(w, r, &body) {
+		return
+	}
+	id := strings.TrimSpace(body.ID)
+	if id == "" {
+		writeJSON(w, 400, map[string]any{"error": "id is required"})
+		return
+	}
+	if err := s.sup.Pin(id, body.Pinned); err != nil {
+		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true, "pinned": body.Pinned})
+}
+
+// replyLen is a reply's length as people read it: each Chinese/Japanese/Korean
+// character counts one, and so does each run of Latin text (a word).
+func replyLen(s string) int {
+	n, cjk := 0, 0
+	for _, f := range strings.Fields(s) {
+		ascii := true
+		for _, r := range f {
+			if r > 0x2E80 {
+				cjk++
+				ascii = false
+			}
+		}
+		if ascii {
+			n++
+		}
+	}
+	return n + cjk
+}

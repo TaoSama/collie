@@ -1,0 +1,242 @@
+package collie
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"sort"
+	"time"
+)
+
+// ---------------------------------------------------------------- snapshot
+
+type routerView struct {
+	Alive  bool   `json:"alive"`
+	Status string `json:"status"`
+	PaneID string `json:"pane_id,omitempty"`
+	Kind   string `json:"kind"`
+	// How full its context is (percent), and when it rotates to a fresh session.
+	Context  int    `json:"context,omitempty"`
+	Used     int    `json:"used,omitempty"`   // tokens in its window now
+	Window   int    `json:"window,omitempty"` // of how many
+	RotateAt int    `json:"rotate_at"`
+	Handover bool   `json:"handover,omitempty"`
+	Problem  string `json:"problem,omitempty"`
+	SwitchTo string `json:"switch_to,omitempty"`
+	Dreaming bool   `json:"dreaming,omitempty"`
+	// It has already replied this turn, and is only wrapping up (memory…).
+	Replied bool `json:"replied,omitempty"`
+	// The model and effort it runs with ("" = the agent's own default), and
+	// whether the settings have changed since it started.
+	Model   string `json:"model,omitempty"`
+	Effort  string `json:"effort,omitempty"`
+	Pending bool   `json:"pending,omitempty"`
+	// The launch selections, before the agent's logs resolve any defaults.
+	LaunchModel  string `json:"launch_model"`
+	LaunchEffort string `json:"launch_effort"`
+	// The computer it runs on ("" for the hub's own) and the alias it was
+	// started through; while asleep, where and how it will start.
+	Machine string `json:"machine"`
+	Alias   string `json:"alias,omitempty"`
+}
+
+type superView struct {
+	Leaders []leaderView `json:"leaders,omitempty"`
+	Router  routerView   `json:"router"`
+	Read    mainChatRead `json:"read"`
+	Entries []*Entry     `json:"entries"`
+	Earlier bool         `json:"earlier,omitempty"` // older chat than Entries: /api/super/earlier
+	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
+	Pending []PendingItem `json:"pending"`
+	// Pinned: messages in chat:main manually pinned by the human until unpinned.
+	Pinned          []PinnedItem                `json:"pinned"`
+	Workers         []*Worker                   `json:"workers"`
+	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
+	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
+	Queued          int                         `json:"queued"`
+	// QueuedRouter: those waiting for Collie itself, not for a worker.
+	QueuedRouter int    `json:"queued_router"`
+	Paused       bool   `json:"paused"`
+	WorkerTitle  string `json:"worker_title,omitempty"`
+	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
+	Workbench bool `json:"workbench"`
+	// Follow: the next time Collie set itself to look at something again.
+	Follow *followView `json:"follow,omitempty"`
+}
+
+// workerSummary is the worker data needed by the browser for status badges,
+// task and history links, and the session's model and alias.
+// Keep these fields in sync with the browser's sup.workers reads.
+type workerSummary struct {
+	Name       string     `json:"name"`
+	Kind       string     `json:"kind"`
+	Status     string     `json:"status"`
+	Recovery   string     `json:"recovery,omitempty"`
+	Searchable bool       `json:"searchable,omitempty"`
+	PaneID     string     `json:"pane_id,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	Ended      bool       `json:"ended,omitempty"`
+	Session    string     `json:"session,omitempty"`
+	Alias      *string    `json:"alias,omitempty"`
+	Run        *[2]string `json:"run,omitempty"`
+}
+
+// wireView keeps the existing complete worker records for API clients and
+// omits task prompts and reports from the browser's snapshots and events.
+func (v superView) wireView(summary bool) any {
+	if !summary {
+		return v
+	}
+	workers := make([]workerSummary, 0, len(v.Workers))
+	for _, w := range v.Workers {
+		workers = append(workers, workerSummary{
+			Name: w.Name, Kind: w.Kind, Status: w.Status, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
+		})
+	}
+	return struct {
+		superView
+		Workers []workerSummary `json:"workers"`
+	}{superView: v, Workers: workers}
+}
+
+type followView struct {
+	Next     time.Time `json:"next"`
+	NextText string    `json:"next_text"` // what it will look at then
+}
+
+func (s *Server) superState(ctx context.Context) superView {
+	return s.superStateWindow(ctx, false)
+}
+
+func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
+	sp := s.sup
+	live, _ := sp.liveAgents(withCachedLists(ctx))
+	wb := s.workbenchOn() // before sp.mu: an extension's setting may ask where Collie runs
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	v := superView{Router: routerView{Kind: sp.st.Settings.RouterKind, Status: "asleep"}, Paused: sp.st.Settings.Paused, WorkerTitle: normalizeWorkerTitle(sp.st.Settings.WorkerTitle), Workbench: wb}
+	if a, ok := live[routerName]; ok {
+		v.Router = routerView{Alive: true, Status: a.Status, PaneID: a.Pane, Kind: a.Kind}
+		if s.paneActivity(a.Pane, a.Kind, a.Status) == compacting {
+			v.Router.Status = compacting
+		}
+		if asked := sp.routerStartedAtLocked(); v.Router.Status == "working" && !asked.IsZero() {
+			for i := len(sp.st.Entries) - 1; i >= 0 && !sp.st.Entries[i].At.Before(asked); i-- {
+				if r := sp.st.Entries[i].Role; r == "collie" || r == "user" {
+					v.Router.Replied = r == "collie" // unless the human has said more since
+					break
+				}
+			}
+		}
+	} else if sp.routerLaunching {
+		v.Router.Status = "starting"
+	}
+	u := sp.routerUsage
+	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
+	v.Router.RotateAt, v.Router.Handover = sp.rotateAtLocked(), sp.handover != nil
+	v.Router.Dreaming = sp.dream != nil
+	v.Router.Problem = sp.routerProblem
+	if sp.routerSwitch != nil {
+		v.Router.SwitchTo = sp.routerSwitch.Kind
+	}
+	v.Leaders = sp.leaderViewsLocked()
+	st := sp.st.Settings
+	v.Router.Model, v.Router.Effort = st.RouterModel, st.RouterEffort
+	v.Router.LaunchModel, v.Router.LaunchEffort = st.RouterModel, st.RouterEffort
+	v.Router.Machine, v.Router.Alias = st.RouterMachine, st.RouterAlias
+	if v.Router.Alive {
+		l := sp.routerLaunchLocked()
+		v.Router.Machine, v.Router.Alias = l.Machine, l.Alias
+		if run := sp.routerRunLocked(); run != nil {
+			v.Router.Model, v.Router.Effort = run[0], run[1]
+			v.Router.LaunchModel, v.Router.LaunchEffort = run[0], run[1]
+			v.Router.Pending = *run != [2]string{st.RouterModel, st.RouterEffort} || kinds[v.Router.Kind] != kinds[st.RouterKind] || l.Machine != st.RouterMachine || l.Alias != st.RouterAlias
+		}
+		if o := l.Options; o != nil {
+			v.Router.Pending = v.Router.Pending || !slices.Equal(o.Args, st.RouterArgs) || o.AskPermissions != st.AskPermissions
+		}
+		// What its latest reply used, when it says: an alias or the agent's
+		// own default may pick what the settings leave open.
+		if u.Model != "" {
+			v.Router.Model, v.Router.Effort = u.Model, cmp.Or(u.Effort, v.Router.Effort)
+		}
+	}
+	if sp.dream != nil {
+		v.Router.Status = "dreaming"
+	}
+	es := sp.st.Entries
+	if len(es) > superSnapshotEntries {
+		es = es[len(es)-superSnapshotEntries:]
+		v.Earlier = true
+	}
+	if startup {
+		first := startupChatStart(es)
+		es = es[first:]
+		v.Earlier = v.Earlier || first > 0
+	}
+	machines := s.receiptMachines()
+	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
+	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
+	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
+	v.Read = sp.mainRead
+	v.Pending = sp.pendingLocked(time.Now())
+	if v.Pending == nil {
+		v.Pending = []PendingItem{}
+	}
+	v.Pinned = sp.pinnedLocked()
+	if v.Pinned == nil {
+		v.Pinned = []PinnedItem{}
+	}
+	v.Workers = []*Worker{}
+	for _, w := range sp.st.Workers {
+		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
+			cp := *w
+			v.Workers = append(v.Workers, &cp)
+		}
+	}
+	sort.Slice(v.Workers, func(i, j int) bool { return v.Workers[i].CreatedAt.After(v.Workers[j].CreatedAt) })
+	v.Follow = sp.followLocked()
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" {
+			v.Queued++
+			if len(t.Targets) == 0 || slices.Contains(t.Targets, routerName) {
+				v.QueuedRouter++
+			}
+		}
+	}
+	return v
+}
+
+// Start with a recent contiguous window and cap large entry bodies. Keep
+// the latest chat message if a run of worker events would hide it entirely.
+func startupChatStart(entries []*Entry) int {
+	const startupEntries = 24
+	const startupEntryBytes = 64 << 10
+	first, remaining := len(entries), startupEntryBytes
+	for i := len(entries) - 1; i >= max(0, len(entries)-startupEntries); i-- {
+		data, err := json.Marshal(entries[i])
+		if err != nil {
+			return i
+		}
+		if len(data) > remaining && first < len(entries) {
+			break
+		}
+		remaining -= len(data)
+		first = i
+	}
+	for i := len(entries) - 1; i >= 0; i-- {
+		if isMainChatMessage(entries[i]) {
+			return min(first, i)
+		}
+	}
+	return first
+}
+
+func (s *Server) superSnapshot(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	view := s.superStateWindow(r.Context(), query.Get("startup") == "1")
+	writeJSON(w, 200, view.wireView(query.Get("workers") == "summary"))
+}
