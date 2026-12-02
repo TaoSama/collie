@@ -84,6 +84,6 @@ func (t *transcript) completedTurnFiles() *turnSummary {
 	if len(summary.Files) == 0 {
 		return nil
 	}
-	summary.Partial = summary.Partial || t.turnStep > len(t.turnTools)
+	summary.Partial = summary.Partial || t.turnStep > len(t.turnTools) || (t.began > 0 && !t.wbBoundary)
 	return &summary
 }

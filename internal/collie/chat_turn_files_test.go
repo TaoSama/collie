@@ -57,7 +57,7 @@ func TestWorkerTurnCodexPatchAndExit(t *testing.T) {
 {"type":"response_item","payload":{"type":"custom_tool_call","call_id":"second","name":"apply_patch","input":"*** Begin Patch\n*** Update File: old.go\n*** Move to: new.go\n@@\n-a\n+b\n*** Add File: extra.go\n+extra\n*** Delete File: gone.go\n*** End Patch"}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"second","output":"Success. Updated the following files"}}
 {"type":"response_item","payload":{"type":"custom_tool_call","call_id":"precise","name":"apply_patch","input":"*** Begin Patch\n*** Update File: a.go\n@@\n-a\n+b\n*** End Patch"}}
-{"type":"event_msg","payload":{"type":"patch_apply_end","call_id":"precise","success":true,"changes":{"/workspace/a.go":{"type":"update","unified_diff":"@@ -4 +4 @@\n-a\n+b\n"}}}}
+{"type":"event_msg","payload":{"type":"patch_apply_end","call_id":"precise","success":true,"changes":{"/workspace/a.go":{"type":"update","unified_diff":"@@ -4 +4 @@\r\n-a\r\n+b\r\n"}}}}
 {"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"precise","output":"Success"}}
 {"type":"response_item","payload":{"type":"function_call","call_id":"test","name":"exec_command","arguments":"{\"cmd\":\"go test\"}"}}
 {"type":"event_msg","payload":{"type":"exec_command_end","call_id":"test","exit_code":12,"stderr":"test failed"}}
@@ -76,7 +76,7 @@ func TestWorkerTurnCodexPatchAndExit(t *testing.T) {
 		t.Fatalf("unexpected rename/add/delete labels: %v", paths)
 	}
 	precise := checkWorkerTurnFile(t, msgs[2], "a.go", 1, 1)
-	if precise.Lines[0] != "@@ -4 +4 @@" {
+	if !slices.Equal(precise.Lines, []string{"@@ -4 +4 @@", "-a", "+b"}) {
 		t.Fatalf("lost final applied patch: %+v", precise)
 	}
 	if fail := msgs[3]; !fail.Error || fail.Output != "test failed" || fail.ToolFailure != "退出码 12" {
@@ -209,5 +209,85 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 	if file.Path != "workspace.txt" || file.Added != 2 || file.Removed != 2 || len(file.Parts) != 2 ||
 		file.Parts[0].Step != 1 || file.Parts[1].Step != maxMessages+3 {
 		t.Fatalf("expected both recorded tools in the receipt: %+v", file)
+	}
+}
+
+func TestWorkerTurnAgyCLIEditFile(t *testing.T) {
+	msgs := parse(t, "agy", `{"type":"USER_INPUT","content":"Update."}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"\"src/app.js\"","Target":"\"old\"","Replacement":"\"new\""}}]}
+{"type":"GENERIC","content":"Edited:\nexit code: 1"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"\"src/app.js\"","Edits":"[{\"Target\":\"one\",\"Replacement\":\"two\"},{\"Target\":\"new\",\"Replacement\":\"\"}]"}}]}
+{"type":"GENERIC","content":"Saved"}
+{"type":"PLANNER_RESPONSE","content":"Done."}
+`)
+	single := checkWorkerTurnFile(t, msgs[1], "src/app.js", 1, 1)
+	if !slices.Equal(single.Lines, []string{"@@", "-old", "+new"}) {
+		t.Fatalf("single edit = %q", single.Lines)
+	}
+	batch := checkWorkerTurnFile(t, msgs[2], "src/app.js", 1, 2)
+	if !slices.Equal(batch.Lines, []string{"@@", "-one", "+two", "@@", "-new"}) {
+		t.Fatalf("batch edit = %q", batch.Lines)
+	}
+}
+
+func TestWorkerTurnAgyCommandExitEnvelope(t *testing.T) {
+	msgs := parse(t, "agy", `{"type":"USER_INPUT","content":"Inspect output."}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"read_file","args":{}},{"name":"grep_search","args":{}},{"name":"run_command","args":{}},{"name":"command_status","args":{}},{"name":"command_status","args":{}}]}
+{"type":"GENERIC","content":"exit code: 1"}
+{"type":"GENERIC","content":"Command exited with code 2."}
+{"type":"GENERIC","content":"Command output:\nexit code: 3"}
+{"type":"GENERIC","content":"Output: content follows\nCommand exited with code 4."}
+{"type":"GENERIC","content":"Completed At: now\nCommand exited with code 5.\nOutput:\nfailed"}
+`)
+	for _, m := range msgs[1:5] {
+		if !m.ToolDone || m.Error || m.ToolFailure != "" || m.Output == "" {
+			t.Fatalf("tool result mistaken for a failure: %+v", m)
+		}
+	}
+	if fail := msgs[5]; !fail.ToolDone || !fail.Error || fail.ToolFailure != "退出码 5" {
+		t.Fatalf("command failure = %+v", fail)
+	}
+}
+
+func TestWorkerTurnHomeAliasBothDirections(t *testing.T) {
+	home := t.TempDir()
+	actualHome, err := filepath.EvalSymlinks(home)
+	must(t, err)
+	alias := filepath.Join(t.TempDir(), "home-alias")
+	must(t, os.Symlink(actualHome, alias))
+	t.Setenv("HOME", alias)
+	must(t, os.Mkdir(filepath.Join(actualHome, "current"), 0700))
+	for _, checkout := range []string{"current", "removed"} {
+		for _, homePair := range [][2]string{{alias, actualHome}, {actualHome, alias}} {
+			cwd := filepath.Join(homePair[0], checkout)
+			scope := newTurnFileScope(cwd)
+			if got := scope.path(filepath.Join(homePair[1], checkout, "src", "file.go")); got != "src/file.go" {
+				t.Errorf("scope %q from home %q = %q, want src/file.go", cwd, homePair[1], got)
+			}
+			if got := scope.path(filepath.Join(homePair[1], checkout+"-other", "src", "file.go")); got != "" {
+				t.Errorf("scope %q allowed sibling checkout: %q", cwd, got)
+			}
+		}
+	}
+}
+
+func TestWorkerTurnFileSummaryMarksMissingStart(t *testing.T) {
+	tr := newTranscript("", "agy")
+	tr.ordinary, tr.partial, tr.offset = true, true, 10
+	log := "skip this partial line\n" + `{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"page.txt","Target":"a","Replacement":"b"}}]}
+{"type":"GENERIC","content":"saved"}
+{"type":"PLANNER_RESPONSE","content":"Done."}
+{"type":"USER_INPUT","content":"another turn"}
+{"type":"PLANNER_RESPONSE","tool_calls":[{"name":"edit_file","args":{"Path":"page.txt","Target":"b","Replacement":"c"}}]}
+{"type":"GENERIC","content":"saved"}
+{"type":"PLANNER_RESPONSE","content":"Done again."}
+`
+	log = strings.Repeat(" ", int(tr.offset)) + log
+	tr.updateFile(strings.NewReader(log), int64(len(log)))
+	for i, wantPartial := range map[int]bool{1: true, 4: false} {
+		summary := tr.msgs[i].TurnFiles
+		if summary == nil || len(summary.Files) != 1 || summary.Partial != wantPartial {
+			t.Fatalf("message %d: expected one file with partial=%v, got %+v", i, wantPartial, summary)
+		}
 	}
 }

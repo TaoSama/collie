@@ -123,6 +123,7 @@ func codexToolDiffs(scope turnFileScope, changes map[string]codexToolFile) []*Tu
 		case "update":
 			inHunk := false
 			for line := range strings.SplitSeq(strings.TrimSuffix(change.Diff, "\n"), "\n") {
+				line = strings.TrimSuffix(line, "\r")
 				inHunk = inHunk || strings.HasPrefix(line, "@@")
 				if inHunk {
 					b.line(f, line)

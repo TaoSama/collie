@@ -3,6 +3,7 @@ package collie
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,22 +29,46 @@ type TurnFile struct {
 	Unknown bool     `json:"unknown,omitempty"`
 }
 
-type turnFileScope struct{ cwd, real string }
+type turnFileScope struct {
+	cwd   string
+	roots []string
+}
 
 func newTurnFileScope(cwd string) turnFileScope {
 	if !filepath.IsAbs(cwd) {
 		return turnFileScope{}
 	}
 	cwd = filepath.Clean(cwd)
-	real, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
-		real = cwd // historical checkout may no longer exist
+	scope := turnFileScope{cwd: cwd, roots: []string{cwd}}
+	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
+		scope.roots = append(scope.roots, real)
 	}
-	return turnFileScope{cwd, real}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return scope
+	}
+	home = filepath.Clean(home)
+	realHome, err := filepath.EvalSymlinks(home)
+	if err != nil || home == realHome {
+		return scope
+	}
+	// Resolve the home prefix independently of the checkout, which may have
+	// been removed since this transcript was written.
+	for _, pair := range [][2]string{{home, realHome}, {realHome, home}} {
+		rel, err := filepath.Rel(pair[0], cwd)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		alias := filepath.Join(pair[1], rel)
+		if !slices.Contains(scope.roots, alias) {
+			scope.roots = append(scope.roots, alias)
+		}
+	}
+	return scope
 }
 
 // Paths are transcript labels only. Never read a file or inspect its contents
-// to reconstruct an earlier edit. Compare both spellings of the workspace.
+// to reconstruct an earlier edit. Compare the known spellings of the workspace.
 func (s turnFileScope) path(path string) string {
 	if len(path) > 1024 || strings.ContainsAny(path, "\x00\r\n") ||
 		strings.HasPrefix(path, "~") || slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
@@ -51,7 +76,7 @@ func (s turnFileScope) path(path string) string {
 	}
 	if filepath.IsAbs(path) {
 		rel := ""
-		for _, root := range []string{s.cwd, s.real} {
+		for _, root := range s.roots {
 			if root != "" && root != filepath.Dir(root) && taskEditWithin(root, path) {
 				rel, _ = filepath.Rel(root, path)
 				break
@@ -160,15 +185,20 @@ func (b *turnPatchBuilder) text(f *TurnFile, prefix, text string) {
 }
 
 type turnEdit struct {
-	Old         string `json:"old_string"`
-	New         string `json:"new_string"`
-	Target      string `json:"TargetContent"`
-	Replacement string `json:"ReplacementContent"`
-	All         bool   `json:"replace_all"`
+	Old                string `json:"old_string"`
+	New                string `json:"new_string"`
+	TargetContent      string `json:"TargetContent"`
+	ReplacementContent string `json:"ReplacementContent"`
+	Target             string `json:"Target"`
+	Replacement        string `json:"Replacement"`
+	All                bool   `json:"replace_all"`
 }
 
 func (b *turnPatchBuilder) edit(f *TurnFile, e turnEdit) {
-	if e.Target != "" || e.Replacement != "" {
+	switch {
+	case e.TargetContent != "" || e.ReplacementContent != "":
+		e.Old, e.New = e.TargetContent, e.ReplacementContent
+	case e.Target != "" || e.Replacement != "":
 		e.Old, e.New = e.Target, e.Replacement
 	}
 	if e.Old == e.New {
@@ -250,27 +280,34 @@ func turnToolFiles(scope turnFileScope, name string, raw json.RawMessage) []*Tur
 		f.Unknown = true // a write may replace existing bytes
 		return b.order
 	}
-	var edit turnEdit
-	if err := json.Unmarshal(raw, &edit); err != nil {
-		return nil
-	}
-	edit.Target, edit.Replacement = arg("TargetContent"), arg("ReplacementContent")
 	var edits []turnEdit
+	var batch json.RawMessage
 	switch name {
 	case "MultiEdit", "multi_replace_file_content":
-		encoded := v["edits"]
-		if encoded == nil {
-			encoded = v["ReplacementChunks"]
+		batch = v["edits"]
+		if batch == nil {
+			batch = v["ReplacementChunks"]
 		}
-		if json.Unmarshal(encoded, &wrapped) == nil {
-			encoded = json.RawMessage(wrapped)
-		}
-		if json.Unmarshal(encoded, &edits) != nil {
-			return nil
-		}
+	case "edit_file":
+		batch = v["Edits"]
 	case "NotebookEdit":
 		f.Unknown = true
-	default:
+		return b.order
+	}
+	if batch != nil {
+		if json.Unmarshal(batch, &wrapped) == nil {
+			batch = json.RawMessage(wrapped)
+		}
+		if json.Unmarshal(batch, &edits) != nil {
+			return nil
+		}
+	} else {
+		var edit turnEdit
+		if json.Unmarshal(raw, &edit) != nil {
+			return nil
+		}
+		edit.TargetContent, edit.ReplacementContent = arg("TargetContent", "Target"), arg("ReplacementContent", "Replacement")
+		edit.Target, edit.Replacement = "", ""
 		edits = []turnEdit{edit}
 	}
 	for _, e := range edits {
@@ -284,13 +321,33 @@ func turnToolFiles(scope turnFileScope, name string, raw json.RawMessage) []*Tur
 
 var turnExitCode = regexp.MustCompile(`(?mi)^(?:(?:process|command) )?(?:exited with code|exit code)[: ]+(-?\d+)\b`)
 
+func agyTurnFailure(name, output string) string {
+	switch name {
+	case "run_command", "command_status":
+		for line := range strings.SplitSeq(output, "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "Command output:") || strings.HasPrefix(line, "Output:") {
+				break
+			}
+			if code := turnExitCode.FindStringSubmatch(line); code != nil {
+				return turnExitSummary(code[1])
+			}
+		}
+	}
+	return ""
+}
+
+func turnExitSummary(code string) string {
+	if code != "0" {
+		return "退出码 " + code
+	}
+	return ""
+}
+
 func turnFailure(output string) string {
 	output = strings.TrimSpace(output)
 	if code := turnExitCode.FindStringSubmatch(output); code != nil {
-		if code[1] != "0" {
-			return "退出码 " + code[1]
-		}
-		return ""
+		return turnExitSummary(code[1])
 	}
 	line, _, _ := strings.Cut(output, "\n")
 	lower := strings.ToLower(line)

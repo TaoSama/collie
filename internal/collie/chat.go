@@ -476,7 +476,7 @@ func (t *transcript) agyLine(line []byte) bool {
 		m := t.pending[0]
 		t.pending = t.pending[1:]
 		output := agyOutput(e.Content)
-		m.finishTurnTool(output, false, turnFailure(output))
+		m.finishTurnTool(output, false, agyTurnFailure(m.Name, output))
 		return true
 	case "ERROR_MESSAGE":
 		if strings.TrimSpace(e.Content) == "" {

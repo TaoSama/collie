@@ -24,8 +24,8 @@ collieApp.register(function* (shared) {
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) => d.dataset.i));
     const pane = el.id === "thread" && shared.find?.(shared.current);
     const worker = (pane ? (0, shared.isWorker)?.(pane.name) : el._historyWorker) && window.collieWorkerTurns;
-    const plan = worker && worker.plan(msgs, el._workerStatus || pane?.status);
-    worker && worker.bind(el, msgs, plan.receipts);
+    const plan = worker ? worker.plan(msgs, el._workerStatus || pane?.status) : null;
+    if (worker) worker.bind(el, msgs, plan.receipts);
     if (!msgs.length) { el.innerHTML = `<div class="thread-empty">${empty}</div>`; el._sig = ""; el._blocks = null; return; }
     // A finished turn (the agent says when) folds what came before its answer,
     // what it said on the way and the tools it ran, into one line with the
@@ -58,7 +58,10 @@ collieApp.register(function* (shared) {
           const key = "turn" + i;
           const body = walk(group.end, false, group.running ? group.current : undefined).join("");
           const runningStep = group.running && group.current !== undefined;
-          const label = group.running ? `已执行 ${group.steps - Number(runningStep)} 个步骤` : group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作";
+          const finishedSteps = group.steps - Number(runningStep);
+          const label = group.running
+            ? (finishedSteps ? `已执行 ${finishedSteps} 个步骤` : "过程说明")
+            : (group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作");
           if (body) {
             html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${label}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
             cut();
@@ -172,7 +175,7 @@ collieApp.register(function* (shared) {
       el.innerHTML = sig;
     }
     el._blocks = blocks; el._last = el.lastElementChild;
-    if (worker) for (const clock of el.querySelectorAll("[data-turn-at]")) worker.tick(clock);
+    if (worker) syncWorkerStep(el.querySelector(".worker-turn-live"), el._workerLive);
     if (rest && !rest.atBottom) {
       (0, shared.restoreSimpleScroll)((0, shared.scroller)(el), rest);
       if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
@@ -196,22 +199,28 @@ collieApp.register(function* (shared) {
     (0, shared.stick)(el, was);
   }
 
+  function syncWorkerStep(step, live) {
+    const clock = step?.querySelector("[data-turn-at]");
+    if (clock) window.collieWorkerTurns.tick(clock);
+    const tail = step?.querySelector("[data-turn-tail]");
+    const text = live?.status === "working" ? live.tail || "" : "";
+    if (tail) {
+      if (tail.textContent !== text) tail.textContent = text;
+      tail.hidden = !text;
+    }
+  }
+
   let lastLive = null;
   function drawLive(l) {
     lastLive = l;
     const box = (0, shared.$)("#live");
     const th = (0, shared.$)("#thread");
     const was = (0, shared.nearBottom)(th);
+    th._workerLive = l;
     th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
     let html = "";
     const step = th.querySelector(".worker-turn-live");
-    const clock = step?.querySelector("[data-turn-at]");
-    if (clock) window.collieWorkerTurns.tick(clock);
-    const tail = step?.querySelector("[data-turn-tail]");
-    if (tail && l.tail) {
-      if (tail.textContent !== l.tail) tail.textContent = l.tail;
-      tail.hidden = false;
-    }
+    syncWorkerStep(step, l);
     if (l.status === "working" && l.tail && !step) {
       html = `<div class="live-working"><span class="dot working"></span><pre>${(0, shared.esc)(l.tail)}</pre><span class="meta"></span></div>`;
     } else if (l.status === "blocked" && l.approval) {

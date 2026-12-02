@@ -75,3 +75,68 @@ test("file list folds excess rows and avoids rendering path labels as markup", (
   assert.match(html, /&lt;7&gt;\.js/);
   assert.doesNotMatch(html, /<7>/);
 });
+
+test("paged turns use the summary until their beginning is loaded", () => {
+  const change = edit("src/a.js", 1, 1);
+  const summaryFile = { path: "src/a.js", added: 1, removed: 1, parts: [{ step: 1, partial: true, lines: ["-old"] }] };
+  const final = { ...answer, turn_files: { files: [summaryFile], partial: true } };
+  const paged = turns.plan([change, final], "idle").receipts.get(1);
+  assert.equal(paged.partial, true);
+  assert.equal(paged.files[0], summaryFile);
+  for (const boundary of [user, answer]) {
+    const full = turns.plan([boundary, change, final], "idle").receipts.get(2);
+    assert.equal(full.partial, undefined);
+    assert.deepEqual(full.files[0].parts[0].lines, change.tool_files[0].lines);
+  }
+});
+
+function threadRenderer(id, worker = false) {
+  const el = { id, _historyWorker: false, querySelector: () => null };
+  const registration = { addEventListener() {} };
+  const shared = {
+    $: () => registration, $$: () => [], find: () => ({ name: "sample" }),
+    isWorker: () => worker, nearBottom: () => true, stick() {},
+    userText: (text) => text, md: (text) => text, esc: (text) => text,
+    prefs: { fold: () => true }, took: () => "1s",
+  };
+  const renderContext = vm.createContext({
+    window: {
+      collieWorkerTurns: { ...turns, bind() {} },
+      collieHighlight: { createHighlighter: () => ({}) },
+    },
+    collieApp: { register(init) {
+      const generator = init(shared);
+      el.draw = generator.next().value.drawThread;
+      generator.next();
+    } },
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-pane-thread-render.js", import.meta.url), "utf8"), renderContext);
+  return el;
+}
+
+test("ordinary pane and read-only external conversations render the legacy blocks", () => {
+  for (const id of ["thread", "x-thread"]) {
+    const el = threadRenderer(id);
+    el.draw([user, { kind: "tool", name: "Read", input: "sample.txt", output: "read this" }, answer], el);
+    assert.equal(el._blocks.length, 3);
+    assert.match(el._blocks[0], /msg user.*Start/);
+    assert.match(el._blocks[1], /class="turn".*已工作 1s.*<pre>read this<\/pre>/s);
+    assert.match(el._blocks[2], /msg assistant.*Done/);
+    assert.doesNotMatch(el.innerHTML, /worker-turn/);
+  }
+});
+
+test("first running tool keeps its explanation and restores the cached tail on redraw", () => {
+  const el = threadRenderer("thread", true);
+  el._workerStatus = "working";
+  el._workerLive = { status: "working", tail: "live command output" };
+  const tail = { hidden: true, textContent: "" };
+  el.querySelector = (selector) => selector === ".worker-turn-live"
+    ? { querySelector: (child) => child === "[data-turn-tail]" ? tail : null }
+    : null;
+  el.draw([user, { kind: "assistant", text: "Checking the file." }, { kind: "tool", name: "Read" }], el);
+  assert.match(el.innerHTML, /过程说明/);
+  assert.doesNotMatch(el.innerHTML, /已执行 0 个步骤/);
+  assert.equal(tail.textContent, "live command output");
+  assert.equal(tail.hidden, false);
+});

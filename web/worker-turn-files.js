@@ -57,8 +57,10 @@
       const foldEnd = ask && i > start && msgs[i - 1].kind === "assistant" ? i - 1 : end;
       const turn = collect(msgs, start, foldEnd);
       if (foldEnd > start) turns.set(start, { ...turn, ms: m.turn_ms });
-      const files = m.turn_files?.files || turn.files;
-      if (files.length) receipts.set(ask && foldEnd < i ? i - 1 : i, { files, partial: m.turn_files?.partial });
+      // A visible user message or preceding turn marker brings the whole turn into view.
+      const summary = start === 0 ? m.turn_files : null;
+      const files = summary?.files || turn.files;
+      if (files.length) receipts.set(ask && foldEnd < i ? i - 1 : i, { files, partial: summary?.partial });
       start = i + 1;
     }
     if (status === "working") {

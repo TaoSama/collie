@@ -105,13 +105,14 @@ collieApp.register(function* (shared) {
     th.classList.remove("asking");
     (0, shared.$)("#live").hidden = true;
     (0, shared.$)("#live").innerHTML = "";
+    th._workerLive = null;
     th._sig = ""; th._msgs = null; th._blocks = null; th._restore = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     const th = (0, shared.$)("#thread"), key = "p:" + id;
     resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
-    th._workerStatus = th._drawnWorkerStatus = null;
+    th._workerStatus = th._drawnWorkerStatus = th._workerLive = null;
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
     const showPane = (msgs) => { keepThread(key, msgs); (0, shared.drawThread)(withSending(key, msgs)); };
     const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat")) }), ({ listen, ready, retrying }) => {
