@@ -183,7 +183,7 @@ collieApp.register(function* (shared) {
       (0, shared.syncPick)(form.auto_archive_hours);
     });
     renderAliasList().then(() => {
-      if (form.isConnected && document.activeElement === form.querySelector("#leader-mode-switch")) shared.focusLeaderSettings();
+      if (form.isConnected && document.activeElement?.id === "leader-mode-switch") shared.focusLeaderSettings();
     }, (err) => (0, shared.toast)(err.message, "attn"));
   }
   function bindAgentSettings(form, who, { loading, onError, prepareKind, selectionChanged } = {}) {
@@ -285,7 +285,7 @@ collieApp.register(function* (shared) {
 
   function settingsHTML(r) {
     const s = r.settings;
-    return `<form class="settings" id="settings-form">
+    return `<div class="settings"><form class="settings" id="settings-form">
       <section class="card set-sec">
         <header><h4>${(0, shared.ico)("bot")}Collie 自己</h4><p>只负责理解、分派和回复，轻量快速的模型就够。它在 <code>${(0, shared.esc)((0, shared.tilde)(r.router_dir))}</code> 里工作：ROUTER.md 是操作手册，memory/ 是长期记忆。</p></header>
         <div class="set-grid four">
@@ -340,8 +340,7 @@ collieApp.register(function* (shared) {
       </section>
 
       <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
-      ${shared.leaderSettingsHTML(r.leader_mode)}
-    </form>`;
+    </form>${shared.leaderSettingsHTML(r.leader_mode)}</div>`;
   }
 
   document.addEventListener("error", (e) => {

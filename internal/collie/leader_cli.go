@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"crypto/subtle"
 	"database/sql"
 	"encoding/json"
@@ -14,7 +15,6 @@ import (
 const (
 	leaderCapabilityEnv = "COLLIE_LEADER_CAPABILITY"
 	leaderReviewWindow  = 240 * time.Minute
-	leaderTreeLimit     = 6
 )
 
 type leaderRequest struct {
@@ -223,8 +223,9 @@ func (s *Server) spawnLeaderChild(w http.ResponseWriter, r *http.Request, actor 
 	if sp.replayLeaderOpLocked(w, op) {
 		return
 	}
-	if sp.leaderSizeLocked(current.ID) >= leaderTreeLimit {
-		leaderHTTPError(w, http.StatusTooManyRequests, "此任务已达到 6 个在途会话")
+	limit := cmp.Or(current.MaxChildren, leaderDefaultMaxChildren)
+	if sp.leaderSizeLocked(current.ID) >= limit {
+		leaderHTTPError(w, http.StatusTooManyRequests, fmt.Sprintf("此任务已达到 %d 个在途会话", limit))
 		return
 	}
 	if run.Label != "" {

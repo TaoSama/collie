@@ -74,10 +74,10 @@ func TestLeaderSettingsAndChatIsolation(t *testing.T) {
 	if got := len(sp.st.Triggers); got != 0 {
 		t.Fatalf("sent disabled command to Router: %d triggers", got)
 	}
-	post("leader-mode", leaderSettings{Enabled: true}, http.StatusOK)
-	post("leader-mode", leaderSettings{}, http.StatusConflict)
+	post("leader-mode", map[string]bool{"experimental_leader_mode": true}, http.StatusOK)
+	post("leader-mode", map[string]bool{"experimental_leader_mode": false}, http.StatusConflict)
 	book, err := loadLeaderBook(db)
-	if err != nil || book.settings != (leaderSettings{Enabled: true, Version: 1}) {
+	if err != nil || book.settings != (leaderSettings{Enabled: true, MaxChildren: 6, Version: 1}) {
 		t.Fatalf("stored config = %+v, %v", book.settings, err)
 	}
 	sp.leaders = book

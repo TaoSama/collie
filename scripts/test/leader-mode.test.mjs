@@ -37,18 +37,79 @@ test("Leader history stays out of the active task group and keeps aggregate coun
   assert.doesNotMatch(history, /active goal|child row/);
 });
 
-test("Leader settings give runnable syntax and share public machine examples", () => {
-  const source = readWeb("app-automation-views.js");
-  const start = source.indexOf("  function leaderSettingsHTML(");
-  const end = source.indexOf("  function focusLeaderSettings(", start);
-  assert.ok(start >= 0 && end > start);
-  const render = vm.runInNewContext(source.slice(start, end) + "\nleaderSettingsHTML", { shared: { ico: () => "" } });
-  const html = render({ experimental_leader_mode: false });
+function settingsFixture(shared = {}) {
+  let module;
+  const events = {};
+  vm.runInNewContext(readWeb("app-automation-views.js"), {
+    collieApp: { register: (fn) => { module = fn; } },
+    document: { addEventListener(type, handler) { events[type] = handler; } },
+  });
+  const views = module({ ico: () => "", ...shared });
+  const exports = views.next().value;
+  views.next();
+  return { render: exports.leaderSettingsHTML, events };
+}
+
+test("Leader settings give runnable syntax and reveal the current concurrency limit when enabled", () => {
+  const { render } = settingsFixture();
+  const html = render();
   assert.match(html, /role="switch"[\s\S]+aria-checked="false"/);
+  assert.match(html, /id="leader-limit-row" hidden/);
   assert.match(html, /<code>\/goal 任务<\/code>/);
   assert.match(html, /<code>\/goal alias 任务<\/code>/);
   assert.match(html, /<code>\/goal ccx 去 macbook 执行发布验收<\/code>/);
   assert.doesNotMatch(html, /\[alias\]|不要|无需/);
+  const enabled = render({ experimental_leader_mode: true, experimental_leader_max_children: 10 });
+  assert.doesNotMatch(enabled, /id="leader-limit-row" hidden/);
+  assert.match(enabled, /单任务并发上限/);
+  assert.match(enabled, /type="number" min="1" max="20" step="1"[\s\S]+value="10"/);
+  assert.match(render({ experimental_leader_mode: true }), /value="6"/);
+});
+
+test("Leader limit saves independently, keeps the revision and restores invalid edits", async () => {
+  const calls = [], toasts = [], autoData = { settings: {} };
+  const { events } = settingsFixture({
+    autoData, invalidateSuperSettings() {},
+    api: async (path, { body }) => {
+      calls.push([path, { ...body }]);
+      return { ...body, version: body.version + 1 };
+    },
+    toast: (...args) => toasts.push(args),
+  });
+  const row = { hidden: true };
+  const section = {
+    querySelector: (selector) => ({ "#leader-mode-switch": button, "#leader-max-children": input, "#leader-limit-row": row })[selector],
+    classList: { remove() {} },
+  };
+  let checked = "false";
+  const button = {
+    id: "leader-mode-switch", dataset: { version: "3" },
+    closest: (selector) => selector === "section" ? section : button,
+    getAttribute: () => checked, setAttribute: (_name, value) => { checked = value; },
+  };
+  const input = {
+    id: "leader-max-children", defaultValue: "6", value: "6", closest: () => section,
+    get valueAsNumber() { return this.value === "" ? NaN : Number(this.value); },
+  };
+  await events.click({ target: button });
+  assert.equal(row.hidden, false);
+  input.value = "2";
+  await events.change({ target: input });
+  assert.deepEqual(calls[1], ["/api/super/leader-mode", {
+    experimental_leader_mode: true, experimental_leader_max_children: 2, version: 4,
+  }]);
+  assert.equal(autoData.settings.leader_mode.version, 5);
+  assert.deepEqual(toasts.at(-1), ["单任务并发上限已保存"]);
+  for (const invalid of ["0", "21", "3.5", ""]) {
+    input.value = invalid;
+    await events.change({ target: input });
+    assert.equal(input.value, "2");
+    assert.deepEqual(toasts.at(-1), ["单任务并发上限须为 1 至 20 的整数", "attn"]);
+  }
+  assert.equal(calls.length, 2);
+  await events.click({ target: button });
+  assert.equal(row.hidden, true);
+  assert.equal(calls[2][1].experimental_leader_max_children, 2);
 });
 
 test("Leader sidebar tree leaves row actions and the toggle inside the parent row", () => {

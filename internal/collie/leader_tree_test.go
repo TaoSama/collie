@@ -76,8 +76,8 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	codes := make(chan int, leaderTreeLimit+1)
-	for i := range leaderTreeLimit + 1 {
+	codes := make(chan int, leaderDefaultMaxChildren+1)
+	for i := range leaderDefaultMaxChildren + 1 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -91,7 +91,7 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 	for c := range codes {
 		counts[c]++
 	}
-	if counts[202] != leaderTreeLimit || counts[429] != 1 {
+	if counts[202] != leaderDefaultMaxChildren || counts[429] != 1 {
 		t.Fatalf("concurrent quota: %v", counts)
 	}
 	request := map[string]string{"parent": root.ID, "task": "child task", "request_id": "0"}
@@ -112,7 +112,7 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 		}
 	}
 	expect(root, "spawn", map[string]string{"parent": root.ID, "task": "replacement"}, 202)
-	if sp.leaderSizeLocked(root.ID) != leaderTreeLimit || sp.leaderChildCountsLocked()[root.ID] != (leaderChildCounts{Total: 7, Completed: 1}) {
+	if sp.leaderSizeLocked(root.ID) != leaderDefaultMaxChildren || sp.leaderChildCountsLocked()[root.ID] != (leaderChildCounts{Total: 7, Completed: 1}) {
 		t.Fatal("completed child did not release capacity while remaining in history")
 	}
 }

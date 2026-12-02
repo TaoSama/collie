@@ -117,6 +117,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .leader-task-list .tp-name { overflow-wrap: anywhere; }
 .leader-task-list .tp-st { flex: none; }
 .leader-set-switch { display: flex; gap: 12px; align-items: center; justify-content: space-between; font-weight: var(--fw-medium); }
+#leader-limit-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; align-items: center; }
 #leader-syntax p { margin: 4px 0 0; }
 #leader-mode-settings.leader-settings-target { border-color: var(--accent); box-shadow: 0 0 0 2px var(--sel-ring); }
 #auto-body:has(#leader-mode-settings) { padding-bottom: max(14px, env(safe-area-inset-bottom)); }

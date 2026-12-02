@@ -31,7 +31,11 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 	if !s.humanLeaderAction(w, r) {
 		return
 	}
-	var b leaderSettings
+	var b struct {
+		Enabled     bool            `json:"experimental_leader_mode"`
+		MaxChildren json.RawMessage `json:"experimental_leader_max_children"`
+		Version     int64           `json:"version"`
+	}
 	if !decode(w, r, &b) {
 		return
 	}
@@ -42,8 +46,18 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "Leader 模式设置已更新，请重试", "leader_mode": sp.leaders.settings})
 		return
 	}
-	b.Version++
-	data, err := json.Marshal(b)
+	next := leaderSettings{Enabled: b.Enabled, Version: b.Version + 1, MaxChildren: sp.leaders.settings.MaxChildren}
+	if b.MaxChildren != nil {
+		// Decode into a fresh zero value so null fails the same range check as 0.
+		var limit int
+		if json.Unmarshal(b.MaxChildren, &limit) != nil || limit < leaderMinChildren || limit > leaderMaxChildren {
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]string{"error": fmt.Sprintf("单任务并发上限须为 %d 至 %d 的整数", leaderMinChildren, leaderMaxChildren)})
+			return
+		}
+		next.MaxChildren = limit
+	}
+	next.MaxChildren = cmp.Or(next.MaxChildren, leaderDefaultMaxChildren)
+	data, err := json.Marshal(next)
 	if err == nil {
 		_, err = sp.db.Exec(`INSERT INTO kv VALUES ('experimental_leader_mode',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, string(data))
 	}
@@ -51,9 +65,9 @@ func (s *Server) saveLeaderSetting(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	sp.leaders.settings = b
+	sp.leaders.settings = next
 	sp.notifySubscribersLocked()
-	writeJSON(w, http.StatusOK, b)
+	writeJSON(w, http.StatusOK, next)
 }
 
 func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine, re, clientID, primitive, body string) {
@@ -99,6 +113,7 @@ func (s *Server) leaderSay(w http.ResponseWriter, r *http.Request, text, machine
 	default:
 		run.ID = randomToken()[:24]
 		run.RootID, run.Role, run.Deadline = run.ID, "leader", now.Add(leaderReviewWindow)
+		run.MaxChildren = config.MaxChildren
 		run.Name, run.Card, run.State, run.Created = "leader-"+run.ID, card.ID, "creating", now
 		card.Ref, card.Tone = run.ID, "leader"
 		card.Text = run.Title

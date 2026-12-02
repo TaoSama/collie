@@ -11,14 +11,21 @@ collieApp.register(function* (shared) {
   };
 
   let guideDraft = "";
+  const leaderLimit = { min: 1, max: 20, default: 6 };
 
   function leaderSettingsHTML(settings = {}) {
+    const enabled = settings.experimental_leader_mode === true;
     return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
       <header><h4 id="leader-settings-title">${shared.ico("settings-2")}实验性功能</h4></header>
       <div class="leader-set-switch"><span id="leader-switch-label">Leader 模式</span>
         <button type="button" id="leader-mode-switch" class="switch" role="switch"
-          aria-checked="${settings.experimental_leader_mode === true}" data-version="${Number(settings.version) || 0}"
-          aria-labelledby="leader-switch-label" aria-describedby="leader-syntax"></button></div>
+          aria-checked="${enabled}" data-version="${Number(settings.version) || 0}"
+          aria-labelledby="leader-switch-label" aria-describedby="leader-syntax" aria-controls="leader-limit-row"></button></div>
+      <div id="leader-limit-row" ${enabled ? "" : "hidden"}>
+        <label for="leader-max-children"><span id="leader-limit-label">单任务并发上限</span><small id="leader-limit-help">单个 Leader 同时运行的子会话数量，默认 ${leaderLimit.default}。新任务使用保存后的上限。</small></label>
+        <input id="leader-max-children" type="number" min="${leaderLimit.min}" max="${leaderLimit.max}" step="1" inputmode="numeric"
+          value="${Number(settings.experimental_leader_max_children) || leaderLimit.default}" aria-labelledby="leader-limit-label" aria-describedby="leader-limit-help">
+      </div>
       <div id="leader-syntax">
         <p><code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code></p>
         <p>可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。</p>
@@ -38,19 +45,32 @@ collieApp.register(function* (shared) {
     section.querySelector("button").focus({ preventScroll: true });
   }
 
-  async function saveSetting(button) {
+  async function saveSetting(section, toggling) {
+    const button = section.querySelector("#leader-mode-switch"), limit = section.querySelector("#leader-max-children");
     if (button.disabled) return;
+    const enabled = button.getAttribute("aria-checked") === "true";
+    const value = toggling ? Number(limit.defaultValue) : limit.valueAsNumber;
+    if (!toggling && (!Number.isInteger(value) || value < leaderLimit.min || value > leaderLimit.max)) {
+      shared.toast(`单任务并发上限须为 ${leaderLimit.min} 至 ${leaderLimit.max} 的整数`, "attn");
+      limit.value = limit.defaultValue;
+      return;
+    }
+    if (!toggling && value === Number(limit.defaultValue)) return;
     button.disabled = true;
+    limit.readOnly = true;
     try {
       const data = await shared.api("/api/super/leader-mode", { body: {
-        experimental_leader_mode: button.getAttribute("aria-checked") !== "true",
+        experimental_leader_mode: toggling ? !enabled : enabled, experimental_leader_max_children: value,
         version: Number(button.dataset.version),
       } });
+      shared.invalidateSuperSettings();
       shared.autoData.settings.leader_mode = data;
       button.setAttribute("aria-checked", String(data.experimental_leader_mode));
       button.dataset.version = data.version;
-      button.closest("section").classList.remove("leader-settings-target");
-      shared.toast(data.experimental_leader_mode ? "Leader 模式已开启" : "Leader 模式已关闭");
+      limit.value = limit.defaultValue = String(data.experimental_leader_max_children ?? value);
+      section.querySelector("#leader-limit-row").hidden = !data.experimental_leader_mode;
+      section.classList.remove("leader-settings-target");
+      shared.toast(toggling ? (data.experimental_leader_mode ? "Leader 模式已开启" : "Leader 模式已关闭") : "单任务并发上限已保存");
       if (guideDraft && data.experimental_leader_mode) {
         const input = shared.$("#super-input");
         if (!input.value.trim()) {
@@ -60,10 +80,12 @@ collieApp.register(function* (shared) {
         guideDraft = "";
       }
     } catch (err) {
+      limit.value = limit.defaultValue;
       shared.toast(err.message, "attn");
-      if (err.status === 409) shared.loadAuto();
+      if (err.status === 409) { shared.invalidateSuperSettings(); shared.loadAuto(); }
     } finally {
       button.disabled = false;
+      limit.readOnly = false;
     }
   }
 
@@ -71,7 +93,7 @@ collieApp.register(function* (shared) {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.id === "leader-mode-switch") {
-      await saveSetting(button);
+      await saveSetting(button.closest("section"), true);
     } else if (button.dataset.leaderGuide) {
       const entry = shared.chatEntries().find((entry) => entry.id === button.dataset.leaderGuide);
       if (!entry) return;
@@ -80,6 +102,12 @@ collieApp.register(function* (shared) {
       shared.store.set("autoTab", shared.autoTab = "settings");
       if (shared.view === "auto") shared.openAuto();
     }
+  });
+  document.addEventListener("change", (event) => {
+    if (event.target.id === "leader-max-children") return saveSetting(event.target.closest("section"), false);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && event.target.id === "leader-max-children") event.target.blur();
   });
 
   function openWorkbenchInbox(restore) {

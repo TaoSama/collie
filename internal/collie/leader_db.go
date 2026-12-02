@@ -1,10 +1,17 @@
 package collie
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"time"
+)
+
+const (
+	leaderDefaultMaxChildren = 6
+	leaderMinChildren        = 1
+	leaderMaxChildren        = 20
 )
 
 const leaderSchema = `
@@ -18,8 +25,9 @@ CREATE INDEX IF NOT EXISTS leader_ops_waiting ON leader_ops(json_extract(data,'$
 `
 
 type leaderSettings struct {
-	Enabled bool  `json:"experimental_leader_mode"`
-	Version int64 `json:"version"`
+	Enabled     bool  `json:"experimental_leader_mode"`
+	MaxChildren int   `json:"experimental_leader_max_children"`
+	Version     int64 `json:"version"`
 }
 
 type leaderOp struct {
@@ -36,6 +44,7 @@ type leaderOp struct {
 
 type leaderRun struct {
 	RootID         string    `json:"root_run_id"`
+	MaxChildren    int       `json:"max_children,omitempty"`
 	Parent         string    `json:"parent_instance,omitempty"`
 	Role           string    `json:"role"`
 	Label          string    `json:"label,omitempty"`
@@ -98,6 +107,7 @@ func loadLeaderBook(db *sql.DB) (leaderBook, error) {
 	default:
 		return b, err
 	}
+	b.settings.MaxChildren = cmp.Or(b.settings.MaxChildren, leaderDefaultMaxChildren)
 	err := loadRows(db, `SELECT data FROM leader_runs`, func(run *leaderRun) {
 		if run.RootID == "" {
 			run.RootID, run.Role, run.Deadline = run.ID, "leader", run.Created.Add(leaderReviewWindow)
