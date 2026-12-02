@@ -166,7 +166,7 @@ test("inbox pinned shows both read and unread chats in the active channel", () =
   const html = ext.inboxHTML(data, "", null, "larkx", "pinned");
   assert.match(html, /data-inbox-sub="pinned" aria-current="true".*inbox-nav-n">2</);
   const filters = [...html.matchAll(/data-inbox-sub="([^"]*)"/g)].map((m) => m[1]);
-  assert.deepEqual(filters, ["", "pinned", "unread", "dm", "at", "group"]);
+  assert.deepEqual(filters, ["", "pinned", "unread", "dm", "at", "group", "doc"]);
 });
 
 test("bulk read sits next to search and is enabled only for unread search results", () => {

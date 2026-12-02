@@ -19,6 +19,7 @@ import deps  # noqa: E402
 import peer  # noqa: E402
 
 ID = "larkx"
+DOC_METHOD = "connector.inbox.lark_doc"
 PROTOCOL = 1
 RESTORE_WAITS = (2, 5, 15)  # seconds between tries when Feishu can't be reached, then RESTORE_RETRY
 RESTORE_RETRY = 60
@@ -43,6 +44,7 @@ class Extension:
         self.data = ""
         self.region = "feishu"
         self.backend = None
+        self.documents = None
         self.lark = None  # the lark module, once loaded
         self.loading = "正在准备运行环境（第一次要装依赖，约一分钟）"
         self.account = ""
@@ -85,6 +87,11 @@ class Extension:
             return {}
         if method == "channel.working":
             return self.working(params)
+        if method == DOC_METHOD:
+            backend = self._backend()
+            if self.documents is None:
+                raise peer.Error("not_ready", "文档评论正在初始化")
+            return self.documents.action(backend, params)
         if method == "connector.inbox.recent":
             started = time.monotonic()
             result = self._backend().inbox_recent(params.get("chat_id") or "", params.get("before") or "")
@@ -129,6 +136,7 @@ class Extension:
         self.data = ext.get("data_dir") or os.environ.get("COLLIE_EXTENSION_DATA", ".")
         cfg = p.get("config") or {}
         self.region = cfg.get("region") or "feishu"
+        self.doc_config = {key: cfg.get(key) for key in ("doc_read_back", "doc_app_id", "doc_app_secret")}
         self.self_mention = cfg.get("self_mention", True) is not False
         self.group_topics = cfg.get("group_topics", True) is not False
         self.sent = self._read_sent()
@@ -197,6 +205,8 @@ class Extension:
         self.stop.set()
         if self.backend is not None:
             self.backend.logout()
+        if self.documents is not None:
+            self.documents.oauth.clear()
         with self.mu:
             self.account, self.link, self.expired = "", "", ""
             self.starting, self.restoring = False, False
@@ -278,7 +288,7 @@ class Extension:
 
     def _write_json_locked(self, path, data):
         tmp = path + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             json.dump(data, f, ensure_ascii=False)
             f.flush()
             os.fsync(f.fileno())
@@ -359,6 +369,9 @@ class Extension:
         mid = m.get("id") or ""
         if not mid:
             return False
+        source = (m.get("doc") or {}).get("source") or {}
+        if source.get("account"):
+            mid = source["account"] + ":" + mid
         with self.mu:
             was_empty = not self.pending
             prev = self.pending.get(mid)
@@ -481,6 +494,9 @@ class Extension:
         path = os.environ.get("COLLIE_LARKX_DEPS") or deps.ensure(os.path.join(PKG, "requirements.txt"), self.data)
         sys.path.insert(1, path)
         import lark
+        from doc_inbox import DocumentInbox
+
+        self.documents = DocumentInbox(self, self.doc_config)
 
         self.lark = lark
         U = lark.load_upstream(PKG, self.data, self.region)
@@ -521,7 +537,16 @@ class Extension:
 
     def _listen(self, stop):
         try:
-            self.backend.listen(lambda m: self._received(m, stop), self._link, stop)
+            backend = self.backend
+
+            def linked(state, why=""):
+                if stop.is_set():
+                    return
+                self._link(state, why)
+                if state == "up" and hasattr(backend, "doc_feed"):
+                    threading.Thread(target=self.documents.reconcile, args=(backend, stop), daemon=True).start()
+
+            backend.listen(lambda m: self._received(m, stop), linked, stop)
         except Exception as e:
             log.error("listening stopped: %s", e)
             self._link("down")
@@ -535,6 +560,8 @@ class Extension:
         self.changed()
 
     def _received(self, m, stop=None):
+        if stop is not None and stop.is_set():
+            return False
         with self.mu:
             queued = bool(self.pending)
         if queued:

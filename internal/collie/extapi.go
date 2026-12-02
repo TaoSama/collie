@@ -62,6 +62,8 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("GET /api/inbox/search", s.inboxSearch)
 	api("GET /api/inbox/conv", s.inboxConv)
 	api("GET /api/inbox/lark-thread", s.inboxLarkThread)
+	api("POST /api/inbox/lark-doc", s.inboxLarkDoc)
+	api("GET /api/inbox/lark-doc-auth", s.inboxLarkDocAuth)
 	api("POST /api/inbox/lark-action", s.inboxLarkAction)
 	api("GET /api/inbox/media", s.inboxMedia)
 	api("POST /api/inbox/action", s.inboxAction)
@@ -357,6 +359,9 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	iconURLs := map[string]string{}
 	readBack := map[string]bool{} // extensions that mark what you read here read in the app too
 	for _, c := range convs {
+		if c.DocAlias != "" || !s.ext.showLarkDoc(c) {
+			continue
+		}
 		v := s.convView(c)
 		v.ReadTopics = nil // comment positions are scoped to an opened conversation
 		if m := s.ext.manifest(c.Ext); m != nil {
@@ -417,6 +422,10 @@ func (s *Server) inboxConv(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.ext.store.conv(id)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "no conversation " + id})
+		return
+	}
+	if c.Kind == "doc" && c.Ext == larkxID {
+		s.inboxLarkDocDetail(w, r, c)
 		return
 	}
 	if r.URL.Query().Get("preview") == "1" {
@@ -511,6 +520,10 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
+	if current, ok := s.ext.store.conv(body.ID); ok && current.Kind == "doc" {
+		docError(w, http.StatusBadRequest, "文档评论请在文档详情中操作", "")
+		return
+	}
 	// Ingestion and the delivery journal take the same lock before reading
 	// the conversation, so they see either side of a committed change.
 	s.sup.mu.Lock()
@@ -568,6 +581,7 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 func (s *Server) convView(c InboxConv) convView {
 	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
 	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
+	v.Doc = nil // source token and account stay on the hub and connector
 	if c.Ext == larkBotID {
 		v.BotAgent = s.ext.larkBotRoute(c, s.ext.setting(larkBotID)).profile.Enabled
 	}

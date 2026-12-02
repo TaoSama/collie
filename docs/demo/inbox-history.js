@@ -69,6 +69,9 @@
 
   function patchDetail(detail, html, preserve) {
     const next = parse(html), stage = detail.querySelector(".conv-stage"), nextStage = next.querySelector(".conv-stage");
+    const documentCard = detail.querySelector(".doc-card");
+    if (preserve && window.collieInboxDocs?.patch(documentCard, next.querySelector(".doc-card"))) return;
+    documentCard?._docObserver?.disconnect();
     const list = stage?.querySelector(".conv-msgs"), nextList = nextStage?.querySelector(".conv-msgs");
     if (!preserve || !list || !nextList || list.className !== nextList.className ||
         list.getAttribute("aria-label") !== nextList.getAttribute("aria-label")) {

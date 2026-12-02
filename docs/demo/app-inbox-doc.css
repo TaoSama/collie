@@ -1,0 +1,53 @@
+.doc-card { min-width: 0; }
+.doc-card .conv-head .btn { flex: none; margin-inline-start: auto; gap: 6px; }
+.doc-card .conv-head .btn svg { width: 14px; height: 14px; }
+.doc-threadbar { display: flex; align-items: center; min-width: 0; border-bottom: var(--bw) solid var(--line); }
+.doc-threads { display: flex; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; padding: 10px 16px; }
+.doc-threads button { flex: none; }
+.doc-threads .inbox-chip.on { color: var(--info); background: color-mix(in srgb, var(--info) 11%, var(--bg)); }
+.doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin-inline-end: 14px; flex: none; font-size: var(--fs-tiny); }
+.doc-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px clamp(14px, 3vw, 34px); }
+.doc-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.doc-title h2 { font-size: var(--fs-lead); margin: 0; overflow-wrap: anywhere; }
+.doc-title .pill { flex: none; }
+.doc-resolve { margin-inline-start: auto; }
+.doc-quote { background: var(--bg-2); border: var(--bw) solid var(--line); border-left: 3px solid var(--info); padding: 10px 13px; border-radius: calc(8px * var(--round)); }
+.doc-quote-meta { display: flex; align-items: center; gap: 6px; color: var(--t-secondary); font-size: var(--fs-small); }
+.doc-quote-meta svg { width: 14px; height: 14px; color: var(--info); flex: none; }
+.doc-quote-meta :is(span, a) { margin-inline-start: auto; }
+.doc-quote-meta span { color: var(--t-meta); }
+.doc-quote blockquote { margin: 6px 0 0; font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.doc-messages { list-style: none; padding: 0; margin: 15px 0 0; }
+.doc-message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; padding: 0 0 10px; }
+.doc-reply { margin-left: 14px; border-left: var(--bw) solid var(--line); padding-left: 18px; }
+.doc-person { display: grid; place-items: center; border-radius: 50%; width: 30px; height: 30px; background: var(--bg-3); color: var(--t-secondary); }
+.doc-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: var(--t-meta); font-size: var(--fs-small); }
+.doc-message-meta b { color: var(--fg); }
+.doc-message-meta strong { color: var(--attn); }
+.doc-message p { margin: 3px 0 4px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.doc-controls { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.doc-context { font-size: var(--fs-small); color: var(--t-secondary); }
+.doc-context summary { cursor: pointer; }
+.doc-context p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.doc-status { margin: 0 0 8px; color: var(--t-secondary); font-size: var(--fs-meta); }
+.doc-editor { border-radius: calc(12px * var(--round)); box-shadow: none; }
+.doc-editor textarea { display: block; width: 100%; min-height: 44px; padding: 10px 12px; resize: none; border: 0; font: var(--fs-meta)/var(--lh-ui) var(--sans); color: var(--fg); background: transparent; }
+.doc-editor .conv-draft-text { min-height: 78px; resize: vertical; }
+.doc-editor textarea:focus { outline: none; box-shadow: none; }
+.doc-editor:focus-within { outline: var(--bw) solid var(--fg-4); }
+.doc-review { width: min(480px, calc(100vw - 24px)); max-height: calc(var(--vh) - 32px); padding: 18px; background: var(--bg); color: var(--fg); border: var(--bw) solid var(--line); border-radius: calc(12px * var(--round)); box-shadow: var(--shadow-lg); }
+.doc-review::backdrop { background: var(--scrim); }
+.doc-review h3 { margin: 0; }
+.doc-review blockquote { padding: 10px 13px; margin: 0 0 14px; max-height: 38vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--bg-2); border-radius: calc(8px * var(--round)); }
+.doc-review blockquote:empty { display: none; }
+.doc-review-parts { display: grid; gap: 8px; margin: 0 0 12px; padding: 8px; border: var(--bw) solid var(--line); }
+.doc-review-parts label { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 3px 8px; }
+.doc-review-parts span { grid-column: 2; color: var(--t-secondary); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .doc-threads { padding: 8px 12px; }
+  .doc-card select.doc-thread-filter { margin-inline-end: 8px; }
+  .doc-scroll { padding-top: 12px; }
+  .doc-card .conv-head .btn { padding: 0 5px; font-size: var(--fs-tiny); }
+  .doc-card .conv-dock { max-height: calc(var(--vh) * .59); overflow: auto; }
+}

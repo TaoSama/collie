@@ -1,6 +1,7 @@
 """Feishu sign-in, message normalization and sending through LarkAgentX."""
 import base64
 import collections
+import doc_feed
 import importlib
 import json
 import logging
@@ -38,8 +39,6 @@ CARD_HISTORY_VERSION = "7.20.0"
 SIGNED_OUT_RECHECK = 2  # seconds before asking Feishu again whether a session is really gone
 REQUEST_FRESH = 600  # seconds: an older message is history to Collie, never a request
 WORKING_REACTION = "OnIt"  # the reaction a request gets when Collie takes it: 「在做了」
-DOC_FEED_NEWS = (1, 2, 5)  # PushDocFeedRequest.Status NEW, UPDATE, CREATE
-DOC_KINDS = {1: "在文档里@了你", 2: "评论了文档", 3: "回复了评论"}  # DocMessage.Type MENTION, COMMENT, REPLY
 DOC_CHAT = "doc:"  # a document's comments are a chat of their own
 MEDIA_MOST = 20 << 20
 CHAT_TOPICS = 3  # Chat.ChatMode THREAD_V2: a topic group, whose unread count is new topics
@@ -225,7 +224,7 @@ class Feishu:
         self.qr = None
         self.qr_status = QR_WAITING
         self.recent = collections.OrderedDict()  # message id -> (topic root id, text)
-        self.pending_docs = set()  # comments being handed to the hub
+        self.doc_feed = doc_feed.DocFeed(self)
         self.own_cids = collections.OrderedDict()  # what this adapter sent: its echo is not news
         self._mu = threading.Lock()
         self._emoji_lock = threading.Lock()
@@ -316,41 +315,7 @@ class Feishu:
         self._pushes.stop()
 
     def _deliver_doc_comments(self, payload, on_message):
-        """Hands new document comments, replies and mentions to the hub."""
-        from protobuf_to_dict import protobuf_to_dict
-
-        L = self.U.L
-        req = L.docs.PushDocFeedRequest.FromString(payload)
-        if req.status not in DOC_FEED_NEWS:
-            return
-        feed = req.docFeed
-        for dm in sorted(req.docMessages.values(), key=lambda d: d.createTime):
-            what = DOC_KINDS.get(dm.type)
-            mid = DOC_CHAT + dm.id
-            if not what or not dm.id:
-                continue
-            with self._mu:
-                if mid in self.recent or mid in self.pending_docs:
-                    continue
-                self.pending_docs.add(mid)
-            try:
-                body = (richtext.to_text(L, protobuf_to_dict(dm.richText)) if dm.HasField("richText") else "") or dm.content
-                sender = str(dm.fromId)
-                # The text opens with who did what, so a comment never starts with the trigger word:
-                # nothing here asks for an answer that could not be sent.
-                m = {"id": mid, "chat_id": DOC_CHAT + (feed.id or dm.docFeedId), "chat": feed.title or "云文档",
-                     "chat_kind": "doc", "sender": sender, "owner": bool(self.me) and sender == self.me,
-                     "sender_name": self.user_name(sender, ""), "thread": feed.id or dm.docFeedId,
-                     "text": "（%s%s）\n%s" % (what, "：" + feed.url if feed.url else "", body.strip())}
-                if dm.createTime:
-                    at = dm.createTime / (1000 if dm.createTime > 10 ** 12 else 1)
-                    m["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(at))
-                # Feed updates repeat earlier comments. Only remember those the hub accepted.
-                if on_message(m) is not False:
-                    self._remember(mid, "", "")
-            finally:
-                with self._mu:
-                    self.pending_docs.remove(mid)
+        self.doc_feed.push(payload, on_message)
 
     def _deliver(self, msg, on_message, got=None):
         try:

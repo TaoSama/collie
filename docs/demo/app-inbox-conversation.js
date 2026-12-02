@@ -24,6 +24,8 @@ collieApp.register(function* (shared) {
     get handleInboxToolbar() { return handleInboxToolbar; },
   };
 
+  const openDocLink = window.collieInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed);
+
   function openInboxConv(id, pushStep = true, preview = false) {
     shared.inboxList.cancelRead(id);
     shared.inboxPreviewSelection = preview;
@@ -71,7 +73,7 @@ collieApp.register(function* (shared) {
     return (0, shared.loadConv)(!activeInboxLink?.topic).then(() => {
       if (shared.inboxCur !== id || !(0, shared.inboxOpen)()) return;
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
-      if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && !shared.inboxDetail.history_unavailable &&
+      if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && shared.inboxDetail.conv.kind !== "doc" && !shared.inboxDetail.history_unavailable &&
           (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
       if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
       (0, shared.drawAuto)(autoData.inbox, null, true);
@@ -284,6 +286,7 @@ collieApp.register(function* (shared) {
     shared.inboxSubs = { ...shared.inboxSubs, [link.channel]: "" };
     const github = link.channel === "github", conv = `${link.channel}:${link.id}`;
     const active = () => activeInboxLink === link;
+    let linkedDoc = false;
     if (github) {
       closeInboxConv(true);
       shared.githubInbox.openLink(link.id);
@@ -295,9 +298,14 @@ collieApp.register(function* (shared) {
         try {
           await loaded;
           if (!active() || shared.inboxCur !== conv) return;
-          if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error("找不到这个飞书话题");
-          if (!active()) return;
-          link.topicThread = shared.inboxTopicContext;
+          if (shared.inboxDetail?.conv.kind === "doc") {
+            linkedDoc = await openDocLink(shared.inboxDetail, link.topic);
+            if (!linkedDoc || !active()) return;
+          } else {
+            if (!(await shared.inboxLark.openLinkedTopic(link.topic, active))) throw new Error("找不到这个飞书话题");
+            if (!active()) return;
+            link.topicThread = shared.inboxTopicContext;
+          }
         } catch (err) {
           if (active()) {
             link.topicError = err.message;
@@ -314,7 +322,9 @@ collieApp.register(function* (shared) {
       if (!active() || usedInboxReminders().includes(link.draft)) return;
       if (res.href !== link.href || !res.draft) throw new Error("找不到这个收件箱链接对应的草稿");
       if (github) shared.githubInbox.prefillLink(res.draft, link.draft);
-      else if (shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&
+      else if (linkedDoc && shared.inboxCur === conv && inboxDraftSeq === seq &&
+          window.collieInboxDocs.prefill(shared.inboxDetail, res.draft, link.draft)) link.prefilled = true;
+      else if (!linkedDoc && shared.inboxCur === conv && shared.inboxTopicContext === (link.topicThread || "") &&
           inboxDraftSeq === seq && shared.inboxMode === "reply" && !shared.inboxInput && !link.edited) {
         shared.inboxInput = res.draft;
         link.prefilled = true;

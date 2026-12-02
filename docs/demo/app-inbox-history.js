@@ -204,7 +204,10 @@ collieApp.register(function* (shared) {
     }
     request.promise = fresh.then(async (d) => {
       if (id !== shared.inboxCur || inboxLoading !== request) return;
-      if (d.conv?.id !== id) throw new Error("读取会话失败");
+      if (d.conv?.id !== id) {
+        if (d.conv?.kind !== "doc" || d.requested !== id) throw new Error("读取会话失败");
+        d.conv = { ...d.conv, id };
+      }
       if (!!shared.inboxDetail?.lark?.topic_mode !== !!d.lark?.topic_mode) {
         shared.inboxNeedBottom = true;
       }

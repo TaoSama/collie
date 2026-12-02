@@ -753,6 +753,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       .map((it) => ({ ...it, needs_me: it.needs_me && gh.settings[it.kind] }));
     return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
   };
+  const docsDemo = window.collieDemoDocs;
   const inboxConvs = [
     { id: "lark-bot:demo-default/oc_1", ext: "lark-bot", chat: "demo-default/oc_1", label: "飞书机器人", name: "飞书私聊", kind: "dm", last_at: ago(4), preview: "今天有什么要处理？", on: true, owner: true, send_as: "bot", send_media: "all", handler: "collie" },
     ...["团队助理", "开发协作", "日常同步"].map((name, i) => ({ id: "lark-bot:demo-team/oc_" + i, ext: "lark-bot", chat: "demo-team/oc_" + i, label: "飞书机器人", name, kind: i ? "group" : "dm", last_at: ago(16 + i), send_as: "bot", send_media: i ? "none" : "all", handler: "collie" })),
@@ -771,6 +772,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "larkx:oc_6", ext: "larkx", chat: "oc_6", label: "飞书", name: "王小明", kind: "dm", last_at: ago(60 * 26), preview: "王小明: 好的，周一见", on: false, handler: "agent" },
     { id: "larkx:oc_4", ext: "larkx", chat: "oc_4", label: "飞书", name: "登录页改版 - [需求同步群]", kind: "group", last_at: ago(30), preview: "Meego: 状态变更为开发中", unread: 3, on: false, handler: "agent", hidden: true },
   ];
+  inboxConvs.push(...docsDemo.convs);
   // Made-up people's pictures: a colored circle with a letter.
   const face = (bg, ch) => "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40"><rect width="40" height="40" fill="${bg}"/><text x="20" y="26" font-size="17" text-anchor="middle" fill="#fff" font-family="sans-serif">${ch}</text></svg>`);
   const demoBotDM = inboxConvs[0];
@@ -1120,8 +1122,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/inbox/search") {
       const query = (q.get("q") || "").trim().toLowerCase();
-      const matches = query ? inboxConvs.filter((c) =>
-        inboxMsgs[c.id]?.some((m) => (c.on || m.ref) && m.text.toLowerCase().includes(query))).map((c) => c.id) : [];
+      const matches = query ? [...docsDemo.search(query), ...inboxConvs.filter((c) =>
+        inboxMsgs[c.id]?.some((m) => (c.on || m.ref) && m.text.toLowerCase().includes(query))).map((c) => c.id)] : [];
       return json({ matches });
     }
     if (p === "/api/inbox/pin" && method === "POST") {
@@ -1132,6 +1134,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     }
     if (p === "/api/inbox/read" && method === "POST") {
       const cs = inboxConvs.filter((x) => body.ids.includes(x.id));
+      for (const c of cs) if (c.kind === "doc") docsDemo.inboxRead(c.id);
       const pos = body.if_current;
       if (pos && cs.some((c) => c.last_at === pos.last_at && !c.unread && (c.app_unread || 0) <= pos.app_unread)) {
         return json({ read: 0 });
@@ -1155,7 +1158,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json({ conv: demoConv(c) });
     }
+    if (p === "/api/inbox/lark-doc" && method === "POST") {
+      const result = docsDemo.action(body);
+      return json(result, result.error ? 400 : 200);
+    }
+    if (p === "/api/inbox/draft" && method === "GET") {
+      const draft = docsDemo.draft(q.get("id"));
+      if (draft) return json(draft);
+    }
     if (p === "/api/inbox/conv") {
+      const doc = docsDemo.detail(q.get("id"));
+      if (doc) return json(doc);
       const c = inboxConvs.find((x) => x.id === q.get("id"));
       const conv = demoConv(c);
       if (!conv) return json({ error: "找不到这个会话" }, 404);

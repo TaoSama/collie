@@ -1,0 +1,125 @@
+// Made-up document discussions for the browser-only demo.
+(() => {
+  const time = (hour, minute) => {
+    const date = new Date();
+    date.setHours(hour, minute, 0, 0);
+    return date;
+  };
+  const reply = (id, author, text, hour, minute, extra = {}) =>
+    ({ id, author, text, at: time(hour, minute).getTime() / 1000, ...extra });
+  const context = [
+    "首批灰度覆盖 10% 流量，观察 30 分钟后再扩大范围。",
+    "值班同学汇总最近的告警和请求成功率，再决定是否扩大范围。",
+  ];
+  const first = [
+    { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote: context[0], solved: false, replies: [
+      reply("root", "林青", "这里可以补一个自动回滚阈值吗？灰度期间谁来判断是否继续？", 10, 12, { at_me: true }),
+      reply("reply-1", "陈禾", "值班同学来判断。建议看 5xx 的连续窗口，避免单点抖动。", 10, 24),
+    ] },
+    { id: "handover", title: "值班交接", block: "demo_block_handover", quote: "每次扩量前由当班同学确认观测结果。", solved: false,
+      replies: [reply("root", "夏原", "交接清单里加一条告警看板地址吧。", 10, 5)] },
+    { id: "window", title: "发布窗口", block: "demo_block_window", quote: "周二 14:00–16:00 执行首轮发布。", solved: true,
+      replies: [reply("root", "林青", "已经和测试同学确认过时间。", 9, 54)] },
+  ];
+  const files = [
+    ["release", "灰度发布与回滚方案", "林青", "这里可以补一个自动回滚阈值吗？", 10, 2, first],
+    ["feedback", "客户反馈归档规范", "沈见", "重复反馈的判定口径已补齐", 9, 1, [
+      { id: "duplicate", title: "重复反馈", quote: "同一种问题放进同一个归档条目。", replies: [reply("root", "沈见", "重复反馈的判定口径已补齐", 9, 24)] },
+    ]],
+    ["weekly", "周会纪要 · 需求评审", "陈禾", "已确认评审范围", 8, 0, [
+      { id: "scope", title: "评审范围", quote: "下一次评审覆盖首批需求。", solved: true, replies: [reply("root", "陈禾", "已确认评审范围", 8, 24)] },
+    ]],
+  ];
+  const items = files.map(([key, name, author, text, hour, count, comments], i) => {
+    const chat = "doc:demo-" + key, id = "larkx:" + chat, at = time(hour, 24).toISOString();
+    const notices = Array.from({ length: Math.max(1, count) }, (_, j) => {
+      const mid = String(7000000000000000001n + BigInt(i * 10 + j));
+      return { id: "doc:" + mid, at, text, sender_name: author, at_me: i === 0 && j === 0,
+        doc_notice: { id: mid, kind: i ? "reply" : "comment", comment_id: comments[j]?.id, unread: count > 0 } };
+    });
+    return { conv: { id, chat, ext: "larkx", label: "飞书", name, kind: "doc", last_at: at, preview: author + "：" + text,
+      unread: count, app_unread: count, at_me: i === 0, on: false, send_as: "none", send_media: "none" },
+      notices, comments, url: "https://docs.example.test/docx/example-" + key };
+  });
+  const byID = new Map(items.map((item) => [item.conv.id, item]));
+  const pending = new Map();
+  let draft;
+  const clone = (x) => structuredClone(x);
+
+  function inboxRead(id, notice) {
+    const item = byID.get(id);
+    if (!item) return;
+    for (const m of item.notices) if (!notice || m.doc_notice.id === notice) m.doc_notice.seen = true;
+    const unread = item.notices.filter((m) => m.doc_notice.unread && !m.doc_notice.seen);
+    item.conv.unread = unread.length;
+    item.conv.at_me = unread.some((m) => m.at_me);
+  }
+
+  function detail(id) {
+    const item = byID.get(id);
+    if (!item) return;
+    const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_context: true, can_draft: true, account: "示例账号" };
+    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, url: item.url, read_back: true } });
+  }
+
+  function action(input) {
+    const item = byID.get(input.id), thread = item?.comments.find((t) => t.id === input.comment);
+    if (!item) return { error: "找不到这个文档" };
+    switch (input.action) {
+      case "list":
+        return detail(input.id).doc.result;
+      case "comment":
+        return thread ? { comments: [clone(thread)] } : { error: "找不到这条评论" };
+      case "replies":
+        return { replies: [] };
+      case "seen":
+        inboxRead(input.id, input.notice);
+        return { read: 1 };
+      case "read": {
+        const event = item.notices.find((m) => m.doc_notice.id === input.notice);
+        if (!event) return { error: "找不到这条通知" };
+        event.doc_notice.unread = false;
+        inboxRead(input.id, input.notice);
+        return { status: "read" };
+      }
+      case "prepare_reply": {
+        if (!thread || thread.solved) return { error: "当前评论暂无法回复" };
+        const ref = "demo-" + (pending.size + 1);
+        pending.set(ref, { id: input.id, comment: input.comment, text: input.text });
+        return { account: "示例账号", ref, proof: ref };
+      }
+      case "reply": {
+        const record = pending.get(input.ref);
+        if (!thread || !record || record.id !== input.id || record.comment !== input.comment || record.text !== input.text) return { error: "请重新确认回复" };
+        if (!record.reply) {
+          record.reply = { id: input.ref, author: "示例账号", text: input.text, at: Date.now() / 1000, mine: true };
+          thread.replies.push(record.reply);
+        }
+        return { reply: clone(record.reply) };
+      }
+      case "draft":
+        draft = { status: "done", draft: "我会补充自动回滚阈值。建议 5xx 错误率连续 5 分钟高于 1% 时停止扩量，由当班同学确认回滚。这个数值先作为建议，请再核对告警基线。" };
+        return { id: "demo-doc-draft", context: input.context ? context : [] };
+      case "resolve":
+      case "reopen":
+        if (!thread) return { error: "找不到这条评论" };
+        thread.solved = input.action === "resolve";
+        return { solved: thread.solved };
+      case "handoff":
+        return { trigger: "demo-task", href: "#/collie" };
+      default:
+        return { error: "无效的文档评论操作" };
+    }
+  }
+
+  function search(query) {
+    return items.filter(({ conv, notices, comments }) => [conv.name, ...notices.flatMap((m) => [m.sender_name, m.text]),
+      ...comments.flatMap((t) => [t.quote, ...t.replies.flatMap((m) => [m.author, m.text])])]
+      .some((part) => part?.toLowerCase().includes(query))).map(({ conv }) => conv.id);
+  }
+
+  window.collieDemoDocs = {
+    convs: items.map(({ conv }) => conv), detail, action, inboxRead, search,
+    draft: (id) => id === "demo-doc-draft" ? draft : null,
+  };
+})();

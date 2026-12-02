@@ -593,17 +593,20 @@ class Pushes(unittest.TestCase):
     def feishu(self):
         f = lark.Feishu(U, "feishu", lambda d: None)
         f.me = "u_me"
+        f.client = types.SimpleNamespace(auth=types.SimpleNamespace(user_id="1001"))
         f.user_name = lambda uid, chat: {"u_a": "甲"}.get(uid, "")
         return f
 
     @staticmethod
     def feed(status=1):
         req = U.L.docs.PushDocFeedRequest(status=status)
-        req.docFeed.id, req.docFeed.title, req.docFeed.url = "f1", "周报", "https://example.feishu.cn/docx/abc"
-        dm = req.docMessages["d1"]
-        dm.id, dm.type, dm.fromId, dm.createTime = "d1", 2, "u_a", 1764000000
+        req.docFeed.id, req.docFeed.title, req.docFeed.url = "1002", "示例周报", "https://docs.example.test/docx/sample"
+        req.docFeed.type, req.docFeed.token = 8, "example_docx"
+        req.docFeed.unreadMessageIds.append(7000000000000000012)
+        dm = req.docMessages["7000000000000000012"]
+        dm.id, dm.type, dm.fromId, dm.createTime = "7000000000000000012", 2, "u_a", 1764000000
         dm.richText.CopyFrom(richtext.build(U.L, "这里数字不对 `42`"))
-        req.docMessages["d0"].CopyFrom(U.L.entities.DocMessage(id="d0", type=4, fromId="u_a"))  # solved: not news
+        req.docMessages["7000000000000000011"].CopyFrom(U.L.entities.DocMessage(id="7000000000000000011", type=4, fromId="u_a"))  # solved: not news
         return req.SerializeToString()
 
     def test_doc_comment(self):
@@ -613,12 +616,14 @@ class Pushes(unittest.TestCase):
         f._deliver_doc_comments(self.feed(), out.append)
         self.assertEqual(len(out), 1)
         m = out[0]
-        self.assertEqual((m["id"], m["chat_id"], m["chat"], m["chat_kind"], m["sender_name"], m["owner"]),
-                         ("doc:d1", "doc:f1", "周报", "doc", "甲", False))
-        self.assertEqual(m["text"], "（评论了文档：https://example.feishu.cn/docx/abc）\n这里数字不对 `42`")
+        self.assertEqual((m["id"], m["chat"], m["chat_kind"], m["sender_name"], m["owner"]),
+                         ("doc:7000000000000000012", "示例周报", "doc", "甲", False))
+        self.assertTrue(m["chat_id"].startswith("doc:v1:"))
+        self.assertTrue(m["doc"]["notice"]["unread"])
+        self.assertEqual(m["text"], "这里数字不对 `42`")
         f._deliver_doc_comments(self.feed(status=2), out.append)
         self.feishu()._deliver_doc_comments(self.feed(status=3), out.append)
-        self.assertEqual(len(out), 1, "repeated comments and other feed updates are not news")
+        self.assertEqual(len(out), 2, "updates can reconcile read state, deleted feeds are ignored")
         with self.assertRaises(lark.NotSent):
             f.client = FakeClient(answer("1"))
             f.post("doc:f1", "收到")
@@ -642,15 +647,15 @@ class Pushes(unittest.TestCase):
 
         def listen(on_message, on_link, stop):
             f._pushes._push(14004, self.feed(), None, on_message)
-            self.assertIn("doc:d1", ext.pending)
+            self.assertIn("feishu:1001:doc:7000000000000000012", ext.pending)
             # Replayed feed update while offline does not double-queue.
             f._pushes._push(14004, self.feed(status=2), None, on_message)
             offline[0] = False
             self.assertTrue(ext._flush_pending())
 
         ext.backend = types.SimpleNamespace(listen=listen)
-        ext._listen(types.SimpleNamespace(wait=lambda _: False))
-        self.assertEqual(attempts, ["doc:d1", "doc:d1"], "queued once, replayed on flush")
+        ext._listen(threading.Event())
+        self.assertEqual(attempts, ["doc:7000000000000000012", "doc:7000000000000000012"], "queued once, replayed on flush")
         self.assertEqual(ext.pending, {})
 
     def test_messages_queued_to_disk_and_flushed_on_hub_recovery(self):
@@ -785,7 +790,7 @@ class Pushes(unittest.TestCase):
         finally:
             release.set()
             thread.join()
-        self.assertEqual(attempts, ["doc:d1"])
+        self.assertEqual(attempts, ["doc:7000000000000000012"])
 
     def test_frames(self):
         import gzip
@@ -802,6 +807,7 @@ class Pushes(unittest.TestCase):
 
         class Pull:
             asked = None
+            auth = types.SimpleNamespace(user_id="1001")
 
             def api(self, name, data):
                 Pull.asked = (name, data)
@@ -811,7 +817,7 @@ class Pushes(unittest.TestCase):
         got = []
         f._pushes._push(6000, b"", U.L.improto.Packet(sid="s1", compactedSids=[7, 8]), got.append)
         self.assertEqual(Pull.asked, ("improto.PullPacketsBySidsRequest", {"sids": ["s1", "7", "8"]}))
-        self.assertEqual([m["id"] for m in got], ["doc:d1"])
+        self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])
 
 
 class Session(unittest.TestCase):
@@ -839,7 +845,7 @@ class Session(unittest.TestCase):
             await asyncio.sleep(0.3)
 
         def received(m):
-            if m["id"] == "doc:d1":
+            if m["id"] == "doc:7000000000000000012":
                 doc_started.set()
                 release_doc.wait(3)
             else:
@@ -847,6 +853,8 @@ class Session(unittest.TestCase):
             got.append(m)
 
         class Client:
+            auth = types.SimpleNamespace(user_id="1001")
+
             async def heartbeat_loop(self, ws):
                 await asyncio.sleep(3600)
 
@@ -869,7 +877,7 @@ class Session(unittest.TestCase):
         f = asyncio.run(main())
         self.assertEqual(acks, ["s9", "s10"])
         self.assertEqual(chat_progress, [True], "a blocked comment must not stall normal pushes")
-        self.assertCountEqual([m["id"] for m in got], ["doc:d1", "m1"])
+        self.assertCountEqual([m["id"] for m in got], ["doc:7000000000000000012", "m1"])
         self.assertEqual(f._pushes._bad_frames, 0, "a bad frame is counted, then said and reset")
 
 

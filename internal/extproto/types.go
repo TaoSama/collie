@@ -263,6 +263,7 @@ type Message struct {
 	// PreviewFallback is the cold link summary that Preview can replace in the inbox list.
 	PreviewFallback string `json:"preview_fallback,omitempty"`
 	LarkMessage
+	Doc *LarkDocEvent `json:"doc,omitempty"`
 }
 
 // MessageView carries readable content independently of the text used for requests.

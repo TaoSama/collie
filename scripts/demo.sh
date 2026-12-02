@@ -11,9 +11,10 @@ cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.
 cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"
 cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
+cp web/inbox-docs.js "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
 cp web/archive-delete.js web/archive-delete.css "$out/"
-cp scripts/demo/demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
+cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do
   id=$(basename "$(dirname "$f")"); cp "$f" "$out/ext-icons/$id.${f##*.}"; cp "extensions/$id/icon.LICENSE" "$out/ext-icons/$id.LICENSE"
@@ -24,7 +25,7 @@ for file in web/app.js web/app-*.js; do
   sed -e 's#src="/icon.svg"#src="icon.svg"#g' -e 's#"/api/qr?text=#"demo-qr.png?text=#g' "$file" > "$out/${file##*/}"
 done
 sed -e 's#href="/#href="#g' -e 's#src="/#src="#g' \
-    -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
+    -e 's#<script src="vendor/katex/katex.min.js"></script>#<script src="inbox-docs-demo.js"></script>\n<script src="demo.js"></script>\n<script src="vendor/katex/katex.min.js"></script>#' \
     -e 's#<title>Collie</title>#<title>Collie 演示</title>#' \
     -e '/rel="manifest"/d' web/index.html > "$out/index.html"
 cat >> "$out/app-router.css" <<'CSS'
@@ -33,6 +34,7 @@ cat >> "$out/app-router.css" <<'CSS'
 .demo-badge { position: fixed; right: 12px; bottom: calc(12px + env(safe-area-inset-bottom)); z-index: 999; font: 500 12px/1 var(--sans); padding: 7px 10px; border-radius: 999px; background: var(--fg); color: var(--bg); text-decoration: none; opacity: .85; }
 .demo-badge:hover { opacity: 1; }
 body:has(.conv-dock) .demo-badge { bottom: calc(182px + env(safe-area-inset-bottom)); }
+body:has(.doc-card) .demo-badge { bottom: auto; top: 16px; }
 body:has(#v-wb.wb-messages-open:not([hidden])) .demo-badge { bottom: 2px; padding: 3px 5px; color: var(--t-meta); background: var(--bg); }
 body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-inset-bottom)); }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
@@ -40,6 +42,7 @@ body:has(#wb-assistant[open]) .demo-badge { bottom: calc(72px + env(safe-area-in
   body:has(#v-wb.wb-triage-open:not([hidden])) .demo-badge { bottom: calc(120px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-messages-open:not(.inbox-detail-open, [hidden])) .demo-badge { bottom: calc(68px + env(safe-area-inset-bottom)); }
   body:has(#v-wb.wb-messages-open.inbox-detail-open:not([hidden])) .demo-badge { top: calc(52px + env(safe-area-inset-top)); bottom: auto; }
+  body:has(.doc-card) .demo-badge { display: none; }
   body:has(.qbar:not([hidden]), .qt-menu:not([hidden]), .qd:not([hidden]), .toast.has-act) .demo-badge { bottom: auto; top: max(52px, env(safe-area-inset-top)); }
 }
 CSS

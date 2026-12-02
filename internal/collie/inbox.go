@@ -144,6 +144,9 @@ func (h *extHost) received(ctx context.Context, r *extRun, m extproto.Message) e
 	if m.ID == "" || m.ChatID == "" {
 		return extproto.Errorf(extproto.ErrInvalidParams, "a message needs id and chat_id")
 	}
+	if r.man.ID == larkxID && m.ChatKind == "doc" {
+		return h.store.receiveLarkDoc(m)
+	}
 	at := parseAt(m.At)
 	var bindingEpoch uint64
 	if r.man.ID == larkBotID {

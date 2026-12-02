@@ -1,0 +1,205 @@
+package collie
+
+import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+const capLarkDoc = "lark_doc"
+
+func larkDocChat(src extproto.LarkDocSource) string {
+	hash := sha256.Sum256([]byte(src.Account + "\x00" + strconv.Itoa(src.Type) + "\x00" + src.Token))
+	return fmt.Sprintf("doc:v1:%x", hash)
+}
+
+func (st *extStore) receiveLarkDoc(m extproto.Message) error {
+	if m.Doc == nil {
+		return st.receiveLegacyLarkDoc(m)
+	}
+	event := m.Doc
+	src, notice := event.Source, event.Notice
+	if src.Account == "" || !larkInboxNumericID.MatchString(src.FeedID) ||
+		!larkInboxID.MatchString(src.Token) || src.Type < 1 ||
+		!larkInboxNumericID.MatchString(notice.ID) || m.ID != "doc:"+notice.ID ||
+		src.FeedID != notice.FeedID || m.ChatID != larkDocChat(src) {
+		return extproto.Errorf(extproto.ErrInvalidParams, "invalid document notice")
+	}
+	if err := st.fileLarkDoc(m, &src, &notice); err != nil {
+		log.Printf("ext larkx: cannot store document notice: %v", err)
+		return extproto.Errorf(extproto.ErrHubUnavailable, "could not store document notice")
+	}
+	return nil
+}
+
+func (st *extStore) receiveLegacyLarkDoc(m extproto.Message) error {
+	if !strings.HasPrefix(m.ChatID, "doc:") {
+		return extproto.Errorf(extproto.ErrInvalidParams, "invalid document conversation")
+	}
+	if err := st.fileLarkDoc(m, nil, nil); err != nil {
+		log.Printf("ext larkx: cannot store legacy document notice: %v", err)
+		return extproto.Errorf(extproto.ErrHubUnavailable, "could not store document notice")
+	}
+	return nil
+}
+
+func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource, notice *extproto.LarkDocNotice) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	id := convID(larkxID, m.ChatID)
+	if src == nil {
+		if old := st.convs[id]; old != nil && old.DocAlias != "" {
+			return nil
+		}
+	}
+	c := InboxConv{ID: id, Ext: larkxID, Chat: m.ChatID, Kind: "doc", Handler: handlerCollie}
+	if old := st.convs[id]; old != nil {
+		c = *old
+	}
+	at := parseAt(m.At)
+	if at.IsZero() {
+		at = time.Now()
+	}
+	if c.LastAt.IsZero() || !at.Before(c.LastAt) {
+		c.LastAt, c.Name = at, m.Chat
+		c.Preview = inboxPreview(m.Text, m.SenderName, m.Owner != nil && *m.Owner)
+	}
+	if c.Name == "" {
+		c.Name = "云文档"
+	}
+	c.On, c.Owner, c.Anyone, c.AllowDangerous = false, false, false, false
+	tx, err := st.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollbackLarkDoc(tx)
+	var alias *InboxConv
+	if src != nil {
+		c.Doc = src
+		if old := st.convs[convID(larkxID, "doc:"+src.FeedID)]; old != nil && old.DocAlias == "" && old.Doc == nil {
+			copy := *old
+			copy.DocAlias, copy.Folded = id, true
+			alias = &copy
+			c.Pinned = c.Pinned || old.Pinned
+			if old.LastAt.After(c.LastAt) {
+				c.LastAt, c.Preview = old.LastAt, old.Preview
+			}
+			if _, err := tx.Exec(`INSERT INTO ext_msgs(conv,id,at,data)
+				SELECT ?,id,at,json_set(data,'$.conv',?) FROM ext_msgs WHERE conv=?
+				ON CONFLICT(conv,id) DO NOTHING`, id, id, alias.ID); err != nil {
+				return err
+			}
+			if old.Unread == 0 {
+				if _, err := tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true')) WHERE conv=? AND at<=?`, id, old.LastAt.UnixMilli()); err != nil {
+					return err
+				}
+				notice.Seen = !at.After(old.LastAt)
+			}
+			if err := putInboxConv(tx, alias); err != nil {
+				return err
+			}
+		}
+	}
+	msg := InboxMsg{ID: m.ID, Conv: id, At: at, Text: m.Text, SenderName: m.SenderName,
+		Mine: m.Owner != nil && *m.Owner, AtMe: m.AtMe, DocNotice: notice}
+	if notice != nil {
+		b, err := json.Marshal(msg)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO ext_msgs(conv,id,at,data) VALUES(?,?,?,?)
+			ON CONFLICT(conv,id) DO UPDATE SET data=json_set(excluded.data,
+				'$.doc_notice.seen', json(CASE WHEN json_extract(ext_msgs.data,'$.doc_notice.seen')=1 OR json_extract(excluded.data,'$.doc_notice.seen')=1 THEN 'true' ELSE 'false' END),
+				'$.doc_notice.unread', json(CASE WHEN COALESCE(json_extract(ext_msgs.data,'$.doc_notice.unread'),1)=1 AND json_extract(excluded.data,'$.doc_notice.unread')=1 THEN 'true' ELSE 'false' END))`,
+			id, m.ID, at.UnixMilli(), string(b)); err != nil {
+			return err
+		}
+		if err := refreshLarkDocUnread(tx, &c); err != nil {
+			return err
+		}
+	} else {
+		added, err := putInboxMsg(tx, msg)
+		if err != nil {
+			return err
+		}
+		if added && !msg.Mine && time.Since(at) < extFresh {
+			c.Unread++
+			c.AppUnread++
+			c.AtMe = c.AtMe || m.AtMe
+		}
+	}
+	if err := putInboxConv(tx, &c); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	st.convs[id] = &c
+	if alias != nil {
+		st.convs[alias.ID] = alias
+	}
+	return nil
+}
+
+func rollbackLarkDoc(tx *sql.Tx) {
+	if err := tx.Rollback(); err != nil && !errors.Is(err, sql.ErrTxDone) {
+		log.Printf("inbox: roll back document change: %v", err)
+	}
+}
+
+func refreshLarkDocUnread(tx *sql.Tx, c *InboxConv) error {
+	return tx.QueryRow(`SELECT count(*), count(*) FILTER (WHERE COALESCE(json_extract(data,'$.doc_notice.seen'),0)=0),
+		COALESCE(max(CASE WHEN COALESCE(json_extract(data,'$.doc_notice.seen'),0)=0 THEN json_extract(data,'$.at_me') END),0)
+		FROM ext_msgs WHERE conv=? AND json_extract(data,'$.doc_notice.unread')=1`, c.ID).Scan(&c.AppUnread, &c.Unread, &c.AtMe)
+}
+
+func (st *extStore) markLarkDoc(id, notice string, ifCurrent *inboxReadPosition) error {
+	return st.updateLarkDocRead(id, notice, ifCurrent, false)
+}
+
+func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPosition, upstream bool) error {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	old := st.convs[id]
+	if old == nil {
+		return sql.ErrNoRows
+	}
+	c := *old
+	if ifCurrent != nil && (!c.LastAt.Equal(ifCurrent.LastAt) || c.Unread != ifCurrent.Unread || c.AppUnread != ifCurrent.AppUnread) {
+		return errInboxReadChanged
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollbackLarkDoc(tx)
+	if c.Doc == nil {
+		c.markRead()
+	} else {
+		if _, err := tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true'),
+			'$.doc_notice.unread',json(CASE WHEN ? OR json_extract(data,'$.doc_notice.unread')=0 THEN 'false' ELSE 'true' END))
+			WHERE conv=? AND json_extract(data,'$.doc_notice.id') IS NOT NULL AND (?='' OR id=?)`,
+			upstream, id, notice, "doc:"+notice); err != nil {
+			return err
+		}
+		if err := refreshLarkDocUnread(tx, &c); err != nil {
+			return err
+		}
+	}
+	if err := putInboxConv(tx, &c); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	st.convs[id] = &c
+	return nil
+}
