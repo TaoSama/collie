@@ -86,7 +86,7 @@ func TestWorkbenchWorkerProgress(t *testing.T) {
 	var reportErr error
 	group.Go(func() {
 		for i := 1; i <= reports; i++ {
-			if err := sp.Report("active", fmt.Sprintf("进展 %d", i)); err != nil {
+			if err := sp.Report(t.Context(), "active", fmt.Sprintf("进展 %d", i)); err != nil {
 				reportErr = err
 				return
 			}

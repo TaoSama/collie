@@ -220,15 +220,11 @@ class Extension:
             raise peer.Error("not_ready", "飞书正在启动连接")
         if backend is None or not account:
             raise peer.Error("not_signed_in", "飞书没有登录")
-        with self.mu:  # checked and claimed at once: two calls with one ref post once
-            done = self.sent.get(ref)
-            if done is None:
-                self.sent[ref] = {"at": time.time()}
+        done = self._claim_send(ref)
         if done and done.get("id"):
             return {"message_id": done["id"]}
         if done:
             raise peer.Error("uncertain", "这条上次发到一半，可能已经发出，不再重发")
-        self._mark(ref, self.sent[ref])
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
         expected = p.get("expected_account") or ""
         if footer and text.rstrip().endswith(footer):
@@ -287,6 +283,24 @@ class Extension:
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
+
+    def _claim_send(self, ref):
+        # Complete the durable claim before another call can classify this ref.
+        with self.write_mu:
+            with self.mu:
+                done = self.sent.get(ref)
+                if done is not None:
+                    return done
+                snapshot = dict(self.sent)
+                snapshot[ref] = {"at": time.time()}
+            try:
+                self._write_json_locked(self._sent_file(), snapshot)
+            except OSError as e:
+                log.warning("claiming send %s: %s", ref, e)
+                raise peer.Error("not_ready", "飞书发送记录暂时无法保存") from e
+            with self.mu:
+                self.sent[ref] = snapshot[ref]
+        return None
 
     def _mark(self, ref, rec):
         with self.mu:

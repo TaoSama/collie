@@ -1110,6 +1110,27 @@ func boolStr(b bool) string {
 	return "0"
 }
 
+// lastTurnReply returns the final assistant text after the current Feishu prompt.
+func lastTurnReply(msgs []*Message, trigger string) string {
+	text := ""
+	for i := len(msgs) - 1; i >= 0; i-- {
+		m := msgs[i]
+		if m.Kind == "assistant" && text == "" {
+			text = m.Text
+			if trigger == "" {
+				return text
+			}
+		}
+		if m.Kind == "user" && !m.compact && trigger != "" {
+			if strings.Contains("\n"+m.Text, "\n[collie] 1 new event\n\n#"+trigger+" · ") {
+				return text
+			}
+			break
+		}
+	}
+	return ""
+}
+
 const paneLastRoute = "GET /api/panes/{id}/last"
 
 // lastMessage returns the agent's latest reply (or its screen), for the hub's
@@ -1119,7 +1140,8 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
-	screen := r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
+	trigger := r.URL.Query().Get("trigger")
+	screen := trigger == "" && r.URL.Query().Get("screen") != "0" && !s.privateWorkbenchPane(id)
 	var cwd string
 	knownPublic := false
 	if s.herdr.Call(r.Context(), "agent.get", map[string]any{"target": id}, &info) == nil {
@@ -1134,12 +1156,13 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 				log.Printf("collie: read latest message: %v", err)
 			}
 			page, _ := tr.publicPage()
-			msgs := page.Messages
-			for i := len(msgs) - 1; i >= 0; i-- {
-				if msgs[i].Kind == "assistant" {
-					writeJSON(w, 200, map[string]any{"text": msgs[i].Text})
-					return
+			if text := lastTurnReply(page.Messages, trigger); text != "" {
+				out := map[string]any{"text": text}
+				if trigger != "" {
+					out["trigger"] = trigger
 				}
+				writeJSON(w, 200, out)
+				return
 			}
 			if tr.wbTurn {
 				writeJSON(w, 404, map[string]any{"error": "no transcript"})

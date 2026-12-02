@@ -40,6 +40,7 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 				t.Fatalf("incoming requests: %+v", requests)
 			}
 			original := requests[0]
+			original.At = time.Now().Add(-90 * time.Second)
 			wrongThread := ""
 			if tc.topic != "" {
 				msg.ID, msg.Thread = "other-topic-message", "topic-b"
@@ -95,8 +96,9 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			if shown, ok := sp.Show(resumedWorker, 0); !ok || !strings.Contains(shown, "original Feishu request: #"+original.ID) {
 				t.Fatalf("missing request in worker recall: %s", shown)
 			}
+			w := sp.st.Workers[resumedWorker]
+			sp.s.herdr.RememberRun(w.PaneID, "test-worker-model", "high")
 			if tc.settled {
-				w := sp.st.Workers[resumedWorker]
 				f.terminal.mu.Lock()
 				f.terminal.panes[w.PaneID].screen = "finished the work"
 				f.terminal.mu.Unlock()
@@ -107,7 +109,7 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-			} else if err := sp.Report(resumedWorker, "finished the work"); err != nil {
+			} else if err := sp.Report(t.Context(), resumedWorker, "finished the work"); err != nil {
 				t.Fatal(err)
 			}
 			saved, err := loadState(sp.db)
@@ -118,6 +120,14 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			if report.Source != "worker" || report.Ref != resumedWorker || report.Thread != mainThread || report.LarkRequestTrigger != original.ID {
 				t.Fatalf("saved report: %+v", report)
 			}
+			if report.LarkReplyRun == nil || report.LarkReplyRun.Model != "test-worker-model" {
+				t.Fatalf("missing launch model in saved report: %+v", report.LarkReplyRun)
+			}
+			sp.s.herdr.RememberRun(w.PaneID, "changed-worker-model", "low")
+			sp.mu.Lock()
+			sp.st.Settings.RouterKind = "codex"
+			sp.setRouterRun([2]string{"test-router-model", "medium"})
+			sp.mu.Unlock()
 			if tc.settled && !strings.Contains(report.Text, "finished a turn. Last message:\nfinished the work") {
 				t.Fatalf("missing automatic completion and last message: %+v", report)
 			}
@@ -155,6 +165,9 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			}
 			select {
 			case sent := <-f.sends:
+				if !strings.Contains(sent.Footer, "Claude Code · test-worker-model · 1分") {
+					t.Fatalf("reply footer should use the historical worker and original request time: %q", sent.Footer)
+				}
 				if sent.Chat != tc.chat || sent.Kind != extproto.KindAnswer || sent.ReplyTo != original.Ref || sent.ReplyMode != tc.mode {
 					t.Fatalf("sent message: %+v", sent)
 				}
@@ -213,7 +226,7 @@ func TestResumeFeishuWorkerWithoutRequest(t *testing.T) {
 			if err := cliSpawn(append(args, "carry on")); err != nil {
 				t.Fatal(err)
 			}
-			if err := sp.Report("resumed-worker", "finished"); err != nil {
+			if err := sp.Report(t.Context(), "resumed-worker", "finished"); err != nil {
 				t.Fatal(err)
 			}
 			saved, err := loadState(sp.db)

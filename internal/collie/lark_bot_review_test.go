@@ -115,7 +115,7 @@ func TestLarkBotSettledTurnDoesNotReuseAnchor(t *testing.T) {
 	f := newBotTestFixture(t)
 	node := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/api/panes/pane/last" {
-			writeJSON(w, http.StatusOK, map[string]string{"text": "answer"})
+			writeJSON(w, http.StatusOK, map[string]string{"text": "answer", "trigger": r.URL.Query().Get("trigger")})
 			return
 		}
 		http.NotFound(w, r)

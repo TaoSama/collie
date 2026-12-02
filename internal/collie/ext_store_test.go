@@ -219,7 +219,7 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 		{name: "no known query start", kind: "dm", footer: "—"},
 		{name: "direct to self", kind: chatSelf, footer: "—"},
 		{name: "quote a message to self", kind: chatSelf, requestAge: 5 * time.Minute, replyTo: "222", mode: "quote", footer: "5分"},
-		{name: "group result with an explicit reply after a timer", kind: chatGroup, requestAge: 5 * time.Minute, afterTimer: true, footer: "—"},
+		{name: "group reply keeps its explicit request after a timer", kind: chatGroup, requestAge: 5 * time.Minute, afterTimer: true, replyTo: "222", footer: "5分"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := InboxConv{ID: "larkx:c1", Ext: larkxID, Chat: "c1", Kind: tc.kind}
@@ -231,7 +231,7 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 			h.store.mu.Unlock()
 			thread := c.threadOf(tc.topic)
 			var re string
-			wantBy, wantKind := "—", extproto.KindAnswer
+			wantBy := "—"
 			if tc.requestAge != 0 {
 				request := sp.Ingest(larkSource, thread, "request sender", "question", "", routerName, "222")
 				sp.mu.Lock()
@@ -242,7 +242,6 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 			}
 			if tc.afterTimer {
 				sp.Ingest("timer", thread, "timer", "timer result requested", "", routerName, "timer1")
-				wantBy, wantKind = "—", extproto.KindResult
 			}
 			sp.mu.Lock()
 			sp.st.Settings.ExtFooter = "Elapsed {elapsed} by {by}"
@@ -264,8 +263,8 @@ func TestRouterLarkxReplyUsesCurrentTurnAndExplicitTarget(t *testing.T) {
 			}
 			o := h.store.out(response.Sent)
 			wantFooter := "Elapsed " + tc.footer + " by " + wantBy
-			if o == nil || o.Kind != wantKind || o.ReplyTo != tc.replyTo || o.ReplyMode != tc.mode || o.Footer != wantFooter {
-				t.Fatalf("outbox = %+v, want kind %q, reply_to %q, mode %q and footer %q", o, wantKind, tc.replyTo, tc.mode, wantFooter)
+			if o == nil || o.Kind != extproto.KindAnswer || o.ReplyTo != tc.replyTo || o.ReplyMode != tc.mode || o.Footer != wantFooter {
+				t.Fatalf("outbox = %+v, want kind %q, reply_to %q, mode %q and footer %q", o, extproto.KindAnswer, tc.replyTo, tc.mode, wantFooter)
 			}
 		})
 	}
@@ -416,7 +415,7 @@ func TestConvLastReplyRetriesUntilCodexIndexAppears(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(s.home, "session_index.jsonl"), []byte(`{"id":"id","thread_name":"Topic"}`+"\n"), 0o600)
 	}()
 
-	if got := sp.convLastReply(t.Context(), w); got != "Two files." {
+	if got := sp.convLastReply(t.Context(), w, ""); got != "Two files." {
 		t.Fatalf("convLastReply = %q, want Two files.", got)
 	}
 }

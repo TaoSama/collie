@@ -116,31 +116,24 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	var anchorErr error
 	workerRequest := false
 	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
-		(kind == extproto.KindResult && conv.Ext == larkxID)) {
+		(kind == extproto.KindResult && isLarkExtension(conv.Ext))) {
 		h.sp.mu.Lock()
 		t, err := h.sp.deliveryTriggerLocked(trig)
-		if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" {
-			if kind == extproto.KindResult {
-				kind = extproto.KindAnswer
-			}
-			// Use the original request for both the quote and send-time authorization.
-			if t.LarkRequestTrigger != "" {
-				workerRequest = true
-				trig = t.LarkRequestTrigger
-				t, err = h.sp.deliveryTriggerLocked(trig)
-			}
+		var report *Trigger
+		if isLarkExtension(conv.Ext) && t != nil && t.Source == "worker" && t.LarkRequestTrigger != "" {
+			report = t
+			trig = report.LarkRequestTrigger
+			t, err = h.sp.deliveryTriggerLocked(trig)
 		}
 		h.sp.mu.Unlock()
 		switch {
 		case err != nil:
 			anchorErr = err
-		case kind == extproto.KindResult:
-			// An ordinary larkx timer result sends without a quote.
 		case t == nil || t.Thread != thread:
 			anchorErr = fmt.Errorf("request %s is outside this conversation", trig)
-		case conv.Ext == larkBotID && t.Source == "timer":
+		case isLarkExtension(conv.Ext) && t.Source == "timer":
 			ask.AskMsg, ask.AskAt = "", t.At
-			if kind == extproto.KindAnswer {
+			if kind != extproto.KindProgress {
 				kind = extproto.KindResult
 			}
 		case t.Source != extThreadPrefix+conv.Ext:
@@ -149,6 +142,16 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			ask.AskMsg, ask.AskAt = t.Ref, t.At
 			if conv.Ext == larkxID {
 				ask.AskBy = t.From
+			}
+			workerRequest = report != nil
+			if isLarkExtension(conv.Ext) && kind != extproto.KindProgress {
+				kind = extproto.KindAnswer
+				if report != nil {
+					ri = runInfo{Worker: report.Ref}
+					if report.LarkReplyRun != nil {
+						ri = *report.LarkReplyRun
+					}
+				}
 			}
 		}
 	}
@@ -167,8 +170,16 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			}
 		}
 	}
+	if isLarkExtension(conv.Ext) {
+		if ri.Model == "" {
+			vars["model"] = "模型未知"
+		}
+		if ri.Agent == "" {
+			vars["agent"] = "助手未知"
+		}
+	}
 	started := ask.AskAt
-	if conv.Ext == larkxID && ri.StartedAt.After(started) {
+	if conv.Ext == larkxID && !workerRequest && ri.StartedAt.After(started) {
 		started = ri.StartedAt
 	}
 	if !started.IsZero() {
@@ -309,6 +320,15 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 	if err := h.checkPendingLarkSend(conv, o); err != nil {
 		o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, err.Error(), time.Now()
 		return h.store.putOutIf(o, outPending) == nil
+	}
+	if conv.Ext == larkxID && o.Trigger != "" {
+		if allowed, err := h.larkxReplyAllowed(o); err != nil {
+			log.Printf("larkx: check reply %s: %v", o.Ref, err)
+			return false
+		} else if !allowed {
+			o.State, o.Reason, o.DoneAt = extproto.DeliveryFailed, "飞书会话授权已变更", time.Now()
+			return h.store.putOutIf(o, outPending) == nil
+		}
 	}
 	ctx := context.Background()
 	chat := conv.Chat
@@ -564,54 +584,6 @@ func (sp *Super) machineLabel(id string) string {
 		return m.Name
 	}
 	return id
-}
-
-// routerRunInfo is Collie itself, for the footer of its replies.
-func (sp *Super) routerRunInfo() runInfo {
-	sp.mu.Lock()
-	ri := runInfo{Agent: agentLabel(sp.st.Settings.RouterKind), Worker: "Collie", StartedAt: sp.routerStartedAtLocked()}
-	if run := sp.routerRunLocked(); run != nil {
-		ri.Model, ri.Effort = modelLabel(run[0]), run[1]
-	}
-	if sp.routerUsage.Model != "" {
-		ri.Model = modelLabel(sp.routerUsage.Model)
-	}
-	machine := sp.routerOnLocked()
-	if sp.routerUsage.Window > 0 {
-		ri.Ctx = fmt.Sprintf("%d%%", sp.routerUsage.Used*100/sp.routerUsage.Window)
-	}
-	sp.mu.Unlock()
-	ri.Machine = sp.machineLabel(machine)
-	return ri
-}
-
-const (
-	runInfoTries = 4
-	runInfoWait  = 2 * time.Second
-)
-
-// workerRunInfo is a worker, for the footer of its answers.
-func (sp *Super) workerRunInfo(w *Worker) runInfo {
-	ri := runInfo{Agent: agentLabel(w.Kind), Worker: w.Name, Model: modelLabel(w.Model), Effort: w.Effort}
-	run := w.Run
-	// What its latest reply used, from its own log: started through an
-	// alias, it has no model of its own to go by.
-	if local, machine := split(w.PaneID); w.PaneID != "" {
-		// The cache may be older than its first reply: a stale read starts
-		// a reload, so wait for that a few times before going without.
-		for i := 0; i < runInfoTries; i++ {
-			if ps, ok := sp.s.titlesFor(machine, context.Background())[local]; ok && ps.Ran != nil {
-				run = ps.Ran
-				break
-			}
-			time.Sleep(runInfoWait)
-		}
-	}
-	if run != nil && run[0] != "" {
-		ri.Model, ri.Effort = modelLabel(run[0]), run[1]
-	}
-	ri.Machine = sp.machineLabel(w.Machine)
-	return ri
 }
 
 // modelLabel is a model's display name for the footer, by the same rules

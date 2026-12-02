@@ -480,14 +480,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	}
 	if ext, _, ok := channelOf(body.Thread); ok && s.ext != nil {
 		kind := s.ext.replyKind(body.Thread, body.To != "", body.Progress)
-		if ext == larkBotID && ref != "" && kind == extproto.KindResult {
-			kind = extproto.KindAnswer
-		}
 		if ext == larkBotID && (kind == extproto.KindAnswer || kind == extproto.KindProgress) && ref == "" {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		sent, err := s.ext.sendOutFiles(body.Thread, body.Text, kind, s.sup.routerRunInfo(), ref, body.Files)
+		sent, err := s.ext.sendOutFiles(body.Thread, body.Text, kind, s.sup.routerReplyRunInfo(r.Context()), ref, body.Files)
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
@@ -766,7 +763,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "could not tell which worker you are; pass --worker <name>"})
 		return
 	}
-	if err := s.sup.Report(name, strings.TrimSpace(body.Text)); err != nil {
+	if err := s.sup.Report(r.Context(), name, strings.TrimSpace(body.Text)); err != nil {
 		if errors.Is(err, errUnknownWorker) {
 			writeJSON(w, 404, map[string]any{"error": err.Error()})
 		} else {

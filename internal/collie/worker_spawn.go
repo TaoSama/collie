@@ -350,18 +350,31 @@ EOF
 - Follow-ups for your thread arrive as messages starting with [collie].`, w.Name, w.Thread, strings.TrimSpace(w.Task), bin)
 }
 
-func (sp *Super) Report(name, text string) error {
+func (sp *Super) Report(ctx context.Context, name, text string) error {
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	w := sp.st.Workers[name]
 	if w == nil {
+		sp.mu.Unlock()
 		return fmt.Errorf("%w %s", errUnknownWorker, name)
 	}
+	var run *runInfo
+	if w.LarkRequestTrigger != "" {
+		snapshot := *w
+		sp.mu.Unlock()
+		info := sp.workerRunInfo(ctx, &snapshot)
+		sp.mu.Lock()
+		if sp.st.Workers[name] != w || w.LarkRequestTrigger != snapshot.LarkRequestTrigger {
+			sp.mu.Unlock()
+			return fmt.Errorf("worker %s changed while recording its report", name)
+		}
+		run = &info
+	}
+	defer sp.mu.Unlock()
 	updated := *w
 	updated.LastReport, updated.ReportAt = text, time.Now()
 	updated.clearResume()
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, name, fmt.Sprintf("report from %s:\n%s", name, text), "", "", name)
-	t.LarkRequestTrigger = w.LarkRequestTrigger
+	t.LarkRequestTrigger, t.LarkReplyRun = w.LarkRequestTrigger, run
 	e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: name + " 回报：" + clip(text, 160), At: updated.ReportAt, Ref: name, Tone: "done"}
 	if err := sp.commitTriggerLocked(t, th, e, &updated); err != nil {
 		return err

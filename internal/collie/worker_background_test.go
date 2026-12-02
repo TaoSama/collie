@@ -153,7 +153,7 @@ func TestTickHandlesReportOrBlockDuringWorkerWait(t *testing.T) {
 			sp.tick(ctx)
 			want := "BLOCKED"
 			if name == "report" {
-				if err := sp.Report(w.Name, "The task is done"); err != nil {
+				if err := sp.Report(t.Context(), w.Name, "The task is done"); err != nil {
 					t.Fatal(err)
 				}
 				p.detection = "● The task is done\n❯"

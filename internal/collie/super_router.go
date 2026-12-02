@@ -31,11 +31,12 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
 	kind := sp.st.Settings.RouterKind
+	model, effort := sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort
 	machine := sp.routerMachineLocked()
 	args := sp.routerArgsLocked()
 	aliasName := sp.st.Settings.RouterAlias
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
-	sp.setRouterRun([2]string{sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort})
+	sp.setRouterRun([2]string{model, effort})
 	strictAlias := aliasName != "" && (explicit || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
 	sp.saveRouterLaunchLocked(routerLaunch{Machine: machine, Alias: aliasName, Name: prevLaunch.Name, StrictAlias: strictAlias, Options: routerOptions(sp.st.Settings)})
 	// keep: no new Router started; the record goes back to the running one's.
@@ -94,6 +95,7 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], args)
 				case pane != "":
 					name = routerName
+					sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
 				}
 			}
 		} else {

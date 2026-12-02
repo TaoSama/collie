@@ -282,7 +282,7 @@ func TestWorkerReportClearsRecovery(t *testing.T) {
 	w := &Worker{Name: "quick-report", Thread: mainThread, Status: "done",
 		ResumeAt: time.Now().Add(time.Minute), Resumed: 1, RuntimeError: true}
 	sp.st.Workers[w.Name] = w
-	if err := sp.Report(w.Name, "Finished"); err != nil {
+	if err := sp.Report(t.Context(), w.Name, "Finished"); err != nil {
 		t.Fatal(err)
 	}
 	persisted, err := loadState(db)

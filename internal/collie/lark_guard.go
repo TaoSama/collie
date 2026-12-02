@@ -123,6 +123,22 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	return d, true
 }
 
+// Recheck a queued reply after changes to the original public conversation.
+func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
+	sp := h.sp
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	t, err := sp.deliveryTriggerLocked(o.Trigger)
+	if err != nil {
+		return false, err
+	}
+	if t != nil && t.Source == larkSource && t.LarkRequest != nil {
+		_, ok := sp.larkDeliveryLocked(t)
+		return ok, nil
+	}
+	return true, nil // timer and legacy records carry no public grant
+}
+
 func (sp *Super) cancelLarkDeliveryLocked(t *Trigger) {
 	if len(t.Deliveries) != 0 {
 		return // recovery checks the terminal before resolving an in-flight attempt

@@ -97,7 +97,17 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if w.Conv != "" && sp.s.ext != nil {
 		sp.mu.Lock()
 		trigger := w.ConvTrigger
+		var request *Trigger
+		var err error
+		if trigger != "" {
+			request, err = sp.deliveryTriggerLocked(trigger)
+		}
+		snapshot := *w
 		sp.mu.Unlock()
+		if err != nil {
+			sp.notifyConvError(w, fmt.Sprintf("无法读取专属助手 %s 的回复请求：%v", w.Name, err))
+			return
+		}
 		ext, _, _ := channelOf(w.Thread)
 		if trigger == "" && isLarkExtension(ext) {
 			return
@@ -109,7 +119,11 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		// answer, sent back to that chat, not a report for the Router.
 		// Only its own words go out: never the screen, and never Collie's
 		// internal errors (which stay in Collie for the human).
-		text := sp.convLastReply(ctx, w)
+		replyTrigger := ""
+		if request != nil && request.LarkRequest != nil {
+			replyTrigger = request.ID
+		}
+		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(w.Conv)
 		if msg := sp.workerAgentError(ctx, w, text); msg != "" {
 			sp.markWorkerRuntimeError(w)
@@ -120,14 +134,25 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return
 		}
-		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(w), trigger); err != nil {
+		if _, err := sp.s.ext.sendOut(w.Thread, text, extproto.KindAnswer, sp.workerRunInfo(ctx, &snapshot), trigger); err != nil {
 			log.Printf("worker %s: send the answer back: %v", w.Name, err)
+			if !errors.Is(err, errLarkCredential) {
+				sp.notifyConvError(w, fmt.Sprintf("专属助手 %s 的回答未加入发送队列，请在 Collie 中查看原会话。", w.Name))
+			}
 		} else {
 			sp.clearWorkerRecovery(w)
 		}
 		return
 	}
 	summary := sp.lastAssistant(ctx, w)
+	sp.mu.Lock()
+	snapshot := *w
+	sp.mu.Unlock()
+	var run *runInfo
+	if snapshot.LarkRequestTrigger != "" {
+		info := sp.workerRunInfo(ctx, &snapshot)
+		run = &info
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if w.Ended {
@@ -149,7 +174,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	}
 	t, th := sp.prepareTriggerLocked("worker", w.Thread, w.Name,
 		fmt.Sprintf("worker %s finished a turn.%s Last message:\n%s", w.Name, resumedNote(w.Resumed), summary), "", "", w.Name)
-	t.LarkRequestTrigger = w.LarkRequestTrigger
+	t.LarkRequestTrigger, t.LarkReplyRun = snapshot.LarkRequestTrigger, run
 	sp.publishTriggerLocked(t, th)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
@@ -364,7 +389,7 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		h.completeDraft(t.Ref, "", "AI 起草已中断")
 		return
 	}
-	text := sp.convLastReply(ctx, w)
+	text := sp.convLastReply(ctx, w, "")
 	if msg := sp.workerAgentError(ctx, w, text); msg != "" {
 		sp.markWorkerRuntimeError(w)
 		h.completeDraft(t.Ref, "", "agent 出错："+msg)
@@ -390,9 +415,9 @@ func (sp *Super) notifyConvError(w *Worker, text string) {
 // convLastReply reads a dedicated worker's last message, retrying briefly
 // when the transcript isn't indexed yet (e.g. Codex writing session_index.jsonl
 // right after task_complete).
-func (sp *Super) convLastReply(ctx context.Context, w *Worker) string {
+func (sp *Super) convLastReply(ctx context.Context, w *Worker, trigger string) string {
 	for i := 0; ; i++ {
-		if text := sp.lastReply(ctx, w, 0, false); text != "" {
+		if text := sp.lastReply(ctx, w, 0, false, trigger); text != "" {
 			return text
 		}
 		if i >= convReplyRetries || sp.workerAgentError(ctx, w, "") != "" {
@@ -407,13 +432,13 @@ func (sp *Super) convLastReply(ctx context.Context, w *Worker) string {
 }
 
 func (sp *Super) lastAssistant(ctx context.Context, w *Worker) string {
-	return sp.lastReply(ctx, w, 1200, true)
+	return sp.lastReply(ctx, w, 1200, true, "")
 }
 
 // lastReply is w's last message, clipped to most runes (0: all of it). With
 // screen, the bottom of its screen stands in when its transcript can't be
 // found; without, that is "".
-func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool) string {
+func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool, trigger string) string {
 	cut := func(s string) string {
 		if most > 0 {
 			return clip(s, most)
@@ -430,6 +455,9 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			if w.Session != "" {
 				q.Set("session", w.Session)
 			}
+			if trigger != "" {
+				q.Set("trigger", trigger)
+			}
 			u := "http://node/api/panes/" + url.PathEscape(pane) + "/last"
 			if encoded := q.Encode(); encoded != "" {
 				u += "?" + encoded
@@ -437,11 +465,12 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 			if resp, err := c.Do(req); err == nil {
 				var out struct {
-					Text string `json:"text"`
+					Text    string `json:"text"`
+					Trigger string `json:"trigger"`
 				}
-				json.NewDecoder(resp.Body).Decode(&out)
+				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
-				if out.Text != "" {
+				if decodeErr == nil && out.Text != "" && (trigger == "" || out.Trigger == trigger) {
 					return cut(out.Text)
 				}
 			}
@@ -456,12 +485,7 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			}
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
 				tr.update()
-				msgs := tr.view()
-				for i := len(msgs) - 1; i >= 0; i-- {
-					if msgs[i].Kind == "assistant" {
-						return cut(msgs[i].Text)
-					}
-				}
+				return cut(lastTurnReply(tr.view(), trigger))
 			}
 		}
 		if !screen {

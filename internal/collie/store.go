@@ -28,7 +28,8 @@ type Trigger struct {
 	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
 	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
 	// LarkRequestTrigger is the original request copied onto a worker report.
-	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
+	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
+	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
 	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
 	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
 	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).

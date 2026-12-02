@@ -52,6 +52,30 @@ def tree(rt):
     return [node(e) for e in rt.elementIds]
 
 
+class Outbox(unittest.TestCase):
+    def test_failed_claim_can_retry_the_same_ref(self):
+        from main import Extension
+        from peer import Error
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as data:
+            ext = Extension()
+            ext.data, ext.account, ext.lark = data, "test-account", lark
+            posts = []
+            ext.backend = types.SimpleNamespace(post=lambda *args: posts.append(args) or "sent-id")
+            request = {"ref": "test-ref", "chat": "test-chat", "text": "answer"}
+
+            with patch.object(ext, "_write_json_locked", side_effect=OSError("disk unavailable")):
+                with self.assertRaises(Error) as exc:
+                    ext.send(request)
+                self.assertEqual(exc.exception.code, "not_ready")
+                self.assertEqual(posts, [])
+            self.assertEqual(ext.send(request), {"message_id": "sent-id"})
+            self.assertEqual(ext.send(request), {"message_id": "sent-id"})
+            self.assertEqual(ext._read_sent()["test-ref"]["id"], "sent-id")
+            self.assertEqual(len(posts), 1)
+
+
 class Blocks(unittest.TestCase):
     def test_markdown(self):
         md = "# 标题\n\n第一段 `x = 1` 和 **粗** 与 *斜*\n> 引用一\n> 引用二\n```py\nprint(1)\n\n```\n- 项目\n见 [文档](https://example.com/d) 或 https://example.com/x。"

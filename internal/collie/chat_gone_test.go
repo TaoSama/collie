@@ -233,7 +233,7 @@ func TestCodexLastReplyUsesUniqueTitleAndRejectsDuplicates(t *testing.T) {
 	if code, text := remote("screen=0"); code != 200 || text != "Two files." {
 		t.Fatalf("unique-title remote reply = (%d, %q), want (200, Two files.)", code, text)
 	}
-	if got := sp.lastReply(t.Context(), w, 0, false); got != "Two files." {
+	if got := sp.lastReply(t.Context(), w, 0, false, ""); got != "Two files." {
 		t.Fatalf("unique-title local reply = %q, want Two files.", got)
 	}
 
@@ -244,7 +244,7 @@ func TestCodexLastReplyUsesUniqueTitleAndRejectsDuplicates(t *testing.T) {
 	if code, _ := remote("screen=0"); code != 404 {
 		t.Fatalf("duplicate-title remote reply status = %d, want 404", code)
 	}
-	if got := sp.lastReply(t.Context(), w, 0, false); got != "" {
+	if got := sp.lastReply(t.Context(), w, 0, false, ""); got != "" {
 		t.Fatalf("duplicate-title local reply = %q, want empty", got)
 	}
 
@@ -256,7 +256,7 @@ func TestCodexLastReplyUsesUniqueTitleAndRejectsDuplicates(t *testing.T) {
 	if code, text := remote("screen=0"); code != 200 || text != "Two files." {
 		t.Fatalf("reported-session remote reply = (%d, %q), want (200, Two files.)", code, text)
 	}
-	if got := sp.lastReply(t.Context(), w, 0, false); got != "Two files." {
+	if got := sp.lastReply(t.Context(), w, 0, false, ""); got != "Two files." {
 		t.Fatalf("reported-session local reply = %q, want Two files.", got)
 	}
 }
