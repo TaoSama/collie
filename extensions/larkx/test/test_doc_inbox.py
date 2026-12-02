@@ -373,6 +373,13 @@ class OpenDocsTest(unittest.TestCase):
                                         {"text": " 或 "}, {"text": second_link, "url": second_link},
                                         {"text": "失效链接"}, {"text": "@读者"}])
 
+    def test_document_links_reject_raw_whitespace_and_controls(self):
+        for char in (" ", "\t", "\n", "\x00", "\x7f", "\x9f", "\u00a0", "\ufeff"):
+            with self.subTest(char=repr(char)):
+                self.assertEqual(doc_comments._web_url(f"https://example.test/raw{char}path"), "")
+        encoded = "https://example.test/encoded%20space"
+        self.assertEqual(doc_comments._web_url(encoded), encoded)
+
     def test_missing_user_token_reports_oauth_required_before_any_request(self):
         def unexpected_request(*args, **kwargs):
             self.fail("no request should be issued without a user token")

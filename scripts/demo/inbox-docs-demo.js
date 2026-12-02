@@ -105,9 +105,13 @@
         }
         return { reply: clone(record.reply) };
       }
-      case "draft":
+      case "draft": {
+        if (!thread) return { error: "找不到这条评论" };
+        const prompt = [thread.quote && "引用：" + thread.quote,
+          ...thread.replies.map((row) => row.author + "：" + row.text)].filter(Boolean);
         draft = { status: "done", draft: "我会补充自动回滚阈值。建议 5xx 错误率连续 5 分钟高于 1% 时停止扩量，由当班同学确认回滚。这个数值先作为建议，请再核对告警基线。" };
-        return { id: "demo-doc-draft", context: input.context ? context : [] };
+        return { id: "demo-doc-draft", context: input.context ? [...prompt, ...context] : prompt };
+      }
       case "resolve":
       case "reopen":
         if (!thread) return { error: "找不到这条评论" };

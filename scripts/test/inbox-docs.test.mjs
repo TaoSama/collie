@@ -134,6 +134,8 @@ test("document discussions render safe links, reply counts and authorization con
       { id: "root", author: "示例作者", text: "请查阅说明", parts: [
         { text: "请查阅\n" }, { text: "<说明>", url: "http://example.test/docx/reference" },
         { text: "失效链接", url: "javascript:alert(1)" }, { text: "无协议链接", url: "//example.test" },
+        { text: "含空格", url: "https://example.test/raw space" }, { text: "含制表符", url: "https://example.test/raw\tpath" },
+        { text: "已编码空格", url: "https://example.test/encoded%20space" },
       ] },
       { id: "second", text: "已补充", at_me: true },
     ],
@@ -144,7 +146,8 @@ test("document discussions render safe links, reply counts and authorization con
   assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full#example_block"/);
   assert.match(html, /href="http:\/\/example.test\/docx\/reference"[^>]*>&lt;说明&gt;<\/a>/);
   assert.match(html, /请查阅\n/);
-  assert.doesNotMatch(html, /href="(?:javascript:|\/\/)/);
+  assert.doesNotMatch(html, /href="(?:javascript:|\/\/|https:\/\/example.test\/raw)/);
+  assert.match(html, /href="https:\/\/example.test\/encoded%20space"/);
   for (const text of ["批注原文", "前一段原文", "1+ 条回复", "另一条讨论", "加载更多回复", "@你", "已补充"]) {
     assert.ok(html.includes(text), text);
   }
@@ -157,4 +160,45 @@ test("document discussions render safe links, reply counts and authorization con
   assert.doesNotMatch(setup, /#example_block|前一段原文/);
   const connect = render({ conv, msgs, doc: { url, result, can_authorize: true } });
   assert.match(connect, /data-doc-action="authorize"/);
+});
+
+test("AI draft input stays in the draft and nearby paragraphs come from the context action", async () => {
+  const handlers = new Map();
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const document = {
+    querySelector: () => null,
+    addEventListener: (type, handler) => handlers.set(type, handler),
+  };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-docs.js", import.meta.url), "utf8"), { window, document, URL, CSS: { escape: String } });
+  const docs = window.collieInboxDocs;
+  const detail = { conv: { id: "doc:example", name: "示例文档" }, doc: { result: {
+    status: "ok", can_context: true, can_draft: true, comments: [{ id: "thread", block: "block", quote: "批注示例", replies: [] }],
+  } } };
+  const actions = [];
+  docs.bind(async (url, options) => {
+    if (url === "/api/inbox/draft?id=draft") return { status: "done", draft: "回复草稿示例" };
+    const action = options.body.action;
+    actions.push(action);
+    if (action === "draft") return { id: "draft", context: ["引用：批注示例", "示例作者：评论内容"] };
+    assert.equal(action, "context");
+    return { context: ["旁边的文档段落"] };
+  });
+  const click = (dataset) => {
+    const button = { dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) };
+    return handlers.get("click")({ target: { closest: () => button } });
+  };
+
+  docs.render(detail);
+  await click({ docMode: "ai" });
+  await click({ docAction: "generate" });
+  await new Promise(setImmediate);
+  const drafted = docs.render(detail);
+  assert.match(drafted, /<details class="doc-context">[^]*示例作者：评论内容[^]*<\/details>/);
+  assert.match(drafted, /data-doc-action="context"/);
+  assert.doesNotMatch(drafted, /class="doc-excerpts"/);
+
+  await click({ docAction: "context" });
+  const withExcerpt = docs.render(detail);
+  assert.match(withExcerpt, /<div class="doc-excerpts"><b>附近段落<\/b><p>旁边的文档段落<\/p><\/div>/);
+  assert.deepEqual(actions, ["draft", "context"]);
 });

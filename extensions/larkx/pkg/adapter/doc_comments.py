@@ -25,6 +25,8 @@ def _bool(value):
 def _web_url(value):
     if not isinstance(value, str) or len(value) > MAX_LINK_URL:
         return ""
+    if re.search(r"[\s\x00-\x1f\x7f-\x9f\ufeff]", value):
+        return ""
     try:
         url = urlsplit(value)
         if url.scheme in ("https", "http") and url.hostname and url.username is None:

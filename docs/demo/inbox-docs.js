@@ -27,7 +27,7 @@
   const disabled = (yes) => yes ? " disabled" : "";
   const press = (yes) => yes ? " on" : "";
   function webLink(input, protocols = ["https:"]) {
-    if (typeof input !== "string" || !/^https?:\/\//i.test(input)) return "";
+    if (typeof input !== "string" || /[\s\x00-\x1f\x7f-\x9f]/u.test(input) || !/^https?:\/\//i.test(input)) return "";
     try {
       const url = new URL(input);
       if (!protocols.includes(url.protocol) || url.username || url.password) return "";
@@ -112,7 +112,7 @@
     if (mode === "ai" && draft.generated) {
       content = `<div class="conv-draft">
         <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} 回复草稿</b><span class="muted">待你确认</span></div>
-        ${draft.context?.length ? `<details class="doc-context"><summary>查看已读取的文档片段</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
+        ${draft.context?.length ? `<details class="doc-context"><summary>查看起草所用上下文</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
         <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="编辑回复草稿" data-doc-input>${esc(draft.text)}</textarea></div>
         <div class="doc-controls">${button("discard", "放弃草稿", waiting, "btn ghost")}${button("review", "预览回复", !canReply || !draft.text?.trim() || waiting)}</div>
       </div>`;
@@ -289,7 +289,6 @@
           return;
         }
         draft.context = res.context;
-        if (res.context?.length) thread.context = res.context;
         while (draft.waiting) {
           const reply = await request("/api/inbox/draft?id=" + encodeURIComponent(res.id));
           if (reply.status === "done") {
@@ -324,7 +323,8 @@
       if (action === "locate") await readThread(state, notice.comment_id);
       if (action === "context") {
         const result = await ask(state, "context", { comment });
-        state.threads.get(comment).context = result.context;
+        const current = state.threads.get(comment);
+        if (current) current.context = result.context;
       }
       if (action === "list") {
         const result = await ask(state, "list", { cursor: state.next });
