@@ -10,9 +10,9 @@ test("chat file cards escape metadata and use the existing preview click handler
     md: () => "<p>Reply text</p>",
     imagesIn: () => "",
     inboxLink: () => null,
-    ico: () => "",
+    machineName: (id) => id === "node-2" ? "Build node" : id,
     dragGrip: () => {},
-    IMG_EXT: /\.png$/,
+    IMG_EXT: /\.png$/i,
     openFile: (...args) => opens.push(args),
     collectGallery: (_, item) => { galleries.push(item); return { items: [item], index: 0 }; },
     openLightbox: (...args) => lightboxes.push(args),
@@ -33,6 +33,8 @@ test("chat file cards escape metadata and use the existing preview click handler
   function load(name) {
     vm.runInContext(readFileSync(new URL("../../web/" + name, import.meta.url), "utf8"), context);
   }
+  load("icons.js");
+  shared.ico = context.window.collieIcons.svg;
   load("markdown.js");
   shared.esc = context.window.collieMarkdown.esc;
   load("app-file-feedback-message-actions.js");
@@ -40,12 +42,30 @@ test("chat file cards escape metadata and use the existing preview click handler
 
   const html = shared.talkHTML({ id: "e1", files: [
     { name: 'Report "</a>.md', path: '/reports/Read "me".md', machine: "" },
-    { name: "Chart.png", path: "/reports/chart.png", machine: "node&1" },
+    { name: "Chart.PNG", path: "/reports/chart.png", machine: "node&1" },
+    { name: "Trends.html", path: "/reports/trends.html", machine: "node-2" },
+    { name: "check.go", path: "/reports/check.go", machine: "" },
+    { name: "Makefile", path: "/reports/Makefile", machine: "" },
   ] }, {});
-  assert.match(html, /<p>Reply text<\/p><ul class="reply-files">/);
+  assert.match(html, /<p>Reply text<\/p><ul class="reply-files" role="list">/);
   assert.match(html, /data-path="\/reports\/Read &quot;me&quot;\.md" data-file-machine=""/);
   assert.match(html, /Report &quot;&lt;\/a&gt;\.md/);
   assert.match(html, /class="fpath reply-file img-link"[^>]+data-file-machine="node&amp;1"/);
+  const cards = [...html.matchAll(/<li>(<a class="fpath reply-file[^]*?<\/a>)<\/li>/g)].map(([, card]) => card);
+  assert.equal(cards.length, 5);
+  for (const [index, [icon, machine, label]] of [
+    ["file-text", "hub", "MD"], ["image", "node&amp;1", "PNG"],
+    ["globe", "Build node", "HTML"], ["file-code", "hub", "GO"],
+  ].entries()) {
+    const card = cards[index];
+    assert.ok(card.includes(shared.ico(icon)));
+    assert.ok(card.includes(`<span class="reply-file-machine">${machine} ·</span>${label}</span>`));
+    assert.ok(card.includes(shared.ico("arrow-up-right", "reply-file-open")));
+  }
+  assert.doesNotMatch(cards[4], /reply-file-meta/);
+  const single = shared.talkHTML({ files: [{ name: "Report.md", path: "/reports/report.md" }] }, {});
+  assert.equal((single.match(/<li>/g) || []).length, 1);
+  assert.ok(single.includes('<span class="reply-file-machine">hub ·</span>MD'));
   assert.doesNotMatch(shared.talkHTML({ id: "legacy" }, {}), /reply-files/);
 
   function click(path, machine) {
@@ -61,6 +81,9 @@ test("chat file cards escape metadata and use the existing preview click handler
   assert.equal(opens[0][0], "/reports/Read me.md");
   assert.equal(opens[0][1], false);
   assert.equal(opens[0][2].machine, "");
+  click("/reports/trends.html", "node-2");
+  assert.equal(opens[1][0], "/reports/trends.html");
+  assert.equal(opens[1][2].machine, "node-2");
   click("/reports/chart.png", "node&1");
   assert.equal(galleries[0].path, "/reports/chart.png");
   assert.equal(galleries[0].machine, "node&1");

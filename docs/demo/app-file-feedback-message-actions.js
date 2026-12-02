@@ -179,13 +179,19 @@ collieApp.register(function* (shared) {
     if (!(0, shared.inboxLink)(href) || entry.text.endsWith(`[${label}](${href})`)) return "";
     return `<p><a href="${(0, shared.esc)(href)}">${label}</a></p>`;
   }
+  const REPLY_CODE_EXT = /^(js|ts|go|py|rs|sh|css|json|yaml|toml)$/i;
   function replyFilesHTML(files) {
     if (!files?.length) return "";
     const { esc, ico, IMG_EXT } = shared;
-    return `<ul class="reply-files">${files.map(({ name, path, machine }) => {
+    return `<ul class="reply-files" role="list">${files.map(({ name, path, machine }) => {
       const image = IMG_EXT.test(path);
+      const ext = name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || "";
+      const kind = image ? "image" : /^(html?|xhtml)$/i.test(ext) ? "globe" :
+        REPLY_CODE_EXT.test(ext) ? "file-code" : "file-text";
       return `<li><a class="fpath reply-file${image ? " img-link" : ""}" href="#" data-path="${esc(path)}" data-file-machine="${esc(machine)}" title="${esc(path)}">
-        ${ico("file-text")}<span>${esc(name)}</span>${ico("chevron-right")}
+        ${ico(kind)}<span class="reply-file-name">${esc(name)}</span>
+        ${ext ? `<span class="reply-file-meta" aria-hidden="true"><span class="reply-file-machine">${esc(machine ? shared.machineName(machine) : "hub")} ·</span>${ext.toUpperCase()}</span>` : ""}
+        ${ico("arrow-up-right", "reply-file-open")}
       </a></li>`;
     }).join("")}</ul>`;
   }

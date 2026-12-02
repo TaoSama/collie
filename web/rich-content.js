@@ -87,7 +87,7 @@
     const blocks = new Map();
     for (const { start, end, separate, title, open } of matches.values()) {
       if (stack.length && start >= stack[0].start) continue;
-      blocks.set(start, `<details class="rich-details"${open ? " open" : ""}><summary>${title}</summary><div class="rich-details-body">`);
+      blocks.set(start, `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title}</span></summary><div class="rich-details-body">`);
       if (separate) blocks.set(start + 1, "");
       blocks.set(end, "</div></details>");
     }

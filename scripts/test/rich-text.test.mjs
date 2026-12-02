@@ -97,11 +97,14 @@ test("details render a native disclosure and keep normal Markdown in its body", 
     "</details>", "</details>",
   ].join("\n");
   const html = md(source, { rich: true });
-  assert.match(html, /<details class="rich-details" open><summary>Check &amp; compare<\/summary>/);
+  const chevron = context.window.collieIcons.svg("chevron-right");
+  const heading = (text) => `<summary>${chevron}<span>${text}</span></summary><div class="rich-details-body">`;
+  assert.ok(html.includes(`<details class="rich-details" open>${heading("Check &amp; compare")}`));
   assert.match(html, /<li><strong>Ready<\/strong><\/li>/);
   assert.match(html, /<input type="checkbox" disabled checked/);
   assert.match(html, /<table>.*<td>Pass<\/td>/);
-  assert.match(html, /<details class="rich-details"><summary>Nested \| details<\/summary>/);
+  assert.ok(html.includes(`<details class="rich-details">${heading("Nested | details")}`));
+  assert.ok(html.endsWith("</div></details></div></details>"));
   assert.match(html, /<a href="https:\/\/example.test\/report"/);
   assert.match(html, /<pre><code data-lang="go">/);
   assert.equal(html.match(/<\/details>/g).length, 2);
@@ -122,7 +125,7 @@ test("details escape HTML and ignore malformed structures and code", () => {
   const source = ["<details>", '<summary><img src=x onerror="alert(1)"></summary>',
     "<script>alert(1)</script>", '<img src=x onerror="alert(1)">', "</details>"].join("\n");
   const html = md(source, { rich: true });
-  assert.match(html, /<summary>&lt;img/);
+  assert.match(html, /<summary><svg[^]*?<\/svg><span>&lt;img/);
   assert.match(html, /&lt;script&gt;alert/);
   assert.doesNotMatch(html, /<script|<img|<[^>]* onerror=/);
 });
