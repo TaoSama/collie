@@ -185,7 +185,7 @@ collieApp.register(function* (shared) {
     const { esc, ico, IMG_EXT } = shared;
     return `<ul class="reply-files" role="list">${files.map(({ name, path, machine }) => {
       const image = IMG_EXT.test(path);
-      const ext = name.match(/\.([a-z0-9]{1,8})$/i)?.[1] || "";
+      const ext = String(name || "").match(/[^./\\]\.([a-z0-9]{1,8})$/i)?.[1] || "";
       const kind = image ? "image" : /^(html?|xhtml)$/i.test(ext) ? "globe" :
         REPLY_CODE_EXT.test(ext) ? "file-code" : "file-text";
       return `<li><a class="fpath reply-file${image ? " img-link" : ""}" href="#" data-path="${esc(path)}" data-file-machine="${esc(machine)}" title="${esc(path)}">

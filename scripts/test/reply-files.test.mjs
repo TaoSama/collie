@@ -63,9 +63,23 @@ test("chat file cards escape metadata and use the existing preview click handler
     assert.ok(card.includes(shared.ico("arrow-up-right", "reply-file-open")));
   }
   assert.doesNotMatch(cards[4], /reply-file-meta/);
-  const single = shared.talkHTML({ files: [{ name: "Report.md", path: "/reports/report.md" }] }, {});
-  assert.equal((single.match(/<li>/g) || []).length, 1);
-  assert.ok(single.includes('<span class="reply-file-machine">hub ·</span>MD'));
+  for (const [file, machine, label] of [
+    [{ name: "a.json", path: "/reports/a.json" }, "hub", "JSON"],
+    [{ name: "index.html", path: "/reports/index.html", machine: "node-2" }, "Build node", "HTML"],
+  ]) {
+    const single = shared.talkHTML({ files: [file] }, {});
+    assert.equal((single.match(/<li>/g) || []).length, 1);
+    assert.ok(single.includes('<span class="reply-file-machine">' + machine + ' ·</span>' + label + '</span>'));
+  }
+  for (const file of [
+    { path: "/reports/legacy.md" },
+    { name: ".env", path: "/reports/.env" },
+    { name: ".bashrc", path: "/reports/.bashrc" },
+  ]) {
+    const single = shared.talkHTML({ files: [file] }, {});
+    assert.ok(single.includes('data-path="' + file.path + '"'));
+    assert.doesNotMatch(single, /reply-file-meta/);
+  }
   assert.doesNotMatch(shared.talkHTML({ id: "legacy" }, {}), /reply-files/);
 
   function click(path, machine) {

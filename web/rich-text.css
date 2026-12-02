@@ -171,7 +171,8 @@
   border-inline-start: var(--bw) solid var(--line-2);
 }
 .rich-details-body > :first-child { margin-top: 0; }
-.rich-details-body > :last-child { margin-bottom: 0; }
+.rich-details-body > :last-child,
+.msg .rich-details-body > :last-child { margin-bottom: 0; }
 
 .msg ul.reply-files {
   display: flex;
@@ -201,12 +202,12 @@
 }
 .reply-file-name, .reply-file-machine { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .reply-file-name { flex: 1; }
+.reply-file-machine { max-width: 16ch; }
 .reply-file-meta {
   display: flex;
   align-items: baseline;
   gap: 1ch;
-  min-width: 0;
-  max-width: 40%;
+  flex: none;
   font: var(--fs-micro)/var(--lh-code) var(--mono);
   color: var(--t-meta);
 }

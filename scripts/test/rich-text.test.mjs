@@ -213,7 +213,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     "```mermaid Demo sequence", "sequenceDiagram", "Client->>Server: Request", "Server-->>Client: Response", "%% @note Client From the browser", "```", "",
     "```mermaid Demo state", "stateDiagram-v2", "[*] --> 待处理", "待处理 --> Done", "%% @note 待处理 Waiting to start", "```", "",
     "```mermaid Legacy state", "stateDiagram", "[*] --> Ready", "Ready --> Done", "```", "",
-    "<details><summary>Markdown disclosure</summary>", "- **Visible after opening**", "</details>", "",
+    "<details><summary>Markdown disclosure</summary>", "- **Visible after opening**", "", "Final paragraph.", "</details>", "",
     "```svg Safe chart", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30" onload="window.test = false">',
     '<defs><linearGradient id="r"><stop offset="1" stop-color="red"/></linearGradient></defs>',
     '<rect width="100" height="30" fill="url(#r)" data-note="Sample 32" aria-label="Sample"/>',
@@ -254,6 +254,8 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await disclosure.getByText("Visible after opening").isVisible(), false);
   await disclosure.locator("summary").click();
   await disclosure.getByText("Visible after opening").waitFor();
+  assert.equal(await disclosure.locator(".rich-details-body > p:last-child")
+    .evaluate((p) => getComputedStyle(p).marginBottom), "0px");
   await diagram.getByRole("button", { name: "Start" }).click();
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
   assert.equal(await page.evaluate(() => {
