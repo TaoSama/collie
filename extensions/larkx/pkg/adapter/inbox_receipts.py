@@ -36,6 +36,8 @@ class Receipts:
         self.adapter = adapter
         self.lock = threading.Lock()
         self.watched = collections.OrderedDict()
+        self.context = {}
+        self.dirty = {}
 
     def is_group(self, info):
         return (info.get("type") == self.adapter.U.L.entities.Chat.GROUP
@@ -43,13 +45,10 @@ class Receipts:
 
     def fetch(self, chat, info, window, older, *, group=False):
         adapter = self.adapter
-        owner = adapter.me
-        if not owner or chat == adapter.self_chat:
-            return {}
-        if group:
-            if not self.is_group(info):
-                return {}
-        elif info.get("type") != adapter.U.L.entities.Chat.P2P:
+        owner, client = adapter.me, adapter.client
+        eligible = self.is_group(info) if group else info.get("type") == adapter.U.L.entities.Chat.P2P
+        if not owner or client is None or chat == adapter.self_chat or not eligible:
+            self.forget(chat)
             return {}
         ids = [row["id"] for _, row in window if row["owner"] and raw_id(row["id"])
                and (row.get("view") or {}).get("kind") != "recalled"]
@@ -61,8 +60,11 @@ class Receipts:
             people = adapter.chatters(chat)
             others = [uid for uid, (_, _, bot) in people.items() if uid != owner and bot is False]
             if len(people) != 2 or owner not in people or len(others) != 1:
+                self.forget(chat)
                 return {}
             other = others[0]
+        else:
+            other = None
         with self.lock:
             existing = self.watched.get(chat, ())
             # Pages are fetched backwards. Appending their IDs keeps the live
@@ -70,13 +72,20 @@ class Receipts:
             priority = [*existing, *reversed(ids)] if older else [*reversed(ids), *existing]
             watched = list(dict.fromkeys(priority))[:WATCH_MESSAGES]
             self.watched[chat] = watched
+            self.context[chat] = (owner, other, client)
             self.watched.move_to_end(chat)
+            if (changed := self.dirty.get(chat)) is not None:
+                changed.intersection_update(watched)
             if len(self.watched) > WATCH_CHATS:
-                self.watched.popitem(last=False)
-        batch = ids if older else watched
+                evicted, _ = self.watched.popitem(last=False)
+                self.context.pop(evicted)
+                self.dirty.pop(evicted, None)
+        return self.read(chat, ids if older else watched, owner, other, client)
+
+    def read(self, chat, batch, owner, other, client):
         try:
-            states = self._states(chat, batch)
-            if not group:
+            states = self._states(chat, batch, client)
+            if other is not None:
                 return {mid: peer_state(states.get(mid) or {}, other) for mid in batch}
             results = {}
             for mid in batch:
@@ -87,8 +96,8 @@ class Receipts:
             log.warning("outgoing read receipts: %s", exc)
             return dict.fromkeys(batch)
 
-    def _states(self, chat, ids):
-        reply = require_client(self.adapter).api(READ_REQUEST, {
+    def _states(self, chat, ids, client):
+        reply = client.api(READ_REQUEST, {
             "pairs": [{"chatId": chat, "messageId": mid} for mid in ids],
             "needUsers": True,
         }) or {}
@@ -98,13 +107,13 @@ class Receipts:
 
     def readers(self, chat, mid):
         adapter = self.adapter
-        owner, client = adapter.me, adapter.client
+        owner, client = adapter.me, require_client(adapter)
         raw = adapter.native_inbox.message(chat, mid)
         if (not owner or str(raw.get("fromId")) != owner
                 or raw.get("fromType") == adapter.U.L.entities.Message.BOT
                 or not self.is_group(adapter.chats_now([chat]).get(chat, {}))):
             raise ValueError("这条飞书消息无法查看阅读状态")
-        members = group_members(self._states(chat, [mid]).get(mid) or {}, owner)
+        members = group_members(self._states(chat, [mid], client).get(mid) or {}, owner)
         if not members:
             return {}
         read, unread = members
@@ -120,7 +129,22 @@ class Receipts:
             return {}
         return {"group_readers": {"read": profiles(read), "unread": profiles(unread)}}
 
-    def affected(self, pairs):
+    def forget(self, chat):
         with self.lock:
-            return {chat for pair in pairs if (chat := raw_id(pair.get("chatId")))
-                    and raw_id(pair.get("messageId")) in self.watched.get(chat, ())}
+            self.watched.pop(chat, None)
+            self.context.pop(chat, None)
+            self.dirty.pop(chat, None)
+
+    def changed(self, pairs):
+        with self.lock:
+            for pair in pairs:
+                chat = raw_id(pair.get("chatId"))
+                mid = raw_id(pair.get("messageId"))
+                if mid in self.watched.get(chat, ()):
+                    self.dirty.setdefault(chat, set()).add(mid)
+
+    def take_changes(self, chat):
+        with self.lock:
+            if changed := self.dirty.pop(chat, None):
+                return sorted(changed), *self.context[chat]
+        return None

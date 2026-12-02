@@ -142,10 +142,11 @@ class ReplyReceiptsTest(unittest.TestCase):
             self.assertEqual(fetch("31", {**info, **opts}, window, False, group=True), {})
         self.api.assert_not_called()
 
-    def test_group_read_notice_invalidates_watched_history(self):
+    def test_group_read_notice_refreshes_only_the_matched_receipt(self):
         chat, mid = "31", "81"
         self.adapter.chats_now = Mock(return_value={chat: {"type": self.U.L.entities.Chat.GROUP}})
         self.history._pull_raw = Mock(side_effect=lambda *_: ([self.raw(mid, sender="12")], {}))
+        self.history._render = Mock(wraps=self.history._render)
         self.api.return_value = {"readStates": {mid: {
             "readCount": 1, "unreadCount": 1, "readUserIds": ["12"], "unreadUserIds": ["19"],
         }}}
@@ -162,6 +163,15 @@ class ReplyReceiptsTest(unittest.TestCase):
 
         self.assertEqual(group_reads(), {mid: {"read": 1, "unread": 0}})
         self.assertEqual(self.api.call_count, 2)
+        self.history._pull_raw.assert_called_once()
+        self.history._render.assert_called_once()
+        self.adapter.chats_now.assert_called_once()
+
+        self.history.invalidate(chat, recalled_id=mid)
+        group_reads()
+        self.assertEqual(self.history._pull_raw.call_count, 2)
+        self.assertEqual(self.history._render.call_count, 2)
+        self.assertEqual(self.adapter.chats_now.call_count, 2)
 
     def test_group_reader_action_checks_chat_and_owner_and_reuses_profiles(self):
         group = self.U.L.entities.Chat.GROUP
@@ -201,13 +211,16 @@ class ReplyReceiptsTest(unittest.TestCase):
 
     def test_existing_history_refresh_updates_watched_older_receipts_after_direct_or_sid_push(self):
         window = self.history._render("31", [self.raw("82", sender="12")])
+        recent = self.history._render("31", [self.raw("83", sender="12")])
         read = False
 
         def answer(method, params):
             if method == "improto.PullPacketsBySidsRequest":
                 return {"packets": {"5": {"cmd": READ_PUSH_CMD, "payload": payload}}}
             self.assertEqual(method, READ_REQUEST)
-            return {"readStates": {"82": {("readUserIds" if read else "unreadUserIds"): ["19"]}}}
+            return {"readStates": {pair["messageId"]: {
+                ("readUserIds" if read and pair["messageId"] == "82" else "unreadUserIds"): ["19"],
+            } for pair in params["pairs"]}}
 
         self.api.side_effect = answer
         receipts = self.history.receipts
@@ -218,21 +231,28 @@ class ReplyReceiptsTest(unittest.TestCase):
 
         def refresh(chat):
             self.assertEqual(chat, "31")
-            return [], False, {"peer_reads": receipts.fetch(chat, self.info, [], False)}
+            return recent, False, {"peer_reads": receipts.fetch(chat, self.info, recent, False)}
 
         self.history._read = Mock(side_effect=refresh)
         page = lambda: self.history.page("31")[1]["peer_reads"]
-        self.assertEqual(page(), {"82": False})
+        self.assertEqual(page(), {"82": False, "83": False})
         read = True
-        self.assertEqual(page(), {"82": False})
+        self.assertEqual(page(), {"82": False, "83": False})
+        self.api.reset_mock()
         self.adapter._pushes._push(READ_PUSH_CMD, payload, None, None)
-        self.assertEqual(page(), {"82": True})
-        self.history._read.assert_called_with("31")
-        self.assertEqual(self.history._read.call_count, 2)
+        self.adapter._pushes._push(READ_PUSH_CMD, payload, None, None)
+        self.assertEqual(page(), {"82": True, "83": False})
+        self.api.assert_called_once_with(READ_REQUEST, {
+            "needUsers": True, "pairs": [{"chatId": "31", "messageId": "82"}],
+        })
+        self.assertEqual(page(), {"82": True, "83": False})
+        self.assertEqual(self.api.call_count, 1)
 
+        read = False
         self.adapter._pushes._push(CMD_PUSH_SID, b"", SimpleNamespace(sid="5", compactedSids=[]), None)
-        self.assertEqual(page(), {"82": True})
-        self.assertEqual(self.history._read.call_count, 3)
+        self.assertEqual(page(), {"82": False, "83": False})
+        self.assertEqual(self.api.call_count, 3)
+        self.history._read.assert_called_once_with("31")
 
 
     def test_nonzero_gateway_status_warns_without_replacing_body_or_guessing_receipts(self):
@@ -268,5 +288,33 @@ class ReplyReceiptsTest(unittest.TestCase):
         notice.pairs.add(chatId="31", messageId="100")
         self.adapter._pushes._push(READ_PUSH_CMD, notice.SerializeToString(), None, None)
         self.history.page("31")
-        self.assertEqual(self.history._read.call_count, 2)
-        self.assertEqual(len(self.api.call_args.args[1]["pairs"]), WATCH_MESSAGES)
+        self.history._read.assert_called_once_with("31")
+        self.assertEqual(self.api.call_args.args[1]["pairs"], [{"chatId": "31", "messageId": "100"}])
+
+    def test_notice_during_receipt_read_is_refreshed_on_the_next_page(self):
+        chat, mid = "31", "81"
+        self.adapter.chats_now = Mock(return_value={chat: self.info})
+        self.history._pull_raw = Mock(side_effect=lambda *_: ([self.raw(mid, sender="12")], {}))
+        notice = {"chatId": chat, "messageId": mid}
+        self.api.return_value = {"readStates": {mid: {"unreadUserIds": ["19"]}}}
+        self.assertEqual(self.history.page(chat)[1]["peer_reads"], {mid: False})
+        self.history.changed_receipts([notice])
+
+        def update_during_read(*_):
+            self.history.changed_receipts([notice])
+            self.api.side_effect = None
+            return {"readStates": {mid: {"readUserIds": ["19"]}}}
+
+        self.api.side_effect = update_during_read
+        self.assertEqual(self.history.page(chat)[1]["peer_reads"], {mid: True})
+        self.assertEqual(self.history.page(chat)[1]["peer_reads"], {mid: False})
+        self.assertEqual(self.api.call_count, 3)
+        self.history._pull_raw.assert_called_once()
+
+        self.history.changed_receipts([notice])
+        client = SimpleNamespace(api=Mock())
+        self.adapter._set_client(client, "19")
+        self.assertEqual(self.history.page(chat), ([], None, False))
+        self.adapter.history.changed_receipts([notice])
+        self.assertIsNone(self.adapter.history.receipts.take_changes(chat))
+        client.api.assert_not_called()

@@ -97,6 +97,7 @@ class History:
         self.cache = collections.OrderedDict()
         self.older_previews = collections.OrderedDict()
         self.active = {}
+        self.receipt_reads = set()
         self.receipts = Receipts(adapter)
         # Replies inside a topic (position < 0) live in the topic, not in the chat's
         # own positions: the ones pushed since this run, by chat, newest last.
@@ -121,8 +122,7 @@ class History:
                         del self.older_previews[key]
 
     def changed_receipts(self, pairs):
-        for chat in self.receipts.affected(pairs):
-            self.invalidate(chat)
+        self.receipts.changed(pairs)
 
     def invalidate_calendars(self):
         with self.lock:
@@ -141,14 +141,20 @@ class History:
         if before:
             return self._older_page(chat, before)
         topic_mode, history = False, None
+        receipt_changes = None
         with self.lock:
             cached = self.cache.get(chat)
             if (cached and cached[0] > time.monotonic()) or chat in self.active:
                 # A poll or second browser can reuse the last window while one request refreshes it.
                 window, topic_mode, history = cached[1:] if cached else ([], False, None)
                 fetch = None
+                if cached and chat not in self.active and chat not in self.receipt_reads:
+                    receipt_changes = self.receipts.take_changes(chat)
+                    if receipt_changes:
+                        self.receipt_reads.add(chat)
             else:
                 fetch = self.active[chat] = object()
+                self.receipts.take_changes(chat)  # the full window rereads all watched IDs
         if fetch is not None:
             try:
                 window, topic_mode, history = self._read(chat)
@@ -162,6 +168,21 @@ class History:
                 with self.lock:
                     if self.active.get(chat) is fetch:
                         del self.active[chat]
+
+        if receipt_changes:
+            batch, owner, other, client = receipt_changes
+            try:
+                if self is not self.adapter.history or client is not self.adapter.client:
+                    return [], None, False
+                updates = self.receipts.read(chat, batch, owner, other, client)
+                with self.lock:
+                    if self.cache.get(chat) is cached:
+                        key = "group_reads" if other is None else "peer_reads"
+                        history = {**history, key: {**history.get(key, {}), **updates}}
+                        self.cache[chat] = (cached[0], window, topic_mode, history)
+            finally:
+                with self.lock:
+                    self.receipt_reads.remove(chat)
 
         return (self._shown(window), history, topic_mode) if self is self.adapter.history else ([], None, False)
 
