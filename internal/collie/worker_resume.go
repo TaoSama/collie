@@ -173,9 +173,9 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 		sp.mu.Unlock()
 		return
 	}
+	pane := w.PaneID
 	sp.mu.Unlock()
 	h := sp.s.herdr
-	pane := h.paneOfName(ctx, sp.herdrTarget(w.Name))
 	err := errors.New("no pane")
 	if pane != "" {
 		err = h.Prompt(ctx, pane, workerResumeText)

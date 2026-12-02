@@ -22,6 +22,9 @@ func (w *Worker) setSession(session string) {
 
 func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[string]*Worker, live map[string]liveAgent, answered, unconfirmed, away map[string]bool) (fin []workerTickResult, dead, resumes []*Worker) {
 	for _, w := range sp.st.Workers {
+		if w.Stopped {
+			continue
+		}
 		if w.Ended {
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {

@@ -63,7 +63,7 @@ func (sp *Super) markCompacting(ctx context.Context, live map[string]liveAgent) 
 			continue
 		}
 		w := sp.st.Workers[name]
-		if name == routerName || (w != nil && (!w.Ended || (w.Status == "gone" && w.PaneID == a.Pane))) {
+		if name == routerName || (w != nil && (!w.Ended || (!w.Stopped && w.Status == "gone" && w.PaneID == a.Pane))) {
 			candidates = append(candidates, name)
 		}
 	}

@@ -243,24 +243,11 @@ collieApp.register(function* (shared) {
     updateSuperJump();
   }
 
-  function optimisticallyResolved({ id, explicit, check }, list) {
-    if (dismissedLocal.has(id)) return true;
-    const sending = pendingSays.filter((m) => m.pending);
-    if (sending.some((m) => m.re?.entry === id)) return true;
-    if (explicit || check) return false;
-    if (!sending.some((m) => !m.re?.entry)) return false;
-    const idx = list.findIndex((e) => e.id === id);
-    if (idx < 0) return false;
-    for (let j = idx + 1; j < list.length; j++) {
-      if (list[j].role === "collie") return false;
-    }
-    return true;
+  function optimisticallyResolved({ id }) {
+    return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && m.re?.entry === id);
   }
   function activePending() {
-    const list = shared.sup.pending || [];
-    if (!list.length) return [];
-    const entries = pendingSays.length ? (0, shared.chatEntries)() : shared.sup.entries;
-    return list.filter((p) => p?.id && !optimisticallyResolved(p, entries));
+    return (shared.sup.pending || []).filter((p) => p?.id && !optimisticallyResolved(p));
   }
   function clientPinSummary(e) {
     if (!e) return "";

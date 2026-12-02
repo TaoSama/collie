@@ -11,17 +11,7 @@ collieApp.register(function* (shared) {
       if (!id) return false;
       if (shared.sup.hasPending) return pendIds.has(id);
       if (shared.dismissedLocal.has(id)) return false;
-      let otherCollie = false;
-      for (let j = idx + 1; j < allEntries.length; j++) {
-        const next = allEntries[j];
-        if (next.role === "user") {
-          const reId = next.re?.entry || "";
-          if (reId === id || (!reId && !otherCollie && !allEntries[idx].check)) return false;
-        } else if (next.role === "collie") {
-          otherCollie = true;
-        }
-      }
-      return true;
+      return !allEntries.slice(idx + 1).some((next) => next.role === "user" && !next.removed && next.re?.entry === id);
     };
     const replyOpts = (e, idx) => {
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];

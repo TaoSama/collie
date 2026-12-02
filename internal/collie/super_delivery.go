@@ -44,7 +44,7 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	}
 	var unavailable []*Trigger
 	for _, t := range list {
-		if t.Status != "queued" {
+		if t.Status != "queued" || !slices.Contains(t.Targets, target) {
 			continue
 		}
 		if r := t.Receipt; r != nil {

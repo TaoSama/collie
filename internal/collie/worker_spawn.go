@@ -192,12 +192,10 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		sp.addEntryLocked("event", thread, label, name, "spawn")
 	}
 	sp.st.Workers[name] = w
-	sp.mu.Unlock()
 
 	// The default alias, model and effort go with the default kind. The
 	// default model only with the default alias: settings take it from that
 	// alias, and another one (or none) brings (or leaves) its own.
-	sp.mu.Lock()
 	def, aliasName := kinds[kind] == kinds[sp.st.Settings.WorkerKind], ""
 	if def {
 		aliasName = sp.st.Settings.WorkerAlias
@@ -292,6 +290,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			failure = classifyLaunch(err, tail)
 		}
 		sp.mu.Lock()
+		if w.Stopped {
+			sp.mu.Unlock()
+			if ws != "" {
+				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+				sp.closeWorkspace(cleanupCtx, ws)
+				cancel()
+			}
+			tell(errors.New("worker was stopped during launch"))
+			return
+		}
 		w.PaneID, w.WorkspaceID = pane, ws
 		if failure != nil {
 			msg := sp.recordLaunchFailureLocked(w, failure, announce)
@@ -320,14 +328,13 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				initial.Receipt.State = ""
 			}
 		}
+		// The task brief waits if the worker is stuck on a startup dialog.
+		if initial == nil && spec.Conv == "" {
+			sp.ingestLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
+		}
 		sp.changed()
 		sp.mu.Unlock()
 		tell(nil)
-		// The task brief is delivered like any other trigger, so it waits
-		// politely if the worker is stuck on a startup dialog.
-		if initial == nil && spec.Conv == "" {
-			sp.Ingest("system", thread, routerName, workerBrief(bin, w), "", name, name)
-		}
 	}()
 	return w, started, nil
 }

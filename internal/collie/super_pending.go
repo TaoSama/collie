@@ -222,16 +222,8 @@ func (sp *Super) dismissLocked(id string) bool {
 }
 
 // pendingLocked computes unanswered --opt and --check Collie messages in chat:main.
-// An item resolves when:
-//  1. the human tapped「已看」or × (/api/super/dismiss),
-//  2. the human tapped one of its options or quoted it (re.entry == e.id),
-//  3. for --opt only: the human sent a plain unquoted message right after it
-//     with no other role=="collie" reply in between (system/worker events do
-//     not interrupt). A --check waits for 1 or 2: a quick message after it is
-//     often about something else. Options linked to a task also require an
-//     explicit reply: the main chat can discuss another task.
-//  4. the associated task ended its wait (resolve, close, or replacement).
-//
+// An item resolves when the human dismisses it, selects an option or quotes
+// it, or when its associated task ends the wait.
 // Ones older than the entries in memory are held (pending_hold.go).
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 	var out []PendingItem
@@ -263,31 +255,17 @@ func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 		Summary:  pendingSummary(e.Text, opts),
 		Options:  opts,
 		Check:    e.Check,
-		Explicit: e.Check || sp.taskForDecisionLocked(e.ID) != nil,
+		Explicit: true,
 		Task:     entryTask(e),
 	}
 }
 
-// replyLocked is your message that settles the --opt/--check message at
-// Entries[i], by rules 2 and 3 above; nil while there is none.
-func (sp *Super) replyLocked(i int, linked bool) *Entry {
-	e := sp.st.Entries[i]
-	canInfer := !e.Check && !linked
+// replyLocked finds the user's first explicit answer to Entries[i].
+func (sp *Super) replyLocked(i int) *Entry {
 	for _, next := range sp.st.Entries[i+1:] {
-		if next.Removed || next.Thread != "" && next.Thread != mainThread {
-			continue
-		}
-		switch next.Role {
-		case "user":
-			reID := ""
-			if next.Re != nil {
-				reID = next.Re.Entry
-			}
-			if reID == e.ID || reID == "" && canInfer {
-				return next
-			}
-		case "collie":
-			canInfer = false
+		if !next.Removed && next.Role == "user" && (next.Thread == "" || next.Thread == mainThread) &&
+			next.Re != nil && next.Re.Entry == sp.st.Entries[i].ID {
+			return next
 		}
 	}
 	return nil

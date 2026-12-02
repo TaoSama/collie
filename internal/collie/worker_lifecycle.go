@@ -61,9 +61,11 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 		if sp.closeWorkspace(ctx, w.WorkspaceID) {
 			sp.mu.Lock()
 			current := sp.st.Workers[w.Name]
-			current.WorkspaceID, current.PaneID = "", ""
-			current.Ended, current.Status, current.BotAgentRetiring = true, "gone", false
-			sp.changed()
+			if current != nil && current.BotAgentRetiring && current.WorkspaceID == w.WorkspaceID {
+				current.WorkspaceID, current.PaneID = "", ""
+				current.Ended, current.Status, current.BotAgentRetiring = true, "gone", false
+				sp.changed()
+			}
 			sp.mu.Unlock()
 		}
 	}
@@ -71,9 +73,15 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 
 // workerDead records a vanished agent while its original terminal is still available.
 func (sp *Super) workerDead(ctx context.Context, w *Worker) {
-	tail := sp.paneTail(ctx, w.PaneID)
+	sp.mu.Lock()
+	pane := w.PaneID
+	sp.mu.Unlock()
+	tail := sp.paneTail(ctx, pane)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if w.Stopped {
+		return
+	}
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
 		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
@@ -94,15 +102,19 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	if sp.workerWaiting(ctx, w) {
 		return
 	}
-	if w.Conv != "" && sp.s.ext != nil {
-		sp.mu.Lock()
-		trigger := w.ConvTrigger
+	sp.mu.Lock()
+	snapshot := *w
+	if snapshot.Ended {
+		sp.mu.Unlock()
+		return
+	}
+	if snapshot.Conv != "" && sp.s.ext != nil {
+		trigger := snapshot.ConvTrigger
 		var request *Trigger
 		var err error
 		if trigger != "" {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
-		snapshot := *w
 		sp.mu.Unlock()
 		if err != nil {
 			sp.notifyConvError(w, fmt.Sprintf("无法读取专属助手 %s 的回复请求：%v", w.Name, err))
@@ -125,7 +137,7 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(w.Conv)
-		if msg := sp.workerAgentError(ctx, w, text); msg != "" {
+		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 			sp.markWorkerRuntimeError(w)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, msg))
 			return
@@ -146,10 +158,8 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		}
 		return
 	}
-	summary := sp.lastAssistant(ctx, w)
-	sp.mu.Lock()
-	snapshot := *w
 	sp.mu.Unlock()
+	summary := sp.lastAssistant(ctx, &snapshot)
 	var run *runInfo
 	if snapshot.LarkRequestTrigger != "" {
 		info := sp.workerRunInfo(ctx, &snapshot)
@@ -283,14 +293,14 @@ const (
 // a stale UI cache can't let a just-finished turn through.
 func (sp *Super) workerWaiting(ctx context.Context, w *Worker) bool {
 	sp.mu.Lock()
-	pending := w.Background != nil
+	pending, pane := w.Background != nil, w.PaneID
 	sp.mu.Unlock()
 	if !pending {
 		return false
 	}
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	r, err := sp.s.herdr.Read(readCtx, w.PaneID, "detection", "text", 0)
+	r, err := sp.s.herdr.Read(readCtx, pane, "detection", "text", 0)
 	if err != nil {
 		return true // the next tick can still check this completion
 	}
@@ -375,6 +385,7 @@ func (sp *Super) clearDraftTurnLocked(w *Worker, next Worker) bool {
 func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID string, interrupted bool) {
 	sp.mu.Lock()
 	t, err := sp.deliveryTriggerLocked(triggerID)
+	snapshot := *w
 	sp.mu.Unlock()
 	if err != nil {
 		log.Printf("worker %s: read draft trigger %s: %v", w.Name, triggerID, err)
@@ -391,8 +402,8 @@ func (sp *Super) finishDraftTurn(ctx context.Context, w *Worker, triggerID strin
 		h.completeDraft(t.Ref, "", "AI 起草已中断")
 		return
 	}
-	text := sp.convLastReply(ctx, w, "")
-	if msg := sp.workerAgentError(ctx, w, text); msg != "" {
+	text := sp.convLastReply(ctx, &snapshot, "")
+	if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
 		sp.markWorkerRuntimeError(w)
 		h.completeDraft(t.Ref, "", "agent 出错："+msg)
 	} else if strings.TrimSpace(text) == "" {

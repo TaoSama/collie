@@ -166,28 +166,38 @@ test("task cards distinguish answerable decisions, decision history and new Mark
   assert.doesNotMatch(active, /data-task-decision/);
 });
 
-test("a message being sent only clears explicit pending items it quotes", () => {
-  const entries = [
-    { id: "check", role: "collie" },
-    { id: "bound", role: "collie" },
-    { id: "ordinary", role: "collie" },
-  ];
-  const pending = vm.createContext({
-    sup: { entries, pending: [{ id: "check", check: true }, { id: "bound", explicit: true }, { id: "ordinary" }] },
-    chatEntries: () => entries,
-    pendingSays: [],
-    dismissedLocal: new Set(),
-  });
-  vm.runInContext(appSection("  function optimisticallyResolved(", "  function clientPinSummary("), pending);
-  const ids = () => Array.from(pending.activePending(), (item) => item.id);
-  assert.deepEqual(ids(), ["check", "bound", "ordinary"]);
+test("an unrelated message preserves option buttons and pending items until an explicit answer", () => {
+  const b = { id: "task-b", role: "collie" };
+  const a = { id: "task-a", role: "collie", options: ["升级", "先等等"] };
+  for (const hasPending of [true, false]) {
+    const entries = [b, a];
+    const pending = vm.createContext({
+      sup: {
+        hasPending,
+        pending: hasPending ? [{ id: "check", check: true }, { id: "bound", explicit: true }, { id: a.id }] : [],
+      },
+      pendingSays: [],
+      dismissedLocal: new Set(),
+      esc: (value) => value,
+    });
+    vm.runInContext(appSection("  function optimisticallyResolved(", "  function clientPinSummary("), pending);
+    vm.runInContext(appSection("  function replyOptsIn(", "  function renderSuper("), pending);
+    const ids = () => Array.from(pending.activePending(), (item) => item.id);
+    const buttons = () => pending.replyOptsIn([...entries, ...pending.pendingSays])(a, 1);
+    const waiting = ["check", "bound", a.id];
+    const messageB = { role: "user", text: "任务 B 的日志再保留一周", pending: true };
+    pending.pendingSays.push(messageB);
+    if (hasPending) assert.deepEqual(ids(), waiting);
+    assert.match(buttons(), /data-opt="升级"/);
 
-  pending.pendingSays = [{ text: "普通聊天", pending: true }];
-  assert.deepEqual(ids(), ["check", "bound"]);
-  pending.pendingSays.push({ pending: true, re: { entry: "bound" } });
-  assert.deepEqual(ids(), ["check"]);
-  pending.pendingSays[1].pending = false;
-  assert.deepEqual(ids(), ["check", "bound"]);
+    entries.push({ ...pending.pendingSays.pop(), pending: false });
+    if (hasPending) assert.deepEqual(ids(), waiting);
+    assert.match(buttons(), /data-opt="升级"/);
+
+    pending.pendingSays.push({ role: "user", text: "升级", pending: true, re: { entry: a.id } });
+    if (hasPending) assert.deepEqual(ids(), ["check", "bound"]);
+    assert.equal(buttons(), "");
+  }
 });
 
 function taskLoader() {

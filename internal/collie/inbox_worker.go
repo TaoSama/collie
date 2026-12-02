@@ -210,7 +210,7 @@ func (h *extHost) startConvWorker(conv InboxConv, topic string, old Worker, t *T
 			spec.Alias = &p.WorkerAlias
 		}
 	}
-	if sameAlias && old.Session != "" {
+	if sameAlias && !old.Stopped && old.Session != "" {
 		spec.Resume = old.Session
 		if spec.BotAgentLaunch == "" {
 			spec.Machine, spec.Kind, spec.Alias = old.Machine, old.Kind, old.Alias

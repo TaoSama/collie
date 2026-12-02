@@ -814,7 +814,11 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.stopWorker(r.Context(), body.Worker); err != nil {
-		writeJSON(w, 404, map[string]any{"error": err.Error()})
+		if errors.Is(err, errUnknownWorker) {
+			writeJSON(w, 404, map[string]any{"error": err.Error()})
+		} else {
+			queuedWriteError(w, err)
+		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -827,46 +831,66 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[name]
-	sp.mu.Unlock()
 	if wk == nil {
+		sp.mu.Unlock()
 		return errUnknownWorker
 	}
-	if wk.Session == "" && wk.PaneID != "" {
+	if wk.Stopped {
+		err := sp.flushLocked()
+		sp.mu.Unlock()
+		return err
+	}
+	old := *wk
+	wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
+	wk.PaneID, wk.WorkspaceID = "", ""
+	wk.Background, wk.BotAgentRetiring = nil, false
+	wk.clearResume()
+	wk.resumeSending = false
+	delete(sp.noAgent, name)
+	for _, th := range sp.st.Threads {
+		th.Subscribers = remove(th.Subscribers, name)
+	}
+	for _, t := range sp.st.Triggers {
+		if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
+			t.cancelWorkerDelivery(name)
+		}
+	}
+	sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
+	saveErr := sp.flushLocked()
+	sp.mu.Unlock()
+
+	if old.Session == "" && old.PaneID != "" {
 		// herdr does not always know (Antigravity): ask the pane's machine.
-		local, m := split(wk.PaneID)
+		local, m := split(old.PaneID)
 		if ps := s.titlesFor(m, ctx)[local]; ps.Session != "" {
+			old.Session = ps.Session
 			sp.mu.Lock()
-			if wk.Session == "" {
-				wk.setSession(ps.Session)
-			}
+			wk.setSession(old.Session)
+			sp.changed()
+			err := sp.flushLocked()
+			saveErr = errors.Join(saveErr, err)
 			sp.mu.Unlock()
 		}
 	}
-	if wk.PaneID != "" {
+	if old.PaneID != "" {
 		// Esc stops the turn it is on, the way you would before closing it:
 		// Codex's turn lives in a shared daemon and would carry on without
 		// its window.
-		s.herdr.SendKeys(ctx, wk.PaneID, "esc")
+		if err := s.herdr.SendKeys(ctx, old.PaneID, "esc"); err != nil {
+			log.Printf("stop %s: interrupt its pane: %v", name, err)
+		}
 		time.Sleep(700 * time.Millisecond)
 	}
-	if kinds[wk.Kind] == "codex" && wk.Session != "" {
+	if kinds[old.Kind] == "codex" && old.Session != "" {
 		// Its turn runs in Codex's shared daemon and outlives the terminal.
-		if err := s.stopCodexTurn(ctx, wk.Machine, wk.Session); err != nil {
-			log.Printf("stop %s: interrupt its codex turn: %v", wk.Name, err)
+		if err := s.stopCodexTurn(ctx, old.Machine, old.Session); err != nil {
+			log.Printf("stop %s: interrupt its codex turn: %v", name, err)
 		}
 	}
-	if wk.WorkspaceID != "" {
-		s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": wk.WorkspaceID}, nil)
+	if old.WorkspaceID != "" && sp.closeWorkspace(ctx, old.WorkspaceID) {
+		s.herdr.forgetLiveName(old.PaneID, name)
 	}
-	sp.mu.Lock()
-	wk.Ended, wk.Status = true, "gone"
-	wk.Background = nil
-	for _, th := range sp.st.Threads {
-		th.Subscribers = remove(th.Subscribers, wk.Name)
-	}
-	sp.addEntryLocked("event", wk.Thread, wk.Name+" 已停止", wk.Name, "info")
-	sp.mu.Unlock()
-	return nil
+	return saveErr
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
@@ -1455,12 +1479,16 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	sp := s.sup
 	sp.mu.Lock()
 	wk := sp.st.Workers[body.Worker]
+	var pane string
+	if wk != nil && !wk.Ended {
+		pane = wk.PaneID
+	}
 	sp.mu.Unlock()
-	if wk == nil || wk.Ended || wk.PaneID == "" {
+	if pane == "" {
 		writeJSON(w, 404, map[string]any{"error": "no running worker " + body.Worker})
 		return
 	}
-	label, err := sp.answerPane(r.Context(), wk.PaneID, byCollie, dialogSelection{Choice: body.Choice})
+	label, err := sp.answerPane(r.Context(), pane, byCollie, dialogSelection{Choice: body.Choice})
 	var none noChoiceError
 	switch {
 	case errors.Is(err, errNotAsking):

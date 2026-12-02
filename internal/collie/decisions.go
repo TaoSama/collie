@@ -243,7 +243,7 @@ func (sp *Super) entryOutcomeLocked(e *Entry, idx int) (string, *Answer) {
 	var r *Entry
 	task := sp.taskForDecisionLocked(e.ID)
 	if idx >= 0 {
-		r = sp.replyLocked(idx, task != nil)
+		r = sp.replyLocked(idx)
 	} else { // out of memory: a quote of it may still be in
 		r = sp.quotesLocked()[e.ID]
 	}

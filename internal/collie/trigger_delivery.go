@@ -16,8 +16,12 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
 		return false
 	}
+	if w := sp.st.Workers[target]; w != nil && w.Stopped {
+		return false
+	}
 	for _, t := range list {
-		if t.Receipt != nil && (t.Status != "queued" || !slices.Contains(t.Targets, target) || t.Deliveries[target].Pane != "") {
+		if t.Status != "queued" || t.Deliveries[target].Pane != "" ||
+			((t.Receipt != nil || len(t.Targets) > 0) && !slices.Contains(t.Targets, target)) {
 			return false
 		}
 	}
@@ -129,6 +133,9 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			t.Receipt = &r
 		}
 		if retry {
+			if w := sp.st.Workers[target]; w != nil && w.Stopped {
+				t.cancelWorkerDelivery(target)
+			}
 			return
 		}
 		t.Targets = remove(t.Targets, target)
@@ -148,6 +155,22 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		sp.appendEntryLocked(notice)
 	} else {
 		sp.changed()
+	}
+}
+
+// cancelWorkerDelivery drops this destination while preserving other recipients.
+func (t *Trigger) cancelWorkerDelivery(target string) {
+	t.Targets = remove(t.Targets, target)
+	if len(t.Targets) == 0 {
+		t.Status = "ignored"
+	}
+	if tracksDelivery(t, target) {
+		r := *t.Receipt
+		r.State, r.Reason, r.Finished = "failed", "原会话已停止", receiptTime()
+		t.Receipt = &r
+		if len(t.Targets) == 0 {
+			t.Status = "failed"
+		}
 	}
 }
 

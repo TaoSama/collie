@@ -42,7 +42,7 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 		return false
 	}
 	task := sp.taskForDecisionLocked(e.ID)
-	return !task.settledDecision(e.ID) && sp.replyLocked(i, task != nil) == nil
+	return !task.settledDecision(e.ID) && sp.replyLocked(i) == nil
 }
 
 // heldWaitsLocked is waitsLocked for a held message: what answers it now is
