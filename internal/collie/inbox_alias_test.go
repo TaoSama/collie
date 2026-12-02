@@ -212,6 +212,11 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 		}
 		return map[string]any{}, nil
 	case "workspace.close":
+		for id, pane := range n.panes {
+			if pane.ws == str("workspace_id") {
+				delete(n.panes, id)
+			}
+		}
 		return map[string]any{}, nil
 	}
 	return nil, &HerdrError{Code: "unexpected_method", Message: method}
@@ -357,30 +362,48 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 		t.Fatalf("follow-up should reuse newest %s, got %v", w2Name, t5.Targets)
 	}
 
-	// 6. Ended worker + same alias resumes its saved session.
+	// 6. The next request resumes the session after idle housekeeping closes its pane.
+	const session = "sess-codex-1"
 	sp.mu.Lock()
-	w2.Ended, w2.Status, w2.Session = true, "gone", "sess-codex-1"
+	w2.Session = session
 	sp.mu.Unlock()
-	node.mu.Lock()
-	for id, p := range node.panes {
-		if p.name == w2Name {
-			delete(node.panes, id)
-		}
+	if _, ok := h.store.update(convKey, func(c *InboxConv) {
+		c.setAsk("", func(a *ConvAsk) { a.AskAt = time.Now().Add(-convWorkerIdle - time.Minute) })
+	}); !ok {
+		t.Fatal("could not age the last request")
 	}
-	node.mu.Unlock()
+	h.housekeep()
+	if !w2.Stopped || !w2.Ended || w2.PaneID != "" || w2.WorkspaceID != "" {
+		t.Fatalf("housekeeping did not stop the idle worker: %+v", w2)
+	}
+	if _, live := node.liveMap()[w2Name]; live {
+		t.Fatal("housekeeping left the pane open")
+	}
 
-	t6 := send("m6", "/ai codex62 问题6")
+	// The existing session stays on its original machine and alias.
+	h.mu.Lock()
+	h.sets["fake"] = ExtSetting{ID: "fake", Machine: "other-node"}
+	h.mu.Unlock()
+	t6 := send("m6", "/ai 问题6")
 	if route(t6) {
-		t.Fatal("ended worker should launch/resume first")
+		t.Fatal("reclaimed worker should resume first")
 	}
 	waitIdle()
 	if !route(t6) || len(t6.Targets) != 1 {
 		t.Fatalf("t6 targets = %v, want resumed worker", t6.Targets)
 	}
-	if cmd := node.lastTyped(); !strings.Contains(cmd, "codex62 resume sess-codex-1") {
-		t.Fatalf("resumed command = %q, want codex62 resume sess-codex-1", cmd)
-	}
 	w3Name := t6.Targets[0]
+	w3 := sp.st.Workers[w3Name]
+	if w3.Stopped || w3.Ended || w3.Session != session || w3.Machine != w2.Machine ||
+		w3.Kind != w2.Kind || workerAlias(w3) != workerAlias(w2) {
+		t.Fatalf("resumed worker lost its launch settings: %+v", w3)
+	}
+	if cmd := node.lastTyped(); !strings.Contains(cmd, "codex62 resume "+session) {
+		t.Fatalf("resumed command = %q, want codex62 resume %s", cmd, session)
+	}
+	h.mu.Lock()
+	h.sets["fake"] = ExtSetting{ID: "fake", Machine: "devbox"}
+	h.mu.Unlock()
 
 	// 7. Ended worker + different alias starts a fresh session (no resume).
 	sp.mu.Lock()

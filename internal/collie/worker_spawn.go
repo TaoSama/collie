@@ -294,7 +294,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			sp.mu.Unlock()
 			if ws != "" {
 				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				sp.closeWorkspace(cleanupCtx, ws)
+				if sp.closeWorkspace(cleanupCtx, ws) {
+					sp.s.herdr.forgetLiveName(pane, name)
+				}
 				cancel()
 			}
 			tell(errors.New("worker was stopped during launch"))

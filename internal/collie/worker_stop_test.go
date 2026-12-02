@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -118,5 +119,127 @@ func TestStoppedWorkerCanExplicitlyResume(t *testing.T) {
 	p := f.panes[w.PaneID]
 	if p == nil || !strings.HasPrefix(p.box, alias+" --resume "+old.Session+" ") {
 		t.Fatalf("resume did not launch original session through its alias: %+v", p)
+	}
+}
+
+func TestStoppedWorkerDuringLaunchCanReuseName(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	creating, release := make(chan struct{}), make(chan struct{})
+	releaseCreate := sync.OnceFunc(func() { close(release) })
+	defer releaseCreate()
+	f.onCreate = func(*fakePane) {
+		if f.next == 1 {
+			close(creating)
+			<-release
+		}
+	}
+	spec := SpawnSpec{Name: "w1", Kind: "claude", Cwd: sp.s.home, Task: "first", Conv: "test:conversation"}
+	w, started, err := sp.Spawn(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-creating:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first launch did not reach workspace.create")
+	}
+	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+	releaseCreate()
+	select {
+	case err := <-started:
+		if err == nil {
+			t.Fatal("stopped launch reported success")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stopped launch did not return")
+	}
+	if !w.Stopped || !w.Ended || w.PaneID != "" || w.WorkspaceID != "" || f.count("workspace.close") != 1 {
+		t.Fatalf("launch did not clean up after stop: %+v", w)
+	}
+
+	next, started, err := sp.Spawn(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-started:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("same-name launch did not return")
+	}
+	if next.Name != w.Name || next.Stopped || next.PaneID == "" {
+		t.Fatalf("replacement worker did not reuse its name: %+v", next)
+	}
+}
+
+func TestStoppedWorkerCancelsInflightDeliveryOnRetry(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle", WorkspaceID: "w-old"}
+	pane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+	w.PaneID = pane
+	sp.st.Workers[w.Name] = w
+	sp.mu.Lock()
+	pending := sp.ingestLocked("router", mainThread, routerName, "first message", "", w.Name, "")
+	pending.Receipt = &deliveryReceipt{Target: w.Name}
+	batch := []*Trigger{pending}
+	began := sp.beginDeliveryLocked(w.Name, pane, batch, false)
+	sp.mu.Unlock()
+	if !began {
+		t.Fatal("could not journal delivery")
+	}
+	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if pending.Status != "queued" || pending.Deliveries[w.Name].Pane != pane {
+		t.Fatalf("stop discarded the in-flight journal: %+v", pending)
+	}
+	sp.finishDeliveryLocked(w.Name, batch, true, "")
+	if pending.Status != "failed" || len(pending.Targets) != 0 || len(pending.Deliveries) != 0 ||
+		pending.Receipt.State != "failed" || pending.Receipt.RoutedBack {
+		t.Fatalf("stopped target became eligible for retry: %+v, receipt %+v", pending, pending.Receipt)
+	}
+
+	stale := sp.ingestLocked("system", mainThread, routerName, "stale batch", "", w.Name, "")
+	if sp.beginDeliveryLocked(w.Name, pane, []*Trigger{stale}, false) {
+		t.Fatal("stale batch began a new delivery to the stopped worker")
+	}
+}
+
+func TestLegacyGoneWorkerRecoversRestoredPane(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	const legacy = `{"name":"w1","kind":"claude","thread":"chat:main","status":"gone","ended":true,"pane_id":"w-old:p1","workspace_id":"w-old"}`
+	if _, err := sp.db.Exec(`INSERT INTO workers(name,created_at,data) VALUES(?,?,?)`, "w1", time.Now().UnixMilli(), legacy); err != nil {
+		t.Fatal(err)
+	}
+	st, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.st = st
+	sp.st.Settings.Paused = true
+	w := st.Workers["w1"]
+	if w == nil || w.Stopped || !w.Ended {
+		t.Fatalf("legacy worker loaded incorrectly: %+v", w)
+	}
+	pane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+	if pane != w.PaneID {
+		t.Fatalf("restored pane = %s, want %s", pane, w.PaneID)
+	}
+	sp.tick(t.Context())
+	if w.Ended || w.Stopped || w.Status != "idle" || w.PaneID != pane {
+		t.Fatalf("legacy worker did not recover: %+v", w)
+	}
+	heard := routerHeard(sp)
+	if len(heard) != 1 || !strings.Contains(heard[0], "w1 is back") {
+		t.Fatalf("Router did not receive one recovery event: %q", heard)
 	}
 }
