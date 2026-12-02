@@ -675,16 +675,7 @@ class Feishu:
             names, client = self.names, self.client
         if client is None:
             return
-        want = sorted({uid for uid in uids if lark_inbox.raw_id(uid)})
-        for i in range(0, len(want), CHATTER_BATCH):
-            batch = want[i:i + CHATTER_BATCH]
-            try:
-                r = client.api("chats.PullChatChattersByIDsRequest",
-                               {"chatId": chat, "chatterIds": [int(u) for u in batch], "needChatters": True}) or {}
-            except Exception as e:
-                log.warning("chat profiles in %s: %s", chat, e)
-                continue
-            people = {str(k): v for k, v in (r.get("chatters") or {}).items()}
+        for batch, people in self.chat_profile_batches(client, chat, uids):
             for uid in batch:
                 person = people.get(uid)
                 if not person:
@@ -697,6 +688,21 @@ class Feishu:
                 name = person.get("localizedName") or person.get("name")
                 if name and not names.peek("user:" + uid):
                     names.put("user:" + uid, name)
+
+    @staticmethod
+    def chat_profile_batches(client, chat, uids):
+        want = sorted({uid for uid in uids if lark_inbox.raw_id(uid)}, key=int)
+        for i in range(0, len(want), CHATTER_BATCH):
+            batch = want[i:i + CHATTER_BATCH]
+            try:
+                result = client.api("chats.PullChatChattersByIDsRequest",
+                                    {"chatId": chat, "chatterIds": [int(uid) for uid in batch], "needChatters": True}) or {}
+                if result.get("status"):
+                    raise ValueError("gateway status %s" % result["status"])
+            except Exception as e:
+                log.warning("chat profiles in %s: %s", chat, e)
+                continue
+            yield batch, {str(uid): person for uid, person in (result.get("chatters") or {}).items()}
 
     def user_name(self, uid, chat):
         if not uid or self.client is None:
@@ -872,7 +878,7 @@ class Feishu:
                 self._emojis = (time.monotonic() + EMOJI_TTL, out)
         return out
 
-    def describe_message(self, msg):
+    def describe_message(self, msg, forwards=None):
         locale = "zh_CN"
         if msg.get("msg_type") == forward_view.MERGE_FORWARD:
             auth = getattr(self.client, "auth", None)
@@ -880,8 +886,16 @@ class Feishu:
             locale = region.locale
         view, preview = message_view.describe(self.U, msg, emojis=self.emojis, me=self.me, locale=locale)
         if view and view["kind"] == "forward":
-            forward_view.authors(self, msg, view, picture_url, locale)
+            chat, entries = forward_view.snapshot_authors(msg, view, picture_url, locale)
+            if forwards is None:
+                self.fill_forward_authors({chat: entries})
+            else:
+                forwards.setdefault(chat, []).extend(entries)
         return view, preview
+
+    def fill_forward_authors(self, forwards):
+        if forwards:
+            forward_view.authors(self, forwards, picture_url)
 
     def _written(self, sender, data):
         """A text or post message's text as Collie gets it, and whether it @-mentions you as a request (the @ then taken out)."""

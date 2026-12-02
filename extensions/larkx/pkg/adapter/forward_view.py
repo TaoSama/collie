@@ -1,11 +1,8 @@
 """Display data for the messages carried by a Feishu merged forward."""
 
-import logging
-
 import richtext
 from lark_inbox import raw_id
 
-log = logging.getLogger("larkx")
 MERGE_FORWARD = 11
 ENTRY_LIMIT = 20
 ENTRY_TEXT_LIMIT = 12000
@@ -69,7 +66,7 @@ def render(U, data, emojis=None, locale="zh_CN"):
                 forward=dict(type="topic" if is_topic else "messages", count=len(messages), entries=entries))
 
 
-def authors(adapter, msg, view, picture_url, locale):
+def snapshot_authors(msg, view, picture_url, locale):
     data = msg["content_data"]
     entries = view["forward"]["entries"]
     chatters = data.get("chatters") or {}
@@ -89,19 +86,26 @@ def authors(adapter, msg, view, picture_url, locale):
             name = _localized(data.get("partnerI18nNames"), locale) or data.get("p2pPartnerName") or ""
         entry["sender_name"] = name
         entry["sender_avatar"] = picture_url(chatter.get("avatar") or {}) or picture_url({"origin": chatter.get("avatarEntity")})
-    _lookup_authors(adapter, chat, entries, picture_url)
-    for entry in entries:
-        entry.pop("sender")
+    return chat, entries
 
 
-def _lookup_authors(adapter, chat, entries, picture_url):
+def authors(adapter, forwards, picture_url):
     with adapter._mu:
         names, client = adapter.names, adapter.client
+    for chat, entries in forwards.items():
+        _lookup_authors(adapter, names, client, chat, entries, picture_url)
+        for entry in entries:
+            entry.pop("sender")
+
+
+def _lookup_authors(adapter, names, client, chat, entries, picture_url):
+    entries_by_uid = {}
     want = set()
     for entry in entries:
         uid = entry["sender"]
         if not uid:
             continue
+        entries_by_uid.setdefault(uid, []).append(entry)
         name, picture = names.peek("user:" + uid), names.peek("pic:" + uid)
         entry["sender_name"] = entry["sender_name"] or name or ""
         entry["sender_avatar"] = entry["sender_avatar"] or picture or ""
@@ -109,27 +113,18 @@ def _lookup_authors(adapter, chat, entries, picture_url):
         missing_picture = not entry["sender_avatar"] and picture is None
         if (missing_name or missing_picture) and names.peek("forward-miss:" + chat + ":" + uid) is None:
             want.add(uid)
-    if not want or client is None:
+    if client is None:
         return
-    try:
-        response = client.api("chats.PullChatChattersByIDsRequest", {
-            "chatId": chat, "chatterIds": sorted(map(int, want)), "needChatters": True,
-        }) or {}
-        if response.get("status"):
-            raise ValueError("飞书未能返回转发作者")
-    except Exception as e:
-        log.warning("forwarded authors in %s: %s", chat, e)
-        return
-    people = {str(uid): person for uid, person in (response.get("chatters") or {}).items()}
-    for entry in entries:
-        uid = entry["sender"]
-        person = people.get(uid) or {}
-        name = person.get("localizedName") or person.get("name")
-        picture = picture_url(person.get("avatar") or {})
-        if name and not entry["sender_name"]:
-            entry["sender_name"] = names.get("user:" + uid, lambda: name) or name
-        if picture and not entry["sender_avatar"]:
-            entry["sender_avatar"] = names.get("pic:" + uid, lambda: picture) or picture
-        if uid in want and not (entry["sender_name"] and entry["sender_avatar"]):
-            # A miss in one chat says nothing about the same user in other chats.
-            names.get("forward-miss:" + chat + ":" + uid, lambda: True)
+    for batch, people in adapter.chat_profile_batches(client, chat, want):
+        for uid in batch:
+            person = people.get(uid) or {}
+            name = person.get("localizedName") or person.get("name")
+            picture = picture_url(person.get("avatar") or {})
+            for entry in entries_by_uid[uid]:
+                if name and not entry["sender_name"]:
+                    entry["sender_name"] = names.get("user:" + uid, lambda: name) or name
+                if picture and not entry["sender_avatar"]:
+                    entry["sender_avatar"] = names.get("pic:" + uid, lambda: picture) or picture
+                if not (entry["sender_name"] and entry["sender_avatar"]):
+                    # A miss in one chat says nothing about the same user in other chats.
+                    names.get("forward-miss:" + chat + ":" + uid, lambda: True)

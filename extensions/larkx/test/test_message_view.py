@@ -2,7 +2,7 @@
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from test_adapter import E, U, lark, protobuf_to_dict, richtext
 import inbox_example
@@ -170,6 +170,49 @@ class MessageViewTest(unittest.TestCase):
             self.assertEqual([e["sender_avatar"] for e in view["forward"]["entries"]],
                              ["https://example.com/3", "https://example.com/4", "https://example.com/3"])
         self.assertEqual(f.client.calls, [("chats.PullChatChattersByIDsRequest", {"chatId": "321", "chatterIds": [3, 4], "needChatters": True})])
+
+    def test_history_batches_forward_authors_by_origin_and_profile_limit(self):
+        def raw(index, chat, authors):
+            forward = U.L.entities.MergeForwardContent(originChatId=chat)
+            for uid in authors:
+                forward.messages.add(id=str(uid + 10000), fromId=str(uid), type=message_view.TEXT,
+                                     content=U.L.entities.TextContent(text="正文").SerializeToString())
+            forward.chatters["3"].name = "快照作者"
+            return {"id": str(index + 1000), "chatId": "123", "type": 11,
+                    "content": forward.SerializeToString()}
+
+        def profiles(method, params):
+            self.assertEqual(method, "chats.PullChatChattersByIDsRequest")
+            return {"chatters": {
+                str(uid): {"name": "作者" + str(uid),
+                           "avatar": {"origin": {"urls": ["https://example.com/" + str(uid)]}}}
+                for uid in params["chatterIds"]
+            }}
+
+        f = lark.Feishu(U, "feishu", lambda _: None)
+        f.client = SimpleNamespace(api=Mock(side_effect=profiles))
+        raws = [raw(i, 321, [3, i + 4]) for i in range(12)]
+        for _ in range(2):
+            rows = f.history.render_rows("123", raws)
+            self.assertEqual(len(rows), 12)
+            for i, row in enumerate(rows):
+                self.assertEqual(row["view"]["forward"]["entries"], [
+                    {"sender_name": "快照作者", "sender_avatar": "https://example.com/3", "text": "正文"},
+                    {"sender_name": "作者" + str(i + 4), "sender_avatar": "https://example.com/" + str(i + 4),
+                     "text": "正文"},
+                ])
+        f.client.api.assert_called_once_with("chats.PullChatChattersByIDsRequest", {
+            "chatId": "321", "chatterIds": list(range(3, 16)), "needChatters": True,
+        })
+
+        f.client.api.reset_mock()
+        f.history.render_rows("123", [
+            raw(i, 321, range(100 + i * 20, 120 + i * 20)) for i in range(3)
+        ] + [raw(3, 456, [200, 201])])
+        self.assertEqual([(call.args[1]["chatId"], call.args[1]["chatterIds"])
+                          for call in f.client.api.call_args_list], [
+            ("321", list(range(100, 150))), ("321", list(range(150, 160))), ("456", [200, 201]),
+        ])
 
     def test_forwarded_author_lookup_caches_only_successful_misses_in_their_origin_chat(self):
         forward = U.L.entities.MergeForwardContent(originChatId=321)
@@ -865,8 +908,8 @@ class MessageViewTest(unittest.TestCase):
         sheet_url = "https://example.larkoffice.com/sheets/DemoSheetToken?sheet=DemoTab"
         wiki_url = "https://example.larkoffice.com/wiki/DemoWikiToken"
         emb_url = "https://example.larkoffice.com/docx/DemoEmbeddedDocToken"
-        meego_issue = "https://meego.larkoffice.com/paper-plane/issue/detail/1001?parentUrl=%2Fpaper-plane"
-        meego_view = "https://meego.larkoffice.com/paper-plane/issueView/DemoIssueView?scope=workspaces"
+        meego_issue = "https://meego.larkoffice.com/paper-plane/issue/detail/1001?returnTo=%2Fpaper-plane"
+        meego_view = "https://meego.larkoffice.com/paper-plane/issueView/DemoIssueView?scope=sample"
         meego_list_urls = [f"https://meego.larkoffice.com/paper-plane/issue/detail/200{i}" for i in range(1, 5)]
 
         # m0: embedded DocEntity (should NOT call PullDocByURLsRequest for emb_url)

@@ -375,6 +375,7 @@ class History:
         messages = []
         authors = []
         cal_pairs = []
+        forwards = {}
         links = {}
         for raw in raws:
             msg = message_view.decode(adapter.U, raw, chat)
@@ -386,7 +387,7 @@ class History:
                 text = preview = RECALLED_TEXT
                 view = _recalled_view()
             else:
-                view, preview = adapter.describe_message(msg)
+                view, preview = adapter.describe_message(msg, forwards)
                 text = preview
                 if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
@@ -436,6 +437,7 @@ class History:
             entry["sender_name"] = adapter.user_name(sender, chat)
             if entry["sender_name"] and pictures.get(sender):
                 entry["sender_avatar"] = pictures[sender]
+        adapter.fill_forward_authors(forwards)
         reply_view.enrich(adapter, chat, links, messages)
         if calendars is not None:
             calendars.result()
