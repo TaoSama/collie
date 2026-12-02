@@ -103,6 +103,7 @@ collieApp.register(function* (shared) {
     const e = shared.ext.find((x) => x.id === shared.extCur);
     if (!e) {
       renderExtChips(null);
+      (0, shared.renderSessionCwd)("x-cwd", "");
       (0, shared.$)("#x-status").textContent = gone ? "已退出" : "正在连接那台电脑…";
       (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
       (0, shared.$)("#x-takeover").disabled = true;
@@ -113,7 +114,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#x-kind").textContent = shared.KIND_LABEL[e.kind] || e.kind;
     (0, shared.$)("#x-status").textContent = gone ? "已退出" : `正在运行 · ${e.app || "另一个终端"}`;
     (0, shared.$)("#x-status").className = "status " + (gone ? "ended" : "unknown");
-    (0, shared.$)("#x-cwd").textContent = (e.machine ? (0, shared.machineName)(e.machine) + " · " : "") + (0, shared.tilde)(e.cwd);
+    (0, shared.renderSessionCwd)("x-cwd", (e.machine ? (0, shared.machineName)(e.machine) + " · " : "") + (0, shared.tilde)(e.cwd), e.cwd);
     const app = e.app || "另一个终端";
     const inPlace = e.send_via === "headless" || e.send_via === "queue-cli";
     if (!e.live && !gone) {

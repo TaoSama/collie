@@ -232,7 +232,8 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#x-tag").textContent = archived ? "已归档" : cold && h?.stopped_at ? "已停止" : "已结束";
     (0, shared.$)("#x-status").className = "status ended";
     (0, shared.$)("#x-status").textContent = h ? cold && archiveLabel(h) || (h.ended ? "结束于 " + ago(h.ended) : "") : "";
-    (0, shared.$)("#x-cwd").textContent = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
+    const cwdText = h ? [h.machine ? (0, shared.machineName)(h.machine) : "", h.cwd ? (0, shared.tilde)(h.cwd) : ""].filter(Boolean).join(" · ") : "";
+    (0, shared.renderSessionCwd)("x-cwd", cwdText, h?.cwd);
     (0, shared.$)("#x-note").textContent = cold && h ? "" : !h ? "这条记录已经不在了。"
       : on ? `继续会${h.machine ? "在 " + (0, shared.machineName)(h.machine) + " 上" : ""}用同一个会话重新打开 ${shared.KIND_LABEL[h.kind] || h.kind}，之前的上下文都还在。`
       : `${(0, shared.machineName)(h.machine)} 现在不在线，连上后才能继续。`;
