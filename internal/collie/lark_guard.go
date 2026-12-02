@@ -147,13 +147,11 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target string)
 			b.WriteString("本会话允许非本人提出危险操作请求。仍遵守 Agent 原有权限、确认流程和上面的凭证保护规则。\n")
 		}
 	}
+	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	if target == routerName {
 		b.WriteString("如需用 collie reply --thread 回复原线程，参数取投递标记中的 thread，并用 --re 指定 trigger。\n")
 	} else if t.WaitForConvWorker {
 		b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
-		if t.Source == larkSource {
-			b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
-		}
 		if d.mode != larkOwner {
 			b.WriteString("请勿自行发消息或调用 collie report。\n")
 		}

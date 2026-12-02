@@ -291,6 +291,7 @@ class Post(unittest.TestCase):
         _, req = self.sent(f)
         self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), ("m_root", "m_root", True))
         f.client.thread = True
+        f.recent["m_new"] = ("", "新话题")
         f.post("oc_1", "答", "", "m_new")
         _, req = self.sent(f)
         self.assertEqual((req.rootId, req.isReplyInThread), ("m_new", False))
@@ -510,35 +511,55 @@ class Mentions(unittest.TestCase):
         self.assertTrue(done.wait(2))
         self.assertEqual(asked, ["9"])
 
-    def test_topics(self):
-        f = self.feishu()
+    def test_topics_from_push_wire(self):
         M = U.L.entities.Message
-        for label, chat_type, raw, want_topic, want_root in (
-            ("ordinary group", M.GROUP, {"threadId": "100"}, "100", "100"),
-            ("ordinary group quote", M.GROUP,
-             {"rootId": "77", "parentId": "78", "threadId": "100"}, "100", "100"),
-            ("real topic follow-up", M.GROUP,
+        for label, chat_type, topic_group, fields, thread, root, tid in (
+            ("ordinary group", M.GROUP, False, {"threadId": "100"}, "100", None, None),
+            ("ordinary group quote", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "100"}, "100", None, None),
+            ("real topic follow-up", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "79", "position": -3,
+              "threadMessageType": M.THREAD_REPLY_MESSAGE}, "77", "77", "79"),
+            ("topic opened on a quote", M.GROUP, False,
              {"rootId": "77", "parentId": "78", "threadId": "79",
-              "threadMessageType": M.THREAD_REPLY_MESSAGE}, "77", "77"),
-            ("topic opened on a quote", M.GROUP,
-             {"rootId": "77", "parentId": "78", "threadId": "79",
-              "threadMessageType": M.THREAD_ROOT_MESSAGE}, "100", "100"),
-            ("private quote", M.P2P, {"rootId": "77", "parentId": "78"}, None, None),
+              "threadMessageType": M.THREAD_ROOT_MESSAGE}, "100", "100", "79"),
+            ("topic group follow-up without type", M.GROUP, True,
+             {"rootId": "77", "parentId": "78", "threadId": "79"}, "77", "77", "79"),
+            ("topic group follow-up with zero type and zero thread id", M.GROUP, True,
+             {"rootId": "77", "parentId": "78", "threadId": "0",
+              "threadMessageType": M.UNKNOWN_THREAD_MESSAGE}, "77", "77", "77"),
+            ("private quote", M.P2P, False, {"rootId": "77", "parentId": "78"}, None, None, None),
         ):
             with self.subTest(label=label):
-                f.recent.clear()
+                f = self.feishu()
+                f.me = "12"
+                f.chat_info = lambda chat: {"chatMode": 3 if topic_group else 1}
                 f._remember("78", "", "被引用的内容")
-                raw = {**raw, "id": "100", "chatId": "31", "chatType": chat_type, "fromId": "u_me", "type": M.TEXT,
-                       "content": U.L.entities.TextContent(text="/ai 你好").SerializeToString()}
-                msg = f.normalize(lark.message_view.decode(U, raw))
-                self.assertEqual(msg.get("thread"), want_topic)
-                self.assertEqual(msg.get("quote"), "被引用的内容" if raw.get("parentId") else None)
-                if want_root:
+                push = U.L.messages.PushMessagesRequest()
+                content = U.L.entities.TextContent(text="/ai 你好").SerializeToString()
+                push.messages["100"].CopyFrom(M(id="100", chatId="31", chatType=chat_type,
+                                                 fromId="12", type=M.TEXT, content=content, **fields))
+                payload = push.SerializeToString()
+                if label == "ordinary group":
+                    payload = U.P.PushMessagesRequest.FromString(payload).SerializeToString()
+                decoded, = f._pushes._messages(payload)
+                msg = f.normalize(decoded)
+                self.assertEqual(msg["text"], "/ai 你好")
+                self.assertEqual((msg.get("thread"), msg.get("root_id"), msg.get("thread_id")), (thread, root, tid))
+                self.assertEqual(msg.get("quote"), "被引用的内容" if fields.get("parentId") else None)
+                if fields.get("position") == -3:
+                    (cached_raw, cached), = f.history.topic_replies["31"]
+                    self.assertEqual((cached_raw["position"], cached["root_id"]), (-3, "77"))
+                if thread:
                     f.client = FakeClient(answer("101"))
+                    f.client.thread = topic_group
                     f.post("31", "答复", reply_to=msg["id"])
                     req = U.L.messages.PutMessageRequest.FromString(f.client.sent[-1].payload)
-                    self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), (want_root, want_root, True))
-                    f.client = None
+                    self.assertEqual((req.rootId, req.parentId, req.isReplyInThread),
+                                     (root or thread, root or thread, not topic_group))
+
+    def test_group_topics_can_share_one_conversation(self):
+        f = self.feishu()
         f.group_topics = False
         rich = protobuf_to_dict(richtext.build(U.L, "/ai 你好"))
         self.assertNotIn("thread", f.normalize(self.msg("4", "u_me", rich)))

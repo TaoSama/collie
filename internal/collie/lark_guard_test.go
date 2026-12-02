@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,10 +192,12 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 		t.Fatal("the dedicated owner prompt should explain how its reply is sent")
 	}
 	checkOwnerPrompt(worker.said[1])
-	for _, prompt := range worker.said {
+	bot := sp.deliveryPrompt("feishu-bot-worker", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
+		larkDelivery{actor: larkMember, mode: larkRestricted}, false, 300)
+	for _, prompt := range slices.Concat(router.said, worker.said, []string{bot}) {
 		if !strings.Contains(prompt, "查不到或无法核实答案时，直接告诉提问人") ||
 			!strings.Contains(prompt, "不要替提问人向其他群友追问或 @ 他们，包括在最终答复里") {
-			t.Fatal("the dedicated worker must tell the requester when it cannot verify an answer")
+			t.Errorf("the Feishu prompt must tell the requester when it cannot verify an answer: %q", prompt)
 		}
 	}
 	if plain := sp.deliveryPrompt(routerName, []*Trigger{chat}, larkDelivery{}, false, 300); strings.Contains(plain, "飞书投递标记") {

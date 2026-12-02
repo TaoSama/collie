@@ -416,7 +416,7 @@ class History:
             root = raw_id(raw.get("_root")) or message_view.topic_root(M, entry["id"], raw_id(msg["root_id"]), thread_type)
             if root:
                 entry["root_id"] = root
-                entry["thread_id"] = raw_id(raw.get("_thread") or msg["thread_id"]) or root
+                entry["thread_id"] = raw_id(raw.get("_thread")) or raw_id(msg["thread_id"]) or root
             if thread_type == M.THREAD_ROOT_MESSAGE:
                 entry["reply_count"] = int(raw.get("replyCount") or 0)
             if "_replies" in raw:

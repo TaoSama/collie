@@ -434,7 +434,7 @@ class Inbox:
         root = raw_id(raw.get("rootId"))
         M = adapter.U.L.entities.Message
         thread_type = raw.get("threadMessageType")
-        topic_root = message_view.topic_root(M, mid, root, thread_type)
+        topic_root = message_view.topic_root(M, mid, root, thread_type, topic_mode=topic_mode)
         if mode == "create_topic":
             if topic_mode or raw.get("chatType") == M.P2P:
                 raise ValueError("请在普通群消息上创建话题")

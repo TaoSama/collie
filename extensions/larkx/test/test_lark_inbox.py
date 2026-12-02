@@ -51,6 +51,7 @@ class NativeInbox(unittest.TestCase):
                 "96": ("31", M.GROUP, {}),
                 "97": ("31", M.GROUP, {"rootId": "91", "parentId": "90", "threadId": "97"}),
                 "98": ("33", M.P2P, {"rootId": "91", "parentId": "90"}),
+                "99": ("32", M.GROUP, {"rootId": "93", "parentId": "93", "threadId": "94"}),
             }.get(mid, ("32", M.GROUP, {}))
             return {"messages": {mid: {"id": mid, "chatId": chat, "chatType": chat_type, "type": 4, **metadata}}}
         if method == "thread.PullThreadsByIDsRequest":
@@ -440,18 +441,32 @@ class NativeInbox(unittest.TestCase):
         self.adapter.post("31", "测试内容", reply_to="97", reply_mode="create_topic")
         self.adapter.post("31", "测试内容", reply_to="97", reply_mode="comment")
         self.adapter.post("33", "测试内容", reply_to="98", reply_mode="quote")
+        self.adapter.post("32", "测试内容", reply_to="99", reply_mode="comment")
         self.adapter.post("32", "测试内容", reply_mode="publish")
         self.assertEqual([(r.rootId, r.parentId, r.isReplyInThread, r.isThreadGroupTopic) for r in self.posts], [
             ("91", "91", True, False), ("91", "90", False, False), ("96", "96", True, False),
             ("91", "90", True, False), ("97", "97", True, False), ("97", "97", True, False),
-            ("91", "98", False, False), ("", "", False, True),
+            ("91", "98", False, False), ("93", "99", False, False), ("", "", False, True),
         ])
         with self.assertRaises(lark.NotSent):
             self.adapter.post("31", "测试内容", reply_mode="publish")
 
+    def test_automatic_reply_reads_anchor_on_cache_miss(self):
+        for chat, mid, root, in_thread in (("31", "90", "91", True), ("31", "97", "97", True),
+                                          ("32", "99", "93", False)):
+            with self.subTest(chat=chat, mid=mid):
+                self.assertNotIn(mid, self.adapter.recent)
+                self.adapter.post(chat, "测试内容", reply_to=mid)
+                req = self.posts[-1]
+                self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), (root, root, in_thread))
+        with self.assertRaisesRegex(lark.NotSent, "不属于当前会话"):
+            self.adapter.post("31", "测试内容", reply_to="99")
+        self.assertEqual(len(self.posts), 3)
+
     def test_normal_group_topics_preserve_native_id_without_guessing_standalone(self):
         root = self.raw_message("90", chat="31", thread="92")
         root["threadMessageType"] = self.U.L.entities.Message.THREAD_ROOT_MESSAGE
+        root["_thread"] = "0"
         standalone = self.raw_message("96", chat="31", thread="96")
         quote = self.raw_message("97", chat="31", thread="97", root="90")
         window = self.adapter.history._render("31", [root, standalone, quote])

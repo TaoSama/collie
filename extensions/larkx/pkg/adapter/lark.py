@@ -380,13 +380,15 @@ class Feishu:
             if msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
             seen_before = mid in self.recent
+        p2p = msg.get("chat_type") == CHAT_P2P
+        info = self.chat_info(chat)
+        topic_mode = not p2p and self.U.decoders.is_thread_chat(info)
         root = message_view.topic_root(self.U.L.entities.Message, mid, lark_inbox.raw_id(msg.get("root_id")),
-                                       msg.get("thread_message_type"))
+                                       msg.get("thread_message_type"), topic_mode=topic_mode)
         out = {"id": mid, "chat_id": chat, "sender": sender, "owner": bool(self.me) and sender == self.me}
         if root:
             out["root_id"] = root
-            tid = str(msg.get("thread_id") or "")
-            out["thread_id"] = (tid if tid != "0" else "") or root
+            out["thread_id"] = lark_inbox.raw_id(msg.get("thread_id")) or root
         created, updated = int(msg.get("create_time") or 0), int(msg.get("update_time") or 0)
         if seen_before or (mtype == message_view.CARD and created and updated > created):
             out["updated"] = True
@@ -398,7 +400,6 @@ class Feishu:
                 actions.enrich_calendars(self, [(msg, out)])
         if preview:
             out["preview"] = preview
-        p2p = msg.get("chat_type") == CHAT_P2P
         if mtype in (richtext.MSG_POST, MSG_TEXT):
             text, mention = self._written(sender, data)
             if not p2p and self.me:
@@ -435,7 +436,6 @@ class Feishu:
             out["thread"] = root or mid
         self._remember(mid, root, text, again=True)
         out["sender_name"] = self.user_name(sender, chat)
-        info = self.chat_info(chat)
         if p2p:
             peer = self.peer(chat, "" if out["owner"] else sender)
             out["chat_kind"] = "self" if peer is None or chat == self.self_chat else "dm"
@@ -774,18 +774,22 @@ class Feishu:
         req.isNotified = True
         req.version = 1
         req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer))
-        if reply_mode:
+        if reply_to or reply_mode:
             try:
-                self.native_inbox.prepare_reply(req, chat, reply_to, reply_mode)
+                if reply_mode:
+                    self.native_inbox.prepare_reply(req, chat, reply_to, reply_mode)
+                else:
+                    with self._mu:
+                        cached = self.recent.get(reply_to)
+                    if cached is None:
+                        self.native_inbox.prepare_reply(req, chat, reply_to, "comment")
+                        req.parentId = req.rootId
+                    else:
+                        req.rootId = req.parentId = cached[0] or reply_to
+                        # A topic group takes the reply without isReplyInThread.
+                        req.isReplyInThread = not self.client.is_thread_chat(chat)
             except Exception as e:
                 raise NotSent(str(e)) from e
-        elif reply_to:
-            with self._mu:
-                root = (self.recent.get(reply_to) or ("",))[0] or reply_to
-            req.rootId = req.parentId = root
-            # A topic group refuses isReplyInThread; elsewhere a reply without it lands in the main chat.
-            if not self.client.is_thread_chat(chat):
-                req.isReplyInThread = True
         self._record_own_cid(req.cid)
         try:
             return self._put(U.builders.wrap_packet(CMD_PUT_MESSAGE, req, U.ids.generate_long_request_id()))

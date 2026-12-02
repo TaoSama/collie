@@ -144,7 +144,7 @@ class PushStream:
     def _messages(self, payload):
         """The raw messages of a push share the same decoder as inbox history."""
         U = self.U
-        request = U.P.PushMessagesRequest()
+        request = U.L.messages.PushMessagesRequest()
         request.ParseFromString(payload)
         raw = U.decoders.protobuf_to_dict(request).get("messages") or {}
         return [message_view.decode(U, entry) for entry in raw.values()]
