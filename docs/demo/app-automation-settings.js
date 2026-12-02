@@ -182,9 +182,7 @@ collieApp.register(function* (shared) {
       form.auto_archive_hours.disabled = !form.auto_archive.checked;
       (0, shared.syncPick)(form.auto_archive_hours);
     });
-    renderAliasList().then(() => {
-      if (form.isConnected && document.activeElement?.id === "leader-mode-switch") shared.focusLeaderSettings();
-    }, (err) => (0, shared.toast)(err.message, "attn"));
+    renderAliasList().catch((err) => (0, shared.toast)(err.message, "attn"));
   }
   function bindAgentSettings(form, who, { loading, onError, prepareKind, selectionChanged } = {}) {
     const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,
@@ -333,14 +331,16 @@ collieApp.register(function* (shared) {
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> 暂停投递：事件照收，先不交给 agent</label>
       </section>
 
+      <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
+    </form>
+      ${shared.leaderSettingsHTML(r.leader_mode)}
+
       <section class="card set-sec">
         <header class="set-head"><div><h4>启动 alias</h4><p>每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。</p></div>
           <button type="button" class="btn small" data-act="alias-refresh">重新读取</button></header>
         <div id="alias-list" class="alias-list"><p class="muted alias-empty">正在读取各台电脑的 alias…</p></div>
       </section>
-
-      <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
-    </form>${shared.leaderSettingsHTML(r.leader_mode)}</div>`;
+    </div>`;
   }
 
   document.addEventListener("error", (e) => {

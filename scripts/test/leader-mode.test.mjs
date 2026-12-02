@@ -66,6 +66,25 @@ test("Leader settings give runnable syntax and reveal the current concurrency li
   assert.match(render({ experimental_leader_mode: true }), /value="6"/);
 });
 
+test("Leader settings and launcher aliases follow the main settings form in that order", () => {
+  let module;
+  vm.runInNewContext(readWeb("app-automation-settings.js"), {
+    collieApp: { register: (fn) => { module = fn; } },
+    document: { addEventListener() {} },
+  });
+  const { render: leaderSettingsHTML } = settingsFixture();
+  const settings = module({
+    esc: String, ico: () => "", tilde: String, machineChoices: () => [],
+    $: () => ({ addEventListener() {} }), EFFORT_LABEL: {}, leaderSettingsHTML,
+  });
+  const { settingsHTML } = settings.next().value;
+  settings.next();
+  const [form, afterForm] = settingsHTML({ settings: {} }).split("</form>");
+  assert.match(form, /id="settings-form"[\s\S]*class="set-actions"/);
+  assert.doesNotMatch(form, /id="(?:leader-mode-settings|alias-list)"/);
+  assert.match(afterForm, /id="leader-mode-settings"[\s\S]*id="alias-list"/);
+});
+
 test("Leader limit saves independently, keeps the revision and restores invalid edits", async () => {
   const calls = [], toasts = [], autoData = { settings: {} };
   const { events } = settingsFixture({
