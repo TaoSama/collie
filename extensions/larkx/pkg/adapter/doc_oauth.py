@@ -12,7 +12,7 @@ log = logging.getLogger("larkx")
 FILE = "doc-oauth.json"
 STATE_TTL = 600
 SCOPE = " ".join(("offline_access", "docs:document.comment:read", doc_comments.SCOPE_CREATE,
-                  doc_comments.SCOPE_UPDATE, doc_comments.SCOPE_DOCX, "contact:user.enterprise_email:readonly"))
+                  doc_comments.SCOPE_UPDATE, doc_comments.SCOPE_DOCX, "contact:user.employee:readonly"))
 
 
 class DocOAuth:
