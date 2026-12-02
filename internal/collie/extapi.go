@@ -328,6 +328,8 @@ func (s *Server) extLogout(w http.ResponseWriter, r *http.Request) {
 		s.signupAvatars.removeExtension(signupAvatarScope(larkBotID, params.BotID))
 		run.refreshStatus(r.Context())
 		run.signalPull()
+	} else if run.man.ID == larkxID {
+		run.rememberStatus(extproto.Status{State: extproto.StateNotSignedIn}, time.Now())
 	} else {
 		go run.refreshStatus(context.Background())
 	}

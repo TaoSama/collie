@@ -73,7 +73,7 @@ func TestLarkDocNoticePersistence(t *testing.T) {
 	if c.Unread != 1 || c.AppUnread != 1 {
 		t.Fatalf("read replay changed a newer notice: %+v", c)
 	}
-	matches, err := st.searchMessages(t.Context(), "示例作者")
+	matches, err := st.searchMessages(t.Context(), "示例作者", m.Doc.Source.Account)
 	if err != nil || !slices.Contains(matches, id) {
 		t.Fatalf("document author search = %v, %v", matches, err)
 	}
@@ -180,4 +180,99 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	run.status.AccountID = "feishu:1009"
 	run.mu.Unlock()
 	post(map[string]any{"action": "list"}, http.StatusNotFound)
+}
+
+func TestLarkDocWatermarkAfterMigrationAndMarkAll(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	st := h.store
+	at := time.Now().Truncate(time.Second)
+	first := fixtureLarkDoc(at)
+	legacy := first
+	legacy.ChatID, legacy.Doc = "doc:"+first.Doc.Source.FeedID, nil
+	if err := st.receiveLarkDoc(legacy); err != nil {
+		t.Fatal(err)
+	}
+	legacyID := convID(larkxID, legacy.ChatID)
+	if err := st.markLarkDoc(legacyID, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.receiveLarkDoc(first); err != nil {
+		t.Fatal(err)
+	}
+	receive := func(id string, at time.Time) {
+		t.Helper()
+		event := fixtureLarkDoc(at)
+		event.ID, event.Doc.Notice.ID = "doc:"+id, id
+		if err := st.receiveLarkDoc(event); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive("7000000000000000021", at.Add(-time.Minute))
+	id := convID(larkxID, first.ChatID)
+	if c, _ := st.conv(id); c.Unread != 0 || !c.DocReadAt.Equal(at) {
+		t.Fatalf("migrated watermark: %+v", c)
+	}
+	if c, ok := st.update(legacyID, func(c *InboxConv) { c.Pinned = true }); !ok || c.ID != id || !c.Pinned {
+		t.Fatalf("pin changed the legacy alias instead of the canonical row: %+v", c)
+	}
+	receive("7000000000000000022", at.Add(time.Minute))
+	if err := st.markLarkDoc(id, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	// A later delivery from the same time window stays read after a hub restart.
+	st = newExtStore(h.store.db)
+	receive("7000000000000000023", at.Add(30*time.Second))
+	receive("7000000000000000024", at.Add(2*time.Minute))
+	if c, _ := st.conv(id); c.Unread != 1 || c.AppUnread != 5 || !c.DocReadAt.Equal(at.Add(time.Minute)) {
+		t.Fatalf("local watermark after restart: %+v", c)
+	}
+}
+
+func TestLarkDocSearchAccountIsolationAndPurge(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	first := fixtureLarkDoc(time.Now())
+	second := fixtureLarkDoc(time.Now())
+	second.Doc.Source.Account = "feishu:1009"
+	second.Doc.Source.FeedID, second.Doc.Notice.FeedID = "1009", "1009"
+	second.ChatID = larkDocChat(second.Doc.Source)
+	for _, m := range []extproto.Message{first, second} {
+		if err := h.store.receiveLarkDoc(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := &extRun{h: h, man: fakeManifest(larkxID, "receive")}
+	h.mu.Lock()
+	h.runs[larkxID] = run
+	h.mu.Unlock()
+	firstID, secondID := convID(larkxID, first.ChatID), convID(larkxID, second.ChatID)
+	remember := func(account string) {
+		run.rememberStatus(extproto.Status{State: extproto.StateOK, AccountID: account}, time.Now())
+	}
+	remember(first.Doc.Source.Account)
+	for _, id := range []string{firstID, secondID} {
+		if _, err := putInboxMsg(sp.db, InboxMsg{ID: "doc-content:example", Conv: id, At: time.Now(), Text: "示例讨论缓存"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	find := func(query string, want ...string) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		sp.s.inboxSearch(w, httptest.NewRequest("GET", "/api/inbox/search?q="+url.QueryEscape(query), nil))
+		var response struct{ Matches []string }
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil || !slices.Equal(response.Matches, want) {
+			t.Fatalf("search = %s (%v), want %v", w.Body, err, want)
+		}
+	}
+	find("示例讨论缓存", firstID)
+	remember(second.Doc.Source.Account)
+	find("示例讨论缓存", secondID)
+	matches, err := h.store.searchMessages(t.Context(), "示例讨论缓存", first.Doc.Source.Account)
+	if err != nil || len(matches) != 0 {
+		t.Fatalf("switched-out cache was retained: %v, %v", matches, err)
+	}
+	run.rememberStatus(extproto.Status{State: extproto.StateNotSignedIn}, time.Now())
+	find("示例讨论缓存")
+	if matches, err := h.store.searchMessages(t.Context(), "示例讨论缓存", second.Doc.Source.Account); err != nil || len(matches) != 0 {
+		t.Fatalf("signed-out cache was retained: %v, %v", matches, err)
+	}
 }

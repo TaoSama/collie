@@ -27,17 +27,18 @@ const (
 
 // InboxConv is one chat of an extension.
 type InboxConv struct {
-	ID       string                  `json:"id"` // <ext>:<chat>
-	Ext      string                  `json:"ext"`
-	Chat     string                  `json:"chat"`
-	Name     string                  `json:"name"`
-	Kind     string                  `json:"kind"` // dm | group | self
-	LastAt   time.Time               `json:"last_at"`
-	Preview  string                  `json:"preview,omitempty"`
-	Unread   int                     `json:"unread,omitempty"`
-	Doc      *extproto.LarkDocSource `json:"doc_source,omitempty"`
-	DocAlias string                  `json:"doc_alias,omitempty"`
-	Pinned   bool                    `json:"pinned,omitempty"`
+	ID        string                  `json:"id"` // <ext>:<chat>
+	Ext       string                  `json:"ext"`
+	Chat      string                  `json:"chat"`
+	Name      string                  `json:"name"`
+	Kind      string                  `json:"kind"` // dm | group | self
+	LastAt    time.Time               `json:"last_at"`
+	Preview   string                  `json:"preview,omitempty"`
+	Unread    int                     `json:"unread,omitempty"`
+	Doc       *extproto.LarkDocSource `json:"doc_source,omitempty"`
+	DocReadAt time.Time               `json:"doc_read_at,omitzero"`
+	DocAlias  string                  `json:"doc_alias,omitempty"`
+	Pinned    bool                    `json:"pinned,omitempty"`
 	// AtMe: an unread message @-mentions you, or everyone.
 	AtMe bool `json:"at_me,omitempty"`
 	// AppUnread: the chat app's own unread count (capability read), counted
@@ -272,14 +273,19 @@ func (st *extStore) putConvLocked(c *InboxConv) {
 func (st *extStore) conv(id string) (InboxConv, bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	c := st.convs[id]
+	c := st.conversationLocked(id)
 	if c == nil {
 		return InboxConv{}, false
 	}
-	if target := st.convs[c.DocAlias]; c.DocAlias != "" && target != nil {
-		c = target
-	}
 	return *c, true
+}
+
+func (st *extStore) conversationLocked(id string) *InboxConv {
+	c := st.convs[id]
+	if c != nil && c.DocAlias != "" {
+		return st.convs[c.DocAlias]
+	}
+	return c
 }
 
 // update changes one conversation under the lock and saves it.
@@ -298,7 +304,7 @@ func (st *extStore) update(id string, fn func(c *InboxConv)) (InboxConv, bool) {
 func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv, bool, error) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	current := st.convs[id]
+	current := st.conversationLocked(id)
 	if current == nil {
 		return InboxConv{}, false, nil
 	}
@@ -309,7 +315,7 @@ func (st *extStore) changeConv(id string, fn func(*InboxConv) error) (InboxConv,
 	if err := putInboxConv(st.db, &c); err != nil {
 		return *current, true, err
 	}
-	st.convs[id] = &c
+	st.convs[c.ID] = &c
 	return c, true, nil
 }
 

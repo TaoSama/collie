@@ -522,6 +522,15 @@ func (r *extRun) rememberStatus(st extproto.Status, at time.Time) extproto.Statu
 		r.mu.Unlock()
 		return st
 	}
+	previousAccount := r.status.AccountID
+	if r.man.ID == larkxID {
+		switch {
+		case st.AccountID != "" && st.AccountID != previousAccount:
+			r.h.store.purgeLarkDocSearch(st.AccountID, true)
+		case st.State == extproto.StateNotSignedIn && r.status.State != extproto.StateNotSignedIn:
+			r.h.store.purgeLarkDocSearch("", true)
+		}
+	}
 	r.status, r.statusAt = st, at
 	if inboxStatusChannel(r.man.ID) && channelHealth(true, &r.proc, &st, r.dialErr, at) == channelHealthy {
 		r.channelHealthyAt = at

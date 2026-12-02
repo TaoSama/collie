@@ -31,6 +31,18 @@ def _text(elements):
     return "".join(bits)[:4000]
 
 
+def _block_text(elements):
+    bits = []
+    for part in elements:
+        if "text_run" in part:
+            bits.append((part["text_run"] or {}).get("content") or "")
+        elif "mention_user" in part:
+            bits.append("@成员")
+        elif "mention_doc" in part:
+            bits.append((part["mention_doc"] or {}).get("title") or "[文档链接]")
+    return "".join(bits)
+
+
 def _reply(item, identity):
     user = item.get("user_id") or ""
     elements = (item.get("content") or {}).get("elements") or []
@@ -103,12 +115,15 @@ class OpenDocs:
                              "暂未确认写入结果，请到飞书查看" if unknown else "飞书暂时无法完成此操作")
         return result.get("data") or {}
 
-    def identity(self, account, scopes):
-        profile = self.api("GET", "/authen/v1/user_info")
-        uid, name = str(profile.get("user_id") or ""), profile.get("name") or ""
-        if not uid or uid != account.partition(":")[2]:
-            raise peer.Error("account_mismatch", "文档授权与扫码账号不一致，无法读取评论")
-        return {"name": name or "当前飞书账号", "ids": {value for value in (uid, profile.get("open_id"), profile.get("union_id")) if value},
+    def profile(self):
+        return self.api("GET", "/authen/v1/user_info")
+
+    def identity(self, subject, scopes):
+        profile = self.profile()
+        if not subject or profile.get("open_id") != subject:
+            raise peer.Error("account_mismatch", "文档授权与已绑定的账号不一致")
+        return {"name": profile.get("name") or "当前飞书账号",
+                "ids": {value for value in (subject, profile.get("user_id"), profile.get("union_id")) if value},
                 "can_reply": SCOPE_CREATE in scopes, "can_resolve": SCOPE_UPDATE in scopes,
                 "can_context": SCOPE_DOCX in scopes}
 
@@ -202,7 +217,7 @@ class OpenDocs:
         for part in block_ids:
             entry = anchor if part == block else get(part)
             if entry and entry.get("parent_id") == anchor.get("parent_id"):
-                text = next((_text(node.get("elements")) for node in entry.values()
+                text = next((_block_text(node.get("elements")) for node in entry.values()
                              if isinstance(node, dict) and node.get("elements")), "")
                 if text:
                     excerpts.append(text[:MAX_CONTEXT])

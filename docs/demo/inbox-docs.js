@@ -100,7 +100,7 @@
     let content;
     if (mode === "ai" && draft.generated) {
       content = `<div class="conv-draft">
-        <div class="conv-draft-head"><b>${ico("sparkles")} 回复草稿</b><span class="muted">待你确认</span></div>
+        <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} 回复草稿</b><span class="muted">待你确认</span></div>
         ${draft.context?.length ? `<details class="doc-context"><summary>查看已读取的文档片段</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
         <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="编辑回复草稿" data-doc-input>${esc(draft.text)}</textarea></div>
         <div class="doc-controls">${button("discard", "放弃草稿", waiting, "btn ghost")}${button("review", "预览回复", !canReply || !draft.text?.trim() || waiting)}</div>
@@ -126,7 +126,7 @@
     const source = sourceLink(doc.url), anchor = source && t?.block && sourceLink(doc.url, t.block);
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const showNotices = state.notices.length > 0;
-    const empty = state.linkError || statusText[state.result.status] || (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论");
+    const empty = state.linkError || statusText[state.result.status] || (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
     const chip = (type, key, label, active) => `<button type="button" class="inbox-chip${press(active)}" aria-pressed="${active}" data-doc-${type}="${esc(key)}">${esc(label)}</button>`;
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
@@ -145,7 +145,7 @@
       </div>` : ""}
       <div class="doc-scroll">
         ${t && state.result.status === "partial" ? '<p class="doc-status" role="status">部分评论暂未加载</p>' : ""}
-        ${state.error ? `<p class="doc-status" role="status">${esc(state.error)} ${/^#\/collie(?:\?entry=e[0-9]+)?$/.test(state.handoff || "") ? `<a href="${esc(state.handoff)}">打开 Collie</a>` : ""}</p>` : ""}
+        ${state.error ? `<p class="doc-status" role="status">${esc(state.error)}</p>` : ""}
         ${t ? `<div class="doc-title"><h2>${esc(t.title || "文档评论")}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? "已解决" : "待处理"}</span>
           ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? "重开" : "解决", !!state.busy, "btn ghost small doc-resolve") : ""}</div>
           ${t.quote ? `<section class="doc-quote" aria-label="被批注原文"><div class="doc-quote-meta">${ico("quote")}<b>被批注原文</b>
@@ -186,7 +186,7 @@
     root._docObserver = visible;
   }
 
-  function bind(request, reminderUsed) {
+  function bind(request, reminderUsed, toast) {
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) =>
       request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } });
@@ -331,8 +331,11 @@
           const excerpts = parts.filter(([id]) => id !== "link" && !confirmed.omit.includes(id)).map(([, , text]) => text);
           const result = await ask(state, "handoff", { comment, notice: comment ? "" : mid, text, excerpts,
             source_link: parts.some(([id]) => id === "link") && !confirmed.omit.includes("link") });
-          state.error = "已交办给 Collie";
-          if (result.href) state.handoff = result.href;
+          draft.text = "";
+          const href = result.href || "";
+          const action = /^#\/collie(?:\?entry=e[0-9]+)?$/.test(href)
+            ? { label: "打开 Collie", onClick: () => { location.hash = href; } } : undefined;
+          toast("已交办给 Collie", "", { action });
         }
       }
     }
@@ -351,7 +354,9 @@
       draft.text = event.target.value;
       state.drafts.set(key, draft);
       const preview = card.querySelector('[data-doc-action="review"]');
-      if (preview && state.result.can_reply && !draft.uncertain) preview.disabled = !draft.text.trim();
+      const thread = state.threads.get(state.thread);
+      if (preview) preview.disabled = !thread || thread.solved || thread.whole ||
+        !state.result.can_reply || draft.uncertain || !draft.text.trim();
     });
     document.addEventListener("change", (event) => {
       const control = event.target;

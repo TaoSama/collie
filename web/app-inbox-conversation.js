@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
     get handleInboxToolbar() { return handleInboxToolbar; },
   };
 
-  const openDocLink = window.collieInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed);
+  const openDocLink = window.collieInboxDocs?.bind((...args) => (0, shared.api)(...args), markInboxReminderUsed, (...args) => (0, shared.toast)(...args));
 
   function openInboxConv(id, pushStep = true, preview = false) {
     shared.inboxList.cancelRead(id);

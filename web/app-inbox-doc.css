@@ -1,5 +1,6 @@
 .doc-card { min-width: 0; }
 .doc-card .conv-head .btn { flex: none; margin-inline-start: auto; gap: 6px; }
+.doc-card .conv-head a.btn, .doc-quote-meta a { text-decoration: none; }
 .doc-card .conv-head .btn svg { width: 14px; height: 14px; }
 .doc-threadbar { display: flex; align-items: center; min-width: 0; border-bottom: var(--bw) solid var(--line); }
 .doc-threads { display: flex; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; padding: 10px 16px; }
@@ -8,7 +9,7 @@
 .doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin-inline-end: 14px; flex: none; font-size: var(--fs-tiny); }
 .doc-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px clamp(14px, 3vw, 34px); }
 .doc-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
-.doc-title h2 { font-size: var(--fs-lead); margin: 0; overflow-wrap: anywhere; }
+.doc-title h2 { font-size: calc(var(--fs-lead) + 1px); margin: 0; overflow-wrap: anywhere; }
 .doc-title .pill { flex: none; }
 .doc-resolve { margin-inline-start: auto; }
 .doc-quote { background: var(--bg-2); border: var(--bw) solid var(--line); border-left: 3px solid var(--info); padding: 10px 13px; border-radius: calc(8px * var(--round)); }

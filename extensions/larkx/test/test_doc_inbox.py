@@ -16,6 +16,7 @@ import doc_feed
 import doc_inbox
 import main
 import peer
+from test_adapter import U
 
 ACCOUNT = "feishu:1001"
 MID = "7000000000000000012"
@@ -30,8 +31,10 @@ class MockFeed:
         self.unread = [MID, OTHER]
         self.calls = []
         self.uncertain = False
-        self.client = types.SimpleNamespace(api=self.api)
-        self.U = types.SimpleNamespace(L=None)
+        self.client = types.SimpleNamespace(api=self.api, _gateway_post=self.gateway_post)
+        self.U = U
+        self.web_email = "member@example.test"
+        self.gateway_failure = None
         self.doc_feed = doc_feed.DocFeed(self)
 
     def _personal_account(self, client):
@@ -39,6 +42,21 @@ class MockFeed:
 
     def personal_account(self):
         return ACCOUNT
+
+    def document_identity_email(self, client):
+        return self.web_email if client is self.client else ""
+
+    def gateway_post(self, packet):
+        from google.protobuf.json_format import MessageToDict
+        outer = packet
+        methods = {1000: "feed.PullFeedCardsRequest", 14005: "docs.PullDocFeedsByIdsRequest"}
+        method = methods[outer.cmd]
+        _, request, response = U.gateway.resolve_cmd(method)
+        params = MessageToDict(request.FromString(outer.payload), use_integers_for_enums=True)
+        if self.gateway_failure == method:
+            return U.P.Packet(status=429).SerializeToString()
+        raw = self.api(method, params)
+        return U.P.Packet(cmd=outer.cmd, payload=U.gateway.request_from_dict(response, raw).SerializeToString()).SerializeToString()
 
     def user_name(self, user, chat):
         return "示例作者"
@@ -50,7 +68,7 @@ class MockFeed:
         msg = {"type": 2, "id": MID, "docFeedId": FEED, "content": "示例评论", "fromId": "1009", "isAtMe": True}
         if method == "feed.PullFeedCardsRequest":
             return {"docFeeds": {FEED: feed}, "docMessages": {MID: msg},
-                    "nextCursor": 7000000000000000014 if not params.get("cursor") else 0}
+                    "nextCursor": 7000000000000000014 if not params.get("cursor") else 0, "userId": "1001"}
         if method == "docs.PullDocFeedsByIdsRequest":
             missed = {OTHER: {**msg, "id": OTHER, "type": 3}}
             return {"docFeeds": {FEED: feed}, "missedDocMessages": missed}
@@ -86,6 +104,48 @@ class DocumentFeedTest(unittest.TestCase):
         self.assertEqual({params["businessType"] for params in pages}, {2})
         self.assertIn("7000000000000000014", [params.get("cursor") for params in pages])
         self.assertTrue(checkpoints[-1][ACCOUNT + ":done"]["complete"])
+
+    def test_incomplete_push_hydrates_source_and_filters_known_ids(self):
+        backend = MockFeed()
+        request = U.L.docs.PushDocFeedRequest(status=1)
+        request.docFeed.id = FEED
+        request.docFeed.lastMessageId = OTHER
+        request.docFeed.docMessageIds.append("not_decimal")
+        request.docFeed.unreadMessageIds.append(int(MID))
+        event = request.docMessages[MID]
+        event.id, event.type, event.content = MID, 2, "示例正文"
+        got = []
+        backend.doc_feed.push(request.SerializeToString(), got.append)
+        self.assertEqual({item["id"] for item in got}, {"doc:" + MID, "doc:" + OTHER})
+        method, params = backend.calls[0]
+        self.assertEqual(method, "docs.PullDocFeedsByIdsRequest")
+        self.assertEqual(params["missedMessageIds"][FEED]["messageIds"], [MID, OTHER])
+        backend.calls.clear()
+        request.docFeed.type, request.docFeed.token = 8, TOKEN
+        request.docFeed.ClearField("unreadMessageIds")
+        backend.doc_feed.push(request.SerializeToString(), got.append)
+        self.assertEqual(backend.calls, [])
+
+    def test_retryable_gateway_failure_does_not_abort_other_stream_or_checkpoint_failed_page(self):
+        backend = MockFeed()
+        backend.gateway_failure = "docs.PullDocFeedsByIdsRequest"
+        post = backend.client._gateway_post
+
+        def recover_for_done(packet):
+            outer = packet
+            if outer.cmd == 1000 and U.L.feed.PullFeedCardsRequest.FromString(outer.payload).type == 2:
+                backend.gateway_failure = None
+            return post(packet)
+
+        backend.client._gateway_post = recover_for_done
+        state = {}
+        backend.doc_feed.scan(lambda event: True, state, lambda snapshot: None, threading.Event())
+        self.assertNotIn(ACCOUNT + ":inbox", state)
+        self.assertTrue(state[ACCOUNT + ":done"]["complete"])
+        backend.client._gateway_post = lambda packet: U.P.Packet(cmd=14005).SerializeToString()
+        with self.assertRaises(peer.Error) as exc:
+            backend.doc_feed.refresh(backend.client, FEED)
+        self.assertEqual(exc.exception.code, "unavailable")
 
     def test_one_read_attempt_only_for_selected_id(self):
         backend = MockFeed()
@@ -171,13 +231,30 @@ class DocumentActionTest(unittest.TestCase):
         query = parse_qs(urlsplit(auth["url"]).query)
         self.assertEqual(query["redirect_uri"], [redirect])
         state = query["state"][0]
+        profile = {"user_id": "example_employee", "open_id": "example_open", "enterprise_email": "MEMBER@example.test"}
         with patch.object(oauth, "_exchange", return_value={"access_token": "offline_fixture", "expires_in": 3600}), patch.object(
-                doc_comments.OpenDocs, "identity", return_value=self.docs.identity):
+                doc_comments.OpenDocs, "profile", return_value=profile):
             self.assertEqual(oauth.finish(self.backend, state, "example_code")["chat"], doc_feed.document_chat(SOURCE))
-            self.assertEqual(oauth.use(ACCOUNT)[0], "offline_fixture")
+            self.assertEqual(oauth.use(ACCOUNT)[:2], ("offline_fixture", "example_open"))
             self.assertEqual(oauth.use("feishu:1009")[0], "")
             with self.assertRaisesRegex(peer.Error, "过期"):
                 oauth.finish(self.backend, state, "example_code")
+            for wrong in ("other@example.test", ""):
+                self.backend.web_email = wrong
+                state = parse_qs(urlsplit(oauth.authorize(ACCOUNT, SOURCE, redirect)["url"]).query)["state"][0]
+                with self.assertRaises(peer.Error):
+                    oauth.finish(self.backend, state, "example_code")
+
+            self.backend.web_email = "member@example.test"
+            state = parse_qs(urlsplit(oauth.authorize(ACCOUNT, SOURCE, redirect)["url"]).query)["state"][0]
+            def logout_during_exchange(**kwargs):
+                self.assertTrue(oauth.mu.acquire(blocking=False))
+                oauth.mu.release()
+                oauth.clear()
+                return {"access_token": "late_fixture", "expires_in": 3600}
+            with patch.object(oauth, "_exchange", side_effect=logout_during_exchange), self.assertRaisesRegex(peer.Error, "已变更"):
+                oauth.finish(self.backend, state, "example_code")
+            self.assertEqual(oauth.use(ACCOUNT)[0], "")
 
 
 class OpenDocsTest(unittest.TestCase):
@@ -185,8 +262,8 @@ class OpenDocsTest(unittest.TestCase):
         requests = []
         path = f"/open-apis/docx/v1/documents/{TOKEN}/blocks/"
         blocks = {
-            "anchor": {"block_id": "anchor", "parent_id": "parent", "text": {"elements": [{"type": "text_run", "text_run": {"text": "原文"}}]}},
-            "sibling": {"block_id": "sibling", "parent_id": "parent", "text": {"elements": [{"type": "text_run", "text_run": {"text": "相邻段落"}}]}},
+            "anchor": {"block_id": "anchor", "parent_id": "parent", "text": {"elements": [{"text_run": {"content": "原文"}}, {"mention_user": {"user_id": "example_open"}}]}},
+            "sibling": {"block_id": "sibling", "parent_id": "parent", "text": {"elements": [{"text_run": {"content": "相邻段落"}}]}},
             "parent": {"block_id": "parent", "children": ["before", "anchor", "sibling", "skip"]},
         }
 
@@ -197,7 +274,7 @@ class OpenDocsTest(unittest.TestCase):
             tail = url.split("/open-apis")[1]
             data = {}
             if tail == "/authen/v1/user_info":
-                data = {"user_id": "1001", "name": "示例账号", "open_id": "example_open"}
+                data = {"user_id": "example_employee", "name": "示例账号", "open_id": "example_open"}
             elif tail.endswith("/batch_query"):
                 data = {"items": [{"comment_id": "example_comment", "quote": "引用原文", "relation": {
                     "relation": json.dumps({"positionInfo": {"blockID": "anchor", "documentID": TOKEN}})}}]}
@@ -206,12 +283,12 @@ class OpenDocsTest(unittest.TestCase):
             return types.SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": data})
 
         docs = doc_comments.OpenDocs("feishu", "offline_fixture", request)
-        identity = docs.identity(ACCOUNT, {doc_comments.SCOPE_DOCX})
+        identity = docs.identity("example_open", {doc_comments.SCOPE_DOCX})
         with self.assertRaisesRegex(peer.Error, "不一致"):
-            docs.identity("feishu:1009", set())
+            docs.identity("other_open", set())
         self.assertTrue(identity["can_context"])
         self.assertFalse(identity["can_reply"])
         thread = docs.comment(TOKEN, "example_comment", identity)
         self.assertEqual(thread["quote"], "引用原文")
-        self.assertEqual(docs.context(TOKEN, thread), ["原文", "相邻段落"])
+        self.assertEqual(docs.context(TOKEN, thread), ["原文@成员", "相邻段落"])
         self.assertFalse(any(url.endswith("/skip") for _, url in requests))
