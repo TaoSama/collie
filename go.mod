@@ -3,6 +3,7 @@ module github.com/TaoSama/collie
 go 1.25.0
 
 require (
+	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.18.2
 	modernc.org/sqlite v1.34.5
 )
@@ -10,7 +11,6 @@ require (
 require (
 	github.com/coder/websocket v1.8.15 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
-	github.com/google/uuid v1.6.0 // indirect
 	github.com/hashicorp/yamux v0.1.2 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/ncruces/go-strftime v0.1.9 // indirect

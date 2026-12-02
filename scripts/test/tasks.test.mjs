@@ -13,6 +13,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 }
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readAppSource();
+const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", resetLeaderDetail() {} };
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
@@ -28,6 +29,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
   const taskPath = "tasks/done/archived & reviewed.md";
   const renders = [];
   const panel = vm.createContext({
+    ...emptyLeader,
     taskTab: "done", taskScrollRestore: 0, foldedTaskGroups: new Set([closedGroup]),
     taskCompletions: { snapshot: () => null }, taskAuthenticated: false,
     taskAt: Date.now(), TASK_REFRESH_MS: 10000, document: {},
@@ -127,6 +129,7 @@ test("the newest timestamped entry says whether it waits on you or a release", (
 test("task cards distinguish answerable decisions, decision history and new Markdown questions", () => {
   const file = { name: "tasks/a.md", text: "# a\n- 18:34 已问人" };
   const panel = vm.createContext({
+    ...emptyLeader,
     window: ctx.window,
     collieTaskDelivery: ctx.window.collieTaskDelivery,
     taskFiles: [file],
@@ -204,6 +207,7 @@ function taskLoader() {
   let now = 60000;
   const requests = [], timeouts = [];
   const panel = vm.createContext({
+    ...emptyLeader,
     Date: { now: () => now },
     document: {},
     history: { state: null },
@@ -431,6 +435,7 @@ test("task panel reuses Markdown across redraws and clears it on edit, replaceme
 test("completed task links remain usable when only the Workbench link is gated", () => {
   const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };
   const panel = vm.createContext({
+    ...emptyLeader,
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     ico: ctx.window.collieIcons.svg,
     sup: {}, activePending: () => [], isOpenTask: () => true, taskFiles: [], taskTab: "done",

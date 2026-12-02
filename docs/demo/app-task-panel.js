@@ -77,7 +77,7 @@ collieApp.register(function* (shared) {
       const notice = done?.error ? "读取失败：" + (0, shared.esc)(done.error) : done ? "今天还没有完成的任务" : "加载中…";
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
     };
-    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? doneHTML() : shared.leaderListHTML() + activeHTML()}</div>`;
+    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML()}</div>`;
   }
   function taskFollowupHTML(f) {
     const delivery = collieTaskDelivery.action();
@@ -346,7 +346,7 @@ collieApp.register(function* (shared) {
     ready: ["等待会话就绪", "work", "working"], activating: ["正在核对", "work", "working"],
     running: ["在做", "work", "working"], uncertain: ["待核实", "wait", "blocked"],
     failed: ["启动失败", "wait", "failed"], stopping: ["停止中", "work", "working"],
-    stopped: ["已停止", "", "idle"], waiting_human: ["等你", "wait", "blocked"],
+    stopped: ["已停止", "", "idle"], cleanup: ["正在关闭会话", "work", "working"], waiting_human: ["等你", "wait", "blocked"],
     completed: ["已完成", "", "done"],
   };
   const mark = (run) => {
@@ -361,7 +361,8 @@ collieApp.register(function* (shared) {
   const childrenOf = (run) => runs().filter((child) => child.parent === run.id);
   const childProgress = (run) => {
     const items = childrenOf(run);
-    return items.length ? `${items.filter((child) => child.state === "completed").length} / ${items.length} 个子会话已完成` : "";
+    const { completed, total } = run.child_counts || { completed: items.filter((child) => child.state === "completed").length, total: items.length };
+    return total ? `${completed} / ${total} 个子会话已完成` : "";
   };
   function childRows(run) {
     const items = childrenOf(run);
@@ -374,6 +375,21 @@ collieApp.register(function* (shared) {
         ${child.pane ? ico("chevron-right") : ""}</${tag}>`;
     }).join("")}</div>`;
   }
+  function workflowRows(run) {
+    if (run.primitive !== "/ultracode") return "";
+    const progress = run.progress || {};
+    const rows = (progress.runs || []).map((step, i) => {
+      const counts = Number.isInteger(step.total) ? `${step.completed} / ${step.total} 项已完成`
+        : `已完成 ${step.completed} 项 · 已启动 ${step.started} 项`;
+      const state = { completed: "completed", failed: "failed", cancelled: "stopped", canceled: "stopped" }[step.state] || "running";
+      return `<div class="leader-step"><span class="leader-step-info"><strong>工作流 ${i + 1}</strong>
+        <small>${counts}${step.failed ? ` · ${step.failed} 项失败` : ""}</small></span>${mark({ state })}</div>`;
+    }).join("");
+    const message = { waiting: "等待原生工作流", binding: "正在核对工作流归属", unavailable: "原生进度暂不可读", gone: "原会话已关闭" }[progress.state];
+    const observed = progress.state === "unavailable" && progress.observed_at && !progress.observed_at.startsWith("0001") ? ` · 上次确认 ${shared.hhmm(progress.observed_at)}` : "";
+    return (message ? `<p class="leader-evidence">${message}${esc(observed)}</p>` : "") +
+      (rows ? `<div class="leader-steps">${rows}</div>` : "");
+  }
   const viewChat = (run) => `<a class="btn small" href="${entryURL(run.decision || run.card)}">${run.decision ? "去对话确认" : "查看对话"}</a>`;
   let detail = "";
 
@@ -383,19 +399,20 @@ collieApp.register(function* (shared) {
     }
     const run = entry.tone === "leader" && find(entry.ref);
     if (!run) return "";
+    const count = childProgress(run);
     return `<div class="leader-message event" data-id="${esc(entry.id)}"><details class="leader-progress" data-leader-card="${esc(run.id)}"${expanded.has(run.id) ? " open" : ""}>
-      <summary>${ico("chevron-right")}<strong>${esc(run.title)}</strong>${mark(run)}
-        <span class="leader-context">${route(run)} <span>${esc(childProgress(run))}</span></span></summary>
-      <div class="leader-progress-body">${evidence(run)}${childRows(run)}<div class="tp-actions">
+      <summary>${ico("chevron-right")}<strong>${esc(run.title)}</strong>${count ? `<small class="leader-count">${esc(count)}</small>` : mark(run)}
+        <span class="leader-context">${route(run)}</span></summary>
+      <div class="leader-progress-body">${evidence(run)}${childRows(run)}${workflowRows(run)}<div class="tp-actions">
         ${session(run)}${run.decision ? viewChat(run) : ""}<button type="button" class="btn small" data-leader-open="${esc(run.id)}">查看任务</button>
       </div></div></details></div>`;
   }
 
-  function listHTML() {
-    const items = runs().filter((run) => !run.parent);
+  function listHTML(history = false) {
+    const items = runs().filter((run) => !run.parent && ["stopped", "failed", "completed"].includes(run.state) === history);
     if (!items.length) return "";
     return `<section class="tp-group leader-task-list">
-      <div class="tp-group-head">Leader 模式 <small>${items.length}</small></div>
+      <div class="tp-group-head">Leader 模式${history ? '历史' : ''} <small>${items.length}</small></div>
       ${items.map((run) => `<div class="tp-item">
         <div class="tp-top"><button type="button" class="tp-name" data-leader-open="${esc(run.id)}">${esc(run.title)}</button>${mark(run)}</div>
         <div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>
@@ -410,7 +427,7 @@ collieApp.register(function* (shared) {
         <button type="button" class="icon-btn" data-leader-back aria-label="返回任务列表">${ico("chevron-left")}</button>
         <h3 id="leader-detail-title" tabindex="-1">${esc(run.title)}</h3>${mark(run)}
       </header>
-      <div class="leader-detail-body"><div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>${evidence(run)}${childRows(run)}
+      <div class="leader-detail-body"><div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>${evidence(run)}${childRows(run)}${workflowRows(run)}
         <div class="tp-actions">${session(run)}${viewChat(run)}${stop(run)}</div>
       </div></section>`;
   }
@@ -436,6 +453,7 @@ collieApp.register(function* (shared) {
       shared.renderTaskPanel();
       shared.$("#leader-detail-title")?.focus({ preventScroll: true });
     } else if (button.hasAttribute("data-leader-back")) {
+      event.stopPropagation();
       const id = detail;
       resetDetail();
       shared.renderTaskPanel();

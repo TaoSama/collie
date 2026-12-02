@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get loadAuto() { return loadAuto; },
     get drawAuto() { return drawAuto; },
     get leaderSettingsHTML() { return leaderSettingsHTML; },
+    get focusLeaderSettings() { return focusLeaderSettings; },
   };
 
   let guideDraft = "";
@@ -19,9 +20,9 @@ collieApp.register(function* (shared) {
           aria-checked="${settings.experimental_leader_mode === true}" data-version="${Number(settings.version) || 0}"
           aria-labelledby="leader-switch-label" aria-describedby="leader-syntax"></button></div>
       <div id="leader-syntax">
-        <p><code>/goal [alias] 任务</code> · <code>/loop [alias] 任务</code> · <code>/ultracode [alias] 任务</code></p>
-        <p>alias 可省略，默认沿用「派活 Agent」。可在任务里指定电脑。</p>
-        <p><code>/goal ccx 去 macpro 执行发布验收</code></p>
+        <p><code>/goal 任务</code> · <code>/loop 任务</code> · <code>/ultracode 任务</code></p>
+        <p>可在命令后加 alias，例如 <code>/goal alias 任务</code>。省略时沿用「派活 Agent」，可在任务里指定电脑。</p>
+        <p><code>/goal ccx 去 macbook 执行发布验收</code></p>
         <p><code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。</p>
         <p><code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。</p>
         <p><code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。</p>
@@ -33,7 +34,7 @@ collieApp.register(function* (shared) {
     const section = shared.$("#leader-mode-settings");
     if (!section) return;
     section.classList.add("leader-settings-target");
-    section.scrollIntoView({ block: "end" });
+    section.scrollIntoView({ block: "end", behavior: "instant" });
     section.querySelector("button").focus({ preventScroll: true });
   }
 

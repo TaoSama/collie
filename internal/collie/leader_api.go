@@ -14,6 +14,7 @@ import (
 func (s *Server) leaderRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/leader/{action}", s.leaderCLI)
 	mux.Handle("POST /api/super/leader-mode", s.auth(http.HandlerFunc(s.saveLeaderSetting)))
+	mux.Handle("GET /api/super/leaders/{id}", s.auth(http.HandlerFunc(s.leaderSnapshot)))
 	mux.Handle("POST /api/super/leaders/{id}/stop", s.auth(http.HandlerFunc(s.stopLeader)))
 }
 
@@ -132,20 +133,115 @@ func (s *Server) stopLeader(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]string{"state": run.State})
 }
 
+func (s *Server) leaderSnapshot(w http.ResponseWriter, r *http.Request) {
+	if !s.humanLeaderAction(w, r) {
+		return
+	}
+	sp := s.sup
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	id := r.PathValue("id")
+	root, ok := sp.leaders.runs[id]
+	if !ok || root.Parent != "" {
+		http.NotFound(w, r)
+		return
+	}
+	view := leaderRunView(root)
+	view.Children = sp.leaderChildCountsLocked()[id]
+	writeJSON(w, http.StatusOK, map[string]any{"run": view, "children": sp.leaderChildrenLocked(id)})
+}
+
 type leaderView struct {
-	Parent      string `json:"parent,omitempty"`
-	Label       string `json:"label,omitempty"`
-	Decision    string `json:"decision,omitempty"`
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Primitive   string `json:"primitive"`
-	Alias       string `json:"alias,omitempty"`
-	MachineName string `json:"machine_name"`
-	Pane        string `json:"pane,omitempty"`
-	State       string `json:"state"`
-	Note        string `json:"note,omitempty"`
-	Evidence    string `json:"evidence,omitempty"`
-	Card        string `json:"card,omitempty"`
+	Children    leaderChildCounts `json:"child_counts,omitzero"`
+	Progress    leaderProgress    `json:"progress,omitzero"`
+	Parent      string            `json:"parent,omitempty"`
+	Label       string            `json:"label,omitempty"`
+	Decision    string            `json:"decision,omitempty"`
+	ID          string            `json:"id"`
+	Title       string            `json:"title"`
+	Primitive   string            `json:"primitive"`
+	Alias       string            `json:"alias,omitempty"`
+	MachineName string            `json:"machine_name"`
+	Pane        string            `json:"pane,omitempty"`
+	State       string            `json:"state"`
+	Note        string            `json:"note,omitempty"`
+	Evidence    string            `json:"evidence,omitempty"`
+	Card        string            `json:"card,omitempty"`
+}
+
+const leaderRecentTerminalLimit = 20
+
+type leaderChildCounts struct {
+	Total     int `json:"total"`
+	Completed int `json:"completed"`
+}
+
+func leaderTerminal(state string) bool {
+	switch state {
+	case "completed", "stopped", "failed":
+		return true
+	}
+	return false
+}
+
+func (sp *Super) leaderChildCountsLocked() map[string]leaderChildCounts {
+	counts := make(map[string]leaderChildCounts)
+	for _, child := range sp.leaders.runs {
+		if child.Parent == "" {
+			continue
+		}
+		count := counts[child.Parent]
+		count.Total++
+		if child.State == "completed" || child.State == "stopped" && strings.HasPrefix(child.Report, "DONE:") {
+			count.Completed++
+		}
+		counts[child.Parent] = count
+	}
+	return counts
+}
+
+func leaderRunView(run leaderRun) leaderView {
+	evidence := cmp.Or(run.Report, run.Evidence)
+	if run.State == "stopping" || run.State == "failed" || run.State == "stopped" {
+		evidence = cmp.Or(run.Evidence, run.Report)
+	}
+	decision := ""
+	if run.State == "waiting_human" {
+		decision = run.Decision
+	}
+	return leaderView{
+		Parent: run.Parent, Label: run.Label, Decision: decision, Progress: run.Progress,
+		ID: run.ID, Title: clip(run.Title, 300), Primitive: run.Primitive, Alias: run.Alias, MachineName: run.MachineName,
+		Pane: run.Pane, State: run.State, Note: run.Note, Evidence: clip(evidence, 800), Card: run.Card,
+	}
+}
+
+func sortLeaderRuns(runs []leaderRun) {
+	sort.Slice(runs, func(i, j int) bool {
+		iAt, jAt := runs[i].Created, runs[j].Created
+		if !runs[i].FinishedAt.IsZero() {
+			iAt = runs[i].FinishedAt
+		}
+		if !runs[j].FinishedAt.IsZero() {
+			jAt = runs[j].FinishedAt
+		}
+		return iAt.After(jAt) || iAt.Equal(jAt) && runs[i].ID < runs[j].ID
+	})
+}
+
+func (sp *Super) leaderChildrenLocked(id string) []leaderView {
+	var children []leaderRun
+	for _, child := range sp.leaders.runs {
+		if child.Parent == id {
+			children = append(children, child)
+		}
+	}
+	sortLeaderRuns(children)
+	views := make([]leaderView, 0, len(children))
+	for _, child := range children {
+		views = append(views, leaderRunView(child))
+	}
+	return views
 }
 
 func (sp *Super) leaderViewsLocked() []leaderView {
@@ -153,16 +249,20 @@ func (sp *Super) leaderViewsLocked() []leaderView {
 	for _, run := range sp.leaders.runs {
 		runs = append(runs, run)
 	}
-	sort.Slice(runs, func(i, j int) bool {
-		return runs[i].Created.After(runs[j].Created) || runs[i].Created.Equal(runs[j].Created) && runs[i].ID < runs[j].ID
-	})
-	views := make([]leaderView, 0, len(runs))
+	sortLeaderRuns(runs)
+	counts := sp.leaderChildCountsLocked()
+	var views []leaderView
+	terminal := 0
 	for _, run := range runs {
-		views = append(views, leaderView{
-			Parent: run.Parent, Label: run.Label, Decision: run.Decision,
-			ID: run.ID, Title: clip(run.Title, 300), Primitive: run.Primitive, Alias: run.Alias, MachineName: run.MachineName,
-			Pane: run.Pane, State: run.State, Note: run.Note, Evidence: clip(cmp.Or(run.Report, run.Evidence), 800), Card: run.Card,
-		})
+		if leaderTerminal(run.State) {
+			if terminal == leaderRecentTerminalLimit {
+				continue
+			}
+			terminal++
+		}
+		view := leaderRunView(run)
+		view.Children = counts[run.ID]
+		views = append(views, view)
 	}
 	return views
 }

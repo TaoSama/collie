@@ -1,0 +1,13 @@
+{"type":"launched"}
+{"type":"started","agentId":"agent1","key":"item1","phase":"phase1"}
+{"type":"started","agentId":"agent2","key":"item2","phase":"phase1"}
+{"type":"started","agentId":"agent3","key":"item3","phase":"phase1"}
+{"type":"result","agentId":"agent3","key":"item3","result":"ok"}
+{"type":"result","agentId":"agent1","key":"item1","result":"ok"}
+{"type":"result","agentId":"agent2","key":"item2","result":"ok"}
+{"type":"started","agentId":"agent4","key":"item4","phase":"phase2"}
+{"type":"result","agentId":"agent4","key":"item4","result":{}}
+{"type":"started","agentId":"agent5","key":"item5","phase":"phase3"}
+{"type":"result","agentId":"agent5","key":"item5","result":"ok"}
+{"type":"started","agentId":"agent6","key":"item6","phase":"phase3"}
+{"type":"result","agentId":"agent6","key":"item6","result":{}}

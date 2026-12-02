@@ -13,6 +13,8 @@ CREATE TABLE IF NOT EXISTS leader_ops (
     actor_instance TEXT NOT NULL, request_id TEXT NOT NULL, data TEXT NOT NULL,
     PRIMARY KEY (actor_instance, request_id)
 );
+CREATE INDEX IF NOT EXISTS leader_ops_waiting ON leader_ops(json_extract(data,'$.state'))
+    WHERE json_extract(data,'$.target') <> '';
 `
 
 type leaderSettings struct {
@@ -21,14 +23,15 @@ type leaderSettings struct {
 }
 
 type leaderOp struct {
-	Actor   string `json:"actor"`
-	Request string `json:"request"`
-	Action  string `json:"action"`
-	State   string `json:"state"`
-	Receipt string `json:"receipt,omitempty"`
-	Digest  string `json:"digest,omitempty"`
-	Target  string `json:"target,omitempty"`
-	Text    string `json:"text,omitempty"`
+	Actor   string  `json:"actor"`
+	Request string  `json:"request"`
+	Action  string  `json:"action"`
+	State   string  `json:"state"`
+	Receipt string  `json:"receipt,omitempty"`
+	Answer  *Answer `json:"answer,omitempty"`
+	Digest  string  `json:"digest,omitempty"`
+	Target  string  `json:"target,omitempty"`
+	Text    string  `json:"text,omitempty"`
 }
 
 type leaderRun struct {
@@ -56,25 +59,35 @@ type leaderRun struct {
 	Evidence       string    `json:"evidence,omitempty"`
 	Card           string    `json:"card,omitempty"`
 	Created        time.Time `json:"created"`
+	FinishedAt     time.Time `json:"finished_at,omitzero"`
 
-	SentAt         time.Time `json:"sent_at,omitempty"`
-	NativeEvidence int       `json:"native_evidence,omitempty"`
-	Native         string    `json:"native"`
-	Workspace      string    `json:"workspace,omitempty"`
-	Cwd            string    `json:"cwd"`
-	Model          string    `json:"model,omitempty"`
-	Effort         string    `json:"effort,omitempty"`
-	Ask            bool      `json:"ask"`
+	LaunchAt       time.Time      `json:"launch_at,omitzero"`
+	CancelSent     bool           `json:"cancel_sent,omitempty"`
+	CancelStarted  time.Time      `json:"cancel_started,omitzero"`
+	CancelAttempt  time.Time      `json:"cancel_attempt,omitzero"`
+	ReadyAt        time.Time      `json:"ready_at,omitzero"`
+	SentAt         time.Time      `json:"sent_at,omitempty"`
+	Progress       leaderProgress `json:"progress,omitzero"`
+	NativeSession  string         `json:"native_session,omitempty"`
+	NativeEvidence int            `json:"native_evidence,omitempty"`
+	Native         string         `json:"native"`
+	Workspace      string         `json:"workspace,omitempty"`
+	Cwd            string         `json:"cwd"`
+	Model          string         `json:"model,omitempty"`
+	Effort         string         `json:"effort,omitempty"`
+	Ask            bool           `json:"ask"`
 }
 
 type leaderBook struct {
-	settings leaderSettings
-	runs     map[string]leaderRun
-	busy     map[string]bool
+	settings  leaderSettings
+	runs      map[string]leaderRun
+	busy      map[string]bool
+	observeAt time.Time
+	observing map[string]bool
 }
 
 func loadLeaderBook(db *sql.DB) (leaderBook, error) {
-	b := leaderBook{runs: map[string]leaderRun{}, busy: map[string]bool{}}
+	b := leaderBook{runs: map[string]leaderRun{}, busy: map[string]bool{}, observing: map[string]bool{}}
 	var data string
 	switch err := db.QueryRow(`SELECT v FROM kv WHERE k = 'experimental_leader_mode'`).Scan(&data); err {
 	case nil:
@@ -110,6 +123,9 @@ func (sp *Super) saveLeaderLocked(run *leaderRun, op *leaderOp, entries ...*Entr
 	}
 	defer tx.Rollback()
 	if run != nil {
+		if leaderTerminal(run.State) && (!leaderTerminal(sp.leaders.runs[run.ID].State) || run.FinishedAt.IsZero()) {
+			run.FinishedAt = time.Now()
+		}
 		if err := writeLeaderJSON(tx, run, `INSERT INTO leader_runs VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data`, run.ID); err != nil {
 			return err
 		}

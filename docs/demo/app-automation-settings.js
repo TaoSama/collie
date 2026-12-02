@@ -182,7 +182,9 @@ collieApp.register(function* (shared) {
       form.auto_archive_hours.disabled = !form.auto_archive.checked;
       (0, shared.syncPick)(form.auto_archive_hours);
     });
-    renderAliasList().catch((err) => (0, shared.toast)(err.message, "attn"));
+    renderAliasList().then(() => {
+      if (form.isConnected && document.activeElement === form.querySelector("#leader-mode-switch")) shared.focusLeaderSettings();
+    }, (err) => (0, shared.toast)(err.message, "attn"));
   }
   function bindAgentSettings(form, who, { loading, onError, prepareKind, selectionChanged } = {}) {
     const { [who + "_kind"]: kind, [who + "_alias"]: alias, [who + "_model"]: model,

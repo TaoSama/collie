@@ -1,0 +1,66 @@
+{
+  "runId": "wf_fixture-1",
+  "status": "completed",
+  "workflowProgress": [
+    {
+      "type": "workflow_phase",
+      "index": 1
+    },
+    {
+      "type": "workflow_phase",
+      "index": 2
+    },
+    {
+      "type": "workflow_phase",
+      "index": 3
+    },
+    {
+      "type": "workflow_agent",
+      "index": 1,
+      "phaseIndex": 1,
+      "agentId": "agent1",
+      "state": "done",
+      "attempt": 1
+    },
+    {
+      "type": "workflow_agent",
+      "index": 2,
+      "phaseIndex": 1,
+      "agentId": "agent2",
+      "state": "done",
+      "attempt": 1
+    },
+    {
+      "type": "workflow_agent",
+      "index": 3,
+      "phaseIndex": 1,
+      "agentId": "agent3",
+      "state": "done",
+      "attempt": 1
+    },
+    {
+      "type": "workflow_agent",
+      "index": 4,
+      "phaseIndex": 2,
+      "agentId": "agent4",
+      "state": "done",
+      "attempt": 1
+    },
+    {
+      "type": "workflow_agent",
+      "index": 5,
+      "phaseIndex": 3,
+      "agentId": "agent5",
+      "state": "done",
+      "attempt": 1
+    },
+    {
+      "type": "workflow_agent",
+      "index": 6,
+      "phaseIndex": 3,
+      "agentId": "agent6",
+      "state": "done",
+      "attempt": 1
+    }
+  ]
+}

@@ -15,6 +15,7 @@ function sliceBetween(startMarker, endMarker) {
 
 const groupsCode = sliceBetween("  const RECENT_N = 8;", "  function lifecycleRow(");
 const sideGroupsCode = sliceBetween("  function sideGroups(", "  const sideHere =");
+const leaderCode = sliceBetween("  const foldedLeaders =", '  $("#side-groups").addEventListener("click",');
 const renderCode = sliceBetween("  function renderSessions() {", "  // Look up the open session again");
 const loaderCode = sliceBetween("  async function loadLifecycle(group", "  async function lifecycleChanged()");
 const labelCode = sliceBetween("  const autoArchiveLabel =", "  const historyEntry =");
@@ -45,6 +46,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
     cold.api ? loaderCode : "function loadVisibleLifecycle() {}\nfunction loadLifecycle(group) { loads.push(group); }",
     "function lifecycleRow(row) { return row; }",
     "function sideRows() { return mockRows; }",
+    leaderCode,
     renderCode,
     clickCode,
     "({ renderSessions, getState: () => ({ sideView, sideKind, sideFold: { ...sideFold } }) })",
@@ -65,7 +67,7 @@ function createSidebarFixture(initialStore = {}, cold = {}) {
       set: (k, v) => { saved[k] = JSON.parse(JSON.stringify(v)); },
     },
     state: { agents: [], shells: [], machines: [] },
-    ext: [],
+    ext: [], sup: { leaders: [] },
     localState: { ok: true },
     localShareStateReady: true,
     localExtReady: true,

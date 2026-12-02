@@ -41,7 +41,7 @@ func (sp *Super) leaderActorLocked(r *http.Request) (leaderRun, bool) {
 
 func leaderRevoked(run leaderRun) bool {
 	switch run.State {
-	case "", "stopping", "stopped", "failed":
+	case "", "stopping", "stopped", "failed", "cleanup":
 		return true
 	}
 	return false
@@ -68,7 +68,7 @@ func (sp *Super) leaderHasChildrenLocked(parent string) bool {
 func (sp *Super) leaderSizeLocked(root string) int {
 	n := 0
 	for _, run := range sp.leaders.runs {
-		if run.RootID == root && run.State != "stopped" {
+		if run.Parent == root && !leaderTerminal(run.State) {
 			n++
 		}
 	}
@@ -130,13 +130,7 @@ func (s *Server) leaderCLI(w http.ResponseWriter, r *http.Request) {
 	defer sp.mu.Unlock()
 	switch action {
 	case "list":
-		var items []leaderView
-		for _, child := range sp.leaderViewsLocked() {
-			if child.Parent == actor.ID {
-				items = append(items, child)
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"children": items})
+		writeJSON(w, http.StatusOK, map[string]any{"children": sp.leaderChildrenLocked(actor.ID)})
 		return
 	case "report":
 		if !leaderTextOK(body.Text) {

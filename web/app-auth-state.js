@@ -165,6 +165,7 @@ collieApp.register(function* (shared) {
       (0, shared.applyWorkbench)();
       (0, shared.notifyPending)();
       (0, shared.renderSide)();
+      if (view !== "collie") shared.renderTaskPanel();
       if (view === "collie") {
         const keepFollowing = !document.hidden && !readOpenPending && superRead.follow(previous, follow) &&
           sup.entries.some((entry) => entry.id === superRead.read.latest);

@@ -66,7 +66,7 @@ func (sp *Super) leaderReportLocked(run leaderRun, op leaderOp, text string) err
 		return sp.newLeaderDecisionLocked(run, &op, "blocked", strings.TrimSpace(reason), leaderProceed)
 	}
 	if proof, done := strings.CutPrefix(text, "DONE:"); done && strings.TrimSpace(proof) != "" && run.Decision == "" &&
-		(run.Parent != "" || run.Primitive != "/loop" && run.State == "running" && !sp.leaderHasUnfinishedChildrenLocked(run.ID)) {
+		(run.Parent != "" || run.Primitive != "/loop" && (run.State == "running" || run.State == "uncertain" || run.State == "activating") && !sp.leaderHasUnfinishedChildrenLocked(run.ID)) {
 		run.State = "completed"
 	}
 	return sp.saveLeaderLocked(&run, &op)
@@ -123,6 +123,9 @@ func (sp *Super) tickLeaderOpsLocked(ctx context.Context) {
 			}
 			continue
 		}
+		if op.Action == "send" && !leaderCanDispatch(sp.leaders.runs[run.RootID], sp.leaders.settings.Enabled) {
+			continue
+		}
 		if run.Pane == "" || run.State == "booting" || run.State == "ready" || run.State == "activating" {
 			continue
 		}
@@ -132,11 +135,7 @@ func (sp *Super) tickLeaderOpsLocked(ctx context.Context) {
 }
 
 func (sp *Super) deliverLeaderOp(parent context.Context, run leaderRun, op leaderOp) {
-	defer func() {
-		sp.mu.Lock()
-		delete(sp.leaders.busy, run.ID)
-		sp.mu.Unlock()
-	}()
+	defer sp.releaseLeaderIO(run.ID)
 	ctx, cancel := context.WithTimeout(parent, leaderActivationWindow)
 	defer cancel()
 	h := sp.s.herdr

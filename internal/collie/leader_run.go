@@ -4,18 +4,41 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
 )
 
-const leaderActivationWindow = 45 * time.Second
+const (
+	leaderActivationWindow = 45 * time.Second
+	leaderReadyWindow      = 2 * time.Minute
+)
 
 func (sp *Super) tickLeaders(ctx context.Context) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			log.Printf("Leader tick panic: %v", recovered)
+		}
+	}()
+
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	active := false
+	for _, run := range sp.leaders.runs {
+		if !leaderTerminal(run.State) {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return
+	}
 	sp.tickLeaderDecisionsLocked()
+	sp.tickLeaderProgressLocked(ctx)
 	sp.tickLeaderOpsLocked(ctx)
 	for id, run := range sp.leaders.runs {
 		root := sp.leaders.runs[run.RootID]
@@ -33,7 +56,7 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 			continue
 		}
 		switch run.State {
-		case "creating", "booting", "ready", "activating", "stopping":
+		case "creating", "booting", "ready", "activating", "stopping", "cleanup":
 			sp.leaders.busy[id] = true
 			go sp.advanceLeader(ctx, run)
 		}
@@ -41,11 +64,7 @@ func (sp *Super) tickLeaders(ctx context.Context) {
 }
 
 func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
-	defer func() {
-		sp.mu.Lock()
-		delete(sp.leaders.busy, run.ID)
-		sp.mu.Unlock()
-	}()
+	defer sp.releaseLeaderIO(run.ID)
 	ctx, cancel := context.WithTimeout(ctx, workerLaunchWait)
 	defer cancel()
 	switch run.State {
@@ -59,6 +78,8 @@ func (sp *Super) advanceLeader(ctx context.Context, run leaderRun) {
 		sp.reconcileLeader(ctx, run)
 	case "stopping":
 		sp.closeLeader(ctx, run)
+	case "cleanup":
+		sp.cleanFailedLeader(ctx, run)
 	}
 }
 
@@ -68,6 +89,10 @@ func (sp *Super) updateLeader(run leaderRun, request, state string) bool {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	current := sp.leaders.runs[run.ID]
+	run.Progress = current.Progress
+	if run.Primitive == "/ultracode" && len(current.Progress.Runs) != 0 && run.State == "uncertain" {
+		return true
+	}
 	run.Deadline, run.Decision, run.DecisionType, run.DecisionFrom, run.Report = current.Deadline, current.Decision, current.DecisionType, current.DecisionFrom, current.Report
 	if current.State == "waiting_human" {
 		if run.State != "waiting_human" {
@@ -101,13 +126,19 @@ func (sp *Super) launchLeader(ctx context.Context, run leaderRun) {
 			return
 		}
 	}
-	run.State = "booting"
+	run.State, run.LaunchAt = "booting", time.Now()
 	token := randomToken()
 	run.CapabilityHash = hashToken(token)
+	if run.Primitive == "/ultracode" {
+		run.NativeSession = uuid.NewString()
+	}
 	if !sp.updateLeader(run, "launch", "sending") {
 		return
 	}
 	args := sp.leaderLaunchArgs(run)
+	if run.NativeSession != "" {
+		args = append(args, "--session-id", run.NativeSession)
+	}
 	env := map[string]string{leaderCapabilityEnv: run.ID + "." + token}
 	if run.Machine == "" {
 		env["COLLIE_HOME"] = sp.dir
@@ -116,20 +147,32 @@ func (sp *Super) launchLeader(ctx context.Context, run leaderRun) {
 	if err != nil {
 		var he *HerdrError
 		if errors.As(err, &he) && he.Code == "agent_not_ready" && run.Pane != "" {
-			run.State = "ready"
+			run.State, run.ReadyAt = "ready", time.Now()
 			sp.updateLeader(run, "launch", "confirmed")
 		} else {
 			run.Evidence = leaderLaunchError(err)
 			if run.Workspace != "" {
+				sp.cleanFailedLeader(ctx, run)
+			} else if he != nil && he.Code != "machine_offline" {
 				run.State = "failed"
+				sp.updateLeader(run, "launch", "refused")
+			} else {
+				sp.updateLeader(run, "launch", "uncertain")
 			}
-			sp.updateLeader(run, "launch", "uncertain")
 		}
 		return
 	}
-	run.State = "ready"
+	run.State, run.ReadyAt = "ready", time.Now()
 	s.herdr.RememberRun(run.Pane, aliasModel(alias, run.Model), run.Effort)
 	sp.updateLeader(run, "launch", "confirmed")
+}
+
+func (sp *Super) cleanFailedLeader(ctx context.Context, run leaderRun) {
+	run.State = "cleanup"
+	if run.Workspace == "" || sp.closeWorkspace(ctx, run.Workspace) {
+		run.State, run.Pane, run.Workspace = "failed", "", ""
+	}
+	sp.updateLeader(run, "launch", "refused")
 }
 
 func (sp *Super) findLeaderWorkspace(ctx context.Context, run leaderRun) (string, error) {
@@ -148,8 +191,20 @@ func (sp *Super) findLeaderWorkspace(ctx context.Context, run leaderRun) (string
 		return "", err
 	}
 	for _, workspace := range result.Workspaces {
+		id := join(workspace.ID, run.Machine)
 		if workspace.Label == run.Name {
-			return join(workspace.ID, run.Machine), nil
+			return id, nil
+		}
+		if id == run.Workspace && run.Pane != "" {
+			var info struct{ Agent Agent }
+			if err := sp.s.herdr.Call(ctx, "agent.get", map[string]any{"target": run.Pane}, &info); err == nil && deref(info.Agent.Name) == run.Name {
+				return id, nil
+			}
+		}
+	}
+	for _, workspace := range result.Workspaces {
+		if join(workspace.ID, run.Machine) == run.Workspace {
+			return "", fmt.Errorf("workspace still exists with a different identity")
 		}
 	}
 	return "", nil
@@ -157,7 +212,7 @@ func (sp *Super) findLeaderWorkspace(ctx context.Context, run leaderRun) (string
 
 func (sp *Super) recoverLeaderWorkspace(ctx context.Context, run leaderRun) {
 	ws, err := sp.findLeaderWorkspace(ctx, run)
-	if err != nil {
+	if err != nil || ws == "" && !run.LaunchAt.IsZero() && time.Since(run.LaunchAt) < workerLaunchWait {
 		return
 	}
 	run.Workspace = ws
@@ -165,26 +220,46 @@ func (sp *Super) recoverLeaderWorkspace(ctx context.Context, run leaderRun) {
 	if ws != "" {
 		pane := sp.s.herdr.paneOfName(ctx, run.Name)
 		if pane != "" && machineOf(pane) == run.Machine {
-			run.Pane, run.State = pane, "ready"
+			if current, err := sp.s.herdr.Pane(ctx, pane); err == nil && current.WorkspaceID == ws {
+				run.Pane, run.State = pane, "ready"
+			}
 		}
 	}
 	if run.State == "ready" {
+		run.ReadyAt = time.Now()
 		sp.updateLeader(run, "launch", "confirmed")
+	} else if ws != "" {
+		if run.Evidence == "" {
+			run.Evidence = "无法恢复启动中的会话"
+		}
+		sp.cleanFailedLeader(ctx, run)
 	} else {
-		run.Evidence = "启动结果待核实"
-		sp.updateLeader(run, "launch", "uncertain")
+		run.State = "failed"
+		if run.Evidence == "" {
+			run.Evidence = "启动结果待核实"
+		}
+		sp.updateLeader(run, "launch", "refused")
 	}
 }
 
 func (sp *Super) closeLeader(ctx context.Context, run leaderRun) {
 	ws, err := sp.findLeaderWorkspace(ctx, run)
-	if err != nil {
+	if err != nil || ws == "" && run.Workspace == "" && run.Pane == "" && !run.LaunchAt.IsZero() && time.Since(run.LaunchAt) < workerLaunchWait {
 		return
+	}
+	evidence := ""
+	if run.Primitive == "/loop" && !run.SentAt.IsZero() && ws != "" {
+		var ready bool
+		ready, evidence = sp.stopLeaderLoop(ctx, run)
+		if !ready {
+			return
+		}
 	}
 	if ws != "" && !sp.closeWorkspace(ctx, ws) {
 		return
 	}
 	run.State, run.Pane, run.Workspace = "stopped", "", ""
+	run.Evidence = evidence
 	sp.updateLeader(run, "stop", "confirmed")
 }
 
@@ -206,6 +281,14 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 	h := sp.s.herdr
 	look, screen, ok := h.lookPrompt(ctx, run.Pane, "")
 	if !ok || (look.status != "idle" && look.status != "done") || !leaderEmptyInput(screen, run.Kind) || h.ScreenAsks(ctx, run.Pane) {
+		readyAt := run.ReadyAt
+		if readyAt.IsZero() {
+			readyAt = run.Created
+		}
+		if !readyAt.IsZero() && time.Since(readyAt) >= leaderReadyWindow {
+			run.Evidence = "等候会话输入超时，请检查登录、目录信任或权限提示"
+			sp.cleanFailedLeader(ctx, run)
+		}
 		return
 	}
 	run.State, run.SentAt = "activating", time.Now()
@@ -234,14 +317,14 @@ func (sp *Super) activateLeader(ctx context.Context, run leaderRun) {
 }
 
 var (
-	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔]?\s*(?:goal (?:set|created|started|updated)(?:[:.! ]|$)|new goal:).*$`)
-	leaderLoopReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔]?\s*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)).*$`)
+	leaderGoalReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:goal (?:set|created|started|updated)(?:[:.! ]|$)|new goal:).*$`)
+	leaderLoopReceipt = regexp.MustCompile(`(?im)^\s*[●•✓✔⏺⎿]?\s*(?:scheduled (?:task|job) [#a-z0-9-]+|cron (?:task|job) [#a-z0-9-]+ (?:created|registered)).*$`)
 )
 
 func leaderNativeEvidence(run leaderRun, screen string) int {
 	switch run.Primitive {
 	case "/goal":
-		return len(leaderGoalReceipt.FindAllStringIndex(screen, -1))
+		return len(leaderGoalReceipt.FindAllStringIndex(screen, -1)) + strings.Count(screen, "◎ /goal active") + strings.Count(screen, "Active Goal")
 	case "/loop":
 		return len(leaderLoopReceipt.FindAllStringIndex(screen, -1))
 	}

@@ -31,18 +31,23 @@ collieApp.register(function* (shared) {
     const archBtn = `<button type="button" class="row-act arch-act" data-row-act="archive" data-row="${(0, shared.esc)(id)}" title="${archived ? "取消归档" : "归档"}" aria-label="${archived ? "取消归档" : "归档"}">${shared.CTX_ICONS.archive}</button>`;
     return `<span class="row-acts">${pinBtn}${archBtn}</span>`;
   };
-  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, end = itemEnd(row.dot, row.scheduled) }) {
+  function sessionRowHTML(row, { href, attrs = "", active, nameHTML = (0, shared.esc)(row.name), sub = row.sub, subAccessory = "", end = itemEnd(row.dot, row.scheduled) }) {
     const name = row.owned ? `<span class="nm">${nameHTML}</span><span class="by-collie">Collie 派出</span>` : nameHTML;
     const tag = href ? "a" : "button";
     const classes = `${row.navIcon ? "nav-item" : "item"}${row.ended ? " ended" : ""}${active ? " active" : ""}`;
     return `<${tag} class="${classes}"${attrs} ${href ? `href="${(0, shared.esc)(href)}"` : 'type="button"'} title="${(0, shared.esc)(row.name)}">
       ${row.navIcon || `<span class="glyph">${row.glyph}</span>`}
-      <span class="body"><div class="name">${name}</div><div class="sub">${(0, shared.esc)(sub)}</div></span>
+      <span class="body"><div class="name">${name}</div><div class="sub">${(0, shared.esc)(sub)}${subAccessory}</div></span>
       ${end}</${tag}>`;
   }
-  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin }) {
+  function sideSessionHTML(row, { id, key, pinned, archived, href, attrs, active, canPin, tree }) {
     const acts = rowActsHTML(id, key, pinned, archived, canPin);
-    return `<li class="${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}">${sessionRowHTML(row, { href, attrs, active })}${acts}</li>`;
+    const item = tree && row.owned
+      ? sessionRowHTML({ ...row, owned: false }, { href, attrs, active, subAccessory: '<span class="leader-owner">Collie 派出</span>' })
+      : sessionRowHTML(row, { href, attrs, active });
+    const classes = `${acts ? "srow" : ""}${pinned ? " is-pinned" : ""}`;
+    if (tree) return `<li class="leader-parent"><div class="${classes} leader-parent-line">${item}${acts}${tree.toggle}</div>${tree.list}</li>`;
+    return `<li class="${classes}">${item}${acts}</li>`;
   }
   function panePresentation(v) {
     const where = (shared.state.machines || []).length > 1 ? machineName(v.machine) + " · " : "";

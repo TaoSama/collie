@@ -76,8 +76,8 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 	}
 
 	var wg sync.WaitGroup
-	codes := make(chan int, leaderTreeLimit)
-	for i := range leaderTreeLimit {
+	codes := make(chan int, leaderTreeLimit+1)
+	for i := range leaderTreeLimit + 1 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -91,7 +91,7 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 	for c := range codes {
 		counts[c]++
 	}
-	if counts[202] != leaderTreeLimit-1 || counts[429] != 1 {
+	if counts[202] != leaderTreeLimit || counts[429] != 1 {
 		t.Fatalf("concurrent quota: %v", counts)
 	}
 	request := map[string]string{"parent": root.ID, "task": "child task", "request_id": "0"}
@@ -101,6 +101,19 @@ func TestLeaderTreeScopeAndConcurrentQuota(t *testing.T) {
 		expect(root, "spawn", request, 409)
 	} else if w.Code != 429 {
 		t.Fatalf("retry: %d %s", w.Code, w.Body)
+	}
+	for _, child := range sp.leaders.runs {
+		if child.Parent == root.ID {
+			child.State = "completed"
+			if err := sp.saveLeaderLocked(&child, nil); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	expect(root, "spawn", map[string]string{"parent": root.ID, "task": "replacement"}, 202)
+	if sp.leaderSizeLocked(root.ID) != leaderTreeLimit || sp.leaderChildCountsLocked()[root.ID] != (leaderChildCounts{Total: 7, Completed: 1}) {
+		t.Fatal("completed child did not release capacity while remaining in history")
 	}
 }
 
@@ -207,5 +220,60 @@ func TestLeaderStopWaitsForOfflineChild(t *testing.T) {
 	tick()
 	if hub.count("workspace.close") != 1 || sp.leaders.runs[root.ID].State != "stopped" {
 		t.Fatal("root was not stopped after the leaf confirmed")
+	}
+}
+
+func TestLeaderLoopStopRequiresCancellationEvidence(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	book, err := loadLeaderBook(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.leaders = book
+	run := addLeaderTreeRun(t, sp, "loop", "")
+	run.Primitive, run.State, run.SentAt = "/loop", "stopping", time.Now()
+	pane := f.add("wloop", run.Name, run.Name, "claude", "/")
+	f.panes[pane].screen = "Pending wakeup\n──────────────\n❯\n──────────────\n"
+	if err := sp.saveLeaderLocked(&run, nil); err != nil {
+		t.Fatal(err)
+	}
+	sp.closeLeader(context.Background(), run)
+	saved := sp.leaders.runs[run.ID]
+	if saved.State != "stopping" || !saved.CancelSent || f.count("workspace.close") != 0 {
+		t.Fatalf("confirmed cancellation without evidence: %+v", saved)
+	}
+	f.mu.Lock()
+	f.panes[pane].screen = "Pending wakeup cancelled\n──────────────\n❯\n──────────────\n"
+	f.mu.Unlock()
+	sp.closeLeader(context.Background(), saved)
+	if sp.leaders.runs[run.ID].State != "stopped" || f.count("workspace.close") != 1 {
+		t.Fatal("did not close pane after native cancellation")
+	}
+}
+
+func TestLeaderStopRetainsUnsettledLaunchCoordinates(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	book, err := loadLeaderBook(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp.leaders = book
+	run := addLeaderTreeRun(t, sp, "boot", "")
+	run.State, run.LaunchAt, run.Pane = "stopping", time.Now(), ""
+	if err := sp.saveLeaderLocked(&run, nil); err != nil {
+		t.Fatal(err)
+	}
+	sp.closeLeader(context.Background(), run)
+	if sp.leaders.runs[run.ID].State != "stopping" {
+		t.Fatal("stop released the launch reservation before its deadline")
+	}
+	f.mu.Lock()
+	f.add("wlate", run.Name, run.Name, "claude", "/")
+	f.mu.Unlock()
+	sp.closeLeader(context.Background(), run)
+	if sp.leaders.runs[run.ID].State != "stopped" || f.count("workspace.close") != 1 {
+		t.Fatal("late workspace was not stopped")
 	}
 }

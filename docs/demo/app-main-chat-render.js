@@ -192,14 +192,15 @@ collieApp.register(function* (shared) {
           unreadDivider = true;
           html += `<div class="super-unread-separator" id="super-unread-separator">未读消息 <b>${unread}</b></div>`;
         }
-        const cont = e.role === "collie" && prev === "collie";
-        prev = prevRole = e.role;
         const pinned = !!(e.id && pinIds.has(e.id));
         const leaderCard = shared.leaderCardHTML(e);
         if (leaderCard) {
           html += leaderCard;
+          prev = "";
           continue;
         }
+        const cont = e.role === "collie" && prev === "collie";
+        prev = prevRole = e.role;
         if (e.role === "user") {
           html += (0, shared.talkHTML)(e, { quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;

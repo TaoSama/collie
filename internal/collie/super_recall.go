@@ -118,7 +118,3 @@ func (sp *Super) List() string {
 	}
 	return b.String()
 }
-
-// stableBin returns a path to this binary that agents can keep calling. A
-// `go run` build lives in a temp dir that vanishes on restart, so in that case
-// copy the executable to ~/.collie/bin/collie and hand out that path instead.

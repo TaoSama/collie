@@ -37,8 +37,9 @@ type Server struct {
 	dialogs  dialogSubmissions
 	headless headlessManager // exited CLI sessions running a native headless turn
 
-	effortSwitches sync.Map // pane ids with a Claude effort switch in progress
-	diagnosticRuns sync.Map // machine ID → active self-check
+	leaderObservers leaderNodeProgress
+	effortSwitches  sync.Map // pane ids with a Claude effort switch in progress
+	diagnosticRuns  sync.Map // machine ID → active self-check
 
 	diskScanRuns    sync.Map    // machine ID → active hub request
 	diskScanRunning atomic.Bool // this machine's filesystem walker
@@ -122,16 +123,16 @@ func (s *Server) machineRoutes(mux *http.ServeMux, wrap func(http.HandlerFunc) h
 	mux.Handle("GET /api/dirs", wrap(s.listDirs))
 	mux.Handle("POST /api/agents", wrap(s.launchAgent))
 	mux.Handle("POST "+nodeLaunchAgentPath, wrap(s.launchAgent))
-	mux.Handle("POST /api/agents/{target}/prompt", wrap(s.promptAgent))
+	mux.Handle("POST /api/agents/{target}/prompt", s.wrapLeaderInput(wrap, s.promptAgent))
 	mux.Handle("GET /api/panes/{id}/stream", wrap(s.streamPane))
 	mux.Handle(paneChatRoute, wrap(s.streamChat))
 	mux.Handle("GET /api/panes/{id}/earlier", wrap(s.paneEarlier))
 	mux.Handle(paneLastRoute, wrap(s.lastMessage))
 	mux.Handle("GET /api/panes/{id}/logged", wrap(s.paneLogged))
 	mux.Handle(paneAskRoute, wrap(s.paneAsk))
-	mux.Handle(paneSubmitRoute, wrap(s.submitPane))
-	mux.Handle("POST /api/panes/{id}/text", wrap(s.sendText))
-	mux.Handle("POST /api/panes/{id}/keys", wrap(s.sendKeys))
+	mux.Handle(paneSubmitRoute, s.wrapLeaderInput(wrap, s.submitPane))
+	mux.Handle("POST /api/panes/{id}/text", s.wrapLeaderInput(wrap, s.sendText))
+	mux.Handle("POST /api/panes/{id}/keys", s.wrapLeaderInput(wrap, s.sendKeys))
 	mux.Handle("POST /api/panes/{id}/resize", wrap(s.resizePane))
 	mux.Handle("POST /api/panes/{id}/model", wrap(s.switchModel))
 	mux.Handle("POST /api/panes/{id}/close", wrap(s.closePane))
@@ -185,6 +186,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.HandleFunc("POST "+nodeArchiveSizePath, s.nodeArchiveSize)
 	mux.HandleFunc("POST "+nodeArchiveDeletePath, s.nodeArchiveDelete)
 	mux.HandleFunc("POST "+nodeDiagnosticsPath, s.nodeDiagnostics)
+	mux.HandleFunc("POST "+leaderProgressRoute+"{pane}", s.nodeLeaderProgress)
 	mux.Handle("POST "+nodeDiskScanPath, compress(http.HandlerFunc(s.nodeDiskScan)))
 	return mux
 }

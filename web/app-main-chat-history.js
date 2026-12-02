@@ -324,6 +324,7 @@ collieApp.register(function* (shared) {
       countLabel("待你回复", replies.length),
       countLabel("已钉住", pinsAll.length),
     ].filter(Boolean).join(" · ");
+    const dismissButton = (p) => p.require_choice ? "" : `<button type="button" class="pending-x" data-dismiss="${shared.esc(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>`;
     const barSig = JSON.stringify([total, label, lastPend?.id, firstReply?.pane, lastPin?.id, sum]);
     if (barSig !== pendingBarSig) {
       pendingBarSig = barSig;
@@ -335,7 +336,7 @@ collieApp.register(function* (shared) {
       } else if (total === 1) {
         const onlyId = lastPend ? lastPend.id : lastPin.id;
         const xBtn = lastPend
-          ? `<button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(onlyId)}" title="忽略" aria-label="忽略">${ICON_X}</button>`
+          ? dismissButton(lastPend)
           : `<button type="button" class="pending-x" data-unpin="${(0, shared.esc)(onlyId)}" title="取消钉住" aria-label="取消钉住">${ICON_X}</button>`;
         bar.innerHTML = `<button type="button" class="pending-main" data-goto-pending="${(0, shared.esc)(onlyId)}" title="${(0, shared.esc)(sum)}">
             ${lead}<span class="pending-label">${(0, shared.esc)(label)}</span><span class="pending-sep">·</span><span class="pending-sum">${(0, shared.esc)(sum)}</span>
@@ -360,7 +361,7 @@ collieApp.register(function* (shared) {
         const pendRows = [...pend].reverse().map((p) => `<div class="pending-item">
           <button type="button" class="pending-jump" data-goto-pending="${(0, shared.esc)(p.id)}" title="${(0, shared.esc)(p.summary)}">
             <span class="pending-dot"></span>${pinIds.has(p.id) ? `<span class="pending-both-pin" title="已钉住">${ICON_PIN}</span>` : ""}<span class="pending-sum">${(0, shared.esc)(p.summary)}</span>${replies.length ? `<span class="pending-time">${p.options?.length ? "请选择" : p.check ? "请查看" : "待确认"}</span>` : ""}<span class="pending-time">${(0, shared.esc)((0, shared.sepTime)(p.at))}</span>
-          </button><button type="button" class="pending-x" data-dismiss="${(0, shared.esc)(p.id)}" title="忽略" aria-label="忽略">${ICON_X}</button>
+          </button>${dismissButton(p)}
         </div>`);
         const pinRows = [...pinsOnly].reverse().map((p) => {
           const ps = pinDisplaySummary(p);

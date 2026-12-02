@@ -35,36 +35,46 @@ type turnFileScope struct {
 }
 
 func newTurnFileScope(cwd string) turnFileScope {
-	if !filepath.IsAbs(cwd) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		home = ""
+	}
+	roots := workspacePathSpellings(cwd, home)
+	if len(roots) == 0 {
 		return turnFileScope{}
 	}
-	cwd = filepath.Clean(cwd)
-	scope := turnFileScope{cwd: cwd, roots: []string{cwd}}
-	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
-		scope.roots = append(scope.roots, real)
+	return turnFileScope{cwd: roots[0], roots: roots}
+}
+
+func workspacePathSpellings(cwd, home string) []string {
+	if !filepath.IsAbs(cwd) {
+		return nil
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
-		return scope
+	cwd = filepath.Clean(cwd)
+	paths := []string{cwd}
+	if real, err := filepath.EvalSymlinks(cwd); err == nil && real != cwd {
+		paths = append(paths, real)
+	}
+	if !filepath.IsAbs(home) {
+		return paths
 	}
 	home = filepath.Clean(home)
 	realHome, err := filepath.EvalSymlinks(home)
 	if err != nil || home == realHome {
-		return scope
+		return paths
 	}
-	// Resolve the home prefix independently of the checkout, which may have
-	// been removed since this transcript was written.
+	// A checkout may already have disappeared. Resolve the home prefix on its own.
 	for _, pair := range [][2]string{{home, realHome}, {realHome, home}} {
 		rel, err := filepath.Rel(pair[0], cwd)
 		if err != nil || !filepath.IsLocal(rel) {
 			continue
 		}
 		alias := filepath.Join(pair[1], rel)
-		if !slices.Contains(scope.roots, alias) {
-			scope.roots = append(scope.roots, alias)
+		if !slices.Contains(paths, alias) {
+			paths = append(paths, alias)
 		}
 	}
-	return scope
+	return paths
 }
 
 // Paths are transcript labels only. Never read a file or inspect its contents

@@ -81,13 +81,14 @@ const pendingMaxAge = 7 * 24 * time.Hour
 // PendingItem is one Collie message in chat:main (--opt or --check) that still
 // awaits the human's answer, acknowledgement or dismissal.
 type PendingItem struct {
-	ID       string    `json:"id"`
-	At       time.Time `json:"at"`
-	Summary  string    `json:"summary"`
-	Options  []string  `json:"options,omitempty"`
-	Check    bool      `json:"check,omitempty"`
-	Explicit bool      `json:"explicit,omitempty"` // a chat reply must quote this message
-	Task     string    `json:"task,omitempty"`     // the worker it is about, or Collie
+	RequireChoice bool      `json:"require_choice,omitempty"`
+	ID            string    `json:"id"`
+	At            time.Time `json:"at"`
+	Summary       string    `json:"summary"`
+	Options       []string  `json:"options,omitempty"`
+	Check         bool      `json:"check,omitempty"`
+	Explicit      bool      `json:"explicit,omitempty"` // a chat reply must quote this message
+	Task          string    `json:"task,omitempty"`     // the worker it is about, or Collie
 }
 
 // PinnedItem is one message in chat:main manually pinned by the human. Unlike
@@ -250,13 +251,14 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 	opts := cleanOptions(e.Options)
 	return PendingItem{
-		ID:       e.ID,
-		At:       e.At,
-		Summary:  pendingSummary(e.Text, opts),
-		Options:  opts,
-		Check:    e.Check,
-		Explicit: true,
-		Task:     entryTask(e),
+		RequireChoice: e.Tone == "leader-decision",
+		ID:            e.ID,
+		At:            e.At,
+		Summary:       pendingSummary(e.Text, opts),
+		Options:       opts,
+		Check:         e.Check,
+		Explicit:      true,
+		Task:          entryTask(e),
 	}
 }
 

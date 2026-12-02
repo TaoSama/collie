@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -68,15 +69,22 @@ func (s *Server) resolveLeader(ctx context.Context, st Settings, primitive, body
 	}
 	if first > 0 && aliasNameRe.MatchString(body[:first]) {
 		snap, ok := s.aliases.get(m.ID)
-		if !ok || snap.synced.IsZero() {
+		if !ok || time.Since(snap.tried) >= aliasFresh {
 			rep, err := s.readAliases(ctx, m.ID)
-			if err != nil {
-				return run, fmt.Errorf("读取执行电脑的 alias：%w", err)
+			snap.rep, snap.err = rep, ""
+			snap.synced = time.Time{}
+			if err == nil {
+				snap.synced = time.Now()
 			}
-			snap.rep = rep
 		}
 		for _, a := range snap.rep.Aliases {
+			if snap.err != "" || snap.synced.IsZero() || time.Since(snap.synced) >= aliasFresh {
+				break
+			}
 			if a.Name == body[:first] {
+				if a.Kind != run.Kind {
+					run.Effort = a.Effort
+				}
 				run.Alias, run.Kind, run.Model = a.Name, a.Kind, ""
 				run.Title = strings.TrimLeft(body[first:], " \t")
 				break
@@ -95,7 +103,11 @@ func (s *Server) resolveLeader(ctx context.Context, st Settings, primitive, body
 	if err := s.agentMissing(m.ID, run.Kind); err != nil {
 		return run, err
 	}
-	run.Cwd, err = s.leaderDir(m, st.WorkerCwd)
+	cwd := ""
+	if m.ID == s.machineByName(st.WorkerMachine) {
+		cwd = st.WorkerCwd
+	}
+	run.Cwd, err = s.leaderDir(m, cwd)
 	return run, err
 }
 
@@ -113,7 +125,7 @@ func leaderNative(primitive, kind, body string) (command, note string, err error
 	switch primitive {
 	case "/goal":
 		switch strings.TrimSpace(body) {
-		case "clear", "pause", "resume", "edit":
+		case "clear", "pause", "resume", "edit", "stop", "off", "reset", "none", "cancel", "status":
 			return "", "", fmt.Errorf("请在原会话管理已有目标")
 		}
 	case "/loop":
@@ -152,6 +164,10 @@ func leaderSchedule(body string) (string, string, error) {
 		number, unit, task = suffix[2], strings.ToLower(suffix[3][:1]), suffix[1]
 	default:
 		return "", "", fmt.Errorf("请给出固定周期，例如 /loop 5m 检查构建")
+	}
+	task = strings.TrimSpace(task)
+	if task == "" {
+		return "", "", fmt.Errorf("请输入定时执行的任务")
 	}
 	n, err := strconv.Atoi(number)
 	if err != nil || n < 1 || n > 86400 {

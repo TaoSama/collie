@@ -210,16 +210,18 @@ collieApp.register(function* (shared) {
   function labelLeaderSessions(groups, rows) {
     const byPane = new Map(rows.map((row) => [row.id, row]));
     const byRun = new Map();
+    const render = (row, tree) => shared.sideSessionHTML(row.presentation, {
+      id: row.id, key: row.key, pinned: row.pinned, archived: row.archived, tree,
+      href: "#/p/" + encodeURIComponent(row.id), attrs: ` data-row="${shared.esc(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
+      active: shared.view === "pane" && shared.current === row.id,
+    });
     for (const run of shared.sup.leaders || []) {
       const row = byPane.get(run.pane);
       if (!row?.presentation) continue;
       row.presentation.name = run.title;
+      row.presentation.owned = true;
       row.presentation.sub = [run.machine_name, run.alias || run.primitive].filter(Boolean).join(" · ");
-      row.html = shared.sideSessionHTML(row.presentation, {
-        id: row.id, key: row.key, pinned: row.pinned, archived: row.archived,
-        href: "#/p/" + encodeURIComponent(row.id), attrs: ` data-row="${shared.esc(row.id)}"${row.mark?.unread ? " data-unread" : ""}`,
-        active: shared.view === "pane" && shared.current === row.id,
-      });
+      row.html = render(row);
       byRun.set(run.id, { run, row, children: [] });
     }
     const moved = new Set();
@@ -232,11 +234,16 @@ collieApp.register(function* (shared) {
     for (const { run, row, children } of byRun.values()) {
       if (!children.length) continue;
       const id = shared.esc(run.id), collapsed = foldedLeaders.has(run.id), tree = "leader-tree-" + id;
-      row.html = row.html.slice(0, -5) + `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开子会话" : "收起子会话"}">${shared.ico("chevron-right")}</button>
-        <ul class="list leader-tree" id="${tree}"${collapsed ? " hidden" : ""}>${children.join("")}</ul></li>`;
+      row.html = render(row, {
+        toggle: `<button type="button" class="icon-btn leader-tree-toggle" data-leader-tree="${id}" aria-controls="${tree}" aria-expanded="${!collapsed}" aria-label="${collapsed ? "展开子会话" : "收起子会话"}">${shared.ico("chevron-right")}</button>`,
+        list: `<ul class="list leader-tree" id="${tree}"${collapsed ? " hidden" : ""}>${children.join("")}</ul>`,
+      });
     }
-    return groups.map((group) => ({ ...group, rows: group.rows.filter((row) => !moved.has(row.id)) }))
-      .filter((group) => group.rows.length || group.count || group.key === "going" || group.key === "archived");
+    if (!moved.size) return groups;
+    return groups.flatMap((group) => {
+      const visible = group.rows.filter((row) => !moved.has(row.id));
+      return visible.length || !group.rows.length || group.key === "going" ? [{ ...group, rows: visible }] : [];
+    });
   }
   shared.$("#side-groups").addEventListener("click", (event) => {
     const button = event.target.closest("[data-leader-tree]");

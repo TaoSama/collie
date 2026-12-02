@@ -136,7 +136,7 @@ test("history completion updates the busy row while a card is focused", () => {
   };
   const context = vm.createContext({
     window: { collieIcons: {} },
-    document: { activeElement: { closest: (selector) => selector === ".im-card" } },
+    document: { activeElement: { closest: (selector) => selector === ".im-card" }, addEventListener() {} },
     collieApp: { register(module) {
       const bindings = module(shared);
       Object.defineProperties(shared, Object.getOwnPropertyDescriptors(bindings.next().value));
