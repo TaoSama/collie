@@ -990,11 +990,6 @@ func isCodexApp(app string) bool { return app == appCodex || app == appCodexRemo
 // codexClient names what started a "vscode" thread: the Codex App, or another
 // program driving Codex's app-server.
 func codexClient(originator, cwd string) string {
-	// The shared Codex service stamps threads with the program that started
-	// it. Keep mapping this legacy originator value to the Codex App.
-	if originator == "legacy-client" {
-		originator = ""
-	}
 	switch originator {
 	case "", "Codex Desktop", "codex_work_desktop":
 		if runtime.GOOS != "darwin" {
