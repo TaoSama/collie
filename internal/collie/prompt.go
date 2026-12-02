@@ -41,33 +41,21 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 	if errors.As(err, &he) || (!seen && receipt == nil) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
-	// A transport error (the node dropped mid-call) may still have typed it:
-	// it is only handed back for a retry when nothing of it shows.
+	if receipt != nil {
+		return h.awaitReceipt(ctx, pane, probe, before, mark, seen, receipt)
+	}
+	// A transport error may still have typed the text. Read back before retrying.
 	resent := false
 	for tries := 1; ; tries++ {
-		v, now, observed := h.awaitPrompt(ctx, pane, probe, before, mark, receipt != nil && !seen)
+		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
-		case v == promptIn:
-			if receipt != nil && observed {
-				receipt.Confirmed = receiptTime()
-			}
-			if receipt != nil && receipt.Submitted == nil && !observed {
-				return &HerdrError{Code: "prompt_unconfirmed", Message: promptUnknown.why()}
-			}
+		case v == promptIn, v == promptUnknown && err == nil:
 			return nil
-		case v == promptUnknown && err == nil:
-			return nil // as herdr answered: no worse than before reading back
 		case more && v == promptTyped:
 			err = h.SendKeys(ctx, pane, "enter")
-			if receipt != nil && err == nil && receipt.Submitted == nil {
-				receipt.Submitted = receiptTime()
-			}
-		case receipt != nil:
-			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 		case v == promptMissing && err != nil:
 			return err
-		// agent.get already turns "idle" under a dialog into "blocked".
 		case more && v == promptMissing && !resent &&
 			(now.status == "idle" || now.status == "done" && !h.ScreenAsks(ctx, pane)):
 			err, resent = h.paste(ctx, pane, text), true
@@ -77,12 +65,49 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 	}
 }
 
+func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before promptLook, mark promptMark, baseline bool, r *deliveryReceipt) error {
+	ctx, cancel := context.WithTimeout(ctx, promptConfirmWait)
+	defer cancel()
+	v := promptUnknown
+	if !mark.ok {
+		mark.size = -promptLogTail
+	}
+	nextEnter := time.Now().Add(promptConfirmWait / 2)
+	for enters := 0; sleepCtx(ctx, promptPoll) == nil; {
+		if h.logged != nil && h.inLog(ctx, pane, "\n"+probe, &mark) {
+			r.Confirmed = receiptTime()
+			return nil
+		}
+		now, _, ok := h.lookPrompt(ctx, pane, probe)
+		if !ok {
+			continue
+		}
+		switch {
+		case now.typed == 0 && now.seen > before.seen:
+			r.Confirmed = receiptTime()
+			return nil
+		case baseline && now.typed > before.typed:
+			v = promptTyped
+			if enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
+				if err := h.SendKeys(ctx, pane, "enter"); err == nil && r.Submitted == nil {
+					r.Submitted = receiptTime()
+				}
+				enters++
+				nextEnter = time.Now().Add(promptConfirmWait / 2)
+			}
+		default:
+			v = promptMissing
+		}
+	}
+	return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
+}
+
 // promptConfirmWait: how long one read-back waits for the agent to show it.
 var promptConfirmWait = 4 * time.Second
 
 // promptLogWait bounds one look at the agent's log, so a slow node still
 // leaves time for its screen.
-const promptLogWait = time.Second
+const promptLogWait = 2 * time.Second
 
 const (
 	promptTries      = 3 // reads back; between them another Enter, or one resend
@@ -158,6 +183,8 @@ func (h *Herdr) logMark(ctx context.Context, pane string) promptMark {
 	if h.logged == nil || pane == "" {
 		return promptMark{}
 	}
+	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
+	defer cancel()
 	size, _, ok := h.logged(ctx, pane, "", 0)
 	return promptMark{size, ok}
 }
@@ -169,34 +196,33 @@ func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark)
 	defer cancel()
 	size, found, ok := h.logged(ctx, pane, probe, mark.size)
 	if ok && !found {
-		mark.size = max(mark.size, size-int64(len(jsonInner(probe))))
+		if !eventLogProbe(probe) {
+			size -= int64(len(jsonInner(probe)))
+		}
+		mark.size = max(mark.size, size)
 	}
 	return found
 }
 
 // awaitPrompt polls the pane for promptConfirmWait, returning as soon as its
 // log or its screen shows the message taken.
-func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark, noBaseline bool) (promptVerdict, promptLook, bool) {
+func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark) (promptVerdict, promptLook) {
 	v, last := promptUnknown, promptLook{}
 	for until := time.Now().Add(promptConfirmWait); ; {
 		if sleepCtx(ctx, promptPoll) != nil {
-			return v, last, false
+			return v, last
 		}
 		if mark.ok && h.inLog(ctx, pane, probe, &mark) {
-			return promptIn, last, true
+			return promptIn, last
 		}
 		if now, _, ok := h.lookPrompt(ctx, pane, probe); ok {
-			if !noBaseline {
-				v, last = judgePrompt(before, now), now
-				if v == promptIn {
-					return v, last, now.seen > before.seen && now.typed == 0
-				}
-			} else if now.typed == 0 && now.seen > 0 {
-				return promptIn, now, true
+			v, last = judgePrompt(before, now), now
+			if v == promptIn {
+				return v, last
 			}
 		}
 		if time.Now().After(until) {
-			return v, last, false
+			return v, last
 		}
 	}
 }
@@ -258,7 +284,13 @@ func screenPrompt(screen, probe, kind string) promptLook {
 	if probe != "" {
 		l.typed += strings.Count(in, probe)
 		for _, s := range above {
-			l.seen += strings.Count(s, probe)
+			if strings.HasPrefix(probe, "#t") && strings.HasSuffix(probe, " · ") {
+				if strings.HasPrefix(strings.TrimLeft(s, " \t"), probe) {
+					l.seen++
+				}
+			} else {
+				l.seen += strings.Count(s, probe)
+			}
 		}
 	}
 	if kind != "claude" {

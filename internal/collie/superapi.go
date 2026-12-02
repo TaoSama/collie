@@ -114,10 +114,11 @@ type superView struct {
 	// Pending: Collie's --opt and --check messages in chat:main still waiting on the human.
 	Pending []PendingItem `json:"pending"`
 	// Pinned: messages in chat:main manually pinned by the human until unpinned.
-	Pinned          []PinnedItem      `json:"pinned"`
-	Workers         []*Worker         `json:"workers"`
-	OfflineReceipts []deliveryReceipt `json:"offline_receipts,omitempty"`
-	Queued          int               `json:"queued"`
+	Pinned          []PinnedItem                `json:"pinned"`
+	Workers         []*Worker                   `json:"workers"`
+	OfflineReceipts []deliveryReceipt           `json:"offline_receipts,omitempty"`
+	LateReceipts    map[string]*deliveryReceipt `json:"late_receipts,omitempty"`
+	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int    `json:"queued_router"`
 	Paused       bool   `json:"paused"`
@@ -241,6 +242,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	machines := s.receiptMachines()
 	v.Entries = sp.receiptEntriesLocked(es, machines, nil)
 	v.OfflineReceipts = sp.offlineReceiptsLocked(machines)
+	v.LateReceipts = sp.lateReceiptViewsLocked(time.Now(), machines)
 	v.Read = sp.mainRead
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {
@@ -759,6 +761,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		Worker string `json:"worker"`
 		Pane   string `json:"pane"`
 		Text   string `json:"text"`
+		Re     string `json:"re"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -775,7 +778,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "could not tell which worker you are; pass --worker <name>"})
 		return
 	}
-	if err := s.sup.Report(r.Context(), name, strings.TrimSpace(body.Text)); err != nil {
+	if err := s.sup.report(r.Context(), name, strings.TrimSpace(body.Text), body.Re); err != nil {
 		if errors.Is(err, errUnknownWorker) {
 			writeJSON(w, 404, map[string]any{"error": err.Error()})
 		} else {

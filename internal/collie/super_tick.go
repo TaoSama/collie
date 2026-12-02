@@ -111,6 +111,7 @@ func (sp *Super) tick(parent context.Context) {
 	if !ok {
 		// The follow-up clock and the daily batch do not need a live pane.
 		now := time.Now()
+		sp.startReceiptReconcile(parent, now, nil)
 		sp.mu.Lock()
 		sp.expireAgentSwitchLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
@@ -126,6 +127,7 @@ func (sp *Super) tick(parent context.Context) {
 	now := time.Now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)
+	sp.startReceiptReconcile(parent, now, live)
 	router := live[routerName]
 	routerIdle := router.Status == "done" || router.Status == "idle"
 	sp.mu.Lock()

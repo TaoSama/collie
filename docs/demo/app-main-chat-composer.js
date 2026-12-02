@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     get chatRowMessage() { return chatRowMessage; },
     get MSG_ACTION_IGNORE() { return MSG_ACTION_IGNORE; },
     get receiptHTML() { return receiptHTML; },
+    get refreshReceiptDetail() { return refreshReceiptDetail; },
     get sendSuper() { return sendSuper; },
   };
 
@@ -183,13 +184,23 @@ collieApp.register(function* (shared) {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
   const receiptActions = new Set();
+  function showReceiptDetail(entry) {
+    receiptDialog.dataset.entry = entry.id || entry.client_id;
+    receiptDialog.dataset.state = entry.receipt.state;
+    collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
+  }
+  function refreshReceiptDetail(entries) {
+    if (!receiptDialog.open) return;
+    const entry = entries.find((e) => e.id === receiptDialog.dataset.entry);
+    if (entry?.receipt && entry.receipt.state !== receiptDialog.dataset.state) showReceiptDetail(entry);
+  }
   async function onReceiptAction(ev) {
     const b = ev.target.closest("[data-receipt-action]");
     if (!b) return;
     const { receiptAction: action, receiptId: id } = b.dataset;
     const entry = id && (0, shared.chatEntries)().find((e) => (e.id || e.client_id) === id);
     if (action === "detail" && entry) {
-      collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
+      showReceiptDetail(entry);
       return;
     }
     if (action === "check" && entry) {

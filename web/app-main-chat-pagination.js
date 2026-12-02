@@ -63,6 +63,15 @@ collieApp.register(function* (shared) {
       const mine = shared.pendingSays[i];
       if (have.has(mine.id) || clients.has(mine.client_id)) shared.pendingSays.splice(i, 1);
     }
+    const late = shared.sup.late_receipts;
+    if (late && older.length) {
+      older = older.map((e) => {
+        const receipt = late[e.trigger_id];
+        const state = e.receipt?.state;
+        return (state === "unknown" || state === "sending") && receipt?.entry_id === e.id && state !== receipt.state
+          ? { ...e, receipt } : e;
+      });
+    }
     const old = older.length ? older.filter((e) => !have.has(e.id)) : [];
     return old.length || shared.pendingSays.length ? [...old, ...shared.sup.entries, ...shared.pendingSays] : shared.sup.entries;
   }

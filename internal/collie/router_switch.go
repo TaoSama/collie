@@ -98,7 +98,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		target.restart, target.useSavedSettings = true, true
 	}
 	switch {
-	case sp.routerSending || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
+	case sp.routerBusySendingLocked() || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
 	case !sp.routerSwitchSourceLocked(target):

@@ -248,6 +248,10 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	sort.Slice(list, func(i, j int) bool { return list[i].At.Before(list[j].At) })
 	sp.mu.Lock()
+	if sp.deliveryAwaitingReadBackLocked(target, "") {
+		sp.mu.Unlock()
+		return
+	}
 	list, tracked := deliveryBatch(list, target)
 	sp.mu.Unlock()
 	h := sp.s.herdr
@@ -257,7 +261,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	if target == routerName {
 		sp.mu.Lock()
-		if sp.routerSending || !sp.routerDeliveryReadyLocked(pane, list[0]) {
+		if sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
 			sp.mu.Unlock()
 			return
 		}
@@ -301,7 +305,9 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 			if private {
 				reason = "未能确认 Collie 收到了问题"
 			}
-			sp.finishDeliveryLocked(target, list, false, reason, evidence)
+			if !sp.deferDeliveryReadBackLocked(target, list, reason, evidence.Submitted) {
+				sp.finishDeliveryLocked(target, list, false, reason, evidence)
+			}
 		case ctx.Err() != nil && he == nil:
 			// Shutdown or a deadline can interrupt the read-back after submission.
 			// Keep the journal intact so the next tick can check the terminal.

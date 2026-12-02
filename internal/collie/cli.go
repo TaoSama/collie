@@ -346,6 +346,7 @@ func cliSend(args []string) error {
 func cliReport(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ExitOnError)
 	worker := fs.String("worker", "", "worker name (default: detected from the herdr pane)")
+	re := fs.String("re", "", "the delivered event ID this report answers")
 	force := cliTextFlags(fs, "report")
 	if err := parseArgs(fs, args); err != nil {
 		return err
@@ -354,7 +355,7 @@ func cliReport(args []string) error {
 	if err != nil {
 		return err
 	}
-	return cliPostResult("/api/super/report", map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t})
+	return cliPostResult("/api/super/report", map[string]any{"worker": *worker, "pane": os.Getenv("HERDR_PANE_ID"), "text": t, "re": *re})
 }
 
 func cliSubscribe(args []string) error {

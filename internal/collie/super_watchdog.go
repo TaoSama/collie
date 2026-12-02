@@ -100,7 +100,7 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		sp.mu.Unlock()
 		return
 	}
-	if sp.routerSending || sp.routerRestarting || sp.routerSwitch != nil || (sp.routerTurn != nil && sp.routerTurn.Failed) {
+	if sp.routerBusySendingLocked() || sp.routerRestarting || sp.routerSwitch != nil || (sp.routerTurn != nil && sp.routerTurn.Failed) {
 		sp.mu.Unlock()
 		return
 	}

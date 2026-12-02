@@ -1,0 +1,284 @@
+package collie
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	receiptReadBackWait   = 15 * time.Second
+	receiptReconcileEvery = 10 * time.Second
+	receiptReconcileFor   = 5 * time.Minute
+)
+
+func (sp *Super) currentReceiptLocked(t *Trigger) bool {
+	e, _ := sp.entryLocked(t.Receipt.EntryID)
+	return e != nil && !e.Removed && e.TriggerID == t.ID
+}
+
+func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
+	late := t.Receipt.State == "unknown"
+	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(next *Trigger) {
+		r := *next.Receipt
+		r.Confirmed = &now
+		if late {
+			r.State, r.Reason, r.Retry = "delivered", "", false
+			if next.Source != "chat" {
+				r.State = "in_session"
+			}
+			next.Status = "delivered"
+		}
+		next.Receipt = &r
+	}) {
+		if late {
+			sp.rememberReceiptLocked(t)
+		}
+		sp.changed()
+	}
+}
+
+func (sp *Super) rememberReceiptLocked(t *Trigger) {
+	if !slices.Contains(sp.lateReceipts, t) {
+		sp.lateReceipts = append(sp.lateReceipts, t)
+		if len(sp.lateReceipts) > superSnapshotEntries {
+			sp.lateReceipts = sp.lateReceipts[1:]
+		}
+	}
+}
+
+// Keep recent corrections in snapshots for chat rows cached outside the latest page.
+func (sp *Super) lateReceiptViewsLocked(now time.Time, machines map[string]receiptMachine) map[string]*deliveryReceipt {
+	sp.lateReceipts = slices.DeleteFunc(sp.lateReceipts, func(t *Trigger) bool {
+		r := t.Receipt
+		at := r.Finished
+		if r.Confirmed != nil && r.Confirmed.After(*at) {
+			at = r.Confirmed
+		}
+		return now.Sub(*at) > receiptReconcileFor
+	})
+	if len(sp.lateReceipts) == 0 {
+		return nil
+	}
+	views := make(map[string]*deliveryReceipt, len(sp.lateReceipts))
+	for _, t := range sp.lateReceipts {
+		views[t.ID] = sp.receiptViewLocked(t, machines)
+	}
+	return views
+}
+
+func (sp *Super) confirmReferencedReceiptLocked(ref, target, pane string, now time.Time) {
+	id := strings.TrimPrefix(strings.TrimSpace(ref), "#")
+	if !strings.HasPrefix(id, "t") {
+		return
+	}
+	t, err := sp.deliveryTriggerLocked(id)
+	if err != nil {
+		log.Printf("look up delivery reference %s: %v", id, err)
+		return
+	}
+	if t == nil || !tracksDelivery(t, target) || !sp.currentReceiptLocked(t) {
+		return
+	}
+	r := t.Receipt
+	switch {
+	case t.Status == "failed" && r.State == "unknown" && r.Started != nil && r.PaneID != "":
+		if target != routerName && r.PaneID != pane {
+			return
+		}
+	case t.Status == "queued" && r.Confirmed == nil && t.Deliveries[target].Pane != "":
+		attempt := t.Deliveries[target]
+		if target != routerName && attempt.Pane != pane {
+			return
+		}
+		if attempt.ReadBack != nil {
+			sp.finishDeliveryLocked(target, []*Trigger{t}, false, "", deliveryReceipt{
+				Submitted: attempt.ReadBack.Submitted, Confirmed: &now,
+			})
+			return
+		}
+		// The synchronous read may still be running. Record the evidence for it.
+	default:
+		return
+	}
+	sp.confirmReceiptLocked(t, now)
+}
+
+func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {
+	type check struct {
+		trigger *Trigger
+		receipt *deliveryReceipt
+		kind    string
+	}
+	var checks []check
+	sp.mu.Lock()
+	if now.Before(sp.receiptReconcileAt) {
+		sp.mu.Unlock()
+		return
+	}
+	sp.receiptReconcileAt = now.Add(receiptReconcileEvery)
+	start := 0
+	for _, t := range sp.st.Triggers {
+		if t.ID == sp.receiptReconcileAfter {
+			start = len(checks)
+		}
+		r := t.Receipt
+		if t.Status != "failed" || r == nil || r.State != "unknown" || r.Started == nil ||
+			r.Finished == nil || r.Finished.Before(now.Add(-receiptReconcileFor)) || r.PaneID == "" {
+			continue
+		}
+		if a := live[r.Target]; a.Pane == r.PaneID && sp.currentReceiptLocked(t) {
+			checks = append(checks, check{t, r, a.Kind})
+			if t.ID == sp.receiptReconcileAfter {
+				start++
+			}
+		}
+	}
+	sp.mu.Unlock()
+
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	for _, c := range slices.Concat(checks[start:], checks[:start]) {
+		if ctx.Err() != nil {
+			return
+		}
+		found := sp.readDeliveredEvent(ctx, c.receipt.PaneID, c.kind, c.trigger.ID)
+		sp.mu.Lock()
+		sp.receiptReconcileAfter = c.trigger.ID
+		if found && c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
+			sp.confirmReceiptLocked(c.trigger, time.Now())
+		}
+		sp.mu.Unlock()
+	}
+}
+
+func (sp *Super) readDeliveredEvent(ctx context.Context, pane, kind, id string) bool {
+	probe := "#" + id + " · "
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
+	cancel()
+	if err == nil {
+		look := screenPrompt(res.Text, probe, kind)
+		if look.seen > 0 && look.typed == 0 {
+			return true
+		}
+	} else {
+		var he *HerdrError
+		if errors.As(err, &he) && he.Code == "pane_not_found" {
+			return false
+		}
+	}
+	return sp.inLog(ctx, pane, "\n"+probe)
+}
+
+func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
+	if !slices.ContainsFunc(list, func(t *Trigger) bool {
+		return tracksDelivery(t, target) && t.Receipt.Confirmed == nil
+	}) {
+		return false
+	}
+	at := list[0].Deliveries[target].At
+	if submitted != nil {
+		at = *submitted
+	}
+	readBack := &deliveryReadBack{Submitted: submitted, Until: at.Add(receiptReadBackWait), Reason: reason}
+	if !sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+		attempt := t.Deliveries[target]
+		attempt.ReadBack = readBack
+		t.Deliveries[target] = attempt
+	}) {
+		return false
+	}
+	sp.changed()
+	return true
+}
+
+// A send is held for its target or pane. An empty pair asks whether any send is held.
+func (sp *Super) deliveryAwaitingReadBackLocked(target, pane string) bool {
+	for _, t := range sp.st.Triggers {
+		for to, a := range t.Deliveries {
+			if a.ReadBack != nil && (target == "" && pane == "" || to == target || a.Pane == pane) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (sp *Super) routerBusySendingLocked() bool {
+	return sp.routerSending || sp.deliveryAwaitingReadBackLocked(routerName, "")
+}
+
+func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live map[string]liveAgent) {
+	sp.mu.Lock()
+	if !now.Before(sp.receiptReconcileAt) && slices.ContainsFunc(sp.st.Triggers, func(t *Trigger) bool {
+		r := t.Receipt
+		return t.Status == "failed" && r != nil && r.State == "unknown" && r.Finished != nil &&
+			!r.Finished.Before(now.Add(-receiptReconcileFor)) && r.PaneID != "" && live[r.Target].Pane == r.PaneID
+	}) {
+		go sp.reconcileUnknownReceipts(ctx, now, live)
+	}
+	if !sp.receiptReconciling && sp.deliveryAwaitingReadBackLocked("", "") {
+		sp.receiptReconciling = true
+		go func() {
+			sp.reconcilePendingReceipts(ctx, now, live)
+			sp.mu.Lock()
+			sp.receiptReconciling = false
+			sp.mu.Unlock()
+		}()
+	}
+	sp.mu.Unlock()
+}
+
+func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, live map[string]liveAgent) {
+	type batchKey struct {
+		target, pane string
+		at           time.Time
+	}
+	type item struct {
+		trigger  *Trigger
+		readBack *deliveryReadBack
+	}
+	pending := map[batchKey][]item{}
+	sp.mu.Lock()
+	for _, t := range sp.st.Triggers {
+		for target, attempt := range t.Deliveries {
+			if attempt.ReadBack != nil {
+				key := batchKey{target, attempt.Pane, attempt.At}
+				pending[key] = append(pending[key], item{t, attempt.ReadBack})
+			}
+		}
+	}
+	sp.mu.Unlock()
+
+	var checks sync.WaitGroup
+	for key, items := range pending {
+		checks.Go(func() {
+			var evidence deliveryReceipt
+			readBack := items[0].readBack
+			evidence.Submitted = readBack.Submitted
+			var reason string
+			if a := live[key.target]; a.Pane == key.pane && sp.readDeliveredEvent(ctx, key.pane, a.Kind, items[0].trigger.ID) {
+				evidence.Confirmed = receiptTime()
+			} else if ctx.Err() == nil && (!now.Before(readBack.Until) || !time.Now().Before(readBack.Until)) {
+				reason = readBack.Reason
+			} else {
+				return
+			}
+			sp.mu.Lock()
+			defer sp.mu.Unlock()
+			var list []*Trigger
+			for _, c := range items {
+				if c.trigger.Deliveries[key.target].ReadBack == c.readBack {
+					list = append(list, c.trigger)
+				}
+			}
+			sp.finishDeliveryLocked(key.target, list, false, reason, evidence)
+		})
+	}
+	checks.Wait()
+}

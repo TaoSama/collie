@@ -138,7 +138,7 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
-	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerSending || sp.dream != nil {
+	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在交接或重启，请稍后再试")
 	}

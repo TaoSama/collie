@@ -21,6 +21,7 @@ func TestReceiptReadBackAndManualResend(t *testing.T) {
 	first := sp.st.trigger(e.TriggerID)
 	pane.dropPrompts = 1
 	sp.deliver(context.Background(), "worker-1", []*Trigger{first})
+	expireTestReceipt(t, sp, first, "worker-1")
 	if first.Status != "failed" || first.Receipt.State != "unknown" || first.Receipt.Confirmed != nil ||
 		f.count("agent.prompt") != 1 || f.count("pane.send_text") != 0 {
 		t.Fatalf("ambiguous prompt was retried or shown as received: %+v", first.Receipt)

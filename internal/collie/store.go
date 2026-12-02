@@ -39,9 +39,16 @@ type Trigger struct {
 }
 
 type deliveryAttempt struct {
-	Pane         string    `json:"pane"`
-	At           time.Time `json:"at"`
-	SessionStart bool      `json:"session_start,omitempty"`
+	Pane         string            `json:"pane"`
+	At           time.Time         `json:"at"`
+	SessionStart bool              `json:"session_start,omitempty"`
+	ReadBack     *deliveryReadBack `json:"read_back,omitempty"`
+}
+
+type deliveryReadBack struct {
+	Submitted *time.Time `json:"submitted,omitempty"`
+	Until     time.Time  `json:"until"`
+	Reason    string     `json:"reason"`
 }
 
 type Thread struct {

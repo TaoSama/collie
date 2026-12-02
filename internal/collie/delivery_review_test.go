@@ -149,6 +149,7 @@ func TestReceiptAndOrdinaryDeliveriesKeepTheirOwnRetryPolicy(t *testing.T) {
 	pane.status = "idle"
 	pane.dropPrompts = 1
 	sp.deliver(context.Background(), "worker-1", []*Trigger{tracked})
+	expireTestReceipt(t, sp, tracked, "worker-1")
 	if tracked.Receipt.State != "unknown" || f.count("pane.send_text") != 1 {
 		t.Fatalf("ambiguous tracked delivery was retried: %+v", tracked.Receipt)
 	}

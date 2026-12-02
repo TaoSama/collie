@@ -172,10 +172,21 @@ func TestRouterTurnCommitsWithDelivery(t *testing.T) {
 	}
 	sp = reopenRouterHub(t, sp)
 	sp.tick(t.Context())
+	waitFor(t, "journal read-back", func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return sp.st.trigger(event.ID).Status == "delivered"
+	})
+	sp.mu.Lock()
+	turn, fresh := sp.routerTurn, sp.routerFresh
+	sp.mu.Unlock()
+	f.mu.Lock()
+	prompts := len(old.said)
+	f.mu.Unlock()
 	saved, err = triggerByID(sp.db, event.ID)
-	if err != nil || saved == nil || saved.Status != "delivered" || len(old.said) != 1 || sp.routerFresh ||
-		sp.routerTurn == nil || !slices.Equal(sp.routerTurn.Triggers, []string{event.ID}) {
-		t.Fatalf("journal recovery should consume fresh and record delivery without resending: %+v %+v %v", saved, sp.routerTurn, err)
+	if err != nil || saved == nil || saved.Status != "delivered" || prompts != 1 || fresh ||
+		turn == nil || !slices.Equal(turn.Triggers, []string{event.ID}) {
+		t.Fatalf("journal recovery should consume fresh and record delivery without resending: %+v %+v %v", saved, turn, err)
 	}
 }
 

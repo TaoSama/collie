@@ -90,7 +90,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
 	if turn == nil || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
-		sp.routerRestarting || sp.routerSwitch != nil || sp.routerSending || time.Since(turn.LastAt) < 4*time.Second {
+		sp.routerRestarting || sp.routerSwitch != nil || sp.routerBusySendingLocked() || time.Since(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return
 	}
@@ -104,7 +104,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if sp.routerTurn != turn || sp.routerRestarting || sp.routerSwitch != nil || sp.routerSending || sp.privateAskPane == pane {
+	if sp.routerTurn != turn || sp.routerRestarting || sp.routerSwitch != nil || sp.routerBusySendingLocked() || sp.privateAskPane == pane {
 		return
 	}
 	replied := false

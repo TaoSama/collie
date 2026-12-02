@@ -180,7 +180,7 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()
-	if sp.routerSwitch != target || sp.routerTurn != nil || sp.routerRestarting || sp.routerSending {
+	if sp.routerSwitch != target || sp.routerTurn != nil || sp.routerRestarting || sp.routerBusySendingLocked() {
 		sp.mu.Unlock()
 		return
 	}

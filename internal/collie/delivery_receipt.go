@@ -68,6 +68,9 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 	}
 	if attempt, ok := t.Deliveries[r.Target]; ok {
 		r.Started, r.PaneID, r.Machine = &attempt.At, attempt.Pane, machineOf(attempt.Pane)
+		if attempt.ReadBack != nil {
+			r.Submitted = attempt.ReadBack.Submitted
+		}
 	}
 	m, known := machines[r.Machine]
 	r.Name = m.name

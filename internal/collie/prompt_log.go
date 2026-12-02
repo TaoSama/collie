@@ -3,11 +3,13 @@ package collie
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 )
 
 // An agent logs what it was sent the moment it takes it: Claude writes the
@@ -45,11 +47,16 @@ func (s *Server) nodeLogged(ctx context.Context, machine, pane, probe string, si
 		return 0, false, false
 	}
 	var out struct {
-		Size  int64 `json:"size"`
-		Found bool  `json:"found"`
+		Size       int64 `json:"size"`
+		Found      bool  `json:"found"`
+		EventProbe bool  `json:"event_probe"`
 	}
 	p := "/api/panes/" + url.PathEscape(pane) + "/logged?since=" + strconv.FormatInt(since, 10) + "&probe=" + url.QueryEscape(probe)
 	if nodeJSON(ctx, c, "GET", p, nil, &out) != nil {
+		return 0, false, false
+	}
+	// An older node only reports a raw substring match.
+	if eventLogProbe(probe) && !out.EventProbe {
 		return 0, false, false
 	}
 	return out.Size, out.Found, true
@@ -64,7 +71,7 @@ func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no log"})
 		return
 	}
-	writeJSON(w, 200, map[string]any{"size": size, "found": found})
+	writeJSON(w, 200, map[string]any{"size": size, "found": found, "event_probe": eventLogProbe(q.Get("probe"))})
 }
 
 // logHas reads path from since (see promptLogged) and looks for probe as a
@@ -96,5 +103,58 @@ func logHas(path, probe string, since int64) (size int64, found, ok bool) {
 	if err != nil {
 		return size, false, false
 	}
-	return size, bytes.Contains(b, []byte(jsonInner(probe))), true
+	if !eventLogProbe(probe) {
+		return size, bytes.Contains(b, []byte(jsonInner(probe))), true
+	}
+	encoded := []byte(jsonInner(probe))
+	for line := range bytes.SplitSeq(b, []byte{'\n'}) {
+		if bytes.Contains(line, encoded) && eventInLogLine(line, probe) {
+			return size, true, true
+		}
+	}
+	return since + int64(bytes.LastIndexByte(b, '\n')+1), false, true
+}
+
+func eventLogProbe(probe string) bool {
+	return strings.HasPrefix(probe, "\n#t") && strings.HasSuffix(probe, " · ")
+}
+
+// Only agent input records establish delivery; replies and tool output can
+// also mention the same event ID.
+func eventInLogLine(line []byte, probe string) bool {
+	var row struct {
+		Type      string          `json:"type"`
+		Operation string          `json:"operation"`
+		Sidechain bool            `json:"isSidechain"`
+		Meta      bool            `json:"isMeta"`
+		Compact   bool            `json:"isCompactSummary"`
+		Content   json.RawMessage `json:"content"`
+		Message   struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"message"`
+		Attachment struct {
+			Type   string          `json:"type"`
+			Prompt json.RawMessage `json:"prompt"`
+		} `json:"attachment"`
+		Payload struct {
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(line, &row); err != nil || row.Sidechain || row.Meta || row.Compact {
+		return false
+	}
+	var content json.RawMessage
+	switch {
+	case row.Type == "queue-operation" && row.Operation == "enqueue":
+		content = row.Content
+	case row.Type == "user":
+		content = row.Message.Content
+	case row.Type == "attachment" && row.Attachment.Type == "queued_command":
+		content = row.Attachment.Prompt
+	case row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user":
+		content = row.Payload.Content
+	}
+	return strings.Contains(textOf(content), probe)
 }

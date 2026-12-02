@@ -144,6 +144,7 @@ collieApp.register(function* (shared) {
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
       const allEntries = (0, shared.chatEntries)();
+      (0, shared.refreshReceiptDetail)(allEntries);
       const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       shared.runs = collieThreads.group(allEntries, shared.talkKey);
       if (unread) {

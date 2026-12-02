@@ -25,12 +25,16 @@ type Super struct {
 	bin string
 	dir string // ~/.config/collie
 
-	mu            sync.Mutex
-	st            *State
-	dirty         bool
-	deletedTimers []string
-	subs          map[chan struct{}]bool
-	mainRead      mainChatRead
+	mu                    sync.Mutex
+	st                    *State
+	dirty                 bool
+	deletedTimers         []string
+	subs                  map[chan struct{}]bool
+	mainRead              mainChatRead
+	receiptReconcileAt    time.Time
+	receiptReconcileAfter string
+	receiptReconciling    bool
+	lateReceipts          []*Trigger
 
 	routerLaunching  bool
 	routerRestarting bool
@@ -237,6 +241,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	re := sp.quoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files}
 	sp.appendEntryLocked(e)
+	sp.confirmReferencedReceiptLocked(reID, routerName, "", e.At)
 	sp.mu.Unlock()
 	var warn string
 	if strings.TrimSpace(reID) != "" && re == nil {

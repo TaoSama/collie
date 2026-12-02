@@ -16,6 +16,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if target == routerName && !sp.routerDeliveryReadyLocked(pane, list[0]) {
 		return false
 	}
+	if sp.deliveryAwaitingReadBackLocked(target, pane) {
+		return false
+	}
 	if w := sp.st.Workers[target]; w != nil && w.Stopped {
 		return false
 	}
@@ -72,7 +75,18 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 	if len(list) == 0 {
 		return
 	}
+	if failure != "" && !slices.ContainsFunc(list, func(t *Trigger) bool {
+		return !tracksDelivery(t, target) || t.Receipt.Confirmed == nil
+	}) {
+		failure = ""
+	}
 	var notice *Entry
+	var staged []*Trigger
+	for _, t := range list {
+		if tracksDelivery(t, target) && t.Deliveries[target].ReadBack != nil {
+			staged = append(staged, t)
+		}
+	}
 	if failure != "" {
 		var ids []string
 		for _, t := range list {
@@ -117,18 +131,20 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			r := *t.Receipt
 			r.PaneID, r.Started, r.Finished = attempt.Pane, &attempt.At, receiptTime()
 			r.Machine = machineOf(attempt.Pane)
-			r.Reason = failure
-			switch {
-			case failure != "":
-				r.State = "unknown"
-			default:
-				r.State = "delivered"
-			}
 			if len(evidence) > 0 {
-				r.Submitted, r.Confirmed = evidence[0].Submitted, evidence[0].Confirmed
+				r.Submitted = evidence[0].Submitted
+				if r.Confirmed == nil {
+					r.Confirmed = evidence[0].Confirmed
+				}
 			}
-			if r.Confirmed != nil && failure == "" && t.Source != "chat" {
+			r.Reason, r.Retry = "", false
+			switch {
+			case r.Confirmed != nil && t.Source != "chat":
 				r.State = "in_session"
+			case r.Confirmed != nil || failure == "":
+				r.State = "delivered"
+			default:
+				r.State, r.Reason = "unknown", failure
 			}
 			t.Receipt = &r
 		}
@@ -141,12 +157,20 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		t.Targets = remove(t.Targets, target)
 		if len(t.Targets) == 0 {
 			t.Status = "delivered"
-			if failure != "" {
+			if failure != "" && (!tracksDelivery(t, target) || t.Receipt.Confirmed == nil) {
 				t.Status = "failed"
 			}
 		}
 	}) {
 		return
+	}
+	for _, t := range staged {
+		sp.rememberReceiptLocked(t)
+	}
+	if failure == "" && len(staged) > 0 {
+		if w := sp.st.Workers[target]; w != nil {
+			w.clearResume()
+		}
 	}
 	if progress != nil && progress.turn != nil && progress.turn.HandoffUnconfirmed {
 		sp.routerProblem = progress.turn.problem()
@@ -258,7 +282,7 @@ func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worke
 // inLog: the tail of pane's agent log holds probe. A trigger's id is never
 // sent twice, so no mark from before the send is needed.
 func (sp *Super) inLog(ctx context.Context, pane, probe string) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
 	defer cancel()
 	_, found, _ := sp.s.promptLogged(ctx, pane, probe, -promptLogTail)
 	return found
@@ -270,7 +294,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 	sp.mu.Lock()
 	for _, t := range sp.st.Triggers {
 		for target, attempt := range t.Deliveries {
-			if !away[machineOf(attempt.Pane)] {
+			if attempt.ReadBack == nil {
 				dest := destination{target, attempt.Pane}
 				pending[dest] = append(pending[dest], t)
 			}
@@ -278,9 +302,16 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 	}
 	sp.mu.Unlock()
 
+	const interrupted = "Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发"
 	for dest, triggers := range pending {
 		if ctx.Err() != nil {
 			return
+		}
+		sp.mu.Lock()
+		deferred := sp.deferDeliveryReadBackLocked(dest.target, triggers, interrupted, nil)
+		sp.mu.Unlock()
+		if deferred || away[machineOf(dest.pane)] {
+			continue
 		}
 		readCtx, cancel := context.WithTimeout(ctx, time.Second)
 		res, err := sp.s.herdr.Read(readCtx, dest.pane, "recent_unwrapped", "text", promptReadLines)
@@ -299,7 +330,11 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 				continue // the pane is still present, so try reading it again next tick
 			}
 			probe := "#" + t.ID + " · "
-			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, probe) {
+			logProbe := probe
+			if tracksDelivery(t, dest.target) {
+				logProbe = "\n" + probe
+			}
+			if (err == nil && screenPrompt(res.Text, probe, kind).seen > 0) || sp.inLog(ctx, dest.pane, logProbe) {
 				confirmed = append(confirmed, t)
 			} else {
 				uncertain = append(uncertain, t)
@@ -309,7 +344,7 @@ func (sp *Super) recoverDeliveries(ctx context.Context, away map[string]bool, li
 		// in the conversation and leave that target out of automatic delivery.
 		sp.mu.Lock()
 		sp.finishDeliveryLocked(dest.target, confirmed, false, "", deliveryReceipt{Confirmed: receiptTime()})
-		sp.finishDeliveryLocked(dest.target, uncertain, false, "Hub 重启或写入中断后无法确认终端是否收到，请核对后再决定是否重发")
+		sp.finishDeliveryLocked(dest.target, uncertain, false, interrupted)
 		sp.mu.Unlock()
 	}
 }

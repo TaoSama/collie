@@ -356,10 +356,14 @@ EOF
 - On multi-stage work, report verified milestones with evidence, the next step, and its expected checkpoint. If the run itself records progress, keep it running for Collie to inspect.
 - When the task is done, report the outcome: what you found or changed, and where the details are.
 - When you need what only the human can give (a decision, access), or the same failure keeps coming back after a few different approaches, report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>". Collie decides or asks them, and tells you.
-- Follow-ups for your thread arrive as messages starting with [collie].`, w.Name, w.Thread, strings.TrimSpace(w.Task), bin)
+- Follow-ups for your thread arrive as messages starting with [collie]. When reporting on a specific event, pass its ID with --re.`, w.Name, w.Thread, strings.TrimSpace(w.Task), bin)
 }
 
 func (sp *Super) Report(ctx context.Context, name, text string) error {
+	return sp.report(ctx, name, text, "")
+}
+
+func (sp *Super) report(ctx context.Context, name, text, ref string) error {
 	sp.mu.Lock()
 	w := sp.st.Workers[name]
 	if w == nil {
@@ -389,6 +393,12 @@ func (sp *Super) Report(ctx context.Context, name, text string) error {
 		return err
 	}
 	*w = updated
+	if ref == "" {
+		ref = w.LarkRequestTrigger
+	}
+	if w.PaneID != "" {
+		sp.confirmReferencedReceiptLocked(ref, name, w.PaneID, e.At)
+	}
 	return nil
 }
 

@@ -73,3 +73,20 @@ test("approaching older history reuses one request when the reader reaches the t
   assert.equal(requests.length, 1);
   assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["early", "latest"]);
 });
+
+test("late receipt updates replace the matching cached attempt without reopening history", () => {
+  const unknown = { state: "unknown" };
+  const confirmed = { entry_id: "e1", state: "in_session" };
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [], late_receipts: {t2: confirmed, t4: confirmed} };
+    older = [
+      { id: "e1", trigger_id: "t2", receipt: unknown },
+      { id: "e3", trigger_id: "t4", receipt: unknown },
+      { id: "e5", trigger_id: "t6", receipt: unknown },
+    ];
+    ({ chatEntries, clear: () => { delete sup.late_receipts; } });
+  `, { pendingSays: [], unknown, confirmed });
+  assert.deepEqual(Array.from(run.chatEntries(), (e) => e.receipt.state), ["in_session", "unknown", "unknown"]);
+  run.clear();
+  assert.equal(run.chatEntries()[0].receipt, confirmed);
+});
