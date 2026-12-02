@@ -56,6 +56,8 @@ Codex 和 Antigravity 每几步就插一句过程消息，连续的工具调用�
 - Antigravity 把有内容且未调用工具的 `PLANNER_RESPONSE` 当作结束，从 `USER_INPUT` 的 `created_at` 算起。
 - Claude 用主会话日志中 `type: "system"`、`subtype: "turn_duration"` 的 `durationMs`。带 `isSidechain: true` 的子代理记录会被跳过。进行中、中断或缺少这条记录的旧轮次保持展开。
 
+Worker 正在执行工具时显示当前步骤，完成后在最终回复下列出本轮已记录的文件编辑。清单按相对路径归并，行数累计每次工具编辑。同一文件的多个补丁按步骤列出，旧日志缺少完整补丁或行数时会标记。工具报错可从过程外的提示跳到原步骤。回合清单来自工具转录，工作区后来继续修改、切分支或删除时，已有补丁仍可查阅。
+
 ## Codex 一周没动的会话文件会被压成 .zst
 
 Codex 把修改时间满 7 天的 rollout 压成 `<名字>.jsonl.zst`，原文件删掉，`threads.rollout_path` 还记着 `.jsonl`。列表和标题从压缩正本流式提取最近人类消息时间、首条标题和上下文用量，同一进程按源文件路径、大小和修改时间复用摘要。

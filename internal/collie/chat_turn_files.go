@@ -1,0 +1,389 @@
+package collie
+
+import (
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	turnFileLimit  = 60
+	turnPatchBytes = 12 << 10 // per tool, shared by all of its files
+	turnPatchLines = 300      // per tool
+)
+
+// TurnFile describes an edit recorded by one successful tool call. Counts
+// describe recorded edits, including repeated edits to a file in one turn.
+type TurnFile struct {
+	Path    string   `json:"path"`
+	Added   int      `json:"added"`
+	Removed int      `json:"removed"`
+	Lines   []string `json:"lines,omitempty"`
+	Partial bool     `json:"partial,omitempty"`
+	Unknown bool     `json:"unknown,omitempty"`
+}
+
+type turnFileScope struct{ cwd, real string }
+
+func newTurnFileScope(cwd string) turnFileScope {
+	if !filepath.IsAbs(cwd) {
+		return turnFileScope{}
+	}
+	cwd = filepath.Clean(cwd)
+	real, err := filepath.EvalSymlinks(cwd)
+	if err != nil {
+		real = cwd // historical checkout may no longer exist
+	}
+	return turnFileScope{cwd, real}
+}
+
+// Paths are transcript labels only. Never read a file or inspect its contents
+// to reconstruct an earlier edit. Compare both spellings of the workspace.
+func (s turnFileScope) path(path string) string {
+	if len(path) > 1024 || strings.ContainsAny(path, "\x00\r\n") ||
+		strings.HasPrefix(path, "~") || slices.Contains(strings.Split(filepath.ToSlash(path), "/"), "..") {
+		return ""
+	}
+	if filepath.IsAbs(path) {
+		rel := ""
+		for _, root := range []string{s.cwd, s.real} {
+			if root != "" && root != filepath.Dir(root) && taskEditWithin(root, path) {
+				rel, _ = filepath.Rel(root, path)
+				break
+			}
+		}
+		path = rel
+	}
+	if path == "" || filepath.Clean(path) == "." {
+		return ""
+	}
+	path = filepath.ToSlash(filepath.Clean(path))
+	if turnPrivatePath(path) {
+		return ""
+	}
+	return path
+}
+
+func turnPrivatePath(path string) bool {
+	for path != filepath.Dir(path) {
+		if privateDiskPath(path) {
+			return true
+		}
+		dir, name := filepath.Dir(path), strings.ToLower(filepath.Base(path))
+		switch name {
+		case ".git", ".collie", ".secrets", ".credentials.json", "_netrc", ".env":
+			return true
+		case "auth.json", "sessions", "archived_sessions":
+			if filepath.Base(dir) == ".codex" {
+				return true
+			}
+		case "projects":
+			if filepath.Base(dir) == ".claude" {
+				return true
+			}
+		}
+		if strings.HasPrefix(name, ".env.") {
+			return true
+		}
+		path = dir
+	}
+	return false
+}
+
+func (t *transcript) setTurnCwd(cwd string) {
+	if filepath.IsAbs(cwd) && cwd != t.turnScope.cwd {
+		t.turnScope = newTurnFileScope(cwd)
+	}
+}
+
+type turnPatchBuilder struct {
+	files        map[string]*TurnFile
+	order        []*TurnFile
+	bytes, lines int
+}
+
+func (b *turnPatchBuilder) file(path string) *TurnFile {
+	if path == "" {
+		return nil
+	}
+	if f := b.files[path]; f != nil {
+		return f
+	}
+	if len(b.order) >= turnFileLimit {
+		return nil
+	}
+	if b.files == nil {
+		b.files = make(map[string]*TurnFile)
+	}
+	f := &TurnFile{Path: path}
+	b.files[path] = f
+	b.order = append(b.order, f)
+	return f
+}
+
+func (b *turnPatchBuilder) move(f *TurnFile, path string) *TurnFile {
+	if f.Added == 0 && f.Removed == 0 && len(f.Lines) == 0 {
+		delete(b.files, f.Path)
+		b.order = slices.DeleteFunc(b.order, func(candidate *TurnFile) bool { return candidate == f })
+	}
+	return b.file(path)
+}
+
+func (b *turnPatchBuilder) line(f *TurnFile, line string) {
+	switch {
+	case strings.HasPrefix(line, "+"):
+		f.Added++
+	case strings.HasPrefix(line, "-"):
+		f.Removed++
+	}
+	if f.Partial || b.bytes+len(line)+1 > turnPatchBytes || b.lines == turnPatchLines {
+		f.Partial = true
+		return
+	}
+	f.Lines = append(f.Lines, strings.Clone(line))
+	b.bytes += len(line) + 1
+	b.lines++
+}
+
+func (b *turnPatchBuilder) text(f *TurnFile, prefix, text string) {
+	if text == "" {
+		return
+	}
+	for line := range strings.SplitSeq(strings.TrimSuffix(text, "\n"), "\n") {
+		b.line(f, prefix+strings.TrimSuffix(line, "\r"))
+	}
+}
+
+type turnEdit struct {
+	Old         string `json:"old_string"`
+	New         string `json:"new_string"`
+	Target      string `json:"TargetContent"`
+	Replacement string `json:"ReplacementContent"`
+	All         bool   `json:"replace_all"`
+}
+
+func (b *turnPatchBuilder) edit(f *TurnFile, e turnEdit) {
+	if e.Target != "" || e.Replacement != "" {
+		e.Old, e.New = e.Target, e.Replacement
+	}
+	if e.Old == e.New {
+		return
+	}
+	b.line(f, "@@")
+	b.text(f, "-", e.Old)
+	b.text(f, "+", e.New)
+	f.Unknown = f.Unknown || e.All // logs may give only one of several matches
+}
+
+func (b *turnPatchBuilder) patch(scope turnFileScope, raw string) {
+	var f *TurnFile
+	var eligible bool
+	for line := range strings.SplitSeq(raw, "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		switch {
+		case strings.HasPrefix(line, "*** Add File: "), strings.HasPrefix(line, "*** Update File: "), strings.HasPrefix(line, "*** Delete File: "):
+			kind, path, _ := strings.Cut(line, ": ")
+			f = b.file(scope.path(path))
+			eligible = f != nil
+			if f != nil && kind == "*** Delete File" {
+				f.Unknown = true // apply_patch does not carry the removed contents
+			}
+		case strings.HasPrefix(line, "*** Move to: "):
+			if eligible {
+				f = b.move(f, scope.path(strings.TrimPrefix(line, "*** Move to: ")))
+			}
+			eligible = false
+		case f != nil && line != "" && strings.ContainsRune(" +-", rune(line[0])):
+			b.line(f, line)
+		case f != nil && strings.HasPrefix(line, "@@"):
+			b.line(f, line)
+		}
+	}
+}
+
+func turnToolFiles(scope turnFileScope, name string, raw json.RawMessage) []*TurnFile {
+	switch name {
+	case "Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
+	default:
+		return nil
+	}
+	var b turnPatchBuilder
+	var wrapped string
+	if json.Unmarshal(raw, &wrapped) == nil {
+		raw = json.RawMessage(wrapped)
+	}
+	if name == "apply_patch" && strings.HasPrefix(strings.TrimSpace(string(raw)), "*** Begin Patch") {
+		b.patch(scope, string(raw))
+		return b.order
+	}
+	var v map[string]json.RawMessage
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	arg := func(keys ...string) string {
+		for _, key := range keys {
+			var s, inner string
+			if json.Unmarshal(v[key], &s) == nil {
+				if json.Unmarshal([]byte(s), &inner) == nil && key[0] >= 'A' && key[0] <= 'Z' {
+					return inner // Antigravity JSON-encodes values inside the argument object
+				}
+				return s
+			}
+		}
+		return ""
+	}
+	if name == "apply_patch" {
+		b.patch(scope, arg("patch", "input"))
+		return b.order
+	}
+	f := b.file(scope.path(arg("file_path", "path", "TargetFile", "AbsolutePath", "Path", "notebook_path")))
+	if f == nil {
+		return nil
+	}
+	if name == "Write" || name == "write_file" || name == "write_to_file" {
+		b.text(f, "+", arg("content", "CodeContent", "Content"))
+		f.Unknown = true // a write may replace existing bytes
+		return b.order
+	}
+	var edit turnEdit
+	if err := json.Unmarshal(raw, &edit); err != nil {
+		return nil
+	}
+	edit.Target, edit.Replacement = arg("TargetContent"), arg("ReplacementContent")
+	var edits []turnEdit
+	switch name {
+	case "MultiEdit", "multi_replace_file_content":
+		encoded := v["edits"]
+		if encoded == nil {
+			encoded = v["ReplacementChunks"]
+		}
+		if json.Unmarshal(encoded, &wrapped) == nil {
+			encoded = json.RawMessage(wrapped)
+		}
+		if json.Unmarshal(encoded, &edits) != nil {
+			return nil
+		}
+	case "NotebookEdit":
+		f.Unknown = true
+	default:
+		edits = []turnEdit{edit}
+	}
+	for _, e := range edits {
+		b.edit(f, e)
+	}
+	if len(f.Lines) == 0 && !f.Unknown && !f.Partial {
+		return nil
+	}
+	return b.order
+}
+
+var turnExitCode = regexp.MustCompile(`(?mi)^(?:(?:process|command) )?(?:exited with code|exit code)[: ]+(-?\d+)\b`)
+
+func turnFailure(output string) string {
+	output = strings.TrimSpace(output)
+	if code := turnExitCode.FindStringSubmatch(output); code != nil {
+		if code[1] != "0" {
+			return "退出码 " + code[1]
+		}
+		return ""
+	}
+	line, _, _ := strings.Cut(output, "\n")
+	lower := strings.ToLower(line)
+	for _, prefix := range []string{"error:", "tool error", "failed:", "failed to ", "apply_patch verification failed", "patch failed", "invalid patch"} {
+		if strings.HasPrefix(lower, prefix) {
+			return clip(line, 160)
+		}
+	}
+	return ""
+}
+
+func (t *transcript) startTurnTool(m *Message, raw json.RawMessage, at time.Time) {
+	if t.wbTurn || m.compact {
+		return
+	}
+	t.rememberTurnTool(m)
+	m.turnFiles = turnToolFiles(t.turnScope, m.Name, raw)
+	if !at.IsZero() {
+		m.ToolAt = at.UnixMilli()
+	}
+}
+
+func (m *Message) finishTurnTool(output string, failed bool, summary string) {
+	m.setToolResult(output, failed || summary != "")
+	if m.Kind != "tool" {
+		return
+	}
+	if m.Error {
+		if summary == "" {
+			line, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
+			summary = clip(line, 160)
+		}
+		if summary == "" {
+			summary = "工具执行失败"
+		}
+		m.ToolFailure = summary
+		m.ToolFiles = nil
+	} else {
+		m.ToolFailure = ""
+		if m.turnFiles != nil {
+			m.ToolFiles = m.turnFiles
+		}
+	}
+	m.turnFiles = nil
+}
+
+func turnPatchInput(files []*TurnFile) string {
+	if len(files) == 0 {
+		return "补丁"
+	}
+	s := files[0].Path
+	if len(files) > 1 {
+		s += " 等 " + strconv.Itoa(len(files)) + " 个文件"
+	}
+	return clip(s, maxInput)
+}
+
+// Claude reports the actual edited ranges when available. They preserve
+// context, real line numbers and the multiplicity of replace_all.
+func (m *Message) finishClaudeTurnTool(output string, failed bool, raw json.RawMessage, single bool) {
+	if single && !failed && len(m.turnFiles) == 1 {
+		var result struct {
+			Type     string  `json:"type"`
+			Original *string `json:"originalFile"`
+			Content  *string `json:"content"`
+			Patch    []struct {
+				OldStart int      `json:"oldStart"`
+				OldLines int      `json:"oldLines"`
+				NewStart int      `json:"newStart"`
+				NewLines int      `json:"newLines"`
+				Lines    []string `json:"lines"`
+			} `json:"structuredPatch"`
+		}
+		if json.Unmarshal(raw, &result) == nil {
+			var b turnPatchBuilder
+			f := b.file(m.turnFiles[0].Path)
+			switch {
+			case len(result.Patch) != 0:
+				for _, h := range result.Patch {
+					b.line(f, fmt.Sprintf("@@ -%d,%d +%d,%d @@", h.OldStart, h.OldLines, h.NewStart, h.NewLines))
+					for _, line := range h.Lines {
+						b.line(f, line)
+					}
+				}
+				m.turnFiles = b.order
+			case m.Name == "Write" && result.Type == "create":
+				m.turnFiles[0].Unknown = false
+			case m.Name == "Write" && result.Original != nil && result.Content != nil:
+				b.text(f, "-", *result.Original)
+				b.text(f, "+", *result.Content)
+				m.turnFiles = b.order
+			}
+		}
+	}
+	m.finishTurnTool(output, failed, "")
+}

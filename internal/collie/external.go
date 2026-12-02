@@ -643,6 +643,7 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 	if e.path != "" {
 		tr = newTranscript(transcriptPath(e.path, e.format), e.format)
 		tr.ordinary = s.ordinaryExternalTranscript(e)
+		tr.setTurnCwd(s.expand(e.Cwd))
 		if err := tr.load(r.Context(), sse.replayProgress, true); err != nil && compressedCodex(tr.path, tr.format) {
 			send("load-error", map[string]string{"error": "读取 Codex 会话失败"})
 			return

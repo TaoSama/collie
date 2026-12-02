@@ -14,6 +14,7 @@ test("opening remote hub history routes both hub-local and node transcripts via 
   const hub = { key: "other", url: "https://other.example" };
   const els = new Map(), requests = [];
   const context = vm.createContext({
+    sup: { workers: [{ ended: true, session: "b", machine: "box!other" }] },
     hubs: [hub], remote: new Map([[hub.key, { online: true }]]), URLSearchParams, AbortController,
     $: (id) => { if (!els.has(id)) els.set(id, {}); return els.get(id); },
     resetEarlier: (el) => (el._earlier = {}), renderHistHead() {}, primeThread() {}, keepThread() {},
@@ -46,7 +47,9 @@ test("opening remote hub history routes both hub-local and node transcripts via 
      };`,
   ].join("\n"), context);
   assert.equal(await context.open("local"), "!other");
+  assert.equal(els.get("#x-thread")._historyWorker, false);
   assert.equal(await context.open("node"), "box!other");
+  assert.equal(els.get("#x-thread")._historyWorker, true);
   assert.equal(els.get("#x-thread").visible, "transcript from remote");
   assert.deepEqual(requests, [
     "https://other.example/api/transcript?kind=codex&session=a&cwd=%2Ffixture&machine=&stream=1",

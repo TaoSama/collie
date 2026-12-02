@@ -18,6 +18,9 @@ import (
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
 	generation     string
+	turnScope      turnFileScope
+	turnStep       int
+	turnTools      []*Message
 	path           string
 	format         string // claude | codex | agy
 	offset         int64
@@ -114,9 +117,9 @@ func newTranscript(path, format string) *transcript {
 }
 
 func (t *transcript) reset() {
-	ordinary := t.ordinary
+	ordinary, scope := t.ordinary, t.turnScope
 	*t = *newTranscript(t.path, t.format)
-	t.ordinary = ordinary
+	t.ordinary, t.turnScope = ordinary, scope
 }
 
 func clip(s string, n int) string {
@@ -203,6 +206,15 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		}
 		t.dropped += n
 		t.msgs = append([]*Message(nil), t.msgs[n:]...)
+		oldest := t.msgs[0].at
+		if len(t.visibleOlder) != 0 {
+			oldest = t.visibleOlder[0].at
+		}
+		for id, m := range t.tools {
+			if m.at < oldest {
+				delete(t.tools, id)
+			}
+		}
 	}
 	return changed
 }
@@ -282,6 +294,7 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 
 func (t *transcript) add(m *Message) {
 	if m.Kind == "user" && !m.compact {
+		t.clearTurnTools()
 		t.wbTurn = isWBAskPrompt(m.Text)
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
@@ -355,7 +368,7 @@ func (t *transcript) earlierCursor() int64 {
 
 // earlierFile returns the last want messages before the byte cursor. It reads
 // past the cursor so a tool call immediately before it can get its output.
-func earlierFile(f *os.File, format string, size, before int64, want int, ordinary bool) ([]*Message, int64) {
+func earlierFile(f *os.File, format string, size, before int64, want int, ordinary bool, cwd ...string) ([]*Message, int64) {
 	before = min(before, size)
 	if before <= 0 {
 		return nil, 0
@@ -364,6 +377,9 @@ func earlierFile(f *os.File, format string, size, before int64, want int, ordina
 	for win := int64(4 << 20); ; win *= 4 {
 		t := newTranscript("", format)
 		t.ordinary = ordinary
+		if len(cwd) != 0 {
+			t.setTurnCwd(cwd[0])
+		}
 		if start := before - win; start > 0 {
 			t.offset, t.partial = start, true
 		}
@@ -430,7 +446,7 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 	return nil
 }
 
-func readEarlier(ctx context.Context, path, format string, before int64, want int, ordinary bool) ([]*Message, int64, error) {
+func readEarlier(ctx context.Context, path, format string, before int64, want int, ordinary bool, cwd ...string) ([]*Message, int64, error) {
 	if before <= 0 {
 		return nil, 0, nil
 	}
@@ -443,6 +459,6 @@ func readEarlier(ctx context.Context, path, format string, before int64, want in
 	if err != nil {
 		return nil, 0, err
 	}
-	msgs, cursor := earlierFile(f, format, fi.Size(), before, want, ordinary)
+	msgs, cursor := earlierFile(f, format, fi.Size(), before, want, ordinary, cwd...)
 	return msgs, cursor, nil
 }

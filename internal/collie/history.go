@@ -306,7 +306,8 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "bad session"})
 		return
 	}
-	path, format := s.findTranscript(kind, "id", session, "", s.expand(q.Get("cwd")))
+	cwd := s.expand(q.Get("cwd"))
+	path, format := s.findTranscript(kind, "id", session, "", cwd)
 	if path == "" {
 		writeJSON(w, 404, map[string]any{"error": "这台电脑上找不到这个会话的记录了"})
 		return
@@ -318,11 +319,12 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 	}
 	ordinary := role == endedTranscriptOrdinary
 	if before := queryOffset(r); before > 0 {
-		writeEarlier(w, r, path, format, before, ordinary)
+		writeEarlier(w, r, path, format, before, ordinary, cwd)
 		return
 	}
 	tr := newTranscript(transcriptPath(path, format), format)
 	tr.ordinary = ordinary
+	tr.setTurnCwd(cwd)
 	if q.Get("stream") == "1" {
 		s.streamTranscript(w, r, tr)
 		return
@@ -376,7 +378,7 @@ func queryOffset(r *http.Request) int64 {
 	return n
 }
 
-func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, before int64, ordinary bool) {
+func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, before int64, ordinary bool, cwd ...string) {
 	generation := sourceGeneration(path, format)
 	want := r.URL.Query().Get("generation")
 	changed := func() { writeJSON(w, 409, map[string]string{"error": "会话记录已变化"}) }
@@ -384,7 +386,7 @@ func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, b
 		changed()
 		return
 	}
-	msgs, cursor, err := readEarlier(r.Context(), path, format, before, earlierPage, ordinary)
+	msgs, cursor, err := readEarlier(r.Context(), path, format, before, earlierPage, ordinary, cwd...)
 	if err != nil {
 		writeJSON(w, 500, map[string]string{"error": "读取更早的消息失败"})
 		return
@@ -406,7 +408,7 @@ func (s *Server) externalEarlier(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "这个会话没有记录"})
 		return
 	}
-	writeEarlier(w, r, e.path, e.format, queryOffset(r), s.ordinaryExternalTranscript(e))
+	writeEarlier(w, r, e.path, e.format, queryOffset(r), s.ordinaryExternalTranscript(e), s.expand(e.Cwd))
 }
 
 // paneEarlier: older messages of the agent in a herdr pane.
@@ -426,5 +428,5 @@ func (s *Server) paneEarlier(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "这个 agent 没有会话记录"})
 		return
 	}
-	writeEarlier(w, r, tr.path, tr.format, queryOffset(r), tr.ordinary)
+	writeEarlier(w, r, tr.path, tr.format, queryOffset(r), tr.ordinary, tr.turnScope.cwd)
 }

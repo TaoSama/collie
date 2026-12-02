@@ -247,6 +247,9 @@ collieApp.register(function* (shared) {
   async function openHist(hid, restore = null) {
     const el = (0, shared.$)("#x-thread");
     const opening = (0, shared.resetEarlier)(el, null);
+    const isWorkerHistory = (h) => h && (h.owned || shared.sup.workers.some((w) =>
+      w.ended && w.session && w.session === h.session && (w.machine || "") === (h.machine || "")));
+    el._historyWorker = isWorkerHistory(historyEntry(hid));
     const mine = () => shared.view === "ext" && extCur === "h:" + hid;
     const stillOpening = () => mine() && el._earlier === opening;
     el._msgs = null;
@@ -273,6 +276,7 @@ collieApp.register(function* (shared) {
       await shared.hubsLoaded;
       if (!stillOpening() || !(0, shared.hubOf)(h.machine)) return;
     }
+    el._historyWorker = isWorkerHistory(h);
     const q = new URLSearchParams({ kind: h.kind, session: h.session, cwd: h.cwd });
     if (h.machine) q.set("machine", h.machine);
     const abort = opening.abort = new AbortController();

@@ -111,6 +111,7 @@ collieApp.register(function* (shared) {
     const th = (0, shared.$)("#thread"), key = "p:" + id;
     resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
+    th._workerStatus = th._drawnWorkerStatus = null;
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
     const showPane = (msgs) => { keepThread(key, msgs); (0, shared.drawThread)(withSending(key, msgs)); };
     const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat")) }), ({ listen, ready, retrying }) => {
@@ -119,7 +120,11 @@ collieApp.register(function* (shared) {
       // The server starts each connection with a reset before the snapshot.
       // Keep the previous frame until the snapshot can replace or extend it.
       listen("reset", () => { if (received) resetChat(); });
-      listen("meta", (e) => { unstructured = JSON.parse(e.data).structured === false; });
+      listen("meta", (e) => {
+        const meta = JSON.parse(e.data);
+        unstructured = meta.structured === false;
+        if (meta.status) th._workerStatus = meta.status;
+      });
       listen("replay-progress", (e) => setThreadProgress(th, JSON.parse(e.data)));
       listen("load-error", (e) => { (0, shared.closeStream)(); threadLoadError(th, e); });
       listen("patch", (e) => {
@@ -141,6 +146,11 @@ collieApp.register(function* (shared) {
       listen("live", (e) => {
         if (!received && unstructured) fallback("");
         const l = JSON.parse(e.data);
+        th._workerStatus = l.status;
+        if (th._drawnWorkerStatus !== th._workerStatus) {
+          th._drawnWorkerStatus = th._workerStatus;
+          if (th._msgs && (0, shared.isWorker)?.((0, shared.find)(id)?.name)) th._redraw?.();
+        }
         (0, shared.drawLive)(l);
         if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
       });

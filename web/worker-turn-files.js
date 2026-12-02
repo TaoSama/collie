@@ -1,0 +1,233 @@
+// Worker turn controls use recorded tool results, so historical files and
+// failures can be explored without touching the worktree.
+(() => {
+  "use strict";
+
+  const esc = (value) => window.collieMarkdown.esc(value ?? "");
+  const icon = (name, css = "") => window.collieIcons.svg(name, css);
+  const arrow = () => icon("chevron-right", "worker-turn-chevron");
+  const initialFiles = 5;
+
+  const pending = (m) => m.tool_running || (!m.tool_done && !m.error && !m.output);
+
+  function collect(msgs, start, end) {
+    const files = new Map(), failures = [];
+    let steps = 0, current;
+    const retry = new Map();
+    for (let i = start; i < end; i++) {
+      const m = msgs[i];
+      if (m.kind !== "tool") continue;
+      steps++;
+      if (pending(m)) current = i;
+      const key = m.input && JSON.stringify([m.name, m.input]);
+      if (m.error) {
+        const failure = { index: i, message: m };
+        failures.push(failure);
+        if (key) retry.set(key, failure);
+      } else if (key && !pending(m) && retry.has(key)) {
+        retry.get(key).recovered = true;
+        retry.delete(key);
+      }
+      for (const change of m.tool_files || []) {
+        let file = files.get(change.path);
+        if (!file) {
+          file = { path: change.path, added: 0, removed: 0, parts: [] };
+          files.set(file.path, file);
+        }
+        file.added += change.added;
+        file.removed += change.removed;
+        file.unknown ||= change.unknown;
+        file.parts.push({ ...change, step: m.tool_step || steps, name: m.name });
+      }
+    }
+    return { files: [...files.values()], steps, failures, current, end };
+  }
+
+  function plan(msgs, status) {
+    const turns = new Map(), receipts = new Map();
+    let start = 0;
+    const sending = msgs.findIndex((m) => m.kind === "user" && m.sending);
+    const limit = sending < 0 ? msgs.length : sending;
+    for (let i = 0; i < limit; i++) {
+      const m = msgs[i];
+      if (m.kind === "user") start = i + 1;
+      if (!m.turn_ms && !m.turn_done) continue;
+      const ask = m.kind === "ask";
+      const end = m.kind === "assistant" || ask ? i : i + 1;
+      const foldEnd = ask && i > start && msgs[i - 1].kind === "assistant" ? i - 1 : end;
+      const turn = collect(msgs, start, foldEnd);
+      if (foldEnd > start) turns.set(start, { ...turn, ms: m.turn_ms });
+      const files = m.turn_files?.files || turn.files;
+      if (files.length) receipts.set(ask && foldEnd < i ? i - 1 : i, { files, partial: m.turn_files?.partial });
+      start = i + 1;
+    }
+    if (status === "working") {
+      let end = limit;
+      if (msgs[end - 1]?.kind === "assistant") end--;
+      const turn = collect(msgs, start, end);
+      if (turn.steps && !msgs.slice(start, end).some((m) => m.kind === "ask")) {
+        turns.set(start, { ...turn, running: true });
+      }
+    }
+    return { turns, receipts };
+  }
+
+  function counts({ added, removed, unknown }) {
+    const title = unknown ? ' title="含行数未完整记录的编辑"' : "";
+    return `<span class="worker-turn-counts"${title}><span>+${added}</span><span>−${removed}</span>${unknown ? '<span aria-label="部分行数未知">…</span>' : ""}</span>`;
+  }
+
+  function failureRows(turn) {
+    return turn.failures.map(({ index, message: m, recovered }) => {
+      const summary = m.tool_failure || m.output?.split("\n", 1)[0] || "工具执行失败";
+      return `<button type="button" class="worker-turn-failure" data-turn-failure="${index}">
+        ${icon("circle-alert")}<span><strong>${esc(m.name)} 失败</strong> · ${esc(summary)}${recovered ? " → 重跑通过" : ""}</span>${arrow()}</button>`;
+    });
+  }
+
+  function toolLinks(m, index) {
+    const files = m.tool_files || [];
+    return files.map((f, part) => `<button type="button" class="worker-turn-tool-link" aria-haspopup="dialog" data-turn-tool="${index}" data-turn-file="${part}">
+      ${icon("file-text")}工具 Diff${files.length > 1 ? ` · ${esc(f.path)}` : ""}</button>`).join("");
+  }
+
+  function live(m, index, open) {
+    return `<details class="worker-turn-live" data-i="${index}" ${open ? "open" : ""}>
+      <summary><i class="worker-turn-dot"></i><span><strong>正在运行 ${esc(m.name)}</strong>
+      ${m.input ? `<code>${esc(m.input)}</code>` : ""}</span><time data-turn-at="${Number(m.tool_at) || 0}" hidden></time>${arrow()}</summary>
+      ${m.output ? `<pre>${esc(m.output)}</pre>` : '<pre data-turn-tail hidden></pre>'}</details>`;
+  }
+
+  function receipt(turn, index, open) {
+    const total = turn.files.reduce((sum, f) => ({
+      added: sum.added + f.added,
+      removed: sum.removed + f.removed,
+      unknown: sum.unknown || f.unknown,
+    }), { added: 0, removed: 0 });
+    const rows = turn.files.map((f, i) => {
+      const split = f.path.lastIndexOf("/") + 1;
+      return `<button type="button" class="worker-turn-file" aria-haspopup="dialog" data-turn-receipt="${index}" data-turn-file="${i}" title="${esc(f.path)}">
+        ${icon("file-text")}<span class="worker-turn-path"><strong>${esc(f.path.slice(split))}</strong><small>${esc(f.path.slice(0, split))}</small></span>${counts(f)}${arrow()}</button>`;
+    });
+    const others = rows.slice(initialFiles);
+    return `<section class="worker-turn-receipt" aria-label="本轮改动文件">
+      <header>${icon("file-text")}<strong>本轮改动</strong><span>${rows.length} 个文件</span>${counts(total)}</header>
+      ${rows.slice(0, initialFiles).join("")}
+      ${turn.partial ? '<p class="worker-diff-note">本轮改动节选</p>' : ""}
+      ${others.length ? `<details class="worker-turn-more" data-i="files${index}" ${open ? "open" : ""}><summary>${arrow()}其余 ${others.length} 个文件</summary>${others.join("")}</details>` : ""}
+      </section>`;
+  }
+
+  function diffLines(lines = []) {
+    let oldLine, newLine;
+    return lines.map((line) => {
+      if (line.startsWith("@@")) {
+        const hunk = line.match(/^@@ -(\d+)(?:,\d+)? \+(\d+)/);
+        oldLine = hunk ? Number(hunk[1]) : undefined;
+        newLine = hunk ? Number(hunk[2]) : undefined;
+        return `<div class="worker-diff-line hunk"><code>${esc(line)}</code></div>`;
+      }
+      const kind = line[0];
+      const no = kind === "-" ? oldLine : newLine;
+      if (oldLine !== undefined && kind !== "+" && kind !== "\\") oldLine++;
+      if (newLine !== undefined && kind !== "-" && kind !== "\\") newLine++;
+      const css = kind === "+" ? "add" : kind === "-" ? "del" : "";
+      return `<div class="worker-diff-line ${css}"><span aria-hidden="true">${kind === "\\" ? "" : no ?? ""}</span><code>${esc(line)}</code></div>`;
+    }).join("");
+  }
+
+  function dialogHTML(files, index, tool) {
+    const f = files[index];
+    const button = (label, glyph, action, disabled = false) =>
+      `<button type="button" class="worker-diff-button" aria-label="${label}" title="${label}" data-diff-action="${action}" ${disabled ? "disabled" : ""}>${icon(glyph)}</button>`;
+    const parts = f.parts?.length ? f.parts : [f];
+    const code = parts.map((part) => `
+      ${parts.length > 1 ? `<div class="worker-diff-part">${esc(part.name)} · 步骤 ${part.step}</div>` : ""}
+      ${part.lines?.length ? diffLines(part.lines) : '<div class="worker-diff-note">没有记录可显示的补丁片段</div>'}
+      ${part.partial ? '<div class="worker-diff-note">补丁节选，后续行已省略</div>' : ""}`).join("");
+    return `<header class="worker-diff-title">${icon("file-text")}<strong id="worker-diff-title">${tool ? "工具 Diff" : "本轮文件 Diff"}</strong>
+      ${button("关闭 Diff", "x", "close")}</header>
+      ${!tool || files.length > 1 ? `<div class="worker-diff-toolbar"><select data-native aria-label="切换文件">
+        ${files.map((file, i) => `<option value="${i}" ${i === index ? "selected" : ""}>${esc(file.path)}</option>`).join("")}</select>
+        ${button("上一个文件", "chevron-left", "previous", index === 0)}${button("下一个文件", "chevron-right", "next", index === files.length - 1)}</div>` : ""}
+      <div class="worker-diff-info"><code>${esc(f.path)}</code>${counts(f)}</div>
+      <div class="worker-diff-code" tabindex="0" role="region" aria-label="代码变更片段">${code}</div>
+      <p class="worker-diff-note">来自本轮工具记录${f.unknown ? " · 部分变更行数未知" : ""}</p>`;
+  }
+
+  function openDiff(files, index, tool, trigger) {
+    if (!files?.[index]) return;
+    const dialog = document.createElement("dialog");
+    dialog.className = "worker-diff";
+    dialog.setAttribute("aria-labelledby", "worker-diff-title");
+    const render = () => { dialog.innerHTML = dialogHTML(files, index, tool); };
+    function select(next, action) {
+      if (!files[next]) return;
+      index = next;
+      render();
+      const target = action && dialog.querySelector(`[data-diff-action="${action}"]:not([disabled])`);
+      (target || dialog.querySelector("select")).focus({ preventScroll: true });
+    }
+    dialog.addEventListener("change", (event) => select(Number(event.target.value)));
+    dialog.addEventListener("click", (event) => {
+      const action = event.target.closest("button")?.dataset.diffAction;
+      if (action === "close" || (event.target === dialog && !inside(dialog, event))) dialog.close();
+      if (action === "previous") select(index - 1, action);
+      if (action === "next") select(index + 1, action);
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (trigger.isConnected) trigger.focus({ preventScroll: true });
+    }, { once: true });
+    render();
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+
+  function inside(dialog, { clientX, clientY }) {
+    const r = dialog.getBoundingClientRect();
+    return clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+  }
+
+  function reveal(el, index) {
+    const step = el.querySelector(`details.tool[data-i="${Number(index)}"]`);
+    if (!step) return;
+    for (let node = step; node && node !== el; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+    step.querySelector("summary").focus({ preventScroll: true });
+    step.scrollIntoView({ block: "nearest" });
+  }
+
+  function tick(clock) {
+    const at = Number(clock.dataset.turnAt);
+    if (!at) return;
+    const elapsed = Math.max(0, Math.floor((Date.now() - at) / 1000));
+    const label = [Math.floor(elapsed / 60), elapsed % 60].map((n) => String(n).padStart(2, "0")).join(":");
+    if (clock.textContent !== label) clock.textContent = label;
+    clock.hidden = false;
+  }
+
+  function bind(el, msgs, receipts) {
+    el._workerTurn = { msgs, receipts };
+    if (el._workerTurnBound) return;
+    el._workerTurnBound = true;
+    el.addEventListener("click", (event) => {
+      const button = event.target.closest("button");
+      const d = button?.dataset;
+      if (!d) return;
+      if (d.turnFailure !== undefined) reveal(el, d.turnFailure);
+      if (d.turnFile === undefined) return;
+      const state = el._workerTurn;
+      if (d.turnTool !== undefined) {
+        openDiff(state.msgs[Number(d.turnTool)]?.tool_files, Number(d.turnFile), true, button);
+      } else {
+        const receipt = state.receipts.get(Number(d.turnReceipt));
+        if (!receipt) return;
+        openDiff(receipt.files, Number(d.turnFile), false, button);
+      }
+    });
+  }
+
+  window.collieWorkerTurns = { pending, plan, receipt, failureRows, toolLinks, live, tick, bind, diffLines, dialogHTML, reveal };
+})();

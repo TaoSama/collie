@@ -13,7 +13,7 @@ cp web/share.css web/share-storage.js web/share.js "$out/"
 cp web/diagnostics.js web/diagnostics.css web/machine-disk.js web/machine-disk.css web/delivery-receipts.js web/delivery-receipts.css web/html-selection.js web/image-zoom.js web/file-quotes.js web/file-quotes.css web/html-viewer.html web/media.css web/inbox-message.css web/inbox-message.js web/inbox-lark.js web/inbox-list.js web/inbox-filters.js web/inbox-history.js web/inbox-read-progress.js web/inbox-github.js web/inbox-github.css web/workbench.css web/workbench-view.css web/workbench-today.css web/workbench-today-status.css web/workbench-triage.css web/workbench-tools.css web/icons.css "$out/"
 cp web/inbox-docs.js "$out/"
 cp web/inbox-group-receipts.js web/inbox-group-receipts.css web/workbench-messages.js web/workbench-messages.css "$out/"
-cp web/archive-delete.js web/archive-delete.css "$out/"
+cp web/worker-turn-files.js web/worker-turn-files.css web/archive-delete.js web/archive-delete.css "$out/"
 cp scripts/demo/demo.js scripts/demo/inbox-docs-demo.js scripts/demo/demo-qr.png scripts/demo/bench-pagination.html "$out/"
 # Extension icons with their licenses, which the hub hands out from the manifests (extensions/*/icon.*).
 mkdir "$out/ext-icons" && for f in extensions/*/icon.png extensions/*/icon.svg; do

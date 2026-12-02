@@ -269,11 +269,14 @@
     ],
     "w5:p1": [
       { kind: "user", text: "[collie] 找出 TestOrdersPagination 偶发失败的原因并修好。完成后 collie report。" },
-      tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"),
+      { ...tool("Bash", "go test -run TestOrdersPagination -count=50 ./internal/orders", "--- FAIL: 3 of 50"), error: true, tool_failure: "退出码 1" },
       tool("Read", "internal/orders/list.go", "112 lines"),
       { kind: "assistant", text: "50 次里挂 3 次。测试在同一秒内插入多条订单，而查询只按 `created_at` 排序，同一秒的顺序数据库不保证。加上 `id` 作为第二排序键。" },
-      tool("Edit", "internal/orders/list.go", "+1 −1"),
-      tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"),
+      { ...tool("Edit", "internal/orders/list.go", "已加上稳定排序"), tool_files: [{
+        path: "internal/orders/list.go", added: 1, removed: 1,
+        lines: ["@@ -42 +42 @@", "-  ORDER BY created_at DESC", "+  ORDER BY created_at DESC, id DESC"],
+      }] },
+      { ...tool("Bash", "go test -run TestOrdersPagination -count=200 ./internal/orders"), tool_at: Date.now() - 18000 },
     ],
     "w9:p1": [
       { kind: "user", text: "在 Linux 上跑一遍 e2e 回归，看看暗色模式有没有影响" },

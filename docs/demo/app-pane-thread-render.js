@@ -21,13 +21,17 @@ collieApp.register(function* (shared) {
     // Just opened: start at the latest message, unless restoring a scroll position.
     const was = rest ? !!rest.atBottom : (el._fresh || (0, shared.nearBottom)(el) || !el.childElementCount);
     if (msgs.length) el._fresh = false;
-    const open = new Set((0, shared.$$)("details.tool[open], details.toolrun[open], details.turn[open]", el).map((d) => d.dataset.i));
+    const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) => d.dataset.i));
+    const pane = el.id === "thread" && shared.find?.(shared.current);
+    const worker = (pane ? (0, shared.isWorker)?.(pane.name) : el._historyWorker) && window.collieWorkerTurns;
+    const plan = worker && worker.plan(msgs, el._workerStatus || pane?.status);
+    worker && worker.bind(el, msgs, plan.receipts);
     if (!msgs.length) { el.innerHTML = `<div class="thread-empty">${empty}</div>`; el._sig = ""; el._blocks = null; return; }
     // A finished turn (the agent says when) folds what came before its answer,
     // what it said on the way and the tools it ran, into one line with the
     // time it took: first step → [end, ms].
     const turns = new Map();
-    for (let j = 0, s = 0; j < msgs.length; j++) {
+    for (let j = 0, s = 0; !worker && j < msgs.length; j++) {
       if (msgs[j].kind === "user") s = j + 1;
       if (!msgs[j].turn_ms) continue;
       const kind = msgs[j].kind;
@@ -39,11 +43,36 @@ collieApp.register(function* (shared) {
     let html = "", i = 0;
     // The messages up to to, as blocks; a finished turn's steps (only at the
     // top level) become one block.
-    function walk(to, top) {
+    function walk(to, top, skip) {
       const blocks = [];
-      const cut = () => { blocks.push(html); html = ""; };
+      const cut = () => { if (html) blocks.push(html); html = ""; };
+      const appendReceipt = (index) => {
+        const receipt = top && plan?.receipts.get(index);
+        if (receipt) { html += worker.receipt(receipt, index, open.has("files" + index)); cut(); }
+      };
       while (i < to) {
+        if (i === skip) { i++; continue; }
         const m = msgs[i];
+        const group = top && plan?.turns.get(i);
+        if (group) {
+          const key = "turn" + i;
+          const body = walk(group.end, false, group.running ? group.current : undefined).join("");
+          const runningStep = group.running && group.current !== undefined;
+          const label = group.running ? `已执行 ${group.steps - Number(runningStep)} 个步骤` : group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作";
+          if (body) {
+            html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${label}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
+            cut();
+          }
+          for (const row of worker.failureRows(group)) { html += row; cut(); }
+          if (runningStep) {
+            html += worker.live(msgs[group.current], group.current, open.has(String(group.current)));
+            cut();
+          } else {
+            // Tool-only turns place their file list below the folded steps.
+            appendReceipt(i - 1);
+          }
+          continue;
+        }
         const turn = top && turns.get(i);
         if (turn) {
           const key = "turn" + i, body = walk(turn[0], false).join("");
@@ -56,17 +85,17 @@ collieApp.register(function* (shared) {
           // Keep the current work or a failure visible when the run folds.
           const start = i;
           i++;
-          while (i < to && msgs[i].kind === "tool" && !(top && turns.has(i))) i++;
+          while (i < to && msgs[i].kind === "tool" && i !== skip && !(top && (turns.has(i) || plan?.turns.has(i)))) i++;
           const run = msgs.slice(start, i);
           // Existing nodes only report output and errors.
-          const pending = (t) => !t.tool_done && !t.error && !t.output;
+          const pending = worker?.pending || ((t) => !t.tool_done && !t.error && !t.output);
           const row = (t, k) => {
             const cls = t.error ? "err" : (pending(t) ? "pending" : "");
             return `<details class="tool ${cls}" data-i="${k}" ${open.has(String(k)) ? "open" : ""}>`
-              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span></summary>`
-              + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + `</details>`;
+              + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? '<span class="worker-tool-error">失败</span>' : ""}</summary>`
+              + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
-          if (run.length <= 3 || !shared.prefs.fold()) {
+          if (((!worker || top) && run.length <= 3) || !shared.prefs.fold()) {
             html += `<div class="tools">${run.map((t, k) => row(t, start + k)).join("")}</div>`;
             cut();
             continue;
@@ -78,17 +107,18 @@ collieApp.register(function* (shared) {
             if (pending(t)) runningIndex = k;
             if (t.error) { failureIndex = k; errs++; }
           });
-          const featured = runningIndex ?? failureIndex ?? run.length - 1;
+          const featured = worker && !top ? -1 : runningIndex ?? failureIndex ?? run.length - 1;
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
             <summary><span class="n">${run.length} 个步骤</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
-          </details>${row(run[featured], start + featured)}</div>`;
+          </details>${featured < 0 ? "" : row(run[featured], start + featured)}</div>`;
           cut();
           continue;
         }
         if (m.kind === "ask" && m.name === "recap") {
           html += `<div class="recap-note">${(0, shared.esc)(m.input)}</div>`;
           cut();
+          appendReceipt(i);
           i++;
           continue;
         }
@@ -111,13 +141,15 @@ collieApp.register(function* (shared) {
                 : el.id === "thread" ? "" : `<div class="where">在电脑上的会话里回答</div>`) : "")
             + `</div>`;
           cut();
+          appendReceipt(i);
           i++;
           continue;
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
         cut();
+        appendReceipt(i);
         i++;
       }
       return blocks;
@@ -140,6 +172,7 @@ collieApp.register(function* (shared) {
       el.innerHTML = sig;
     }
     el._blocks = blocks; el._last = el.lastElementChild;
+    if (worker) for (const clock of el.querySelectorAll("[data-turn-at]")) worker.tick(clock);
     if (rest && !rest.atBottom) {
       (0, shared.restoreSimpleScroll)((0, shared.scroller)(el), rest);
       if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
@@ -171,7 +204,15 @@ collieApp.register(function* (shared) {
     const was = (0, shared.nearBottom)(th);
     th.classList.toggle("asking", l.status === "blocked" && !!l.approval);
     let html = "";
-    if (l.status === "working" && l.tail) {
+    const step = th.querySelector(".worker-turn-live");
+    const clock = step?.querySelector("[data-turn-at]");
+    if (clock) window.collieWorkerTurns.tick(clock);
+    const tail = step?.querySelector("[data-turn-tail]");
+    if (tail && l.tail) {
+      if (tail.textContent !== l.tail) tail.textContent = l.tail;
+      tail.hidden = false;
+    }
+    if (l.status === "working" && l.tail && !step) {
       html = `<div class="live-working"><span class="dot working"></span><pre>${(0, shared.esc)(l.tail)}</pre><span class="meta"></span></div>`;
     } else if (l.status === "blocked" && l.approval) {
       const v = (0, shared.find)(shared.current);

@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#x-composer")._selectDraft();
     if (id.startsWith("h:")) return (0, shared.openHist)(id.slice(2), restore);
     const el = (0, shared.$)("#x-thread");
+    el._historyWorker = false;
     const opening = (0, shared.resetEarlier)(el, (c) => `/api/external/${encodeURIComponent(id)}/earlier?before=${c}`);
     el._msgs = null;
     el._restore = restore && !restore.atBottom ? restore : null;

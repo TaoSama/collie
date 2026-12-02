@@ -29,10 +29,19 @@ type Message struct {
 	ToolDone bool `json:"tool_done,omitempty"`
 	// TurnMS: this message ends a turn that took this long, so the
 	// steps before it can fold away once the turn is done.
-	TurnMS   int64 `json:"turn_ms,omitempty"`
-	at       int64 // where in the log its line starts
-	wbHidden bool  // private Workbench turn or unknown leading fragment of a log
-	compact  bool  // synthetic context summary, not a new user turn
+	TurnMS      int64        `json:"turn_ms,omitempty"`
+	TurnDone    bool         `json:"turn_done,omitempty"`
+	ToolFiles   []*TurnFile  `json:"tool_files,omitempty"`
+	ToolFailure string       `json:"tool_failure,omitempty"`
+	ToolAt      int64        `json:"tool_at,omitempty"`
+	ToolRunning bool         `json:"tool_running,omitempty"`
+	ToolStep    int          `json:"tool_step,omitempty"`
+	TurnFiles   *turnSummary `json:"turn_files,omitempty"`
+	toolEvent   bool
+	turnFiles   []*TurnFile
+	at          int64 // where in the log its line starts
+	wbHidden    bool  // private Workbench turn or unknown leading fragment of a log
+	compact     bool  // synthetic context summary, not a new user turn
 }
 
 // line parses one complete log line.
@@ -118,12 +127,15 @@ func textOf(raw json.RawMessage) string {
 
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
-		Type             string `json:"type"`
-		Subtype          string `json:"subtype"`
-		DurationMS       int64  `json:"durationMs"`
-		IsMeta           bool   `json:"isMeta"`
-		Sidechain        bool   `json:"isSidechain"`
-		IsCompactSummary bool   `json:"isCompactSummary"`
+		Type             string          `json:"type"`
+		Cwd              string          `json:"cwd"`
+		Timestamp        string          `json:"timestamp"`
+		ToolUseResult    json.RawMessage `json:"toolUseResult"`
+		Subtype          string          `json:"subtype"`
+		DurationMS       int64           `json:"durationMs"`
+		IsMeta           bool            `json:"isMeta"`
+		Sidechain        bool            `json:"isSidechain"`
+		IsCompactSummary bool            `json:"isCompactSummary"`
 		Message          struct {
 			ID      string          `json:"id"`
 			Content json.RawMessage `json:"content"`
@@ -145,6 +157,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	if json.Unmarshal(line, &e) != nil || e.Sidechain {
 		return false
 	}
+	t.setTurnCwd(e.Cwd)
 	if e.Type == "system" && e.Subtype == "turn_duration" {
 		return t.endTurn(e.DurationMS)
 	}
@@ -219,7 +232,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			switch b.Type {
 			case "tool_result":
 				if m := t.tools[b.ToolUseID]; m != nil {
-					m.setToolResult(textOf(b.Content), b.IsError)
+					m.finishClaudeTurnTool(textOf(b.Content), b.IsError, e.ToolUseResult, len(blocks) == 1)
 					changed = true
 				}
 			case "text":
@@ -269,6 +282,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 					continue
 				}
 				m := &Message{Kind: "tool", Name: b.Name, Input: toolSummary(b.Name, b.Input)}
+				t.startTurnTool(m, b.Input, agyTime(e.Timestamp))
 				t.tools[b.ID] = m
 				t.add(m)
 				changed = true
@@ -282,8 +296,9 @@ func (t *transcript) claudeLine(line []byte) bool {
 
 func (t *transcript) codexLine(line []byte) bool {
 	var e struct {
-		Type     string `json:"type"`
-		Metadata struct {
+		Type      string `json:"type"`
+		Timestamp string `json:"timestamp"`
+		Metadata  struct {
 			CompactionOutput bool `json:"compaction_output"`
 		} `json:"metadata"`
 		Payload struct {
@@ -294,6 +309,7 @@ func (t *transcript) codexLine(line []byte) bool {
 			Arguments  json.RawMessage `json:"arguments"`
 			Input      json.RawMessage `json:"input"`
 			CallID     string          `json:"call_id"`
+			Cwd        string          `json:"cwd"`
 			Output     json.RawMessage `json:"output"`
 			DurationMS int64           `json:"duration_ms"` // event_msg task_complete: how long the turn took
 		} `json:"payload"`
@@ -302,10 +318,16 @@ func (t *transcript) codexLine(line []byte) bool {
 		return false
 	}
 	p := e.Payload
+	if e.Type == "session_meta" || e.Type == "turn_context" {
+		t.setTurnCwd(p.Cwd)
+	}
 	if e.Type == "event_msg" && p.Type == "task_complete" {
 		return t.endTurn(p.DurationMS)
 	}
 	if e.Type != "response_item" {
+		if e.Type == "event_msg" && (p.Type == "exec_command_end" || p.Type == "patch_apply_end") {
+			return t.codexToolEvent(line)
+		}
 		return false
 	}
 	switch p.Type {
@@ -339,12 +361,30 @@ func (t *transcript) codexLine(line []byte) bool {
 		if m.Name == "" {
 			m.Name = "shell"
 		}
+		t.startTurnTool(m, args, agyTime(e.Timestamp))
+		if m.Name == "apply_patch" {
+			m.Input = turnPatchInput(m.turnFiles)
+		}
 		t.tools[p.CallID] = m
 		t.add(m)
 		return true
 	case "function_call_output", "custom_tool_call_output":
 		if m := t.tools[p.CallID]; m != nil {
-			m.setToolResult(textOf(p.Output), false)
+			output, failure, running := codexTurnOutput(m.Name, p.Output)
+			if m.toolEvent {
+				if m.Output == "" && output != "" {
+					m.Output = clip(output, maxOutput)
+					return true
+				}
+				return false
+			}
+			if running {
+				m.Output = clip(output, maxOutput)
+				m.ToolRunning = true
+			} else {
+				m.ToolRunning = false
+				m.finishTurnTool(output, false, failure)
+			}
 			return true
 		}
 	}
@@ -354,10 +394,14 @@ func (t *transcript) codexLine(line []byte) bool {
 // endTurn marks the last message of a finished turn with how long it took.
 func (t *transcript) endTurn(ms int64) bool {
 	n := len(t.msgs)
-	if ms <= 0 || n == 0 || t.msgs[n-1].Kind == "user" {
+	if n == 0 || t.msgs[n-1].Kind == "user" {
 		return false
 	}
-	t.msgs[n-1].TurnMS = ms
+	if !t.msgs[n-1].TurnDone {
+		t.msgs[n-1].TurnFiles = t.completedTurnFiles()
+	}
+	t.msgs[n-1].TurnDone = true
+	t.msgs[n-1].TurnMS = max(ms, t.msgs[n-1].TurnMS)
 	return true
 }
 
@@ -408,13 +452,18 @@ func (t *transcript) agyLine(line []byte) bool {
 			t.add(&Message{Kind: "assistant", Text: e.Content})
 			changed = true
 			// An answer that calls no tools ends the turn.
-			if at := agyTime(e.CreatedAt); len(e.ToolCalls) == 0 && !t.asked.IsZero() && at.After(t.asked) {
-				t.endTurn(at.Sub(t.asked).Milliseconds())
+			if at := agyTime(e.CreatedAt); len(e.ToolCalls) == 0 {
+				var ms int64
+				if !t.asked.IsZero() && at.After(t.asked) {
+					ms = at.Sub(t.asked).Milliseconds()
+				}
+				t.endTurn(ms)
 				t.asked = time.Time{}
 			}
 		}
 		for _, c := range e.ToolCalls {
 			m := &Message{Kind: "tool", Name: c.Name, Input: agyToolSummary(c.Args)}
+			t.startTurnTool(m, c.Args, agyTime(e.CreatedAt))
 			t.add(m)
 			t.pending = append(t.pending, m)
 			changed = true
@@ -426,14 +475,20 @@ func (t *transcript) agyLine(line []byte) bool {
 		}
 		m := t.pending[0]
 		t.pending = t.pending[1:]
-		failed := strings.Contains(e.Content, "exited with code") && !strings.Contains(e.Content, "exited with code 0")
-		m.setToolResult(agyOutput(e.Content), failed)
+		output := agyOutput(e.Content)
+		m.finishTurnTool(output, false, turnFailure(output))
 		return true
 	case "ERROR_MESSAGE":
 		if strings.TrimSpace(e.Content) == "" {
 			return false
 		}
-		t.add(&Message{Kind: "assistant", Text: "⚠ " + e.Content})
+		if len(t.pending) > 0 {
+			m := t.pending[0]
+			t.pending = t.pending[1:]
+			m.finishTurnTool(agyOutput(e.Content), true, "")
+		} else {
+			t.add(&Message{Kind: "assistant", Text: "⚠ " + e.Content})
+		}
 		return true
 	}
 	return false
@@ -509,6 +564,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 		}
 		tr := newTranscript(path, kind)
 		tr.ordinary = ordinary
+		tr.setTurnCwd(cwd)
 		cache[ck] = tr
 		return tr
 	}
@@ -527,6 +583,7 @@ func (s *Server) transcriptFor(key, pane string, a agentDetail, cache map[string
 	}
 	tr := newTranscript(path, format)
 	tr.ordinary = ordinary
+	tr.setTurnCwd(cwd)
 	cache[ck] = tr
 	return tr
 }
