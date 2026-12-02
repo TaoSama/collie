@@ -13,7 +13,8 @@
 .tp-tally .wait { color: var(--attn); font-weight: var(--fw-medium); }
 .tp-tabs { padding: 3px 16px; }
 .tp-workbench { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 16px; min-height: 40px; color: var(--t-secondary); font-size: var(--fs-meta); font-weight: var(--fw-medium); text-decoration: none; }
-.tp-workbench:hover { color: var(--fg); text-decoration: underline; }
+.tp-workbench:hover { color: var(--fg); background: var(--bg-2); }
+.tp-workbench > svg { width: 13px; height: 13px; flex: none; color: var(--t-icon); }
 .tp-group { padding-bottom: 2px; border-bottom: var(--bw) solid var(--line); }
 .tp-group-head { display: flex; align-items: center; min-height: 40px; padding: 0 16px; background: var(--bg-2); color: var(--t-proj); }
 .tp-group-head > button { width: 100%; min-height: 36px; padding: 4px 0; border: 0; background: transparent; color: inherit; font-weight: var(--fw-medium); text-align: left; overflow-wrap: anywhere; }

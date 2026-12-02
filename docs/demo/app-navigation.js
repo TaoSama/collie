@@ -223,6 +223,7 @@ collieApp.register(function* (shared) {
     const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
     if (!app.contains("has-run")) delete st.run;
+    delete st.taskPanel; // The task jump belongs to its original chat entry.
     if (!shared.hdrStatus.openId) delete st.hs;
     if (!((0, shared.inboxOpen)() && shared.inboxCur)) delete st.inboxConv;
     if (!st.inboxConv || !shared.inboxLark.opts().topicRoot) delete st.inboxTopic;
@@ -401,6 +402,7 @@ collieApp.register(function* (shared) {
     }
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
+    if (next === "collie" || prevView === "collie") (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
     (0, shared.fitHeaderStatus)();
     (0, shared.maybeRefreshHeaderStatus)();
   }

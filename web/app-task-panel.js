@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     get taskMemoryChanged() { return taskMemoryChanged; },
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
+    get syncTaskPanel() { return syncTaskPanel; },
   };
 
   // ───────────────────────────── task view: Collie's open tasks, one per
@@ -21,7 +22,7 @@ collieApp.register(function* (shared) {
   const TASK_REFRESH_MS = 10e3;
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
-  let taskTab = "active";
+  let taskTab = "active", taskScrollRestore = 0;
   const foldedTaskGroups = new Set();
   const taskCompletions = window.collieTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
     renderTaskPanel();
@@ -67,7 +68,7 @@ collieApp.register(function* (shared) {
         `<button type="button" class="tp-more" data-task="">在「记忆」里查看全部，包括已完成的</button>`;
     };
     const doneHTML = () => {
-      const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">在工作台「今天」查看<span aria-hidden="true">→</span></a>` : "";
+      const link = shared.sup.workbench === true ? `<a class="tp-workbench" href="${window.collieWorkbenchShell.completedTasksPath}">在工作台「今天」查看${(0, shared.ico)("arrow-up-right")}</a>` : "";
       const groups = window.collieTasks.groupsHTML(done?.tasks || [], taskTab, foldedTaskGroups,
         (item, projects) => window.collieTasks.doneRow(item, projects, shared.esc), shared.esc);
       const notice = done?.error ? "读取失败：" + (0, shared.esc)(done.error) : done ? "今天还没有完成的任务" : "加载中…";
@@ -97,11 +98,18 @@ collieApp.register(function* (shared) {
   }
   // 自动化 › 记忆, scrolled to a task file and unfolded (or at the top).
   let memReveal = "";
-  function openTaskFile(path) {
+  function openTaskFile(path, fromPanel = false) {
+    const panelState = fromPanel ? { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop } : null;
     toggleTaskPanel(false);
+    shared.scrollByRoute.delete("auto:memory");
+    if (panelState) {
+      // Attach the panel to the chat entry that Back will return to.
+      history.replaceState({ ...history.state, taskPanel: panelState }, "");
+      location.hash = "#/auto/memory?" + new URLSearchParams({ file: path });
+      return;
+    }
     memReveal = path;
     shared.autoTab = "memory"; shared.store.set("autoTab", shared.autoTab);
-    shared.scrollByRoute.delete("auto:memory");
     if (location.hash !== "#/auto") location.hash = "#/auto";
     else { (0, shared.markProgrammaticScroll)(); (0, shared.$)("#auto-body").scrollTop = 0; (0, shared.openAuto)(); }
   }
@@ -127,6 +135,11 @@ collieApp.register(function* (shared) {
       taskPanel.innerHTML = taskPanel._html = html;
       const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : "";
       if (selector) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
+    }
+    // A restored panel may show a loading state until its tab's data arrives.
+    if (taskScrollRestore && (taskTab === "done" ? taskCompletions.snapshot() : taskFiles)) {
+      taskPanel.scrollTop = taskScrollRestore;
+      taskScrollRestore = 0;
     }
     if (Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
     if (taskAuthenticated) taskCompletions.refresh();
@@ -229,13 +242,24 @@ collieApp.register(function* (shared) {
     taskReminderEdit = null;
     if (!taskPanel.hidden) taskPanel.querySelector(`[data-task="${CSS.escape(path)}"] [data-task-remind]`)?.focus({ preventScroll: true });
   });
-  function toggleTaskPanel(open) {
+  function syncTaskPanel(snapshot) {
+    toggleTaskPanel(!!snapshot, snapshot);
+  }
+  function toggleTaskPanel(open, snapshot) {
     const opening = open && taskPanel.hidden;
     taskPanel.hidden = !open;
+    if (!open && shared.view === "collie" && history.state?.taskPanel) {
+      const state = { ...history.state };
+      delete state.taskPanel;
+      history.replaceState(state, "");
+    }
+    if (!open) taskScrollRestore = 0;
     if (opening) {
-      taskTab = "active";
-      foldedTaskGroups.clear();
       taskPanel.scrollTop = 0;
+      taskScrollRestore = snapshot?.scrollTop ?? 0;
+      taskTab = snapshot?.tab ?? "active";
+      foldedTaskGroups.clear();
+      for (const key of snapshot?.folded ?? []) foldedTaskGroups.add(key);
     }
     taskBtn.setAttribute("aria-expanded", String(open));
     taskBtn.classList.toggle("on", open);
@@ -247,6 +271,7 @@ collieApp.register(function* (shared) {
   taskBtn.addEventListener("click", () => toggleTaskPanel(taskPanel.hidden));
   function selectTaskTab(tab) {
     taskTab = tab;
+    taskScrollRestore = 0;
     taskPanel.scrollTop = 0;
     renderTaskPanel();
     (0, shared.$)("#tp-tab-" + tab)?.focus({ preventScroll: true });
@@ -282,7 +307,7 @@ collieApp.register(function* (shared) {
     if (!item) return;
     if (e.target.closest("[data-task-delivery]")) taskDelivery.open(item.dataset.task, item.querySelector(".tp-name").textContent);
     else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
-    else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task);
+    else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task, true);
   });
   document.addEventListener("click", (e) => {
     // Outside it, or a worker in it opened.

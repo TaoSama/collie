@@ -22,6 +22,60 @@ function appSection(start, end) {
   return app.slice(first, last);
 }
 
+test("task memory jumps keep the tab, project folds and scroll on the originating chat history entry", () => {
+  const closedGroup = "done:project:web";
+  const chatHash = "#/collie?entry=e12";
+  const taskPath = "tasks/done/archived & reviewed.md";
+  const renders = [];
+  const panel = vm.createContext({
+    taskTab: "done", taskScrollRestore: 0, foldedTaskGroups: new Set([closedGroup]),
+    taskCompletions: { snapshot: () => null }, taskAuthenticated: false,
+    taskAt: Date.now(), TASK_REFRESH_MS: 10000, document: {},
+    taskPanel: { hidden: false, scrollTop: 96 },
+    taskBtn: { classList: { toggle() {} }, setAttribute() {} },
+    taskErr: "", view: "collie", scrollByRoute: new Map([["auto:memory", {}]]),
+    taskPanelHTML: () => renders.push(panel.taskTab),
+    location: { hash: chatHash }, URLSearchParams,
+    history: {
+      state: { collieIdx: 3, colliePrev: "#/collie" },
+      replaceState(state) { this.state = state; },
+    },
+  });
+  vm.runInContext(appSection("  function openTaskFile(", "  // The archive may"), panel);
+  vm.runInContext(appSection("  function renderTaskPanel(", "  setInterval(renderTaskPanel") +
+    appSection("  function syncTaskPanel(", "  taskBtn.addEventListener"), panel);
+
+  panel.openTaskFile(taskPath, true);
+  assert.equal(panel.taskPanel.hidden, true);
+  assert.equal(panel.history.state.collieIdx, 3);
+  assert.equal(panel.history.state.colliePrev, "#/collie");
+  const query = panel.location.hash.split("?")[1];
+  assert.equal(new URLSearchParams(query).get("file"), taskPath);
+  assert.equal(panel.scrollByRoute.has("auto:memory"), false);
+
+  const snapshot = panel.history.state.taskPanel;
+  panel.taskTab = "active";
+  panel.foldedTaskGroups.clear();
+  panel.taskPanel.scrollTop = 0;
+  panel.location.hash = chatHash;
+  panel.syncTaskPanel(snapshot);
+  assert.equal(panel.taskPanel.hidden, false);
+  assert.deepEqual(renders, ["done"]);
+  assert.deepEqual([...panel.foldedTaskGroups], [closedGroup]);
+  assert.equal(panel.taskPanel.scrollTop, 0);
+  panel.taskCompletions.snapshot = () => ({ tasks: [] });
+  panel.renderTaskPanel();
+  assert.equal(panel.taskPanel.scrollTop, 96);
+  assert.equal(panel.taskScrollRestore, 0);
+
+  panel.toggleTaskPanel(false);
+  assert.equal(panel.history.state.taskPanel, undefined);
+  panel.toggleTaskPanel(true);
+  assert.equal(panel.taskTab, "active");
+  assert.equal(panel.foldedTaskGroups.size, 0);
+  assert.equal(panel.taskPanel.scrollTop, 0);
+});
+
 test("the pane-closed banner does not position stopped worker dots", () => {
   assert.doesNotMatch(css, /(?:^|[{},])\s*\.gone\s*(?=[,{])/);
   assert.match(css, /#gone\s*\{[^}]*\bposition:\s*absolute\b/);
@@ -141,6 +195,7 @@ function taskLoader() {
   const panel = vm.createContext({
     Date: { now: () => now },
     document: {},
+    history: { state: null },
     window: ctx.window,
     foldedTaskGroups: new Set(),
     taskCompletions: { clear() {}, refresh() {} },
@@ -153,6 +208,7 @@ function taskLoader() {
     view: "collie",
     taskAuthenticated: false,
     taskAt: 0,
+    taskScrollRestore: 0,
     taskFiles: null,
     taskFollowup: {},
     taskTimezone: "",
@@ -302,6 +358,7 @@ test("completed task links remain usable when only the Workbench link is gated",
   const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };
   const panel = vm.createContext({
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    ico: ctx.window.collieIcons.svg,
     sup: {}, activePending: () => [], isOpenTask: () => true, taskFiles: [], taskTab: "done",
     foldedTaskGroups: new Set(), taskCompletions: { snapshot: () => ({ tasks: [result] }) },
     esc: String,
@@ -313,6 +370,7 @@ test("completed task links remain usable when only the Workbench link is gated",
     assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>今日完成 1/);
     assert.match(html, /data-task="tasks\/done\/docs.md"/);
     assert.equal(html.includes('href="#/wb/_/completed/all"'), status === true);
+    assert.equal(html.includes('M7 17 17 7'), status === true);
   }
 });
 
