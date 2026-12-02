@@ -208,26 +208,30 @@ for (const [name, change] of Object.entries({
   });
 }
 
-test("leaving the composer retries a pending draw on the next frame", async () => {
-  const f = fixture();
-  f.openInboxConv("one");
-  const before = f.draws.length;
-  const send = {};
-  const ev = { target: { closest: () => ({ contains: (el) => el === send }) }, relatedTarget: send };
-  f.refreshInboxAfterBlur(ev);
-  assert.equal(f.frames.length, 0, "moving focus to Send keeps the composer");
-  ev.relatedTarget = null;
-  f.refreshInboxAfterBlur(ev);
-  assert.equal(f.draws.length, before);
-  f.frames.shift()();
-  assert.equal(f.draws.length, before + 1);
-  assert.equal(f.draws.at(-1).fromPoll, true);
-  f.refreshInboxAfterBlur(ev);
-  f.openInboxConv("two");
-  const switched = f.draws.length;
-  f.frames.shift()();
-  assert.equal(f.draws.length, switched);
-});
+for (const selector of [".conv-dock", ".im-card"]) {
+  test(`leaving ${selector} retries a pending draw on the next frame`, async () => {
+    const f = fixture();
+    f.openInboxConv("one");
+    const before = f.draws.length;
+    const nextControl = {};
+    const control = { contains: (el) => el === nextControl };
+    const ev = { target: { closest: (query) => query.split(", ").includes(selector) ? control : null },
+      relatedTarget: nextControl };
+    f.refreshInboxAfterBlur(ev);
+    assert.equal(f.frames.length, 0, "moving focus among controls in the same container does not redraw");
+    ev.relatedTarget = null;
+    f.refreshInboxAfterBlur(ev);
+    assert.equal(f.draws.length, before);
+    f.frames.shift()();
+    assert.equal(f.draws.length, before + 1);
+    assert.equal(f.draws.at(-1).fromPoll, true);
+    f.refreshInboxAfterBlur(ev);
+    f.openInboxConv("two");
+    const switched = f.draws.length;
+    f.frames.shift()();
+    assert.equal(f.draws.length, switched);
+  });
+}
 
 for (const destination of ["closed", "two"]) {
   test(`settings completion leaves a ${destination} conversation alone`, async () => {

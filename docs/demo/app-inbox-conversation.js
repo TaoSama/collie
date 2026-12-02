@@ -78,8 +78,8 @@ collieApp.register(function* (shared) {
     });
   }
   function refreshInboxAfterBlur(e) {
-    const dock = e.target.closest(".conv-dock");
-    if (!dock || dock.contains(e.relatedTarget)) return;
+    const control = e.target.closest(".conv-dock, .im-card");
+    if (!control || control.contains(e.relatedTarget)) return;
     const id = shared.inboxCur;
     requestAnimationFrame(() => {
       if (id && id === shared.inboxCur && (0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);

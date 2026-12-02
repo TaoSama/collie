@@ -206,6 +206,14 @@ collieApp.register(function* (shared) {
       const uploadingInbox = !!(shared.inboxCur && (0, shared.selectInboxFiles)().files.some((f) => !f.path && !f.err));
       const lockDock = typingDock || interactingCard || attachInInbox || uploadingInbox || shared.inboxLark.interacting();
       const dOpts = (0, shared.inboxDetailOpts)();
+      if (lockDock && keepInboxAnchor && body._conv === shared.inboxCur && !dOpts.older?.loading) {
+        // Finish the loading indicator while leaving the focused card or composer mounted.
+        const busy = body.querySelector(".conv-msgs [data-inbox-older][aria-busy=true]");
+        if (busy) {
+          const topicFeed = busy.closest(".lark-topic-feed");
+          busy.parentElement.outerHTML = collieExt.inboxHistoryHTML(dOpts.older, topicFeed);
+        }
+      }
       const sig = JSON.stringify([r, channel, sub, shared.inboxQuery, shared.inboxHelpOpen]);
       const dsig = JSON.stringify([shared.inboxCur, shared.inboxDetail, r?.trigger, dOpts]);
       if (typingSearch && sig !== (body._inboxSearchSig ?? body._sig) && !shared.inboxList.tracking()) {

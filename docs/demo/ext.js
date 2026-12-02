@@ -629,6 +629,12 @@
   const detailHTML = (cur, detail, trigger, opts = {}) => cur ? detail ? convHTML(detail, trigger, opts) : convPreviewHTML(opts.preview, opts.linkedTopicStatus, opts.workbench)
     : `<div class="card conv-empty-card"><div class="empty-row with-ico">${ico("messages-square")}<div><b>选一个会话</b><span class="muted">查看时间正序历史、直接回复、AI 帮回或带上下文发给 Collie</span></div></div></div>`;
 
+  const inboxHistoryHTML = (older, topicFeed) => (older?.next || older?.error)
+    ? `<li class="conv-history">
+        ${older.next ? `<button type="button" class="btn ghost" data-inbox-older ${older.loading ? 'disabled aria-busy="true"' : ""}>${older.loading ? "正在加载…" : older.error ? "重试加载更早消息" : topicFeed ? "加载更早话题" : "加载更早消息"}</button>` : ""}
+        ${older.error ? `<span role="status">${esc(older.error)}</span>` : ""}</li>`
+    : "";
+
   // Chronological order (oldest on top, newest at bottom), scrolled to latest on open.
   function convHTML(d, trigger, opts = {}) {
     if (!d) return `<div class="card conv-card"><div class="empty-row">正在读取…</div></div>`;
@@ -707,12 +713,7 @@
     if (mode === "ai" && !hasAI) mode = "reply";
     const inputText = opts.inputText || "";
     const draft = opts.draft || null;
-    const older = opts.older;
-    const history = !topicRoot && (older?.next || older?.error)
-      ? `<li class="conv-history">
-          ${older.next ? `<button type="button" class="btn ghost" data-inbox-older ${older.loading ? 'disabled aria-busy="true"' : ""}>${older.loading ? "正在加载…" : older.error ? "重试加载更早消息" : topicFeed ? "加载更早话题" : "加载更早消息"}</button>` : ""}
-          ${older.error ? `<span role="status">${esc(older.error)}</span>` : ""}</li>`
-      : "";
+    const history = topicRoot ? "" : inboxHistoryHTML(opts.older, topicFeed);
     const showUnreadBtn = !!unreadAnchor && unreadCount > 0;
     const ctxN = Math.min(msgs.length, workbench ? 10 : 20);
     const replyTabLabel = personalSend ? "直接发送" : botSend ? "机器人发送" : "我直接回复";
@@ -936,6 +937,6 @@
     hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
     inboxFilters: { channel: INBOX_ALL, aiChannel: AI_ON, subs: SUBS, listed, unread, atMe, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,
       channelMenu: (p, r, help) => channelsHTML(p, r, help, true), search: inboxSearchHTML, readAll: inboxReadAllHTML },
-    convHTML, detailHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf,
+    convHTML, detailHTML, inboxHistoryHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf,
   };
 })();
