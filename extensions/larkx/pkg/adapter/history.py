@@ -10,7 +10,7 @@ from requests import HTTPError
 
 import actions
 from inbox_receipts import Receipts
-from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, recallable, require_client
+from lark_inbox import READ_POOL, TOPIC_PREVIEW_REPLIES, raw_id, recallable, require_client
 import message_view
 import reply_view
 from peer import Error
@@ -411,18 +411,14 @@ class History:
                 entry["can_recall"] = True
             if sender and not is_system:
                 authors.append(entry)
-            root = str(raw.get("_root") or raw.get("rootId") or "")
-            thread = raw.get("_thread") or (str(raw.get("threadId") or "") if root and root != "0" else "")
-            is_thread_root = raw.get("threadMessageType") == adapter.U.L.entities.Message.THREAD_ROOT_MESSAGE
-            if is_thread_root and root in ("", "0"):
-                root = entry["id"]
-                thread = str(raw.get("threadId") or "")
-                thread = thread if thread and thread != "0" else root
-                entry["reply_count"] = int(raw.get("replyCount") or 0)
-            if root and root != "0":
+            M = adapter.U.L.entities.Message
+            thread_type = msg["thread_message_type"]
+            root = raw_id(raw.get("_root")) or message_view.topic_root(M, entry["id"], raw_id(msg["root_id"]), thread_type)
+            if root:
                 entry["root_id"] = root
-            if thread and thread != "0":
-                entry["thread_id"] = thread
+                entry["thread_id"] = raw_id(raw.get("_thread") or msg["thread_id"]) or root
+            if thread_type == M.THREAD_ROOT_MESSAGE:
+                entry["reply_count"] = int(raw.get("replyCount") or 0)
             if "_replies" in raw:
                 entry["reply_count"] = raw["_replies"]
                 entry["subscribed"] = raw["_subscribed"]

@@ -45,9 +45,14 @@ class NativeInbox(unittest.TestCase):
             return {"chats": {chat: {"chatMode": 3 if chat == "32" else 1} for chat in params["chatIds"]}}
         if method == "messages.PullMessagesByIdsRequest":
             mid = params["messageIds"][0]
-            return {"messages": {mid: {"id": mid, "chatId": "31" if mid in ("90", "96") else "32", "chatType": 2,
-                                       "type": 4, "rootId": "91" if mid == "90" else "0",
-                                       "threadId": "92" if mid == "90" else "0"}}}
+            M = self.U.L.entities.Message
+            chat, chat_type, metadata = {
+                "90": ("31", M.GROUP, {"rootId": "91", "threadId": "92", "threadMessageType": M.THREAD_REPLY_MESSAGE}),
+                "96": ("31", M.GROUP, {}),
+                "97": ("31", M.GROUP, {"rootId": "91", "parentId": "90", "threadId": "97"}),
+                "98": ("33", M.P2P, {"rootId": "91", "parentId": "90"}),
+            }.get(mid, ("32", M.GROUP, {}))
+            return {"messages": {mid: {"id": mid, "chatId": chat, "chatType": chat_type, "type": 4, **metadata}}}
         if method == "thread.PullThreadsByIDsRequest":
             self.assertGreater(params["lastMessageCount"], 0, "Feishu rejects zero for this request")
             tid = params["threadIds"][0]
@@ -432,10 +437,14 @@ class NativeInbox(unittest.TestCase):
         self.adapter.post("31", "测试内容", reply_to="90", reply_mode="quote")
         self.adapter.post("31", "测试内容", reply_to="96", reply_mode="create_topic")
         self.adapter.post("31", "测试内容", reply_to="90", reply_mode="comment")
+        self.adapter.post("31", "测试内容", reply_to="97", reply_mode="create_topic")
+        self.adapter.post("31", "测试内容", reply_to="97", reply_mode="comment")
+        self.adapter.post("33", "测试内容", reply_to="98", reply_mode="quote")
         self.adapter.post("32", "测试内容", reply_mode="publish")
         self.assertEqual([(r.rootId, r.parentId, r.isReplyInThread, r.isThreadGroupTopic) for r in self.posts], [
             ("91", "91", True, False), ("91", "90", False, False), ("96", "96", True, False),
-            ("91", "90", True, False), ("", "", False, True),
+            ("91", "90", True, False), ("97", "97", True, False), ("97", "97", True, False),
+            ("91", "98", False, False), ("", "", False, True),
         ])
         with self.assertRaises(lark.NotSent):
             self.adapter.post("31", "测试内容", reply_mode="publish")
@@ -444,12 +453,13 @@ class NativeInbox(unittest.TestCase):
         root = self.raw_message("90", chat="31", thread="92")
         root["threadMessageType"] = self.U.L.entities.Message.THREAD_ROOT_MESSAGE
         standalone = self.raw_message("96", chat="31", thread="96")
-        window = self.adapter.history._render("31", [root, standalone])
+        quote = self.raw_message("97", chat="31", thread="97", root="90")
+        window = self.adapter.history._render("31", [root, standalone, quote])
         self.adapter.history._normal_topic_counts("31", window)
         rows = self.adapter.history._shown(window)
         self.assertEqual(rows[0]["reply_count"], 2)
         self.assertNotIn("reply_count", rows[1])
         self.assertEqual([(r["id"], r.get("thread_id"), r.get("root_id")) for r in rows],
-                         [("90", "92", "90"), ("96", None, None)])
+                         [("90", "92", "90"), ("96", None, None), ("97", None, None)])
         with self.assertRaisesRegex(lark.NotSent, "已属于话题"):
             self.adapter.post("31", "测试内容", reply_to="90", reply_mode="create_topic")

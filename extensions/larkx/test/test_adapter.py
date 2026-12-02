@@ -512,11 +512,35 @@ class Mentions(unittest.TestCase):
 
     def test_topics(self):
         f = self.feishu()
-        rich = protobuf_to_dict(richtext.build(U.L, "/ai 你好"))
-        self.assertEqual(f.normalize(self.msg("1", "u_me", rich))["thread"], "1", "outside a topic: its own")
-        self.assertEqual(f.normalize(self.msg("2", "u_me", rich, root="77"))["thread"], "77", "in a topic: the topic")
-        self.assertNotIn("thread", f.normalize(self.msg("3", "u_me", rich, chat_type=1)), "a direct chat is one conversation")
+        M = U.L.entities.Message
+        for label, chat_type, raw, want_topic, want_root in (
+            ("ordinary group", M.GROUP, {"threadId": "100"}, "100", "100"),
+            ("ordinary group quote", M.GROUP,
+             {"rootId": "77", "parentId": "78", "threadId": "100"}, "100", "100"),
+            ("real topic follow-up", M.GROUP,
+             {"rootId": "77", "parentId": "78", "threadId": "79",
+              "threadMessageType": M.THREAD_REPLY_MESSAGE}, "77", "77"),
+            ("topic opened on a quote", M.GROUP,
+             {"rootId": "77", "parentId": "78", "threadId": "79",
+              "threadMessageType": M.THREAD_ROOT_MESSAGE}, "100", "100"),
+            ("private quote", M.P2P, {"rootId": "77", "parentId": "78"}, None, None),
+        ):
+            with self.subTest(label=label):
+                f.recent.clear()
+                f._remember("78", "", "被引用的内容")
+                raw = {**raw, "id": "100", "chatId": "31", "chatType": chat_type, "fromId": "u_me", "type": M.TEXT,
+                       "content": U.L.entities.TextContent(text="/ai 你好").SerializeToString()}
+                msg = f.normalize(lark.message_view.decode(U, raw))
+                self.assertEqual(msg.get("thread"), want_topic)
+                self.assertEqual(msg.get("quote"), "被引用的内容" if raw.get("parentId") else None)
+                if want_root:
+                    f.client = FakeClient(answer("101"))
+                    f.post("31", "答复", reply_to=msg["id"])
+                    req = U.L.messages.PutMessageRequest.FromString(f.client.sent[-1].payload)
+                    self.assertEqual((req.rootId, req.parentId, req.isReplyInThread), (want_root, want_root, True))
+                    f.client = None
         f.group_topics = False
+        rich = protobuf_to_dict(richtext.build(U.L, "/ai 你好"))
         self.assertNotIn("thread", f.normalize(self.msg("4", "u_me", rich)))
 
 

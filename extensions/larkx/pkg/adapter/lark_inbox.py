@@ -7,6 +7,7 @@ import threading
 import time
 import unicodedata
 
+import message_view
 import peer
 
 log = logging.getLogger("larkx")
@@ -431,14 +432,16 @@ class Inbox:
         raw = self.message(chat, mid)
         topic_mode = require_client(adapter).is_thread_chat(chat)
         root = raw_id(raw.get("rootId"))
+        M = adapter.U.L.entities.Message
+        thread_type = raw.get("threadMessageType")
+        topic_root = message_view.topic_root(M, mid, root, thread_type)
         if mode == "create_topic":
-            M = adapter.U.L.entities.Message
             if topic_mode or raw.get("chatType") == M.P2P:
                 raise ValueError("请在普通群消息上创建话题")
-            if root or raw.get("threadMessageType") in (M.THREAD_ROOT_MESSAGE, M.THREAD_REPLY_MESSAGE):
+            if thread_type in (M.THREAD_ROOT_MESSAGE, M.THREAD_REPLY_MESSAGE):
                 raise ValueError("该消息已属于话题，请进入话题发表评论")
         # PutMessage accepts message ids rather than the separately assigned thread id.
-        req.rootId = root or mid
+        req.rootId = (root if mode == "quote" else topic_root) or mid
         req.parentId = mid
         if not topic_mode:
             req.isReplyInThread = mode != "quote"

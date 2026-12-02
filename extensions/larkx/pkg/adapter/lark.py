@@ -224,7 +224,7 @@ class Feishu:
         self.self_chat = ""
         self.qr = None
         self.qr_status = QR_WAITING
-        self.recent = collections.OrderedDict()  # message id -> (root id, text)
+        self.recent = collections.OrderedDict()  # message id -> (topic root id, text)
         self.pending_docs = set()  # comments being handed to the hub
         self.own_cids = collections.OrderedDict()  # what this adapter sent: its echo is not news
         self._mu = threading.Lock()
@@ -380,8 +380,8 @@ class Feishu:
             if msg.get("cid") and msg["cid"] in self.own_cids:
                 return None
             seen_before = mid in self.recent
-        root = str(msg.get("root_id") or "")
-        root = "" if root == "0" else root
+        root = message_view.topic_root(self.U.L.entities.Message, mid, lark_inbox.raw_id(msg.get("root_id")),
+                                       msg.get("thread_message_type"))
         out = {"id": mid, "chat_id": chat, "sender": sender, "owner": bool(self.me) and sender == self.me}
         if root:
             out["root_id"] = root
@@ -430,7 +430,7 @@ class Feishu:
             quoted = self.recent.get(str(msg.get("parent_id") or ""))
         if quoted:
             out["quote"] = quoted[1]
-        if self.group_topics and msg.get("chat_type") != CHAT_P2P:
+        if self.group_topics and not p2p:
             # A group topic is a conversation of its own: the one it is in, or the one its answer opens under it.
             out["thread"] = root or mid
         self._remember(mid, root, text, again=True)

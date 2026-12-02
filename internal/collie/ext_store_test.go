@@ -458,3 +458,40 @@ func TestFastTurnBetweenTicksSettlesWorker(t *testing.T) {
 		return len(outs) == 1 && strings.Contains(outs[0].Text, "Two files.")
 	})
 }
+
+func TestLarkxDedicatedReplyUsesIncomingTopicAndRequest(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	man := fakeManifest(larkxID, "receive")
+	man.Defaults.Handler = handlerAgent
+	for _, tc := range []struct {
+		name, chat, kind, id, topic, quote, suffix, mode string
+	}{
+		{"ordinary group", "31", chatGroup, "101", "101", "", "#101", ""},
+		{"ordinary group quote", "31", chatGroup, "102", "102", "older message", "#102", ""},
+		{"real topic follow-up", "31", chatGroup, "103", "101", "a comment", "#101", ""},
+		{"private quote", "32", "dm", "104", "", "earlier DM", "", "quote"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, request, err := h.fileIncoming(man, incomingMsg{
+				Chat: tc.chat, ChatKind: tc.kind, ID: tc.id, Topic: tc.topic,
+				Owner: true, Text: "/ai question", Quote: tc.quote, Live: true, At: time.Now(),
+			})
+			if err != nil || request == nil {
+				t.Fatalf("incoming request: %+v, %v", request, err)
+			}
+			if want := "ext:larkx:" + tc.chat + tc.suffix; request.Thread != want || !request.WaitForConvWorker {
+				t.Fatalf("request must reach dedicated worker for %q: %+v", want, request)
+			}
+			if tc.quote != "" && !strings.Contains(request.Text, "引用："+tc.quote) {
+				t.Fatalf("request dropped quote context: %q", request.Text)
+			}
+			reply, err := h.sendOut(request.Thread, "answer", extproto.KindAnswer, runInfo{}, request.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reply.ReplyTo != tc.id || reply.ReplyMode != tc.mode {
+				t.Fatalf("outbox reply = %+v, want reply_to %q and mode %q", reply, tc.id, tc.mode)
+			}
+		})
+	}
+}

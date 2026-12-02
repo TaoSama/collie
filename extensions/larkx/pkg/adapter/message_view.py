@@ -441,6 +441,15 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
     return view, cleaned or "[" + LABELS.get(kind, "飞书消息") + "]"
 
 
+def topic_root(message, mid, root, thread_type):
+    """Return the actual topic root. Ordinary quote replies also carry rootId."""
+    if thread_type == message.THREAD_ROOT_MESSAGE:
+        return mid
+    if thread_type == message.THREAD_REPLY_MESSAGE:
+        return root
+    return ""
+
+
 def decode(U, raw, chat=""):
     """Decode both a push and a message pulled by position into one input shape."""
     from google.protobuf.message import DecodeError
@@ -462,7 +471,8 @@ def decode(U, raw, chat=""):
             log.debug("could not decode the extended fields of message %s", raw.get("id"))
     return dict(msg_id=raw.get("id"), msg_type=kind, chat_type=D.enum_to_int(raw.get("chatType", 0)),
                 from_id=raw.get("fromId"), chat_id=raw.get("chatId") or raw.get("channelId") or chat,
-                root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"), cid=raw.get("cid"),
+                root_id=raw.get("rootId"), parent_id=raw.get("parentId"), thread_id=raw.get("threadId"),
+                thread_message_type=raw.get("threadMessageType"), cid=raw.get("cid"),
                 create_time=raw.get("createTime"), update_time=raw.get("updateTime"),
                 content=summary, content_data=data,
                 url_previews=raw.get("urlPreviewHangPointMap") or {})
