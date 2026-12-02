@@ -1,23 +1,35 @@
 .doc-card { min-width: 0; }
 .doc-card .conv-head .btn { flex: none; margin-inline-start: auto; gap: 6px; }
-.doc-card .conv-head a.btn, .doc-quote-meta a { text-decoration: none; }
+.doc-card .conv-head .conv-title-name { white-space: normal; overflow-wrap: anywhere; }
+.doc-source-title { color: inherit; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.doc-card .conv-head a.btn, .doc-auth a.btn { text-decoration: none; }
 .doc-card .conv-head .btn svg { width: 14px; height: 14px; }
-.doc-threadbar { display: flex; align-items: center; min-width: 0; border-bottom: var(--bw) solid var(--line); }
+.doc-threadbar { display: flex; align-items: start; min-width: 0; border-bottom: var(--bw) solid var(--line); }
 .doc-threads { display: flex; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; padding: 10px 16px; }
-.doc-threads button { flex: none; }
-.doc-threads .inbox-chip.on { color: var(--info); background: color-mix(in srgb, var(--info) 11%, var(--bg)); }
-.doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin-inline-end: 14px; flex: none; font-size: var(--fs-tiny); }
+.doc-choice { display: grid; gap: 3px; min-width: 0; text-align: start; padding: 6px 9px; border: var(--bw) solid var(--line); border-radius: calc(7px * var(--round)); background: var(--bg); color: var(--t-secondary); font: var(--fs-small)/var(--lh-ui) var(--sans); cursor: pointer; }
+.doc-threads .doc-choice { flex: 0 0 clamp(96px, 32%, 180px); }
+.doc-choice:hover { background: var(--bg-2); }
+.doc-choice.on { color: var(--info); border-color: var(--info); background: color-mix(in srgb, var(--info) 9%, var(--bg)); }
+.doc-choice span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin: 10px 14px 0 0; flex: none; font-size: var(--fs-small); }
+.doc-notices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 6px; }
+.doc-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.doc-auth { margin-bottom: 14px; border: var(--bw) solid var(--line); border-inline-start: 3px solid var(--attn); border-radius: calc(8px * var(--round)); background: var(--bg-2); padding: 10px 13px; }
+.doc-auth p { margin: 4px 0 9px; color: var(--t-secondary); }
 .doc-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px clamp(14px, 3vw, 34px); }
-.doc-title { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; }
+.doc-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 12px; }
 .doc-title h2 { font-size: calc(var(--fs-lead) + 1px); margin: 0; overflow-wrap: anywhere; }
 .doc-title .pill { flex: none; }
 .doc-resolve { margin-inline-start: auto; }
 .doc-quote { background: var(--bg-2); border: var(--bw) solid var(--line); border-left: 3px solid var(--info); padding: 10px 13px; border-radius: calc(8px * var(--round)); }
-.doc-quote-meta { display: flex; align-items: center; gap: 6px; color: var(--t-secondary); font-size: var(--fs-small); }
+.doc-quote-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; color: var(--t-secondary); font-size: var(--fs-small); }
 .doc-quote-meta svg { width: 14px; height: 14px; color: var(--info); flex: none; }
-.doc-quote-meta :is(span, a) { margin-inline-start: auto; }
-.doc-quote-meta span { color: var(--t-meta); }
+.doc-quote-meta a { margin-inline-start: auto; }
+.doc-quote a, .doc-inline-link { color: var(--info); text-decoration: underline; text-underline-offset: 3px; }
 .doc-quote blockquote { margin: 6px 0 0; font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.doc-quote .btn { margin-top: 8px; }
+.doc-excerpts { margin-top: 8px; padding-top: 8px; border-top: var(--bw) solid var(--line); color: var(--t-secondary); }
+.doc-excerpts p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .doc-messages { list-style: none; padding: 0; margin: 15px 0 0; }
 .doc-message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; padding: 0 0 10px; }
 .doc-reply { margin-left: 14px; border-left: var(--bw) solid var(--line); padding-left: 18px; }
@@ -47,7 +59,7 @@
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .doc-threads { padding: 8px 12px; }
-  .doc-card select.doc-thread-filter { margin-inline-end: 8px; }
+  .doc-card select.doc-thread-filter { margin: 8px 8px 0 0; }
   .doc-scroll { padding-top: 12px; }
   .doc-card .conv-head .btn { padding: 0 5px; font-size: var(--fs-tiny); }
   .doc-card .conv-dock { max-height: calc(var(--vh) * .59); overflow: auto; }

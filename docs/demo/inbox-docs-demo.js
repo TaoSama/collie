@@ -12,9 +12,13 @@
     "值班同学汇总最近的告警和请求成功率，再决定是否扩大范围。",
   ];
   const first = [
-    { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote: context[0], solved: false, replies: [
+    { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote: context[0], solved: false, next: "more-replies", replies: [
       reply("root", "林青", "这里可以补一个自动回滚阈值吗？灰度期间谁来判断是否继续？", 10, 12, { at_me: true }),
-      reply("reply-1", "陈禾", "值班同学来判断。建议看 5xx 的连续窗口，避免单点抖动。", 10, 24),
+      reply("reply-1", "演示成员", "值班同学来判断。判断口径见告警值班手册。", 10, 24, { parts: [
+        { text: "值班同学来判断。判断口径见" },
+        { text: "告警值班手册", url: "https://docs.example.test/wiki/example-alerts" },
+        { text: "。" },
+      ] }),
     ] },
     { id: "handover", title: "值班交接", block: "demo_block_handover", quote: "每次扩量前由当班同学确认观测结果。", solved: false,
       replies: [reply("root", "夏原", "交接清单里加一条告警看板地址吧。", 10, 5)] },
@@ -34,8 +38,9 @@
     const chat = "doc:demo-" + key, id = "larkx:" + chat, at = time(hour, 24).toISOString();
     const notices = Array.from({ length: Math.max(1, count) }, (_, j) => {
       const mid = String(7000000000000000001n + BigInt(i * 10 + j));
-      return { id: "doc:" + mid, at, text, sender_name: author, at_me: i === 0 && j === 0,
-        doc_notice: { id: mid, kind: i ? "reply" : "comment", comment_id: comments[j]?.id, unread: count > 0 } };
+      const followup = i === 0 && j === 1 ? comments[0].replies[1] : null;
+      return { id: "doc:" + mid, at, text: followup?.text || text, sender_name: followup?.author || author, at_me: i === 0 && j === 0,
+        doc_notice: { id: mid, kind: followup || i ? "reply" : "comment", comment_id: comments[0]?.id, unread: count > 0 } };
     });
     return { conv: { id, chat, ext: "larkx", label: "飞书", name, kind: "doc", last_at: at, preview: author + "：" + text,
       unread: count, app_unread: count, at_me: i === 0, on: false, send_as: "none", send_media: "none" },
@@ -71,7 +76,10 @@
       case "comment":
         return thread ? { comments: [clone(thread)] } : { error: "找不到这条评论" };
       case "replies":
-        return { replies: [] };
+        return { replies: thread?.next === input.cursor
+          ? [reply("reply-2", "演示成员", "已经把判断口径补进值班清单。", 10, 26)] : [] };
+      case "context":
+        return { context };
       case "seen":
         inboxRead(input.id, input.notice);
         return { read: 1 };

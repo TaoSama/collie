@@ -36,13 +36,19 @@ type LarkDocRequest struct {
 	Ref          string        `json:"ref,omitempty"`
 }
 
+type LarkDocReplyPart struct {
+	Text string `json:"text"`
+	URL  string `json:"url,omitempty"`
+}
+
 type LarkDocReply struct {
-	ID     string `json:"id"`
-	Author string `json:"author,omitempty"`
-	Text   string `json:"text"`
-	At     int64  `json:"at,omitempty"`
-	AtMe   bool   `json:"at_me,omitempty"`
-	Mine   bool   `json:"mine,omitempty"`
+	ID     string             `json:"id"`
+	Author string             `json:"author,omitempty"`
+	Text   string             `json:"text"`
+	Parts  []LarkDocReplyPart `json:"parts,omitempty"`
+	At     int64              `json:"at,omitempty"`
+	AtMe   bool               `json:"at_me,omitempty"`
+	Mine   bool               `json:"mine,omitempty"`
 }
 
 type LarkDocComment struct {

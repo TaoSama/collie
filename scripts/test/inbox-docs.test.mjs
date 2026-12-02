@@ -114,3 +114,47 @@ test("document redraws release the previous observer and scroll handler and moun
   assert.equal(beforeClose.scroller.listeners.size, 0);
   assert.equal(liveObservers.size, 0);
 });
+
+test("document discussions render safe links, reply counts and authorization controls", () => {
+  const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+  const window = { collieMarkdown: { esc: escape }, collieIcons: { svg: () => "" } };
+  vm.runInNewContext(readFileSync(new URL("../../web/inbox-docs.js", import.meta.url), "utf8"), { window, URL, TypeError });
+  const render = window.collieInboxDocs.render;
+  const conv = { id: "doc:example-rich", name: "示例文档 <草稿>" };
+  const url = "https://example.test/wiki/file?view=full";
+  const msgs = [
+    { id: "notice-1", text: "第一条评论摘要", doc_notice: { id: "notice-1", kind: "comment" } },
+    { id: "notice-2", text: "后续回复摘要", doc_notice: { id: "notice-2", kind: "reply" } },
+  ];
+  const authorized = { status: "ok", comments: [{
+    id: "thread", quote: "批注原文", block: "example_block", next: "page",
+    context: ["前一段原文"],
+    replies: [
+      { id: "root", author: "示例作者", text: "请查阅说明", parts: [
+        { text: "请查阅\n" }, { text: "<说明>", url: "http://example.test/docx/reference" },
+        { text: "失效链接", url: "javascript:alert(1)" }, { text: "无协议链接", url: "//example.test" },
+      ] },
+      { id: "second", text: "已补充", at_me: true },
+    ],
+  }, { id: "whole", whole: true, title: "另一条讨论", replies: [] }] };
+  const html = render({ conv, msgs, doc: { url, result: authorized } });
+  assert.match(html, /示例文档 &lt;草稿&gt;/);
+  assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
+  assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full#example_block"/);
+  assert.match(html, /href="http:\/\/example.test\/docx\/reference"[^>]*>&lt;说明&gt;<\/a>/);
+  assert.match(html, /请查阅\n/);
+  assert.doesNotMatch(html, /href="(?:javascript:|\/\/)/);
+  for (const text of ["批注原文", "前一段原文", "1+ 条回复", "另一条讨论", "加载更多回复", "@你", "已补充"]) {
+    assert.ok(html.includes(text), text);
+  }
+  const result = { status: "oauth_required" };
+  const setup = render({ conv, msgs, doc: { url, result } });
+  assert.match(setup, /href="#\/auto\/hooks\/ext\/larkx"/);
+  assert.match(setup, /第一条评论摘要/);
+  assert.match(setup, /后续回复摘要/);
+  assert.match(setup, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
+  assert.doesNotMatch(setup, /#example_block|前一段原文/);
+  const connect = render({ conv, msgs, doc: { url, result, can_authorize: true } });
+  assert.match(connect, /data-doc-action="authorize"/);
+});

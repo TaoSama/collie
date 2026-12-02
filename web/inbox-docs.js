@@ -8,8 +8,8 @@
     ["collie", "bot", "发给 Collie", "交办要求（选填）", "附上你选择的评论和来源"],
   ];
   const statusText = {
-    oauth_required: "连接飞书用户授权后可查看评论和原文",
-    account_mismatch: "文档授权与当前扫码账号不一致",
+    oauth_required: "请使用与当前扫码登录相同的飞书账号授权。",
+    account_mismatch: "文档授权与当前扫码账号不一致，请用同一账号重新授权。",
     permission: "当前账号无权读取完整评论",
     missing: "文档或评论已不可用",
     offline: "飞书暂未连接",
@@ -26,19 +26,28 @@
     `<button type="button" class="${classes}" data-doc-action="${action}"${disabled ? " disabled" : ""}>${label}</button>`;
   const disabled = (yes) => yes ? " disabled" : "";
   const press = (yes) => yes ? " on" : "";
-
-  function sourceLink(input, block = "") {
+  function webLink(input, protocols = ["https:"]) {
+    if (typeof input !== "string" || !/^https?:\/\//i.test(input)) return "";
     try {
       const url = new URL(input);
-      if (url.protocol !== "https:" || url.username || url.password) return "";
-      if (block && /^[\w-]{1,128}$/.test(block)) url.hash = block;
+      if (!protocols.includes(url.protocol) || url.username || url.password) return "";
       return url.href;
     } catch (err) {
       if (err instanceof TypeError) return "";
       throw err;
     }
   }
-
+  function positionLink(source, block) {
+    if (!source || !/^[\w-]{1,128}$/.test(block || "")) return "";
+    const url = new URL(source);
+    if (!/^\/(docx|wiki)\//.test(url.pathname)) return "";
+    url.hash = block;
+    return url.href;
+  }
+  const openLink = (url, label, className = "") => url
+    ? `<a class="${className}" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : "";
+  const labels = { comment: "评论", reply: "回复", mention: "提及" };
+  const summary = (text) => (text || "").replace(/\s+/g, " ").trim();
   function mergeComments(state, list) {
     for (const thread of list || []) {
       const old = state.threads.get(thread.id);
@@ -48,7 +57,6 @@
       state.threads.set(thread.id, { ...old, ...thread, replies });
     }
   }
-
   function sync(detail) {
     const id = detail.conv.id;
     let state = states.get(id);
@@ -65,6 +73,7 @@
       if (state.result.status && !["ok", "partial"].includes(state.result.status)) {
         state.threads.clear();
         state.thread = "";
+        state.paged = false;
       }
       mergeComments(state, state.result.comments);
       if (!state.paged) state.next = state.result.next || "";
@@ -75,21 +84,23 @@
     }
     return state;
   }
-
   function currentNotice(state) {
     return state.notices.find((m) => m.id === state.notice);
   }
-
   function timeline(rows) {
     return `<ol class="doc-messages" aria-label="评论与回复">${rows.map((m, i) => {
       const author = m.mine ? "你" : m.author || m.sender_name || "文档成员";
       const date = typeof m.at === "number" ? m.at * 1000 : m.at;
+      const label = labels[m.doc_notice?.kind] || (i ? labels.reply : labels.comment);
+      const body = m.parts?.length ? m.parts.map((part) => {
+        const url = webLink(part.url, ["http:", "https:"]);
+        return openLink(url, esc(part.text), "doc-inline-link") || esc(part.text);
+      }).join("") : esc(m.text);
       return `<li class="doc-message${i ? " doc-reply" : ""}"><span class="doc-person" aria-hidden="true">${esc(Array.from(author)[0])}</span>
         <div><div class="doc-message-meta"><b>${esc(author)}</b>${date ? `<time>${esc(collieExt.shortTime(date))}</time>` : ""}
-          <span>${i ? "回复" : "评论"}</span>${m.at_me ? "<strong>@你</strong>" : ""}</div><p>${esc(m.text)}</p></div></li>`;
+          <span>${label}</span>${m.at_me ? "<strong>@你</strong>" : ""}</div><p>${body}</p></div></li>`;
     }).join("")}</ol>`;
   }
-
   function dock(state, thread) {
     const [mode, , , placeholder, hint] = modes.find(([id]) => id === state.mode);
     const draft = state.drafts.get(draftKey(state)) || {};
@@ -117,28 +128,35 @@
     return `<div class="conv-dock" data-mode="${mode}">
       <div class="conv-modes" role="group" aria-label="处理方式">${modes.map(([id, icon, label]) =>
         `<button type="button" class="conv-mode${press(mode === id)}" aria-pressed="${mode === id}" data-doc-mode="${id}">${ico(icon)}${label}</button>`).join("")}</div>
-      <div class="conv-dock-body">${draft.error ? `<p class="doc-status" role="status">${esc(draft.error)}</p>` : ""}${content}</div></div>`;
+      <div class="conv-dock-body">${draft.error ? `<p class="doc-status" role="status">${esc(draft.error)}</p>` : ""}${!thread && mode !== "collie" ? `<p class="doc-status">${hintForNotice(state)}</p>` : content}</div></div>`;
   }
 
+  const hintForNotice = (state) => state.threads.size ? "选择一条评论开始处理" : "完整评论可在飞书查看";
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
-    const source = sourceLink(doc.url), anchor = source && t?.block && sourceLink(doc.url, t.block);
+    const source = webLink(doc.url), anchor = positionLink(source, t?.block);
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
-    const showNotices = state.notices.length > 0;
     const empty = state.linkError || statusText[state.result.status] || (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
-    const chip = (type, key, label, active) => `<button type="button" class="inbox-chip${press(active)}" aria-pressed="${active}" data-doc-${type}="${esc(key)}">${esc(label)}</button>`;
+    const needsAuth = ["oauth_required", "account_mismatch"].includes(state.result.status);
+    const choose = (kind, id, title, text, active) =>
+      `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${esc(text)}</span></button>`;
+    const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表">${ico("chevron-left")}</button>
-        <div class="conv-title"><span class="inbox-ava">${ico("file-text")}</span><div class="conv-title-meta"><div class="conv-title-name">${esc(c.name)}</div>
+        <div class="conv-title"><span class="inbox-ava">${ico("file-text")}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">飞书 · 文档评论</div></div></div>
-        ${source ? `<a class="btn small ghost" href="${esc(anchor || source)}" target="_blank" rel="noopener noreferrer">${ico("external-link")}<span>在飞书查看</span></a>` : ""}
+        ${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}
       </div>
-      ${tabs.length || showNotices || state.threads.size ? `<div class="doc-threadbar">
-        <div class="doc-threads" role="group" aria-label="评论线程">
-          ${tabs.map((thread) => chip("thread", thread.id, thread.title || "文档评论", state.thread === thread.id)).join("")}
-          ${showNotices ? chip("notice", notice?.id || state.notices[0].id, "通知", !t && !!notice) : ""}
+      ${state.threads.size ? `<div class="doc-threadbar">
+        <div class="doc-threads" role="group" aria-label="评论和通知">
+          ${tabs.map((row) => {
+            const count = Math.max(0, (row.replies?.length || 0) - 1);
+            return choose("thread", row.id, `${row.solved ? "已解决 · " : ""}${count}${row.next ? "+" : ""} 条回复`,
+              summary(row.replies?.[0]?.text || row.title) || "文档评论", state.thread === row.id);
+          }).join("")}
+          ${state.notices.length ? choose("notice", notice?.id || state.notices[0].id, `${state.notices.length} 条通知`, "评论、回复和提及", !!notice) : ""}
         </div>
         ${state.threads.size ? `<select class="doc-thread-filter" aria-label="筛选评论" data-native data-doc-filter>
           <option value="all">全部</option><option value="open"${state.filter === "open" ? " selected" : ""}>未解决</option></select>` : ""}
@@ -148,23 +166,29 @@
         ${state.error ? `<p class="doc-status" role="status">${esc(state.error)}</p>` : ""}
         ${t ? `<div class="doc-title"><h2>${esc(t.title || "文档评论")}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? "已解决" : "待处理"}</span>
           ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? "重开" : "解决", !!state.busy, "btn ghost small doc-resolve") : ""}</div>
-          ${t.quote ? `<section class="doc-quote" aria-label="被批注原文"><div class="doc-quote-meta">${ico("quote")}<b>被批注原文</b>
-            ${anchor ? `<a href="${esc(anchor)}" target="_blank" rel="noopener noreferrer">查看原文位置</a>` : "<span>原文位置暂不可用</span>"}
-            </div><blockquote>${esc(t.quote)}</blockquote></section>`
-            : `<div class="muted">${t.whole ? "全文评论" : "当前评论没有可用的选区原文"}</div>`}
+          <section class="doc-quote" aria-label="被批注原文"><div class="doc-quote-meta">${ico("quote")}<b>${t.whole ? "全文评论" : t.quote ? "被批注原文" : "批注原文不可用"}</b>
+            ${anchor ? openLink(anchor, "定位到批注块") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
+            ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
+            ${t.context?.length ? `<div class="doc-excerpts"><b>附近段落</b>${t.context.map((text) => `<p>${esc(text)}</p>`).join("")}</div>`
+              : state.result.can_context && t.block ? button("context", "读取附近段落", !!state.busy, "btn small ghost") : ""}
+          </section>
           ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
-        : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
-          ${doc.can_authorize && ["oauth_required", "account_mismatch"].includes(state.result.status) ? button("authorize", "连接飞书授权", !!state.busy, "btn ghost") : ""}
-          ${notice ? `${state.notices.length > 1 ? `<select aria-label="选择通知" data-native data-doc-notices>${state.notices.map((m) =>
-            `<option value="${esc(m.id)}"${m.id === notice.id ? " selected" : ""}>${esc(m.sender_name || "飞书通知")} · ${esc(m.text?.slice(0, 28))}</option>`).join("")}</select>` : ""}
-            ${timeline([notice])}${n?.comment_id ? button("locate", "查看对应评论", !!state.busy, "btn ghost") : "<p class='muted'>这条通知暂无法定位到具体评论</p>"}
-            ${n?.unread && doc.read_back && !state.synced?.has(n.id) ? button("read", "同步为飞书已读", !!state.busy, "btn ghost") : ""}` : ""}`}
+        : `${needsAuth ? `<section class="doc-auth"><b>在 Collie 查看完整评论和原文</b><p>${esc(doc.can_authorize ? empty : "先在飞书接入中填写文档授权应用的 App ID 和 App Secret。")}</p>
+            ${doc.can_authorize ? button("authorize", "连接飞书文档授权", !!state.busy) :
+              '<a class="btn primary" href="#/auto/hooks/ext/larkx">去接入配置飞书文档授权</a>'}</section>` :
+            empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
+          ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
+            choose("notice", m.id, [m.sender_name, labels[m.doc_notice?.kind]].filter(Boolean).join(" · ") || "飞书通知",
+              summary(m.text) || "查看通知", m.id === notice.id)).join("")}</div>` : ""}
+            ${timeline([notice])}<div class="doc-notice-actions">
+            ${n?.comment_id && ["ok", "partial"].includes(state.result.status) ? button("locate", "查看对应评论", !!state.busy, "btn ghost") : ""}
+            ${n?.unread && doc.read_back && !state.synced?.has(n.id) ? button("read", "同步为飞书已读", !!state.busy, "btn ghost") : ""}
+            </div>` : ""}`}
         ${state.next ? button("list", "加载更早评论", !!state.busy, "btn ghost") : ""}
       </div>
       ${dock(state, t)}
     </article>`;
   }
-
   function mount(card) {
     if (!card || card._releaseDoc) return;
     const state = options(card.dataset.docCard), scroller = card.querySelector(".doc-scroll");
@@ -191,19 +215,19 @@
     }, { root: scroller });
     visible.observe(firstLine);
   }
-
   function release(card) {
     if (!card?._releaseDoc) return;
     card._releaseDoc();
     delete card._releaseDoc;
   }
-
   function replaceCard(previous, next) {
+    const threadList = next.querySelector(".doc-threads");
+    const threadScroll = previous.querySelector(".doc-threads")?.scrollLeft || 0;
     release(previous);
     previous.replaceWith(next);
+    if (threadList) threadList.scrollLeft = threadScroll;
     mount(next);
   }
-
   function redraw(state, focus = "") {
     const previous = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
     if (!previous) return;
@@ -213,7 +237,6 @@
     replaceCard(previous, next);
     if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
   }
-
   function bind(request, reminderUsed, toast) {
     const cardOf = (target) => target.closest(".doc-card");
     const ask = (state, action, params = {}) =>
@@ -266,6 +289,7 @@
           return;
         }
         draft.context = res.context;
+        if (res.context?.length) thread.context = res.context;
         while (draft.waiting) {
           const reply = await request("/api/inbox/draft?id=" + encodeURIComponent(res.id));
           if (reply.status === "done") {
@@ -298,6 +322,10 @@
         location.assign(url.href);
       }
       if (action === "locate") await readThread(state, notice.comment_id);
+      if (action === "context") {
+        const result = await ask(state, "context", { comment });
+        state.threads.get(comment).context = result.context;
+      }
       if (action === "list") {
         const result = await ask(state, "list", { cursor: state.next });
         mergeComments(state, result.comments);
@@ -379,16 +407,14 @@
     });
     document.addEventListener("change", (event) => {
       const control = event.target;
-      if (!control.matches("[data-doc-filter], [data-doc-notices]")) return;
+      if (!control.matches("[data-doc-filter]")) return;
       const card = cardOf(control), state = options(card.dataset.docCard);
-      if (control.matches("[data-doc-filter]")) {
-        state.filter = control.value;
-        if (state.filter === "open" && state.threads.get(state.thread)?.solved) {
-          state.thread = [...state.threads.values()].find((thread) => !thread.solved)?.id || "";
-          state.scroll = 0;
-        }
-      } else selectNotice(state, control.value);
-      redraw(state, control.matches("[data-doc-filter]") ? "[data-doc-filter]" : "[data-doc-notices]");
+      state.filter = control.value;
+      if (state.filter === "open" && state.threads.get(state.thread)?.solved) {
+        state.thread = [...state.threads.values()].find((thread) => !thread.solved)?.id || "";
+        state.scroll = 0;
+      }
+      redraw(state, "[data-doc-filter]");
     });
     document.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-doc-mode], [data-doc-thread], [data-doc-notice], [data-doc-action]");
@@ -397,7 +423,7 @@
       const { docMode, docThread, docNotice, docAction } = button.dataset;
       if (docMode) { state.mode = docMode; redraw(state, '[data-doc-mode][aria-pressed="true"]'); return; }
       if (docThread) { await readThread(state, docThread); redraw(state, '[data-doc-thread][aria-pressed="true"]'); return; }
-      if (docNotice) { selectNotice(state, docNotice); redraw(state, '[data-doc-notice][aria-pressed="true"]'); return; }
+      if (docNotice) { selectNotice(state, docNotice); redraw(state, `${button.closest(".doc-notices") ? ".doc-notices" : ".doc-threads"} [data-doc-notice="${CSS.escape(docNotice)}"]`); return; }
       const key = draftKey(state), draft = state.drafts.get(key) || {};
       const thread = state.threads.get(state.thread);
       state.drafts.set(key, draft);
@@ -438,7 +464,6 @@
       return !!state.thread && !state.linkError;
     };
   }
-
   function prefill(detail, text, reminder) {
     const state = sync(detail);
     if (!state.thread) return false;
@@ -450,7 +475,6 @@
     redraw(state);
     return true;
   }
-
   function patch(previous, next) {
     if (previous?.dataset.docCard !== next?.dataset.docCard || !previous?.dataset.docCard) return false;
     const focused = document.activeElement;

@@ -343,6 +343,45 @@ class WebIdentityTest(unittest.TestCase):
 
 
 class OpenDocsTest(unittest.TestCase):
+    def test_comment_keeps_links_and_uses_the_outer_reply_cursor(self):
+        link = "https://docs.example.test/wiki/reference?view=full"
+        second_link = "http://example.test/docx/reference"
+        identity = {"ids": {"reader"}, "name": "示例账号"}
+
+        def reply(reply_id, at, elements):
+            return {"reply_id": reply_id, "create_time": at, "content": {"elements": elements}}
+
+        item = {"comment_id": "thread", "has_more": True, "page_token": "reply-page",
+                "reply_list": {"replies": [
+                    reply("second", 20, [{"type": "text_run", "text_run": {"text": "收到"}}]),
+                    reply("root", 10, [
+                        {"type": "text_run", "text_run": {"text": "参见\n"}},
+                        {"type": "docs_link", "docs_link": {"url": link, "title": "参考文档"}},
+                        {"type": "text_run", "text_run": {"text": " 或 "}},
+                        {"type": "docs_link", "docs_link": {"url": second_link}},
+                        {"type": "docs_link", "docs_link": {"url": "javascript:alert(1)", "text": "失效链接"}},
+                        {"type": "person", "person": {"user_id": "reader", "name": "读者"}},
+                    ]),
+                ]}}
+        thread = doc_comments._comment(item, TOKEN, identity)
+        self.assertEqual(thread["next"], "reply-page")
+        self.assertEqual([row["id"] for row in thread["replies"]], ["root", "second"])
+        root = thread["replies"][0]
+        self.assertTrue(root["at_me"])
+        self.assertEqual(root["text"], f"参见\n参考文档 或 {second_link}失效链接@读者")
+        self.assertEqual(root["parts"], [{"text": "参见\n"}, {"text": "参考文档", "url": link},
+                                        {"text": " 或 "}, {"text": second_link, "url": second_link},
+                                        {"text": "失效链接"}, {"text": "@读者"}])
+
+    def test_missing_user_token_reports_oauth_required_before_any_request(self):
+        def unexpected_request(*args, **kwargs):
+            self.fail("no request should be issued without a user token")
+
+        docs = doc_comments.OpenDocs("feishu", "", unexpected_request)
+        with self.assertRaises(peer.Error) as error:
+            docs.identity("", set())
+        self.assertEqual(error.exception.code, "oauth_required")
+
     def test_uses_user_scope_and_only_the_verified_anchor_and_neighbors(self):
         requests = []
         path = f"/open-apis/docx/v1/documents/{TOKEN}/blocks/"

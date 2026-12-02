@@ -2,10 +2,13 @@
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import urlsplit
 
 import peer
 
 MAX_CONTEXT = 1200
+MAX_REPLY_TEXT = 4000
+MAX_LINK_URL = 2048
 ID = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 VIEWS = ((False, False), (False, True), (True, False), (True, True))
 PERMISSION_CODES = {99991663, 99991668, 1061004, 1061073}
@@ -19,16 +22,46 @@ def _bool(value):
     return "true" if value else "false"
 
 
+def _web_url(value):
+    if not isinstance(value, str) or len(value) > MAX_LINK_URL:
+        return ""
+    try:
+        url = urlsplit(value)
+        if url.scheme in ("https", "http") and url.hostname and url.username is None:
+            return value
+    except ValueError:
+        return ""
+    return ""
+
+
 def _text(elements):
-    bits = []
+    parts = []
+    remaining = MAX_REPLY_TEXT
     for part in elements or ():
-        if part.get("type") == "text_run":
-            bits.append((part.get("text_run") or {}).get("text") or "")
-        elif part.get("type") == "person":
-            bits.append("@" + ((part.get("person") or {}).get("name") or "成员"))
-        elif part.get("type") in ("image", "docs_link"):
-            bits.append("[图片]" if part["type"] == "image" else "[文档链接]")
-    return "".join(bits)[:4000]
+        url = ""
+        kind = part.get("type")
+        if kind == "text_run":
+            text = (part.get("text_run") or {}).get("text") or ""
+        elif kind == "person":
+            text = "@" + ((part.get("person") or {}).get("name") or "成员")
+        elif kind == "image":
+            text = "[图片]"
+        elif kind == "docs_link":
+            link = part.get("docs_link") or {}
+            url = _web_url(link.get("url"))
+            text = link.get("title") or link.get("text") or url or "文档链接不可用"
+        else:
+            continue
+        if not text:
+            continue
+        segment = {"text": text[:remaining]}
+        if url:
+            segment["url"] = url
+        parts.append(segment)
+        remaining -= len(segment["text"])
+        if not remaining:
+            break
+    return "".join(part["text"] for part in parts), parts if any("url" in part for part in parts) else []
 
 
 def _block_text(elements):
@@ -48,9 +81,10 @@ def _reply(item, identity):
     elements = (item.get("content") or {}).get("elements") or []
     at_me = any(element.get("type") == "person" and (element.get("person") or {}).get("user_id") in identity["ids"]
                 for element in elements)
+    text, parts = _text(elements)
     return {"id": str(item.get("reply_id") or ""), "author": item.get("user_name") or (
                 identity["name"] if user and user in identity["ids"] else "文档成员"),
-            "text": _text(elements), "at_me": at_me,
+            "text": text, "parts": parts, "at_me": at_me,
             "at": int(item.get("create_time") or 0),
             "mine": bool(user and user in identity["ids"])}
 
@@ -71,13 +105,14 @@ def _block_id(item, token):
 def _comment(item, token, identity):
     inner = item.get("reply_list") or {}
     replies = [_reply(row, identity) for row in inner.get("replies") or inner.get("items") or []]
-    replies = [item for item in replies if item["id"]]
+    replies = sorted((reply for reply in replies if reply["id"]), key=lambda reply: reply["at"])
     quote = item.get("quote") or ""
     title = " ".join(quote.split()) or (" ".join(replies[0]["text"].split()) if replies else "文档评论")
     return {"id": str(item["comment_id"]), "title": title[:32], "quote": quote[:4000],
             "block": _block_id(item, token), "whole": bool(item.get("is_whole")),
             "solved": bool(item.get("is_solved")), "replies": replies,
-            "next": inner.get("page_token", "") if inner.get("has_more") else ""}
+            "next": (item.get("page_token") or inner.get("page_token") or "")
+            if item.get("has_more", inner.get("has_more")) else ""}
 
 
 class OpenDocs:
