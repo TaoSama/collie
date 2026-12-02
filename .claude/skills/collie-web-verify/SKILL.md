@@ -10,7 +10,7 @@ description: |
 
 线上是人每天在用的环境，验收要做到两点：结论有截图为证，测完不留痕迹，也不碰人的东西。
 
-主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `collie-deploy` 技能的变量 `URL`、`HUB_ITEM`、`HUB_ADDR`。命令用 bash 跑。
+主机、域名、1Password 条目写在仓库根目录的 `CLAUDE.local.md`（不提交），沿用 `collie-deploy` 技能的变量 `URL`、`HUB_VAULT`、`HUB_ITEM`、`HUB_HOST`、`HUB_PORT`、`HUB_USER`、`HUB_ADDR`。命令用 bash 跑。
 
 ## 1. 连上 hub
 
