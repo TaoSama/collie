@@ -284,9 +284,11 @@ test("workbench keeps mobile navigation, the grouped search and the add-module s
 });
 
 test("workbench separates domain overview from module settings and keeps all configured modules", async () => {
-  const listeners = new Map();
+  const listeners = new Map(), writes = new Map();
   const makeEl = (id = "") => ({
-    id, innerHTML: "", textContent: "", hidden: false, open: false, disabled: false,
+    id, html: "", textContent: "", hidden: false, open: false, disabled: false,
+    get innerHTML() { return this.html; },
+    set innerHTML(value) { this.html = value; writes.set(id, (writes.get(id) || 0) + 1); },
     classList: { toggle() {} },
     addEventListener(type, listener) { if (id) listeners.set(`${id}:${type}`, listener); },
     removeEventListener() {},
@@ -322,6 +324,13 @@ test("workbench separates domain overview from module settings and keeps all con
   for (const file of ["workbench-views.js", "workbench-shell.js", "workbench-triage.js", "workbench-today-data.js", "workbench-today-status.js", "workbench-today.js", "workbench-text.js", "workbench-readouts.js", "workbench-tools.js", "workbench-add.js", "workbench.js"]) {
     vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), mctx);
   }
+  let snapshots = 0, titles = 0;
+  const formatTitle = mctx.window.collieWorkbenchText.title;
+  mctx.window.collieWorkbenchText.title = (...args) => { titles++; return formatTitle(...args); };
+  const stamp = new Date().toISOString();
+  const alerts = Array.from({ length: 200 }, (_, i) => ({
+    id: "alert-" + i, role: "event", tone: "error", text: "示例告警", at: stamp,
+  }));
   let needsReview = 3, refreshes = 0, progressRequests = 0, summaryRequests = 0;
   const progressDetail = "已完成第一批核对";
   let pendingProgress, progressSignal;
@@ -348,11 +357,16 @@ test("workbench separates domain overview from module settings and keeps all con
       };
     },
     toast() {}, esc: (s) => String(s ?? ""), ask: async () => false, openLink() {},
-    agenda: (progress) => ({
-      inbox: { convs },
-      pending: [{ id: "decision", title: "待核对事项", at: new Date().toISOString() }],
-      activity: [{ title: "核对任务", detail: progress?.job?.last_report || "等待进展", href: "#/p/pane" }],
-    }),
+    agenda: (progress) => {
+      snapshots++;
+      return {
+        inbox: { convs },
+        entries: alerts,
+        pending: [{ id: "decision", summary: "待核对事项", at: stamp }],
+        activity: [{ title: "核对任务", detail: progress?.job?.last_report || "等待进展", href: "#/p/pane" }],
+      };
+    },
+    inbox: () => ({ convs }),
     inboxCount: () => needsReview,
     messageMeta: () => "飞书 + 微信扩展 · test-node",
     refreshMessages: async () => { refreshes++; },
@@ -376,6 +390,15 @@ test("workbench separates domain overview from module settings and keeps all con
   assert.ok(today.includes(progressDetail));
   assert.match(today, /首页模块摘要/);
   const homeSummaries = summaryRequests;
+  const shellNodes = ["wb-name", "wb-nav", "wb-side-foot", "wb-tabs", "wb-acts"];
+  const before = shellNodes.map((id) => writes.get(id));
+  const beforeBody = writes.get("wb-main");
+  snapshots = titles = 0;
+  await wb.open("");
+  assert.equal(snapshots, 1);
+  assert.equal(titles, 201);
+  assert.deepEqual(shellNodes.map((id) => writes.get(id)), before);
+  assert.equal(writes.get("wb-main"), beforeBody);
 
   let finishProgress;
   pendingProgress = new Promise((resolve) => { finishProgress = resolve; });
@@ -403,8 +426,10 @@ test("workbench separates domain overview from module settings and keeps all con
   click("[data-wb-refresh-messages]", { hasAttribute: () => false });
   assert.equal(refreshes, 1);
   needsReview = 4;
+  snapshots = 0;
   wb.refreshInboxCount();
-  assert.deepEqual(inboxBadges.map(({ textContent, hidden }) => [textContent, hidden]), [[2, false], [2, false]]);
+  assert.equal(snapshots, 0);
+  assert.deepEqual(inboxBadges.map(({ textContent, hidden }) => [textContent, hidden]), [["2", false], ["2", false]]);
   assert.deepEqual(messageBadges.map(({ textContent }) => textContent), ["4", "4 待回"]);
   convs = [];
   wb.refreshInboxCount();

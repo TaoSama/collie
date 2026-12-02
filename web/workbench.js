@@ -104,6 +104,8 @@
     const readouts = window.collieWorkbenchReadouts.mount({
       api, snapshot: rawSnapshot, load: app.load, isToday: onAgenda, onChange: () => { if (cfg) render(); },
     });
+    const agendaInputs = () => ({ ...(app.agendaInputs || rawSnapshot)(), triageReview: review.state() });
+    const inboxUnread = () => readouts.inboxUnread(app.inbox ? app.inbox() : rawSnapshot().inbox);
     const snapshot = () => {
       const state = { ...rawSnapshot(readouts.workerProgress()), triageReview: review.state() };
       return { ...state, ...readouts.project(cfg, state) };
@@ -115,17 +117,17 @@
     });
     const review = window.collieWorkbenchTools.mount({
       api, $, esc, ico, toast, ask, busy, share: SHARE, viewport: app.narrowViewport,
-      storage: app.review, item: (id) => agenda.item(id),
+      storage: app.review, item: (id) => agenda.prepare(agendaInputs(), false).items.pending.get(id),
       module: () => mod(cur), readable, route: () => cur, active: (id) => id === detailID(), goHome, refresh: refreshAgenda,
       read: (id, signal) => api(`/api/super/wb/read/${encodeURIComponent(id)}?human=1`, { signal }),
       send: (m, text) => api("/api/super/say", { body: { text: `来自工作台「${m.title}」的数据：\n\n${text}` } }),
       confirm: views.confirm,
     });
-    function updateShell(m) {
+    function updateShell(m, todayCount, unread, messageCount = app.inboxCount()) {
       review.syncPage(readable(m) ? m : null);
       $("#v-wb").classList.toggle("wb-triage-open", !!detailID());
-      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount: agenda.pendingCount(),
-        inboxUnread: snapshot().inbox.unread, messageCount: app.inboxCount(),
+      layout.update(cfg, cur, m, { agenda: onAgenda(), todayCount,
+        inboxUnread: unread, messageCount,
         messageMeta: cur === messagesPage ? app.messageMeta() : "" });
     }
     // A module kept by the hub opens through a ticket (workbench_proxy.go):
@@ -150,20 +152,23 @@
 
     function render(prefetched = null) {
       const page = pages[cur], m = mod(cur);
-      if (!onAgenda() && !page && (!m || m.kind === "link")) { goHome(true); return; }
-      updateShell(m);
+      const today = onAgenda();
+      if (!today && !page && (!m || m.kind === "link")) { goHome(true); return; }
+      const overview = cur === "_/modules" || cur === "_/overview";
+      const data = today || overview ? snapshot() : null;
+      const prepared = agenda.prepare(data || agendaInputs(), today);
+      const messageCount = app.inboxCount();
+      updateShell(m, prepared.items.active, data ? data.inbox.unread : inboxUnread(), messageCount);
       const main = $("#wb-main");
       if (cur === messagesPage) {
         if (main._key !== cur) { unmountView(); main.replaceChildren(); main._key = cur; }
         return;
       }
-      if (onAgenda()) {
+      if (today) {
         if (main._key !== "agenda") { unmountView(); main._key = "agenda"; main.scrollTop = 0; }
-        agenda.show(main, cfg, detailID(), cur === completedTasksPage);
+        agenda.show(main, cfg, detailID(), cur === completedTasksPage, prepared);
         return;
       }
-      const data = m ? null : snapshot();
-      const overview = cur === "_/modules" || cur === "_/overview";
       const key = m ? JSON.stringify(m) : JSON.stringify([cur, cfg, overview && data?.metrics, overview && data?.moduleMetrics, overview && data?.collie]);
       if (main._key === key) return;
       const keepScroll = main._wbPage === cur;
@@ -174,7 +179,7 @@
       if (m?.kind === "extension") {
         views.showExtension(m, main, prefetched);
       } else {
-        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...data, messageCount: app.inboxCount() });
+        main.innerHTML = m ? pageHTML(m) : layout.pageHTML(cfg, cur, { ...data, messageCount });
         if (m?.embed === "iframe") frame = views.mountFrame(main, m, enterURL);
       }
     }
@@ -189,15 +194,17 @@
       if (switcher.open) switcher.close();
       add.close();
       review.closeSnooze();
+      const previous = cur;
       cur = id || "";
       const mine = ++seq;
       coldView?.controller.abort();
       coldView = null;
       let prefetched;
-      if (cfg && (onAgenda() || pages[cur] || mod(cur))) render();
+      const renderedConfig = cfg && (onAgenda() || pages[cur] || mod(cur)) ? JSON.stringify(cfg) : null;
+      if (renderedConfig !== null) render();
       else {
         unmountView();
-        updateShell(null);
+        updateShell(null, agenda.prepare(agendaInputs(), false).items.active, inboxUnread());
         $("#wb-main")._key = "";
         $("#wb-main").innerHTML = '<p class="panel-intro">正在加载工作台…</p>';
         // Extension routes carry a distinct ID, so the view can load while
@@ -212,7 +219,7 @@
           else readouts.close();
           const use = prefetched && mod(cur)?.kind === "extension";
           if (!use) prefetched?.controller.abort();
-          render(use ? prefetched : null);
+          if (previous !== cur || renderedConfig !== JSON.stringify(next)) render(use ? prefetched : null);
         }
       } catch (err) {
         prefetched?.controller.abort();
@@ -509,12 +516,14 @@
       views.clearCache();
     }
     function refreshAgenda() {
-      layout.updateTodayCount(agenda.pendingCount());
-      if (onAgenda()) agenda.refresh();
-      else if (cfg && (cur === "_/modules" || cur === "_/overview")) render();
+      if (cfg && (cur === "_/modules" || cur === "_/overview")) { render(); return; }
+      const today = onAgenda();
+      const prepared = agenda.prepare(today ? snapshot() : agendaInputs(), today);
+      layout.updateTodayCount(prepared.items.active);
+      if (today) agenda.refresh(prepared);
     }
     function refreshInboxCount() {
-      layout.updateInboxCounts(snapshot().inbox.unread, app.inboxCount());
+      layout.updateInboxCounts(inboxUnread(), app.inboxCount());
       if (cur === messagesPage) layout.updateMessagesMeta(app.messageMeta());
       else if (onAgenda()) agenda.refresh();
     }

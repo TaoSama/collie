@@ -23,7 +23,7 @@
     };
   }
 
-  function agendaItems(snapshot, timers, now = new Date()) {
+  function agendaItems(snapshot, timers, now = new Date(), timeline = true) {
     const entries = new Map(snapshot.entries.filter((entry) => !entry.removed).map((entry) => [entry.id, entry]));
     const workers = new Map(snapshot.workers.filter((worker) => !worker.ended).map((worker) => [worker.name, worker]));
     const pending = new Map(snapshot.pending.map((item) => [item.id, decisionItem(item, entries.get(item.id))]));
@@ -35,13 +35,15 @@
         const current = !terminalPanes.has(entry.ask.pane);
         terminalPanes.add(entry.ask.pane);
         if (entry.ask.done?.at) {
-          rows.push({
+          if (timeline) rows.push({
             at: entry.ask.done.at, title: titleLine(entry.text), source: "会话确认", kind: "done",
             href: "#/d/" + encodeURIComponent(entry.id),
           });
         } else if (current && workers.get(entry.ref)?.status === "blocked" && !pending.has(entry.id)) {
           pending.set(entry.id, decisionItem(entry, entry));
         }
+      } else if (!timeline) {
+        continue;
       } else if (entry.role === "user" && entry.re?.entry && !pending.has(entry.re.entry)) {
         const original = entries.get(entry.re.entry);
         if ((original?.options?.length || original?.check) && !handled.has(original.id)) {
@@ -55,7 +57,7 @@
         rows.push({ at: entry.at, title: titleLine(entry.text), source: compact(entry.ref, 28) || "Collie · 事件", kind: "alert", href: "#/collie?entry=" + encodeURIComponent(entry.id), suggestion: "从对话查看异常记录", action: "查看" });
       }
     }
-    for (const timer of timers) {
+    for (const timer of timeline ? timers : []) {
       const base = { title: titleLine(timer.text), href: "#/auto", attrs: ' data-wb-link="auto:timers"' };
       if (timer.last_run) rows.push({ ...base, at: timer.last_run, source: "定时 · 已触发", kind: "done" });
       if (timer.enabled && timer.next_run) {
@@ -68,18 +70,19 @@
       const review = snapshot.triageReview?.[item.id];
       if (review?.state === "done" && Number.isFinite(review.at) && review.at > 0) {
         item.review = review;
-        rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
+        if (timeline) rows.push({ id: item.id, title: item.title, at: review.at, kind: "done", source: item.source + " · 已整理", href: itemPath(item.id) });
       } else if (review?.state === "snoozed" && Number.isFinite(review.at) && review.at > 0) {
         const later = review.at > now.getTime();
         if (later) item.review = review;
         else active++;
-        rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? "稍后" : item.tag,
+        if (timeline) rows.push({ ...item, at: review.at, kind: later ? "snoozed" : "need", tag: later ? "稍后" : item.tag,
           href: itemPath(item.id), actionHref: item.href, action: "打开" });
       } else {
         active++;
-        rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: "打开" });
+        if (timeline) rows.push({ ...item, href: itemPath(item.id), actionHref: item.href, action: "打开" });
       }
     }
+    if (!timeline) return { ordered: [], pending, active };
     const ordered = rows.map((row) => ({ ...row, date: new Date(row.at) }))
       .filter((row) => row.title && Number.isFinite(row.date.getTime()))
       .sort((a, b) => a.date - b.date);

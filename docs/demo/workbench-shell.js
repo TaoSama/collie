@@ -262,7 +262,16 @@
           ${mobileMenu("更多", routeLink(overviewPath, "概览", "layout-dashboard", false) + routeLink(settingsPath, "设置", "settings-2", false))}` : ""}`;
     }
 
+    let shellKey;
     function update(cfg, cur, m, options = {}) {
+      const key = JSON.stringify([cfg, cur, options.agenda]);
+      if (key === shellKey) {
+        updateTodayCount(options.todayCount);
+        updateInboxCounts(options.inboxUnread, options.messageCount);
+        if (cur === messagesPage) updateMessagesMeta(options.messageMeta || "");
+        return;
+      }
+      shellKey = key;
       const view = $("#v-wb");
       view.classList.toggle("wb-agenda-open", !!options.agenda);
       view.classList.toggle("wb-messages-open", cur === messagesPage);
@@ -281,20 +290,31 @@
 
     function updateTodayCount(total) {
       const badge = $("#wb-nav [data-wb-today-count]");
-      if (badge) { badge.textContent = total || ""; badge.hidden = !total; }
+      if (badge) setCount(badge, total);
+    }
+
+    function setCount(badge, total) {
+      const text = total ? String(total) : "";
+      if (badge.textContent !== text) badge.textContent = text;
+      if (badge.hidden !== !total) badge.hidden = !total;
     }
 
     function updateInboxCounts(unread, need) {
       for (const badge of document.querySelectorAll("#v-wb [data-wb-inbox-count]")) {
-        badge.textContent = unread || "";
-        badge.hidden = !unread;
+        setCount(badge, unread);
       }
       for (const badge of document.querySelectorAll("#v-wb [data-wb-message-count]")) {
-        badge.textContent = messageCountText(need, badge.hasAttribute("data-wb-count-label"));
+        const text = messageCountText(need, badge.hasAttribute("data-wb-count-label"));
+        if (badge.textContent !== text) badge.textContent = text;
       }
     }
 
-    return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta: (text) => { $("#wb-meta").textContent = text; }, pickerHTML, pageHTML };
+    function updateMessagesMeta(text) {
+      const meta = $("#wb-meta");
+      if (meta.textContent !== text) meta.textContent = text;
+    }
+
+    return { update, updateTodayCount, updateInboxCounts, updateMessagesMeta, pickerHTML, pageHTML };
   }
 
   window.collieWorkbenchShell = { inboxPath, messagesPage, messagesPath, completedTasksPage, completedTasksPath, pages, shell };

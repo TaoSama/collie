@@ -20,10 +20,11 @@
     let futureOpen = false, request = null, timerState = "loading", timers = [], lastHTML = "", clock = null;
     let files = [], filesRequest = null, filesState = "loading";
     let completionsFirst = false;
-    const safeSnapshot = () => {
-      const state = snapshot() || {};
-      return { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
-    };
+    function prepare(state = snapshot() || {}, timeline = true) {
+      state = { ...state, pending: state.pending || [], entries: state.entries || [], workers: state.workers || [] };
+      const now = new Date();
+      return { state, now, items: agendaItems(state, state.timers || timers, now, timeline) };
+    }
 
     function daysHTML(className) {
       return `<nav class="${className}" aria-label="选择日期">${["昨天", "今天", "明天"].map((label, i) =>
@@ -194,8 +195,7 @@
       </section>`;
     }
 
-    function content(now, state) {
-      const { ordered, pending, active } = agendaItems(state, state.timers || timers, now);
+    function content({ now, state, items: { ordered, pending, active } }) {
       const start = dayStart(now, day), end = dayStart(now, day + 1);
       const rows = ordered.filter((row) => row.date >= start && row.date < end);
       const future = day === 0 ? ordered.filter((row) => row.date >= end && row.date < dayStart(now, 8)) : [];
@@ -274,9 +274,9 @@
       return () => [...target.querySelectorAll(`${selector} a[href]`)].filter((link) => link.getAttribute("href") === href)[index];
     }
 
-    function paint({ resetDay = false, focusDetail = false, focusTasks = false } = {}) {
+    function paint({ resetDay = false, focusDetail = false, focusTasks = false, prepared } = {}) {
       if (!target) return;
-      const html = content(new Date(), safeSnapshot());
+      const html = content(prepared || prepare());
       if (html === lastHTML) return;
       const offsets = scrollState();
       const focused = preserveFocus();
@@ -376,7 +376,7 @@
       paint();
     }
 
-    function show(main, config, detailID = "", focusCompleted = false) {
+    function show(main, config, detailID = "", focusCompleted = false, prepared) {
       if (target && target !== main) hide();
       const newTarget = !target;
       if (newTarget) {
@@ -397,7 +397,7 @@
       if (focusTasks) day = 0;
       cfg = config;
       detail = detailID;
-      paint({ focusDetail, focusTasks });
+      paint({ focusDetail, focusTasks, prepared });
       if (completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       if (newTarget) {
         loadTimers();
@@ -428,12 +428,10 @@
     }
 
     return {
-      show, hide, refresh() {
-        paint();
+      show, hide, prepare, refresh(prepared) {
+        paint({ prepared });
         if (target && completionsFirst && day === 0 && !detail) loadCompletedTasks?.();
       },
-      pendingCount: () => agendaItems(safeSnapshot(), []).active,
-      item: (id) => agendaItems(safeSnapshot(), []).pending.get(id),
     };
   }
 

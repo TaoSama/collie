@@ -41,12 +41,14 @@
     let active = null, loadedUnread, loadedTimers, config, poll;
     let home = false, moduleSummaries = {}, workerProgress = {};
 
+    const inboxUnread = (inbox) => unreadCount(inbox) ?? inbox?.unread ?? loadedUnread;
+
     function project(cfg, state = snapshot?.() || {}) {
       const now = Date.now();
       const [from, end] = dayBounds(now);
       const onDay = (at) => { const ms = Date.parse(at); return ms >= from && ms < end; };
       const timers = Array.isArray(state.timers) ? state.timers : loadedTimers;
-      const unread = unreadCount(state.inbox) ?? state.inbox?.unread ?? loadedUnread;
+      const unread = inboxUnread(state.inbox);
       const fetchedMachines = state.machines?.filter((machine) => typeof machine.online === "boolean");
       const online = fetchedMachines?.filter((machine) => machine.online).length;
       const pending = state.pending?.filter((p) => {
@@ -191,7 +193,7 @@
       workerProgress = {};
     }
 
-    return { open, close, project, workerProgress: () => workerProgress };
+    return { open, close, project, inboxUnread, workerProgress: () => workerProgress };
   }
 
   window.collieWorkbenchReadouts = { mount };

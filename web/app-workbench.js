@@ -88,8 +88,12 @@ collieApp.register(function* (shared) {
     });
   }
 
+  const workbenchAgendaInputs = () => ({
+    pending: (0, shared.activePending)(), entries: shared.sup.entries, workers: shared.sup.workers,
+  });
+
   function workbenchAgenda(workerProgress) {
-    const snapshot = { pending: (0, shared.activePending)(), entries: shared.sup.entries, router: shared.sup.router, workers: shared.sup.workers,
+    const snapshot = { ...workbenchAgendaInputs(), router: shared.sup.router,
       machines: shared.localState.machines, inbox: shared.autoData.inbox };
     if (shared.view !== "wb" || (shared.current && shared.current !== window.collieWorkbenchShell.completedTasksPage && !shared.current.startsWith("_/item/"))) return snapshot;
     return {
@@ -106,6 +110,7 @@ collieApp.register(function* (shared) {
     api:shared.api, toast:shared.toast, esc:shared.esc, ask:shared.ask, busy:shared.busy, goHome: shared.goWbHome, agenda: workbenchAgenda, openTaskFile:shared.openTaskFile,
     completedTasks: () => shared.sup.workbench === true ? shared.taskCompletions.snapshot() || {} : null,
     loadCompletedTasks: () => { if (shared.taskAuthenticated && shared.sup.workbench === true) shared.taskCompletions.refresh(); },
+    agendaInputs: workbenchAgendaInputs, inbox: () => shared.autoData.inbox,
     inboxCount: () => shared.wbMessages.countNeed(shared.inboxList.present(shared.autoData.inbox)),
     messageMeta: () => shared.wbMessages.meta(shared.autoData.inbox),
     refreshMessages: () => (0, shared.loadAuto)(),
