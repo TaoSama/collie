@@ -132,7 +132,10 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if t != nil && t.Source == larkSource && t.LarkRequest != nil {
+	if t == nil {
+		return false, nil
+	}
+	if t.Source == larkSource && t.LarkRequest != nil {
 		_, ok := sp.larkDeliveryLocked(t)
 		return ok, nil
 	}

@@ -484,7 +484,9 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "请用 --re 指定这条回复对应的事件编号"})
 			return
 		}
-		sent, err := s.ext.sendOutFiles(body.Thread, body.Text, kind, s.sup.routerReplyRunInfo(r.Context()), ref, body.Files)
+		sent, err := s.ext.sendOutMessage(body.Thread, body.Text, kind, runInfo{}, ref, body.Files, func() runInfo {
+			return s.sup.routerReplyRunInfo(r.Context())
+		})
 		if err != nil {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return

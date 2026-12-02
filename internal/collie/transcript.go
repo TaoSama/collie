@@ -29,6 +29,8 @@ type transcript struct {
 	partial        bool       // offset may be mid-line: skip to the next line first
 	began          int64      // where reading started (0: the top of the log)
 	lineAt         int64      // where the line being parsed starts
+	replyTrigger   string     // request in the latest non-compaction user message
+	turnReply      *Message   // last assistant message for replyTrigger, independent of the page
 	asked          time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
 	wbTurn         bool       // a private Workbench turn or leading rows without a user boundary
@@ -283,6 +285,20 @@ func (t *transcript) add(m *Message) {
 		t.wbTurn = isWBAskPrompt(m.Text)
 		t.wbBoundary = true
 		t.wbSeen = t.wbSeen || t.wbTurn
+		t.replyTrigger, t.turnReply = "", nil
+		if !t.wbTurn {
+			const marker = "[collie] 1 new event\n\n#"
+			header, found := strings.CutPrefix(m.Text, marker)
+			if !found {
+				_, header, found = strings.Cut(m.Text, "\n"+marker)
+			}
+			if found {
+				line, _, _ := strings.Cut(header, "\n")
+				if id, _, matched := strings.Cut(line, " · "); matched {
+					t.replyTrigger = strings.Clone(id)
+				}
+			}
+		}
 	}
 	if m.compact && !t.wbBoundary && !t.ordinary {
 		t.wbTurn = true
@@ -290,6 +306,16 @@ func (t *transcript) add(m *Message) {
 	m.at = t.lineAt
 	m.wbHidden = t.wbTurn || m.compact && (t.wbSeen || !t.ordinary)
 	t.msgs = append(t.msgs, m)
+	if t.replyTrigger != "" && !m.wbHidden && !m.compact && m.Kind == "assistant" && m.Text != "" {
+		t.turnReply = m
+	}
+}
+
+func (t *transcript) replyForTrigger(trigger string) string {
+	if trigger != "" && t.replyTrigger == trigger && t.turnReply != nil {
+		return t.turnReply.Text
+	}
+	return ""
 }
 
 func (t *transcript) publicMessages() []*Message {

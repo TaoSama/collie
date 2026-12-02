@@ -454,6 +454,7 @@ func TestEnsureRouterNameTakenByLiveRouter(t *testing.T) {
 func TestEnsureRouterTakesSpareName(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
+	sp.st.Settings.RouterModel, sp.st.Settings.RouterEffort = "test-model", "medium"
 	other := f.add("w1", "mine", routerName, "claude", "/work/elsewhere")
 	f.add("w2", "collie-2", "collie-2", "codex", "/work/task")
 	f.hidden = 2
@@ -469,6 +470,9 @@ func TestEnsureRouterTakesSpareName(t *testing.T) {
 	}
 	if pane == "" || f.panes[pane].cwd != sp.routerCwd("") {
 		t.Fatalf("no Router named collie-3 in the Router's folder: %+v", f.panes)
+	}
+	if run, ok := sp.s.herdr.Run(pane); !ok || *run != [2]string{"test-model", "medium"} {
+		t.Fatalf("spare Router pane has no launch settings: %v", run)
 	}
 	if got := sp.routerAgent(); got != "collie-3" {
 		t.Errorf("routerAgent() = %q, want collie-3", got)

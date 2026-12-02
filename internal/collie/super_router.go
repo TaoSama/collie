@@ -92,9 +92,12 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 				pane, ws, err = sp.s.startAgentAs(lctx, machine, kinds[kind], routerName, sp.routerCwd(machine), routerLabel, alias, args)
 				switch {
 				case nameTaken(err) && pane != "":
-					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], args)
+					name, kept, err = sp.settleNameTaken(lctx, machine, pane, ws, kinds[kind], alias, args)
 				case pane != "":
 					name = routerName
+				}
+				var he *HerdrError
+				if !kept && pane != "" && (err == nil || errors.As(err, &he) && he.Code == "agent_not_ready") {
 					sp.s.herdr.RememberRun(pane, aliasModel(alias, model), effort)
 				}
 			}

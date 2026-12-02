@@ -1,6 +1,8 @@
 package collie
 
 import (
+	"database/sql"
+	"encoding/binary"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -74,8 +76,13 @@ func TestLastTurnReplyRequiresPromptAndReturnsFinalText(t *testing.T) {
 		{name: "other prompt", msgs: []*Message{request, final, {Kind: "user", Text: "manual"}, old}},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := lastTurnReply(tt.msgs, "t2"); got != tt.want {
-				t.Fatalf("lastTurnReply = %q, want %q", got, tt.want)
+			tr := newTranscript("", "codex")
+			for _, msg := range tt.msgs {
+				copy := *msg
+				tr.add(&copy)
+			}
+			if got := tr.replyForTrigger("t2"); got != tt.want {
+				t.Fatalf("replyForTrigger = %q, want %q", got, tt.want)
 			}
 		})
 	}
@@ -108,6 +115,9 @@ func TestQueuedLarkxReplyChecksOriginalPublicAccess(t *testing.T) {
 	if err != nil || request == nil {
 		t.Fatalf("submit request: %+v %v", request, err)
 	}
+	if allowed, err := f.h.larkxReplyAllowed(&OutboxItem{Trigger: "missing-request"}); err != nil || allowed {
+		t.Fatalf("missing anchor: allowed=%t err=%v", allowed, err)
+	}
 	run := f.h.run(larkxID)
 	f.h.mu.Lock()
 	delete(f.h.runs, larkxID) // leave the send pending until access changes
@@ -127,5 +137,154 @@ func TestQueuedLarkxReplyChecksOriginalPublicAccess(t *testing.T) {
 	case sent := <-f.sends:
 		t.Fatalf("revoked reply reached connector: %+v", sent)
 	default:
+	}
+}
+
+func TestFeishuLongTurnReplyFromTranscript(t *testing.T) {
+	s, terminal, pane := chatServer(t, 0, "codex")
+	s.home = t.TempDir()
+	t.Setenv("CODEX_HOME", s.home)
+	const prompt = `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"text":"[collie] 1 new event\n\n#t2 · ext:larkx · 10:00\n  question"}]}}`
+	const result = `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"final answer"}]}}`
+	var rollout strings.Builder
+	rollout.WriteString(prompt + "\n")
+	for i := 0; i < 2*maxMessages+1; i++ {
+		fmt.Fprintf(&rollout, `{"type":"response_item","payload":{"type":"function_call","name":"read","call_id":"call-%d","arguments":"{}"}}`+"\n", i)
+	}
+	rollout.WriteString(result + "\n")
+	writeFiles(t, s.home, map[string]string{"sessions/2026/12/02/rollout-fixture-long-turn.jsonl": rollout.String()})
+
+	w := &Worker{Name: "test-worker", PaneID: pane, Session: "long-turn"}
+	sp := &Super{s: s, transcripts: map[string]*transcript{}}
+	if got := sp.lastReply(t.Context(), w, 0, false, "t2"); got != "final answer" {
+		t.Fatalf("local long reply = %q", got)
+	}
+	hub, machine := remoteNode(t, terminal, s.NodeRoutes(), true)
+	remote := &Super{s: &Server{herdr: hub}}
+	w.PaneID = join(pane, machine.ID)
+	if got := remote.lastReply(t.Context(), w, 0, false, "t2"); got != "final answer" {
+		t.Fatalf("remote long reply = %q", got)
+	}
+}
+
+func TestFeishuReplyOnMixedNodeVersions(t *testing.T) {
+	for _, tc := range []struct{ name, response, want string }{
+		{"legacy node", `{"text":"answer"}`, "answer"},
+		{"matching trigger", `{"text":"answer","trigger":"t2"}`, "answer"},
+		{"wrong trigger", `{"text":"answer","trigger":"t3"}`, ""},
+		{"empty trigger field", `{"text":"answer","trigger":""}`, ""},
+		{"null trigger field", `{"text":"answer","trigger":null}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			terminal := newFakeHerdr(t)
+			hub, machine := remoteNode(t, terminal, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if q := r.URL.Query(); q.Get("trigger") != "t2" || q.Get("screen") != "0" {
+					t.Errorf("unexpected request: %s", r.URL)
+				}
+				fmt.Fprint(w, tc.response)
+			}), true)
+			sp := &Super{s: &Server{herdr: hub}}
+			w := &Worker{Name: "test-worker", PaneID: join("w1:p1", machine.ID)}
+			if got := sp.lastReply(t.Context(), w, 0, false, "t2"); got != tc.want {
+				t.Fatalf("lastReply = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReplyModelFindsCodexSessionByTitleOnNode(t *testing.T) {
+	s, terminal, pane := chatServer(t, 0, "codex")
+	s.home = t.TempDir()
+	t.Setenv("CODEX_HOME", s.home)
+	terminal.panes[pane].title = "Fixture title | test"
+	writeFiles(t, s.home, map[string]string{
+		"session_index.jsonl": `{"id":"title-session","thread_name":"Fixture title"}` + "\n",
+		"sessions/2026/12/02/rollout-fixture-title-session.jsonl": `{"type":"session_meta","payload":{"cwd":"/tmp"}}
+{"type":"turn_context","payload":{"model":"test-live-model","effort":"high"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":25},"model_context_window":100}}}
+`,
+	})
+	hub, machine := remoteNode(t, terminal, s.NodeRoutes(), true)
+	worker := &Worker{Kind: "codex", PaneID: join(pane, machine.ID), Machine: machine.ID}
+	hub.RememberRun(worker.PaneID, "test-config-model", "low")
+	for _, host := range []*Super{{s: &Server{herdr: hub}}, {s: s}} {
+		info := host.workerRunInfo(t.Context(), worker)
+		if info.Model != "test-live-model" || info.Effort != "high" || info.Ctx != "25%" {
+			t.Fatalf("run info = %+v", info)
+		}
+		worker.PaneID, worker.Machine = pane, ""
+	}
+}
+
+func TestAntigravityReplyModelFromNodeMetadata(t *testing.T) {
+	s, terminal, pane := chatServer(t, 0, "agy")
+	s.home = t.TempDir()
+	const session = "test-agy-session"
+	log := filepath.Join(s.agyCLIHome(), "brain", session, agyTranscriptRelPath)
+	writeFiles(t, s.home, map[string]string{
+		filepath.Join(".gemini", "antigravity", "brain", session, agyTranscriptRelPath): "{}\n",
+		filepath.Join(".gemini", "antigravity", "conversations", session+".db"):         "",
+	})
+	db, err := sql.Open("sqlite", agyDB(log))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)"); err != nil {
+		t.Fatal(err)
+	}
+	field := func(n uint64, value []byte) []byte {
+		return append(binary.AppendUvarint(binary.AppendUvarint(nil, n<<3|2), uint64(len(value))), value...)
+	}
+	row := field(3, field(28, []byte("gemini-4-fixture-high")))
+	if _, err := db.Exec("INSERT INTO gen_metadata VALUES (1, ?)", row); err != nil {
+		t.Fatal(err)
+	}
+	hub, machine := remoteNode(t, terminal, s.NodeRoutes(), true)
+	sp := &Super{s: &Server{herdr: hub}}
+	info := sp.workerRunInfo(t.Context(), &Worker{
+		Kind: "agy", PaneID: join(pane, machine.ID), Machine: machine.ID, Session: session,
+	})
+	if info.Agent != "Antigravity" || info.Model != "Gemini 4 Fixture" || info.Effort != "high" {
+		t.Fatalf("run info = %+v", info)
+	}
+}
+
+func TestLegacyFeishuReportKeepsAnchorWithoutRouterProbe(t *testing.T) {
+	f := newBotTestFixture(t)
+	yes := true
+	botReceive(t, f.account, extproto.Message{
+		ID: "ask", ChatID: "chat", ChatKind: "dm", Owner: &yes, Text: "/ai question",
+	})
+	request := extTriggers(f.sp, larkSource)[0]
+	report := f.sp.Ingest("worker", mainThread, "test-worker", "answer", "", "", "test-worker")
+	f.sp.mu.Lock()
+	report.LarkRequestTrigger = request.ID
+	f.sp.mu.Unlock()
+	o, err := f.h.sendOutMessage(request.Thread, "answer", extproto.KindAnswer, runInfo{}, report.ID, nil, func() runInfo {
+		t.Fatal("worker relay probed the Router")
+		return runInfo{}
+	})
+	if err != nil || o.ReplyTo != "ask" || o.Trigger != request.ID ||
+		!strings.Contains(o.Footer, "助手未知 · 模型未知") {
+		t.Fatalf("legacy reply = %+v, err = %v", o, err)
+	}
+}
+
+func TestRouterReplyMergesLiveUsageWithoutErasingModel(t *testing.T) {
+	f := newBotTestFixture(t)
+	sp := f.sp
+	t.Setenv("CODEX_HOME", sp.s.home)
+	pane := f.terminal.add("router-workspace", routerLabel, sp.routerAgent(), "codex", sp.routerCwd(""))
+	f.terminal.panes[pane].log = "router-session"
+	writeFiles(t, sp.s.home, map[string]string{
+		"sessions/2026/12/02/rollout-fixture-router-session.jsonl": `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":25},"model_context_window":100}}}` + "\n",
+	})
+	sp.mu.Lock()
+	sp.routerUsage = ctxUsage{Model: "test-cached-model", Effort: "medium", Used: 10, Window: 100}
+	sp.mu.Unlock()
+	got := sp.routerReplyRunInfo(t.Context())
+	if got.Model != "test-cached-model" || got.Effort != "medium" || got.Ctx != "25%" {
+		t.Fatalf("run info = %+v", got)
 	}
 }

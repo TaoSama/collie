@@ -69,7 +69,7 @@ func nameTaken(err error) bool {
 // keeps: the new workspace is closed, so two Routers never take the same
 // events. Otherwise the new agent gets the first spare name. It returns the
 // name the Router now has.
-func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, herdrKind string, args []string) (name string, kept bool, err error) {
+func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, herdrKind string, alias *LauncherAlias, args []string) (name string, kept bool, err error) {
 	defer func() {
 		var he *HerdrError
 		if err != nil && !(errors.As(err, &he) && he.Code == "agent_not_ready") {
@@ -104,6 +104,8 @@ func (sp *Super) settleNameTaken(ctx context.Context, machine, paneID, wsID, her
 		}
 		if p.Agent != nil {
 			err = sp.s.herdr.Call(ctx, "agent.rename", map[string]any{"target": paneID, "name": name}, nil)
+		} else if alias != nil {
+			err = sp.s.startThroughAlias(ctx, paneID, name, herdrKind, alias, args)
 		} else {
 			err = sp.s.herdrStart(ctx, paneID, name, herdrKind, args)
 		}

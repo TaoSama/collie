@@ -386,7 +386,7 @@ func routerPath(dir, rel string) (string, error) {
 func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane string, window int) ctxUsage {
 	cwd := sp.routerCwd(machine)
 	if machine == "" {
-		return sp.s.contextFor(kind, session, pane, cwd, window)
+		return sp.s.contextFor(ctx, kind, session, pane, cwd, window)
 	}
 	client, err := sp.s.herdr.Client(machine)
 	if err != nil {

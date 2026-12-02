@@ -50,8 +50,10 @@ func (sp *Super) routerReplyRunInfo(ctx context.Context) runInfo {
 			session = sessionID(a.Session.Kind, a.Session.Value)
 		}
 		probed := sp.paneReplyUsage(ctx, &ri, kind, a.PaneID, session, deref(a.Cwd))
-		if probed.Model != "" || probed.Effort != "" || probed.Used > 0 {
-			usage = probed
+		usage.Model = cmp.Or(probed.Model, usage.Model)
+		usage.Effort = cmp.Or(probed.Effort, usage.Effort)
+		if probed.Used > 0 {
+			usage.Used, usage.Window = probed.Used, probed.Window
 		}
 	}
 	ri.applyUsage(usage)
@@ -117,7 +119,10 @@ func (sp *Super) paneReplyUsage(ctx context.Context, ri *runInfo, kind, pane, se
 		ri.Model, ri.Effort = cmp.Or(run[0], ri.Model), cmp.Or(run[1], ri.Effort)
 	}
 	kind = cmp.Or(kinds[kind], kind)
-	if session == "" && (kind == "claude" || kind == "codex") {
+	local, machine := split(pane)
+	// Older nodes need an explicit Codex session ID. Newer nodes can also
+	// find the rollout by title when herdr has no ID.
+	if session == "" && (kind == "claude" || kind == "codex" && machine != "") {
 		var info struct {
 			Agent agentDetail `json:"agent"`
 		}
@@ -125,10 +130,9 @@ func (sp *Super) paneReplyUsage(ctx context.Context, ri *runInfo, kind, pane, se
 			session = sessionID(info.Agent.Session.Kind, info.Agent.Session.Value)
 		}
 	}
-	local, machine := split(pane)
 	var usage ctxUsage
 	if machine == "" {
-		usage = sp.s.contextFor(kind, session, local, cwd, 0)
+		usage = sp.s.contextFor(ctx, kind, session, local, cwd, 0)
 	} else if client, err := sp.s.herdr.Client(machine); err == nil {
 		query := url.Values{"kind": {kind}, "session": {session}, "pane": {local}, "cwd": {cwd}}
 		if err := nodeJSON(ctx, client, http.MethodGet, "/api/context?"+query.Encode(), nil, &usage); err != nil {

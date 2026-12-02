@@ -1110,22 +1110,10 @@ func boolStr(b bool) string {
 	return "0"
 }
 
-// lastTurnReply returns the final assistant text after the current Feishu prompt.
-func lastTurnReply(msgs []*Message, trigger string) string {
-	text := ""
+func latestAssistant(msgs []*Message) string {
 	for i := len(msgs) - 1; i >= 0; i-- {
-		m := msgs[i]
-		if m.Kind == "assistant" && text == "" {
-			text = m.Text
-			if trigger == "" {
-				return text
-			}
-		}
-		if m.Kind == "user" && !m.compact && trigger != "" {
-			if strings.Contains("\n"+m.Text, "\n[collie] 1 new event\n\n#"+trigger+" · ") {
-				return text
-			}
-			break
+		if m := msgs[i]; m.Kind == "assistant" && m.Text != "" {
+			return m.Text
 		}
 	}
 	return ""
@@ -1155,8 +1143,12 @@ func (s *Server) lastMessage(w http.ResponseWriter, r *http.Request) {
 			if err := tr.load(r.Context(), nil, false); err != nil {
 				log.Printf("collie: read latest message: %v", err)
 			}
-			page, _ := tr.publicPage()
-			if text := lastTurnReply(page.Messages, trigger); text != "" {
+			text := tr.replyForTrigger(trigger)
+			if trigger == "" {
+				page, _ := tr.publicPage()
+				text = latestAssistant(page.Messages)
+			}
+			if text != "" {
 				out := map[string]any{"text": text}
 				if trigger != "" {
 					out["trigger"] = trigger

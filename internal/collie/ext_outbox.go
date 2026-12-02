@@ -79,7 +79,7 @@ func newRef() (string, error) {
 
 // sendOut sends a dedicated worker's reply to its conversation.
 func (h *extHost) sendOut(thread, text, kind string, ri runInfo, trig string) (*OutboxItem, error) {
-	return h.sendOutMessage(thread, text, kind, ri, trig, nil)
+	return h.sendOutMessage(thread, text, kind, ri, trig, nil, nil)
 }
 
 // sendFile is a picture or file to send: in the request (Data, base64), or
@@ -96,10 +96,10 @@ type sendFile struct {
 // extension goes as a download link: in the text, before the footer, or as
 // the result's link.
 func (h *extHost) sendOutFiles(thread, text, kind string, ri runInfo, trig string, files []sendFile) (*OutboxItem, error) {
-	return h.sendOutMessage(thread, text, kind, ri, trig, files)
+	return h.sendOutMessage(thread, text, kind, ri, trig, files, nil)
 }
 
-func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile) (*OutboxItem, error) {
+func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig string, files []sendFile, resolveRouterRun func() runInfo) (*OutboxItem, error) {
 	_, convID, ok := channelOf(thread)
 	if !ok {
 		return nil, fmt.Errorf("%s is not an extension conversation", thread)
@@ -154,6 +154,9 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 				}
 			}
 		}
+	}
+	if resolveRouterRun != nil && !workerRequest && anchorErr == nil && kind != extproto.KindProgress {
+		ri = resolveRouterRun()
 	}
 	if text = strings.TrimSpace(text); text == "" {
 		text = "（这一轮没有文字回复）"

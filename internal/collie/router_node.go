@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -59,10 +60,21 @@ func (s *Server) getContextUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	var window int
 	fmt.Sscan(q.Get("window"), &window)
-	writeJSON(w, 200, s.contextFor(kind, session, q.Get("pane"), s.expand(q.Get("cwd")), window))
+	writeJSON(w, 200, s.contextFor(r.Context(), kind, session, q.Get("pane"), s.expand(q.Get("cwd")), window))
 }
 
-func (s *Server) contextFor(kind, session, pane, cwd string, window int) ctxUsage {
+func (s *Server) contextFor(ctx context.Context, kind, session, pane, cwd string, window int) ctxUsage {
+	if kind == "codex" && session == "" && pane != "" {
+		var info struct {
+			Agent agentDetail `json:"agent"`
+		}
+		if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info); err == nil && deref(info.Agent.Agent) == kind {
+			if tr := s.transcriptFor("context:"+pane, pane, info.Agent, map[string]*transcript{}); tr != nil {
+				return contextUsage(tr.path, tr.format, window)
+			}
+		}
+		return ctxUsage{}
+	}
 	if path, format := s.findTranscript(kind, "id", session, pane, cwd); path != "" {
 		return contextUsage(path, format, window)
 	}

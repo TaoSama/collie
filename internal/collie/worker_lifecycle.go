@@ -465,13 +465,23 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			req, _ := http.NewRequestWithContext(ctx, "GET", u, nil)
 			if resp, err := c.Do(req); err == nil {
 				var out struct {
-					Text    string `json:"text"`
-					Trigger string `json:"trigger"`
+					Text    string          `json:"text"`
+					Trigger json.RawMessage `json:"trigger"`
 				}
 				decodeErr := json.NewDecoder(resp.Body).Decode(&out)
 				resp.Body.Close()
-				if decodeErr == nil && out.Text != "" && (trigger == "" || out.Trigger == trigger) {
-					return cut(out.Text)
+				if resp.StatusCode == http.StatusOK && decodeErr == nil && out.Text != "" {
+					if trigger == "" {
+						return cut(out.Text)
+					}
+					if out.Trigger == nil {
+						log.Printf("worker %s: node %s returned a legacy reply without request verification", w.Name, machine)
+						return cut(out.Text)
+					}
+					var confirmed string
+					if err := json.Unmarshal(out.Trigger, &confirmed); err == nil && confirmed == trigger {
+						return cut(out.Text)
+					}
 				}
 			}
 		}
@@ -485,7 +495,10 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 			}
 			if tr := sp.s.transcriptFor(w.Name, w.PaneID, info.Agent, sp.transcripts); tr != nil {
 				tr.update()
-				return cut(lastTurnReply(tr.view(), trigger))
+				if trigger != "" {
+					return cut(tr.replyForTrigger(trigger))
+				}
+				return cut(latestAssistant(tr.view()))
 			}
 		}
 		if !screen {
