@@ -12,8 +12,8 @@ func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
 	account := ""
 	if run := s.ext.run(larkxID); run != nil {
 		run.mu.Lock()
-		defer run.mu.Unlock()
 		account = run.status.AccountID
+		run.mu.Unlock()
 	}
 	matches, err := s.ext.store.searchMessages(r.Context(), query, account)
 	if err != nil {

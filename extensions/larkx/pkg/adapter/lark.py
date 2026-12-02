@@ -698,7 +698,11 @@ class Feishu:
         result = lark_inbox._request(self, "chats.PullChatChattersByIDsRequest",
                                      {"chatId": self.self_chat, "chatterIds": [uid], "needChatters": True},
                                      client=client)
-        person = (result.get("chatters") or {}).get(uid) or {}
+        chatters = result.get("chatters") or {}
+        person = chatters.get(uid)
+        if not person and uid.isdecimal():
+            person = chatters.get(int(uid))
+        person = person or {}
         if client is not self.client or str(person.get("id") or "") != uid:
             return ""
         return person.get("enterpriseEmail") or ""

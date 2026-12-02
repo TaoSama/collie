@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "pkg" / "adapter"))
 import doc_comments
 import doc_feed
 import doc_inbox
+import lark
 import main
 import peer
 from test_adapter import U
@@ -147,6 +148,35 @@ class DocumentFeedTest(unittest.TestCase):
             backend.doc_feed.refresh(backend.client, FEED)
         self.assertEqual(exc.exception.code, "unavailable")
 
+    def test_stale_cursor_restarts_once_without_committing_a_failed_page(self):
+        backend = MockFeed()
+        key = ACCOUNT + ":inbox"
+        for fail_head in (False, True):
+            with self.subTest(fail_head=fail_head):
+                checkpoint = {"cursor": "7000000000000000020", "remaining": 3}
+                state, saved, attempts, events = {key: checkpoint}, [], [], []
+
+                def page(client, feed_type, cursor):
+                    attempts.append(cursor)
+                    if cursor or fail_head:
+                        raise peer.Error("unavailable", "示例网关错误")
+                    return {}, {}, "7000000000000000021"
+
+                with patch.object(backend.doc_feed, "_page", side_effect=page), patch.object(
+                        backend.doc_feed, "deliver", side_effect=lambda *args: events.append("delivered")):
+                    with self.assertRaises(peer.Error):
+                        backend.doc_feed._scan_stream(backend.client, ACCOUNT, "inbox", 1, None,
+                                                       state, saved.append, threading.Event())
+                if fail_head:
+                    self.assertEqual(attempts, [checkpoint["cursor"], ""])
+                    self.assertEqual(state[key], checkpoint)
+                    self.assertEqual(saved, [])
+                else:
+                    self.assertEqual(attempts, [checkpoint["cursor"], "", "7000000000000000021"])
+                    self.assertEqual(events, ["delivered"])
+                    self.assertEqual(len(saved), 1)
+                    self.assertEqual(state[key]["cursor"], "7000000000000000021")
+
     def test_one_read_attempt_only_for_selected_id(self):
         backend = MockFeed()
         claims = set()
@@ -230,6 +260,9 @@ class DocumentActionTest(unittest.TestCase):
         from urllib.parse import parse_qs, urlsplit
         query = parse_qs(urlsplit(auth["url"]).query)
         self.assertEqual(query["redirect_uri"], [redirect])
+        scopes = query["scope"][0].split()
+        self.assertIn("contact:user.employee:readonly", scopes)
+        self.assertNotIn("contact:user.enterprise_email:readonly", scopes)
         state = query["state"][0]
         profile = {"user_id": "example_employee", "open_id": "example_open", "enterprise_email": "MEMBER@example.test"}
         with patch.object(oauth, "_exchange", return_value={"access_token": "offline_fixture", "expires_in": 3600}), patch.object(
@@ -255,6 +288,29 @@ class DocumentActionTest(unittest.TestCase):
             with patch.object(oauth, "_exchange", side_effect=logout_during_exchange), self.assertRaisesRegex(peer.Error, "已变更"):
                 oauth.finish(self.backend, state, "example_code")
             self.assertEqual(oauth.use(ACCOUNT)[0], "")
+
+
+class WebIdentityTest(unittest.TestCase):
+    def test_enterprise_email_from_binary_chatter_response(self):
+        uid = 7000000000000000020
+        auth = types.SimpleNamespace(user_id=str(uid))
+        client = types.SimpleNamespace(auth=auth)
+        backend = lark.Feishu(U, "feishu", lambda credentials: None)
+        backend.client, backend.self_chat = client, "1002"
+        reply = U.L.chats.PullChatChattersByIDsResponse()
+        reply.chatters[uid].id = str(uid)
+        reply.chatters[uid].enterpriseEmail = "member@example.test"
+
+        def post(packet):
+            self.assertEqual(packet.cmd, 5023)
+            request = U.L.chats.PullChatChattersByIDsRequest.FromString(packet.payload)
+            self.assertEqual(list(request.chatterIds), [uid])
+            return U.P.Packet(payload=reply.SerializeToString()).SerializeToString()
+
+        client._gateway_post = post
+        self.assertEqual(backend.document_identity_email(client), "member@example.test")
+        reply.chatters[uid].id = "1009"
+        self.assertEqual(backend.document_identity_email(client), "")
 
 
 class OpenDocsTest(unittest.TestCase):

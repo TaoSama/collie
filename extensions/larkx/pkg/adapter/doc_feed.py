@@ -212,11 +212,20 @@ class DocFeed:
         key = account + ":" + name
         checkpoint = state.get(key, {})
         cursor = checkpoint.get("cursor") or ""
+        restarted = False
         limit = checkpoint.get("remaining") or (RECONNECT_PAGES if checkpoint.get("complete") else FIRST_PAGES)
         for index in range(limit):
             if stop.is_set() or client is not self.backend.client:
                 return
-            feeds, messages, next_cursor = self._page(client, feed_type, cursor)
+            try:
+                feeds, messages, next_cursor = self._page(client, feed_type, cursor)
+            except (OSError, peer.Error, ValueError):
+                if not cursor or restarted:
+                    raise
+                if stop.is_set() or client is not self.backend.client:
+                    return
+                cursor, restarted = "", True
+                feeds, messages, next_cursor = self._page(client, feed_type, cursor)
             if self.deliver(client, account, feeds, messages, receive) is False:
                 return
             complete = not next_cursor or next_cursor == cursor or index + 1 == limit
