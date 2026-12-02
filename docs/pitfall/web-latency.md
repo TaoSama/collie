@@ -12,12 +12,12 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 ## 启动不等网络
 
-2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，浏览器到 hub 的公网往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。反向代理 只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
+2026-11 实测（Pixel 7 仿真、Fast 4G 带宽、CPU 4 倍降速，浏览器到 hub 的公网往返约 330ms），已安装的 app 冷启动要 4.4 秒才出侧栏：HTML 首字节约 1 秒（DNS、TCP、TLS），8 个静态文件逐个 304 重验证约 0.65 秒，`/api/session`、`super`、`state`、`hubs` 串行约 2.7 秒。测量时反向代理只压缩 `text/html`，130KB 的 `/api/super` 在冷 TCP 窗口下要 1.6 秒。hub 本机处理这些请求都不到 10ms，时间全花在路上。现在的做法：
 
 - **service worker**（`web/sw.js`）。缓存启动要的文件，页面和这些文件不再走网络。文件清单是 `server_web.go` 的 `shellFiles`，hub 发 `sw.js` 时写入清单和版本号（`webBuild`，涵盖清单里所有文件和 `sw.js`）。发新版后浏览器发现 `sw.js` 变了，装上新的缓存并删掉旧的。所以发版后第一次启动仍是旧代码，新的 service worker 接管后才换新。页面发现自己是旧代码时（`controllerchange`，或接口返回的 `X-Collie-Web` 变了），如果打开或回到前台后还没点过、没按过键，且输入框都是空的，就直接刷新；否则弹出「有新版本」。`/api/`、`/direct/` 和 `/preview/` 请求都交给网络。往 `index.html` 加启动必需的文件时同步改 `shellFiles`，`compress_test.go` 会检查两边一致。
 - **启动快照**（`app.js` 的 `saveSnap` / `loadSnap`）。页面切到后台、关闭时，以及启动 5 秒后，把侧栏、Collie 对话最近 80 条、外部会话和历史存到 localStorage 的 `collie.snap`。启动时先画快照，再并行请求 `session`、`super`、`state`、`hubs`，回来后补齐。其他 hub 的令牌不存，它们的会话等 `/api/hubs` 回来后才能点开。
 - **退出和失效**。点退出先清快照和 `collie-*` 缓存再刷新。任何 401（`showLogin`）都会清快照。设备被移除后，下次启动会先画出上次的快照，hub 拒绝后才回到登录页，这段时间约一次往返。
-- **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖 反向代理 配置。事件流（SSE）不压缩，保证每条事件立刻送到。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
+- **压缩**（`compress.go`）。hub 自己 gzip 文本响应（JSON、JS、CSS、HTML、SVG），不依赖反向代理的压缩配置。事件流（SSE）不压缩，保证每条事件立刻送到。压缩后 ETag 变成弱标签 `W/"…"`，`static` 比较时去掉 `W/`，304 照常生效。
 - **磁盘扫描流**（`disk_scan_api.go`、`machine_reports.go`）。完整目录快照可达数百 KB，node 到 hub、hub 到浏览器两段 NDJSON 都按 `Accept-Encoding` 协商 gzip。每帧先刷新 gzip，再刷新 HTTP 响应，让进度帧及时可读。响应使用 `Cache-Control: no-store, no-transform` 和 `X-Accel-Buffering: no`。
 
 效果（同样仿真，本机 hub 加 330ms 延迟，中位数）：手机冷启动 2512ms → 162ms，热启动 2456ms → 140ms；桌面 2442ms → 64ms。剩下的时间主要是解析和执行 `app.js`、排版整页。测量脚本做法：Playwright 持久化配置模拟冷/热启动，MutationObserver 记下 `#app` 显示且 `#side-groups` 有内容的时刻。
@@ -26,7 +26,7 @@ node 收到输入后用 `paneWake` 叫醒这个 pane 的流，马上再读一次
 
 浏览器和 node 在同一台电脑上时，终端（屏幕流、文字和按键）不经过 hub，直接走 node 本机界面端口下的 `/direct/`（`http://127.0.0.1:17788/direct/…`），回显从两次公网往返降到本机。
 
-- hub 的 `POST /api/direct` 只在浏览器的来源 IP 等于这台 node 连 hub 的 IP 时，才向 node 要一个 12 小时的令牌。hub 在 反向代理 后面，IP 取 `X-Forwarded-For`（`clientIP`，只在请求来自本机反代时才信这个头）。
+- hub 的 `POST /api/direct` 只在浏览器的来源 IP 等于这台 node 连 hub 的 IP 时，才向 node 要一个 12 小时的令牌。hub 经本机反向代理接收请求时，IP 取 `X-Forwarded-For`（`clientIP`，只在请求来自本机反代时才信这个头）。
 - node 只认自己发的令牌，只开放终端那几条路由，跨源只接受 hub 页面和本机界面这两个来源。
 - 请求不带自定义头、正文用 `text/plain`，省掉 CORS 预检。Chrome 允许 https 页面访问 `http://127.0.0.1`，可能会先问一次是否允许访问本机。
 - 直连失败（node 重启后令牌作废、浏览器拒绝、不是这台电脑）就自动改走 hub，过一会儿再试。
@@ -70,7 +70,7 @@ v2026.1125.39 测量结果（无头 Chrome，点击到内容画出，事件处�
 2026-11 实测线上（桌面和 Pixel 7 仿真，从缩略图出现在页面到图片显示），你发的附件 0.8–2.5 秒，Collie 回复里引用的截图 4–14 秒，再次打开一样慢。原因有三：
 
 - **逐台串行找文件**。路径不带电脑，页面按 hub、各台电脑的顺序一台一台问，每次 404 都是一次往返（0.35–0.7 秒），文件在列表后面的电脑上就要等五六次。现在 `findFile` 同时问所有电脑，按原来的顺序取第一个有的，其余的请求取消。
-- **原图过网**。1 MB 的照片从文件所在 node 经 hub 传到浏览器 要 5.8 秒。缩略图请求 `?as=thumb`，文件所在的电脑把 PNG/JPEG 缩到 1320×780 以内（`thumb.go`，不透明的转 JPEG），450 KB 的截图变成约 100 KB，生成约 60ms。GIF、WebP、SVG 和小于 96 KB 的文件原样发。灯箱先显示缩略图，原图到了再换上。老版本 node 不认 `as=thumb` 时页面改要原图。
+- **原图过网**。1 MB 的照片从文件所在 node 经 hub 传到浏览器要 5.8 秒。缩略图请求 `?as=thumb`，文件所在的电脑把 PNG/JPEG 缩到 1320×780 以内（`thumb.go`，不透明的转 JPEG），450 KB 的截图变成约 100 KB，生成约 60ms。GIF、WebP、SVG 和小于 96 KB 的文件原样发。灯箱先显示缩略图，原图到了再换上。老版本 node 不认 `as=thumb` 时页面改要原图。
 - **没有缓存**。响应是 `no-store`，图片只存在内存里，刷新就全部重取。现在缩略图存进 Cache Storage 的 `collie-img`（最多 400 张），再次打开直接从本地显示。Collie 自己命名的文件（`~/.collie/images/`、`~/.collie/uploads/`）不会变，不再请求；其他路径先显示存的，再后台取一次，内容变了才换。收到 401 或退出时删掉这个缓存。
 
 你发的图片：上传要经 hub 到任务所在的 node，实测一张 450 KB 的截图约需 5 秒。消息先用浏览器里的原文件显示（`withLocalFiles`，用只有本页认得的 `/collie-local/…` 路径），上传完成后换成真实路径，这时已经用本地文件填进缩略图和缓存（`seedImage`），刷新和重开都不再请求。同一台电脑上的其他浏览器、换一台设备看，才要经 hub 取。
