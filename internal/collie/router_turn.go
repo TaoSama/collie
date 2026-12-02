@@ -100,6 +100,8 @@ func (sp *Super) saveRouterProgressLocked(turn *routerTurn, fresh bool) bool {
 
 func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress {
 	progress := routerProgress{turn: sp.routerTurn, fresh: sp.routerFresh}
+	var batch routerTurn
+	var seen map[string]struct{}
 	for _, t := range list {
 		attempt := t.Deliveries[routerName]
 		if attempt.Pane == "" {
@@ -115,7 +117,7 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		progress.clearPrivate = progress.clearPrivate || sp.privateAskPane == attempt.Pane
 		next := routerTurn{Pane: attempt.Pane, StartedAt: attempt.At}
 		if turn := progress.turn; turn != nil {
-			next.Triggers = slices.Clone(turn.Triggers)
+			next.Triggers = turn.Triggers
 			next.StartedAt = turn.StartedAt
 			next.RedactError = turn.RedactError
 			if turn.Pane == attempt.Pane {
@@ -127,10 +129,26 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 			next.LastAt = attempt.At
 		}
 		next.RedactError = next.RedactError || privateRouterEvent(t)
-		if !isRouterHandoff(t) && !slices.Contains(next.Triggers, t.ID) {
-			next.Triggers = append(next.Triggers, t.ID)
+		if progress.turn == sp.routerTurn {
+			seen = make(map[string]struct{}, len(next.Triggers)+len(list))
+			if next.Triggers != nil {
+				triggers := make([]string, len(next.Triggers), len(next.Triggers)+len(list))
+				for i, id := range next.Triggers {
+					triggers[i] = id
+					seen[id] = struct{}{}
+				}
+				next.Triggers = triggers
+			}
 		}
-		progress.turn = &next
+		if _, exists := seen[t.ID]; !isRouterHandoff(t) && !exists {
+			if next.Triggers == nil {
+				next.Triggers = make([]string, 0, len(list))
+			}
+			next.Triggers = append(next.Triggers, t.ID)
+			seen[t.ID] = struct{}{}
+		}
+		batch = next
+		progress.turn = &batch
 	}
 	if progress.turn == sp.routerTurn && progress.fresh == sp.routerFresh {
 		return nil
