@@ -34,8 +34,20 @@ def _chunks(values, size):
         yield values[offset:offset + size]
 
 
+def _notice_ids(values):
+    return {str(mid) for mid in values if str(mid).isascii() and str(mid).isdecimal() and 0 < int(mid) < 2 ** 63}
+
+
 def _unread(feed):
-    return {str(mid) for mid in (feed.get("unreadMessageIds") or [])}
+    return _notice_ids(feed.get("unreadMessageIds") or [])
+
+
+def _known(feed, extra=()):
+    return _notice_ids((*extra, *(feed.get("docMessageIds") or []), feed.get("lastMessageId"))) | _unread(feed)
+
+
+def _has_source(feed):
+    return bool(feed.get("token") and feed.get("type"))
 
 
 class DocFeed:
@@ -58,10 +70,12 @@ class DocFeed:
         feed = decode(request.docFeed)
         messages = {mid: decode(msg) for mid, msg in request.docMessages.items()}
         # A read or metadata-only push may omit its entities.
-        if request.status == 4 or not messages or not _unread(feed) and feed.get("newMessageCount") != 0:
-            known = {*messages, *(feed.get("docMessageIds") or [])}
-            feed, refreshed = self.refresh(client, feed.get("id"), known)
+        if (request.status == 4 or not messages or not _has_source(feed) or
+                not _unread(feed) and (feed.get("newMessageCount") or 0) > 0):
+            feed_id = feed.get("id") or next((m.get("docFeedId") for m in messages.values() if m.get("docFeedId")), "")
+            feed, refreshed = self.refresh(client, feed_id, _known(feed, messages))
             messages.update(refreshed)
+
         def forward(event):
             key = (account, event["id"], event["doc"]["notice"]["unread"])
             with self.push_lock:
@@ -76,17 +90,30 @@ class DocFeed:
 
         self.deliver(client, account, {str(feed.get("id") or ""): feed}, messages, forward)
 
+    def _pull(self, client, method, params):
+        from lark_inbox import _request
+
+        try:
+            return _request(self.backend, method, params, client=client, require_payload=True)
+        except (OSError, ValueError) as exc:
+            raise peer.Error("unavailable", "暂时无法拉取飞书文档通知") from exc
+
     def refresh(self, client, feed_id, known=()):
         if not feed_id:
             raise peer.Error("missing", "飞书文档通知已不可用")
         params = {"docFeedIds": [str(feed_id)]}
+        known = sorted(_notice_ids(known))
         if known:
-            params["missedMessageIds"] = {str(feed_id): {"messageIds": list(map(str, known))}}
-        response = client.api("docs.PullDocFeedsByIdsRequest", params) or {}
+            params["missedMessageIds"] = {str(feed_id): {"messageIds": known}}
+        response = self._pull(client, "docs.PullDocFeedsByIdsRequest", params)
+        if not response:
+            raise peer.Error("unavailable", "飞书未返回文档通知")
         feed = (response.get("docFeeds") or {}).get(str(feed_id))
         if not feed:
             raise peer.Error("missing", "飞书文档通知已不可用")
-        return feed, {**(response.get("docMessages") or {}), **(response.get("missedDocMessages") or {})}
+        if not _has_source(feed):
+            raise peer.Error("unavailable", "飞书未返回完整的文档通知来源")
+        return {**feed, "id": str(feed_id)}, {**(response.get("docMessages") or {}), **(response.get("missedDocMessages") or {})}
 
     def deliver(self, client, account, feeds, messages, receive):
         backend = self.backend
@@ -140,24 +167,28 @@ class DocFeed:
                   "withMessageEntity": True, "count": PAGE_SIZE, "pullType": 2 if cursor else 1}
         if cursor:
             params["cursor"] = str(cursor)
-        result = client.api("feed.PullFeedCardsRequest", params) or {}
+        result = self._pull(client, "feed.PullFeedCardsRequest", params)
         if not set(result).intersection(("cards", "docFeeds", "docMessages", "userId", "nextCursor")):
             raise peer.Error("unavailable", "暂时无法拉取飞书文档通知")
         feeds = dict(result.get("docFeeds") or {})
         messages = dict(result.get("docMessages") or {})
-        for feed_id, feed in feeds.items():
-            known = set(feed.get("docMessageIds") or [])
-            if feed.get("lastMessageId"):
-                known.add(feed["lastMessageId"])
-            missing = sorted((_unread(feed) | {str(mid) for mid in known}) - messages.keys())
-            for part in _chunks(missing, PAGE_SIZE):
+        for feed_id, feed in list(feeds.items()):
+            missing = sorted(_known(feed) - messages.keys())
+            if not _has_source(feed) and not missing:
+                missing = sorted(_known(feed))
+            parts = list(_chunks(missing, PAGE_SIZE))
+            if not parts and not _has_source(feed):
+                parts = [()]
+            for part in parts:
                 try:
-                    _, found = self.refresh(client, feed_id, part)
+                    refreshed, found = self.refresh(client, feed_id, part)
                 except peer.Error as exc:
                     if exc.code != "missing":
                         raise
                     log.info("document feed disappeared during scan")
+                    feeds.pop(feed_id, None)
                     break
+                feeds[feed_id] = refreshed
                 messages.update(found)
         return feeds, messages, str(result.get("nextCursor") or "")
 
@@ -170,38 +201,34 @@ class DocFeed:
             if not account:
                 return
             for name, feed_type in FEED_TYPES.items():
-                checkpoint = state.get(account + ":" + name, {})
-                cursor = checkpoint.get("cursor") or ""
-                fallback = False
-                limit = checkpoint.get("remaining") or (RECONNECT_PAGES if checkpoint.get("complete") else FIRST_PAGES)
-                for index in range(limit):
-                    if stop.is_set() or client is not self.backend.client:
-                        return
-                    try:
-                        feeds, messages, next_cursor = self._page(client, feed_type, cursor)
-                    except (OSError, peer.Error):
-                        if not cursor or fallback:
-                            raise
-                        cursor, fallback = "", True
-                        feeds, messages, next_cursor = self._page(client, feed_type, cursor)
-                    count = self.deliver(client, account, feeds, messages, receive)
-                    if count is False:
-                        return
-                    checkpoint = {"cursor": next_cursor if next_cursor != cursor else "",
-                                  "remaining": limit - index - 1, "complete": bool(checkpoint.get("complete")),
-                                  "last_success": datetime.now(timezone.utc).isoformat(),
-                                  "last_id": max(messages, key=lambda mid: int(mid) if str(mid).isdigit() else 0, default="")}
-                    state[account + ":" + name] = checkpoint
-                    save(state)
-                    if not next_cursor or next_cursor == cursor:
-                        break
-                    cursor = next_cursor
-                state[account + ":" + name] = {**checkpoint, "cursor": "", "remaining": 0, "complete": True}
-                save(state)
-        except Exception as exc:
-            log.warning("document notification scan interrupted: %s", type(exc).__name__)
+                try:
+                    self._scan_stream(client, account, name, feed_type, receive, state, save, stop)
+                except (OSError, peer.Error, ValueError) as exc:
+                    log.warning("document notification %s scan interrupted: %s", name, type(exc).__name__)
         finally:
             self.scan_lock.release()
+
+    def _scan_stream(self, client, account, name, feed_type, receive, state, save, stop):
+        key = account + ":" + name
+        checkpoint = state.get(key, {})
+        cursor = checkpoint.get("cursor") or ""
+        limit = checkpoint.get("remaining") or (RECONNECT_PAGES if checkpoint.get("complete") else FIRST_PAGES)
+        for index in range(limit):
+            if stop.is_set() or client is not self.backend.client:
+                return
+            feeds, messages, next_cursor = self._page(client, feed_type, cursor)
+            if self.deliver(client, account, feeds, messages, receive) is False:
+                return
+            complete = not next_cursor or next_cursor == cursor or index + 1 == limit
+            checkpoint = {"cursor": "" if complete else next_cursor, "remaining": limit - index - 1,
+                          "complete": complete or bool(checkpoint.get("complete")),
+                          "last_success": datetime.now(timezone.utc).isoformat(),
+                          "last_id": max(_notice_ids(messages), key=int, default="")}
+            save({**state, key: checkpoint})
+            state[key] = checkpoint
+            if complete:
+                return
+            cursor = next_cursor
 
     def mark_read(self, request, client, claim):
         source, mid = request["source"], request["notice"]

@@ -9,7 +9,13 @@ import (
 
 func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
-	matches, err := s.ext.store.searchMessages(r.Context(), query)
+	account := ""
+	if run := s.ext.run(larkxID); run != nil {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		account = run.status.AccountID
+	}
+	matches, err := s.ext.store.searchMessages(r.Context(), query, account)
 	if err != nil {
 		log.Printf("inbox: search messages: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "未能搜索收件箱消息"})
@@ -18,7 +24,7 @@ func (s *Server) inboxSearch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string][]string{"matches": matches})
 }
 
-func (st *extStore) searchMessages(ctx context.Context, query string) ([]string, error) {
+func (st *extStore) searchMessages(ctx context.Context, query, docAccount string) ([]string, error) {
 	matches := []string{}
 	if query == "" {
 		return matches, nil
@@ -27,7 +33,10 @@ func (st *extStore) searchMessages(ctx context.Context, query string) ([]string,
 	// expose Collie's sends from this table, as in inboxConv.
 	rows, err := st.db.QueryContext(ctx, `SELECT m.conv, json_extract(m.data, '$.text') || ' ' || COALESCE(json_extract(m.data, '$.sender_name'), '')
 		FROM ext_msgs m JOIN ext_convs c ON c.id = m.conv
-		WHERE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> '' OR json_extract(c.data, '$.kind') = 'doc'`)
+		WHERE CASE WHEN json_extract(c.data, '$.kind') = 'doc' THEN
+			json_extract(c.data, '$.doc_alias') IS NULL
+			AND (json_extract(c.data, '$.doc_source') IS NULL OR json_extract(c.data, '$.doc_source.account') = ?)
+		ELSE json_extract(c.data, '$.on') = 1 OR json_extract(m.data, '$.ref') <> '' END`, docAccount)
 	if err != nil {
 		return nil, err
 	}

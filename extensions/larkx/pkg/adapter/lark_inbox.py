@@ -45,7 +45,7 @@ def require_client(adapter):
     return client
 
 
-def _request(adapter, method, data, *, forwarding=False, uncertain_message="", client=None):
+def _request(adapter, method, data, *, forwarding=False, uncertain_message="", client=None, require_payload=False):
     """Decode the status before the payload so a gateway refusal can't look like success."""
     import requests
     from google.protobuf.message import DecodeError
@@ -77,6 +77,8 @@ def _request(adapter, method, data, *, forwarding=False, uncertain_message="", c
             if forwarding and reply.status == 403:
                 raise ValueError("飞书拒绝转发，请检查这条消息和目标会话的转发权限（状态 403）")
             raise ValueError("飞书拒绝操作（状态 %s）" % reply.status)
+        if require_payload and not reply.payload:
+            raise uncertain
         return gateway.response_to_dict(response, reply.payload) if reply.payload else {}
     except DecodeError as e:
         raise uncertain from e

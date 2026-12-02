@@ -97,11 +97,16 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 				ON CONFLICT(conv,id) DO NOTHING`, id, id, alias.ID); err != nil {
 				return err
 			}
-			if old.Unread == 0 {
-				if _, err := tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true')) WHERE conv=? AND at<=?`, id, old.LastAt.UnixMilli()); err != nil {
+			readAt := old.DocReadAt
+			if old.Unread == 0 && old.LastAt.After(readAt) {
+				readAt = old.LastAt
+			}
+			if readAt.After(c.DocReadAt) {
+				c.DocReadAt = readAt
+				if _, err := tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true'))
+					WHERE conv=? AND at<=? AND json_extract(data,'$.doc_notice.id') IS NOT NULL`, id, readAt.UnixMilli()); err != nil {
 					return err
 				}
-				notice.Seen = !at.After(old.LastAt)
 			}
 			if err := putInboxConv(tx, alias); err != nil {
 				return err
@@ -111,6 +116,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 	msg := InboxMsg{ID: m.ID, Conv: id, At: at, Text: m.Text, SenderName: m.SenderName,
 		Mine: m.Owner != nil && *m.Owner, AtMe: m.AtMe, DocNotice: notice}
 	if notice != nil {
+		notice.Seen = notice.Seen || !at.After(c.DocReadAt)
 		b, err := json.Marshal(msg)
 		if err != nil {
 			return err
@@ -130,7 +136,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 		if err != nil {
 			return err
 		}
-		if added && !msg.Mine && time.Since(at) < extFresh {
+		if added && at.After(c.DocReadAt) && !msg.Mine && time.Since(at) < extFresh {
 			c.Unread++
 			c.AppUnread++
 			c.AtMe = c.AtMe || m.AtMe
@@ -168,11 +174,12 @@ func (st *extStore) markLarkDoc(id, notice string, ifCurrent *inboxReadPosition)
 func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPosition, upstream bool) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	old := st.convs[id]
+	old := st.conversationLocked(id)
 	if old == nil {
 		return sql.ErrNoRows
 	}
 	c := *old
+	id = c.ID
 	if ifCurrent != nil && (!c.LastAt.Equal(ifCurrent.LastAt) || c.Unread != ifCurrent.Unread || c.AppUnread != ifCurrent.AppUnread) {
 		return errInboxReadChanged
 	}
@@ -181,6 +188,9 @@ func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 		return err
 	}
 	defer rollbackLarkDoc(tx)
+	if notice == "" && c.LastAt.After(c.DocReadAt) {
+		c.DocReadAt = c.LastAt
+	}
 	if c.Doc == nil {
 		c.markRead()
 	} else {

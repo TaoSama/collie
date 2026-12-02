@@ -58,7 +58,7 @@
 
 在「自动化 → 收件箱 → 飞书」中选择「文档评论」。扫码账号接收评论、回复和提及通知。Collie 会在首次连通时从飞书的「收件箱」和「已处理」各回扫最多六页，重连各回扫最多两页。只有飞书提供对应的评论标识时，才能从通知定位到评论。非 Docx 文件保留通知和飞书入口。
 
-要在 Collie 中查看 Docx 评论、回复和选区，先在飞书开放平台配置用户 OAuth 应用。在应用中添加 `https://<Collie 配置的公开地址>/api/inbox/lark-doc-auth` 作为重定向地址，然后在「接入 → 飞书」填写应用的 App ID 和 App Secret。在文档详情中选择「连接飞书授权」。Collie 核对 OAuth 用户身份与扫码账号后才读取评论。所需权限包括 `docs:document.comment:read` 和用于比较用户 ID 的 `contact:user.employee_id:readonly`。本人回复、解决或重开、读取选区正文分别使用 `docs:document.comment:create`、`docs:document.comment:update` 和 `docx:document:readonly`。用户授权和刷新令牌保存在运行扩展的电脑上，退出扫码登录时清除。
+要在 Collie 中查看 Docx 评论、回复和选区，先在飞书开放平台配置用户 OAuth 应用。在应用中添加 `https://<Collie 配置的公开地址>/api/inbox/lark-doc-auth` 作为重定向地址，然后在「接入 → 飞书」填写应用的 App ID 和 App Secret。在文档详情中选择「连接飞书授权」。Collie 通过飞书分别读取扫码账号与 OAuth 用户的企业邮箱。两端地址一致后绑定当前应用的 Open ID；缺少任一端企业邮箱时无法完成绑定。所需权限包括 `docs:document.comment:read` 和用于核对两端企业邮箱的 `contact:user.enterprise_email:readonly`。本人回复、解决或重开、读取选区正文分别使用 `docs:document.comment:create`、`docs:document.comment:update` 和 `docx:document:readonly`。用户授权和刷新令牌保存在运行扩展的电脑上，退出扫码登录时清除。
 
 点击「读文档并起草」会把当前讨论和选区附近少量段落交给扩展所在电脑的 Claude Code，模型只返回草稿。该电脑需要安装并登录 Claude Code。切到「发给 Collie」可取消勾选不想交办的引用。飞书回复必须经预览和确认，遇到写入结果不明时请到飞书核对。
 

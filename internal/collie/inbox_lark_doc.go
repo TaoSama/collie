@@ -99,9 +99,11 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 		return
 	}
 	result := extproto.LarkDocResult{Status: "notifications_only"}
+	set := s.ext.setting(larkxID)
+	appID, _ := set.Config["doc_app_id"].(string)
 	detail := map[string]any{
 		"version": 1, "read_back": c.Doc != nil && s.ext.larkDocReadBack(),
-		"can_authorize": c.Doc != nil && c.Doc.Type == 8 && s.ext.configSecrets(larkxID)["doc_app_secret"] != "",
+		"can_authorize": c.Doc != nil && c.Doc.Type == 8 && strings.TrimSpace(appID) != "" && s.ext.configSecrets(larkxID)["doc_app_secret"] != "",
 	}
 	if c.Doc != nil {
 		detail["url"], detail["type"] = larkDocURL(c.Doc.URL), c.Doc.Type
@@ -293,9 +295,26 @@ func (s *Server) writeLarkDocFailure(w http.ResponseWriter, action string, err e
 	docError(w, http.StatusBadGateway, msg, code)
 }
 
+func (st *extStore) purgeLarkDocSearch(account string, otherAccounts bool) {
+	operator := "="
+	if otherAccounts {
+		operator = "<>"
+	}
+	if _, err := st.db.Exec(`DELETE FROM ext_msgs WHERE id LIKE 'doc-content:%' AND conv IN (
+		SELECT id FROM ext_convs WHERE ext=? AND COALESCE(json_extract(data,'$.doc_source.account'),'') `+operator+` ?)`,
+		larkxID, account); err != nil {
+		log.Printf("inbox: remove document search entries: %v", err)
+	}
+}
+
 func (s *Server) clearLarkDocSearchOnRevocation(c InboxConv, code string) {
+	if c.Doc == nil {
+		return
+	}
 	switch code {
-	case "oauth_required", "account_mismatch", "permission":
+	case "oauth_required", "account_mismatch", "identity_unavailable":
+		s.ext.store.purgeLarkDocSearch(c.Doc.Account, false)
+	case "permission":
 		if _, err := s.ext.store.db.Exec(`DELETE FROM ext_msgs WHERE conv=? AND id LIKE 'doc-content:%'`, c.ID); err != nil {
 			log.Printf("inbox: remove unavailable document search entries: %v", err)
 		}
@@ -303,7 +322,13 @@ func (s *Server) clearLarkDocSearchOnRevocation(c InboxConv, code string) {
 }
 
 func (s *Server) cacheLarkDocSearch(c InboxConv, comments []extproto.LarkDocComment) {
-	if len(comments) == 0 {
+	run := s.ext.run(larkxID)
+	if c.Doc == nil || run == nil || len(comments) == 0 {
+		return
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if run.status.AccountID != c.Doc.Account {
 		return
 	}
 	st := s.ext.store

@@ -117,9 +117,9 @@ class DocumentInbox:
             raise peer.Error("unsupported", "此文档类型请在飞书中查看")
         if action == "authorize":
             return self.oauth.authorize(account, source, request.get("text"))
-        access_token, scopes = self.oauth.use(account)
+        access_token, subject, scopes = self.oauth.use(account)
         docs = doc_comments.OpenDocs(self.ext.region, access_token)
-        identity = docs.identity(account, scopes)
+        identity = docs.identity(subject, scopes)
         return self._comments(backend, account, docs, token, identity, request)
 
     def _comments(self, backend, account, docs, token, identity, req):

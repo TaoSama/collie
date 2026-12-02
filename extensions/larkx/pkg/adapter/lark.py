@@ -690,6 +690,19 @@ class Feishu:
 
     # Sending.
 
+    def document_identity_email(self, client):
+        """Read the enterprise address from the signed-in Web account's own chatter."""
+        if client is None or client is not self.client or not self.self_chat:
+            return ""
+        uid = str(client.auth.user_id)
+        result = lark_inbox._request(self, "chats.PullChatChattersByIDsRequest",
+                                     {"chatId": self.self_chat, "chatterIds": [uid], "needChatters": True},
+                                     client=client)
+        person = (result.get("chatters") or {}).get(uid) or {}
+        if client is not self.client or str(person.get("id") or "") != uid:
+            return ""
+        return person.get("enterpriseEmail") or ""
+
     def personal_account(self):
         client = self.client
         return self._personal_account(client)

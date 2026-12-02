@@ -10,7 +10,7 @@
       const active = document.activeElement;
       return {
         channel: rail.dataset.inboxFilters,
-        left: chips.scrollLeft,
+        left: chips.clientWidth ? chips.scrollLeft : current.savedLeft(),
         focus: rail.contains(active) ? active.dataset.inboxSub : undefined,
         arrow: rail.contains(active) ? active.dataset.inboxFilterArrow : undefined,
       };
@@ -28,8 +28,12 @@
       const listen = (target, type, fn, opts) => target.addEventListener(type, fn, { ...opts, signal: listeners.signal });
       const maxScroll = () => chips.scrollWidth - chips.clientWidth;
       let drag = null, suppressClick = false;
+      const sameChannel = previous?.channel === rail.dataset.inboxFilters;
+      let lastLeft = sameChannel ? previous.left : 0, positioned = false;
 
       function sync() {
+        if (!chips.clientWidth) return;
+        lastLeft = chips.scrollLeft;
         const canGoBack = chips.scrollLeft > 1;
         const canGoForward = chips.scrollLeft < maxScroll() - 1;
         rail.toggleAttribute("data-overflow-left", canGoBack);
@@ -44,6 +48,13 @@
         // Measure the full row independently of the space taken by the arrows.
         const contentWidth = last.offsetLeft + last.offsetWidth + first.offsetLeft;
         rail.toggleAttribute("data-overflow", contentWidth > rail.clientWidth);
+        if (!positioned) {
+          positioned = true;
+          if (sameChannel) chips.scrollLeft = lastLeft;
+          else reveal(chips.querySelector(".on"));
+        } else if (chips.scrollLeft === 0 && lastLeft > 0) {
+          chips.scrollLeft = lastLeft;
+        }
         sync();
       }
 
@@ -119,21 +130,17 @@
       resize.observe(rail);
       for (const chip of chips.children) resize.observe(chip);
       current = {
-        rail, chips, dragging: () => !!drag?.moved,
+        rail, chips, savedLeft: () => lastLeft, dragging: () => !!drag?.moved,
         dispose: () => { listeners.abort(); resize.disconnect(); },
       };
 
       measure();
-      const sameChannel = previous?.channel === rail.dataset.inboxFilters;
       if (sameChannel) {
-        chips.scrollLeft = previous.left;
         const focused = previous.focus === undefined ? null
           : [...chips.children].find((chip) => chip.dataset.inboxSub === previous.focus);
         const arrow = previous.arrow === "-1" ? back : previous.arrow === "1" ? forward : null;
         const target = arrow?.getClientRects().length ? arrow : focused || (arrow && chips.querySelector(".on"));
         target?.focus({ preventScroll: true });
-      } else {
-        reveal(chips.querySelector(".on"));
       }
       sync();
     }
