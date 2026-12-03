@@ -19,6 +19,7 @@ collieApp.register(function* (shared) {
     get applyWorkbench() { return applyWorkbench; },
     get normSup() { return normSup; },
     get isWorker() { return isWorker; },
+    get workerAtPane() { return workerAtPane; },
     get byTopic() { return byTopic; },
     get workerOwnsPane() { return workerOwnsPane; },
     get liveWorkerPane() { return liveWorkerPane; },
@@ -230,6 +231,9 @@ collieApp.register(function* (shared) {
   const byTopic = () => shared.sup.worker_title !== "name"; // 自动化 → 设置: call workers by their session's title (default)
   const workerOwnsPane = (w, a) => !w.ended && !a.hub && a.name === w.name &&
     (!w.pane_id || a.pane_id === w.pane_id) && (!w.session || !a.session || a.session === w.session);
+  function workerAtPane(id, pane = find(id)) {
+    return shared.sup.workers.find((w) => !w.ended && (w.pane_id === id || (pane && workerOwnsPane(w, pane))));
+  }
   const liveWorkerPane = (w) => !w.ended && shared.state.agents.find((a) => workerOwnsPane(w, a));
   const workerLabel = (w) => { const a = liveWorkerPane(w); return a ? title(a) : w.name; };
   const routerPane = () => shared.state.agents.find(shared.isLocalRouter)?.pane_id;

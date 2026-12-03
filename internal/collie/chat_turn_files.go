@@ -373,6 +373,7 @@ func (t *transcript) startTurnTool(m *Message, raw json.RawMessage, at time.Time
 	if t.wbTurn || m.compact {
 		return
 	}
+	t.recordPlan(m.Name, raw)
 	t.rememberTurnTool(m)
 	m.turnFiles = turnToolFiles(t.turnScope, m.Name, raw)
 	if !at.IsZero() {

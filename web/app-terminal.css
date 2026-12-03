@@ -1,6 +1,7 @@
 
 /* ─── viewer ─── */
-.viewer { position: relative; flex: 1; min-height: 0; background: var(--term-bg); }
+.viewer { position: relative; flex: 1; min-height: 0; background: var(--bg); }
+.viewer:is([data-mode="screen"], [data-mode="log"]) { background: var(--term-bg); }
 /* Codex picks its colours for the dark terminal herdr reports (its bars are
    this background lightened, its text the default colour): screen mode gives
    it that terminal, whatever the skin, so it looks as it does in one. */

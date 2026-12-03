@@ -341,6 +341,7 @@ type transcriptPage struct {
 	Messages   []*Message `json:"messages"`
 	Earlier    int64      `json:"earlier"`
 	Generation string     `json:"generation,omitempty"`
+	Plan       []planStep `json:"plan"`
 }
 
 func (s *Server) streamTranscript(w http.ResponseWriter, r *http.Request, tr *transcript) {
@@ -398,7 +399,7 @@ func writeEarlier(w http.ResponseWriter, r *http.Request, path, format string, b
 	if msgs == nil {
 		msgs = []*Message{}
 	}
-	writeJSON(w, 200, transcriptPage{msgs, cursor, generation})
+	writeJSON(w, 200, transcriptPage{Messages: msgs, Earlier: cursor, Generation: generation})
 }
 
 // externalEarlier: older messages of a session running elsewhere on this computer.

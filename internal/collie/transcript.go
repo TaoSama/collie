@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,8 @@ import (
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
 	generation     string
+	plan           []planStep
+	planBoundary   bool // the user boundary of the latest plan was parsed
 	turnScope      turnFileScope
 	turnStep       int
 	turnTools      []*Message
@@ -245,6 +248,7 @@ type msgSync struct {
 	sent       map[int]string // position → the message as last sent
 	generation string
 	earlier    int64
+	plan       []planStep
 }
 
 type msgPatch struct {
@@ -253,6 +257,7 @@ type msgPatch struct {
 	From       int        `json:"from"` // position of msgs[0]
 	Msgs       []*Message `json:"msgs"`
 	Earlier    int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
+	Plan       []planStep `json:"plan"`
 }
 
 // patch: what changed since the last call, or nil.
@@ -278,7 +283,7 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 				break
 			}
 		}
-		if from == base+len(view) && len(m.sent) == len(view) && m.earlier == page.Earlier {
+		if from == base+len(view) && len(m.sent) == len(view) && m.earlier == page.Earlier && slices.Equal(m.plan, page.Plan) {
 			if _, ok := m.sent[base]; ok || len(view) == 0 {
 				return nil
 			}
@@ -288,8 +293,8 @@ func (m *msgSync) patch(t *transcript) *msgPatch {
 	for i, s := range enc {
 		m.sent[base+i] = s
 	}
-	m.earlier = page.Earlier
-	return &msgPatch{Generation: t.generation, Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: page.Earlier}
+	m.earlier, m.plan = page.Earlier, page.Plan
+	return &msgPatch{Generation: t.generation, Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: page.Earlier, Plan: page.Plan}
 }
 
 func (t *transcript) add(m *Message) {
@@ -353,7 +358,7 @@ func (t *transcript) publicPage() (transcriptPage, int) {
 			earlier = view[0].at
 		}
 	}
-	return transcriptPage{view, earlier, t.generation}, base
+	return transcriptPage{Messages: view, Earlier: earlier, Generation: t.generation, Plan: t.plan}, base
 }
 
 // earlierCursor: where the messages before the view end, or 0 when the view
@@ -439,6 +444,11 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 	}
 	if tail {
 		t.openTailFile(f, fi.Size())
+		if t.began > 0 && !t.planBoundary {
+			if err := t.recoverPlan(ctx, f); err != nil {
+				return err
+			}
+		}
 	} else {
 		t.updateFile(f, fi.Size())
 	}

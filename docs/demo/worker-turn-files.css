@@ -127,3 +127,42 @@
     padding-bottom: env(safe-area-inset-bottom);
   }
 }
+
+.worker-turn > summary > span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.worker-turn > summary > svg { flex: none; }
+.worker-turn-active > .turn-body {
+  padding-left: 10px; border-inline-start: var(--bw) solid var(--line);
+}
+.worker-turn .turn-body { min-width: 0; overflow-wrap: anywhere; }
+.worker-plan {
+  flex: none; margin: 0; color: var(--t-secondary);
+  border-bottom: var(--bw) solid var(--line); font-size: var(--fs-meta);
+}
+#detail:not(.chat-mode) > .worker-plan { display: none; }
+.worker-plan > summary {
+  display: flex; align-items: center; gap: 9px; cursor: pointer; min-height: 36px;
+  list-style: none; padding: 0 max(20px, calc((100% - var(--col)) / 2));
+}
+.worker-plan > summary:hover { background: var(--bg-2); }
+.worker-plan > summary::-webkit-details-marker { display: none; }
+.worker-plan > summary > svg { flex: none; width: 14px; height: 14px; transition: transform .15s; }
+.worker-plan[open] > summary > svg { transform: rotate(90deg); }
+.worker-plan-count { flex: none; color: var(--t-meta); font-variant-numeric: tabular-nums; }
+.worker-plan-current { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.worker-plan[open] .worker-plan-current { visibility: hidden; }
+.worker-plan > ol {
+  display: grid; gap: 6px; list-style: none; margin: 0; max-height: min(28vh, 176px);
+  overflow: auto; overscroll-behavior: contain; padding: 2px max(20px, calc((100% - var(--col)) / 2)) 10px;
+}
+.worker-plan li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 9px; overflow-wrap: anywhere; }
+.worker-plan .completed > span { color: var(--ok); }
+.worker-plan .in_progress { color: var(--fg); }
+.worker-plan .in_progress > span { color: var(--info); }
+.worker-plan .failed > span { color: var(--danger); }
+
+@media (pointer: coarse) {
+  .worker-turn > summary, .worker-plan > summary { min-height: 44px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .worker-turn > summary > .chev, .worker-plan > summary > svg { transition: none; }
+}

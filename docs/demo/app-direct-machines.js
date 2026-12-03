@@ -105,22 +105,35 @@ collieApp.register(function* (shared) {
     th.classList.remove("asking");
     (0, shared.$)("#live").hidden = true;
     (0, shared.$)("#live").innerHTML = "";
-    th._workerLive = null;
+    th._workerLive = th._plan = th._renderedMsgs = null;
+    (0, shared.drawWorkerPlan)(th);
     th._sig = ""; th._msgs = null; th._blocks = null; th._restore = null; showRaw = false;
   }
   function openChat(id, restore = null) {
     const th = (0, shared.$)("#thread"), key = "p:" + id;
     resetEarlier(th, (c) => (0, shared.paneURL)(id, "earlier") + "?before=" + c);
     th._restore = restore && !restore.atBottom ? restore : null;
+    const worker = () => (0, shared.workerAtPane)(id);
+    const empty = () => {
+      const w = worker();
+      if (!w) return undefined;
+      const status = th._workerStatus || w.status;
+      if (status === "starting" || status === "shell" || status === "working") return "Worker 正在启动，正在等待会话记录…";
+      if (status === "blocked" || status === "waiting") return "Worker 正在等待确认";
+      return "还没有会话记录。";
+    };
     th._workerStatus = th._drawnWorkerStatus = th._workerLive = null;
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
-    const showPane = (msgs) => { keepThread(key, msgs); (0, shared.drawThread)(withSending(key, msgs)); };
+    const showPane = (msgs) => {
+      keepThread(key, msgs, th._plan);
+      (0, shared.drawThread)(withSending(key, msgs), th, empty());
+    };
     const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat")) }), ({ listen, ready, retrying }) => {
       let received = false, unstructured = false;
       const drawn = () => { received = true; ready(); };
       // The server starts each connection with a reset before the snapshot.
       // Keep the previous frame until the snapshot can replace or extend it.
-      listen("reset", () => { if (received) resetChat(); });
+      listen("reset", () => { if (received && !worker()) resetChat(); });
       listen("meta", (e) => {
         const meta = JSON.parse(e.data);
         unstructured = meta.structured === false;
@@ -134,23 +147,28 @@ collieApp.register(function* (shared) {
       });
       listen("messages", (e) => { // an older computer
         resetEarlier(th, th._earlier?.url);
-        th._msgs = null;
+        th._msgs = null; th._plan = null;
         showPane(JSON.parse(e.data));
         drawn();
       });
       const fallback = (text) => {
+        if (worker()) {
+          if (!received && !th._msgs && !threadCache.has(key)) showPane([]);
+          drawn();
+          return;
+        }
         if (th._msgs) resetChat();
         (0, shared.drawFallback)(text);
         drawn();
       };
       listen("log", (e) => fallback(JSON.parse(e.data).text));
       listen("live", (e) => {
-        if (!received && unstructured) fallback("");
         const l = JSON.parse(e.data);
         th._workerStatus = l.status;
+        if (!received && unstructured) fallback("");
         if (th._drawnWorkerStatus !== th._workerStatus) {
           th._drawnWorkerStatus = th._workerStatus;
-          if (th._msgs && (0, shared.isWorker)?.((0, shared.find)(id)?.name)) th._redraw?.();
+          if (received && worker()) th._redraw?.();
         }
         (0, shared.drawLive)(l);
         if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
@@ -158,7 +176,7 @@ collieApp.register(function* (shared) {
       listen("gone", () => { (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
     });
     th._redraw = () => {
-      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, threadMsgs(th)));
+      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, th._msgs ? threadMsgs(th) : threadCache.get(key)?.msgs || []), th, empty());
     };
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.
@@ -193,6 +211,7 @@ collieApp.register(function* (shared) {
       list = list.slice(p.base - base); base = p.base;
     }
     el._msgs = list; el._base = base; el._generation = p.generation; el._liveEarlier = p.earlier || 0;
+    el._plan = p.plan;
     return threadMsgs(el);
   }
   // Absolute positions can change when the server reopens the log from its tail.
@@ -237,7 +256,7 @@ collieApp.register(function* (shared) {
   function setSendingText(mine, text) {
     const t = (0, shared.normMsg)(text), el = sendingThread(mine.key);
     mine.text = text;
-    mine.base = userCount(el ? threadMsgs(el) : threadCache.get(mine.key) || [], t)
+    mine.base = userCount(el ? threadMsgs(el) : threadCache.get(mine.key)?.msgs || [], t)
       + (sendingByKey.get(mine.key) || []).filter((m) => m !== mine && (0, shared.normMsg)(m.text) === t).length;
   }
   function dropSending(mine) {
@@ -311,7 +330,7 @@ collieApp.register(function* (shared) {
       if (earlier === el._earlier) {
         const s = scroller(el), fromBottom = s.scrollHeight - s.scrollTop;
         el._redraw?.();
-        s.scrollTop = s.scrollHeight - fromBottom;
+        if (!el._renderedMsgs) s.scrollTop = s.scrollHeight - fromBottom;
       }
     }
   }
@@ -332,9 +351,11 @@ collieApp.register(function* (shared) {
   const THREAD_PROGRESS_DELAY = 400;
   const SKELETON = `<div class="thread-skel" aria-label="读取中">${["user", "a", "a short", "tools", "user short", "a", "a short"].map((c) => `<div class="sk ${c}"></div>`).join("")}</div>`;
   function primeThread(el, key, machine) {
-    el._sig = ""; el._blocks = null; el._fresh = true;
+    el._sig = ""; el._blocks = null; el._renderedMsgs = null; el._fresh = true;
     const got = key && threadCache.get(key);
-    if (got) { (0, shared.drawThread)(got, el); el._fresh = true; return; }
+    el._plan = got?.plan;
+    (0, shared.drawWorkerPlan)(el);
+    if (got) { (0, shared.drawThread)(got.msgs, el); el._fresh = true; return; }
     el.innerHTML = SKELETON;
     const skeleton = el.firstElementChild;
     const loading = el._loading = {
@@ -373,10 +394,11 @@ collieApp.register(function* (shared) {
   function threadLoadError(el, ev) {
     el.innerHTML = `<div class="thread-empty">${(0, shared.esc)(JSON.parse(ev.data).error)}</div>`;
   }
-  function keepThread(key, msgs) {
-    if (!key || !msgs || !msgs.length) return;
+  function keepThread(key, msgs, plan) {
+    if (!key || !msgs) return;
+    if (!msgs.length && !plan?.length) { threadCache.delete(key); return; }
     threadCache.delete(key);
-    threadCache.set(key, msgs.slice(-120));
+    threadCache.set(key, { msgs: msgs.slice(-120), plan });
     while (threadCache.size > 20) threadCache.delete(threadCache.keys().next().value);
   }
 

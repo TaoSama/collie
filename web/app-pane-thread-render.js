@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get ICON_MORE() { return ICON_MORE; },
     get drawThread() { return drawThread; },
+    get drawWorkerPlan() { return drawWorkerPlan; },
     get drawFallback() { return drawFallback; },
     get drawLive() { return drawLive; },
     get readDialog() { return readDialog; },
@@ -16,17 +17,50 @@ collieApp.register(function* (shared) {
 
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
+  function drawWorkerPlan(el) {
+    const panel = (0, shared.$)(el.id === "thread" ? "#pane-plan" : "#x-plan");
+    const worker = el.id === "thread" ? (0, shared.workerAtPane)(shared.current) : el._historyWorker;
+    const steps = worker && el._plan;
+    panel.hidden = !steps?.length;
+    const html = steps?.length ? planHTML(steps) : "";
+    if (html === panel._html) return;
+    if (!panel._html && html) panel.open = steps.some((step) => step.status === "in_progress");
+    panel.innerHTML = panel._html = html;
+  }
+
+  function planHTML(steps) {
+    const marks = {
+      pending: ["○", "待开始"], in_progress: ["◉", "进行中"], completed: ["✓", "已完成"],
+      skipped: ["–", "已跳过"], failed: ["!", "失败"],
+    };
+    const done = steps.filter((step) => step.status === "completed").length;
+    const active = steps.find((step) => step.status === "in_progress");
+    const items = steps.map(({ text, status }) => {
+      const [mark, label] = marks[status] || marks.pending;
+      return `<li class="${(0, shared.esc)(status)}"><span aria-label="${label}" role="img" title="${label}">${mark}</span>${(0, shared.esc)(text)}</li>`;
+    });
+    return `<summary>${ICON_MORE}<strong>计划</strong><span class="worker-plan-count">${done} / ${steps.length}</span>${active ? `<span class="worker-plan-current">${(0, shared.esc)(active.text)}</span>` : ""}</summary><ol>${items.join("")}</ol>`;
+  }
+
   function drawThread(msgs, el = (0, shared.$)("#thread"), empty = "还没有对话。发一条消息开始吧。") {
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
     const was = rest ? !!rest.atBottom : (el._fresh || (0, shared.nearBottom)(el) || !el.childElementCount);
     if (msgs.length) el._fresh = false;
-    const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) => d.dataset.i));
-    const pane = el.id === "thread" && shared.find?.(shared.current);
-    const worker = (pane ? (0, shared.isWorker)?.(pane.name) : el._historyWorker) && window.collieWorkerTurns;
-    const plan = worker ? worker.plan(msgs, el._workerStatus || pane?.status) : null;
+    const w = el.id === "thread" && (0, shared.workerAtPane)(shared.current);
+    const worker = (w || el._historyWorker) && window.collieWorkerTurns;
+    const shift = worker && el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
+    const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
+      shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
+    const status = el._historyWorker ? "done" : el._workerStatus || (w && ((0, shared.find)(shared.current)?.status || w.status));
+    const plan = worker ? worker.plan(msgs, status) : null;
     if (worker) worker.bind(el, msgs, plan.receipts);
-    if (!msgs.length) { el.innerHTML = `<div class="thread-empty">${empty}</div>`; el._sig = ""; el._blocks = null; return; }
+    if (el.id === "thread" || el.id === "x-thread") drawWorkerPlan(el);
+    if (!msgs.length) {
+      el.innerHTML = `<div class="thread-empty" role="status">${empty}</div>`;
+      el._sig = ""; el._blocks = el._renderedMsgs = el._blockMessages = null;
+      return;
+    }
     // A finished turn (the agent says when) folds what came before its answer,
     // what it said on the way and the tools it ran, into one line with the
     // time it took: first step → [end, ms].
@@ -41,35 +75,49 @@ collieApp.register(function* (shared) {
       s = j + 1;
     }
     let html = "", i = 0;
+    const blockMessages = [];
     // The messages up to to, as blocks; a finished turn's steps (only at the
     // top level) become one block.
     function walk(to, top, skip) {
       const blocks = [];
-      const cut = () => { if (html) blocks.push(html); html = ""; };
+      let index;
+      const cut = (at = index) => {
+        if (html) {
+          blocks.push(html);
+          if (top && worker) blockMessages.push(msgs[at]);
+        }
+        html = "";
+      };
       const appendReceipt = (index) => {
         const receipt = top && plan?.receipts.get(index);
-        if (receipt) { html += worker.receipt(receipt, index, open.has("files" + index)); cut(); }
+        if (receipt) { html += worker.receipt(receipt, index, open.has("files" + index)); cut(index); }
       };
       while (i < to) {
         if (i === skip) { i++; continue; }
+        index = i;
         const m = msgs[i];
         const group = top && plan?.turns.get(i);
         if (group) {
-          const key = "turn" + i;
-          const body = walk(group.end, false, group.running ? group.current : undefined).join("");
+          const key = "turn" + group.end;
           const runningStep = group.running && group.current !== undefined;
-          const finishedSteps = group.steps - Number(runningStep);
-          const label = group.running
-            ? (finishedSteps ? `已执行 ${finishedSteps} 个步骤` : "过程说明")
-            : (group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作");
+          const body = walk(group.end, false, runningStep ? group.current : undefined).join("");
           if (body) {
-            html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${label}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
+            if (group.active) {
+              html += `<div class="worker-turn worker-turn-active"><div class="turn-body">${body}</div></div>`;
+            } else {
+              const label = group.ms ? `已工作 ${(0, shared.took)(group.ms)}` : "已工作";
+              const count = group.steps ? ` · ${group.steps} 个步骤` : "";
+              const failures = group.failures.length ? ` · ${group.failures.length} 个失败` : "";
+              html += `<details class="turn worker-turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span>${label}${count}${failures}</span>${ICON_MORE}</summary><div class="turn-body">${body}</div></details>`;
+            }
             cut();
           }
-          for (const row of worker.failureRows(group)) { html += row; cut(); }
+          if (group.active) {
+            for (const row of worker.failureRows(group)) { html += row; cut(); }
+          }
           if (runningStep) {
             html += worker.live(msgs[group.current], group.current, open.has(String(group.current)));
-            cut();
+            cut(group.current);
           } else {
             // Tool-only turns place their file list below the folded steps.
             appendReceipt(i - 1);
@@ -98,7 +146,7 @@ collieApp.register(function* (shared) {
               + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? '<span class="worker-tool-error">失败</span>' : ""}</summary>`
               + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
-          if (((!worker || top) && run.length <= 3) || !shared.prefs.fold()) {
+          if (worker || run.length <= 3 || !shared.prefs.fold()) {
             html += `<div class="tools">${run.map((t, k) => row(t, start + k)).join("")}</div>`;
             cut();
             continue;
@@ -110,7 +158,7 @@ collieApp.register(function* (shared) {
             if (pending(t)) runningIndex = k;
             if (t.error) { failureIndex = k; errs++; }
           });
-          const featured = worker && !top ? -1 : runningIndex ?? failureIndex ?? run.length - 1;
+          const featured = runningIndex ?? failureIndex ?? run.length - 1;
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
             <summary><span class="n">${run.length} 个步骤</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
@@ -159,8 +207,14 @@ collieApp.register(function* (shared) {
     }
     const blocks = walk(msgs.length, true);
     const earlier = el._earlier;
-    if (earlier?.loading) blocks.unshift(`<div class="earlier-row">加载中…</div>`);
+    if (earlier?.loading) {
+      blocks.unshift(`<div class="earlier-row">加载中…</div>`);
+      blockMessages.unshift(null);
+    }
     const sig = blocks.join("");
+    const anchor = worker && !was && !rest ? workerScrollAnchor(el, blockMessages) : null;
+    el._renderedMsgs = worker ? msgs : null;
+    el._blockMessages = worker ? blockMessages : null;
     if (sig === el._sig) return;
     el._sig = sig;
     const old = el._blocks;
@@ -179,6 +233,9 @@ collieApp.register(function* (shared) {
     if (rest && !rest.atBottom) {
       (0, shared.restoreSimpleScroll)((0, shared.scroller)(el), rest);
       if (msgs.length && !el.querySelector(".thread-skel")) el._restore = null;
+    } else if (anchor) {
+      const [scroll, index, top] = anchor;
+      scroll.scrollTop += el.children[index].getBoundingClientRect().top - top;
     } else {
       (0, shared.stick)(el, was);
     }
@@ -188,6 +245,31 @@ collieApp.register(function* (shared) {
       const s = (0, shared.scroller)(el);
       if (s.scrollHeight <= s.clientHeight + 100) setTimeout(() => (0, shared.loadEarlier)(el, earlier));
     }
+  }
+
+  // Retain the reader's current message when pages are prepended or a
+  // live turn folds. Message objects in the unchanged part of the view are reused.
+  function workerScrollAnchor(el, next) {
+    if (!el._blockMessages) return null;
+    const scroll = (0, shared.scroller)(el), top = scroll.getBoundingClientRect().top;
+    for (const [i, msg] of el._blockMessages.entries()) {
+      const rect = el.children[i]?.getBoundingClientRect();
+      if (!msg || !rect || rect.bottom <= top) continue;
+      let index = next.indexOf(msg);
+      for (let j = 0; index >= 0 && j < i; j++) {
+        if (el._blockMessages[j] === msg) index = next.indexOf(msg, index + 1);
+      }
+      if (index >= 0) return [scroll, index, rect.top];
+    }
+    return null;
+  }
+
+  function messageShift(previous, msgs) {
+    const first = msgs.indexOf(previous[0]);
+    if (first >= 0) return first;
+    const positions = new Map(msgs.map((msg, i) => [msg, i]));
+    const i = previous.findIndex((msg) => positions.has(msg));
+    return i < 0 ? 0 : positions.get(previous[i]) - i;
   }
 
   function drawFallback(text) {
