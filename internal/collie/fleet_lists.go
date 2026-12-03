@@ -107,6 +107,7 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 	}
 	if method == "agent.list" {
 		names := map[string]string{}
+		located := map[agentLocation]string{}
 		h.mu.Lock()
 		for i, it := range merged {
 			var a map[string]any
@@ -122,9 +123,12 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 			}
 			if name != "" && pane != "" {
 				names[name] = pane
+				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
+					located[agentLocation{name, machineOf(pane), cwd}] = pane
+				}
 			}
 		}
-		h.names = names
+		h.names, h.located = names, located
 		h.mu.Unlock()
 	}
 	if method == "pane.list" {

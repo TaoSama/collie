@@ -369,3 +369,19 @@ func TestRouterSwitchSameRunningSettings(t *testing.T) {
 		t.Fatal("same-option handoff did not reopen using the selected running options")
 	}
 }
+
+func TestRouterDeliveryIgnoresSameNameOnAnotherComputer(t *testing.T) {
+	f, old := newFakeHerdr(t), newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("wNew", routerLabel, routerName, "claude", sp.routerDir())
+	f.panes[pane].sim = true
+	oldPane := old.add("wOld", routerLabel, routerName, "claude", t.TempDir())
+	old.panes[oldPane].sim = true
+	sp.s.herdr.attach(&Machine{ID: "old", Online: true, conn: &herdrConn{dial: old.dial}})
+	tr := sp.Ingest("chat", mainThread, "you", "deliver here", "", routerName, "")
+	sp.tick(t.Context())
+	if tr.Status != "delivered" || sp.routerTurn == nil || sp.routerTurn.Pane != pane ||
+		len(old.panes[oldPane].said) != 0 {
+		t.Fatalf("delivery did not use the current Router: status=%s turn=%+v", tr.Status, sp.routerTurn)
+	}
+}

@@ -323,13 +323,18 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	list, tracked := deliveryBatch(list, target)
 	sp.mu.Unlock()
 	h := sp.s.herdr
-	pane := h.paneOfName(ctx, sp.herdrTarget(target))
+	var pane string
+	if target == routerName {
+		pane = sp.routerPane(ctx)
+	} else {
+		pane = h.paneOfName(ctx, target)
+	}
 	if pane == "" || len(list) == 0 {
 		return
 	}
 	if target == routerName {
 		sp.mu.Lock()
-		if sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
+		if pane != sp.listedRouterPaneLocked() || sp.routerBusySendingLocked() || !sp.routerDeliveryReadyLocked(pane, list[0]) {
 			sp.mu.Unlock()
 			return
 		}

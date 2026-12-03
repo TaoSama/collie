@@ -219,6 +219,8 @@ type State struct {
 	Timers     []*Timer  `json:"timers"`
 	Policies   []Policy  `json:"policies"`
 	Settings   Settings  `json:"settings"`
+
+	retiredRouters map[string]retiredRouter
 }
 
 func defaultState() *State {

@@ -6,9 +6,9 @@ hub 的 `agent.list` 跨机器合并：没连上（或这次没答）的电脑�
 
 - 启动前（目录同步成功、那台电脑已连上之后）再看一次 agent 列表，Router 在就沿用，不再起新的；清理旧的 `collie · router` 工作区也放在这之后，否则看不见的旧工作区关不掉。
 - herdr 仍拒绝名字 `collie`（`agent_name_taken`）时：占名的是 Router 目录里的活 agent，就保留它、关掉刚起的工作区；否则新 Router 取 `collie-2`…`collie-9`。
-- 实际 herdr 名字记在 kv `router_on` 的 `name`；`liveAgents` 把它映射回逻辑名 `routerName`，发消息用 `routerAgent()` 取真实名字。别再直接 `Prompt(ctx, routerName, …)`。
+- 实际 herdr 名字记在 kv `router_on` 的 `name`；`liveAgents` 把它映射回逻辑名 `routerName`，发消息用 `routerPane()` 定位当前 Router 的窗格，再走 `Herdr.Prompt`。
 
-手动切换电脑时，如果旧电脑没有应答、目标电脑在线，Hub 会用已保存的记忆启动新会话，并在聊天里提示已跳过旧机交接和同步。旧电脑能应答时，仍先同步旧机记忆再切换。暂停投递会取消尚未开始的交接，已经开始写记忆的交接可以继续完成。
+手动切换电脑时，已断连的旧电脑或超过离线宽限期仍未应答的旧电脑可跳过交接。Hub 用已保存的记忆启动新会话，并在聊天里提示已跳过旧机同步。旧电脑在切换前恢复应答时，仍先交接与同步记忆再切换。离线迁出后，旧电脑恢复应答时会回收旧 Router。投递和迟到回执按电脑、目录和会话名称定位当前 Router。暂停投递会取消尚未开始的交接，已经开始写记忆的交接可以继续完成。
 
 代码见 `internal/collie/router_name.go` 和 `internal/collie/super_router.go` 的 `ensureRouter`。
 

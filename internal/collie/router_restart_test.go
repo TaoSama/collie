@@ -157,7 +157,7 @@ func completeSettingsHandover(t *testing.T, sp *Super) {
 
 func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 	isolateHistory(t)
-	for _, scenario := range []string{"idle", "stopped", "sync failed", "offline", "unresponsive"} {
+	for _, scenario := range []string{"idle", "stopped", "sync failed", "offline", "unresponsive", "recovered reply", "reconnected before handover"} {
 		t.Run(scenario, func(t *testing.T) {
 			remote, _, nodeDir := remoteRig(t)
 			f, old := newFakeHerdr(t), newFakeHerdr(t)
@@ -212,9 +212,9 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 				return rt.RoundTrip(r)
 			})
 			var sourceLists atomic.Int32
-			if scenario == "offline" {
+			if scenario == "offline" || scenario == "reconnected before handover" {
 				sp.s.herdr.detach("mac", node)
-			} else if scenario == "unresponsive" {
+			} else if scenario == "unresponsive" || scenario == "recovered reply" {
 				node.conn = &herdrConn{dial: func(context.Context) (net.Conn, error) {
 					sourceLists.Add(1)
 					return nil, errors.New("source herdr did not answer")
@@ -223,6 +223,7 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 
 			var w *httptest.ResponseRecorder
 			if scenario == "unresponsive" {
+				sp.unanswered["mac"] = time.Now().Add(-awayGrace)
 				w = requestTestRouterSwitch(sp, "")
 			} else {
 				w = requestSettingsRestart(sp)
@@ -235,6 +236,17 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 					t.Fatalf("offline source should skip handover: %s", w.Body)
 				}
 				sp.tick(t.Context())
+			} else if scenario == "recovered reply" || scenario == "reconnected before handover" {
+				if scenario == "recovered reply" {
+					sp.tick(t.Context())
+					if f.count("workspace.create") != 0 || sp.routerSwitch == nil || !strings.Contains(w.Body.String(), `"handover":true`) {
+						t.Fatalf("a connected source should remain pending during a brief loss: %s", w.Body)
+					}
+				}
+				node.conn = &herdrConn{dial: old.dial}
+				node.Online = true
+				sp.s.herdr.attach(node)
+				completeSettingsHandover(t, sp)
 			} else if scenario == "stopped" {
 				sp.checkHandover(context.Background(), nil, map[string]bool{"mac": true}, false)
 			} else {
@@ -260,8 +272,25 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 			}
 			got, err := os.ReadFile(hubNote)
 			if err != nil || string(got) != wantNote || f.count("agent.start") != 1 ||
-				sp.routerOn() != "" || (old.count("workspace.close") == 1) != (scenario == "idle") {
+				sp.routerOn() != "" || (old.count("workspace.close") == 1) != (scenario == "idle" || scenario == "recovered reply" || scenario == "reconnected before handover") {
 				t.Fatalf("new Router started without old memory: note=%q err=%v", got, err)
+			}
+			if scenario == "offline" {
+				sp.flush()
+				saved, err := loadState(sp.db)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sp.st = saved
+				unrelated := old.add("wOther", routerLabel, routerName, "claude", t.TempDir())
+				node.Online = true
+				sp.s.herdr.attach(node)
+				tr := sp.Ingest("chat", mainThread, "you", "after reconnect", "", routerName, "")
+				sp.tick(t.Context())
+				if old.count("workspace.close") != 1 || old.panes[unrelated] == nil ||
+					tr.Status != "delivered" || sp.routerTurn == nil || machineOf(sp.routerTurn.Pane) != "" {
+					t.Fatalf("old Router was not retired or message went to the wrong pane: closed=%d status=%s turn=%+v", old.count("workspace.close"), tr.Status, sp.routerTurn)
+				}
 			}
 		})
 	}

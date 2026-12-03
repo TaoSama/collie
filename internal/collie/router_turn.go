@@ -170,7 +170,7 @@ func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
 	r := t.Receipt
 	if r.Target != routerName || t.Source == wbAskSource || sp.privateAskPane == r.PaneID ||
 		sp.routerLaunching || sp.routerRestarting || sp.routerSwitch != nil || sp.handover != nil || sp.dream != nil ||
-		machineOf(r.PaneID) != sp.routerOnLocked() || sp.s.herdr.listedPaneOfName(sp.routerAgentLocked()) != r.PaneID {
+		sp.listedRouterPaneLocked() != r.PaneID {
 		return nil
 	}
 

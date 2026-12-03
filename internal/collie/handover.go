@@ -87,8 +87,31 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	// An unavailable source cannot hand over. A stopped source can still sync.
-	if target != nil && (target.sourceOffline || (!alive && answered[target.source.Machine])) {
+	if target != nil && target.awaitSource {
+		machine := target.source.Machine
+		if !answered[machine] && sp.routerSourceOfflineLocked(machine) {
+			if !answered[target.Machine] {
+				sp.cancelAgentSwitchLocked("目标电脑未响应，请检查设备连接后重试。")
+				sp.mu.Unlock()
+				return
+			}
+			next := *target
+			next.sourceOffline, next.skipHandover = true, true
+			sp.mu.Unlock()
+			sp.finishHandover(ctx, &handover{at: time.Now(), machine: machine, target: &next})
+			return
+		}
+		if !answered[machine] || sp.routerCwd(machine) == "" {
+			sp.mu.Unlock()
+			return
+		}
+		// The source came back. Bind the handover to the session now visible.
+		target.awaitSource = false
+		target.pane, target.session = a.Pane, a.Session
+		target.skipHandover = alive && sp.skipRouterHandoverLocked(a)
+	}
+	// A stopped source can still sync.
+	if target != nil && !alive && answered[target.source.Machine] {
 		next := *target
 		next.pane, next.skipHandover = "", true
 		sp.mu.Unlock()
@@ -228,6 +251,9 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	}
 	if h.target != nil {
 		if err := sp.moveRouter(ctx, *h.target); err != nil {
+			if errors.Is(err, errRouterSourceReconnected) {
+				return // the next tick can hand over normally
+			}
 			sp.mu.Lock()
 			sp.cancelAgentSwitchLocked(err.Error())
 			sp.mu.Unlock()
@@ -263,6 +289,8 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.addEntryLocked("event", mainThread, text, ref, "info")
 	sp.mu.Unlock()
 }
+
+var errRouterSourceReconnected = errors.New("Router source reconnected")
 
 // moveRouter pulls the old session's memory before closing its pane. The
 // regular launch path syncs that memory to the selected computer.
@@ -306,8 +334,18 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 	if !sp.routerSwitchSourceLocked(target) {
 		return errors.New("启动设置已变更，请重试")
 	}
-	sp.resetRouterPaneLocked(target.pane)
+	if target.sourceOffline && !sp.routerSourceOfflineLocked(machine) {
+		return errRouterSourceReconnected
+	}
+	settings, problem := sp.st.Settings, sp.routerProblem
 	sp.selectAgentLocked(target)
+	if target.sourceOffline {
+		if err := sp.retireRouterLocked(machine); err != nil {
+			sp.st.Settings, sp.routerProblem = settings, problem
+			return err
+		}
+	}
+	sp.resetRouterPaneLocked(target.pane)
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}
 	sp.ensureRouterLocked(true, target.sourceOffline)

@@ -477,8 +477,8 @@ func TestEnsureRouterTakesSpareName(t *testing.T) {
 	if got := sp.routerAgent(); got != "collie-3" {
 		t.Errorf("routerAgent() = %q, want collie-3", got)
 	}
-	if got := sp.herdrTarget(routerName); got != "collie-3" {
-		t.Errorf("herdrTarget(routerName) = %q, want collie-3", got)
+	if got := sp.routerPane(t.Context()); got != pane {
+		t.Errorf("routerPane() = %q, want %q", got, pane)
 	}
 	live, _ := sp.liveAgents(context.Background())
 	if live[routerName].Pane != pane {

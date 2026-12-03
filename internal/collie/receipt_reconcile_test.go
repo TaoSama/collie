@@ -216,7 +216,7 @@ func TestUnknownReceiptReconcilesExactEvidence(t *testing.T) {
 func TestUnknownReceiptReconcilesExplicitReply(t *testing.T) {
 	f, sp, pane := simAgent(t)
 	promptConfirmWait = 120 * time.Millisecond
-	pane.name, pane.dropPrompts = sp.routerAgent(), 1
+	pane.name, pane.cwd, pane.dropPrompts = sp.routerAgent(), sp.routerDir(), 1
 	e, tr, err := sp.sayLocked("检查列表", "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -245,7 +245,7 @@ func TestUnknownReceiptReconcilesExplicitReply(t *testing.T) {
 func TestReceiptReplyConfirmsDuringGrace(t *testing.T) {
 	f, sp, pane := simAgent(t)
 	promptConfirmWait = 120 * time.Millisecond
-	pane.name, pane.dropPrompts = sp.routerAgent(), 1
+	pane.name, pane.cwd, pane.dropPrompts = sp.routerAgent(), sp.routerDir(), 1
 	_, tr, err := sp.sayLocked("检查列表", "", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -265,7 +265,7 @@ func TestReceiptReplyConfirmsDuringGrace(t *testing.T) {
 func TestReceiptReplyBeforeReadBackEnds(t *testing.T) {
 	_, sp, pane := simAgent(t)
 	promptConfirmWait = 120 * time.Millisecond
-	pane.name = sp.routerAgent()
+	pane.name, pane.cwd = sp.routerAgent(), sp.routerDir()
 	_, tr, err := sp.sayLocked("检查列表", "", "", "")
 	if err != nil {
 		t.Fatal(err)
