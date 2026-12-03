@@ -22,7 +22,14 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range []string{"is `" + tc.mode + "`.", "--file PATH", "[Title](/absolute/path)", "in the same reply", "--opt \"已办好，继续\"", "`sequenceDiagram`", "`stateDiagram-v2`", "<summary>Title</summary>"} {
+			for _, want := range []string{
+				"is `" + tc.mode + "`.", "--file PATH",
+				"Use `machine:/absolute/path` only\n  with `--file`.",
+				"[Title](/absolute/path)", "Omit the machine prefix from these links.",
+				"Collie looks up the file across\n  computers when needed.",
+				"in the same reply", "--opt \"已办好，继续\"",
+				"`sequenceDiagram`", "`stateDiagram-v2`", "<summary>Title</summary>",
+			} {
 				if !strings.Contains(string(data), want) {
 					t.Errorf("%s: missing %q", name, want)
 				}
