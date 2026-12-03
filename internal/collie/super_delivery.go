@@ -134,6 +134,9 @@ func deliveryBatch(list []*Trigger, target string) ([]*Trigger, bool) {
 	}
 	tracked := tracksDelivery(list[0], target)
 	for i, t := range list {
+		if workerInitialBrief(t, target) {
+			return list[:max(1, i)], tracked
+		}
 		if isLarkSource(t.Source) || t.Source == wbAskSource || (target != routerName && t.Source == inboxDraftSource) {
 			if i == 0 {
 				if t.Source == wbAskSource && target != routerName {
@@ -233,6 +236,11 @@ const (
 	workerTaskLimit     = 3000
 )
 
+func workerInitialBrief(t *Trigger, target string) bool {
+	return t.Source == "system" && t.From == routerName && target != routerName && t.Ref == target &&
+		strings.HasPrefix(t.Text, workerBriefHeader(target, t.Thread)+"\n")
+}
+
 func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {
 	limit, footer := deliveryTextLimit, ""
 	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
@@ -240,8 +248,7 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 	}
 	// Both new and persisted dispatches have this envelope. Check trusted
 	// routing fields too, so a follow-up cannot masquerade as a first brief.
-	if t.Source == "system" && t.From == routerName && target != routerName && t.Ref == target &&
-		strings.HasPrefix(text, workerBriefHeader(target, t.Thread)+"\n") {
+	if workerInitialBrief(t, target) {
 		if i := strings.LastIndex(text, workerBriefFooter); i >= 0 {
 			text, footer, limit = text[:i], text[i:], workerTaskLimit
 		}
@@ -312,6 +319,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		sp.mu.Unlock()
 		return
 	}
+	list, retrying := sp.pendingRejectedDeliveryLocked(target, list)
 	list, tracked := deliveryBatch(list, target)
 	sp.mu.Unlock()
 	h := sp.s.herdr
@@ -350,7 +358,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	var evidence deliveryReceipt
 	var err error
-	if tracked {
+	if tracked || retrying {
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
 	} else {
 		err = h.Prompt(ctx, pane, text)
@@ -360,7 +368,13 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	if err != nil {
 		var he *HerdrError
 		switch {
-		case errors.As(err, &he) && he.Code == "prompt_unconfirmed":
+		case errors.As(err, &he) && he.Code == promptRejectedCode:
+			if private {
+				sp.finishDeliveryLocked(target, list, false, "Collie 拒绝了问题")
+			} else {
+				sp.deliveryRejectedLocked(target, pane, list, he.Message)
+			}
+		case he != nil && he.Code == "prompt_unconfirmed":
 			reason := he.Message
 			if private {
 				reason = "未能确认 Collie 收到了问题"

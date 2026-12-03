@@ -17,6 +17,7 @@ type routerTurn struct {
 	StartedAt          time.Time `json:"started_at"`
 	LastAt             time.Time `json:"last_at"`
 	Triggers           []string  `json:"triggers"`
+	Rejected           []string  `json:"rejected,omitempty"` // queued batch explicitly rejected by the CLI
 	Failed             bool      `json:"failed,omitempty"`
 	FailReason         string    `json:"fail_reason,omitempty"`
 	Retries            int       `json:"retries,omitempty"`
@@ -111,7 +112,7 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 		if t.Source == wbAskSource {
 			continue
 		}
-		if turn := progress.turn; turn != nil && turn.Pane != attempt.Pane && turn.Handoff != t.ID {
+		if turn := progress.turn; turn != nil && turn.Pane != attempt.Pane && turn.Handoff != t.ID && !slices.Contains(turn.Rejected, t.ID) {
 			continue // an old journal entry cannot replace an active turn on another pane
 		}
 		progress.clearPrivate = progress.clearPrivate || sp.privateAskPane == attempt.Pane
@@ -192,6 +193,8 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 	}
 	turn := sp.routerTurn
 	switch {
+	case turn != nil && len(turn.Rejected) > 0:
+		return !time.Now().Before(turn.RetryAt) && slices.Contains(turn.Rejected, t.ID)
 	case turn != nil && turn.Pane != pane:
 		return t.ID == turn.Handoff && pane == turn.HandoffPane
 	case isRouterHandoff(t):
