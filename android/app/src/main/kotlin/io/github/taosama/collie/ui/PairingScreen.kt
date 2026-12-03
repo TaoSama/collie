@@ -1,9 +1,12 @@
 package io.github.taosama.collie.ui
 
+import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -11,9 +14,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,11 +30,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -57,34 +64,26 @@ internal fun PairingScreen(
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
 
+    val colors = MaterialTheme.colorScheme
     Column(
-        modifier.imePadding().verticalScroll(rememberScrollState()).padding(PagePadding),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        modifier.imePadding().verticalScroll(rememberScrollState())
+            .padding(horizontal = PagePadding, vertical = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text(defaultName, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(
-            stringResource(if (message == null) R.string.companion_pair_title else R.string.companion_repair_title),
-            modifier = Modifier.semantics { heading() },
-            style = MaterialTheme.typography.headlineMedium,
-        )
-        Text(stringResource(R.string.companion_pair_help), style = MaterialTheme.typography.bodyLarge)
+        PairingHeader(defaultName, repairing = message != null)
         message?.let { PairingMessage(it) }
-        OutlinedTextField(
+        PairingField(
             value = origin,
             onValueChange = { origin = it },
-            label = { Text(stringResource(R.string.companion_pair_origin)) },
-            modifier = Modifier.fillMaxWidth(),
+            label = R.string.companion_pair_origin,
             enabled = !busy,
-            singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         )
-        OutlinedTextField(
+        PairingField(
             value = code,
             onValueChange = { code = it },
-            label = { Text(stringResource(R.string.companion_pair_code)) },
-            modifier = Modifier.fillMaxWidth(),
+            label = R.string.companion_pair_code,
             enabled = !busy,
-            singleLine = true,
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Ascii,
@@ -93,13 +92,11 @@ internal fun PairingScreen(
                 imeAction = ImeAction.Next,
             ),
         )
-        OutlinedTextField(
+        PairingField(
             value = deviceName,
             onValueChange = { deviceName = it },
-            label = { Text(stringResource(R.string.companion_pair_name)) },
-            modifier = Modifier.fillMaxWidth(),
+            label = R.string.companion_pair_name,
             enabled = !busy,
-            singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         )
         error?.let { PairingMessage(stringResource(it)) }
@@ -130,17 +127,81 @@ internal fun PairingScreen(
                 }
             },
             enabled = !busy && origin.isNotBlank() && code.isNotBlank() && deviceName.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            shape = CompanionControlShape,
+            colors = ButtonDefaults.buttonColors(
+                disabledContainerColor = colors.surfaceContainerHighest,
+                disabledContentColor = colors.onSurfaceVariant,
+            ),
         ) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (busy) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                if (busy) {
+                    CircularProgressIndicator(Modifier.size(16.dp), color = colors.onSurfaceVariant, strokeWidth = 2.dp)
+                }
                 Text(stringResource(if (busy) R.string.companion_pair_busy else R.string.companion_pair_submit))
             }
         }
     }
+}
+
+@Composable
+private fun PairingHeader(name: String, repairing: Boolean) {
+    Column(
+        Modifier.padding(bottom = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(bottom = 8.dp),
+        ) {
+            Image(painterResource(R.mipmap.ic_collie), contentDescription = null, modifier = Modifier.size(36.dp))
+            Text(name, style = MaterialTheme.typography.titleSmall)
+        }
+        Text(
+            stringResource(if (repairing) R.string.companion_repair_title else R.string.companion_pair_title),
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.headlineMedium,
+        )
+        Text(
+            stringResource(R.string.companion_pair_help),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun PairingField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    @StringRes label: Int,
+    enabled: Boolean,
+    keyboardOptions: KeyboardOptions,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+) {
+    val colors = MaterialTheme.colorScheme
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        label = { Text(stringResource(label)) },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = enabled,
+        singleLine = true,
+        textStyle = textStyle,
+        keyboardOptions = keyboardOptions,
+        shape = CompanionControlShape,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedContainerColor = colors.surface,
+            unfocusedContainerColor = colors.surfaceContainerLow,
+            disabledContainerColor = colors.surfaceContainerLow,
+            unfocusedBorderColor = colors.outlineVariant,
+            disabledBorderColor = colors.outlineVariant,
+        ),
+    )
 }
 
 @Composable
