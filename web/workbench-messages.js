@@ -3,7 +3,7 @@
 (() => {
   const { inboxFilters, shortTime, inboxPlace, inboxShown } = window.collieExt;
   const { svg: ico } = window.collieIcons;
-  const { channel, aiChannel, listed, unread, atMe, subs, chip, chips, rail, channelMenu, search, readAll } = inboxFilters;
+  const { channel, aiChannel, listed, unread, atMe, subs, filterCount, chip, chips, rail, channelMenu, search, readAll } = inboxFilters;
   const classic = (key) => subs.find(([id]) => id === key).slice(1, 3);
   const [, directUnread] = classic("dm");
   const alert = (c) => !!c.tags?.includes("alert");
@@ -67,7 +67,10 @@
     const active = filterFor(r, key, scope);
     const buttons = filters
       .filter(([id]) => (id !== "alarm" || hasAlerts) && (id !== "pinned" || hasPinnedFilter(scope)) && (id !== "doc" || scope === channel || scope === "larkx"))
-      .map(([id, label, pick]) => chip(id, label, convs.filter(pick).length, "", id === active, "", true));
+      .map(([id, label, pick]) => {
+        const n = filterCount(convs, id, pick);
+        return chip(id, label, n, "", id === active, id === "doc" && n ? " info" : "", true);
+      });
     const place = inboxPlace(r, scope, active, true);
     const shown = place.github ? [] : inboxShown(r, scope, active, query, matches, true);
     const scopeLabel = place.github ? r?.channels?.github?.label || "GitHub" : place.on ? "已交给 AI" : place.ch?.label || "";

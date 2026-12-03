@@ -408,7 +408,7 @@
   const INBOX_ALL = ":all";
   // A channel's filters: [key, label, which chats, icon]; 单聊、@我、群聊
   // only where it has both direct chats and groups. 全部 lists every chat,
-  // 置顶 also includes read chats. Each filter counts the chats it lists.
+  // 置顶 and 文档评论 also include read conversations.
   const SUBS = [
     ["", "全部", () => true, "message-square-text"],
     ["pinned", "置顶", (c) => c.pinned, "pin"],
@@ -418,6 +418,8 @@
     ["group", "群聊", (c) => unread(c) && c.kind === "group", "users", true],
     ["doc", "文档评论", (c) => c.kind === "doc", "file-text"],
   ];
+  const filterCount = (convs, key, pick) => convs.filter(
+    (c) => pick(c) && (key !== "doc" || unread(c))).length;
   const channelSubs = (ch) => SUBS.filter(([key]) => key !== "doc" || ch.id === "larkx");
   const listed = (r) => (r?.convs || []).filter((c) => !c.hidden); // folded, or switched off in 接入
   // The channels, by id: label, chats, and whether it has both kinds of chat.
@@ -492,19 +494,20 @@
   }
   const helpButton = (open) => `<button type="button" class="inbox-help-btn${open ? " on" : ""}" data-inbox-help aria-expanded="${!!open}" title="收件箱使用说明">${ico("help-circle")}<span>说明</span></button>`;
   function inboxChipHTML(key, label, count, icon, on, tone, workbench = false) {
-    return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(key)}"${workbench ? ` data-wb-inbox-filter="${esc(key)}"` : ""}${on ? ' aria-current="true"' : ""}>${icon ? ico(icon) : ""}<span>${esc(label)}</span><span class="inbox-nav-n${tone}">${count}</span></button>`;
+    const unreadLabel = key === "doc" ? ` aria-label="${esc(label)}，${count} 篇未读"` : "";
+    return `<button type="button" class="inbox-chip${on ? " on" : ""}" data-inbox-sub="${esc(key)}"${workbench ? ` data-wb-inbox-filter="${esc(key)}"` : ""}${on ? ' aria-current="true"' : ""}${unreadLabel}>${icon ? ico(icon) : ""}<span>${esc(label)}</span><span class="inbox-nav-n${tone}">${count}</span></button>`;
   }
   const inboxChipsHTML = (label, chips) => `<div class="inbox-chips" role="toolbar" aria-label="${esc(label)}">${chips}</div>`;
   function inboxFilterRailHTML(channel, chips) {
     const arrow = (direction, icon, label) => `<button type="button" class="inbox-filter-arrow" data-inbox-filter-arrow="${direction}" aria-label="${label}" aria-disabled="true" title="${label}">${ico(icon)}</button>`;
     return `<div class="inbox-filter-rail" data-inbox-filters="${esc(channel)}">${arrow(-1, "chevron-left", "向左滚动筛选")}${chips}${arrow(1, "chevron-right", "向右滚动筛选")}</div>`;
   }
-  // A channel's filters, with icons and how many chats each lists.
+  // A channel's filters. Document badges count unread conversations.
   function inboxFiltersHTML(p) {
     if (p.on || !p.ch) return "";
     const chip = ([k, l, pick, icon, mixed]) => {
       if (mixed && !p.ch.mixed) return "";
-      const n = p.ch.convs.filter(pick).length, on = p.sub === k;
+      const n = filterCount(p.ch.convs, k, pick), on = p.sub === k;
       const tone = n && k === "at" ? " attn" : n && k && k !== "pinned" ? " info" : "";
       return inboxChipHTML(k, l, n, icon, on, tone);
     };
@@ -938,7 +941,7 @@
   window.collieExt = {
     usesSecretLogin, signupAvatarField, init, shortTime, githubChannels: (r, help, workbench) => ({ nav: workbench ? "" : channelsHTML({ chs: channels(r), github: true }, r, help), help: help ? inboxHelp(r) : "" }),
     hooksList, extPage, replyPage, marketsHTML, pageHead, inboxHTML, inboxListRowsHTML, syncInboxUnreadBadge, inboxFiltersHTML, inboxShown, inboxPlace,
-    inboxFilters: { channel: INBOX_ALL, aiChannel: AI_ON, subs: SUBS, listed, unread, atMe, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,
+    inboxFilters: { channel: INBOX_ALL, aiChannel: AI_ON, subs: SUBS, listed, unread, atMe, filterCount, chip: inboxChipHTML, chips: inboxChipsHTML, rail: inboxFilterRailHTML,
       channelMenu: (p, r, help) => channelsHTML(p, r, help, true), search: inboxSearchHTML, readAll: inboxReadAllHTML },
     convHTML, detailHTML, inboxHistoryHTML, timerChannels, wechatAvatarField, label, logo, learn, stateOf,
   };

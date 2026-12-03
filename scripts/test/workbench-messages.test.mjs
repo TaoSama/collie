@@ -62,6 +62,28 @@ test("workbench and per-channel filters use the same rules for an isolated chann
   }
 });
 
+test("document badges count unread documents while the filters keep every visible document", () => {
+  const docs = [
+    conv("unread-doc", "larkx", "doc", { unread: 3 }),
+    conv("read-doc", "larkx", "doc", { unread: 0 }),
+    conv("hidden-doc", "larkx", "doc", { unread: 1, hidden: true }),
+  ];
+  for (const unread of [3, 0]) {
+    const r = { convs: [...convs, { ...docs[0], unread }, ...docs.slice(1)] };
+    const inboxPlace = ext.inboxPlace(r, "larkx", "doc");
+    const count = unread ? 1 : 0;
+    const tone = unread ? " info" : "";
+    const badge = new RegExp(`aria-label="文档评论，${count} 篇未读"[^>]*>.*class="inbox-nav-n${tone}">${count}</span>`);
+    assert.match(ext.inboxFiltersHTML(inboxPlace), badge);
+    assert.deepEqual(ids(ext.inboxShown(r, "larkx", "doc")), ["unread-doc", "read-doc"]);
+    for (const scope of [messages.channel, "larkx"]) {
+      assert.match(messages.header(r, "doc", format, { scope }), badge);
+      assert.deepEqual(ids(messages.show(r, "doc", scope)), ["unread-doc", "read-doc"]);
+    }
+    assert.doesNotMatch(messages.header(r, "doc", format, { scope: "wechat" }), /data-inbox-sub="doc"/);
+  }
+});
+
 test("workbench keeps channels and list actions in one toolbar without narrowing the legacy inbox", () => {
   assert.deepEqual(ids(ext.inboxShown(data, "wechat", "pinned")), ["read"]);
   assert.deepEqual(ids(ext.inboxShown(data, "larkx", "dm")), ["unread-dm", "mute", "self"]);
