@@ -45,18 +45,18 @@ func TestLocateExternalIgnoresCodexSubagentRollouts(t *testing.T) {
 	}
 }
 
-func TestLsofWritableProcessLogsDisablesNameResolution(t *testing.T) {
+func TestLsofWritableSessionFilesDisablesNameResolution(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	const fakeLsof = `#!/bin/sh
 [ "$*" = "-nP -p 1234 -Ffan" ] || exit 1
-printf '%s\n' f1 aw n/writable.jsonl f2 ar n/readonly.jsonl
+printf '%s\n' f1 aw n/writable.jsonl f2 ar n/readonly.jsonl f3 au n/presence/a.lock f4 ar n/presence/b.lock
 `
 	if err := os.WriteFile(filepath.Join(dir, "lsof"), []byte(fakeLsof), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"/writable.jsonl"}
-	if got := lsofWritableProcessLogs(1234); !slices.Equal(got, want) {
+	want := []string{"/writable.jsonl", "/presence/a.lock"}
+	if got := lsofWritableSessionFiles(1234); !slices.Equal(got, want) {
 		t.Fatalf("lsof with name resolution disabled returned %q, want %q", got, want)
 	}
 }
