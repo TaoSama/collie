@@ -22,10 +22,11 @@ import (
 // DialogAsk is the dialog a worker stopped on: where it is, what it offers,
 // and once settled, what was picked.
 type DialogAsk struct {
-	Pane    string   `json:"pane"`
-	Choices []string `json:"choices,omitempty"`
-	Sig     string   `json:"sig,omitempty"` // same question and choices: the same decision
-	Done    *Answer  `json:"done,omitempty"`
+	Pane       string    `json:"pane"`
+	Choices    []string  `json:"choices,omitempty"`
+	Sig        string    `json:"sig,omitempty"` // same question and choices: the same decision
+	Done       *Answer   `json:"done,omitempty"`
+	GraceUntil time.Time `json:"grace_until,omitzero"`
 }
 
 // Answer is how a decision was settled. Choice is "" when it was answered in
@@ -132,7 +133,7 @@ func (sp *Super) lastAskLocked(pane string) *Entry {
 // addAskLocked announces the dialog w stopped on (a nil a: it couldn't be
 // read) and notifies you, once per decision: the same dialog showing again
 // reopens the one already announced, without a second line or notification.
-func (sp *Super) addAskLocked(w *Worker, a *Approval) string {
+func (sp *Super) addAskLocked(w *Worker, a *Approval, grace time.Duration) *Entry {
 	ask := &DialogAsk{Pane: w.PaneID}
 	if a != nil {
 		ask.Choices, ask.Sig = choiceLabels(*a), askSig(*a)
@@ -142,10 +143,14 @@ func (sp *Super) addAskLocked(w *Worker, a *Approval) string {
 		(last.Ask.Done == nil || (last.Ask.Done.By == "" && time.Since(last.Ask.Done.At) < askRepeatWindow)) {
 		last.Ask.Done = nil
 		sp.changed()
-		return last.ID
+		return last
+	}
+	now := time.Now()
+	if grace > 0 {
+		ask.GraceUntil = now.Add(grace)
 	}
 	return sp.appendEntryLocked(&Entry{ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: w.Name + " 等你确认",
-		At: time.Now(), Ref: w.Name, Tone: "blocked", Ask: ask}).ID
+		At: now, Ref: w.Name, Tone: "blocked", Ask: ask})
 }
 
 // pickedFor: how long a page's word about the choice it clicked waits for
@@ -354,6 +359,12 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 	}
 	if same {
 		sp.settleAskLocked(pane, picked.Label, by)
+	}
+	if w := selection.reportWorker; w != nil {
+		quiet := same && last.quietAsk() || last == nil && sp.workerCanDeferAskLocked(w)
+		if !quiet {
+			sp.addEntryLocked("event", w.Thread, "替 "+w.Name+" 选了："+clip(picked.Label, 80), w.Name, "info")
+		}
 	}
 	sp.mu.Unlock()
 	sp.push.answered(pane)

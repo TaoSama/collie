@@ -220,14 +220,15 @@ collieApp.register(function* (shared) {
   function notifyTransitions(next) {
     for (const a of next.agents) {
       const before = prevStatus.get(a.pane_id);
-      if (before && before !== a.status) {
-        if (a.status === "blocked") ping(`${(0, shared.title)(a)} 需要你确认`, a, "attn");
+      const status = a.quiet_ask ? "working" : a.status;
+      if (before && before !== status) {
+        if (status === "blocked") ping(`${(0, shared.title)(a)} 需要你确认`, a, "attn");
         else if ((before === "working" || before === "compacting") && (a.status === "done" || a.status === "idle") && !(0, shared.isWorker)(a.name) && !(0, shared.isLocalRouter)(a)) {
           ping(`${(0, shared.title)(a)} 完成了`, a);
         }
       }
     }
-    prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.status]));
+    prevStatus = new Map(next.agents.map((a) => [a.pane_id, a.quiet_ask ? "working" : a.status]));
   }
 
   function ping(msg, a, kind) {

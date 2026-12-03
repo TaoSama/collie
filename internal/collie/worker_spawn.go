@@ -65,7 +65,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		return nil, nil, launchError("retry", fmt.Errorf("machine %q is not connected", machine))
 	}
-	var dir, fallback string
+	var dir string
 	if spec.Restricted {
 		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
 		if err != nil {
@@ -94,17 +94,16 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				cwd = st.WorkerCwd
 			}
 		}
-		dir, err = sp.s.resolveDirOn(m, cwd)
-		if err != nil && !errors.Is(err, errDirectoryNotFound) {
+		dir, err = sp.s.ensureWorkerDirOn(m, cwd)
+		if err != nil {
 			if _, offline := sp.s.herdr.machine(machine); offline != nil {
 				err = offline
 			}
 			return nil, nil, classifyLaunch(err, "", "")
 		}
-		dir, fallback = orHome(m.Home, dir, err)
 	}
 	var project *taskProject
-	if fallback == "" && !spec.Restricted && spec.Conv == "" {
+	if !spec.Restricted && spec.Conv == "" {
 		project = sp.s.workerTaskProject(m.ID, dir)
 	}
 	sp.mu.Lock()
@@ -163,7 +162,8 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
-	w.Conv, w.Restricted, w.CwdFallback = spec.Conv, spec.Restricted, fallback
+	w.Conv, w.Restricted = spec.Conv, spec.Restricted
+	w.AskPermissions = sp.st.Settings.AskPermissions || spec.Restricted
 	where := ""
 	if !m.Local {
 		where = " @ " + m.Name
@@ -171,9 +171,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	verb := "派出"
 	if resume != "" {
 		verb = "续上"
-	}
-	if fallback != "" {
-		where += "，目录不存在，在主目录"
 	}
 	label := fmt.Sprintf("%s %s（%s%s）：%s", verb, name, kind, where, clip(firstLine(task), 120))
 	bin := sp.machineBin(m)
@@ -227,7 +224,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		runModel = "" // the alias's own (aliasArgs drops --model); a plain fallback keeps it
 	}
 	w.Run, w.Alias = &[2]string{runModel, effort}, &aliasName
-	ask := sp.st.Settings.AskPermissions || spec.Restricted
+	ask := w.AskPermissions
 	sp.mu.Unlock()
 	wargs := withBypass(modelArgs(kind, model, effort), kind, ask)
 	if spec.Restricted {

@@ -228,10 +228,11 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	defer cancel()
 	var dialog *Approval
 	var sig, summary string
+	var idleBelow bool
 	screen, err := sp.s.herdr.ReadAsk(ctx, pane)
 	if err == nil {
 		a, visible := visibleApproval(screen)
-		summary = clip(a.Screen, 1200)
+		summary, idleBelow = clip(a.Screen, 1200), a.idleBelow
 		if visible {
 			dialog, sig = &a, askSig(a)
 		}
@@ -254,24 +255,39 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 	}
 	if last := sp.lastAskLocked(pane); last != nil && last.Ask.Done == nil {
 		if sig == "" || last.Ask.Sig == sig {
+			if !idleBelow {
+				sp.surfaceWorkerAskLocked(w, last, time.Now())
+			}
 			sp.mu.Unlock()
 			return // same decision, or the next frame is still drawing
 		}
 		sp.settleAskLocked(pane, "", "")
 	}
-	auto := !sp.st.Settings.AskPermissions && !w.Restricted && w.CwdFallback == ""
+	auto := sp.workerBypassesLocked(w)
 	sp.mu.Unlock()
-	if auto && dialog != nil && sp.answerTrust(ctx, pane, dir, *dialog) {
-		return
+	routine := auto && routineWorkerDialog(dialog)
+	if auto && dialog != nil {
+		if sp.answerTrust(ctx, pane, dir, *dialog) {
+			return
+		}
+		if shown := trustDialogDir(*dialog); routine && shown != "" {
+			routine = sp.s.matchesTrustDir(ctx, machineOf(pane), dir, shown)
+		}
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if !sp.workerDialogCurrentLocked(w, pane) {
 		return
 	}
+	var grace time.Duration
+	if routine && sp.workerCanDeferAskLocked(w) {
+		grace = bypassDialogGrace
+	}
 	last := sp.lastAskLocked(pane)
-	decision := sp.addAskLocked(w, dialog)
-	if last != nil && last.ID == decision {
+	entry := sp.addAskLocked(w, dialog, grace)
+	decision := entry.ID
+	if last == entry {
+		sp.surfaceWorkerAskLocked(w, entry, time.Now())
 		return // a redraw reopened the existing decision
 	}
 	if strings.HasPrefix(w.Thread, larkBotSource+":") {
@@ -285,8 +301,12 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		return
 	}
 	bin := shellQuote(sp.promptBin(sp.routerOnLocked()))
+	audience := "the human also sees it as a card in chat"
+	if entry.quietAsk() {
+		audience = fmt.Sprintf("you have %ds to handle this quietly before it is shown to the human", int(bypassDialogGrace.Seconds()))
+	}
 	sp.ingestLocked("worker", w.Thread, w.Name,
-		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), bin, w.Name), "", "", w.Name)
+		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; %s). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, audience, summary, choicesText(dialog), bin, w.Name), "", "", w.Name)
 }
 
 func (sp *Super) workerDialogCurrentLocked(w *Worker, pane string) bool {

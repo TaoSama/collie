@@ -146,6 +146,9 @@ func (sp *Super) receiptEntriesLocked(entries []*Entry, machines map[string]rece
 	}
 	out := make([]*Entry, 0, len(entries))
 	for _, e := range entries {
+		if e.quietAsk() {
+			continue
+		}
 		id := receiptTriggerID(e)
 		t := ids[id]
 		if t == nil {

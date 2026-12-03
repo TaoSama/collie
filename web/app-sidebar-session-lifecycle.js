@@ -99,14 +99,15 @@ collieApp.register(function* (shared) {
       const archived = isCollieArchived({ kind, mark: m });
       const pinned = !term && !(0, shared.isLocalRouter)(a) && isRowPinned(a.pinned, kind, "pane", "cli", m);
       // Marked unread, a resting agent reads as finished and not looked at.
-      const v = m?.unread && a.status === "idle" ? { ...a, status: "done" } : a;
+      const status = a.quiet_ask ? "working" : m?.unread && a.status === "idle" ? "done" : a.status;
+      const v = status === a.status ? a : { ...a, status };
       const rank = RANK[v.status] ?? 3;
       const bucket = term ? "term" : v.status === "blocked" ? "attn" : v.status === "done" ? "done" : rank <= 1 ? "going" : "idle";
       const presentation = (0, shared.panePresentation)(v);
       const active = (shared.view === "pane" && v.pane_id === shared.current) || (!shared.view && shared.lastSideRow === v.pane_id);
       const html = (0, shared.sideSessionHTML)(presentation, { id: a.pane_id, key, pinned, archived, active, attrs: rowAttrs(a.pane_id, m), href: "#/p/" + encodeURIComponent(a.pane_id) });
       return { id: a.pane_id, src: "pane", html, presentation, bucket, kind, rank, t: 0, human: +new Date(a.human_at || 0), machine: a.machine || "", cwd: a.cwd,
-        key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status: a.status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned };
+        key, mark: m, session: a.session || "", name: term ? "" : presentation.name, term: term ? presentation.name : "", status, surface: "cli", ws: a.workspace_id, live: true, archived: !!a.archived, scheduled: !!a.scheduled, pinned };
     };
     // Another app's session that is only open (kept alive in the background,
     // nothing running) is listed under 最近 by its time, its dot saying it is

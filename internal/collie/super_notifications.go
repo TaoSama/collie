@@ -11,7 +11,7 @@ import (
 )
 
 func (sp *Super) queueNotifyLocked(e *Entry) {
-	if sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.push.has() {
+	if e.quietAsk() || sp.st.Settings.NotifyWebhook == "" && !sp.st.Settings.NotifyLark && !sp.push.has() {
 		return
 	}
 	n := notice{tone: e.Tone, text: e.Text, re: e.Re, options: e.Options, check: e.Check}

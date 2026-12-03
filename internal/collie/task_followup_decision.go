@@ -52,7 +52,7 @@ func (sp *Super) taskDecisionLocked(id string, now time.Time) *Entry {
 	}
 	if entry.Ask != nil {
 		worker := sp.st.Workers[entry.Ref]
-		if entry.Ask.Done == nil && worker != nil && !worker.Ended &&
+		if !entry.quietAsk() && entry.Ask.Done == nil && worker != nil && !worker.Ended &&
 			worker.Status == "blocked" && worker.PaneID == entry.Ask.Pane {
 			if since := sp.unanswered[worker.Machine]; since.IsZero() || now.Sub(since) < awayGrace {
 				return entry

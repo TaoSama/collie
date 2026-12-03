@@ -295,7 +295,7 @@ collieApp.register(function* (shared) {
     }
   }
   function panePrompts() {
-    return shared.state.agents.filter((a) => a.status === "blocked").map((a) => ({
+    return shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask).map((a) => ({
       pane: a.pane_id, summary: (0, shared.title)(a), context: [shared.KIND_LABEL[a.kind] || a.kind, (0, shared.machineName)(a.machine)].filter(Boolean).join(" · "),
     }));
   }
