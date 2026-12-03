@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -88,12 +89,84 @@ func TestLocateExternalAgyFindsUniqueNewWorkspaceLog(t *testing.T) {
 	}
 }
 
+func TestLocateExternalAgyPresence(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("process file descriptors are available on Linux and macOS")
+	}
+	firstLock := filepath.Join("presence", externalFirstID+".lock")
+	otherLock := filepath.Join("presence", externalOtherID+".lock")
+	firstLog := filepath.Join("brain", externalFirstID, agyTranscriptRelPath)
+	for _, tc := range []struct {
+		name     string
+		files    []string
+		arg      string
+		readOnly bool
+		want     string
+	}{
+		{name: "shared workspace", files: []string{firstLock}, want: externalFirstID},
+		{name: "presence beats stale resume", files: []string{firstLock}, arg: externalOtherID, want: externalFirstID},
+		{name: "lock and log agree", files: []string{firstLock, firstLog}, want: externalFirstID},
+		{name: "multiple locks block resume fallback", files: []string{firstLock, otherLock}, arg: externalFirstID},
+		{name: "multiple locks block even with a writable log", files: []string{firstLock, otherLock, firstLog}},
+		{name: "invalid lock name", files: []string{filepath.Join("presence", "not-a-conversation.lock")}},
+		{name: "wrong lock suffix", files: []string{filepath.Join("presence", externalFirstID+".lock.jsonl")}},
+		{name: "nested lock", files: []string{filepath.Join("presence", "nested", externalFirstID+".lock")}},
+		{name: "lock outside presence", files: []string{filepath.Join("other", externalFirstID+".lock")}},
+		{name: "read-only lock", files: []string{firstLock}, readOnly: true},
+		{name: "writable transcript", files: []string{firstLog}, want: externalFirstID},
+		{name: "explicit resume", arg: externalOtherID, want: externalOtherID},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, root := t.TempDir(), t.TempDir()
+			homeLink := filepath.Join(t.TempDir(), "home")
+			must(t, os.Symlink(home, homeLink))
+			s := &Server{home: homeLink}
+			cli := filepath.Join(home, ".gemini", "antigravity-cli")
+			otherLog := filepath.Join("brain", externalOtherID, agyTranscriptRelPath)
+			writeFiles(t, root, map[string]string{firstLog: "{}\n", otherLog: "{}\n"})
+			must(t, os.MkdirAll(filepath.Dir(cli), 0o700))
+			must(t, os.Symlink(root, cli))
+			for _, file := range tc.files {
+				path := filepath.Join(root, file)
+				must(t, os.MkdirAll(filepath.Dir(path), 0o700))
+				mode := os.O_CREATE | os.O_RDWR
+				if tc.readOnly {
+					mode = os.O_CREATE | os.O_RDONLY
+				}
+				f, err := os.OpenFile(path, mode, 0o600)
+				must(t, err)
+				t.Cleanup(func() { must(t, f.Close()) })
+			}
+			e := &External{Kind: "agy", Cwd: t.TempDir(), Started: time.Now(), launch: &procLaunch{}, agySharedWorkspace: true}
+			if tc.arg != "" {
+				e.launch.args = []string{"--conversation", tc.arg}
+			}
+			s.locateExternal(e, &proc{pid: os.Getpid()})
+			wantPath, wantFormat := "", ""
+			if tc.want != "" {
+				wantRoot := s.agyCLIHome()
+				if len(tc.files) > 0 {
+					wantRoot = realDir(root)
+				}
+				wantPath, wantFormat = filepath.Join(wantRoot, "brain", tc.want, agyTranscriptRelPath), "agy"
+			}
+			if e.Session != tc.want || e.path != wantPath || e.format != wantFormat || e.agyCandidate {
+				t.Fatalf("session=%q path=%q format=%q candidate=%t, want session=%q path=%q format=%q candidate=false",
+					e.Session, e.path, e.format, e.agyCandidate, tc.want, wantPath, wantFormat)
+			}
+		})
+	}
+}
+
 func TestSameExternalAgyChecksProcessAndSession(t *testing.T) {
 	home := t.TempDir()
 	s := &Server{home: home}
-	logPath := filepath.Join(s.agyCLIHome(), "brain", externalFirstID, agyTranscriptRelPath)
-	must(t, os.MkdirAll(filepath.Dir(logPath), 0o700))
-	f, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY, 0o600)
+	writeFiles(t, filepath.Join(home, ".gemini", "antigravity-cli"), map[string]string{
+		filepath.Join("brain", externalFirstID, agyTranscriptRelPath): "{}\n",
+	})
+	lockPath := filepath.Join(s.agyCLIHome(), "presence", externalFirstID+".lock")
+	must(t, os.MkdirAll(filepath.Dir(lockPath), 0o700))
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	must(t, err)
 	t.Cleanup(func() { must(t, f.Close()) })
 

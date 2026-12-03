@@ -62,8 +62,8 @@ func explicitExternalSession(kind string, argv []string) string {
 }
 
 // locateExternal ties a transcript to a process registration, an open log, or
-// an explicit resume argument. AGY can also match a new conversation in an
-// unshared workspace because its CLI doesn't keep the transcript open.
+// an explicit resume argument. AGY also uses its open presence lock, or a
+// new conversation in an unshared workspace when process evidence is absent.
 func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 	launch := e.launch
 	if launch == nil && e.Kind == "agy" {
@@ -107,17 +107,17 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 		root := cmp.Or(e.launchEnv("CODEX_HOME"), codexRoot(s.home))
 		sessions := filepath.Join(root, "sessions")
 		dir := cmp.Or(realDir(sessions), sessions)
-		match := func(path string) string {
+		match := func(path string) (string, string) {
 			rel, err := filepath.Rel(dir, path)
 			parts := strings.Split(rel, string(filepath.Separator))
 			if err != nil || len(parts) != 4 || parts[0] == ".." || !strings.HasPrefix(parts[3], "rollout-") {
-				return ""
+				return "", ""
 			}
 			id, subagent := codexLogIdentity(path)
 			if subagent {
-				return "" // the CLI can write its own rollout and its subagents' at once
+				return "", "" // the CLI can write its own rollout and its subagents' at once
 			}
-			return id
+			return id, path
 		}
 		if s, path, ambiguous := matchingWritableTranscript(p.pid, children, match); s != "" || ambiguous {
 			if s != "" {
@@ -137,17 +137,25 @@ func (s *Server) locateExternal(e *External, p *proc, children ...int) {
 		root := s.agyCLIHome()
 		brain := filepath.Join(root, "brain")
 		dir := cmp.Or(realDir(brain), brain)
-		match := func(path string) string {
+		presence := filepath.Join(root, "presence")
+		presence = cmp.Or(realDir(presence), presence)
+		match := func(path string) (string, string) {
+			if session, ok := strings.CutSuffix(filepath.Base(path), ".lock"); ok {
+				if filepath.Dir(path) == presence && conversationRe.MatchString(session) {
+					return session, filepath.Join(dir, session, agyTranscriptRelPath)
+				}
+				return "", ""
+			}
 			rel, err := filepath.Rel(dir, path)
 			session, rest, found := strings.Cut(rel, string(filepath.Separator))
 			if err == nil && found && rest == agyTranscriptRelPath && conversationRe.MatchString(session) && isFile(path) {
-				return session
+				return session, path
 			}
-			return ""
+			return "", ""
 		}
-		if s, path, ambiguous := matchingWritableTranscript(p.pid, children, match); s != "" || ambiguous {
-			if s != "" {
-				e.Session, e.path, e.format = s, path, "agy"
+		if session, path, ambiguous := matchingWritableTranscript(p.pid, children, match); session != "" || ambiguous {
+			if session != "" && isFile(path) {
+				e.Session, e.path, e.format = session, path, "agy"
 			}
 			return
 		}
@@ -227,21 +235,21 @@ func codexLogIdentity(path string) (id string, subagent bool) {
 	return m.Payload.ID, subagent
 }
 
-func matchingWritableTranscript(pid int, children []int, match func(string) string) (session, path string, ambiguous bool) {
+func matchingWritableTranscript(pid int, children []int, match func(string) (string, string)) (session, path string, ambiguous bool) {
 	for _, p := range append([]int{pid}, children...) {
-		for _, f := range writableProcessLogs(p) {
-			if id := match(f); id != "" {
-				if path != "" && f != path {
+		for _, f := range writableSessionFiles(p) {
+			if id, transcript := match(f); id != "" {
+				if path != "" && transcript != path {
 					return "", "", true
 				}
-				session, path = id, f
+				session, path = id, transcript
 			}
 		}
 	}
 	return session, path, false
 }
 
-func writableProcessLogs(pid int) []string {
+func writableSessionFiles(pid int) []string {
 	var files []string
 	switch runtime.GOOS {
 	case "linux":
@@ -253,7 +261,7 @@ func writableProcessLogs(pid int) []string {
 		}
 		for _, fd := range fds {
 			target, err := os.Readlink(filepath.Join(dir, fd.Name()))
-			if err != nil || !strings.HasSuffix(target, ".jsonl") {
+			if err != nil || !isSessionFile(target) {
 				continue
 			}
 			info, err := os.ReadFile(filepath.Join(root, "fdinfo", fd.Name()))
@@ -271,12 +279,12 @@ func writableProcessLogs(pid int) []string {
 			}
 		}
 	case "darwin":
-		return lsofWritableProcessLogs(pid)
+		return lsofWritableSessionFiles(pid)
 	}
 	return files
 }
 
-func lsofWritableProcessLogs(pid int) []string {
+func lsofWritableSessionFiles(pid int) []string {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "lsof", "-nP", "-p", strconv.Itoa(pid), "-Ffan").Output()
@@ -291,9 +299,13 @@ func lsofWritableProcessLogs(pid int) []string {
 			writable = false
 		case l == "aw" || l == "au":
 			writable = true
-		case writable && strings.HasPrefix(l, "n") && strings.HasSuffix(l, ".jsonl"):
+		case writable && strings.HasPrefix(l, "n") && isSessionFile(l[1:]):
 			files = append(files, l[1:])
 		}
 	}
 	return files
+}
+
+func isSessionFile(path string) bool {
+	return strings.HasSuffix(path, ".jsonl") || strings.HasSuffix(path, ".lock")
 }
