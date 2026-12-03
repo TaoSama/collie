@@ -4,10 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"net/http/httptest"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 func TestClassifyLaunch(t *testing.T) {
@@ -35,11 +41,38 @@ func TestClassifyLaunch(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := classifyLaunch(tt.err, tt.tail)
+			got := classifyLaunch(tt.err, "pane-1", tt.tail)
 			if got.Category != tt.category || got.Next == "" || !strings.Contains(got.Error(), tt.tail) || !errors.Is(got, tt.err) {
 				t.Fatalf("failure = %+v, want category %q and the original error and terminal output", got, tt.category)
 			}
 		})
+	}
+}
+
+func TestClassifyLaunchDisconnect(t *testing.T) {
+	for _, cause := range []error{
+		io.EOF, io.ErrUnexpectedEOF, net.ErrClosed, syscall.EPIPE,
+		yamux.ErrSessionShutdown, yamux.ErrStreamClosed, yamux.ErrConnectionReset, yamux.ErrConnectionWriteTimeout, yamux.ErrTimeout,
+	} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			err := fmt.Errorf("herdr workspace.create: %w", cause)
+			got := classifyLaunch(err, "", "")
+			if got.Category != "retry" || !errors.Is(got, cause) {
+				t.Fatalf("failure = %v, want retry and cause %v", got, cause)
+			}
+		})
+	}
+}
+
+func TestClassifyLaunchUnknownAdvice(t *testing.T) {
+	for _, tc := range []struct{ pane, next string }{
+		{"", "请让 Router 检查启动错误详情，确认原因后再处理。"},
+		{"pane-1", "请让 Router 检查原会话和终端输出，确认原因后再处理。"},
+	} {
+		failure := classifyLaunch(errors.New("could not start"), tc.pane, "")
+		if failure.Category != "unknown" || failure.Next != tc.next {
+			t.Errorf("pane %q: advice = %+v, want %q", tc.pane, failure.launchFailure, tc.next)
+		}
 	}
 }
 

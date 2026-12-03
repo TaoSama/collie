@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -35,6 +36,8 @@ func rehome(p, home string) string {
 	return path.Join(home, p[len(m[1]):])
 }
 
+var errDirectoryNotFound = errors.New("directory not found")
+
 // resolveDir expands p against home and checks it is a directory here. A
 // missing one under another computer's home is looked for under this home.
 func resolveDir(home, p string) (string, error) {
@@ -46,9 +49,9 @@ func resolveDir(home, p string) (string, error) {
 		if isDir(alt) {
 			return alt, nil
 		}
-		return "", fmt.Errorf("directory not found: %s (nor %s)", dir, alt)
+		return "", fmt.Errorf("%w: %s (nor %s)", errDirectoryNotFound, dir, alt)
 	}
-	return "", fmt.Errorf("directory not found: %s", dir)
+	return "", fmt.Errorf("%w: %s", errDirectoryNotFound, dir)
 }
 
 // launchDir checks the working directory on the computer opening the workspace.
@@ -116,11 +119,11 @@ func (s *Server) resolveDirOn(m *Machine, p string) (string, error) {
 		return resolveDir(s.home, p)
 	}
 	dir, err := s.remoteDir(m, p)
-	if err != nil {
+	if errors.Is(err, errDirectoryNotFound) {
 		for _, o := range s.herdr.Machines() {
 			if t := tildeIn(o.Home, p); o.Home != "" && o.Home != m.Home && t != p {
-				if d, e := s.remoteDir(m, t); e == nil {
-					dir, err = d, nil
+				if d, e := s.remoteDir(m, t); !errors.Is(e, errDirectoryNotFound) {
+					dir, err = d, e
 				}
 				break
 			}
@@ -159,7 +162,11 @@ func (s *Server) remoteDir(m *Machine, p string) (string, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&r); err != nil {
 		return "", fmt.Errorf("checking the directory on %s: %s: %w", m.Name, resp.Status, err)
 	}
-	if resp.StatusCode != 200 || r.Path == "" {
+	// Older nodes return only the error text, and also use 400 for read errors.
+	if reason, ok := strings.CutPrefix(r.Error, errDirectoryNotFound.Error()+": "); resp.StatusCode == http.StatusBadRequest && ok {
+		return "", fmt.Errorf("%w: %s on %s", errDirectoryNotFound, reason, m.Name)
+	}
+	if resp.StatusCode != http.StatusOK || r.Path == "" {
 		return "", fmt.Errorf("%s on %s", r.Error, m.Name)
 	}
 	return r.Path, nil

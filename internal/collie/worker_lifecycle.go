@@ -87,7 +87,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 			Text: w.Name + " 的 CLI 已退出，请查看原终端。", Ref: w.Name, Tone: "error", PaneID: w.PaneID})
 		return
 	}
-	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), tail), true)
+	msg := sp.recordLaunchFailureLocked(w, classifyLaunch(fmt.Errorf("%s is no longer running in its pane", w.Kind), w.PaneID, tail), true)
 	sp.ingestLocked("worker", w.Thread, w.Name, msg, "", "", w.Name)
 }
 

@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"regexp"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/hashicorp/yamux"
 )
 
 type launchFailure struct {
@@ -43,10 +46,10 @@ var (
 	missingLaunchLine = regexp.MustCompile(`(?i)^(?:\S+: (?:line \d+: )?command not found: \S+|\S+: (?:line \d+: )?(?:\S+: )?\S+: command not found|error: missing optional dependency @openai/codex-)`)
 )
 
-func classifyLaunch(err error, tail string) *workerLaunchError {
+func classifyLaunch(err error, pane, tail string) *workerLaunchError {
 	e := &workerLaunchError{cause: err, tail: tail}
 	var herdr *HerdrError
-	var network *net.OpError
+	var network net.Error
 	var known *workerLaunchError
 	switch {
 	case errors.As(err, &known):
@@ -54,7 +57,9 @@ func classifyLaunch(err error, tail string) *workerLaunchError {
 	case errors.As(err, &herdr) && herdr.Code == "machine_offline":
 		e.Category = "retry"
 	case errors.Is(err, context.DeadlineExceeded), errors.Is(err, syscall.ECONNREFUSED), errors.Is(err, syscall.ECONNRESET),
-		errors.As(err, &network) && network.Timeout():
+		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF), errors.Is(err, net.ErrClosed), errors.Is(err, syscall.EPIPE),
+		errors.Is(err, yamux.ErrSessionShutdown), errors.Is(err, yamux.ErrStreamClosed), errors.Is(err, yamux.ErrConnectionReset),
+		errors.Is(err, yamux.ErrConnectionWriteTimeout), errors.As(err, &network) && network.Timeout():
 		e.Category = "retry"
 	case nameTaken(err):
 		e.Category = "configuration"
@@ -74,11 +79,11 @@ func classifyLaunch(err error, tail string) *workerLaunchError {
 		}
 		break
 	}
-	e.launchFailure = launchAdvice(e.Category)
+	e.launchFailure = launchAdvice(e.Category, pane)
 	return e
 }
 
-func launchAdvice(category string) launchFailure {
+func launchAdvice(category, pane string) launchFailure {
 	switch category {
 	case "login":
 		return launchFailure{category, "需要重新登录", "在启动会话的电脑上登录该 CLI，完成后重新派发任务。"}
@@ -89,12 +94,15 @@ func launchAdvice(category string) launchFailure {
 	case "retry":
 		return launchFailure{category, "启动暂时失败，可以重试", "确认目标电脑和 herdr 已恢复连接，再重试派发。"}
 	default:
+		if pane == "" {
+			return launchFailure{"unknown", "启动失败，原因待核对", "请让 Router 检查启动错误详情，确认原因后再处理。"}
+		}
 		return launchFailure{"unknown", "启动失败，原因待核对", "请让 Router 检查原会话和终端输出，确认原因后再处理。"}
 	}
 }
 
 func launchError(category string, err error) *workerLaunchError {
-	return &workerLaunchError{launchFailure: launchAdvice(category), cause: err}
+	return &workerLaunchError{launchFailure: launchAdvice(category, ""), cause: err}
 }
 
 // recordLaunchFailureLocked pins the event to the original pane, even if a

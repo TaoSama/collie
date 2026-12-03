@@ -2,8 +2,10 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -243,5 +245,78 @@ func TestSpawnMissingDirFallsBackToHome(t *testing.T) {
 	}
 	if ev := chatEvents(sp); !strings.Contains(ev, "目录不存在") {
 		t.Errorf("chat = %q, want the fallback said", ev)
+	}
+}
+
+func TestSuperSpawnRemoteDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, category string
+		lookupError    error
+		remap          bool
+		readError      bool
+	}{
+		{name: "missing"},
+		{name: "timeout", category: "retry", lookupError: context.DeadlineExceeded},
+		{name: "disconnected", category: "retry", lookupError: io.EOF},
+		{name: "disconnected on remap", category: "retry", lookupError: io.EOF, remap: true},
+		{name: "read error", category: "unknown", readError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			nodeHome := t.TempDir()
+			node := (&Server{home: nodeHome, node: true, web: fstest.MapFS{}}).NodeRoutes()
+			cwd := "missing"
+			if tc.remap {
+				const sourceHome = "/srv/sample"
+				sp.s.herdr.attach(&Machine{ID: "source", Home: sourceHome, Online: true})
+				cwd = filepath.Join(sourceHome, cwd)
+			}
+			sp.s.herdr.attach(&Machine{ID: "node", Name: "node", Home: nodeHome, Online: true,
+				conn: &herdrConn{dial: f.dial},
+				client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					if r.URL.Path == "/api/dirs" {
+						switch {
+						case tc.lookupError != nil && (!tc.remap || r.URL.Query().Get("path") == "~/missing"):
+							return nil, tc.lookupError
+						case tc.readError:
+							writeJSON(w, http.StatusBadRequest, map[string]string{"error": "permission denied"})
+							return w.Result(), nil
+						}
+					}
+					node.ServeHTTP(w, r)
+					return w.Result(), nil
+				})},
+			})
+
+			machine := "node"
+			body, err := json.Marshal(spawnBody{Kind: "claude", Machine: &machine, Cwd: cwd, Name: "job", Task: "work", Alias: new(string)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			sp.s.superSpawn(w, httptest.NewRequest(http.MethodPost, "/api/super/spawn", bytes.NewReader(body)))
+			var response struct {
+				Cwd      string
+				Fallback string        `json:"cwd_fallback"`
+				Failure  launchFailure `json:"launch_failure"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			events := chatEvents(sp)
+			if tc.category == "" {
+				if w.Code != http.StatusAccepted || response.Cwd != nodeHome || !strings.Contains(response.Fallback, "directory not found") ||
+					!strings.Contains(events, "目录不存在，在主目录") || f.count("workspace.create") != 1 {
+					t.Fatalf("wanted home fallback and notice, got %d: %s, events: %s", w.Code, w.Body, events)
+				}
+				return
+			}
+			if w.Code != http.StatusBadRequest || response.Failure.Category != tc.category || response.Fallback != "" ||
+				strings.Contains(w.Body.String()+events, "目录不存在") || len(sp.st.Workers) != 0 || f.count("workspace.create") != 0 {
+				t.Fatalf("wanted %s failure before dispatch, got %d: %s, events: %s", tc.category, w.Code, w.Body, events)
+			}
+		})
 	}
 }

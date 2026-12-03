@@ -81,6 +81,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			if _, offline := sp.s.herdr.machine(machine); offline != nil {
 				return nil, nil, offline
 			}
+			if failure := classifyLaunch(err, "", ""); failure.Category == "retry" {
+				return nil, nil, failure
+			}
 		}
 		if err != nil || dir != expandIn(m.Home, cwd) {
 			return nil, nil, launchError("configuration", fmt.Errorf("无法在 %s 上使用指定的工作目录 %q", m.Name, cwd))
@@ -92,6 +95,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			}
 		}
 		dir, err = sp.s.resolveDirOn(m, cwd)
+		if err != nil && !errors.Is(err, errDirectoryNotFound) {
+			return nil, nil, classifyLaunch(err, "", "")
+		}
 		dir, fallback = orHome(m.Home, dir, err)
 	}
 	var project *taskProject
@@ -287,7 +293,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				tail = sp.paneTail(cleanupCtx, pane)
 			}
 			cancel()
-			failure = classifyLaunch(err, tail)
+			failure = classifyLaunch(err, pane, tail)
 		}
 		sp.mu.Lock()
 		if w.Stopped {

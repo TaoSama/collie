@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -249,11 +251,18 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 		panes:   map[string]*fakeAliasPane{},
 		aliases: map[string]string{"agyn": "agy", "codex62": "codex"},
 	}
+	nodeAPI := http.NewServeMux()
+	nodeAPI.HandleFunc("GET /api/dirs", (&Server{home: dir}).listDirs)
 	sp.s.herdr.mu.Lock()
 	sp.s.herdr.remote["devbox"] = &Machine{
 		ID: "devbox", Name: "devbox", Home: dir, Online: true,
 		Agents: []string{"claude", "codex", "agy"},
 		conn:   &herdrConn{dial: node.dial},
+		client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			w := httptest.NewRecorder()
+			nodeAPI.ServeHTTP(w, r)
+			return w.Result(), nil
+		})},
 	}
 	sp.s.herdr.mu.Unlock()
 
