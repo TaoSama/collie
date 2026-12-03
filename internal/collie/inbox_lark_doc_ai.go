@@ -16,6 +16,7 @@ const (
 	capLarkDocAI    = "lark_doc_ai"
 	docPollInterval = 45 * time.Second
 	docPushInterval = 5 * time.Second
+	docPromptLimit  = 4500
 )
 
 type larkDocWatch struct {
@@ -44,6 +45,15 @@ func larkDocPreview(raw string) string {
 		return ""
 	}
 	value := u.Query().Get("preview_comment_id")
+	if value == "" {
+		fragment := u.Fragment
+		if _, query, found := strings.Cut(fragment, "?"); found {
+			fragment = query
+		}
+		if params, err := url.ParseQuery(fragment); err == nil {
+			value = params.Get("preview_comment_id")
+		}
+	}
 	if larkInboxID.MatchString(value) {
 		return value
 	}
@@ -96,6 +106,7 @@ func (h *extHost) runDocAI(ctx context.Context) {
 	defer tick.Stop()
 	type schedule struct {
 		last, due time.Time
+		since     time.Time
 		failures  int
 	}
 	schedules := map[string]schedule{}
@@ -108,8 +119,11 @@ func (h *extHost) runDocAI(ctx context.Context) {
 			if account == "" || h.s == nil {
 				continue
 			}
-			c, hint := h.store.nextDocWatch(account, now, func(id string, wake bool) (time.Time, bool) {
-				s := schedules[id]
+			c, hint := h.store.nextDocWatch(account, now, func(c InboxConv, wake bool) (time.Time, bool) {
+				s := schedules[c.ID]
+				if !s.since.Equal(c.DocAI.Since) {
+					return time.Time{}, wake
+				}
 				urgent := wake && s.failures == 0 && s.last.Add(docPushInterval).Before(now)
 				return s.due, urgent
 			})
@@ -117,6 +131,9 @@ func (h *extHost) runDocAI(ctx context.Context) {
 				continue
 			}
 			s := schedules[c.ID]
+			if !s.since.Equal(c.DocAI.Since) {
+				s = schedule{since: c.DocAI.Since}
+			}
 			result, err := h.s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "snapshot"})
 			if err == nil {
 				err = h.fileDocSnapshot(c, result, started, hint, false)
@@ -135,7 +152,7 @@ func (h *extHost) runDocAI(ctx context.Context) {
 	}
 }
 
-func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(string, bool) (time.Time, bool)) (InboxConv, string) {
+func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(InboxConv, bool) (time.Time, bool)) (InboxConv, string) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	var chosen InboxConv
@@ -146,7 +163,7 @@ func (st *extStore) nextDocWatch(account string, now time.Time, schedule func(st
 			continue
 		}
 		_, wake := st.docWake[id]
-		due, urgent := schedule(id, wake)
+		due, urgent := schedule(*c, wake)
 		if !urgent && due.After(now) {
 			continue
 		}
@@ -229,9 +246,9 @@ func docPrompt(c InboxConv, comment extproto.LarkDocComment, reply extproto.Lark
 	if len(history) > 8 {
 		history = append([]string{history[0], "（省略较早楼层）"}, history[len(history)-7:]...)
 	}
-	return fmt.Sprintf("本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n此前楼层\n%s\n\n触发楼层（%s）\n%s",
+	return fmt.Sprintf("本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n触发楼层（%s）\n%s\n\n此前楼层\n%s",
 		request, clip(c.Name, 160), c.DocAI.Target.Kind, larkDocURL(c.Doc.URL), clip(comment.Quote, 600),
-		strings.Join(history, "\n\n"), reply.ID, reply.Text)
+		reply.ID, reply.Text, strings.Join(history, "\n\n"))
 }
 
 func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem, footer string) bool {

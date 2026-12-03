@@ -158,7 +158,8 @@ class DocumentInbox:
         if action == "snapshot":
             return {**docs.snapshot, "target": docs.target}
         if action == "auto_reply":
-            if request.get("target") != docs.target:
+            target = request.get("target") or {}
+            if (target.get("type"), target.get("token")) != (docs.type, docs.token):
                 raise peer.Error("invalid_params", "评论所在文档已变更")
             request = {**request, "action": "reply"}
             if not identity["can_reply"]:

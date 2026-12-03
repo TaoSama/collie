@@ -6,8 +6,6 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"github.com/TaoSama/collie/internal/extproto"
 )
 
 // OutboxItem is one send to a conversation.

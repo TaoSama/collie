@@ -92,13 +92,18 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	next, hint := h.store.nextDocWatch(c.Doc.Account, now, func(_ string, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
+	next, hint := h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
 	if next.ID != c.ID || hint != "second" {
 		t.Fatalf("wake = %q %q", next.ID, hint)
 	}
-	next, _ = h.store.nextDocWatch(c.Doc.Account, now, func(_ string, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
+	next, _ = h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, wake bool) (time.Time, bool) { return now.Add(time.Hour), wake })
 	if next.ID != "" {
 		t.Fatal("duplicate wakes were retained")
+	}
+
+	next, _ = h.store.nextDocWatch(c.Doc.Account, now, func(_ InboxConv, _ bool) (time.Time, bool) { return now, false })
+	if next.ID != c.ID {
+		t.Fatal("a followed document should be due without a push")
 	}
 
 	sp.st.Settings.ExtTrigger = "/ask"
@@ -163,6 +168,8 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 			return nil, extproto.Errorf("rate_limited", "评论请求过于频繁")
 		case "csrf":
 			return nil, extproto.Errorf("web_unavailable", "扫码会话缺少评论写入凭据")
+		case "uncertain":
+			return nil, extproto.Errorf(extproto.ErrUncertain, "暂无服务端回执")
 		}
 		return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "sent_" + req.Comment}}, nil
 	})
@@ -171,7 +178,7 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, _ = h.store.conv(c.ID)
-	for _, comment := range []string{"first", "second", "read_only", "limited", "csrf", "credential"} {
+	for _, comment := range []string{"first", "second", "read_only", "limited", "csrf", "uncertain", "credential"} {
 		snapshot.Comments = append(snapshot.Comments, extproto.LarkDocComment{ID: comment,
 			Replies: []extproto.LarkDocReply{docFloor("floor", "1001", "/ai 回复", time.Now().Add(3*time.Second))}})
 	}
@@ -182,8 +189,11 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 	for _, task := range sp.st.Triggers {
 		for range 2 {
 			writes.Go(func() {
-				answer := strings.Repeat("答", 4500)
-				if topicOf(task.Thread) == "credential" {
+				answer := "示例回答"
+				switch topicOf(task.Thread) {
+				case "first":
+					answer = strings.Repeat("答", 4500)
+				case "credential":
 					answer = "Authorization: Bearer fixture123456789abcdefgh"
 				}
 				_, err := h.sendOut(task.Thread, answer, extproto.KindAnswer, runInfo{Agent: "Codex", Model: "Test"}, task.ID)
@@ -212,7 +222,7 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 			t.Fatalf("document write lost target, cap or footer: %+v", req)
 		}
 	}
-	if len(seen) != 5 || seen["first"] != 1 || seen["second"] != 1 || seen["credential"] != 0 {
+	if len(seen) != 6 || seen["first"] != 1 || seen["second"] != 1 || seen["uncertain"] != 1 || seen["credential"] != 0 {
 		t.Fatalf("remote writes per thread = %+v", seen)
 	}
 	var seenEcho int
@@ -222,7 +232,7 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 	view, err := h.docAIView(c, true)
 	if err != nil || len(view.Threads["first"]) != 1 || view.Threads["first"][0].State != "sent" ||
 		view.Threads["read_only"][0].Reason != "只读评论" || view.Threads["limited"][0].State != "failed" ||
-		view.Threads["csrf"][0].State != "failed" || view.Threads["credential"][0].Text != "" {
+		view.Threads["csrf"][0].State != "failed" || view.Threads["uncertain"][0].State != "uncertain" || view.Threads["credential"][0].Text != "" {
 		t.Fatalf("unexpected doc statuses: %+v, %v", view, err)
 	}
 }

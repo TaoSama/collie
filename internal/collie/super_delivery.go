@@ -235,6 +235,9 @@ const (
 
 func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {
 	limit, footer := deliveryTextLimit, ""
+	if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+		limit = docPromptLimit
+	}
 	// Both new and persisted dispatches have this envelope. Check trusted
 	// routing fields too, so a follow-up cannot masquerade as a first brief.
 	if t.Source == "system" && t.From == routerName && target != routerName && t.Ref == target &&
