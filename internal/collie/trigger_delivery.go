@@ -111,10 +111,17 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		}
 	}
 	var worker *Worker
-	if w := sp.st.Workers[target]; retry && w != nil && (w.DraftTrigger == list[0].ID || w.ConvTrigger == list[0].ID) {
+	if w := sp.st.Workers[target]; w != nil {
 		next := *w
-		next.DraftTrigger, next.ConvTrigger = "", ""
-		worker = &next
+		if retry && next.DraftTrigger == list[0].ID {
+			next.DraftTrigger = ""
+		}
+		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
+			next.ConvTrigger = ""
+		}
+		if next.DraftTrigger != w.DraftTrigger || next.ConvTrigger != w.ConvTrigger {
+			worker = &next
+		}
 	}
 	var progress *routerProgress
 	if target == routerName && !retry {
