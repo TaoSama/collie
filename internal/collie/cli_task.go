@@ -61,6 +61,7 @@ func cliTask(args []string) error {
 		fs.BoolVar(&update.Activity, "activity", false, "confirmed ongoing activity with no new verified result")
 	case "close":
 		fs.StringVar(&update.Outcome, "outcome", "", "closure outcome: done or abandoned")
+		fs.BoolVar(&update.Force, "force", false, "close even if the assigned worker is still active")
 	case "wait":
 		fs.StringVar(&update.Decision, "decision", "", "ID of the open decision (entry returned by collie reply)")
 	}

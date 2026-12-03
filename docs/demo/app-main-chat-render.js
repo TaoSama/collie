@@ -7,20 +7,20 @@ collieApp.register(function* (shared) {
 
   function replyOptsIn(allEntries) {
     const pendIds = new Set((0, shared.activePending)().map((p) => p.id));
-    const entryPending = (idx, id) => {
+    const entryPending = (idx, id, options) => {
       if (!id) return false;
       if (shared.sup.hasPending) return pendIds.has(id);
       if (shared.dismissedLocal.has(id)) return false;
-      return !allEntries.slice(idx + 1).some((next) => next.role === "user" && !next.removed && next.re?.entry === id);
+      return !allEntries.slice(idx + 1).some((next) => shared.answersPending(next, id, options));
     };
     const replyOpts = (e, idx) => {
       const opts = Array.isArray(e.options) ? e.options.filter((o) => typeof o === "string" && o.trim()) : [];
       if (opts.length) {
-        if (!entryPending(idx, e.id)) return "";
+        if (!entryPending(idx, e.id, opts)) return "";
         return `<div class="reply-opts" data-entry="${(0, shared.esc)(e.id)}">${opts.map((o) =>
           `<button type="button" class="reply-opt" data-opt="${(0, shared.esc)(o)}">${(0, shared.esc)(o)}</button>`).join("")}</div>`;
       }
-      if (e.check && entryPending(idx, e.id)) {
+      if (e.check && entryPending(idx, e.id, opts)) {
         return `<div class="reply-opts reply-check" data-entry="${(0, shared.esc)(e.id)}"><button type="button" class="reply-ack" data-ack="${(0, shared.esc)(e.id)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>已看</button></div>`;
       }
       return "";

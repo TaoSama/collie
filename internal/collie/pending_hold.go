@@ -48,26 +48,22 @@ func (sp *Super) waitsLocked(i int, now time.Time) bool {
 	return !task.settledDecision(e.ID) && sp.replyLocked(i) == nil
 }
 
-// heldWaitsLocked is waitsLocked for a held message: what answers it now is
-// the human quoting it (an option tapped quotes it too), dismissing it, or
-// the associated task ending its wait.
-// quoted is quotesLocked().
-func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string]*Entry) bool {
+// heldWaitsLocked applies the same reply rules to messages held outside the live window.
+func (sp *Super) heldWaitsLocked(e *Entry, now time.Time, quoted map[string][]*Entry) bool {
 	if e.Tone == "leader-decision" {
 		return sp.leaderDecisionPendingLocked(e)
 	}
-	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && quoted[e.ID] == nil &&
+	return !sp.st.Dismissed[e.ID] && !askExpired(e, now) && decisionReply(e, quoted[e.ID]) == nil &&
 		!sp.taskForDecisionLocked(e.ID).settledDecision(e.ID)
 }
 
-// quotesLocked maps each entry the human quoted in memory to their message.
-func (sp *Super) quotesLocked() map[string]*Entry {
-	out := map[string]*Entry{}
+// quotesLocked groups the human's recent quotes so a later answer can settle
+// a held card even after an earlier follow-up.
+func (sp *Super) quotesLocked() map[string][]*Entry {
+	out := map[string][]*Entry{}
 	for _, e := range sp.st.Entries {
-		if !e.Removed && e.Role == "user" && e.Re != nil && e.Re.Entry != "" && (e.Thread == "" || e.Thread == mainThread) {
-			if _, seen := out[e.Re.Entry]; !seen {
-				out[e.Re.Entry] = e
-			}
+		if id := chatQuote(e); id != "" {
+			out[id] = append(out[id], e)
 		}
 	}
 	return out

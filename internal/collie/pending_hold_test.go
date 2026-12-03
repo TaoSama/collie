@@ -77,6 +77,29 @@ func TestPendingHeldPastTheWindow(t *testing.T) {
 	}
 }
 
+func TestHeldOptionsRequireMatchingReply(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	opt, _ := sp.Reply(mainThread, "请选择方案", "", []string{"方案 A", "方案 B"})
+	chatter(sp, keepEntries+10)
+	sp.flush()
+	for _, text := range []string{"方案 A 是什么意思？", "方案 B"} {
+		if rec := call("POST", "/api/super/say", map[string]string{"text": text, "re": opt.ID}); rec.Code != 200 {
+			t.Fatalf("say: %d %s", rec.Code, rec.Body)
+		}
+		sp.flush()
+		sp.st, sp.heldCache = restoreTasks(t, db), nil
+		d := decisionOf(t, sp, "id="+opt.ID)
+		got := pendingIDs(t, call)
+		if text == "方案 B" {
+			if len(got) != 0 || d.Status != decisionDone || d.Answer == nil || d.Answer.Choice != text {
+				t.Fatalf("exact reply: pending=%v decision=%+v", got, d)
+			}
+		} else if !slices.Equal(got, []string{opt.ID}) || d.Status != decisionOpen || d.Answer != nil {
+			t.Fatalf("follow-up: pending=%v decision=%+v", got, d)
+		}
+	}
+}
+
 func TestDailyReminder(t *testing.T) {
 	sp, _, _ := newPendingTestEnv(t)
 	day := time.Date(2026, 11, 26, 0, 0, 0, 0, time.Local)

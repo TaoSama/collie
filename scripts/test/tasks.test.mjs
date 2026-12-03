@@ -177,13 +177,13 @@ test("an unrelated message preserves option buttons and pending items until an e
     const pending = vm.createContext({
       sup: {
         hasPending,
-        pending: hasPending ? [{ id: "check", check: true }, { id: "bound", explicit: true }, { id: a.id }] : [],
+        pending: hasPending ? [{ id: "check", check: true }, { id: "bound", explicit: true }, a] : [],
       },
       pendingSays: [],
       dismissedLocal: new Set(),
       esc: (value) => value,
     });
-    vm.runInContext(appSection("  function optimisticallyResolved(", "  function clientPinSummary("), pending);
+    vm.runInContext(appSection("  function answersPending(", "  function clientPinSummary("), pending);
     vm.runInContext(appSection("  function replyOptsIn(", "  function renderSuper("), pending);
     const ids = () => Array.from(pending.activePending(), (item) => item.id);
     const buttons = () => pending.replyOptsIn([...entries, ...pending.pendingSays])(a, 1);

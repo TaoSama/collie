@@ -68,6 +68,7 @@ type TaskUpdate struct {
 	Decision string    `json:"decision,omitempty"`
 	Long     bool      `json:"long,omitempty"`
 	Activity bool      `json:"activity,omitempty"`
+	Force    bool      `json:"force,omitempty"`
 	At       time.Time `json:"at,omitzero"`
 	Version  uint64    `json:"version,omitempty"`
 
@@ -260,6 +261,10 @@ func (sp *Super) updateTaskAt(update TaskUpdate, now time.Time) (*TaskFollowup, 
 		if detail == "" {
 			return nil, taskInvalid("closing needs a result or a reason")
 		}
+		if w := sp.taskWorkerLocked(current); w != nil && !w.Ended && w.Status != "gone" && !update.Force {
+			return nil, taskInvalid(fmt.Sprintf("worker %q is still active; run collie stop %s first or use --force to close anyway", w.Name, w.Name))
+		}
+		next.Waiting, next.Manual = false, false
 		next.Outcome = update.Outcome
 		if current.Version == update.projectVersion {
 			next.Projects = mergeTaskProjects(next.Projects, update.projects)

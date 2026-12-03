@@ -216,6 +216,7 @@ func TestTaskFollowupSettlesOnlyItsOwnChatDecision(t *testing.T) {
 		held, check        bool
 	}{
 		{name: "resolve older option", path: followupTestPath, action: "resolve"},
+		{name: "close held check", path: followupTestPath, action: "close", held: true, check: true},
 		{name: "close newer option", path: otherPath, action: "close"},
 		{name: "resolve held check", path: followupTestPath, action: "resolve", held: true, check: true},
 		{name: "replace held option", path: followupTestPath, action: "wait", held: true},
@@ -232,7 +233,7 @@ func TestTaskFollowupSettlesOnlyItsOwnChatDecision(t *testing.T) {
 					options = nil
 				}
 				e, _ := sp.Reply(mainThread, path+" 准备好了", "", options, check)
-				changeTask(t, sp, now, TaskUpdate{Path: path, Action: "wait", Decision: e.ID})
+				changeTask(t, sp, now, TaskUpdate{Path: path, Action: "wait", Decision: e.ID, At: now.Add(time.Hour)})
 				questions[path] = e.ID
 			}
 			if got := call("POST", "/api/super/say", map[string]string{"text": "放行"}); got.Code != http.StatusOK {
@@ -271,6 +272,16 @@ func TestTaskFollowupSettlesOnlyItsOwnChatDecision(t *testing.T) {
 				t.Fatalf("old decision leaked into current task: %+v", view)
 			}
 			sp.st = restoreTasks(t, db)
+			if tc.action == "resolve" {
+				view = changeTask(t, sp, now, TaskUpdate{Path: tc.path, Action: "close", Version: view.Version, Detail: "verified"})
+				sp.st = restoreTasks(t, db)
+			}
+			if tc.action != "wait" {
+				saved := sp.st.TaskFollowups[tc.path]
+				if saved.ClosedAt.IsZero() || saved.Waiting || saved.Manual || view.Waiting {
+					t.Fatalf("closure left waiting state: %+v", saved)
+				}
+			}
 			if got := pendingIDs(t, call); !slices.Equal(got, want) {
 				t.Fatalf("pending = %v, want %v", got, want)
 			}

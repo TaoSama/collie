@@ -68,9 +68,16 @@ func (s *Server) superDecide(w http.ResponseWriter, r *http.Request) {
 		case d.Kind == kindCheck:
 			sp.dismissLocked(d.ID)
 			code, out = 200, map[string]any{"ok": true}
-		case d.Kind == kindOptions && !slices.ContainsFunc(d.Options, func(o string) bool { return strings.EqualFold(o, choice) }):
-			code, out = 400, map[string]any{"error": "没有这个选项"}
 		case d.Kind == kindOptions:
+			index := slices.Index(d.Options, choice)
+			if index < 0 {
+				index = slices.IndexFunc(d.Options, func(o string) bool { return strings.EqualFold(o, choice) })
+			}
+			if index < 0 {
+				code, out = 400, map[string]any{"error": "没有这个选项"}
+				break
+			}
+			choice = d.Options[index]
 			if _, _, err := sp.sayLocked(choice, d.ID, "", ""); err != nil {
 				sp.mu.Unlock()
 				queuedWriteError(w, err)

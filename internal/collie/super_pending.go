@@ -223,8 +223,8 @@ func (sp *Super) dismissLocked(id string) bool {
 }
 
 // pendingLocked computes unanswered --opt and --check Collie messages in chat:main.
-// An item resolves when the human dismisses it, selects an option or quotes
-// it, or when its associated task ends the wait.
+// An item resolves when the human dismisses it, quotes it with an answer,
+// or when its associated task ends the wait.
 // Ones older than the entries in memory are held (pending_hold.go).
 func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 	var out []PendingItem
@@ -236,7 +236,7 @@ func (sp *Super) pendingLocked(now time.Time) []PendingItem {
 		}
 	}
 	var held []PendingItem
-	quoted := map[string]*Entry(nil)
+	var quoted map[string][]*Entry
 	if len(sp.st.Held) > 0 {
 		quoted = sp.quotesLocked()
 	}
@@ -264,10 +264,21 @@ func (sp *Super) pendingItemLocked(e *Entry) PendingItem {
 
 // replyLocked finds the user's first explicit answer to Entries[i].
 func (sp *Super) replyLocked(i int) *Entry {
-	for _, next := range sp.st.Entries[i+1:] {
-		if !next.Removed && next.Role == "user" && (next.Thread == "" || next.Thread == mainThread) &&
-			next.Re != nil && next.Re.Entry == sp.st.Entries[i].ID {
-			return next
+	return decisionReply(sp.st.Entries[i], sp.st.Entries[i+1:])
+}
+
+func chatQuote(e *Entry) string {
+	if !e.Removed && e.Role == "user" && (e.Thread == "" || e.Thread == mainThread) && e.Re != nil {
+		return e.Re.Entry
+	}
+	return ""
+}
+
+func decisionReply(prompt *Entry, replies []*Entry) *Entry {
+	options := cleanOptions(prompt.Options)
+	for _, reply := range replies {
+		if chatQuote(reply) == prompt.ID && (len(options) == 0 || slices.Contains(options, strings.TrimSpace(reply.Text))) {
+			return reply
 		}
 	}
 	return nil

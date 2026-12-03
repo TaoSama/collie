@@ -29,6 +29,7 @@ func TestTaskProjectsAggregateWorkersAndSurviveArchive(t *testing.T) {
 	if got := panel.Files[0].Projects; got[0] != extensionProject || got[1] != panelProject {
 		t.Fatalf("projects = %+v", got)
 	}
+	sp.st.Workers["panel-worker"].Ended = true
 	res = call("POST", "/api/super/task", TaskUpdate{
 		Path: start.Path, Action: "close", Detail: "both verified", Version: start.Version, Outcome: taskOutcomeDone,
 	})
