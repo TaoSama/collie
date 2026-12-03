@@ -9,12 +9,13 @@
   ];
   const statusText = {
     oauth_required: "请使用与当前扫码登录相同的飞书账号授权。",
-    account_mismatch: "文档授权与当前扫码账号不一致，请用同一账号重新授权。",
+    account_mismatch: "扫码账号已变更，请重新打开文档。",
     permission: "当前账号无权读取完整评论",
     missing: "文档或评论已不可用",
     offline: "飞书暂未连接",
     unavailable: "暂时无法读取完整评论",
-    timeout: "读取飞书评论超时",
+    timeout: "读取飞书评论超时", web_unavailable: "暂时无法读取完整评论",
+    invalid_document_url: "文档链接不可用", unsupported: "在飞书中查看完整评论", rate_limited: "评论加载过于频繁，请稍后重试",
     notifications_only: "在飞书中查看完整评论",
     partial: "部分评论暂未加载",
   };
@@ -106,7 +107,7 @@
   function dock(state, thread) {
     const [mode, , , placeholder, hint] = modes.find(([id]) => id === state.mode);
     const draft = state.drafts.get(draftKey(state)) || {};
-    const canReply = !!(thread && !thread.solved && !thread.whole && state.result.can_reply && !draft.uncertain);
+    const canReply = !!(thread && !thread.solved && (!thread.whole || state.result.can_reply_whole) && state.result.can_reply && !draft.uncertain);
     const canDraft = !!(thread && !thread.solved && state.result.can_draft);
     const canAct = mode === "collie" || (mode === "direct" ? canReply : canDraft);
     const waiting = !!draft.waiting;
@@ -121,7 +122,7 @@
     } else {
       const action = mode === "ai" ? "generate" : mode === "collie" ? "handoff" : "review";
       const label = mode === "ai" ? state.result.can_context && thread?.block && !draft.commentsOnly ? "读文档并起草" : "按当前评论起草" : mode === "collie" ? "预览交办" : "预览回复";
-      const disabledHint = thread?.solved ? "评论已解决" : thread?.whole ? "全文评论请在飞书回复" : draft.uncertain ? "请到飞书确认回复是否发出" : "请在飞书中回复";
+      const disabledHint = thread?.solved ? "评论已解决" : thread?.whole && !state.result.can_reply_whole ? "全文评论请在飞书回复" : draft.uncertain ? "请到飞书确认回复是否发出" : "请在飞书中回复";
       content = `<div class="conv-dock-hint">${ico(mode === "ai" ? "file-text" : "info")}<span>${canAct ? hint : disabledHint}</span></div>
         <div class="doc-editor cbox"><textarea aria-label="${placeholder}" placeholder="${placeholder}" data-doc-input${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
         <div class="doc-controls conv-cbar">${waiting ? `${button("discard", "取消起草", false, "btn ghost")}<span role="status">正在起草…</span>`
@@ -139,8 +140,9 @@
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
     const source = webLink(doc.url), anchor = positionLink(source, t?.block);
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
-    const empty = state.linkError || statusText[state.result.status] || (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
-    const needsAuth = ["oauth_required", "account_mismatch"].includes(state.result.status);
+    const status = !doc.can_authorize && state.result.status === "oauth_required" ? "unavailable" : state.result.status;
+    const empty = state.linkError || statusText[status] || (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
+    const needsAuth = doc.can_authorize && ["oauth_required", "account_mismatch"].includes(state.result.status);
     const choose = (kind, id, title, text, active) =>
       `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${esc(text)}</span></button>`;
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
@@ -175,9 +177,8 @@
               : state.result.can_context && t.block ? button("context", "读取附近段落", !!state.busy, "btn small ghost") : ""}
           </section>
           ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
-        : `${needsAuth ? `<section class="doc-auth"><b>在 Collie 查看完整评论和原文</b><p>${esc(doc.can_authorize ? empty : "先在飞书接入中填写文档授权应用的 App ID 和 App Secret。")}</p>
-            ${doc.can_authorize ? button("authorize", "连接飞书文档授权", !!state.busy) :
-              '<a class="btn primary" href="#/auto/hooks/ext/larkx">去接入配置飞书文档授权</a>'}</section>` :
+        : `${needsAuth ? `<section class="doc-auth"><p>${esc(empty)}</p>
+            ${button("authorize", "连接飞书文档授权", !!state.busy)}</section>` :
             empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
           ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
             choose("notice", m.id, [m.sender_name, labels[m.doc_notice?.kind]].filter(Boolean).join(" · ") || "飞书通知",
@@ -343,6 +344,8 @@
         if (await review(label, title, "", label)) {
           const result = await ask(state, action, { comment });
           thread.solved = result.solved;
+          mergeComments(state, result.comments);
+          if (result.status === "refresh_failed") state.error = "评论状态已更新，暂时无法刷新。";
         }
       }
       if (action === "read" && await review("同步为飞书已读", c.name, currentNotice(state)?.text, "同步已读")) {
@@ -355,7 +358,8 @@
         if (await review("确认以本人身份回复", `${title} · ${prepared.account}`, text, "确认发送")) {
           try {
             const result = await ask(state, "reply", { comment, text, ref: prepared.ref, proof: prepared.proof });
-            mergeComments(state, [{ id: comment, replies: [result.reply] }]);
+            mergeComments(state, result.comments || (result.reply ? [{ id: comment, replies: [result.reply] }] : []));
+            if (result.status === "refresh_failed" || !result.reply) state.error = "回复已发送，请稍后刷新查看。";
             if (draft.reminder) reminderUsed(draft.reminder);
             discardDraft(state, key);
           } catch (err) {

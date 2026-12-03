@@ -1,4 +1,4 @@
-"""Wires Doc Feed, local OAuth credentials and single-attempt document actions."""
+"""Wires document notifications, comments and single-attempt document actions."""
 import hashlib
 import json
 import logging
@@ -11,6 +11,7 @@ import doc_comments
 import doc_feed
 import doc_draft
 import doc_oauth
+import doc_web_comments
 import peer
 
 log = logging.getLogger("larkx")
@@ -113,18 +114,43 @@ class DocumentInbox:
             if not re.fullmatch(r"[1-9][0-9]{0,19}", mid) or int(mid) >= 2 ** 63:
                 raise peer.Error("invalid_params", "通知标识无效")
             return backend.doc_feed.mark_read(request, client, lambda key: self.claim(key)[0])
-        if source.get("type") != doc_feed.DOCX:
-            raise peer.Error("unsupported", "此文档类型请在飞书中查看")
         if action == "authorize":
             return self.oauth.authorize(account, source, request.get("text"))
-        access_token, subject, scopes = self.oauth.use(account)
-        docs = doc_comments.OpenDocs(self.ext.region, access_token)
-        identity = docs.identity(subject, scopes)
+        try:
+            auth = getattr(client, "auth", None)
+            user_agent = ""
+            if auth is not None and hasattr(backend, "U"):
+                with backend.U.auth._qr_session(auth.region) as session:
+                    user_agent = session.headers["User-Agent"]
+            docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent)
+            identity = docs.load()
+            fallback = self.oauth.configured and source.get("type") == doc_feed.DOCX
+            if action == "list" and fallback:
+                scopes = self.oauth.bound_scopes(account)
+                identity = {**identity, "can_reply": identity["can_reply"] or doc_comments.SCOPE_CREATE in scopes,
+                            "can_resolve": identity["can_resolve"] or doc_comments.SCOPE_UPDATE in scopes,
+                            "can_context": doc_comments.SCOPE_DOCX in scopes}
+            needed = {"prepare_reply": "can_reply", "reply": "can_reply",
+                      "resolve": "can_resolve", "reopen": "can_resolve"}.get(action)
+            if needed and not identity[needed]:
+                raise peer.Error("web_unavailable", "当前扫码会话暂时无法写入文档评论")
+            if action == "context":
+                raise peer.Error("no_context", "当前扫码会话可读取批注原文")
+        except peer.Error as exc:
+            if (not self.oauth.configured or source.get("type") != doc_feed.DOCX
+                    or exc.code not in ("web_unavailable", "permission", "no_context")):
+                raise
+            access_token, subject, scopes = self.oauth.use(account)
+            docs = doc_comments.OpenDocs(self.ext.region, access_token)
+            identity = docs.identity(subject, scopes)
+        if client is not backend.client or account != backend.personal_account():
+            raise peer.Error("account_mismatch", "飞书扫码账号已变更")
         return self._comments(backend, account, docs, token, identity, request)
 
     def _comments(self, backend, account, docs, token, identity, req):
         action, cid = req["action"], req.get("comment") or ""
         caps = {key: identity[key] for key in ("can_reply", "can_resolve", "can_context")}
+        caps["can_reply_whole"] = identity.get("can_reply_whole", False)
         if action == "list":
             return {**docs.list(token, req.get("cursor"), identity), **caps, "account": identity["name"], "can_draft": self.drafts.available()}
         if not doc_comments.ID.fullmatch(cid):
@@ -149,7 +175,7 @@ class DocumentInbox:
             solved = action == "resolve"
             return {"solved": solved} if thread["solved"] == solved else docs.resolve(token, cid, solved, identity)
 
-        if not identity["can_reply"] or thread["whole"] or thread["solved"]:
+        if not identity["can_reply"] or thread["solved"] or (thread["whole"] and isinstance(docs, doc_comments.OpenDocs)):
             raise peer.Error("permission", "当前评论暂无法回复，请在飞书查看")
         if action == "prepare_reply":
             return {"account": identity["name"]}
@@ -163,7 +189,8 @@ class DocumentInbox:
             if previous:
                 return previous
             raise peer.Error("uncertain", "这条回复可能已经发出，请到飞书确认")
-        result = {"reply": docs.reply(token, cid, text, identity)}
+        result = (docs.reply_result(token, cid, text, identity) if isinstance(docs, doc_web_comments.WebDocs)
+                  else {"reply": docs.reply(token, cid, text, identity)})
         try:
             self.finish(key, result)
         except OSError:

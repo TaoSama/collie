@@ -99,6 +99,14 @@ class DocOAuth:
         self.inbox._write(FILE, record)
         return record
 
+    def bound_scopes(self, account):
+        with self.mu:
+            saved = self.inbox._read(FILE)
+        if (saved.get("account") != account or saved.get("app_id") != self.app_id or not saved.get("subject")
+                or (saved.get("expires", 0) <= time.time() + 20 and not saved.get("refresh_token"))):
+            return set()
+        return set((saved.get("scope") or "").split())
+
     def use(self, account):
         with self.mu:
             saved = self.inbox._read(FILE)

@@ -78,7 +78,7 @@ func larkDocURL(raw string) string {
 	host := strings.ToLower(u.Hostname())
 	if host != "feishu.cn" && !strings.HasSuffix(host, ".feishu.cn") &&
 		host != "larksuite.com" && !strings.HasSuffix(host, ".larksuite.com") &&
-		!strings.HasSuffix(host, ".larkoffice.com") {
+		host != "larkoffice.com" && !strings.HasSuffix(host, ".larkoffice.com") {
 		return ""
 	}
 	return u.String()
@@ -104,7 +104,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	if c.Doc != nil {
 		detail["url"], detail["type"] = larkDocURL(c.Doc.URL), c.Doc.Type
-		if c.Doc.Type == 8 {
+		if c.Doc.Type == 8 || detail["url"] != "" {
 			current, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "list"})
 			if err != nil {
 				result.Status = larkDocErrorCode(err)
@@ -239,8 +239,9 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		s.cacheLarkDocSearch(c, res.Comments)
 	case "replies":
 		s.cacheLarkDocSearch(c, []extproto.LarkDocComment{{ID: req.Comment, Replies: res.Replies}})
-	case "reply":
-		if res.Reply != nil {
+	case "reply", "resolve", "reopen":
+		s.cacheLarkDocSearch(c, res.Comments)
+		if res.Reply != nil && len(res.Comments) == 0 {
 			s.cacheLarkDocSearch(c, []extproto.LarkDocComment{{ID: req.Comment, Replies: []extproto.LarkDocReply{*res.Reply}}})
 		}
 	case "prepare_reply":

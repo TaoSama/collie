@@ -63,19 +63,20 @@ type LarkDocComment struct {
 }
 
 type LarkDocResult struct {
-	URL        string           `json:"url,omitempty"`
-	Chat       string           `json:"chat,omitempty"`
-	Comments   []LarkDocComment `json:"comments,omitempty"`
-	Replies    []LarkDocReply   `json:"replies,omitempty"`
-	Next       string           `json:"next,omitempty"`
-	Status     string           `json:"status,omitempty"`
-	Account    string           `json:"account,omitempty"`
-	CanReply   bool             `json:"can_reply,omitempty"`
-	CanResolve bool             `json:"can_resolve,omitempty"`
-	Draft      string           `json:"draft,omitempty"`
-	CanDraft   bool             `json:"can_draft,omitempty"`
-	CanContext bool             `json:"can_context,omitempty"`
-	Context    []string         `json:"context,omitempty"`
-	Reply      *LarkDocReply    `json:"reply,omitempty"`
-	Solved     *bool            `json:"solved,omitempty"`
+	URL           string           `json:"url,omitempty"`
+	Chat          string           `json:"chat,omitempty"`
+	Comments      []LarkDocComment `json:"comments,omitempty"`
+	Replies       []LarkDocReply   `json:"replies,omitempty"`
+	Next          string           `json:"next,omitempty"`
+	Status        string           `json:"status,omitempty"`
+	Account       string           `json:"account,omitempty"`
+	CanReplyWhole bool             `json:"can_reply_whole,omitempty"`
+	CanReply      bool             `json:"can_reply,omitempty"`
+	CanResolve    bool             `json:"can_resolve,omitempty"`
+	Draft         string           `json:"draft,omitempty"`
+	CanDraft      bool             `json:"can_draft,omitempty"`
+	CanContext    bool             `json:"can_context,omitempty"`
+	Context       []string         `json:"context,omitempty"`
+	Reply         *LarkDocReply    `json:"reply,omitempty"`
+	Solved        *bool            `json:"solved,omitempty"`
 }

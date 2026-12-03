@@ -1,0 +1,250 @@
+"""Document web requests and inbox routing with fictional records."""
+from pathlib import Path
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+from urllib.parse import urlsplit
+
+from requests.cookies import RequestsCookieJar, create_cookie
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "pkg" / "adapter"))
+
+import doc_inbox
+from doc_web_comments import WebDocs
+from doc_web_session import WebSession, document_url
+import peer
+
+SOURCE = {"url": "https://team.feishu.cn/wiki/wiki_sample?preview_comment_id=thread",
+          "token": "wiki_sample", "type": 8, "account": "feishu:reader", "feed_id": "123"}
+DOC = {"obj_type": 22, "obj_token": "doc_sample"}
+LINK = "https://team.feishu.cn/docx/related?a=1&b=2"
+TEXT = ('阅读 <at type="22" href="https://team.feishu.cn/docx/related?a=1&amp;b=2">示例 &amp; 标题</at>'
+        '<b> 本文 </b><at type="0" token="member_alias">成员</at>'
+        ' <at type="22" href="javascript:alert(1)">普通文字</at>')
+
+
+def response(payload=None, status=200, location=""):
+    return SimpleNamespace(status_code=status, headers={"Location": location}, json=lambda: payload)
+
+
+def row(rid, text="示例"):
+    return {"reply_id": rid, "user_id": "reader", "content": text, "create_timestamp": 1712345678000}
+
+
+def thread(*rows, **extra):
+    return {"comment_id": "thread", "quote": "原文", "comment_list": list(rows), "is_whole": 1,
+            "finish": 0, "position": '{"blockID":"block_sample"}', **extra}
+
+
+def broadcast(*rows):
+    return response({"code": 0, "data": {"data": {"comments": {"thread": thread(*rows)}, "entities": {
+        "users": {"member_alias": {"uid": "reader", "display_name": "示例成员"}}}}}})
+
+
+def legacy(**cookies):
+    return SimpleNamespace(region=SimpleNamespace(domain="feishu.cn"), user_id="reader",
+                           cookies={"session": "fixture", **cookies})
+
+
+class TransportTest(unittest.TestCase):
+    def setUp(self):
+        self.url = document_url(SOURCE["url"])
+
+    def test_rejects_unsafe_document_urls(self):
+        for url in ["http://team.feishu.cn/docx/doc_sample", "https://feishu.cn.example.test/docx/doc_sample",
+                    "https://feishu.cn@elsewhere.test/docx/doc_sample", "https://user@feishu.cn/docx/doc_sample",
+                    "https://feishu.cn:444/docx/doc_sample", "https://feishu.cn\\@elsewhere.test/docx/doc_sample",
+                    "https://127.0.0.1/docx/doc_sample"]:
+            with self.subTest(url=url), self.assertRaises(peer.Error) as err:
+                WebDocs(legacy(), {**SOURCE, "url": url}, "", Mock())
+            self.assertEqual(err.exception.code, "invalid_document_url")
+
+    def test_scoped_cookies_and_form_csrf_are_matched_to_request(self):
+        jar = RequestsCookieJar()
+        jar.set("session", "fixture", domain=".feishu.cn", path="/")
+        jar.set("csrf_token", "csrf_example", domain=".team.feishu.cn", path="/space/")
+        jar.set("isolated", "foreign", domain=".larksuite.com", path="/")
+        jar.set("other_path", "hidden", domain=".team.feishu.cn", path="/different/")
+        host_only = create_cookie("host_only", "hidden", domain="feishu.cn")
+        host_only.domain_specified = False
+        jar.set_cookie(host_only)
+        resp = Mock(return_value=response({"code": 0}))
+        auth = legacy()
+        auth.cookies = jar
+        session = WebSession(auth, self.url, resp, user_agent="Browser Fixture")
+        session.api("comment/update/", form={"finish": 0}, writing=True)
+        method, url = resp.call_args.args
+        args = resp.call_args.kwargs
+        self.assertEqual((method, urlsplit(url).path), ("POST", "/space/api/comment/update/"))
+        self.assertEqual(args["cookies"], {"session": "fixture", "csrf_token": "csrf_example"})
+        self.assertEqual(args["headers"]["x-csrftoken"], "csrf_example")
+        self.assertEqual(args["headers"]["User-Agent"], "Browser Fixture")
+        self.assertEqual(args["headers"]["Content-Type"], "application/x-www-form-urlencoded")
+        self.assertEqual(args["headers"]["Referer"], "https://team.feishu.cn/wiki/wiki_sample")
+        self.assertEqual(args["data"], {"finish": 0})
+        self.assertFalse(args["allow_redirects"])
+
+    def test_legacy_scopes_session_by_region_and_never_uses_im_csrf(self):
+        req = Mock(return_value=response({"code": 0, "data": {}}))
+        session = WebSession(legacy(swp_csrf_token="im_only", unrelated="unused"), self.url, req)
+        session.api("comment/all/", form={"biz_type": 0})
+        self.assertEqual(req.call_args.kwargs["cookies"], {"session": "fixture"})
+        self.assertNotIn("x-csrftoken", req.call_args.kwargs["headers"])
+        with self.assertRaises(peer.Error) as err:
+            session.api("comment/update/", writing=True, form={"finish": 1})
+        self.assertEqual(err.exception.code, "web_unavailable")
+        other = WebSession(legacy(), document_url("https://team.larksuite.com/docx/sample"), req)
+        with self.assertRaises(peer.Error):
+            other.api("comment/all/")
+        self.assertEqual(req.call_count, 1)
+
+    def test_document_response_can_supply_scoped_csrf(self):
+        initial = response({"code": 0, "data": {}})
+        initial.cookies = RequestsCookieJar()
+        initial.cookies.set("csrf_token", "fresh", domain=".team.feishu.cn", path="/space/api/comment/")
+        req = Mock(side_effect=[initial, response({"code": 0})])
+        session = WebSession(legacy(), self.url, req)
+        self.assertFalse(session.can_write("comment/update/"))
+        session.api("broadcast/get_init_data/")
+        self.assertTrue(session.can_write("comment/update/"))
+        self.assertFalse(session.can_write("wiki/v2/tree/get_node/"))
+        session.api("comment/update/", form={"finish": 1}, writing=True)
+        self.assertEqual(req.call_args.kwargs["headers"]["x-csrftoken"], "fresh")
+
+    def test_redirect_only_changes_host_and_rechecks_cookies(self):
+        target = "https://unit.feishu.cn/space/api/comment/all/?x=1"
+        req = Mock(side_effect=[response(status=302, location=target), response({"code": 0, "data": {}})])
+        WebSession(legacy(csrf_token="original"), self.url, req).api("comment/all/", params={"x": 1})
+        self.assertEqual(req.call_args.args[-1], target)
+        self.assertEqual(req.call_args.kwargs["cookies"], {"session": "fixture"})
+        for end in (target.replace("unit.feishu.cn", "external.test"), target.replace("x=1", "x=2"),
+                    target.replace("comment/all", "comment/update"), target.replace("unit.feishu.cn", "unit.larksuite.com")):
+            with self.subTest(end=end):
+                req = Mock(return_value=response(status=302, location=end))
+                with self.assertRaises(peer.Error):
+                    WebSession(legacy(), self.url, req).api("comment/all/", params={"x": 1})
+                self.assertEqual(req.call_count, 1)
+        req = Mock(side_effect=[response(status=302, location=target),
+                                response(status=302, location=target.replace("unit", "other"))])
+        with self.assertRaises(peer.Error):
+            WebSession(legacy(), self.url, req).api("comment/all/", params={"x": 1})
+        self.assertEqual(req.call_count, 2)
+
+    def test_bounded_throttle_retry(self):
+        req = Mock(return_value=response(status=429))
+        sleep = Mock()
+        with self.assertRaises(peer.Error) as err:
+            WebSession(legacy(), self.url, req, sleep).api("comment/all/")
+        self.assertEqual(err.exception.code, "rate_limited")
+        self.assertEqual(req.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+
+
+class WebCommentsTest(unittest.TestCase):
+    def test_wiki_and_full_reply_merge(self):
+        private = thread(row("root", TEXT), row("later", "附加回复"))
+        req = Mock(side_effect=[response({"code": 0, "data": DOC}), broadcast(row("root", TEXT)),
+                                response({"code": 0, "data": {"thread": private}})])
+        docs = WebDocs(legacy(), SOURCE, "", req)
+        identity = docs.load()
+        self.assertFalse(identity["can_reply"])
+        self.assertEqual([urlsplit(call.args[1]).path for call in req.call_args_list], [
+            "/space/api/wiki/v2/tree/get_node/", "/space/api/broadcast/get_init_data/", "/space/api/comment/all/",
+        ])
+        self.assertEqual(req.call_args.kwargs["data"], {"obj_type": 22, "token": "doc_sample", "biz_type": 0})
+        self.assertIn("obj_token=doc_sample", req.call_args_list[1].args[1])
+        result = docs.comment("doc_sample", "thread", identity)
+        self.assertEqual((result["block"], result["quote"], result["whole"], result["solved"]),
+                         ("block_sample", "原文", True, False))
+        self.assertEqual([reply["id"] for reply in result["replies"]], ["root", "later"])
+        first = result["replies"][0]
+        self.assertTrue(first["at_me"])
+        self.assertTrue(first["mine"])
+        self.assertEqual(first["author"], "示例成员")
+        self.assertEqual(first["at"], 1712345678)
+        self.assertIn("@成员", first["text"])
+        self.assertIn("普通文字", first["text"])
+        self.assertEqual([part for part in first["parts"] if "url" in part], [{"text": "示例 & 标题", "url": LINK}])
+
+    def test_write_forms_and_confirmed_refresh_failure(self):
+        sheet = {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}
+        req = Mock(side_effect=[broadcast(row("root")), response({"code": 0, "data": {"reply_id": "new"}}),
+                                broadcast(row("root"), row("new", "回复")), response({"code": 0}), response(status=401),
+                                response({"code": 0}), broadcast(row("root"))])
+        docs = WebDocs(legacy(csrf_token="csrf_example"), sheet, "", req)
+        identity = docs.load()
+        reply = docs.reply_result("sheet_sample", "thread", "<回复>", identity)
+        self.assertEqual(reply["reply"]["id"], "new")
+        self.assertEqual(len(reply["comments"][0]["replies"]), 2)
+        self.assertEqual(docs.resolve("sheet_sample", "thread", True, identity),
+                         {"solved": True, "status": "refresh_failed"})
+        self.assertFalse(docs.resolve("sheet_sample", "thread", False, identity)["solved"])
+        calls = [call for call in req.call_args_list if call.args[0] == "POST"]
+        self.assertEqual([urlsplit(call.args[1]).path for call in calls], [
+            "/space/api/comment/reply/add/", "/space/api/comment/update/", "/space/api/comment/update/",
+        ])
+        self.assertEqual([call.kwargs["data"].get("finish") for call in calls], [None, 1, 0])
+        self.assertEqual(calls[0].kwargs["data"]["content"], "&lt;回复&gt;")
+        self.assertTrue(all(call.kwargs["headers"]["x-csrftoken"] == "csrf_example" for call in calls))
+
+    def test_private_permission_returns_partial(self):
+        req = Mock(side_effect=[response({"code": 0, "data": {"node": DOC}}),
+                                broadcast(row("root")), response(status=403)])
+        docs = WebDocs(legacy(), SOURCE, "", req)
+        identity = docs.load()
+        self.assertEqual(docs.list("", None, identity)["status"], "partial")
+
+
+class InboxRoutingTest(unittest.TestCase):
+    def setUp(self):
+        self.backend = SimpleNamespace(personal_account=lambda: SOURCE["account"], client=SimpleNamespace(auth=legacy()))
+        self.inbox = object.__new__(doc_inbox.DocumentInbox)
+        self.inbox.ext = SimpleNamespace(region="feishu", account="示例账号")
+        self.inbox.drafts = Mock()
+        self.inbox.oauth = Mock(configured=False)
+        self.request = {"action": "list", "source": SOURCE}
+
+    def test_scan_session_first(self):
+        with patch("requests.request", side_effect=[response({"code": 0, "data": DOC}),
+                                                    broadcast(row("root")), response({"code": 0, "data": {}})]):
+            result = self.inbox.action(self.backend, self.request)
+        self.assertEqual(result["comments"][0]["id"], "thread")
+        self.inbox.oauth.use.assert_not_called()
+
+    def test_single_document_401_does_not_change_scan_session(self):
+        client = self.backend.client
+        with patch("requests.request", return_value=response(status=401)), self.assertRaises(peer.Error) as err:
+            self.inbox.action(self.backend, self.request)
+        self.assertEqual(err.exception.code, "permission")
+        self.assertIs(self.backend.client, client)
+        self.assertEqual(self.backend.personal_account(), SOURCE["account"])
+        self.inbox.oauth.use.assert_not_called()
+
+    def test_oauth_fallback_requires_config_and_valid_url(self):
+        self.inbox.oauth.configured = True
+        self.inbox.oauth.use.return_value = ("fixture", "subject", {"example"})
+        with patch("requests.request", return_value=response(status=503)), patch("doc_comments.OpenDocs") as open_docs:
+            open_docs.return_value.identity.return_value = {"name": "示例", "can_reply": True,
+                                                           "can_resolve": True, "can_context": False}
+            open_docs.return_value.list.return_value = {"comments": []}
+            self.assertEqual(self.inbox.action(self.backend, self.request)["comments"], [])
+        self.inbox.oauth.use.assert_called_once_with(SOURCE["account"])
+        self.inbox.oauth.use.reset_mock()
+        with patch("requests.request", return_value=response(status=503)), self.assertRaises(peer.Error):
+            self.inbox.action(self.backend, {"action": "list", "source": {**SOURCE, "url": "https://other.test/docx/id"}})
+        self.inbox.oauth.use.assert_not_called()
+
+
+    def test_no_oauth_fallback_after_uncertain_write(self):
+        self.inbox.oauth.configured = True
+        self.inbox.claim = Mock(return_value=(True, None))
+        self.backend.client.auth = legacy(csrf_token="fixture_csrf")
+        request = {"action": "reply", "source": {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet"},
+                   "comment": "thread", "ref": "fixture_ref", "text": "示例回复"}
+        with patch("requests.request", side_effect=[broadcast(row("root")), response(status=503)]) as req:
+            with self.assertRaises(peer.Error) as error:
+                self.inbox.action(self.backend, request)
+        self.assertEqual(error.exception.code, "uncertain")
+        self.assertEqual(req.call_count, 2)
+        self.inbox.oauth.use.assert_not_called()

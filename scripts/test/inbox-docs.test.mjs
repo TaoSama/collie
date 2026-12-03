@@ -134,7 +134,7 @@ test("document discussions render safe links, reply counts and authorization con
     { id: "notice-1", text: "第一条评论摘要", doc_notice: { id: "notice-1", kind: "comment" } },
     { id: "notice-2", text: "后续回复摘要", doc_notice: { id: "notice-2", kind: "reply" } },
   ];
-  const authorized = { status: "ok", comments: [{
+  const authorized = { status: "ok", can_reply: true, comments: [{
     id: "thread", quote: "批注原文", block: "example_block", next: "page",
     context: ["前一段原文"],
     replies: [
@@ -160,7 +160,8 @@ test("document discussions render safe links, reply counts and authorization con
   }
   const result = { status: "oauth_required" };
   const setup = render({ conv, msgs, doc: { url, result } });
-  assert.match(setup, /href="#\/auto\/hooks\/ext\/larkx"/);
+  assert.match(setup, /暂时无法读取完整评论/);
+  assert.doesNotMatch(setup, /授权|data-doc-action="authorize"|#\/auto\/hooks/);
   assert.match(setup, /第一条评论摘要/);
   assert.match(setup, /后续回复摘要/);
   assert.match(setup, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
