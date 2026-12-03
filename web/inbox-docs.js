@@ -1,6 +1,6 @@
 (() => {
   "use strict";
-  let states, accountRevision = 0;
+  let states, refreshAI, accountRevision = 0;
   const drafts = new Map();
   const modes = [
     ["direct", "message-square-reply", "我直接回复", "回复此条文档评论…", "本人身份 · 发送前确认"],
@@ -76,7 +76,8 @@
       mergeComments(state, state.result.comments);
       if (!state.paged) state.next = state.result.next || "";
       if (!state.thread && !state.notice) {
-        state.thread = state.threads.keys().next().value || "";
+        const anchor = state.notices[0]?.doc_notice?.comment_id;
+        state.thread = state.threads.has(anchor) ? anchor : state.threads.keys().next().value || "";
         if (!state.thread) state.notice = state.notices[0]?.id || "";
       }
     }
@@ -130,6 +131,15 @@
   }
 
   const hintForNotice = (state) => state.threads.size ? "选择一条评论开始处理" : "完整评论可在飞书查看";
+  function aiStatus(state) {
+    return (state.detail.doc?.ai?.threads?.[state.thread] || []).map(({ state: status, reason, text, message_id }) => {
+      const [tone, label] = status === "sent" ? ["ok", "AI 已回发"] : status === "uncertain" ? ["attn", "AI 回评待确认"]
+        : ["failed", "expired"].includes(status) ? ["bad", "AI 回评失败"] : ["info", "AI 回评进行中"];
+      const receipt = text && !state.threads.get(state.thread)?.replies?.some((reply) => reply.id === message_id);
+      return `<div class="doc-status"><span class="pill ${tone}">${label}</span>${reason ? ` <span>${esc(reason)}</span>` : ""}
+        ${receipt ? `<details class="doc-context"><summary>查看 AI 答复</summary><p>${esc(text)}</p></details>` : ""}</div>`;
+    }).join("");
+  }
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
@@ -147,7 +157,9 @@
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表">${ico("chevron-left")}</button>
         <div class="conv-title"><span class="inbox-ava">${window.collieLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">飞书 · 文档评论</div></div></div>
-        ${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}
+        <div class="conv-head-acts">${doc.ai?.available ? `<div class="conv-ai-pill" title="本人以 ${esc(doc.ai.trigger)} 开头的评论会交给 AI">
+          <span class="conv-ai-lab">${esc(doc.ai.trigger || "/ai")}</span><button type="button" class="switch" role="switch" aria-checked="${!!doc.ai.enabled}" aria-label="自动回评文档评论" data-doc-action="ai-toggle"${disabled(!!state.busy)}></button>
+        </div>` : ""}${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}</div>
       </div>
       ${state.threads.size ? `<div class="doc-threadbar">
         <div class="doc-threads" role="group" aria-label="评论和通知">
@@ -170,6 +182,7 @@
             ${anchor ? openLink(anchor, "定位到评论") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
             ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
           </section>
+          <div data-doc-ai-status aria-live="polite">${aiStatus(state)}</div>
           ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
         : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
           ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
@@ -189,9 +202,11 @@
     const state = options(card.dataset.docCard), scroller = card.querySelector(".doc-scroll");
     const rememberScroll = () => { state.scroll = scroller.scrollTop; };
     let visible;
+    const aiTimer = state.detail.doc?.ai?.available && setInterval(() => refreshAI?.(card, state), 5000);
     card._releaseDoc = () => {
       scroller.removeEventListener("scroll", rememberScroll);
       visible?.disconnect();
+      if (aiTimer) clearInterval(aiTimer);
     };
     states.open(state);
     scroller.scrollTop = state.scroll;
@@ -233,6 +248,7 @@
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
       ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
       : Promise.reject(new Error("飞书账号已切换"));
+    refreshAI = window.collieInboxHistory.refreshDocAI(ask, aiStatus);
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
       if (!state.threads.has(id)) throw new Error("这条评论暂无法定位");
@@ -303,6 +319,9 @@
       const c = state.detail.conv, comment = thread?.id || "";
       const notice = currentNotice(state)?.doc_notice, mid = notice?.id || "";
       const title = [c.name, thread?.title].filter(Boolean).join(" · ");
+      if (action === "ai-toggle") {
+        state.detail.doc.ai = await ask(state, state.detail.doc.ai.enabled ? "ai_disable" : "ai_enable");
+      }
       if (action === "locate") await readThread(state, notice.comment_id);
       if (action === "list") {
         const result = await ask(state, "list", { cursor: state.next });
@@ -420,12 +439,13 @@
       if (docAction === "generate") { drafts.set(state.id, state.drafts); void generate(state, draft, thread); return; }
       if (state.busy) return;
       state.busy = true;
+      button.disabled = true;
       state.error = "";
       try { await act(state, docAction, thread, draft, key); }
       catch (err) {
         state.error = err.message;
       }
-      finally { state.busy = false; redraw(state); }
+      finally { state.busy = false; redraw(state, docAction === "ai-toggle" ? '[data-doc-action="ai-toggle"]' : ""); }
     });
 
     return async (detail, target) => {

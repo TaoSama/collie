@@ -10,7 +10,7 @@
   const quote = "首批灰度覆盖 10% 流量，观察 30 分钟后再扩大范围。";
   const first = [
     { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote, solved: false, next: "more-replies", replies: [
-      reply("root", "林青", "这里可以补一个自动回滚阈值吗？灰度期间谁来判断是否继续？", 10, 12, { at_me: true }),
+      reply("root", "发布同学", "这里可以补一个自动回滚阈值吗？灰度期间谁来判断是否继续？", 10, 12, { at_me: true }),
       reply("reply-1", "演示成员", "值班同学来判断。判断口径见告警值班手册。", 10, 24, { parts: [
         { text: "值班同学来判断。判断口径见" },
         { text: "告警值班手册", url: "https://docs.example.test/wiki/example-alerts" },
@@ -18,17 +18,17 @@
       ] }),
     ] },
     { id: "handover", title: "值班交接", block: "demo_block_handover", quote: "每次扩量前由当班同学确认观测结果。", solved: false,
-      replies: [reply("root", "夏原", "交接清单里加一条告警看板地址吧。", 10, 5)] },
+      replies: [reply("root", "值班同学", "交接清单里加一条告警看板地址吧。", 10, 5)] },
     { id: "window", title: "发布窗口", block: "demo_block_window", quote: "周二 14:00–16:00 执行首轮发布。", solved: true,
-      replies: [reply("root", "林青", "已经和测试同学确认过时间。", 9, 54)] },
+      replies: [reply("root", "发布同学", "已经和测试同学确认过时间。", 9, 54)] },
   ];
   const files = [
-    ["release", "灰度发布与回滚方案", "林青", "这里可以补一个自动回滚阈值吗？", 10, 2, first],
-    ["feedback", "客户反馈归档规范", "沈见", "重复反馈的判定口径已补齐", 9, 1, [
-      { id: "duplicate", title: "重复反馈", quote: "同一种问题放进同一个归档条目。", replies: [reply("root", "沈见", "重复反馈的判定口径已补齐", 9, 24)] },
+    ["release", "灰度发布与回滚方案", "发布同学", "这里可以补一个自动回滚阈值吗？", 10, 2, first],
+    ["feedback", "客户反馈归档规范", "归档同学", "重复反馈的判定口径已补齐", 9, 1, [
+      { id: "duplicate", title: "重复反馈", quote: "同一种问题放进同一个归档条目。", replies: [reply("root", "归档同学", "重复反馈的判定口径已补齐", 9, 24)] },
     ]],
-    ["weekly", "周会纪要 · 需求评审", "陈禾", "已确认评审范围", 8, 0, [
-      { id: "scope", title: "评审范围", quote: "下一次评审覆盖首批需求。", solved: true, replies: [reply("root", "陈禾", "已确认评审范围", 8, 24)] },
+    ["weekly", "周会纪要 · 需求评审", "评审同学", "已确认评审范围", 8, 0, [
+      { id: "scope", title: "评审范围", quote: "下一次评审覆盖首批需求。", solved: true, replies: [reply("root", "评审同学", "已确认评审范围", 8, 24)] },
     ]],
   ];
   const items = files.map(([key, name, author, text, hour, count, comments], i) => {
@@ -41,6 +41,7 @@
     });
     return { conv: { id, chat, ext: "larkx", label: "飞书", name, kind: "doc", last_at: at, preview: author + "：" + text,
       unread: count, app_unread: count, at_me: i === 0, on: false, send_as: "none", send_media: "none" },
+      ai: { available: true, enabled: false, trigger: "/ai", threads: {} },
       notices, comments, url: "https://docs.example.test/docx/example-" + key };
   });
   const byID = new Map(items.map((item) => [item.conv.id, item]));
@@ -61,13 +62,19 @@
     const item = byID.get(id);
     if (!item) return;
     const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_draft: true, account: "示例账号" };
-    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, url: item.url, read_back: true } });
+    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, ai: item.ai, url: item.url, read_back: true } });
   }
 
   function action(input) {
     const item = byID.get(input.id), thread = item?.comments.find((t) => t.id === input.comment);
     if (!item) return { error: "找不到这个文档" };
     switch (input.action) {
+      case "ai_enable":
+      case "ai_disable":
+        item.ai.enabled = input.action === "ai_enable";
+        return clone(item.ai);
+      case "ai_status":
+        return clone(item.ai);
       case "list":
         return detail(input.id).doc.result;
       case "comment":

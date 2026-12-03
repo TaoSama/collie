@@ -412,3 +412,20 @@ test("comment links replace old preview IDs and locate threads without blocks", 
     assert.equal(anchor(docs.render(detail)), base + "two&amp;view=full");
   }
 });
+
+test("document AI switch and receipts stay on the anchored comment thread", async () => {
+  const { docs, detail } = documentFixture();
+  const input = detail("doc:ai");
+  input.doc.ai = { available: true, enabled: true, trigger: "/ask", threads: {
+    second: [{ reply: "r2", state: "sent", text: "示例回执" }, { reply: "r3", state: "working" }],
+    first: [{ reply: "r1", state: "failed", reason: "无评论写入权限" }],
+  } };
+  input.msgs = [{ id: "doc:7", doc_notice: { id: "7", comment_id: "second", kind: "reply" } }];
+  input.doc.result.comments = [{ id: "first", title: "第一串", replies: [] }, { id: "second", title: "第二串", replies: [] }];
+  const html = docs.render(input);
+  assert.match(html, /role="switch" aria-checked="true"/);
+  assert.match(html, /\/ask/);
+  assert.match(html, /第二串.*待处理/s);
+  assert.match(html, /AI 已回发.*示例回执.*AI 回评进行中/s);
+  assert.doesNotMatch(html, /无评论写入权限/);
+});
