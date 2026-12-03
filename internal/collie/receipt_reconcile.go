@@ -186,14 +186,15 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 }
 
 type receiptEvidence struct {
-	screen string
-	found  map[string]bool
-	mark   promptEventCursor
-	legacy bool
+	screen   string
+	screenOK bool
+	found    map[string]bool
+	mark     promptEventCursor
+	legacy   bool
 }
 
 func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids []string, marks map[string]promptEventCursor) receiptEvidence {
-	text, logAllowed := sp.receiptScreen(ctx, pane)
+	text, screenOK, logAllowed := sp.receiptScreen(ctx, pane)
 	found := make(map[string]bool, len(ids))
 	var missing []string
 	for _, id := range ids {
@@ -204,7 +205,7 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 		}
 	}
 	if !logAllowed || len(missing) == 0 {
-		return receiptEvidence{screen: text, found: found}
+		return receiptEvidence{screen: text, screenOK: screenOK, found: found}
 	}
 
 	// All requested IDs must have covered the prefix before the shared mark.
@@ -223,7 +224,10 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 	for _, id := range result.Found {
 		found[id] = true
 	}
-	return receiptEvidence{text, found, result.Cursor, result.Found == nil}
+	return receiptEvidence{
+		screen: text, screenOK: screenOK, found: found,
+		mark: result.Cursor, legacy: result.Found == nil,
+	}
 }
 
 func receiptProbe(id string) string { return "#" + id + " · " }
@@ -234,15 +238,15 @@ func receiptOnScreen(text, kind, id string) bool {
 }
 
 // A pane which has closed can no longer give evidence for the receipt.
-func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, logAllowed bool) {
+func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, screenOK, logAllowed bool) {
 	readCtx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
 	if err == nil {
-		return res.Text, true
+		return res.Text, true, true
 	}
 	var he *HerdrError
-	return "", !errors.As(err, &he) || he.Code != "pane_not_found"
+	return "", false, !errors.As(err, &he) || he.Code != "pane_not_found"
 }
 
 func (sp *Super) receiptFound(ctx context.Context, pane, id string, evidence receiptEvidence) bool {
@@ -408,9 +412,10 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
 				if waiting && readBack.Submitted != nil && !evidence.found[id] {
 					look := screenPrompt(evidence.screen, receiptProbe(id), kind)
-					// A collapsed paste has no event ID. Use it only when the
-					// synchronous read already saw this payload in the box.
-					waiting = !look.probeTyped && (look.typed == 0 || readBack.Reason != promptTyped.why())
+					// A successful read can clear earlier evidence of a draft.
+					// A collapsed paste without an ID keeps that evidence.
+					waiting = !look.probeTyped &&
+						(readBack.Reason != promptTyped.why() || evidence.screenOK && look.typed == 0)
 				}
 				if evidence.legacy && !evidence.found[id] {
 					// Older nodes still look up each payload independently.

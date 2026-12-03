@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
@@ -123,8 +124,48 @@ func TestPendingReceiptWaitsForWorkingPane(t *testing.T) {
 	}
 }
 
+func TestPendingTypedReceiptKeepsDeadlineIfScreenUnavailable(t *testing.T) {
+	for _, mode := range []string{"read failed", "empty screen"} {
+		t.Run(mode, func(t *testing.T) {
+			_, sp, pane := simAgent(t)
+			const paneID, worker = "wA:p1", "worker-1"
+			tr := queueBatchReceipt(t, sp, paneID)
+			list := []*Trigger{tr}
+			submitted := receiptTime()
+			if !sp.beginDeliveryLocked(worker, paneID, list, false) ||
+				!sp.deferDeliveryReadBackLocked(worker, list, promptTyped.why(), submitted) {
+				t.Fatal("could not stage the typed receipt")
+			}
+			pane.sim = false // A successful read now returns an empty screen.
+			if mode == "read failed" {
+				sp.s.herdr.local.conn.dial = func(context.Context) (net.Conn, error) {
+					return nil, context.DeadlineExceeded
+				}
+			}
+
+			live := map[string]liveAgent{worker: {Pane: paneID, Kind: "claude", Status: "working"}}
+			deadline := submitted.Add(receiptReadBackWait)
+			sp.reconcilePendingReceipts(t.Context(), deadline.Add(-time.Second), live, nil)
+			back := tr.Deliveries[worker].ReadBack
+			if mode == "empty screen" {
+				if back == nil || !back.Until.IsZero() {
+					t.Fatalf("successful empty screen did not pause the deadline: %+v", back)
+				}
+				return
+			}
+			if back == nil || !back.Until.Equal(deadline) {
+				t.Fatalf("failed screen read changed the typed receipt deadline: %+v", back)
+			}
+			sp.reconcilePendingReceipts(t.Context(), deadline, live, nil)
+			if tr.Receipt.State != "unknown" || tr.Receipt.Reason != promptTyped.why() {
+				t.Fatalf("typed receipt did not expire at its original deadline: %+v", tr.Receipt)
+			}
+		})
+	}
+}
+
 func TestLateRouterReceiptRecordsTurn(t *testing.T) {
-	for _, mode := range []string{"background", "reply", "concurrent", "replaced"} {
+	for _, mode := range []string{"background", "reply", "concurrent", "replaced", "private", "switching", "handover", "dream"} {
 		t.Run(mode, func(t *testing.T) {
 			f, sp, p := simAgent(t)
 			const paneID = "wA:p1"
@@ -164,6 +205,29 @@ func TestLateRouterReceiptRecordsTurn(t *testing.T) {
 				assertReconciledReceipt(t, sp, tr, "delivered")
 				if sp.routerTurn != active {
 					t.Fatalf("late receipt modified a different Router turn: %+v", sp.routerTurn)
+				}
+				return
+			case "private", "switching", "handover", "dream":
+				switch mode {
+				case "private":
+					if err := sp.setPrivateAskPaneLocked(paneID); err != nil {
+						t.Fatal(err)
+					}
+				case "switching":
+					sp.routerSwitch = &routerSelection{}
+				case "handover":
+					sp.handover = &handover{}
+				case "dream":
+					sp.dream = &dreamRun{}
+				}
+				reconcile()
+				assertReconciledReceipt(t, sp, tr, "delivered")
+				sp = reopenRouterHub(t, sp)
+				if sp.routerTurn != nil {
+					t.Fatalf("late receipt recorded a turn during %s: %+v", mode, sp.routerTurn)
+				}
+				if mode == "private" && sp.privateAskPane != paneID {
+					t.Fatalf("late receipt cleared the private pane: %q", sp.privateAskPane)
 				}
 				return
 			}
