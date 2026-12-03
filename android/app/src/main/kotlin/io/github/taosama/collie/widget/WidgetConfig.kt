@@ -48,14 +48,14 @@ enum class WidgetModule(val label: String, val description: String) {
 
 enum class WidgetDensity(val label: String) {
     COMPACT("紧凑"),
-    COMFORTABLE("舒展"),
+    COMFORTABLE("舒适"),
 }
 
 enum class WidgetFilterType(val label: String) {
     ALL("全部"),
     PENDING("仅待确认"),
-    TASK("绑定任务"),
-    MACHINE("绑定电脑"),
+    TASK("按任务"),
+    MACHINE("按电脑"),
 }
 
 data class WidgetFilter(val type: WidgetFilterType = WidgetFilterType.ALL, val value: String = "") {

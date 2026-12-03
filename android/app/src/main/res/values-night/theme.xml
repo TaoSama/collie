@@ -3,4 +3,7 @@
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:windowBackground">#211F21</item>
     </style>
+    <style name="Theme.Collie.Companion">
+        <item name="android:windowBackground">#0B0B0C</item>
+    </style>
 </resources>

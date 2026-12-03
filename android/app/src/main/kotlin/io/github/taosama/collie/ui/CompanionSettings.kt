@@ -9,19 +9,27 @@ import android.provider.Settings
 import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.StringRes
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -33,6 +41,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -48,8 +57,8 @@ import io.github.taosama.collie.notification.NotificationPermissionStatus
 import io.github.taosama.collie.sync.CompanionRuntime
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.widget.MailboxWidgetReceiver
-import io.github.taosama.collie.widget.WidgetConfigActivity
 import io.github.taosama.collie.widget.WidgetConfig
+import io.github.taosama.collie.widget.WidgetConfigActivity
 import io.github.taosama.collie.widget.WidgetConfigStore
 import io.github.taosama.collie.widget.WidgetSize
 import java.io.IOException
@@ -88,113 +97,145 @@ internal fun CompanionSettings(
     var showUnpair by remember { mutableStateOf(false) }
     if (showUnpair) UnpairDialog(runtime::unpair) { showUnpair = false }
 
-    LazyColumn(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(
+        Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 20.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+    ) {
         item("title") {
             Text(
                 stringResource(R.string.companion_settings),
-                Modifier.padding(PagePadding).semantics { heading() },
+                Modifier.semantics { heading() },
                 style = MaterialTheme.typography.headlineMedium,
             )
         }
         item("connection") {
             SettingsSection(R.string.companion_settings_connection) {
-                ConnectionBadge(state.status)
-                Text(
-                    state.origin.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                )
-                SettingsDetail(syncTime(state.lastSyncAt))
-                OutlinedButton(onClick = { showUnpair = true }, enabled = !state.busy) {
-                    Text(stringResource(R.string.companion_unpair), color = MaterialTheme.colorScheme.error)
+                Column(
+                    Modifier.padding(horizontal = 14.dp).padding(top = 12.dp, bottom = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    ConnectionBadge(state.status)
+                    Text(
+                        state.origin.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SettingsDetail(syncTime(state.lastSyncAt), modifier = Modifier.weight(1f))
+                        OutlinedButton(
+                            onClick = { showUnpair = true },
+                            enabled = !state.busy,
+                            shape = CompanionControlShape,
+                            border = BorderStroke(
+                                1.dp,
+                                if (state.busy) colors.outlineVariant else colors.error.copy(alpha = 0.4f),
+                            ),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                        ) {
+                            Text(stringResource(R.string.companion_unpair))
+                        }
+                    }
                 }
             }
         }
-        item("system-notifications") {
+        item("notifications") {
             SettingsSection(R.string.companion_notifications) {
-                Text(stringResource(R.string.companion_notification_permission), style = MaterialTheme.typography.titleSmall)
-                SettingsDetail(
+                SettingsText(
+                    stringResource(R.string.companion_notification_permission),
                     stringResource(
                         if (permissions.notificationsEnabled) R.string.companion_notification_granted
                         else R.string.companion_notification_denied,
                     ),
+                    Modifier.padding(horizontal = 14.dp).padding(top = 12.dp, bottom = 4.dp),
                 )
                 if (!permissions.notificationsEnabled) {
-                    TextButton(onClick = { permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS) }) {
-                        Text(stringResource(R.string.companion_allow_notification))
+                    SettingsAction(R.string.companion_allow_notification) {
+                        permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
                 }
-                TextButton(onClick = { openIntent(notifications.appNotificationSettingsIntent()) }) {
-                    Text(stringResource(R.string.companion_notification_settings))
+                SettingsAction(R.string.companion_notification_settings) {
+                    openIntent(notifications.appNotificationSettingsIntent())
                 }
-                SettingsDetail(
-                    stringResource(
+                CompanionDivider()
+                SettingsAction(
+                    R.string.companion_promotion_settings,
+                    detail = stringResource(
                         if (permissions.promotionAllowed) R.string.companion_promotion_allowed
                         else R.string.companion_promotion_disabled,
                     ),
-                )
-                TextButton(onClick = { openIntent(notifications.promotedSettingsIntent()) }) {
-                    Text(stringResource(R.string.companion_promotion_settings))
+                ) {
+                    openIntent(notifications.promotedSettingsIntent())
                 }
-            }
-        }
-        item("notification-switches") {
-            Column(
-                Modifier.padding(horizontal = PagePadding),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
+                CompanionDivider()
                 SettingsSwitch(
                     title = stringResource(R.string.companion_live_switch),
                     detail = stringResource(R.string.companion_live_summary),
                     checked = notificationSettings.liveEnabled,
                     onValue = notifications::setLiveEnabled,
+                    notice = if (!permissions.liveChannelVisible) {
+                        stringResource(R.string.companion_live_channel_disabled)
+                    } else null,
                 )
-                if (!permissions.liveChannelVisible) {
-                    SettingsDetail(stringResource(R.string.companion_live_channel_disabled))
-                }
+                CompanionDivider()
                 SettingsSwitch(
                     title = stringResource(R.string.companion_reminders_switch),
                     detail = stringResource(R.string.companion_reminders_summary),
                     checked = notificationSettings.remindersEnabled,
                     onValue = notifications::setRemindersEnabled,
+                    notice = if (!permissions.ordinaryChannelVisible) {
+                        stringResource(R.string.companion_reminder_channel_disabled)
+                    } else null,
                 )
-                if (!permissions.ordinaryChannelVisible) {
-                    SettingsDetail(stringResource(R.string.companion_reminder_channel_disabled))
-                }
             }
         }
         item("followed-header") {
             SettingsSection(R.string.companion_followed) {
-                SettingsDetail(stringResource(R.string.companion_followed_help))
-                if (state.dashboard.leaders.isEmpty() && activeLongTasks.isEmpty()) {
-                    SettingsDetail(stringResource(R.string.companion_followed_empty))
+                Column(
+                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    SettingsDetail(stringResource(R.string.companion_followed_help))
+                    if (state.dashboard.leaders.isEmpty() && activeLongTasks.isEmpty()) {
+                        SettingsDetail(stringResource(R.string.companion_followed_empty))
+                    }
                 }
             }
         }
         items(state.dashboard.leaders, key = { "leader:${it.id}" }) { leader ->
-            SettingsSwitch(
-                title = leader.title,
-                detail = leader.machineName,
-                checked = leader.id in notificationSettings.followedIds,
-                onValue = {
-                    notifications.setFollowed(leader.id, it)
-                },
-                modifier = Modifier.padding(horizontal = PagePadding),
-            )
+            CompanionCard {
+                SettingsSwitch(
+                    title = leader.title,
+                    detail = leader.machineName,
+                    checked = leader.id in notificationSettings.followedIds,
+                    onValue = { notifications.setFollowed(leader.id, it) },
+                )
+            }
         }
         items(activeLongTasks, key = { "follow-task:${it.path}" }) { task ->
-            SettingsSwitch(
-                title = task.title,
-                detail = stringResource(R.string.companion_long_task),
-                checked = task.path in notificationSettings.followedIds,
-                onValue = { notifications.setFollowed(task.path, it) },
-                modifier = Modifier.padding(horizontal = PagePadding),
-            )
+            CompanionCard {
+                SettingsSwitch(
+                    title = task.title,
+                    detail = stringResource(R.string.companion_long_task),
+                    checked = task.path in notificationSettings.followedIds,
+                    onValue = { notifications.setFollowed(task.path, it) },
+                )
+            }
         }
         item("widgets-header") {
             SettingsSection(R.string.companion_widgets) {
-                if (widgetInstances.isEmpty()) SettingsDetail(stringResource(R.string.companion_widgets_empty))
+                if (widgetInstances.isEmpty()) {
+                    SettingsDetail(
+                        stringResource(R.string.companion_widgets_empty),
+                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    )
+                }
                 if (widgetManager.isRequestPinAppWidgetSupported) {
-                    TextButton(onClick = {
+                    SettingsAction(R.string.companion_widget_add) {
                         try {
                             if (!widgetManager.requestPinAppWidget(widgetComponent, null, null)) {
                                 showMessage(R.string.companion_widget_add_failed)
@@ -203,8 +244,6 @@ internal fun CompanionSettings(
                             Log.i("Collie", "Widget pin request unavailable", failure)
                             showMessage(R.string.companion_widget_add_failed)
                         }
-                    }) {
-                        Text(stringResource(R.string.companion_widget_add))
                     }
                 }
             }
@@ -217,28 +256,34 @@ internal fun CompanionSettings(
                     Log.w("Collie", "Could not read the widget configuration", failure)
                 }
             }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = PagePadding),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.companion_widget_instance, id))
+            CompanionCard {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     val configurationText = configuration?.let { "${it.filter.type.label} · ${it.density.label}" }
-                    SettingsDetail(listOfNotNull(size, configurationText).joinToString(" · "))
-                }
-                TextButton(onClick = { openIntent(WidgetConfigActivity.intent(context, id)) }) {
-                    Text(stringResource(R.string.companion_widget_configure))
+                    SettingsText(
+                        stringResource(R.string.companion_widget_instance, id),
+                        listOfNotNull(size, configurationText).joinToString(" · "),
+                        Modifier.weight(1f).padding(vertical = 12.dp),
+                    )
+                    TextButton(
+                        onClick = { openIntent(WidgetConfigActivity.intent(context, id)) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary),
+                    ) {
+                        Text(stringResource(R.string.companion_widget_configure))
+                    }
                 }
             }
         }
         item("background") {
             SettingsSection(R.string.companion_background) {
-                SettingsDetail(stringResource(R.string.companion_background_help))
-                TextButton(onClick = {
+                SettingsAction(
+                    R.string.companion_background_open,
+                    detail = stringResource(R.string.companion_background_help),
+                ) {
                     openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                }) {
-                    Text(stringResource(R.string.companion_background_open))
                 }
             }
         }
@@ -246,18 +291,36 @@ internal fun CompanionSettings(
 }
 
 @Composable
-private fun SettingsSection(title: Int, content: @Composable () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+private fun SettingsSection(@StringRes title: Int, content: @Composable () -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             stringResource(title),
-            Modifier.padding(top = 8.dp).semantics { heading() },
+            Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
         )
-        content()
+        CompanionCard { Column { content() } }
+    }
+}
+
+@Composable
+private fun SettingsAction(
+    @StringRes title: Int,
+    detail: String = "",
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SettingsText(
+            stringResource(title),
+            detail,
+            modifier = Modifier.weight(1f),
+            titleColor = MaterialTheme.colorScheme.secondary,
+        )
+        DisclosureChevron()
     }
 }
 
@@ -267,22 +330,47 @@ private fun SettingsSwitch(
     detail: String,
     checked: Boolean,
     onValue: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    notice: String? = null,
 ) {
+    val colors = MaterialTheme.colorScheme
     Row(
-        modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onValue),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onValue)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            if (detail.isNotBlank()) SettingsDetail(detail)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            SettingsText(title, detail)
+            notice?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = companionAttentionColor())
+            }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        val trackColor = if (checked) colors.primary else colors.surfaceContainerHighest
+        val strokeColor = if (checked) colors.primary else colors.outline
+        Box(
+            Modifier.size(width = 34.dp, height = 20.dp).background(trackColor, CircleShape)
+                .border(1.dp, strokeColor, CircleShape).padding(3.dp),
+            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        ) {
+            Box(Modifier.size(14.dp).background(if (checked) colors.onPrimary else colors.outline, CircleShape))
+        }
     }
 }
 
 @Composable
-private fun SettingsDetail(text: String) {
-    Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+private fun SettingsText(
+    title: String,
+    detail: String,
+    modifier: Modifier = Modifier,
+    titleColor: Color = MaterialTheme.colorScheme.onSurface,
+) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall, color = titleColor)
+        if (detail.isNotBlank()) SettingsDetail(detail)
+    }
+}
+
+@Composable
+private fun SettingsDetail(text: String, modifier: Modifier = Modifier) {
+    Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
 }

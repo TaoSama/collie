@@ -1,34 +1,40 @@
 package io.github.taosama.collie.widget
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -44,7 +50,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,6 +57,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
+
+private val previewSizes = listOf(
+    WidgetSize.WIDE_TALL, WidgetSize.WIDE_MEDIUM, WidgetSize.WIDE_SHORT,
+    WidgetSize.SQUARE, WidgetSize.NARROW_TALL, WidgetSize.STRIP,
+)
+
+private val choiceShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun WidgetSettings(
@@ -63,7 +75,7 @@ internal fun WidgetSettings(
     onSave: (WidgetConfig, (String) -> Unit) -> Unit,
 ) {
     var config by rememberSaveable(stateSaver = widgetConfigSaver) { mutableStateOf(initial) }
-    var preview by rememberSaveable { mutableStateOf(currentSize) }
+    var preview by rememberSaveable(currentSize) { mutableStateOf(currentSize) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var submitting by remember { mutableStateOf(false) }
     val bound = config.filter.type == WidgetFilterType.TASK || config.filter.type == WidgetFilterType.MACHINE
@@ -71,76 +83,92 @@ internal fun WidgetSettings(
 
     PaperTheme {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                Surface(color = colorResource(R.color.mailbox_paper_highlight)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        TextButton(onClick = onClose, enabled = !submitting) { Text("取消") }
-                        Button(
-                            enabled = canSave && !submitting,
-                            onClick = {
-                                submitting = true
-                                error = null
-                                onSave(config) {
-                                    error = it
-                                    submitting = false
-                                }
-                            },
-                        ) { Text("保存") }
+                Surface(color = MaterialTheme.colorScheme.background) {
+                    Column {
+                        PaperDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth().navigationBarsPadding()
+                                .padding(horizontal = 20.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            TextButton(
+                                onClick = onClose,
+                                enabled = !submitting,
+                                colors = ButtonDefaults.textButtonColors(contentColor = colorResource(R.color.mailbox_stamp)),
+                            ) { Text("取消") }
+                            Button(
+                                enabled = canSave && !submitting,
+                                shape = choiceShape,
+                                onClick = {
+                                    submitting = true
+                                    error = null
+                                    onSave(config) {
+                                        error = it
+                                        submitting = false
+                                    }
+                                },
+                            ) { Text("保存") }
+                        }
                     }
                 }
             },
         ) { padding ->
             Column(
                 Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp),
             ) {
-                Text("待答信箱设置", style = MaterialTheme.typography.headlineSmall, fontFamily = FontFamily.Serif)
-                Text("桌面档位 ${currentSize.label} · 长按 Widget 调整大小", style = MaterialTheme.typography.bodyMedium)
-                SectionLabel("尺寸预览")
-                WidgetSize.entries.chunked(3).forEach { group ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        group.forEach { size ->
-                            FilterChip(selected = preview == size, onClick = { preview = size }, label = { Text(size.label) })
-                        }
+                Text(
+                    "待答信箱设置",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "当前桌面档位 ${currentSize.label} · 长按小组件调整大小",
+                    modifier = Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                ChoiceRow(Modifier.padding(top = 4.dp)) {
+                    previewSizes.forEach { size ->
+                        PaperChoice(size.label, preview == size) { preview = size }
                     }
                 }
-                SettingsPreview(preview, config, dashboard, scope)
+                if (preview != currentSize) {
+                    SizeDetails(preview, config.density)
+                }
+                Spacer(Modifier.height(4.dp))
 
-                SectionLabel("显示模块")
                 WidgetModule.entries.forEach { module ->
                     val selected = module in config.modules
                     val enabled = !selected || (
                         config.modules.size > 1 &&
                             (config.filter.type != WidgetFilterType.PENDING || module != WidgetModule.PENDING)
                         )
-                    SettingSwitch(module.label, module.description, selected, enabled) { checked ->
+                    val description = if (scope == null) module.description else dashboard.settingsSummary(module)
+                    SettingCheck(module.label, description, selected, enabled) { checked ->
                         config = config.copy(
                             modules = if (checked) config.modules + module else config.modules - module,
                         )
                     }
                 }
+                SettingCheck("桌面快捷确认", "在宽度足够的已看确认行显示「✓ 已看」", config.quickAcknowledge) {
+                    config = config.copy(quickAcknowledge = it)
+                }
+                PaperDivider()
 
                 SectionLabel("筛选")
-                WidgetFilterType.entries.chunked(2).forEach { group ->
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        group.forEach { type ->
-                            FilterChip(
-                                selected = config.filter.type == type,
-                                onClick = {
-                                    if (config.filter.type != type) {
-                                        val modules = if (type == WidgetFilterType.PENDING) {
-                                            config.modules + WidgetModule.PENDING
-                                        } else config.modules
-                                        config = config.copy(filter = WidgetFilter(type), modules = modules)
-                                    }
-                                },
-                                label = { Text(type.label) },
-                            )
+                ChoiceRow {
+                    WidgetFilterType.entries.forEach { type ->
+                        PaperChoice(type.label, config.filter.type == type) {
+                            if (config.filter.type != type) {
+                                val modules = if (type == WidgetFilterType.PENDING) {
+                                    config.modules + WidgetModule.PENDING
+                                } else config.modules
+                                config = config.copy(filter = WidgetFilter(type), modules = modules)
+                            }
                         }
                     }
                 }
@@ -149,17 +177,12 @@ internal fun WidgetSettings(
                 }
 
                 SectionLabel("密度")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChoiceRow {
                     WidgetDensity.entries.forEach { density ->
-                        FilterChip(
-                            selected = config.density == density,
-                            onClick = { config = config.copy(density = density) },
-                            label = { Text(density.label) },
-                        )
+                        PaperChoice(density.label, config.density == density) {
+                            config = config.copy(density = density)
+                        }
                     }
-                }
-                SettingSwitch("桌面快捷确认", "在宽度足够的已看确认行显示「✓ 已看」", config.quickAcknowledge) {
-                    config = config.copy(quickAcknowledge = it)
                 }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
@@ -167,56 +190,81 @@ internal fun WidgetSettings(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SettingsPreview(size: WidgetSize, config: WidgetConfig, dashboard: Dashboard, scope: String?) {
-    val rows = dashboard.mailboxRows(config, size, LocalDensity.current.fontScale, scope)
-    Surface(
-        modifier = Modifier.widthIn(max = size.size.width).fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, colorResource(R.color.mailbox_rule)),
-        color = colorResource(R.color.mailbox_paper_highlight),
+private fun ChoiceRow(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = modifier.fillMaxWidth().selectableGroup(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (size != WidgetSize.STRIP) {
-                    Image(painterResource(R.drawable.mailbox_envelope), contentDescription = null, Modifier.size(16.dp))
-                }
-                Text("待答信箱", fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
-            }
-            Text(
-                "${rows.pendingCount} 待答",
-                color = MaterialTheme.colorScheme.primary,
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelMedium,
-            )
-            if (size.showCategories) {
-                Text(
-                    config.categories.joinToString(" · ") { if (size.isWide) it.label else it.shortLabel },
-                    style = MaterialTheme.typography.labelSmall,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-            }
-            if (rows.selected.isEmpty()) {
-                RulePreview()
-                Text(
-                    if (scope == null) "待配对" else "暂无内容",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            rows.selected.forEach { row ->
-                RulePreview()
-                Text(row.title, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (size.isWide && size != WidgetSize.WIDE_SHORT && row.summary.isNotBlank()) {
-                    Text(
-                        row.summary, style = MaterialTheme.typography.labelSmall,
-                        color = colorResource(R.color.mailbox_meta),
-                        maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                }
+        content()
+    }
+}
+
+@Composable
+private fun PaperChoice(label: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier.widthIn(min = 48.dp).heightIn(min = 48.dp)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            shape = choiceShape,
+            color = if (selected) colors.primary else colors.surfaceContainer,
+            contentColor = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+            border = if (selected) null else BorderStroke(1.dp, colors.outline),
+        ) {
+            Box(
+                modifier = Modifier.widthIn(min = 46.dp).heightIn(min = 30.dp).padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
             }
         }
     }
 }
+
+@Composable
+private fun SizeDetails(size: WidgetSize, density: WidgetDensity) {
+    val rows = size.rowLimit(density, LocalDensity.current.fontScale)
+    val categoryHint = if (size.showCategories) " · 显示分类" else ""
+    Text(
+        "${size.label} 档最多显示 $rows 条$categoryHint",
+        modifier = Modifier.padding(bottom = 4.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
+private fun Dashboard.settingsSummary(module: WidgetModule): String = when (module) {
+    WidgetModule.PENDING -> pendingFetchedAt?.let {
+        val checks = pending.count { it.canAcknowledge }
+        "${pending.size - checks} 项待选方案 · $checks 项待看"
+    }
+    WidgetModule.BLOCKED -> stateFetchedAt?.takeIf { stateAvailable || blocked.isNotEmpty() }
+        ?.let { "${blocked.size} 个会话等待继续" }
+    WidgetModule.TASKS -> tasksFetchedAt?.let {
+        val deliveries = tasks.count { !it.delivery?.summary.isNullOrBlank() }
+        "${tasks.size} 项任务 · $deliveries 项有交付"
+    }
+    WidgetModule.LEADER -> pendingFetchedAt?.let {
+        val topLevel = leaders.filter { it.parent.isBlank() }
+        "${topLevel.count { it.active }} / ${topLevel.size} 个工作流运行中"
+    }
+    WidgetModule.INBOX -> inboxFetchedAt?.let {
+        "${inbox.count { it.unread > 0 || it.atMe }} 个会话有未读或提及"
+    }
+    WidgetModule.COMPLETED -> completedFetchedAt?.let { "今日完成 ${completed.size} 项任务" }
+    WidgetModule.NODES -> stateFetchedAt?.takeIf { nodes.isNotEmpty() || stateAvailable }
+        ?.let { "${nodes.count { it.online }} / ${nodes.size} 台在线" }
+    WidgetModule.TIMERS -> timersFetchedAt?.let {
+        val enabled = timers.filter { it.enabled }
+        val next = enabled.mapNotNull { it.nextRun }.minOrNull()
+        val nextHint = next?.let { " · 下次 ${shortClock(it)}" }.orEmpty()
+        "${enabled.size} 项启用$nextHint"
+    }
+} ?: module.description
 
 @Composable
 private fun FilterTargets(filter: WidgetFilter, dashboard: Dashboard, scope: String?, select: (WidgetFilter) -> Unit) {
@@ -237,7 +285,13 @@ private fun FilterTargets(filter: WidgetFilter, dashboard: Dashboard, scope: Str
         else -> "选择电脑"
     }
     Column {
-        OutlinedButton(onClick = { expanded = true }, enabled = choices.isNotEmpty()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            enabled = choices.isNotEmpty(),
+            shape = choiceShape,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = colorResource(R.color.mailbox_stamp)),
+        ) {
             Text(selected, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         DropdownMenu(expanded = expanded && choices.isNotEmpty(), onDismissRequest = { expanded = false }) {
@@ -255,41 +309,51 @@ private fun FilterTargets(filter: WidgetFilter, dashboard: Dashboard, scope: Str
 }
 
 @Composable
-private fun SettingSwitch(
+private fun SettingCheck(
     label: String,
     description: String,
     selected: Boolean,
     enabled: Boolean = true,
     change: (Boolean) -> Unit,
 ) {
-    RulePreview()
+    val colors = MaterialTheme.colorScheme
+    PaperDivider()
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = selected, enabled = enabled, role = Role.Switch, onValueChange = change),
+            .toggleable(value = selected, enabled = enabled, role = Role.Checkbox, onValueChange = change)
+            .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(description, style = MaterialTheme.typography.bodySmall, color = colorResource(R.color.mailbox_meta))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+            Text(description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
         }
-        Switch(selected, onCheckedChange = null, enabled = enabled)
+        Checkbox(
+            checked = selected,
+            onCheckedChange = null,
+            enabled = enabled,
+            colors = CheckboxDefaults.colors(
+                checkedColor = colors.primary,
+                checkmarkColor = colors.onPrimary,
+                uncheckedColor = colors.onSurfaceVariant,
+            ),
+        )
     }
 }
 
 @Composable
 private fun SectionLabel(title: String) {
     Text(
-        title, modifier = Modifier.padding(top = 12.dp),
-        color = MaterialTheme.colorScheme.primary,
-        style = MaterialTheme.typography.titleMedium,
+        title, modifier = Modifier.padding(top = 14.dp),
+        style = MaterialTheme.typography.titleSmall,
         fontWeight = FontWeight.SemiBold,
     )
 }
 
 @Composable
-private fun RulePreview() {
-    HorizontalDivider(color = colorResource(R.color.mailbox_rule))
+private fun PaperDivider() {
+    HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
 }
 
 @Composable
@@ -304,10 +368,8 @@ private fun PaperTheme(content: @Composable () -> Unit) {
             surfaceContainer = colorResource(R.color.mailbox_paper_highlight),
             onSurfaceVariant = colorResource(R.color.mailbox_meta),
             outline = colorResource(R.color.mailbox_rule),
-            primary = colorResource(R.color.mailbox_stamp),
-            onPrimary = colorResource(R.color.mailbox_on_stamp),
-            secondaryContainer = colorResource(R.color.mailbox_stamp),
-            onSecondaryContainer = colorResource(R.color.mailbox_on_stamp),
+            primary = colorResource(R.color.mailbox_stamp_fill),
+            onPrimary = colorResource(R.color.mailbox_on_stamp_fill),
         ),
         content = content,
     )
