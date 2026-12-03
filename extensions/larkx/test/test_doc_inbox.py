@@ -14,6 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).parents[1] / "pkg" / "adapter"))
 import doc_comments
 import doc_feed
 import doc_inbox
+import doc_web_payload
 import lark
 import main
 import peer
@@ -340,6 +341,46 @@ class WebIdentityTest(unittest.TestCase):
         self.assertEqual(backend.document_identity_email(client), "member@example.test")
         reply.chatters[uid].id = "1009"
         self.assertEqual(backend.document_identity_email(client), "")
+
+
+class WebDocsContractTest(unittest.TestCase):
+    def test_wrapped_display_names_become_reply_authors(self):
+        users = {
+            "reader-alias": {"uid": "reader", "display_name": {"value": "示例作者"}, "name": "备用名字"},
+            "plain": {"display_name": "纯文本名字"},
+            "nested": {"display_name": {"value": {"value": "嵌套名字"}}},
+            "fallback": {"display_name": {"value": {"unknown": "无效"}}, "name": "备用名字"},
+            "unknown": {"display_name": {"value": 42}},
+        }
+        reply_rows = [
+            {"reply_id": f"reply-{i}", "user_id": user, "create_timestamp": 1712345678000 + i * 1000,
+             "content": "正文"}
+            for i, user in enumerate(("reader", "plain", "nested", "fallback", "unknown"))
+        ]
+        reply_rows[0]["content"] = (
+            '<at type="0" token="reader-alias">读者</at> '
+            '<at type="22" href="https://example.test/docx/reference">示例链接</at>'
+        )
+        public = {"entities": {"users": users}, "comments": {"thread": {
+            "comment_id": "thread", "quote": "示例引文", "position": '{"blockID":"example_block"}',
+            "is_whole": 0, "finish": 1, "comment_list": reply_rows,
+        }}}
+        private = {"users": users, "comments": {"thread": {
+            "comment_id": "thread", "comment_list": [{"reply_id": "reply-0", "user_id": "reader"}],
+        }}}
+        thread, = doc_web_payload.threads(public, private, TOKEN, {"ids": {"reader"}})
+        self.assertEqual((thread["title"], thread["quote"], thread["block"]),
+                         ("示例引文", "示例引文", "example_block"))
+        self.assertIs(thread["whole"], False)
+        self.assertIs(thread["solved"], True)
+        self.assertEqual([reply["author"] for reply in thread["replies"]],
+                         ["示例作者", "纯文本名字", "嵌套名字", "备用名字", "文档成员"])
+        self.assertEqual(thread["replies"][0], {
+            "id": "reply-0", "author": "示例作者", "text": "@读者 示例链接", "at": 1712345678,
+            "parts": [{"text": "@读者"}, {"text": " "},
+                      {"text": "示例链接", "url": "https://example.test/docx/reference"}],
+            "at_me": True, "mine": True,
+        })
 
 
 class OpenDocsTest(unittest.TestCase):

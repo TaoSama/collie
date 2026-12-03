@@ -26,7 +26,13 @@ def _aliases(key, user):
 
 
 def _name(user):
-    return user.get("display_name") or user.get("name") or user.get("cn_name") or user.get("en_name") or ""
+    for field in ("display_name", "name", "cn_name", "en_name"):
+        name = user.get(field)
+        while isinstance(name, dict):
+            name = name.get("value")
+        if isinstance(name, str) and name:
+            return name
+    return ""
 
 
 class _Body(HTMLParser):
