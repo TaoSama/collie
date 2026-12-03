@@ -9,23 +9,29 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.StringRes
-import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Tab
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,8 +43,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -90,7 +99,10 @@ class MainActivity : ComponentActivity() {
         }
 
         BackHandler(enabled = settingsOpen && state.origin != null) { settingsOpen = false }
-        Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbar) },
+            containerColor = MaterialTheme.colorScheme.background,
+        ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
                 val page = Modifier.widthIn(max = 640.dp).fillMaxWidth()
                 when {
@@ -116,7 +128,7 @@ class MainActivity : ComponentActivity() {
                         message = state.message,
                         defaultName = stringResource(R.string.app_name),
                         onPair = runtime::pair,
-                        modifier = page,
+                        modifier = Modifier.widthIn(max = 448.dp).fillMaxWidth(),
                     )
                 }
             }
@@ -126,73 +138,57 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun DestinationTabs(settingsOpen: Boolean, onChange: (Boolean) -> Unit) {
-    PrimaryTabRow(selectedTabIndex = if (settingsOpen) 1 else 0) {
-        Tab(
-            selected = !settingsOpen,
-            onClick = { onChange(false) },
-            text = { Text(stringResource(R.string.companion_tab_mailbox)) },
-        )
-        Tab(
-            selected = settingsOpen,
-            onClick = { onChange(true) },
-            text = { Text(stringResource(R.string.companion_settings)) },
-        )
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = PagePadding, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Image(painterResource(R.mipmap.ic_collie), contentDescription = null, modifier = Modifier.size(24.dp))
+                Text(stringResource(R.string.app_name), style = MaterialTheme.typography.titleSmall)
+            }
+            Surface(
+                shape = CompanionControlShape,
+                color = colors.surfaceContainerLow,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Row(Modifier.selectableGroup().padding(horizontal = 3.dp)) {
+                    DestinationTab(R.string.companion_tab_mailbox, !settingsOpen) { onChange(false) }
+                    DestinationTab(R.string.companion_settings, settingsOpen) { onChange(true) }
+                }
+            }
+        }
+        CompanionDivider()
     }
 }
 
-internal val PagePadding = 20.dp
-
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF17191C),
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFFE5E7EB),
-    onPrimaryContainer = Color(0xFF17191C),
-    secondaryContainer = Color(0xFFE5E7EB),
-    onSecondaryContainer = Color(0xFF17191C),
-    background = Color(0xFFEEEFF0),
-    onBackground = Color(0xFF17191C),
-    surface = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF6F7F8),
-    surfaceContainerHighest = Color(0xFFE3E6EA),
-    onSurface = Color(0xFF17191C),
-    onSurfaceVariant = Color(0xFF515760),
-    outline = Color(0xFF6A727D),
-    outlineVariant = Color(0xFFD9DCE0),
-    tertiary = Color(0xFF1C654B),
-    tertiaryContainer = Color(0xFFD6EAE1),
-    onTertiaryContainer = Color(0xFF14382C),
-    error = Color(0xFFA02333),
-    errorContainer = Color(0xFFFBE2DF),
-    onErrorContainer = Color(0xFF681627),
-)
-
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFFF0F2F6),
-    onPrimary = Color(0xFF17191C),
-    primaryContainer = Color(0xFF353A42),
-    onPrimaryContainer = Color(0xFFF1F2F5),
-    secondaryContainer = Color(0xFF353A42),
-    onSecondaryContainer = Color(0xFFF1F2F5),
-    background = Color(0xFF121417),
-    onBackground = Color(0xFFF1F2F5),
-    surface = Color(0xFF1C1F24),
-    surfaceContainerLow = Color(0xFF24282E),
-    surfaceContainerHighest = Color(0xFF383E48),
-    onSurface = Color(0xFFF1F2F5),
-    onSurfaceVariant = Color(0xFFADB5C0),
-    outline = Color(0xFF969EAA),
-    outlineVariant = Color(0xFF383E48),
-    tertiary = Color(0xFF8AD2B2),
-    tertiaryContainer = Color(0xFF23473D),
-    onTertiaryContainer = Color(0xFFBCEAD8),
-    error = Color(0xFFFF9EA9),
-    errorContainer = Color(0xFF671E2C),
-    onErrorContainer = Color(0xFFFFDADB),
-)
-
 @Composable
-private fun CompanionTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (isSystemInDarkTheme()) DarkColors else LightColors, content = content)
+private fun DestinationTab(@StringRes label: Int, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.heightIn(min = 48.dp).selectable(selected, role = Role.Tab, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        val shape = RoundedCornerShape(7.dp)
+        val fill = if (selected) {
+            Modifier.clip(shape).background(colors.primaryContainer)
+        } else {
+            Modifier
+        }
+        Text(
+            stringResource(label),
+            modifier = fill.padding(horizontal = 12.dp, vertical = 6.dp),
+            color = if (selected) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.labelLarge,
+        )
+    }
 }
 
 @StringRes

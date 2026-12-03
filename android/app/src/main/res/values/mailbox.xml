@@ -8,4 +8,7 @@
     <color name="mailbox_stamp">#A43428</color>
     <color name="mailbox_rule">#DDCDB8</color>
     <color name="mailbox_on_stamp">#FFFDF8</color>
+    <color name="mailbox_stamp_fill">#A43428</color>
+    <color name="mailbox_stamp_outline">#BD776C</color>
+    <color name="mailbox_on_stamp_fill">#FFFDF8</color>
 </resources>

@@ -6,4 +6,6 @@
     <color name="mailbox_stamp">#FF9F91</color>
     <color name="mailbox_rule">#51413F</color>
     <color name="mailbox_on_stamp">#351914</color>
+    <color name="mailbox_stamp_fill">#B74A3D</color>
+    <color name="mailbox_stamp_outline">#9C625D</color>
 </resources>
