@@ -2,6 +2,8 @@ package collie
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"log"
 	"time"
 
@@ -54,11 +56,11 @@ func channelHealth(enabled bool, proc *extProcState, status *extproto.Status, pr
 	return channelError
 }
 
-func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (state string, recovered, checked time.Time) {
+func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (state string, recovered, checked time.Time, account string) {
 	run := h.runs[id]
 	enabled := h.cat[id] != nil && h.settingLocked(id).Enabled
 	if run == nil || !enabled {
-		return channelHealth(enabled, nil, nil, "", now), time.Time{}, time.Time{}
+		return channelHealth(enabled, nil, nil, "", now), time.Time{}, time.Time{}, ""
 	}
 	run.mu.Lock()
 	defer run.mu.Unlock()
@@ -67,14 +69,18 @@ func (h *extHost) inboxChannelHealthLocked(id string, now time.Time) (state stri
 	if !run.statusAt.Before(run.channelAttachedAt) && run.status.State != "" {
 		status = &run.status
 		checked = run.statusAt
+		if id == larkxID {
+			account = status.AccountID
+		}
 	}
-	return channelHealth(true, &run.proc, status, run.dialErr, now), run.channelHealthyAt, checked
+	return channelHealth(true, &run.proc, status, run.dialErr, now), run.channelHealthyAt, checked, account
 }
 
 type inboxChannelSyncView struct {
-	State     string    `json:"state"`
-	CheckedAt time.Time `json:"checked_at,omitzero"` // most recent connector status check on this connection
-	Machine   string    `json:"machine,omitempty"`
+	State      string    `json:"state"`
+	CheckedAt  time.Time `json:"checked_at,omitzero"` // most recent connector status check on this connection
+	Machine    string    `json:"machine,omitempty"`
+	AccountKey string    `json:"account_key,omitempty"`
 }
 
 func (h *extHost) inboxChannelSync(now time.Time) map[string]inboxChannelSyncView {
@@ -82,8 +88,13 @@ func (h *extHost) inboxChannelSync(now time.Time) map[string]inboxChannelSyncVie
 	machines := make(map[string]string, len(inboxStatusChannels))
 	h.mu.Lock()
 	for _, id := range inboxStatusChannels {
-		state, _, checked := h.inboxChannelHealthLocked(id, now)
-		sync[id] = inboxChannelSyncView{State: state, CheckedAt: checked}
+		state, _, checked, account := h.inboxChannelHealthLocked(id, now)
+		view := inboxChannelSyncView{State: state, CheckedAt: checked}
+		if account != "" {
+			digest := sha256.Sum256([]byte(account))
+			view.AccountKey = hex.EncodeToString(digest[:])
+		}
+		sync[id] = view
 		if run := h.runs[id]; state != channelOff && run != nil {
 			machines[id] = run.set.Machine
 		}
@@ -106,7 +117,7 @@ func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 		if outage == nil || !outage.settled(now) {
 			continue
 		}
-		state, recovered, _ := h.inboxChannelHealthLocked(id, now)
+		state, recovered, _, _ := h.inboxChannelHealthLocked(id, now)
 		if (state == channelLogin || state == channelError) && !recovered.After(outage.lastRecovery) {
 			issues[id] = state
 		}
@@ -119,7 +130,7 @@ func (h *extHost) inboxChannelIssues(now time.Time) map[string]string {
 func (h *extHost) inboxChannelStillDown(id string, detected time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state, recovered, _ := h.inboxChannelHealthLocked(id, time.Now())
+	state, recovered, _, _ := h.inboxChannelHealthLocked(id, time.Now())
 	return (state == channelLogin || state == channelError) && !recovered.After(detected)
 }
 
@@ -174,7 +185,7 @@ func (h *extHost) watchInboxChannels(ctx context.Context) {
 func (h *extHost) observeInboxChannel(id string, now time.Time) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	state, recovered, _ := h.inboxChannelHealthLocked(id, now)
+	state, recovered, _, _ := h.inboxChannelHealthLocked(id, now)
 	key := inboxOutageKey(id)
 	o := h.inboxOutages[id]
 	if o == nil {

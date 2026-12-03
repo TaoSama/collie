@@ -1,7 +1,7 @@
 (() => {
   "use strict";
-
-  const states = new Map();
+  let states, accountRevision = 0;
+  const drafts = new Map();
   const modes = [
     ["direct", "message-square-reply", "我直接回复", "回复此条文档评论…", "本人身份 · 发送前确认"],
     ["ai", "sparkles", "AI 帮回", "给 AI 的回复要求（选填）", "读取当前评论对应的文档片段"],
@@ -20,7 +20,11 @@
   };
   const esc = (text) => window.collieMarkdown.esc(text);
   const ico = (name) => window.collieIcons.svg(name);
-  const options = (id) => states.get(id);
+  const options = (id) => states?.peek(id);
+  function discardDraft(state, key) {
+    state.drafts.delete(key);
+    if (!state.drafts.size && drafts.get(state.id) === state.drafts) drafts.delete(state.id);
+  }
   const draftKey = (state) => (state.thread || "notice:" + state.notice) + ":" + state.mode;
   const button = (action, label, disabled = false, classes = "btn primary conv-act-btn") =>
     `<button type="button" class="${classes}" data-doc-action="${action}"${disabled ? " disabled" : ""}>${label}</button>`;
@@ -54,21 +58,19 @@
       const rows = new Map((old?.replies || []).map((reply) => [reply.id, reply]));
       for (const reply of thread.replies || []) rows.set(reply.id, reply);
       const replies = [...rows.values()].sort((a, b) => (a.at || 0) - (b.at || 0));
-      state.threads.set(thread.id, { ...old, ...thread, replies });
+      const next = old?.repliesPaged && !thread.repliesPaged ? old.next : thread.next ?? old?.next;
+      state.threads.set(thread.id, { ...old, ...thread, replies, next });
     }
   }
   function sync(detail) {
     const id = detail.conv.id;
-    let state = states.get(id);
-    if (!state) {
-      state = { id, mode: "direct", drafts: new Map(), threads: new Map(), seen: new Set(),
-        thread: "", notice: "", filter: "all", scroll: 0 };
-      states.set(id, state);
-    }
+    states ??= window.collieInboxHistory.documentDetails();
+    const state = states.use(id, () => ({ id, accountRevision, mode: "direct", drafts: drafts.get(id) || new Map(),
+      threads: new Map(), seen: new Set(), thread: "", notice: "", filter: "all", scroll: 0 }));
     if (state.detail !== detail) {
       state.detail = detail;
       const doc = detail.doc || {};
-      state.result = doc.result || {};
+      state.result = { ...doc.result };
       state.notices = [...(detail.msgs || [])].reverse();
       if (state.result.status && !["ok", "partial"].includes(state.result.status)) {
         state.threads.clear();
@@ -198,6 +200,7 @@
       scroller.removeEventListener("scroll", rememberScroll);
       visible?.disconnect();
     };
+    states.open(state);
     scroller.scrollTop = state.scroll;
     scroller.addEventListener("scroll", rememberScroll, { passive: true });
     const firstLine = scroller.querySelector(".doc-message");
@@ -219,28 +222,24 @@
     if (!card?._releaseDoc) return;
     card._releaseDoc();
     delete card._releaseDoc;
-  }
-  function replaceCard(previous, next) {
-    const threadList = next.querySelector(".doc-threads");
-    const threadScroll = previous.querySelector(".doc-threads")?.scrollLeft || 0;
-    release(previous);
-    previous.replaceWith(next);
-    if (threadList) threadList.scrollLeft = threadScroll;
-    mount(next);
+    const state = options(card.dataset.docCard);
+    if (state) states.close(state);
   }
   function redraw(state, focus = "") {
+    if (options(state.id) !== state) return;
     const previous = document.querySelector(`.doc-card[data-doc-card="${CSS.escape(state.id)}"]`);
     if (!previous) return;
     const template = document.createElement("template");
     template.innerHTML = render(state.detail);
     const next = template.content.firstElementChild;
-    replaceCard(previous, next);
+    window.collieInboxHistory.replaceDocumentCard(previous, next);
     if (focus) next.querySelector(focus)?.focus({ preventScroll: true });
   }
   function bind(request, reminderUsed, toast) {
     const cardOf = (target) => target.closest(".doc-card");
-    const ask = (state, action, params = {}) =>
-      request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } });
+    const ask = (state, action, params = {}) => state.accountRevision === accountRevision
+      ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
+      : Promise.reject(new Error("飞书账号已切换"));
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
       if (!state.threads.has(id)) throw new Error("这条评论暂无法定位");
@@ -258,7 +257,7 @@
       state.mode = "direct";
       state.scroll = 0;
     };
-    const review = (title, target, text, label, parts = []) => new Promise((resolve) => {
+    const reviewDocument = (title, target, text, label, parts = []) => new Promise((resolve) => {
       const dialog = document.createElement("dialog");
       dialog.className = "doc-review";
       dialog.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p class="muted">${esc(target)}</p>
@@ -308,12 +307,14 @@
       }
     }
 
-    async function act(state, action, thread, draft) {
+    async function act(state, action, thread, draft, key) {
+      const review = (...args) => state.accountRevision === accountRevision && reviewDocument(...args);
       const c = state.detail.conv, comment = thread?.id || "";
       const notice = currentNotice(state)?.doc_notice, mid = notice?.id || "";
       const title = [c.name, thread?.title].filter(Boolean).join(" · ");
       if (action === "authorize") {
         const result = await ask(state, action);
+        if (state.accountRevision !== accountRevision) return;
         const url = new URL(result.url);
         if (url.protocol !== "https:" || !["accounts.feishu.cn", "accounts.larksuite.com"].includes(url.hostname)) {
           throw new Error("飞书授权地址无效");
@@ -335,7 +336,7 @@
       }
       if (action === "replies") {
         const result = await ask(state, "replies", { comment, cursor: thread.next });
-        mergeComments(state, [{ id: comment, replies: result.replies, next: result.next || "" }]);
+        mergeComments(state, [{ id: comment, replies: result.replies, next: result.next || "", repliesPaged: true }]);
       }
       if (action === "resolve" || action === "reopen") {
         const label = action === "resolve" ? "解决评论" : "重开评论";
@@ -356,9 +357,7 @@
             const result = await ask(state, "reply", { comment, text, ref: prepared.ref, proof: prepared.proof });
             mergeComments(state, [{ id: comment, replies: [result.reply] }]);
             if (draft.reminder) reminderUsed(draft.reminder);
-            draft.text = "";
-            draft.generated = false;
-            delete draft.reminder;
+            discardDraft(state, key);
           } catch (err) {
             if (err.code === "uncertain") draft.uncertain = true;
             throw err;
@@ -378,7 +377,7 @@
           const excerpts = parts.filter(([id]) => id !== "link" && !confirmed.omit.includes(id)).map(([, , text]) => text);
           const result = await ask(state, "handoff", { comment, notice: comment ? "" : mid, text, excerpts,
             source_link: parts.some(([id]) => id === "link") && !confirmed.omit.includes("link") });
-          draft.text = "";
+          discardDraft(state, key);
           const href = result.href || "";
           const action = /^#\/collie(?:\?entry=e[0-9]+)?$/.test(href)
             ? { label: "打开 Collie", onClick: () => { location.hash = href; } } : undefined;
@@ -400,6 +399,7 @@
       const draft = state.drafts.get(key) || {};
       draft.text = event.target.value;
       state.drafts.set(key, draft);
+      drafts.set(state.id, state.drafts);
       const preview = card.querySelector('[data-doc-action="review"]');
       const thread = state.threads.get(state.thread);
       if (preview) preview.disabled = !thread || thread.solved || thread.whole ||
@@ -426,11 +426,11 @@
       if (docNotice) { selectNotice(state, docNotice); redraw(state, `${button.closest(".doc-notices") ? ".doc-notices" : ".doc-threads"} [data-doc-notice="${CSS.escape(docNotice)}"]`); return; }
       const key = draftKey(state), draft = state.drafts.get(key) || {};
       const thread = state.threads.get(state.thread);
-      state.drafts.set(key, draft);
+      if (["generate", "review", "handoff"].includes(docAction)) state.drafts.set(key, draft);
       if (docAction === "discard") {
         const queued = draft.waiting && draft.id;
         draft.waiting = false;
-        state.drafts.delete(key);
+        discardDraft(state, key);
         redraw(state);
         if (queued) {
           try { await ask(state, "cancel_draft", { ref: queued }); }
@@ -438,11 +438,11 @@
         }
         return;
       }
-      if (docAction === "generate") { void generate(state, draft, thread); return; }
+      if (docAction === "generate") { drafts.set(state.id, state.drafts); void generate(state, draft, thread); return; }
       if (state.busy) return;
       state.busy = true;
       state.error = "";
-      try { await act(state, docAction, thread, draft); }
+      try { await act(state, docAction, thread, draft, key); }
       catch (err) { state.error = err.message; }
       finally { state.busy = false; redraw(state); }
     });
@@ -471,26 +471,20 @@
     const draft = state.drafts.get(key) || {};
     if (draft.text?.trim()) return false;
     state.drafts.set(key, { ...draft, text, reminder });
+    drafts.set(state.id, state.drafts);
     state.mode = "direct";
     redraw(state);
     return true;
   }
-  function patch(previous, next) {
-    if (previous?.dataset.docCard !== next?.dataset.docCard || !previous?.dataset.docCard) return false;
-    const focused = document.activeElement;
-    const name = previous.contains(focused) ? [...focused.attributes].find((attr) => attr.name.startsWith("data-doc-")) : null;
-    const selector = name ? `[${name.name}="${CSS.escape(name.value)}"]` : "";
-    const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
-    const open = previous.querySelector(".doc-context[open]");
-    if (open) next.querySelector(".doc-context")?.setAttribute("open", "");
-    replaceCard(previous, next);
-    const same = selector && next.querySelector(selector);
-    if (same) {
-      same.focus({ preventScroll: true });
-      if (selection && same instanceof HTMLTextAreaElement) same.setSelectionRange(...selection);
-    }
-    return true;
+  function clear() {
+    accountRevision++;
+    const card = document.querySelector(".doc-card");
+    release(card);
+    card?.remove();
+    for (const dialog of document.querySelectorAll(".doc-review[open]")) dialog.close("cancel");
+    for (const items of drafts.values()) for (const draft of items.values()) draft.waiting = false;
+    drafts.clear();
+    states?.clear();
   }
-
-  window.collieInboxDocs = { bind, mount, patch, prefill, release, render };
+  window.collieInboxDocs = { bind, clear, mount, prefill, release, render };
 })();

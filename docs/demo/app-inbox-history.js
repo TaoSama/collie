@@ -16,6 +16,7 @@ collieApp.register(function* (shared) {
     get refreshExtAvatar() { return refreshExtAvatar; },
     get clearInboxDetails() { return clearInboxDetails; },
     get forgetInboxExtension() { return forgetInboxExtension; },
+    get forgetInboxDocAccount() { return forgetInboxDocAccount; },
     get hooksSub() { return hooksSub; },
     get botSettingsOpen() { return botSettingsOpen; },
     get refreshBotAgent() { return refreshBotAgent; },
@@ -285,8 +286,17 @@ collieApp.register(function* (shared) {
       if (cached.detail.conv.ext === ext) shared.inboxDetails.delete(id);
     }
   }
+  function forgetInboxDocAccount() {
+    for (const [id, cached] of shared.inboxDetails) {
+      if (cached.detail.conv.kind === "doc") shared.inboxDetails.delete(id);
+    }
+    window.collieInboxDocs?.clear();
+    if (inboxLoading?.id.startsWith("larkx:doc:")) inboxLoading = null;
+    if (shared.inboxCur.startsWith("larkx:doc:")) (0, shared.closeInboxConv)(true, false);
+  }
   function forgetInboxExtension(ext) {
     clearInboxDetails(ext);
+    if (ext === "larkx") forgetInboxDocAccount();
     if (inboxLoading?.id.startsWith(ext + ":")) inboxLoading = null;
     if (shared.inboxCur.startsWith(ext + ":")) (0, shared.closeInboxConv)(true);
   }

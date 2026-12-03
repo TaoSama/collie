@@ -224,6 +224,7 @@ collieApp.register(function* (shared) {
   const AUTO_PATH = { inbox: "/api/inbox", ext: "/api/ext", markets: "/api/ext-markets" };
   let autoData = {}, autoErr = {};
   const autoInflight = {};
+  let inboxDocAccount;
   function autoSources(tab, sub) {
     if (tab === "events") return ["triggers", "inbox"];
     if (tab !== "hooks") return [AUTO_API[tab]];
@@ -238,6 +239,15 @@ collieApp.register(function* (shared) {
     const request = src === "settings" ? (0, shared.readSuperSettings)() : (0, shared.api)(AUTO_PATH[src] || "/api/super/" + src);
     const p = request.then((r) => {
       if (autoInflight[src] !== p) return autoInflight[src] || autoData[src];
+      if (src === "inbox") {
+        const status = r.channel_sync?.larkx;
+        const account = status?.state === "login" ? "" : status?.account_key;
+        inboxDocAccount ??= autoData.inbox?.channel_sync?.larkx?.account_key;
+        if (account !== undefined) {
+          if (inboxDocAccount !== undefined && inboxDocAccount !== account) (0, shared.forgetInboxDocAccount)();
+          inboxDocAccount = account;
+        }
+      }
       autoData[src] = r;
       delete autoErr[src];
       if (src === "ext" || src === "inbox") collieExt.learn(r);

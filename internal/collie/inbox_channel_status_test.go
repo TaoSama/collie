@@ -39,8 +39,12 @@ func TestInboxChannelSync(t *testing.T) {
 	}
 
 	checked := time.Now().UTC().Truncate(time.Second)
-	run.rememberStatus(extproto.Status{State: extproto.StateOK}, checked)
+	run.rememberStatus(extproto.Status{State: extproto.StateOK, AccountID: "account-a"}, checked)
 	got := list()
+	key := got[id]["account_key"]
+	if key == "" || key == "account-a" || list()[id]["account_key"] != key {
+		t.Fatalf("expected a stable account key, got %q", key)
+	}
 	if v := got[id]; v["state"] != channelHealthy || v["checked_at"] != checked.Format(time.RFC3339) || v["machine"] != "Test computer" {
 		t.Fatalf("healthy channel: %v", v)
 	}
@@ -56,8 +60,12 @@ func TestInboxChannelSync(t *testing.T) {
 		t.Fatalf("channel awaiting a fresh sample: %v", v)
 	}
 	run.rememberStatus(extproto.Status{State: extproto.StateNotSignedIn}, reconnect)
-	if v := list()[id]; v["state"] != channelLogin || v["checked_at"] != reconnect.Format(time.RFC3339) {
+	if v := list()[id]; v["state"] != channelLogin || v["checked_at"] != reconnect.Format(time.RFC3339) || v["account_key"] != "" {
 		t.Fatalf("channel needing login: %v", v)
+	}
+	run.rememberStatus(extproto.Status{State: extproto.StateOK, AccountID: "account-b"}, reconnect.Add(time.Second))
+	if v := list()[id]["account_key"]; v == "" || v == key {
+		t.Fatalf("expected a different account key, got %q", v)
 	}
 }
 

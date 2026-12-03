@@ -2,6 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { readAppSource } from "./app-source.cjs";
+
+const source = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+function loadDocs(globals) {
+  const context = vm.createContext({
+    setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout, ...globals,
+  });
+  for (const file of ["inbox-docs.js", "inbox-history.js"]) vm.runInContext(source(file), context);
+  return context;
+}
 
 test("document redraws release the previous observer and scroll handler and mount the next card once", async () => {
   const handlers = new Map(), liveObservers = new Set();
@@ -60,16 +70,13 @@ test("document redraws release the previous observer and scroll handler and moun
       },
     }),
   };
-  const context = vm.createContext({
+  loadDocs({
     window, document, URL, CSS: { escape: String }, HTMLTextAreaElement: Editor,
     IntersectionObserver: class {
       observe() { liveObservers.add(this); }
       disconnect() { liveObservers.delete(this); }
     },
   });
-  for (const file of ["inbox-docs.js", "inbox-history.js"]) {
-    vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
-  }
   const docs = window.collieInboxDocs, history = window.collieInboxHistory;
   const root = {
     querySelector: (selector) => selector === ".doc-card" ? current : null,
@@ -119,7 +126,7 @@ test("document discussions render safe links, reply counts and authorization con
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const window = { collieMarkdown: { esc: escape }, collieIcons: { svg: () => "" } };
-  vm.runInNewContext(readFileSync(new URL("../../web/inbox-docs.js", import.meta.url), "utf8"), { window, URL, TypeError });
+  loadDocs({ window, URL, TypeError });
   const render = window.collieInboxDocs.render;
   const conv = { id: "doc:example-rich", name: "示例文档 <草稿>" };
   const url = "https://example.test/wiki/file?view=full";
@@ -169,7 +176,7 @@ test("AI draft input stays in the draft and nearby paragraphs come from the cont
     querySelector: () => null,
     addEventListener: (type, handler) => handlers.set(type, handler),
   };
-  vm.runInNewContext(readFileSync(new URL("../../web/inbox-docs.js", import.meta.url), "utf8"), { window, document, URL, CSS: { escape: String } });
+  loadDocs({ window, document, URL, CSS: { escape: String } });
   const docs = window.collieInboxDocs;
   const detail = { conv: { id: "doc:example", name: "示例文档" }, doc: { result: {
     status: "ok", can_context: true, can_draft: true, comments: [{ id: "thread", block: "block", quote: "批注示例", replies: [] }],
@@ -201,4 +208,148 @@ test("AI draft input stays in the draft and nearby paragraphs come from the cont
   const withExcerpt = docs.render(detail);
   assert.match(withExcerpt, /<div class="doc-excerpts"><b>附近段落<\/b><p>旁边的文档段落<\/p><\/div>/);
   assert.deepEqual(actions, ["draft", "context"]);
+});
+
+function documentFixture() {
+  const handlers = new Map(), timers = new Map(), calls = [];
+  let now = 1, activeCard, finishPrepare;
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const dialog = { close: (value) => calls.push({ dialog: value }) };
+  const context = loadDocs({
+    window, URL, CSS: { escape: String }, Date: { now: () => now },
+    document: {
+      querySelector: (selector) => selector === ".doc-card" ? activeCard : null,
+      querySelectorAll: () => [dialog],
+      addEventListener: (type, handler) => handlers.set(type, handler),
+    },
+    setTimeout: (fn, delay) => { timers.set(fn, now + delay); return fn; },
+    clearTimeout: (fn) => timers.delete(fn),
+  });
+  const docs = window.collieInboxDocs;
+  docs.bind(async (_url, { body }) => {
+    calls.push(body);
+    if (body.action === "prepare_reply") return new Promise((resolve) => { finishPrepare = resolve; });
+    if (body.action === "replies") return { next: body.cursor === "reply-first" ? "reply-next" : "", replies: [{ id: "loaded", text: "Loaded reply" }] };
+    assert.equal(body.action, "list");
+    return { next: "comments-next", comments: [{ id: "loaded-thread", title: "Loaded discussion" }] };
+  });
+  const detail = (id) => ({
+    conv: { id: "larkx:doc:" + id, name: "Sample document", kind: "doc" },
+    doc: { result: { status: "ok", next: "comments-first", can_reply: true, comments: [
+      { id: "thread", replies: [{ id: "first", text: "First reply" }], next: "reply-first" },
+    ] } },
+  });
+  const card = (detail) => {
+    const scroller = { querySelector: () => null, addEventListener() {}, removeEventListener() {} };
+    return {
+      dataset: { docCard: detail.conv.id },
+      querySelector: () => scroller,
+      remove() { activeCard = null; calls.push({ removed: detail.conv.id }); },
+    };
+  };
+  return {
+    docs, context, detail, calls, timers, ...window.collieInboxHistory,
+    finishPrepare: () => finishPrepare({ ref: "reply", account: "account-a" }),
+    mount(detail) { activeCard = card(detail); docs.mount(activeCard); return activeCard; },
+    click(detail, docAction) {
+      const button = { dataset: { docAction }, closest: () => card(detail) };
+      return handlers.get("click")({ target: { closest: () => button } });
+    },
+    advance(ms) {
+      now += ms;
+      for (const [fn, at] of [...timers]) {
+        if (at > now) continue;
+        timers.delete(fn);
+        fn();
+      }
+    },
+  };
+}
+
+test("releasing a document starts expiration and preserves its draft after reclaiming pages", async () => {
+  const f = documentFixture(), doc = f.detail("first");
+  f.docs.render(doc);
+  const card = f.mount(doc);
+  assert.equal(f.docs.prefill(doc, "Independent draft"), true);
+  await f.click(doc, "replies");
+  await f.click(doc, "list");
+  f.advance(f.DETAIL_TTL_MS + 1);
+  const refreshed = f.docs.render(f.detail("first"));
+  assert.match(refreshed, /Loaded reply/);
+  assert.match(refreshed, /Loaded discussion/);
+  await f.click(doc, "replies");
+  await f.click(doc, "list");
+  assert.deepEqual(f.calls.map((body) => body.cursor), ["reply-first", "comments-first", "reply-next", "comments-next"]);
+
+  f.docs.release(card);
+  assert.equal(f.timers.size, 1);
+  f.advance(f.DETAIL_TTL_MS);
+  assert.equal(f.timers.size, 0);
+  const reopened = f.docs.render(f.detail("first"));
+  assert.doesNotMatch(reopened, /Loaded reply|Loaded discussion/);
+  assert.match(reopened, /Independent draft/);
+  await f.click(doc, "replies");
+  await f.click(doc, "list");
+  assert.deepEqual(f.calls.slice(-2).map((body) => body.cursor), ["reply-first", "comments-first"]);
+});
+
+test("opening beyond the document limit discards the least recently used pages", async () => {
+  const f = documentFixture();
+  const docs = Array.from({ length: f.DETAIL_CACHE_SIZE + 1 }, (_, index) => f.detail(index));
+  for (const doc of docs.slice(0, -1)) {
+    f.docs.render(doc);
+    await f.click(doc, "replies");
+  }
+  f.docs.render(docs[0]);
+  f.docs.render(docs.at(-1));
+  assert.match(f.docs.render(docs[0]), /Loaded reply/);
+  assert.doesNotMatch(f.docs.render(docs[1]), /Loaded reply/);
+});
+
+test("an account switch observed on inbox refresh clears mounted and cached document data", async () => {
+  const f = documentFixture(), detail = f.detail("first"), id = detail.conv.id;
+  let channel = { account_key: "first-account" };
+  const inboxDetails = new Map([
+    [id, { detail }],
+    ["chat", { detail: { conv: { id: "chat" } } }],
+  ]);
+  const closed = [];
+  Object.assign(f.context, {
+    inboxDetails, inboxCur: id, autoData: { inbox: { channel_sync: { larkx: channel } } },
+    api: async () => ({ channel_sync: { larkx: channel } }),
+    collieExt: { learn() {} },
+    closeInboxConv: (...args) => closed.push(args),
+  });
+  const app = readAppSource();
+  const part = (from, to) => app.slice(app.indexOf(from), app.indexOf(to, app.indexOf(from)));
+  const { fetchAuto, activeRequest } = vm.runInContext([
+    'const AUTO_PATH = { inbox: "/api/inbox" }; const autoInflight = {}, autoErr = {}; const view = "auto";',
+    'let inboxDocAccount, inboxLoading = { id: inboxCur };',
+    part("  function forgetInboxDocAccount()", "  function forgetInboxExtension("),
+    part("  function fetchAuto(", "  let activeInboxLink"),
+    "({fetchAuto, activeRequest: () => inboxLoading})",
+  ].join("\n"), f.context);
+
+  f.docs.render(detail);
+  const card = f.mount(detail);
+  f.docs.prefill(detail, "Account draft");
+  await f.click(detail, "replies");
+  const preparing = f.click(detail, "review");
+
+  channel = { state: "pending" };
+  await fetchAuto("inbox");
+  assert.equal(inboxDetails.has(id), true);
+  assert.deepEqual(closed, []);
+
+  channel = { account_key: "second-account" };
+  await fetchAuto("inbox");
+  assert.equal(activeRequest(), null);
+  assert.equal(card._releaseDoc, undefined);
+  assert.deepEqual([...inboxDetails.keys()], ["chat"]);
+  assert.deepEqual(closed, [[true, false]]);
+  assert.deepEqual(f.calls.slice(-2), [{ removed: id }, { dialog: "cancel" }]);
+  f.finishPrepare();
+  await preparing;
+  assert.deepEqual(f.calls.slice(-2), [{ removed: id }, { dialog: "cancel" }]);
+  assert.doesNotMatch(f.docs.render(f.detail("first")), /Loaded reply|Account draft/);
 });

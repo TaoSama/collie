@@ -1,5 +1,47 @@
 // Keep the scrolling element and unchanged messages mounted across inbox refreshes.
 (() => {
+  const DETAIL_CACHE_SIZE = 20, DETAIL_TTL_MS = 5 * 60_000;
+  function documentDetails() {
+    // Mounted cards keep their state until release. Closed cards share the inbox detail limits.
+    const details = new Map();
+    let expiry;
+    function prune() {
+      clearTimeout(expiry);
+      const now = Date.now();
+      let next = Infinity;
+      for (const [id, state] of details) {
+        if (!state.until) continue;
+        if (state.until <= now || details.size > DETAIL_CACHE_SIZE) details.delete(id);
+        else next = Math.min(next, state.until);
+      }
+      if (next < Infinity) expiry = setTimeout(prune, next - now);
+    }
+    return {
+      peek: (id) => details.get(id),
+      use(id, create) {
+        const old = details.get(id), now = Date.now();
+        const state = old && (!old.until || old.until > now) ? old : create();
+        if (!old || old.until) state.until = now + DETAIL_TTL_MS;
+        details.delete(id);
+        details.set(id, state);
+        prune();
+        return state;
+      },
+      open(state) {
+        state.until = 0;
+        prune();
+      },
+      close(state) {
+        state.until = Date.now() + DETAIL_TTL_MS;
+        prune();
+      },
+      clear() {
+        details.clear();
+        clearTimeout(expiry);
+      },
+    };
+  }
+
   const parse = (html) => {
     const template = document.createElement("template");
     template.innerHTML = html;
@@ -22,6 +64,33 @@
     const fragment = document.createDocumentFragment();
     fragment.append(...nodes);
     return fragment;
+  }
+
+  function patchDocumentCard(previous, next) {
+    if (previous?.dataset.docCard !== next?.dataset.docCard || !previous?.dataset.docCard) return false;
+    const focused = document.activeElement;
+    const name = previous.contains(focused) ? [...focused.attributes].find((attr) => attr.name.startsWith("data-doc-")) : null;
+    const selector = name ? `[${name.name}="${CSS.escape(name.value)}"]` : "";
+    const selection = focused instanceof HTMLTextAreaElement ? [focused.selectionStart, focused.selectionEnd] : null;
+    const open = previous.querySelector(".doc-context[open]");
+    if (open) next.querySelector(".doc-context")?.setAttribute("open", "");
+    replaceDocumentCard(previous, next);
+    const same = selector && next.querySelector(selector);
+    if (same) {
+      same.focus({ preventScroll: true });
+      if (selection && same instanceof HTMLTextAreaElement) same.setSelectionRange(...selection);
+    }
+    return true;
+  }
+
+  function replaceDocumentCard(previous, next) {
+    const threadList = next.querySelector(".doc-threads");
+    const threadScroll = previous.querySelector(".doc-threads")?.scrollLeft || 0;
+    const docs = window.collieInboxDocs;
+    docs.release(previous);
+    previous.replaceWith(next);
+    if (threadList) threadList.scrollLeft = threadScroll;
+    docs.mount(next);
   }
 
   function replaceContents(root, next) {
@@ -77,7 +146,7 @@
   function patchDetail(detail, html, preserve) {
     const next = parse(html), stage = detail.querySelector(".conv-stage"), nextStage = next.querySelector(".conv-stage");
     const documentCard = detail.querySelector(".doc-card");
-    if (preserve && window.collieInboxDocs?.patch(documentCard, next.querySelector(".doc-card"))) return;
+    if (preserve && patchDocumentCard(documentCard, next.querySelector(".doc-card"))) return;
     const list = stage?.querySelector(".conv-msgs"), nextList = nextStage?.querySelector(".conv-msgs");
     if (!preserve || !list || !nextList || list.className !== nextList.className ||
         list.getAttribute("aria-label") !== nextList.getAttribute("aria-label")) {
@@ -167,5 +236,5 @@
     return { id: first?.id };
   }
 
-  window.collieInboxHistory = { patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();
