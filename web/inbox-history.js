@@ -42,6 +42,25 @@
     };
   }
 
+  function refreshDocAI(ask, render) {
+    return async (card, state) => {
+      if (document.visibilityState !== "visible" || state.aiLoading || state.busy) return;
+      state.aiLoading = true;
+      try {
+        const ai = await ask(state, "ai_status");
+        if (!card.isConnected || state.busy || JSON.stringify(ai) === JSON.stringify(state.detail.doc.ai)) return;
+        state.detail.doc.ai = ai;
+        card.querySelector('[data-doc-action="ai-toggle"]')?.setAttribute("aria-checked", String(!!ai.enabled));
+        const status = card.querySelector("[data-doc-ai-status]"), html = render(state);
+        if (status && status._markup !== html) { status.innerHTML = html; status._markup = html; }
+      } catch (err) {
+        console.debug("document AI status:", err.message);
+      } finally {
+        state.aiLoading = false;
+      }
+    };
+  }
+
   const parse = (html) => {
     const template = document.createElement("template");
     template.innerHTML = html;
@@ -236,5 +255,5 @@
     return { id: first?.id };
   }
 
-  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();
