@@ -16,15 +16,31 @@ type docAIStatus struct {
 }
 
 type docAIView struct {
-	Available bool                     `json:"available"`
-	Enabled   bool                     `json:"enabled"`
-	Trigger   string                   `json:"trigger"`
-	Threads   map[string][]docAIStatus `json:"threads,omitempty"`
+	Workers        map[string]string        `json:"workers,omitempty"`
+	All            bool                     `json:"all"`
+	Anyone         bool                     `json:"anyone"`
+	AllowDangerous bool                     `json:"allow_dangerous"`
+	Handler        string                   `json:"handler"`
+	Available      bool                     `json:"available"`
+	Enabled        bool                     `json:"enabled"`
+	Trigger        string                   `json:"trigger"`
+	Threads        map[string][]docAIStatus `json:"threads,omitempty"`
 }
 
 func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
-	view := docAIView{Enabled: c.DocAI != nil, Trigger: h.trigger()}
+	view := docAIView{Enabled: c.DocAI != nil, Trigger: h.trigger(), All: c.DocAIAll, Anyone: c.Anyone,
+		AllowDangerous: c.AllowDangerous, Handler: docAIHandler(c)}
 	view.Available = view.Enabled || supported && c.Doc != nil && h.docAIAccount() == c.Doc.Account
+	view.Workers = map[string]string{}
+	if c.DocAI != nil && c.Handler == handlerAgent {
+		h.sp.mu.Lock()
+		for id, ask := range c.Topics {
+			if worker := h.sp.st.Workers[ask.Worker]; worker != nil && !worker.Ended {
+				view.Workers[id] = worker.Name
+			}
+		}
+		h.sp.mu.Unlock()
+	}
 	view.Threads = map[string][]docAIStatus{}
 	rows, err := h.store.db.Query(`SELECT json_extract(t.data,'$.ref'), json_extract(t.data,'$.status'),
 		json_extract(t.data,'$.lark_request.doc.comment'), COALESCE(o.data,'')
@@ -51,7 +67,7 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 		case triggerStatus == "ignored":
 			status.State, status.Reason = extproto.DeliveryFailed, "来源策略或文档授权已停止处理"
 		case triggerStatus == "failed":
-			status.State, status.Reason = extproto.DeliveryFailed, "专属助手未能处理，请在 Collie 查看会话"
+			status.State, status.Reason = extproto.DeliveryFailed, "未能处理，请在 Collie 查看任务"
 		default:
 			status.State = "working"
 		}

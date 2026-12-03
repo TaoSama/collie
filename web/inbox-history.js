@@ -42,16 +42,65 @@
     };
   }
 
-  function refreshDocAI(ask, render) {
+  const escDoc = (text) => window.collieMarkdown.esc(text);
+  function docAISwitch(field, label, checked, disabled, description = "") {
+    return `<button type="button" class="switch" role="switch" aria-checked="${!!checked}" aria-label="${label}"${description ? ` aria-describedby="${description}"` : ""} data-doc-action="ai-toggle"${field ? ` data-doc-setting="${field}"` : ""}${disabled ? " disabled" : ""}></button>`;
+  }
+
+  function docAIHeader(state) {
+    const ai = state.detail.doc?.ai;
+    if (!ai?.available) return "";
+    return `<div class="conv-ai-pill" title="处理这个文档">
+      <span class="conv-ai-lab">AI</span>${docAISwitch("", "自动回评文档评论", ai.enabled, state.busy)}
+    </div><button type="button" class="icon-btn conv-cfg-btn${state.settingsOpen ? " on" : ""}" aria-expanded="${!!state.settingsOpen}" aria-label="会话设置" title="会话处理设置" data-doc-action="ai-panel">${window.collieIcons.svg("sliders-horizontal")}</button>`;
+  }
+
+  function docAISettings(state) {
+    const ai = state.detail.doc?.ai;
+    if (!state.settingsOpen || !ai?.available) return "";
+    const trigger = escDoc(ai.trigger || "/ai"), fullLabel = `忽略 ${trigger} 开头（全量触发）`;
+    const seg = (field, current, items) => `<div class="seg">${items.map(([value, label]) =>
+      `<button type="button" data-doc-action="ai-toggle" data-doc-setting="${field}" data-doc-value="${value}" aria-pressed="${value === current}" class="${value === current ? "on" : ""}">${label}</button>`).join("")}</div>`;
+    return `<div class="form conv-settings">
+      <div class="conv-rule">${docAISwitch("on", "处理这个文档", ai.enabled, state.busy)}<span><b>处理这个文档</b><small class="muted">监控新评论与回复，自动处理并保存评论串上下文</small></span></div>
+      ${ai.enabled ? `
+        <div class="conv-rule">${docAISwitch("all", fullLabel, ai.all, state.busy, "doc-ai-all-desc")}<span><b>${fullLabel}</b></span></div>
+        <small class="muted" id="doc-ai-all-desc">打开后，符合「谁能唤起」的新评论和回复会直接交办。仍可用 ${trigger} &lt;alias&gt; 指定专属 agent，AI 自己的回复会被过滤。</small>
+        <div class="conv-rule"><span class="tm-lab">谁能唤起</span>${seg("anyone", !!ai.anyone, [[false, "只有我"], [true, "任何人"]])}</div>
+        ${ai.anyone ? `<div class="conv-rule"><span class="tm-lab conv-danger-label">允许危险操作</span>
+            ${docAISwitch("allow_dangerous", "允许危险操作", ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
+          <p class="ext-warn" id="doc-ai-danger-desc">关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。</p>` : ""}
+        <div class="conv-rule"><span class="tm-lab">交给</span>${seg("handler", ai.handler || "agent", [["collie", "Collie"], ["agent", "专属 agent"]])}
+          <span class="muted">${ai.handler === "collie" ? "由 Collie 处理并回复原评论串" : escDoc(ai.workers?.[state.thread] || "第一次唤起时启动")}</span></div>` : ""}
+      ${state.error ? `<p class="ext-warn" role="status">${escDoc(state.error)}</p>` : ""}
+    </div>`;
+  }
+
+  function docAIStatus(state) {
+    return (state.detail.doc?.ai?.threads?.[state.thread] || []).map(({ state: status, reason, text, message_id }) => {
+      const [tone, label] = status === "sent" ? ["ok", "AI 已回发"] : status === "uncertain" ? ["attn", "AI 回评待确认"]
+        : ["failed", "expired"].includes(status) ? ["bad", "AI 回评失败"] : ["info", "AI 回评进行中"];
+      const receipt = text && !state.threads.get(state.thread)?.replies?.some((reply) => reply.id === message_id);
+      return `<div class="doc-status"><span class="pill ${tone}">${label}</span>${reason ? ` <span>${escDoc(reason)}</span>` : ""}
+        ${receipt ? `<details class="doc-context"><summary>查看 AI 答复</summary><p>${escDoc(text)}</p></details>` : ""}</div>`;
+    }).join("");
+  }
+
+  function refreshDocAI(ask) {
     return async (card, state) => {
       if (document.visibilityState !== "visible" || state.aiLoading || state.busy) return;
       state.aiLoading = true;
       try {
         const ai = await ask(state, "ai_status");
         if (!card.isConnected || state.busy || JSON.stringify(ai) === JSON.stringify(state.detail.doc.ai)) return;
+        const status = card.querySelector("[data-doc-ai-status]");
+        if (status && status._markup === undefined) status._markup = docAIStatus(state);
+        const oldPanel = docAISettings(state);
         state.detail.doc.ai = ai;
-        card.querySelector('[data-doc-action="ai-toggle"]')?.setAttribute("aria-checked", String(!!ai.enabled));
-        const status = card.querySelector("[data-doc-ai-status]"), html = render(state);
+        card.querySelector(".conv-ai-pill .switch")?.setAttribute("aria-checked", String(!!ai.enabled));
+        const panel = docAISettings(state), controls = card.querySelector("[data-doc-ai-settings]");
+        if (controls && panel !== oldPanel) controls.innerHTML = panel;
+        const html = docAIStatus(state);
         if (status && status._markup !== html) { status.innerHTML = html; status._markup = html; }
       } catch (err) {
         console.debug("document AI status:", err.message);
@@ -255,5 +304,5 @@
     return { id: first?.id };
   }
 
-  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
+  window.collieInboxHistory = { DETAIL_CACHE_SIZE, DETAIL_TTL_MS, documentDetails, docAIHeader, docAISettings, docAIStatus, refreshDocAI, replaceDocumentCard, patchList, patchDetail, merge, applyReceipts, firstUnread, unreadMention };
 })();

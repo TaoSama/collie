@@ -25,6 +25,9 @@
 .doc-quote-meta a { margin-inline-start: auto; }
 .doc-quote a, .doc-inline-link { color: var(--info); text-decoration: underline; text-underline-offset: 3px; }
 .doc-quote blockquote { margin: 6px 0 0; font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
+.doc-quote + [data-doc-ai-status]:not(:empty) { margin-top: 10px; }
+.doc-status .doc-context { margin-top: 4px; }
+.doc-card .conv-settings small { font-size: var(--fs-small); }
 .doc-quote .btn { margin-top: 8px; }
 .doc-messages { list-style: none; padding: 0; margin: 15px 0 0; }
 .doc-message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; padding: 0 0 10px; }
@@ -57,6 +60,9 @@
   .doc-threads { padding: 8px 12px; }
   .doc-card select.doc-thread-filter { margin: 8px 8px 0 0; }
   .doc-scroll { padding-top: 12px; }
+  .doc-card .conv-head-acts { gap: 4px; }
+  .doc-card .conv-head a.btn { min-inline-size: 32px; }
+  .doc-card .conv-head a.btn span { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); }
   .doc-card .conv-head .btn { padding: 0 5px; font-size: var(--fs-tiny); }
   .doc-card .conv-dock { max-height: calc(var(--vh) * .59); overflow: auto; }
 }

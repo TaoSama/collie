@@ -73,7 +73,11 @@ func (h *extHost) receiveLarkDocNotice(m extproto.Message) error {
 			if st.docWake == nil {
 				st.docWake = make(map[string]string)
 			}
-			if hint := larkDocPreview(m.Doc.Source.URL); hint != "" || st.docWake[id] == "" {
+			hint := m.Doc.Notice.CommentID
+			if !larkInboxID.MatchString(hint) {
+				hint = larkDocPreview(m.Doc.Source.URL)
+			}
+			if hint != "" || st.docWake[id] == "" {
 				st.docWake[id] = hint
 			}
 		}
@@ -183,6 +187,7 @@ type docCandidate struct {
 	comment                extproto.LarkDocComment
 	reply                  extproto.LarkDocReply
 	prompt, request, alias string
+	owner                  bool
 }
 
 func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cutoff time.Time, hint string) ([]docCandidate, error) {
@@ -199,13 +204,17 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cuto
 			continue
 		}
 		for _, reply := range comment.Replies {
-			if account == "" || reply.AuthorID != account || reply.At <= cutoff.Unix() ||
+			owner := account != "" && reply.AuthorID == account
+			if (!owner && !c.Anyone) || reply.At <= cutoff.Unix() ||
 				!larkInboxID.MatchString(reply.ID) || docAIEcho(comment.ID, reply, sends, footer) {
 				continue
 			}
 			request, triggered := afterTrigger(reply.Text, word)
 			if !triggered {
-				continue
+				request = strings.TrimSpace(reply.Text)
+				if !c.DocAIAll || request == "" {
+					continue
+				}
 			}
 			// Resolve a machine alias only for floors we have yet to commit.
 			var known int
@@ -216,12 +225,16 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cuto
 			if known != 0 {
 				continue
 			}
-			in := incomingMsg{Chat: c.Chat, Topic: comment.ID, ChatKind: "doc", Text: reply.Text, Owner: true}
-			alias, aliasWord, rest := h.resolveConvAlias(h.manifest(larkxID), in)
-			if first, _ := splitFirstWord(request); alias != "" && first == aliasWord {
-				request = rest
+			var alias string
+			if triggered && c.Handler == handlerAgent {
+				in := incomingMsg{Chat: c.Chat, Topic: comment.ID, ChatKind: "doc", Text: reply.Text, Owner: owner}
+				var aliasWord, rest string
+				alias, aliasWord, rest = h.resolveConvAlias(h.manifest(larkxID), in)
+				if first, _ := splitFirstWord(request); alias != "" && first == aliasWord {
+					request = rest
+				}
 			}
-			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, comment, reply, request), request, alias})
+			candidates = append(candidates, docCandidate{comment, reply, docPrompt(c, comment, reply, request), request, alias, owner})
 		}
 	}
 	sort.SliceStable(candidates, func(i, j int) bool {
@@ -250,8 +263,22 @@ func docPrompt(c InboxConv, comment extproto.LarkDocComment, reply extproto.Lark
 		history = append([]string{history[0], "（省略较早楼层）"}, history[len(history)-7:]...)
 	}
 	return fmt.Sprintf("本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n触发楼层（%s）\n%s\n\n此前楼层\n%s",
-		request, clip(c.Name, 160), c.DocAI.Target.Kind, larkDocURL(c.Doc.URL), clip(comment.Quote, 600),
+		request, clip(c.Name, 160), c.DocAI.Target.Kind, docPromptURL(c.Doc.URL), clip(comment.Quote, 600),
 		reply.ID, reply.Text, strings.Join(history, "\n\n"))
+}
+
+func docPromptURL(raw string) string {
+	u, err := url.Parse(larkDocURL(raw))
+	if err != nil {
+		return ""
+	}
+	query := u.Query()
+	query.Del("preview_comment_id")
+	u.RawQuery = query.Encode()
+	if strings.Contains(u.Fragment, "preview_comment_id") {
+		u.Fragment, u.RawFragment = "", ""
+	}
+	return u.String()
 }
 
 func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem, footer string) bool {
@@ -261,5 +288,5 @@ func docAIEcho(comment string, reply extproto.LarkDocReply, sends []*OutboxItem,
 			return true
 		}
 	}
-	return endsInFooter(reply.Text, footer) || endsInFooter(reply.Text, defaultFooter)
+	return endsInFooter(reply.Text, footer) || endsInFooter(reply.Text, docEchoMarker)
 }

@@ -85,7 +85,8 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 
 	// A live wake is coalesced by document. Reconciliation notices stay passive.
 	push := fixtureLarkDoc(now)
-	push.Doc.Source.URL = c.Doc.URL
+	push.Doc.Source.URL = strings.Replace(c.Doc.URL, "second", "first", 1)
+	push.Doc.Notice.CommentID = "second"
 	push.Doc.Live = true
 	for range 3 {
 		if err := h.receiveLarkDocNotice(push); err != nil {
@@ -134,7 +135,7 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 	ts := sp.st.Triggers
 	if len(ts) != 3 || ts[0].Thread != c.threadOf("second") || ts[1].Thread != c.threadOf("first") ||
 		ts[2].Thread != ts[1].Thread || ts[1].Alias != "fast" || ts[1].LarkText != "核对阈值" ||
-		ts[2].Alias != "" || !strings.Contains(ts[2].Text, "批注原文甲") || !strings.Contains(ts[2].Text, "fast 核对阈值") {
+		ts[2].Alias != "" || strings.Contains(ts[2].Text, "preview_comment_id") || !strings.Contains(ts[2].Text, "批注原文甲") || !strings.Contains(ts[2].Text, "fast 核对阈值") {
 		t.Fatalf("routed document tasks = %+v", ts)
 	}
 	reopened := newExtStore(h.store.db)
@@ -268,5 +269,137 @@ func TestLarkDocAISettingUsesStoredTarget(t *testing.T) {
 	}
 	if view := post("ai_disable"); view.Enabled || len(calls) != 0 {
 		t.Fatalf("disable = %+v", view)
+	}
+}
+
+func TestLarkDocAIFullPublicSettings(t *testing.T) {
+	var mu sync.Mutex
+	base := fixtureSnapshot()
+	writes := make(chan extproto.LarkDocRequest, 2)
+	sp, h, _, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
+		if req.Action == "auto_reply" {
+			writes <- req
+			return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "router-reply"}}, nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return base, nil
+	})
+	post := func(settings string) (InboxConv, docAIView) {
+		t.Helper()
+		data := fmt.Sprintf(`{"id":%q,"action":"ai_settings","settings":%s}`, c.ID, settings)
+		rec := httptest.NewRecorder()
+		sp.s.inboxLarkDoc(rec, httptest.NewRequest(http.MethodPost, "/api/inbox/lark-doc", strings.NewReader(data)))
+		var view docAIView
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &view) != nil {
+			t.Fatalf("settings %s: %d %s", settings, rec.Code, rec.Body)
+		}
+		cur, _ := h.store.conv(c.ID)
+		return cur, view
+	}
+	_, view := post(`{"on":true}`)
+	if !view.Enabled || view.All || view.Anyone || view.AllowDangerous || view.Handler != handlerAgent {
+		t.Fatalf("defaults = %+v", view)
+	}
+	floorTime := time.Now().Add(15 * time.Second)
+	before := []extproto.LarkDocReply{
+		docFloor("old-plain", "1001", "历史普通评论", floorTime),
+		docFloor("old-other", "2002", "/ai 历史其他作者", floorTime),
+	}
+	snapshot := func(floors ...extproto.LarkDocReply) extproto.LarkDocResult {
+		out := fixtureSnapshot()
+		out.Comments = []extproto.LarkDocComment{{ID: "thread", Replies: floors}}
+		return out
+	}
+	mu.Lock()
+	base = snapshot(before...)
+	mu.Unlock()
+	current, view := post(`{"all":true}`)
+	if !view.All || view.Anyone {
+		t.Fatalf("full mode = %+v", view)
+	}
+	// A stale poll can't commit an old settings snapshot after a change.
+	beforeChange := current
+	current, view = post(`{"anyone":true}`)
+	if !view.Anyone || view.AllowDangerous {
+		t.Fatalf("public setting = %+v", view)
+	}
+	if err := h.fileDocSnapshot(beforeChange,
+		snapshot(docFloor("stale-poll", "1001", "旧轮询结果", floorTime)), time.Time{}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	full := append(before,
+		docFloor("owner-plain", "1001", "原样交办", floorTime),
+		docFloor("owner-alias", "1001", "/AI：fast 指定执行", floorTime),
+		docFloor("member", "2002", "成员评论", floorTime),
+		docFloor("unknown", "", "作者未知", floorTime),
+		docFloor("echo", "1001", "助手回评\n\n自定义尾标\n🤖 AI 代答", floorTime))
+	if err := h.fileDocSnapshot(current, snapshot(full...), time.Time{}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	if len(sp.st.Triggers) != 4 {
+		t.Fatalf("created %d tasks, want four", len(sp.st.Triggers))
+	}
+	plain, alias, member, unknown := sp.st.Triggers[0], sp.st.Triggers[1], sp.st.Triggers[2], sp.st.Triggers[3]
+	if plain.LarkText != "原样交办" || plain.Alias != "" || alias.LarkText != "指定执行" || alias.Alias != "fast" ||
+		!plain.WaitForConvWorker || member.LarkRequest.Actor != larkMember || unknown.LarkRequest.Actor != larkUnknown {
+		t.Fatal("full mode changed the request, alias or actor")
+	}
+	for _, task := range []*Trigger{member, unknown} {
+		if d, ok := sp.larkDeliveryLocked(task); !ok || d.mode != larkRestricted {
+			t.Fatalf("public delivery = %+v (%v)", d, ok)
+		}
+	}
+
+	current, view = post(`{"allow_dangerous":true,"handler":"collie"}`)
+	if !view.AllowDangerous || view.Handler != handlerCollie {
+		t.Fatalf("router setting = %+v", view)
+	}
+	if d, _ := sp.larkDeliveryLocked(member); d.mode != larkRestricted {
+		t.Fatalf("enabling dangerous access retroactively granted old request: %+v", d)
+	}
+	n := len(sp.st.Triggers)
+	full = append(full, docFloor("allowed", "2002", "交给 Collie", floorTime), docFloor("still-unknown", "", "未知也交给 Collie", floorTime))
+	if err := h.fileDocSnapshot(current, snapshot(full...), time.Time{}, "", false); err != nil {
+		t.Fatal(err)
+	}
+	router, unclear := sp.st.Triggers[n], sp.st.Triggers[n+1]
+	if router.WaitForConvWorker || len(router.Targets) != 1 || router.Targets[0] != routerName {
+		t.Fatalf("router delivery = %+v", router)
+	}
+	if d, ok := sp.larkDeliveryLocked(router); !ok || d.mode != larkAllowed {
+		t.Fatalf("granted delivery = %+v (%v)", d, ok)
+	}
+	if d, ok := sp.larkDeliveryLocked(unclear); !ok || d.mode != larkRestricted {
+		t.Fatalf("unknown delivery = %+v (%v)", d, ok)
+	}
+	var prompt strings.Builder
+	d, _ := sp.larkDeliveryLocked(router)
+	d.writePrompt(&prompt, router, routerName, "collie")
+	if !strings.Contains(prompt.String(), "原飞书文档评论串") || !strings.Contains(prompt.String(), router.ID) {
+		t.Fatal("router prompt lacks original reply destination")
+	}
+	if _, err := h.sendOut(router.Thread, "路由回评", extproto.KindAnswer, runInfo{}, router.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case out := <-writes:
+		if out.Comment != "thread" || out.Source.Account != current.Doc.Account {
+			t.Fatalf("router reply target = %+v", out)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Router reply did not reach the connector")
+	}
+	_, view = post(`{"anyone":false}`)
+	if view.AllowDangerous || !view.All || view.Handler != handlerCollie {
+		t.Fatalf("narrowing resets grants only: %+v", view)
+	}
+	if _, ok := sp.larkDeliveryLocked(router); ok {
+		t.Fatal("public request survived revocation")
+	}
+	reopened := newExtStore(h.store.db)
+	saved, _ := reopened.conv(c.ID)
+	if !saved.DocAIAll || saved.Anyone || saved.AllowDangerous || saved.Handler != handlerCollie {
+		t.Fatalf("settings did not survive reopen: %+v", saved)
 	}
 }

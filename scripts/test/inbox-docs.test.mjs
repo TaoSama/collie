@@ -219,6 +219,10 @@ function documentFixture() {
   const docs = window.collieInboxDocs;
   docs.bind(async (_url, { body }) => {
     calls.push(body);
+    if (body.action === "ai_settings") {
+      const { on, ...settings } = body.settings;
+      return { available: true, enabled: on ?? true, trigger: "/ask", handler: "agent", ...settings };
+    }
     if (body.action === "prepare_reply") return new Promise((resolve) => { finishPrepare = resolve; });
     if (body.action === "replies") return { next: body.cursor === "reply-first" ? "reply-next" : "", replies: [{ id: "loaded", text: "Loaded reply" }] };
     assert.equal(body.action, "list");
@@ -242,8 +246,8 @@ function documentFixture() {
     docs, context, detail, calls, timers, ...window.collieInboxHistory,
     finishPrepare: () => finishPrepare({ ref: "reply", account: "account-a" }),
     mount(detail) { activeCard = card(detail); docs.mount(activeCard); return activeCard; },
-    click(detail, docAction) {
-      const button = { dataset: { docAction }, closest: () => card(detail) };
+    click(detail, docAction, fields) {
+      const button = { dataset: { docAction, ...fields }, closest: () => card(detail) };
       return handlers.get("click")({ target: { closest: () => button } });
     },
     advance(ms) {
@@ -424,8 +428,40 @@ test("document AI switch and receipts stay on the anchored comment thread", asyn
   input.doc.result.comments = [{ id: "first", title: "第一串", replies: [] }, { id: "second", title: "第二串", replies: [] }];
   const html = docs.render(input);
   assert.match(html, /role="switch" aria-checked="true"/);
-  assert.match(html, /\/ask/);
+  assert.match(html, /conv-ai-lab">AI<\/span>/);
+  assert.match(html, /conv-cfg-btn.*aria-expanded="false"/);
   assert.match(html, /第二串.*待处理/s);
   assert.match(html, /AI 已回发.*示例回执.*AI 回评进行中/s);
   assert.doesNotMatch(html, /无评论写入权限/);
+});
+
+test("document settings reuse the chat controls and post a document-only patch", async () => {
+  const { docs, detail, click, calls } = documentFixture();
+  const input = detail("settings");
+  input.doc.ai = { available: true, enabled: true, trigger: "/ask", all: true, anyone: true, handler: "agent" };
+  docs.render(input);
+  await click(input, "ai-panel");
+  const open = docs.render(input);
+  assert.match(open, /conv-settings/);
+  assert.match(open, /忽略 \/ask 开头（全量触发）/);
+  assert.match(open, /谁能唤起.*只有我.*任何人/s);
+  assert.match(open, /允许危险操作/);
+  assert.match(open, /交给.*Collie.*专属 agent/s);
+  await click(input, "ai-toggle", { docSetting: "handler", docValue: "collie" });
+  assert.equal(calls.at(-1).action, "ai_settings");
+  assert.equal(JSON.stringify(calls.at(-1).settings), '{"handler":"collie"}');
+  assert.match(docs.render(input), /由 Collie 处理并回复原评论串/);
+});
+
+test("initial document poll preserves an expanded receipt when another thread changes", async () => {
+  const { context, refreshDocAI } = documentFixture();
+  context.document.visibilityState = "visible";
+  const receipt = { state: "sent", text: "回执" };
+  const ai = { available: true, enabled: true, threads: { current: [receipt] } };
+  const state = { detail: { doc: { ai } }, thread: "current", threads: new Map() };
+  let replacements = 0;
+  const status = { set innerHTML(_html) { replacements++; } };
+  const card = { isConnected: true, querySelector: (key) => key === "[data-doc-ai-status]" ? status : null };
+  await refreshDocAI(async () => ({ ...ai, threads: { ...ai.threads, other: [{ state: "working" }] } }))(card, state);
+  assert.equal(replacements, 0);
 });

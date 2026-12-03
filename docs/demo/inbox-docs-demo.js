@@ -41,7 +41,7 @@
     });
     return { conv: { id, chat, ext: "larkx", label: "飞书", name, kind: "doc", last_at: at, preview: author + "：" + text,
       unread: count, app_unread: count, at_me: i === 0, on: false, send_as: "none", send_media: "none" },
-      ai: { available: true, enabled: false, trigger: "/ai", threads: {} },
+      ai: { available: true, enabled: false, all: false, anyone: false, allow_dangerous: false, handler: "agent", trigger: "/ai", threads: {} },
       notices, comments, url: "https://docs.example.test/docx/example-" + key };
   });
   const byID = new Map(items.map((item) => [item.conv.id, item]));
@@ -73,6 +73,13 @@
       case "ai_disable":
         item.ai.enabled = input.action === "ai_enable";
         return clone(item.ai);
+      case "ai_settings": {
+        const { on, ...settings } = input.settings || {};
+        Object.assign(item.ai, settings);
+        if (on !== undefined) item.ai.enabled = on;
+        if (!item.ai.enabled || !item.ai.anyone) item.ai.allow_dangerous = false;
+        return clone(item.ai);
+      }
       case "ai_status":
         return clone(item.ai);
       case "list":

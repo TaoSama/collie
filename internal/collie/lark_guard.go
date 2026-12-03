@@ -22,7 +22,9 @@ const (
 
 var errLarkAccess = errors.New("只有已打开处理且允许任何人唤起的飞书会话可开启危险操作")
 
-func (c InboxConv) larkPublic() bool { return c.Ext == larkxID && c.On && c.Anyone && !c.Owner }
+func (c InboxConv) larkPublic() bool {
+	return c.Ext == larkxID && (c.On || c.Kind == "doc" && c.DocAI != nil) && c.Anyone && !c.Owner
+}
 
 func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
 	if c.Ext == larkBotID {
@@ -105,7 +107,9 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	}
 	if req.Doc != nil {
 		_, id, _ := channelOf(t.Thread)
-		return larkDelivery{actor: larkOwner, mode: larkOwner}, req.Actor == larkOwner && sp.s != nil && sp.s.ext != nil && sp.s.ext.store.docAIGranted(id, req.Doc)
+		if sp.s == nil || sp.s.ext == nil || !sp.s.ext.store.docAIGranted(id, req.Doc) {
+			return larkDelivery{}, false
+		}
 	}
 	if req.Actor == larkOwner {
 		return larkDelivery{actor: larkOwner, mode: larkOwner}, true
@@ -141,8 +145,8 @@ func (h *extHost) larkxReplyAllowed(o *OutboxItem) (bool, error) {
 		return false, nil
 	}
 	if t.Source == larkSource && t.LarkRequest != nil {
-		_, ok := sp.larkDeliveryLocked(t)
-		return ok, nil
+		delivery, ok := sp.larkDeliveryLocked(t)
+		return ok && (t.LarkRequest.Doc == nil || t.LarkRequest.Grant == 0 || delivery.mode == larkAllowed), nil
 	}
 	return true, nil // timer and legacy records carry no public grant
 }
@@ -174,7 +178,11 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 	}
 	b.WriteString("在群聊里，查不到或无法核实答案时，直接告诉提问人。不要替提问人向其他群友追问或 @ 他们，包括在最终答复里。\n")
 	if target == routerName {
-		fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到原飞书消息，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(t.Thread), shellQuote(t.ID))
+		destination := "原飞书消息"
+		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+			destination = "原飞书文档评论串"
+		}
+		fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(t.Thread), shellQuote(t.ID), destination)
 	} else if t.WaitForConvWorker {
 		b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
 		if d.mode != larkOwner {
