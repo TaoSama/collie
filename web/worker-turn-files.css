@@ -151,7 +151,7 @@
 .worker-plan-current { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .worker-plan[open] .worker-plan-current { visibility: hidden; }
 .worker-plan > ol {
-  display: grid; gap: 6px; list-style: none; margin: 0; max-height: min(28vh, 176px);
+  display: grid; gap: 6px; list-style: none; margin: 0; max-height: min(calc(var(--vh) * .28), 176px);
   overflow: auto; overscroll-behavior: contain; padding: 2px max(20px, calc((100% - var(--col)) / 2)) 10px;
 }
 .worker-plan li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 9px; overflow-wrap: anywhere; }

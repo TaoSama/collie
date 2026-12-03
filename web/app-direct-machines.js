@@ -330,7 +330,7 @@ collieApp.register(function* (shared) {
       if (earlier === el._earlier) {
         const s = scroller(el), fromBottom = s.scrollHeight - s.scrollTop;
         el._redraw?.();
-        if (!el._renderedMsgs) s.scrollTop = s.scrollHeight - fromBottom;
+        if (!el._anchored) s.scrollTop = s.scrollHeight - fromBottom;
       }
     }
   }
@@ -354,7 +354,7 @@ collieApp.register(function* (shared) {
     el._sig = ""; el._blocks = null; el._renderedMsgs = null; el._fresh = true;
     const got = key && threadCache.get(key);
     el._plan = got?.plan;
-    (0, shared.drawWorkerPlan)(el);
+    (0, shared.drawWorkerPlan)(el, true);
     if (got) { (0, shared.drawThread)(got.msgs, el); el._fresh = true; return; }
     el.innerHTML = SKELETON;
     const skeleton = el.firstElementChild;

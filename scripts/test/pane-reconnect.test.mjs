@@ -262,3 +262,20 @@ test("plan updates, including clearing, do not restore the older page's plan", a
   assert.equal(thread._plan.length, 0);
   assert.deepEqual(f.shown.at(-1), ["older", "current"]);
 });
+
+test("paging uses distance from the bottom only when the worker redraw found no anchor", async () => {
+  for (const anchored of [false, true]) {
+    const f = fixture({ worker: true });
+    f.sources[0].emit("patch", { base: 10, from: 10, earlier: 100, generation: "one", msgs: [msg("current")] });
+    const thread = f.nodes["#thread"];
+    Object.assign(thread, { scrollTop: 20, scrollHeight: 200, _renderedMsgs: [msg("current")] });
+    thread._redraw = () => {
+      if (thread._earlier.loading) return;
+      thread.scrollHeight = 300;
+      thread._anchored = anchored;
+      if (anchored) thread.scrollTop = 70;
+    };
+    await f.runtime.load();
+    assert.equal(thread.scrollTop, anchored ? 70 : 120);
+  }
+});
