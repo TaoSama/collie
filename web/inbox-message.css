@@ -292,6 +292,7 @@
 .im-link-ico[data-accent="ok"] { color: var(--ok); background: color-mix(in srgb, var(--ok) 11%, var(--bg)); }
 .im-link-ico[data-accent="attn"] { color: var(--attn); background: color-mix(in srgb, var(--attn) 12%, var(--bg)); }
 .im-link-ico[data-accent="danger"] { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, var(--bg)); }
+.im-link-ico:has(> svg.lark-doc-icon) { background: var(--bg-2); }
 .im-link-body { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .im-link-title {
   font-size: var(--fs-lead);

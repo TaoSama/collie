@@ -227,6 +227,19 @@ def _tag_tone(tag, is_priority=False):
     return STATUS_TONES.get(tag.lower(), STATUS_TONES.get(tag, "info"))
 
 
+def _apply_doc_type(info, dtype, *, keep_wiki_label=True):
+    spec = DOC_TYPE_INFO.get(dtype)
+    if spec is None:
+        return
+    kind, label, short_label = spec
+    if info["kind"] == "wiki" and kind != "wiki":
+        if keep_wiki_label and kind in ("doc", "docx"):
+            info["icon_kind"] = kind
+            return
+        label = f"知识库 · {label}"
+    info.update(kind=kind, label=label, short_label=short_label)
+
+
 def _parse_preview_entity(ent, base_info, user_lookup=None):
     """Extract normalized link metadata from a url_preview.UrlPreviewEntity dict."""
     info = dict(base_info)
@@ -244,15 +257,7 @@ def _parse_preview_entity(ent, base_info, user_lookup=None):
         for ev in els.values():
             ev = message_view.obj(ev)
             doc_img = message_view.obj(ev.get("docImage"))
-            dtype = doc_img.get("docType")
-            if dtype in DOC_TYPE_INFO:
-                dk, dl, ds = DOC_TYPE_INFO[dtype]
-                if info["kind"] == "wiki" and dk != "wiki":
-                    info["kind"] = dk
-                    info["label"] = f"知识库 · {dl}"
-                    info["short_label"] = ds
-                else:
-                    info["kind"], info["label"], info["short_label"] = dk, dl, ds
+            _apply_doc_type(info, doc_img.get("docType"), keep_wiki_label=False)
             txt = message_view.obj(ev.get("text")).get("text")
             if isinstance(txt, str) and txt.strip().lower() in PERM_LABELS:
                 info["permission"] = PERM_LABELS[txt.strip().lower()]
@@ -327,17 +332,7 @@ def _parse_preview_entity(ent, base_info, user_lookup=None):
 def _parse_doc_entry(doc_obj, base_info):
     """Extract normalized link metadata from docs.PullDocByURLsResponse.docs entry."""
     info = dict(base_info)
-    dtype = doc_obj.get("docType")
-    if dtype in DOC_TYPE_INFO:
-        dk, dl, ds = DOC_TYPE_INFO[dtype]
-        if info["kind"] == "wiki" and dk in ("doc", "docx"):
-            info["icon_kind"] = dk
-        elif info["kind"] == "wiki" and dk != "wiki":
-            info["kind"] = dk
-            info["label"] = f"知识库 · {dl}"
-            info["short_label"] = ds
-        elif info["kind"] != "wiki":
-            info["kind"], info["label"], info["short_label"] = dk, dl, ds
+    _apply_doc_type(info, doc_obj.get("docType"))
     name = (doc_obj.get("name") or "").strip()
     if name:
         info["title"] = name
@@ -677,9 +672,7 @@ def render_links(U, cache, per_msg, include_fallback=False):
             e_hit = emb_eid.get(eid) or emb_url.get(u)
             if e_hit and e_hit.get("title"):
                 info = dict(base, title=e_hit["title"])
-                dt_val = e_hit.get("docType")
-                if dt_val in DOC_TYPE_INFO and info["kind"] != "wiki":
-                    info["kind"], info["label"], info["short_label"] = DOC_TYPE_INFO[dt_val]
+                _apply_doc_type(info, e_hit.get("docType"))
             else:
                 ck = _cache_key(u)
                 info = cache.get(ck) or base

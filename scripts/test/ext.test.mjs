@@ -155,6 +155,18 @@ test("inbox search filters and highlights matches without dropping bot-chat DM e
   assert.match(helpHTML, /交给专属 agent 时，\/ai 后可加 alias 指定 agent，如 \/ai agyn …；不写用默认/);
 });
 
+test("inbox document rows show type icons for Feishu and the line icon for other channels", () => {
+  const doc = { kind: "doc", name: "示例", doc_type: "base" };
+  const rows = (channel, fields = {}) => ext.inboxListRowsHTML({
+    convs: [{ ...doc, id: channel + ":example", ext: channel, label: channel, ...fields }],
+  }, "", channel, "", "");
+  assert.match(rows("larkx"), /class="inbox-ava"[^>]*><svg class="lark-doc-icon" data-doc-icon="bitable"/);
+  assert.match(rows("larkx", { doc_type: undefined }), /class="inbox-ava"[^>]*><svg class="lark-doc-icon" data-doc-icon="docx"/);
+  const other = rows("wechat");
+  assert.ok(other.includes(ctx.window.collieIcons.svg("file-text")));
+  assert.doesNotMatch(other, /lark-doc-icon/);
+});
+
 test("inbox pinned shows both read and unread chats in the active channel", () => {
   const data = { convs: [
     { id: "larkx:1", ext: "larkx", kind: "group", pinned: true, unread: 2 },

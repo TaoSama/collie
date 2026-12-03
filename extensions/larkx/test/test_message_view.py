@@ -908,6 +908,9 @@ class MessageViewTest(unittest.TestCase):
         sheet_url = "https://example.larkoffice.com/sheets/DemoSheetToken?sheet=DemoTab"
         wiki_url = "https://example.larkoffice.com/wiki/DemoWikiToken"
         emb_url = "https://example.larkoffice.com/docx/DemoEmbeddedDocToken"
+        emb_wiki_doc = "https://example.larkoffice.com/wiki/DemoEmbeddedWikiDoc"
+        emb_wiki_sheet = "https://example.larkoffice.com/wiki/DemoEmbeddedWikiSheet"
+        pages_url = "https://example.larkoffice.com/pages/DemoPagesToken"
         meego_issue = "https://meego.larkoffice.com/paper-plane/issue/detail/1001?returnTo=%2Fpaper-plane"
         meego_view = "https://meego.larkoffice.com/paper-plane/issueView/DemoIssueView?scope=sample"
         meego_list_urls = [f"https://meego.larkoffice.com/paper-plane/issue/detail/200{i}" for i in range(1, 5)]
@@ -932,21 +935,27 @@ class MessageViewTest(unittest.TestCase):
         m4 = text_msg_with_links([("link", meego_issue)], "904",
                                  hang_points={"1": {"url": meego_issue, "previewId": "pid_issue"}})
 
+        m5 = text_msg_with_links([("link", emb_wiki_doc), ("text", " 与 "), ("link", emb_wiki_sheet)], "905",
+                                 doc_entity={"1": ("知识库文档", 8), "3": ("知识库表格", 2)})
+        m6 = text_msg_with_links([("link", pages_url)], "906")
+        messages = {str(i): msg for i, msg in enumerate((m0, m1, m2, m3, m4, m5, m6))}
+
         class Client:
             calls = []
 
             def api(self, method, params):
                 self.calls.append((method, params))
                 if method == "chats.PullChatsByIdsRequest":
-                    return {"chats": {"123": {"lastVisibleMessagePosition": 4}}}
+                    return {"chats": {"123": {"lastVisibleMessagePosition": 6}}}
                 if method == "messages.PullMessagesByPositionsRequest":
-                    return {"messages": {"0": m0, "1": m1, "2": m2, "3": m3, "4": m4}}
+                    return {"messages": messages}
                 if method == "chats.PullChatChattersByIDsRequest":
                     return {"chatters": {}}
                 if method == "docs.PullDocByURLsRequest":
                     return {"docs": {
                         sheet_url: {"docType": 2, "name": "纸飞机展览筹备表", "ownerName": "示例甲", "updateTime": 1795797244},
                         wiki_url: {"docType": 8, "name": "纸飞机展览手册", "ownerName": "示例乙", "updateTime": 1795753128},
+                        pages_url: {"name": "示例页面"},
                     }}
                 if method == "url_preview.GetPreviewRequest":
                     entities = {
@@ -993,7 +1002,7 @@ class MessageViewTest(unittest.TestCase):
         # Embedded doc skipped docs.PullDocByURLsRequest
         doc_calls = [c[1]["urls"] for c in f.client.calls if c[0] == "docs.PullDocByURLsRequest"]
         self.assertEqual(len(doc_calls), 1)
-        self.assertNotIn(emb_url, doc_calls[0])
+        self.assertCountEqual(doc_calls[0], [sheet_url, wiki_url, pages_url])
         self.assertEqual(rows[0]["view"]["nodes"], [{
             "kind": "link-card", "url": emb_url, "text": "消息自带标题",
             "tone": "docx", "name": "飞书文档",
@@ -1027,6 +1036,16 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual((ic["kind"], ic["tone"], ic["text"], ic["meta"]),
                          ("link-card", "meego-issue", "缩略图比例有误", "Paper Plane"))
         self.assertEqual(ic["options"], [{"text": "P1", "value": "attn"}, {"text": "OPEN", "value": "info"}])
+
+        wiki_cards = [node for node in rows[5]["view"]["nodes"] if node["kind"] == "link-card"]
+        self.assertEqual([(node["url"], node["tone"], node["name"]) for node in wiki_cards], [
+            (emb_wiki_doc, "docx", "知识库"),
+            (emb_wiki_sheet, "sheet", "知识库 · 电子表格"),
+        ])
+        self.assertEqual(rows[6]["view"]["nodes"], [{
+            "kind": "link-card", "url": pages_url, "text": "示例页面",
+            "tone": "pages", "name": "飞书文档",
+        }])
 
         # Second fetch after invalidation hits TTL cache -> 0 new doc/preview RPCs
         prev_calls = len(f.client.calls)

@@ -257,6 +257,18 @@ function documentFixture() {
   };
 }
 
+test("document headers prefer the resolved Wiki target and fall back to the conversation type", () => {
+  const { docs, detail } = documentFixture();
+  const wiki = detail("wiki-icon");
+  wiki.conv.doc_type = "wiki";
+  const icon = (input) => docs.render(input).match(/class="inbox-ava"><svg class="lark-doc-icon" data-doc-icon="([^"]+)"/)?.[1];
+  assert.equal(icon(wiki), "wiki");
+  wiki.doc.result.target_type = "sheets";
+  assert.equal(icon(wiki), "sheet");
+  wiki.doc.result.target_type = "";
+  assert.equal(icon(wiki), "wiki");
+});
+
 test("releasing a document starts expiration and preserves its draft after reclaiming pages", async () => {
   const f = documentFixture(), doc = f.detail("first");
   f.docs.render(doc);

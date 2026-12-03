@@ -242,6 +242,29 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
   assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
 });
 
+test("native Feishu icons cover each type and resolve aliases and fallback safely", () => {
+  const { svg } = context.window.collieLarkDocIcons;
+  const kinds = ["docx", "sheet", "bitable", "mindnote", "slides", "file", "wiki", "board"];
+  for (const kind of kinds) assert.ok(svg(kind).includes(`data-doc-icon="${kind}"`));
+  const aliases = { doc: "docx", docs: "docx", sheets: "sheet", base: "bitable", mindnotes: "mindnote", pages: "docx" };
+  for (const [alias, kind] of Object.entries(aliases)) assert.equal(svg(alias), svg(kind), alias);
+  for (const key of [undefined, "unknown", "toString", "constructor", "__proto__", '"><script>']) {
+    assert.equal(svg(key), svg("docx"), String(key));
+  }
+});
+
+test("Feishu inline links and cards render native icons for legacy type spellings", () => {
+  for (const [tone, kind] of [["docs", "docx"], ["sheets", "sheet"], ["base", "bitable"], ["mindnotes", "mindnote"], ["pages", "docx"]]) {
+    const item = { url: `https://example.feishu.cn/${tone}/demo`, text: "示例文档", tone };
+    const html = render({ kind: "post", nodes: [
+      { kind: "paragraph", children: [{ kind: "link", ...item }] },
+      { kind: "link-card", ...item },
+    ] });
+    assert.match(html, new RegExp(`class="im-rich-link-ico"[^>]*><svg class="lark-doc-icon" data-doc-icon="${kind}"`));
+    assert.match(html, new RegExp(`class="im-link-ico"[^>]*><svg class="lark-doc-icon" data-doc-icon="${kind}"`));
+  }
+});
+
 test("renders Card 2.0 panels and fallbacks without trusting style or action metadata", () => {
   const html = render({
     kind: "card", title: "日报", tone: "turquoise", nodes: [

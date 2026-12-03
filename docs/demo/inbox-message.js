@@ -55,6 +55,7 @@
 
   const LINK_TYPES = {
     doc: [null, "info"],
+    docs: [null, "info"],
     docx: [null, "info"],
     sheet: [null, "ok"],
     sheets: [null, "ok"],
