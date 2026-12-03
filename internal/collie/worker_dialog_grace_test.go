@@ -51,6 +51,31 @@ func TestWorkerBypassDialogGraceExpires(t *testing.T) {
 	}
 }
 
+func TestWorkerBypassDialogGraceSurvivesRestart(t *testing.T) {
+	sp, f, w, _ := decisionTestSuper(t)
+	f.panes[w.PaneID].screen = routineContinueMenu
+	sp.workerDialog(t.Context(), w)
+	original := sp.lastAskLocked(w.PaneID)
+	if original == nil || !original.quietAsk() {
+		t.Fatal("expected a quiet decision before restart")
+	}
+	if err := sp.flushLocked(); err != nil {
+		t.Fatal(err)
+	}
+
+	sp = reopenRouterHub(t, sp)
+	w = sp.st.Workers[w.Name]
+	if w == nil {
+		t.Fatal("worker was lost on restart")
+	}
+	sp.workerDialog(t.Context(), w)
+	restored := sp.lastAskLocked(w.PaneID)
+	if restored == nil || restored.ID != original.ID || !restored.Ask.GraceUntil.Equal(original.Ask.GraceUntil) {
+		t.Fatalf("restart changed the decision or deadline: %v", restored)
+	}
+	assertWorkerQuietAsk(t, sp, w, true)
+}
+
 func TestWorkerBypassDialogAnsweredQuietly(t *testing.T) {
 	sp, f, w, webhook := decisionTestSuper(t)
 	p := f.panes[w.PaneID]
@@ -82,6 +107,51 @@ func TestWorkerBypassDialogAnsweredBeforeObservation(t *testing.T) {
 	resp := routerAnswer(t, sp, w)
 	if resp.Code != http.StatusOK || len(sp.s.superState(t.Context()).Entries) != 0 {
 		t.Fatalf("an early answer should succeed quietly: %d %s", resp.Code, resp.Body)
+	}
+}
+
+func TestWorkerSecondDialogQuietBeforeObservation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		oldGrace       time.Duration
+		askPermissions bool
+	}{
+		{name: "bypass after visible dialog"},
+		{name: "ask-before-tool after quiet dialog", oldGrace: bypassDialogGrace, askPermissions: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			old := parseApproval(testDialog)
+			sp.addAskLocked(w, &old, tc.oldGrace)
+			sp.settleAskLocked(w.PaneID, "Yes", byCollie)
+			f.panes[w.PaneID].screen = routineContinueMenu
+			sp.st.Settings.AskPermissions = tc.askPermissions
+
+			assertWorkerPaneQuietAsk(t, sp, w, !tc.askPermissions)
+		})
+	}
+}
+
+func TestWorkerSecondDialogAnsweredBeforeObservation(t *testing.T) {
+	for _, tc := range []struct{ name, oldScreen string }{
+		{name: "different prompt", oldScreen: testDialog},
+		{name: "same prompt", oldScreen: routineContinueMenu},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, f, w, _ := decisionTestSuper(t)
+			old := parseApproval(tc.oldScreen)
+			history := sp.addAskLocked(w, &old, 0)
+			sp.settleAskLocked(w.PaneID, history.Ask.Choices[0], byCollie)
+			p := f.panes[w.PaneID]
+			p.screen = routineContinueMenu
+			p.onKeys = func(_ []string) { p.screen, p.status = "", "working" }
+
+			resp := routerAnswer(t, sp, w)
+			entries := sp.s.superState(t.Context()).Entries
+			if resp.Code != http.StatusOK || len(entries) != 1 || entries[0].ID != history.ID {
+				t.Fatalf("early answer should leave only the historical entry, got %d %s and %v", resp.Code, resp.Body, entries)
+			}
+		})
 	}
 }
 
@@ -120,13 +190,18 @@ func TestWorkerDialogNeedsHumanImmediately(t *testing.T) {
 
 func assertWorkerQuietAsk(t *testing.T, sp *Super, w *Worker, want bool) {
 	t.Helper()
+	assertWorkerPaneQuietAsk(t, sp, w, want)
+	if got := len(sp.s.superState(t.Context()).Entries); (got == 0) != want {
+		t.Fatalf("quiet flag %v disagrees with %d visible entries", want, got)
+	}
+}
+
+func assertWorkerPaneQuietAsk(t *testing.T, sp *Super, w *Worker, want bool) {
+	t.Helper()
 	for _, a := range sp.s.state(t.Context()).Agents {
 		if a.PaneID == w.PaneID {
 			if a.Status != "blocked" || a.QuietAsk != want {
 				t.Fatalf("blocked pane should retain its status and quiet flag %v: %+v", want, a)
-			}
-			if got := len(sp.s.superState(t.Context()).Entries); (got == 0) != want {
-				t.Fatalf("quiet flag %v disagrees with %d visible entries", want, got)
 			}
 			return
 		}

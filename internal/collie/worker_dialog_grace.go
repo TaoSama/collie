@@ -51,7 +51,7 @@ func (sp *Super) surfaceWorkerAskLocked(w *Worker, e *Entry, now time.Time) {
 
 // The browser can observe a blocked pane before the worker loop reads its menu.
 func (sp *Super) workerAskQuietLocked(w *Worker) bool {
-	if e := sp.lastAskLocked(w.PaneID); e != nil {
+	if e := sp.lastAskLocked(w.PaneID); e != nil && e.Ask.Done == nil {
 		return e.quietAsk()
 	}
 	return sp.workerCanDeferAskLocked(w)

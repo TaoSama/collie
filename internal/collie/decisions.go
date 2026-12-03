@@ -350,9 +350,10 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 	}
 	sp.mu.Lock()
 	last := sp.lastAskLocked(pane)
+	wasOpen := last != nil && last.Ask.Done == nil
 	same := last != nil && (last.Ask.Sig == "" || last.Ask.Sig == picked.Sig) &&
 		(selection.decisionID == "" || last.ID == selection.decisionID)
-	if same || last == nil || last.Ask.Done != nil {
+	if same || !wasOpen {
 		if name := sp.workerByPaneLocked(pane); name != "" {
 			sp.noteAnsweredLocked(sp.st.Workers[name])
 		}
@@ -361,7 +362,7 @@ func (sp *Super) answerPane(ctx context.Context, pane, by string, selection dial
 		sp.settleAskLocked(pane, picked.Label, by)
 	}
 	if w := selection.reportWorker; w != nil {
-		quiet := same && last.quietAsk() || last == nil && sp.workerCanDeferAskLocked(w)
+		quiet := same && wasOpen && last.quietAsk() || !wasOpen && sp.workerCanDeferAskLocked(w)
 		if !quiet {
 			sp.addEntryLocked("event", w.Thread, "替 "+w.Name+" 选了："+clip(picked.Label, 80), w.Name, "info")
 		}
