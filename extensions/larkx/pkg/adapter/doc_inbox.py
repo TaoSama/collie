@@ -10,7 +10,6 @@ import time
 import doc_comments
 import doc_feed
 import doc_draft
-import doc_oauth
 import doc_web_comments
 import peer
 
@@ -23,7 +22,6 @@ class DocumentInbox:
     def __init__(self, ext, config):
         self.ext = ext
         self.enabled_read = config.get(READ_BACK) is True
-        self.oauth = doc_oauth.DocOAuth(self, config.get("doc_app_id"), config.get("doc_app_secret"))
         self.drafts = doc_draft.Drafts()
         self.mu = threading.Lock()
         self._web_session = None
@@ -120,8 +118,6 @@ class DocumentInbox:
         source = request.get("source") or {}
         action = request.get("action")
         account = backend.personal_account()
-        if action == "oauth_callback":
-            return self.oauth.finish(backend, request.get("ref"), request.get("text"))
         if not account or source.get("account") != account:
             raise peer.Error("account_mismatch", "飞书扫码账号已变更")
         client = getattr(backend, "client", None)
@@ -145,43 +141,25 @@ class DocumentInbox:
             if not re.fullmatch(r"[1-9][0-9]{0,19}", mid) or int(mid) >= 2 ** 63:
                 raise peer.Error("invalid_params", "通知标识无效")
             return backend.doc_feed.mark_read(request, client, lambda key: self.claim(key)[0])
-        if action == "authorize":
-            return self.oauth.authorize(account, source, request.get("text"))
-        try:
-            auth = getattr(client, "auth", None)
-            user_agent = ""
-            if auth is not None and hasattr(backend, "U"):
-                with backend.U.auth._qr_session(auth.region) as session:
-                    user_agent = session.headers["User-Agent"]
-            docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent,
-                                           csrf_for_host=self._csrf_scope(backend, account, client))
-            identity = docs.load()
-            fallback = self.oauth.configured and source.get("type") == doc_feed.DOCX
-            if action == "list" and fallback:
-                scopes = self.oauth.bound_scopes(account)
-                identity = {**identity, "can_reply": identity["can_reply"] or doc_comments.SCOPE_CREATE in scopes,
-                            "can_resolve": identity["can_resolve"] or doc_comments.SCOPE_UPDATE in scopes,
-                            "can_context": doc_comments.SCOPE_DOCX in scopes}
-            needed = {"prepare_reply": "can_reply", "reply": "can_reply",
-                      "resolve": "can_resolve", "reopen": "can_resolve"}.get(action)
-            if needed and not identity[needed]:
-                raise peer.Error("web_unavailable", "当前扫码会话暂时无法写入文档评论")
-            if action == "context":
-                raise peer.Error("no_context", "当前扫码会话可读取批注原文")
-        except peer.Error as exc:
-            if (not self.oauth.configured or source.get("type") != doc_feed.DOCX
-                    or exc.code not in ("web_unavailable", "permission", "no_context")):
-                raise
-            access_token, subject, scopes = self.oauth.use(account)
-            docs = doc_comments.OpenDocs(self.ext.region, access_token)
-            identity = docs.identity(subject, scopes)
+        auth = getattr(client, "auth", None)
+        user_agent = ""
+        if auth is not None and hasattr(backend, "U"):
+            with backend.U.auth._qr_session(auth.region) as session:
+                user_agent = session.headers["User-Agent"]
+        docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent,
+                                       csrf_for_host=self._csrf_scope(backend, account, client))
+        identity = docs.load()
+        needed = {"prepare_reply": "can_reply", "reply": "can_reply",
+                  "resolve": "can_resolve", "reopen": "can_resolve"}.get(action)
+        if needed and not identity[needed]:
+            raise peer.Error("web_unavailable", "当前扫码会话暂时无法写入文档评论")
         if client is not backend.client or account != backend.personal_account():
             raise peer.Error("account_mismatch", "飞书扫码账号已变更")
         return self._comments(backend, account, docs, token, identity, request)
 
     def _comments(self, backend, account, docs, token, identity, req):
         action, cid = req["action"], req.get("comment") or ""
-        caps = {key: identity[key] for key in ("can_reply", "can_resolve", "can_context")}
+        caps = {key: identity[key] for key in ("can_reply", "can_resolve")}
         caps["can_reply_whole"] = identity.get("can_reply_whole", False)
         if action == "list":
             return {**docs.list(token, req.get("cursor"), identity), **caps, "account": identity["name"], "can_draft": self.drafts.available()}
@@ -191,11 +169,6 @@ class DocumentInbox:
             return {"comments": [docs.comment(token, cid, identity)], **caps}
         if action == "replies":
             return docs.replies(token, cid, req.get("cursor"), identity)
-        if action == "context":
-            if not identity["can_context"]:
-                raise peer.Error("permission", "当前授权无法读取文档正文")
-            thread = docs.comment(token, cid, identity)
-            return {"comments": [thread], "context": docs.context(token, thread)}
         if action not in ("prepare_reply", "reply", "resolve", "reopen"):
             raise peer.Error("invalid_params", "文档评论操作无效")
         thread = docs.comment(token, cid, identity)
@@ -203,11 +176,11 @@ class DocumentInbox:
             raise peer.Error("account_mismatch", "飞书扫码账号已变更")
         if action in ("resolve", "reopen"):
             if not identity["can_resolve"]:
-                raise peer.Error("permission", "当前授权无法修改评论状态")
+                raise peer.Error("permission", "当前扫码会话无法修改评论状态")
             solved = action == "resolve"
             return {"solved": solved} if thread["solved"] == solved else docs.resolve(token, cid, solved, identity)
 
-        if not identity["can_reply"] or thread["solved"] or (thread["whole"] and isinstance(docs, doc_comments.OpenDocs)):
+        if not identity["can_reply"] or thread["solved"] or (thread["whole"] and not caps["can_reply_whole"]):
             raise peer.Error("permission", "当前评论暂无法回复，请在飞书查看")
         if action == "prepare_reply":
             return {"account": identity["name"]}
@@ -221,8 +194,7 @@ class DocumentInbox:
             if previous:
                 return previous
             raise peer.Error("uncertain", "这条回复可能已经发出，请到飞书确认")
-        result = (docs.reply_result(token, cid, text, identity) if isinstance(docs, doc_web_comments.WebDocs)
-                  else {"reply": docs.reply(token, cid, text, identity)})
+        result = docs.reply_result(token, cid, text, identity)
         try:
             self.finish(key, result)
         except OSError:

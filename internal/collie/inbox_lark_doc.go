@@ -96,11 +96,8 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 		return
 	}
 	result := extproto.LarkDocResult{Status: "notifications_only"}
-	set := s.ext.setting(larkxID)
-	appID, _ := set.Config["doc_app_id"].(string)
 	detail := map[string]any{
 		"version": 1, "read_back": c.Doc != nil && s.ext.larkDocReadBack(),
-		"can_authorize": c.Doc != nil && c.Doc.Type == 8 && strings.TrimSpace(appID) != "" && s.ext.configSecrets(larkxID)["doc_app_secret"] != "",
 	}
 	if c.Doc != nil {
 		detail["url"], detail["type"] = larkDocURL(c.Doc.URL), c.Doc.Type
@@ -145,7 +142,6 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		Proof      string   `json:"proof"`
 		Excerpts   []string `json:"excerpts"`
 		SourceLink bool     `json:"source_link"`
-		Context    bool     `json:"context"`
 		extproto.LarkDocRequest
 	}
 	if !decode(w, r, &body) {
@@ -189,12 +185,6 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Source = *c.Doc
 		req.Source.FeedID = notice.FeedID
-	case "authorize":
-		if s.requestScheme(r) != "https" || !s.larkDocOAuthHost(r.Host) {
-			docError(w, http.StatusConflict, "请从 Collie 配置的 HTTPS 地址开始授权", "")
-			return
-		}
-		req.Text = (&url.URL{Scheme: "https", Host: r.Host, Path: larkDocAuthPath}).String()
 	case "prepare_reply":
 		if req.Comment == "" || req.Text == "" || larkCredentialType(req.Text) != "" {
 			docError(w, http.StatusBadRequest, "回复内容或目标无效", "")
@@ -221,9 +211,9 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		s.sendLarkDocHandoff(w, c, req, body.Excerpts, body.SourceLink)
 		return
 	case "draft":
-		s.inboxLarkDocDraft(w, r, c, req, body.Context)
+		s.inboxLarkDocDraft(w, r, c, req)
 		return
-	case "list", "comment", "replies", "context", "resolve", "reopen":
+	case "list", "comment", "replies", "resolve", "reopen":
 	default:
 		docError(w, http.StatusBadRequest, "无效的文档评论操作", "")
 		return
@@ -305,7 +295,7 @@ func (s *Server) clearLarkDocSearchOnRevocation(c InboxConv, code string) {
 		return
 	}
 	switch code {
-	case "oauth_required", "account_mismatch", "identity_unavailable":
+	case "account_mismatch":
 		s.ext.store.purgeLarkDocSearch(c.Doc.Account, false)
 	case "permission":
 		if _, err := s.ext.store.db.Exec(`DELETE FROM ext_msgs WHERE conv=? AND id LIKE 'doc-content:%'`, c.ID); err != nil {
@@ -380,18 +370,14 @@ func (s *Server) sendLarkDocHandoff(w http.ResponseWriter, c InboxConv, req extp
 	writeJSON(w, http.StatusOK, map[string]string{"entry": entry.ID, "trigger": trigger.ID, "href": "#/collie?entry=" + entry.ID})
 }
 
-func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c InboxConv, req extproto.LarkDocRequest, withContext bool) {
+func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c InboxConv, req extproto.LarkDocRequest) {
 	if req.Comment == "" {
 		docError(w, http.StatusBadRequest, "请选择一条文档评论", "")
 		return
 	}
-	action := "comment"
-	if withContext {
-		action = "context"
-	}
-	res, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: action, Comment: req.Comment})
+	res, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "comment", Comment: req.Comment})
 	if err != nil {
-		s.writeLarkDocFailure(w, action, err)
+		s.writeLarkDocFailure(w, "comment", err)
 		return
 	}
 	items := []string{}
@@ -403,7 +389,6 @@ func (s *Server) inboxLarkDocDraft(w http.ResponseWriter, r *http.Request, c Inb
 			items = append(items, reply.Author+"："+clip(reply.Text, 600))
 		}
 	}
-	items = append(items, res.Context...)
 	if len(items) == 0 {
 		docError(w, http.StatusBadRequest, "当前评论没有可用上下文", "")
 		return

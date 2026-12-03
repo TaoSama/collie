@@ -7,12 +7,9 @@
   };
   const reply = (id, author, text, hour, minute, extra = {}) =>
     ({ id, author, text, at: time(hour, minute).getTime() / 1000, ...extra });
-  const context = [
-    "首批灰度覆盖 10% 流量，观察 30 分钟后再扩大范围。",
-    "值班同学汇总最近的告警和请求成功率，再决定是否扩大范围。",
-  ];
+  const quote = "首批灰度覆盖 10% 流量，观察 30 分钟后再扩大范围。";
   const first = [
-    { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote: context[0], solved: false, next: "more-replies", replies: [
+    { id: "threshold", title: "自动回滚阈值", block: "demo_block_threshold", quote, solved: false, next: "more-replies", replies: [
       reply("root", "林青", "这里可以补一个自动回滚阈值吗？灰度期间谁来判断是否继续？", 10, 12, { at_me: true }),
       reply("reply-1", "演示成员", "值班同学来判断。判断口径见告警值班手册。", 10, 24, { parts: [
         { text: "值班同学来判断。判断口径见" },
@@ -63,7 +60,7 @@
   function detail(id) {
     const item = byID.get(id);
     if (!item) return;
-    const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_context: true, can_draft: true, account: "示例账号" };
+    const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_draft: true, account: "示例账号" };
     return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, url: item.url, read_back: true } });
   }
 
@@ -78,8 +75,6 @@
       case "replies":
         return { replies: thread?.next === input.cursor
           ? [reply("reply-2", "演示成员", "已经把判断口径补进值班清单。", 10, 26)] : [] };
-      case "context":
-        return { context };
       case "seen":
         inboxRead(input.id, input.notice);
         return { read: 1 };
@@ -110,7 +105,7 @@
         const prompt = [thread.quote && "引用：" + thread.quote,
           ...thread.replies.map((row) => row.author + "：" + row.text)].filter(Boolean);
         draft = { status: "done", draft: "我会补充自动回滚阈值。建议 5xx 错误率连续 5 分钟高于 1% 时停止扩量，由当班同学确认回滚。这个数值先作为建议，请再核对告警基线。" };
-        return { id: "demo-doc-draft", context: input.context ? [...prompt, ...context] : prompt };
+        return { id: "demo-doc-draft", context: prompt };
       }
       case "resolve":
       case "reopen":

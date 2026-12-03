@@ -1,0 +1,407 @@
+"""Feishu chat names, mentions, and incoming pushes."""
+import json
+import os
+import tempfile
+import threading
+import types
+import unittest
+
+from test_adapter import FakeClient, U, answer, at_rich, lark, protobuf_to_dict, richtext
+
+
+class Names(unittest.TestCase):
+    """A direct chat is named as in Feishu: the other person, or you （我）; never 还不知道对方是谁."""
+
+    def feishu(self, chatters):
+        f = lark.Feishu(U, "feishu", lambda d: None)
+        f.me, f.self_chat = "u_me", ""
+        f.client = FakeClient(answer("1"))
+        f.client.api = lambda name, data: {"chatters": chatters}
+        f.user_name = lambda uid, chat: {"u_me": "示例甲", "u_b": "乙"}.get(uid, "")
+        f.chat_info = lambda chat: {}
+        f.folded = lambda chat: None
+        return f
+
+    def msg(self, mid, sender, chat="d1"):
+        rt = protobuf_to_dict(richtext.build(U.L, "嗨"))
+        return {"msg_id": mid, "chat_id": chat, "from_id": sender, "msg_type": 4, "chat_type": 1, "content_data": {"richText": rt}}
+
+    def test_names(self):
+        f = self.feishu({"u_me": {"name": "示例甲"}, "u_b": {"localizedName": "乙"}})
+        m = f.normalize(self.msg("1", "u_me"))
+        self.assertEqual((m["chat"], m["chat_kind"]), ("乙", "dm"), "your own message: the other person from the members")
+        self.assertEqual(f.normalize(self.msg("2", "u_b", "d2"))["chat"], "乙", "theirs: the sender")
+        m = self.feishu({"u_me": {"name": "示例甲"}}).normalize(self.msg("3", "u_me", "d3"))
+        self.assertEqual((m["chat"], m["chat_kind"]), ("示例甲（我）", "self"), "only you in it: your chat with yourself")
+        m = self.feishu({}).normalize(self.msg("4", "u_me", "1000000000000123456"))
+        self.assertEqual(m["chat"], "私聊 123456", "nothing known: a short id, never 还不知道对方是谁")
+
+    def test_bot_chat_tagged(self):
+        """A direct chat with a bot or app (chatter type 2) is tagged bot, one with a person not."""
+        m = self.feishu({"u_me": {"name": "示例甲", "type": 1}, "u_b": {"name": "智能纪要助手", "type": 2}}).normalize(self.msg("5", "u_b", "d5"))
+        self.assertEqual((m["chat_kind"], m["chat_tags"]), ("dm", ["bot"]))
+        m = self.feishu({"u_me": {"name": "示例甲", "type": 1}, "u_b": {"name": "乙", "type": 1}}).normalize(self.msg("6", "u_b", "d6"))
+        self.assertEqual(m["chat_tags"], [])
+
+
+class Mentions(unittest.TestCase):
+    """@自己唤起 and 群话题各开对话."""
+
+    def feishu(self):
+        f = lark.Feishu(U, "feishu", lambda d: None)
+        f.me, f.self_chat = "u_me", "c_self"
+        f.user_name = lambda uid, chat: ""
+        f.chat_info = lambda chat: {"name": "群", "isRemind": True}
+        f.folded = lambda chat: False
+        return f
+
+    def msg(self, mid, sender, rich, chat_type=2, root="0"):
+        return {"msg_id": mid, "chat_id": "c_g", "from_id": sender, "msg_type": 4, "chat_type": chat_type,
+                "content_data": {"richText": rich}, "root_id": root}
+
+    def test_self_mention(self):
+        f = self.feishu()
+        self.assertEqual(richtext.at_users(U.L, at_rich("u_me", "我", " 总结一下")), {"u_me"})
+        m = f.normalize(self.msg("1", "u_me", at_rich("u_me", "我", " 总结一下")))
+        self.assertEqual((m.get("mention"), m["text"]), (True, "总结一下"), "the @ taken out")
+        m = f.normalize(self.msg("2", "u_a", at_rich("u_me", "我", " 看看")))
+        self.assertFalse(m.get("mention"), "someone else @-ing you is no request")
+        self.assertEqual(m["text"], "@我 看看")
+        m = f.normalize(self.msg("3", "u_me", at_rich("u_b", "乙", " 你看")))
+        self.assertFalse(m.get("mention"), "@-ing someone else")
+        f.self_mention = False
+        self.assertFalse(f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x"))).get("mention"))
+
+    def test_at_me(self):
+        f = self.feishu()
+        self.assertTrue(f.normalize(self.msg("1", "u_a", at_rich("u_me", "我", " 看看")))["at_me"])
+        self.assertTrue(f.normalize(self.msg("2", "u_a", at_rich("all", "所有人", " 开会")))["at_me"], "@所有人 too")
+        self.assertNotIn("at_me", f.normalize(self.msg("3", "u_a", at_rich("u_b", "乙", " 你看"))))
+        self.assertNotIn("at_me", f.normalize(self.msg("4", "u_me", at_rich("u_me", "我", " x"))), "your own @ is a request, not news")
+
+    def test_group_addressing_metadata(self):
+        f = self.feishu()
+        literal = protobuf_to_dict(richtext.build(U.L, "/ai @机器人"))
+        people = {"10": {"type": 1, "name": "甲"}, "20": {"type": 2, "name": "机器人"}}
+        f.client = types.SimpleNamespace(api=lambda method, params: {"chatters": people})
+        for index, (sender, rich, other, human) in enumerate([
+            ("u_me", literal, False, None),
+            ("u_me", at_rich("u_me", "我", " x"), False, None),
+            ("u_me", at_rich("u_bot", "机器人", " x"), True, None),
+            ("u_me", at_rich("all", "所有人", " x"), True, None),
+            ("10", literal, False, True),
+            ("20", literal, False, False),
+            ("30", literal, False, None),
+            ("u_me", None, None, None),
+        ], 10):
+            msg = f.normalize(self.msg(str(index), sender, rich))
+            self.assertIs(msg.get("other_mention"), other)
+            self.assertIs(msg.get("human_sender"), human)
+
+    def test_group_quick_reaction_waits_in_coexistence(self):
+        import time
+
+        f = self.feishu()
+        f.trigger, f.defer_group = "/ai", True
+        reacted = []
+        f.mark_working = lambda message, got: reacted.append(message)
+        rich = protobuf_to_dict(richtext.build(U.L, "/ai x"))
+        f._quick(dict(self.msg("1", "u_me", rich), create_time=int(time.time())), None)
+        f._quick(dict(self.msg("2", "u_me", rich, chat_type=1), create_time=int(time.time())), None)
+        self.assertEqual(reacted, ["2"])
+
+    def test_self_mention_marked_at_once(self):
+        import threading
+        import time
+
+        f = self.feishu()
+        f.client, f.trigger = FakeClient(answer("1")), "/ai"
+        asked, done = [], threading.Event()
+        f.client.api = lambda name, data: (asked.append(data["messageId"]), done.set())
+        f._deliver(dict(self.msg("9", "u_me", at_rich("u_me", "我", " 看下")), create_time=int(time.time())), lambda m: None)
+        self.assertTrue(done.wait(2))
+        self.assertEqual(asked, ["9"])
+
+    def test_topics_from_push_wire(self):
+        M = U.L.entities.Message
+        for label, chat_type, topic_group, fields, thread, root, tid in (
+            ("ordinary group", M.GROUP, False, {"threadId": "100"}, "100", None, None),
+            ("ordinary group quote", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "100"}, "100", None, None),
+            ("real topic follow-up", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "79", "position": -3,
+              "threadMessageType": M.THREAD_REPLY_MESSAGE}, "77", "77", "79"),
+            ("topic opened on a quote", M.GROUP, False,
+             {"rootId": "77", "parentId": "78", "threadId": "79",
+              "threadMessageType": M.THREAD_ROOT_MESSAGE}, "100", "100", "79"),
+            ("topic group follow-up without type", M.GROUP, True,
+             {"rootId": "77", "parentId": "78", "threadId": "79"}, "77", "77", "79"),
+            ("topic group follow-up with zero type and zero thread id", M.GROUP, True,
+             {"rootId": "77", "parentId": "78", "threadId": "0",
+              "threadMessageType": M.UNKNOWN_THREAD_MESSAGE}, "77", "77", "77"),
+            ("private quote", M.P2P, False, {"rootId": "77", "parentId": "78"}, None, None, None),
+        ):
+            with self.subTest(label=label):
+                f = self.feishu()
+                f.me = "12"
+                f.chat_info = lambda chat: {"chatMode": 3 if topic_group else 1}
+                f._remember("78", "", "被引用的内容")
+                push = U.L.messages.PushMessagesRequest()
+                content = U.L.entities.TextContent(text="/ai 你好").SerializeToString()
+                push.messages["100"].CopyFrom(M(id="100", chatId="31", chatType=chat_type,
+                                                 fromId="12", type=M.TEXT, content=content, **fields))
+                payload = push.SerializeToString()
+                if label == "ordinary group":
+                    payload = U.P.PushMessagesRequest.FromString(payload).SerializeToString()
+                decoded, = f._pushes._messages(payload)
+                msg = f.normalize(decoded)
+                self.assertEqual(msg["text"], "/ai 你好")
+                self.assertEqual((msg.get("thread"), msg.get("root_id"), msg.get("thread_id")), (thread, root, tid))
+                self.assertEqual(msg.get("quote"), "被引用的内容" if fields.get("parentId") else None)
+                if fields.get("position") == -3:
+                    (cached_raw, cached), = f.history.topic_replies["31"]
+                    self.assertEqual((cached_raw["position"], cached["root_id"]), (-3, "77"))
+                if thread:
+                    f.client = FakeClient(answer("101"))
+                    f.client.thread = topic_group
+                    f.post("31", "答复", reply_to=msg["id"])
+                    req = U.L.messages.PutMessageRequest.FromString(f.client.sent[-1].payload)
+                    self.assertEqual((req.rootId, req.parentId, req.isReplyInThread),
+                                     (root or thread, root or thread, not topic_group))
+
+    def test_group_topics_can_share_one_conversation(self):
+        f = self.feishu()
+        f.group_topics = False
+        rich = protobuf_to_dict(richtext.build(U.L, "/ai 你好"))
+        self.assertNotIn("thread", f.normalize(self.msg("4", "u_me", rich)))
+
+
+class Pushes(unittest.TestCase):
+    def feishu(self):
+        f = lark.Feishu(U, "feishu", lambda d: None)
+        f.me = "u_me"
+        f.client = types.SimpleNamespace(auth=types.SimpleNamespace(user_id="1001"))
+        f.user_name = lambda uid, chat: {"u_a": "甲"}.get(uid, "")
+        return f
+
+    @staticmethod
+    def feed(status=1):
+        req = U.L.docs.PushDocFeedRequest(status=status)
+        req.docFeed.id, req.docFeed.title, req.docFeed.url = "1002", "示例周报", "https://docs.example.test/docx/sample"
+        req.docFeed.type, req.docFeed.token = 8, "example_docx"
+        req.docFeed.unreadMessageIds.append(7000000000000000012)
+        dm = req.docMessages["7000000000000000012"]
+        dm.id, dm.type, dm.fromId, dm.createTime = "7000000000000000012", 2, "u_a", 1764000000
+        dm.richText.CopyFrom(richtext.build(U.L, "这里数字不对 `42`"))
+        req.docMessages["7000000000000000011"].CopyFrom(U.L.entities.DocMessage(id="7000000000000000011", type=4, fromId="u_a"))  # solved: not news
+        return req.SerializeToString()
+
+    def test_doc_comment(self):
+        f = self.feishu()
+        out = []
+
+        f._deliver_doc_comments(self.feed(), out.append)
+        self.assertEqual(len(out), 1)
+        m = out[0]
+        self.assertEqual((m["id"], m["chat"], m["chat_kind"], m["sender_name"], m["owner"]),
+                         ("doc:7000000000000000012", "示例周报", "doc", "甲", False))
+        self.assertTrue(m["chat_id"].startswith("doc:v1:"))
+        self.assertTrue(m["doc"]["notice"]["unread"])
+        self.assertEqual(m["text"], "这里数字不对 `42`")
+        f._deliver_doc_comments(self.feed(status=2), out.append)
+        self.feishu()._deliver_doc_comments(self.feed(status=3), out.append)
+        self.assertEqual(len(out), 2, "updates can reconcile read state, deleted feeds are ignored")
+        with self.assertRaises(lark.NotSent):
+            f.client = FakeClient(answer("1"))
+            f.post("doc:f1", "收到")
+
+    def test_doc_comment_survives_hub_unavailable(self):
+        from main import Extension
+        from peer import Error
+
+        f = self.feishu()
+        ext = Extension()
+        ext.data = tempfile.mkdtemp()
+        attempts, offline = [], [True]
+
+        def call(method, params):
+            self.assertEqual(method, "channel.receive")
+            attempts.append(params["message"]["id"])
+            if offline[0]:
+                raise Error("hub_unavailable", "offline")
+
+        ext.peer = types.SimpleNamespace(call=call, closed=threading.Event())
+
+        def listen(on_message, on_link, stop):
+            f._pushes._push(14004, self.feed(), None, on_message)
+            self.assertIn("feishu:1001:doc:7000000000000000012", ext.pending)
+            # Replayed feed update while offline does not double-queue.
+            f._pushes._push(14004, self.feed(status=2), None, on_message)
+            offline[0] = False
+            self.assertTrue(ext._flush_pending())
+
+        ext.backend = types.SimpleNamespace(listen=listen)
+        ext._listen(threading.Event())
+        self.assertEqual(attempts, ["doc:7000000000000000012", "doc:7000000000000000012"], "queued once, replayed on flush")
+        self.assertEqual(ext.pending, {})
+
+    def test_messages_queued_to_disk_and_flushed_on_hub_recovery(self):
+        from main import Extension
+        from peer import Error
+
+        for code in ("hub_unavailable", "timeout"):
+            with self.subTest(code=code):
+                data = tempfile.mkdtemp()
+                ext = Extension()
+                ext.data = data
+                offline = [True]
+                delivered = []
+
+                def call(method, params):
+                    self.assertEqual(method, "channel.receive")
+                    if offline[0]:
+                        raise Error(code, "offline")
+                    delivered.append(params["message"])
+
+                ext.peer = types.SimpleNamespace(call=call, closed=threading.Event())
+                m1 = {"id": "m1", "chat_id": "c1", "chat_kind": "group", "text": "hello"}
+                m2 = {"id": "m2", "chat_id": "c_self", "chat_kind": "self", "owner": True, "text": "/ai 查一下"}
+                m1_upd = {"id": "m1", "chat_id": "c1", "chat_kind": "group", "text": "hello updated"}
+
+                self.assertTrue(ext._received(m1))
+                self.assertTrue(ext._received(m2))
+                self.assertTrue(ext._received(m1_upd))  # same id deduplicated in pending
+                with open(os.path.join(data, "pending.json")) as fp:
+                    disk = json.load(fp)
+                self.assertEqual(list(disk.keys()), ["m1", "m2"])
+                self.assertEqual(disk["m1"]["message"]["text"], "hello updated")
+
+                # Simulate an extension restart loading pending.json from disk.
+                ext2 = Extension()
+                ext2.data = data
+                ext2.peer = types.SimpleNamespace(call=call, closed=threading.Event())
+                ext2.pending = ext2._read_pending()
+                self.assertEqual(list(ext2.pending.keys()), ["m1", "m2"])
+
+                offline[0] = False
+                self.assertTrue(ext2._flush_pending())
+                self.assertEqual([m["id"] for m in delivered], ["m1", "m2"])
+                self.assertEqual(delivered[0]["text"], "hello updated")
+                self.assertEqual(delivered[1]["text"], "/ai 查一下")
+                with open(os.path.join(data, "pending.json")) as fp:
+                    self.assertEqual(json.load(fp), {})
+
+    def test_pending_repush_preserves_initial_delivery(self):
+        """A re-push marked updated=True while the initial message is queued must not turn it into an update-only drop."""
+        from main import Extension
+        from peer import Error
+
+        data = tempfile.mkdtemp()
+        ext = Extension()
+        ext.data = data
+        offline = [True]
+        delivered = []
+
+        def call(method, params):
+            if offline[0]:
+                raise Error("hub_unavailable", "offline")
+            delivered.append(params["message"])
+
+        ext.peer = types.SimpleNamespace(call=call, closed=threading.Event())
+        m1 = {"id": "m1", "chat_id": "c1", "chat_kind": "group", "text": "first"}
+        m1_repush = {"id": "m1", "chat_id": "c1", "chat_kind": "group", "text": "first edited", "updated": True}
+        m2_upd = {"id": "m2", "chat_id": "c1", "chat_kind": "group", "text": "card updated", "updated": True}
+
+        self.assertTrue(ext._received(m1))
+        self.assertTrue(ext._received(m1_repush))
+        self.assertTrue(ext._received(m2_upd))
+
+        offline[0] = False
+        self.assertTrue(ext._flush_pending())
+        self.assertEqual([m["id"] for m in delivered], ["m1", "m2"])
+        self.assertEqual(delivered[0]["text"], "first edited")
+        self.assertFalse(delivered[0].get("updated"), "initial queued message stays non-updated after re-push")
+        self.assertTrue(delivered[1].get("updated"), "a message that first arrived as an update stays updated")
+
+    def test_pending_writes_stay_monotonic_and_report_oserror(self):
+        """Interleaved pending writes never persist an older snapshot, and a write failure returns False."""
+        from main import Extension
+        from peer import Error
+
+        data = tempfile.mkdtemp()
+        ext = Extension()
+        ext.data = data
+        ext.peer = types.SimpleNamespace(
+            call=lambda method, params: (_ for _ in ()).throw(Error("hub_unavailable", "offline")),
+            closed=threading.Event(),
+        )
+
+        # Hold write_mu while thread 1 queues m1 and thread 2 queues m2, so both wait to write.
+        entered = threading.Event()
+        with ext.write_mu:
+            t1 = threading.Thread(target=ext._received, args=({"id": "m1", "chat_id": "c1", "text": "one"},))
+            t1.start()
+            while "m1" not in ext.pending:
+                entered.wait(0.005)
+            t2 = threading.Thread(target=ext._received, args=({"id": "m2", "chat_id": "c1", "text": "two"},))
+            t2.start()
+            while "m2" not in ext.pending:
+                entered.wait(0.005)
+        t1.join(5)
+        t2.join(5)
+        with open(os.path.join(data, "pending.json")) as fp:
+            self.assertEqual(set(json.load(fp).keys()), {"m1", "m2"})
+
+        # A write failure must return False from _received so callers know persistence did not succeed.
+        def fail_write(path, payload):
+            raise OSError("disk full")
+
+        ext._write_json_locked = fail_write
+        self.assertFalse(ext._received({"id": "m3", "chat_id": "c1", "text": "three"}))
+
+    def test_doc_comment_replay_while_handoff_is_pending(self):
+        f = self.feishu()
+        started, release = threading.Event(), threading.Event()
+        attempts = []
+
+        def blocked(m):
+            attempts.append(m["id"])
+            started.set()
+            release.wait(2)
+
+        thread = threading.Thread(target=f._deliver_doc_comments, args=(self.feed(), blocked))
+        thread.start()
+        try:
+            self.assertTrue(started.wait(2))
+            f._deliver_doc_comments(self.feed(status=2), lambda m: attempts.append(m["id"]))
+        finally:
+            release.set()
+            thread.join()
+        self.assertEqual(attempts, ["doc:7000000000000000012"])
+
+    def test_frames(self):
+        import gzip
+
+        stream = self.feishu()._pushes
+        pkt = U.P.Packet(sid="s1", cmd=14004, payload=self.feed()).SerializeToString()
+        for frame in (U.P.Frame(payload=pkt), U.P.Frame(payloadEncoding="gzip", payload=gzip.compress(pkt))):
+            p = stream._packet(frame.SerializeToString())
+            self.assertEqual((p.sid, p.cmd), ("s1", 14004))
+        self.assertIsNone(stream._packet(U.P.Frame(payloadEncoding="json", payload=b"{}").SerializeToString()))
+
+    def test_sid_pull(self):
+        f = self.feishu()
+
+        class Pull:
+            asked = None
+            auth = types.SimpleNamespace(user_id="1001")
+
+            def api(self, name, data):
+                Pull.asked = (name, data)
+                return {"packets": {"s1": {"cmd": 14004, "payload": Pushes.feed()}}}
+
+        f.client = Pull()
+        got = []
+        f._pushes._push(6000, b"", U.L.improto.Packet(sid="s1", compactedSids=[7, 8]), got.append)
+        self.assertEqual(Pull.asked, ("improto.PullPacketsBySidsRequest", {"sids": ["s1", "7", "8"]}))
+        self.assertEqual([m["id"] for m in got], ["doc:7000000000000000012"])

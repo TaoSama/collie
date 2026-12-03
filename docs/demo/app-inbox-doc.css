@@ -2,7 +2,7 @@
 .doc-card .conv-head .btn { flex: none; margin-inline-start: auto; gap: 6px; }
 .doc-card .conv-head .conv-title-name { white-space: normal; overflow-wrap: anywhere; }
 .doc-source-title { color: inherit; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
-.doc-card .conv-head a.btn, .doc-auth a.btn { text-decoration: none; }
+.doc-card .conv-head a.btn { text-decoration: none; }
 .doc-card .conv-head .btn svg { width: 14px; height: 14px; }
 .doc-threadbar { display: flex; align-items: start; min-width: 0; border-bottom: var(--bw) solid var(--line); }
 .doc-threads { display: flex; gap: 7px; flex: 1; min-width: 0; overflow-x: auto; padding: 10px 16px; }
@@ -14,8 +14,6 @@
 .doc-card select.doc-thread-filter { inline-size: auto; max-inline-size: 6rem; margin: 10px 14px 0 0; flex: none; font-size: var(--fs-small); }
 .doc-notices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: 6px; }
 .doc-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.doc-auth { margin-bottom: 14px; border: var(--bw) solid var(--line); border-inline-start: 3px solid var(--attn); border-radius: calc(8px * var(--round)); background: var(--bg-2); padding: 10px 13px; }
-.doc-auth p { margin: 4px 0 9px; color: var(--t-secondary); }
 .doc-scroll { flex: 1; min-height: 0; overflow: auto; padding: 18px clamp(14px, 3vw, 34px); }
 .doc-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; margin-bottom: 12px; }
 .doc-title h2 { font-size: calc(var(--fs-lead) + 1px); margin: 0; overflow-wrap: anywhere; }
@@ -28,8 +26,6 @@
 .doc-quote a, .doc-inline-link { color: var(--info); text-decoration: underline; text-underline-offset: 3px; }
 .doc-quote blockquote { margin: 6px 0 0; font-size: var(--fs-body); line-height: 1.5; overflow-wrap: anywhere; white-space: pre-wrap; }
 .doc-quote .btn { margin-top: 8px; }
-.doc-excerpts { margin-top: 8px; padding-top: 8px; border-top: var(--bw) solid var(--line); color: var(--t-secondary); }
-.doc-excerpts p { margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .doc-messages { list-style: none; padding: 0; margin: 15px 0 0; }
 .doc-message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; padding: 0 0 10px; }
 .doc-reply { margin-left: 14px; border-left: var(--bw) solid var(--line); padding-left: 18px; }

@@ -1,4 +1,4 @@
-"""Document protocol and OAuth contract tests with fictional inputs and no network."""
+"""Document protocol and action tests with fictional inputs and no network."""
 import copy
 import json
 import pathlib
@@ -15,7 +15,6 @@ import doc_comments
 import doc_feed
 import doc_inbox
 import doc_web_payload
-import lark
 import main
 import peer
 from test_adapter import U
@@ -35,7 +34,6 @@ class MockFeed:
         self.uncertain = False
         self.client = types.SimpleNamespace(api=self.api, _gateway_post=self.gateway_post)
         self.U = U
-        self.web_email = "member@example.test"
         self.gateway_failure = None
         self.doc_feed = doc_feed.DocFeed(self)
 
@@ -44,9 +42,6 @@ class MockFeed:
 
     def personal_account(self):
         return ACCOUNT
-
-    def document_identity_email(self, client):
-        return self.web_email if client is self.client else ""
 
     def gateway_post(self, packet):
         from google.protobuf.json_format import MessageToDict
@@ -234,18 +229,18 @@ class DocumentFeedTest(unittest.TestCase):
 
 class MockDocs:
     def __init__(self):
-        self.identity = {"name": "示例账号", "can_reply": True, "can_resolve": True, "can_context": True}
+        self.identity = {"name": "示例账号", "can_reply": True, "can_resolve": True}
         self.calls = []
         self.uncertain = False
 
     def comment(self, token, cid, identity):
         return {"id": cid, "solved": False, "whole": False}
 
-    def reply(self, token, cid, text, identity):
+    def reply_result(self, token, cid, text, identity):
         self.calls.append((token, cid, text))
         if self.uncertain:
             raise peer.Error("uncertain", "未确认回复")
-        return {"id": "example_reply", "text": text}
+        return {"reply": {"id": "example_reply", "text": text}}
 
 
 class DocumentActionTest(unittest.TestCase):
@@ -281,66 +276,6 @@ class DocumentActionTest(unittest.TestCase):
         with self.assertRaisesRegex(peer.Error, "账号已变更"):
             self.inbox.action(self.backend, {"action": "read", "source": {**SOURCE, "account": "feishu:1009"}, "notice": MID})
         self.assertFalse(self.backend.calls)
-
-    def test_oauth_state_is_one_time_and_account_bound(self):
-        configured = doc_inbox.DocumentInbox(self.ext, {"doc_app_id": "example_app", "doc_app_secret": "fake_app_secret"})
-        oauth = configured.oauth
-        redirect = "https://collie.example.test/api/inbox/lark-doc-auth"
-        auth = oauth.authorize(ACCOUNT, SOURCE, redirect)
-        from urllib.parse import parse_qs, urlsplit
-        query = parse_qs(urlsplit(auth["url"]).query)
-        self.assertEqual(query["redirect_uri"], [redirect])
-        scopes = query["scope"][0].split()
-        self.assertIn("contact:user.employee:readonly", scopes)
-        self.assertNotIn("contact:user.enterprise_email:readonly", scopes)
-        state = query["state"][0]
-        profile = {"user_id": "example_employee", "open_id": "example_open", "enterprise_email": "MEMBER@example.test"}
-        with patch.object(oauth, "_exchange", return_value={"access_token": "offline_fixture", "expires_in": 3600}), patch.object(
-                doc_comments.OpenDocs, "profile", return_value=profile):
-            self.assertEqual(oauth.finish(self.backend, state, "example_code")["chat"], doc_feed.document_chat(SOURCE))
-            self.assertEqual(oauth.use(ACCOUNT)[:2], ("offline_fixture", "example_open"))
-            self.assertEqual(oauth.use("feishu:1009")[0], "")
-            with self.assertRaisesRegex(peer.Error, "过期"):
-                oauth.finish(self.backend, state, "example_code")
-            for wrong in ("other@example.test", ""):
-                self.backend.web_email = wrong
-                state = parse_qs(urlsplit(oauth.authorize(ACCOUNT, SOURCE, redirect)["url"]).query)["state"][0]
-                with self.assertRaises(peer.Error):
-                    oauth.finish(self.backend, state, "example_code")
-
-            self.backend.web_email = "member@example.test"
-            state = parse_qs(urlsplit(oauth.authorize(ACCOUNT, SOURCE, redirect)["url"]).query)["state"][0]
-            def logout_during_exchange(**kwargs):
-                self.assertTrue(oauth.mu.acquire(blocking=False))
-                oauth.mu.release()
-                oauth.clear()
-                return {"access_token": "late_fixture", "expires_in": 3600}
-            with patch.object(oauth, "_exchange", side_effect=logout_during_exchange), self.assertRaisesRegex(peer.Error, "已变更"):
-                oauth.finish(self.backend, state, "example_code")
-            self.assertEqual(oauth.use(ACCOUNT)[0], "")
-
-
-class WebIdentityTest(unittest.TestCase):
-    def test_enterprise_email_from_binary_chatter_response(self):
-        uid = 7000000000000000020
-        auth = types.SimpleNamespace(user_id=str(uid))
-        client = types.SimpleNamespace(auth=auth)
-        backend = lark.Feishu(U, "feishu", lambda credentials: None)
-        backend.client, backend.self_chat = client, "1002"
-        reply = U.L.chats.PullChatChattersByIDsResponse()
-        reply.chatters[uid].id = str(uid)
-        reply.chatters[uid].enterpriseEmail = "member@example.test"
-
-        def post(packet):
-            self.assertEqual(packet.cmd, 5023)
-            request = U.L.chats.PullChatChattersByIDsRequest.FromString(packet.payload)
-            self.assertEqual(list(request.chatterIds), [uid])
-            return U.P.Packet(payload=reply.SerializeToString()).SerializeToString()
-
-        client._gateway_post = post
-        self.assertEqual(backend.document_identity_email(client), "member@example.test")
-        reply.chatters[uid].id = "1009"
-        self.assertEqual(backend.document_identity_email(client), "")
 
 
 class WebDocsContractTest(unittest.TestCase):
@@ -383,84 +318,10 @@ class WebDocsContractTest(unittest.TestCase):
         })
 
 
-class OpenDocsTest(unittest.TestCase):
-    def test_comment_keeps_links_and_uses_the_outer_reply_cursor(self):
-        link = "https://docs.example.test/wiki/reference?view=full"
-        second_link = "http://example.test/docx/reference"
-        identity = {"ids": {"reader"}, "name": "示例账号"}
-
-        def reply(reply_id, at, elements):
-            return {"reply_id": reply_id, "create_time": at, "content": {"elements": elements}}
-
-        item = {"comment_id": "thread", "has_more": True, "page_token": "reply-page",
-                "reply_list": {"replies": [
-                    reply("second", 20, [{"type": "text_run", "text_run": {"text": "收到"}}]),
-                    reply("root", 10, [
-                        {"type": "text_run", "text_run": {"text": "参见\n"}},
-                        {"type": "docs_link", "docs_link": {"url": link, "title": "参考文档"}},
-                        {"type": "text_run", "text_run": {"text": " 或 "}},
-                        {"type": "docs_link", "docs_link": {"url": second_link}},
-                        {"type": "docs_link", "docs_link": {"url": "javascript:alert(1)", "text": "失效链接"}},
-                        {"type": "person", "person": {"user_id": "reader", "name": "读者"}},
-                    ]),
-                ]}}
-        thread = doc_comments._comment(item, TOKEN, identity)
-        self.assertEqual(thread["next"], "reply-page")
-        self.assertEqual([row["id"] for row in thread["replies"]], ["root", "second"])
-        root = thread["replies"][0]
-        self.assertTrue(root["at_me"])
-        self.assertEqual(root["text"], f"参见\n参考文档 或 {second_link}失效链接@读者")
-        self.assertEqual(root["parts"], [{"text": "参见\n"}, {"text": "参考文档", "url": link},
-                                        {"text": " 或 "}, {"text": second_link, "url": second_link},
-                                        {"text": "失效链接"}, {"text": "@读者"}])
-
+class DocumentURLTest(unittest.TestCase):
     def test_document_links_reject_raw_whitespace_and_controls(self):
         for char in (" ", "\t", "\n", "\x00", "\x7f", "\x9f", "\u00a0", "\ufeff"):
             with self.subTest(char=repr(char)):
                 self.assertEqual(doc_comments._web_url(f"https://example.test/raw{char}path"), "")
         encoded = "https://example.test/encoded%20space"
         self.assertEqual(doc_comments._web_url(encoded), encoded)
-
-    def test_missing_user_token_reports_oauth_required_before_any_request(self):
-        def unexpected_request(*args, **kwargs):
-            self.fail("no request should be issued without a user token")
-
-        docs = doc_comments.OpenDocs("feishu", "", unexpected_request)
-        with self.assertRaises(peer.Error) as error:
-            docs.identity("", set())
-        self.assertEqual(error.exception.code, "oauth_required")
-
-    def test_uses_user_scope_and_only_the_verified_anchor_and_neighbors(self):
-        requests = []
-        path = f"/open-apis/docx/v1/documents/{TOKEN}/blocks/"
-        blocks = {
-            "anchor": {"block_id": "anchor", "parent_id": "parent", "text": {"elements": [{"text_run": {"content": "原文"}}, {"mention_user": {"user_id": "example_open"}}]}},
-            "sibling": {"block_id": "sibling", "parent_id": "parent", "text": {"elements": [{"text_run": {"content": "相邻段落"}}]}},
-            "parent": {"block_id": "parent", "children": ["before", "anchor", "sibling", "skip"]},
-        }
-
-        def request(method, url, **kw):
-            self.assertEqual(kw["headers"], {"Authorization": "Bearer offline_fixture"})
-            self.assertFalse(kw["allow_redirects"])
-            requests.append((method, url))
-            tail = url.split("/open-apis")[1]
-            data = {}
-            if tail == "/authen/v1/user_info":
-                data = {"user_id": "example_employee", "name": "示例账号", "open_id": "example_open"}
-            elif tail.endswith("/batch_query"):
-                data = {"items": [{"comment_id": "example_comment", "quote": "引用原文", "relation": {
-                    "relation": json.dumps({"positionInfo": {"blockID": "anchor", "documentID": TOKEN}})}}]}
-            elif path in url:
-                data = {"block": blocks.get(url.rsplit("/", 1)[1], {})}
-            return types.SimpleNamespace(status_code=200, json=lambda: {"code": 0, "data": data})
-
-        docs = doc_comments.OpenDocs("feishu", "offline_fixture", request)
-        identity = docs.identity("example_open", {doc_comments.SCOPE_DOCX})
-        with self.assertRaisesRegex(peer.Error, "不一致"):
-            docs.identity("other_open", set())
-        self.assertTrue(identity["can_context"])
-        self.assertFalse(identity["can_reply"])
-        thread = docs.comment(TOKEN, "example_comment", identity)
-        self.assertEqual(thread["quote"], "引用原文")
-        self.assertEqual(docs.context(TOKEN, thread), ["原文@成员", "相邻段落"])
-        self.assertFalse(any(url.endswith("/skip") for _, url in requests))

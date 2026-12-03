@@ -279,15 +279,13 @@ class InboxRoutingTest(unittest.TestCase):
         ext = SimpleNamespace(region="feishu", account="示例账号", data=data.name)
         self.inbox = doc_inbox.DocumentInbox(ext, {})
         self.inbox.drafts = Mock()
-        self.inbox.oauth = Mock(configured=False)
         self.request = {"action": "list", "source": SOURCE}
 
-    def test_scan_session_first(self):
+    def test_lists_comments_with_scan_session(self):
         with patch("requests.request", side_effect=[response({"code": 0, "data": DOC}),
                                                     broadcast(row("root")), response({"code": 0, "data": {}})]):
             result = self.inbox.action(self.backend, self.request)
         self.assertEqual(result["comments"][0]["id"], "thread")
-        self.inbox.oauth.use.assert_not_called()
 
     def test_broadcast_cookie_is_reused_only_for_the_current_client_and_host(self):
         source = {**SOURCE, "url": "https://team.feishu.cn/sheets/example"}
@@ -319,25 +317,8 @@ class InboxRoutingTest(unittest.TestCase):
         self.assertEqual(err.exception.code, "permission")
         self.assertIs(self.backend.client, client)
         self.assertEqual(self.backend.personal_account(), SOURCE["account"])
-        self.inbox.oauth.use.assert_not_called()
 
-    def test_oauth_fallback_requires_config_and_valid_url(self):
-        self.inbox.oauth.configured = True
-        self.inbox.oauth.use.return_value = ("fixture", "subject", {"example"})
-        with patch("requests.request", return_value=response(status=503)), patch("doc_comments.OpenDocs") as open_docs:
-            open_docs.return_value.identity.return_value = {"name": "示例", "can_reply": True,
-                                                           "can_resolve": True, "can_context": False}
-            open_docs.return_value.list.return_value = {"comments": []}
-            self.assertEqual(self.inbox.action(self.backend, self.request)["comments"], [])
-        self.inbox.oauth.use.assert_called_once_with(SOURCE["account"])
-        self.inbox.oauth.use.reset_mock()
-        with patch("requests.request", return_value=response(status=503)), self.assertRaises(peer.Error):
-            self.inbox.action(self.backend, {"action": "list", "source": {**SOURCE, "url": "https://other.test/docx/id"}})
-        self.inbox.oauth.use.assert_not_called()
-
-
-    def test_no_oauth_fallback_after_uncertain_write(self):
-        self.inbox.oauth.configured = True
+    def test_uncertain_write_is_attempted_once(self):
         self.inbox.claim = Mock(return_value=(True, None))
         self.backend.client.auth = legacy(csrf_token="fixture_csrf")
         request = {"action": "reply", "source": {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet"},
@@ -347,4 +328,3 @@ class InboxRoutingTest(unittest.TestCase):
                 self.inbox.action(self.backend, request)
         self.assertEqual(error.exception.code, "uncertain")
         self.assertEqual(req.call_count, 2)
-        self.inbox.oauth.use.assert_not_called()

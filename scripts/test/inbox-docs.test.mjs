@@ -122,7 +122,7 @@ test("document redraws release the previous observer and scroll handler and moun
   assert.equal(liveObservers.size, 0);
 });
 
-test("document discussions render safe links, reply counts and authorization controls", () => {
+test("document discussions render safe links, reply counts and unavailable notices", () => {
   const escape = (value) => String(value ?? "").replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const window = { collieMarkdown: { esc: escape }, collieIcons: { svg: () => "" } };
@@ -134,9 +134,8 @@ test("document discussions render safe links, reply counts and authorization con
     { id: "notice-1", text: "第一条评论摘要", doc_notice: { id: "notice-1", kind: "comment" } },
     { id: "notice-2", text: "后续回复摘要", doc_notice: { id: "notice-2", kind: "reply" } },
   ];
-  const authorized = { status: "ok", can_reply: true, comments: [{
+  const comments = { status: "ok", can_reply: true, comments: [{
     id: "thread", quote: "批注原文", block: "example_block", next: "page",
-    context: ["前一段原文"],
     replies: [
       { id: "root", author: "示例作者", text: "请查阅说明", parts: [
         { text: "请查阅\n" }, { text: "<说明>", url: "http://example.test/docx/reference" },
@@ -147,7 +146,7 @@ test("document discussions render safe links, reply counts and authorization con
       { id: "second", text: "已补充", at_me: true },
     ],
   }, { id: "whole", whole: true, title: "另一条讨论", replies: [] }] };
-  const html = render({ conv, msgs, doc: { url, result: authorized } });
+  const html = render({ conv, msgs, doc: { url, result: comments } });
   assert.match(html, /示例文档 &lt;草稿&gt;/);
   assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
   assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full&amp;preview_comment_id=thread#example_block"/);
@@ -155,22 +154,20 @@ test("document discussions render safe links, reply counts and authorization con
   assert.match(html, /请查阅\n/);
   assert.doesNotMatch(html, /href="(?:javascript:|\/\/|https:\/\/example.test\/raw)/);
   assert.match(html, /href="https:\/\/example.test\/encoded%20space"/);
-  for (const text of ["批注原文", "前一段原文", "1+ 条回复", "另一条讨论", "加载更多回复", "@你", "已补充"]) {
+  for (const text of ["批注原文", "1+ 条回复", "另一条讨论", "加载更多回复", "@你", "已补充"]) {
     assert.ok(html.includes(text), text);
   }
-  const result = { status: "oauth_required" };
+  const result = { status: "web_unavailable" };
   const setup = render({ conv, msgs, doc: { url, result } });
   assert.match(setup, /暂时无法读取完整评论/);
-  assert.doesNotMatch(setup, /授权|data-doc-action="authorize"|#\/auto\/hooks/);
+  assert.doesNotMatch(setup, /授权|#\/auto\/hooks/);
   assert.match(setup, /第一条评论摘要/);
   assert.match(setup, /后续回复摘要/);
   assert.match(setup, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
-  assert.doesNotMatch(setup, /#example_block|前一段原文/);
-  const connect = render({ conv, msgs, doc: { url, result, can_authorize: true } });
-  assert.match(connect, /data-doc-action="authorize"/);
+  assert.doesNotMatch(setup, /#example_block/);
 });
 
-test("AI draft input stays in the draft and nearby paragraphs come from the context action", async () => {
+test("AI drafts display the comment excerpts used for drafting", async () => {
   const handlers = new Map();
   const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
   const document = {
@@ -180,16 +177,15 @@ test("AI draft input stays in the draft and nearby paragraphs come from the cont
   loadDocs({ window, document, URL, CSS: { escape: String } });
   const docs = window.collieInboxDocs;
   const detail = { conv: { id: "doc:example", name: "示例文档" }, doc: { result: {
-    status: "ok", can_context: true, can_draft: true, comments: [{ id: "thread", block: "block", quote: "批注示例", replies: [] }],
+    status: "ok", can_draft: true, comments: [{ id: "thread", block: "block", quote: "批注示例", replies: [] }],
   } } };
   const actions = [];
   docs.bind(async (url, options) => {
     if (url === "/api/inbox/draft?id=draft") return { status: "done", draft: "回复草稿示例" };
     const action = options.body.action;
     actions.push(action);
-    if (action === "draft") return { id: "draft", context: ["引用：批注示例", "示例作者：评论内容"] };
-    assert.equal(action, "context");
-    return { context: ["旁边的文档段落"] };
+    assert.equal(action, "draft");
+    return { id: "draft", context: ["引用：批注示例", "示例作者：评论内容"] };
   });
   const click = (dataset) => {
     const button = { dataset, closest: () => ({ dataset: { docCard: detail.conv.id } }) };
@@ -202,13 +198,7 @@ test("AI draft input stays in the draft and nearby paragraphs come from the cont
   await new Promise(setImmediate);
   const drafted = docs.render(detail);
   assert.match(drafted, /<details class="doc-context">[^]*示例作者：评论内容[^]*<\/details>/);
-  assert.match(drafted, /data-doc-action="context"/);
-  assert.doesNotMatch(drafted, /class="doc-excerpts"/);
-
-  await click({ docAction: "context" });
-  const withExcerpt = docs.render(detail);
-  assert.match(withExcerpt, /<div class="doc-excerpts"><b>附近段落<\/b><p>旁边的文档段落<\/p><\/div>/);
-  assert.deepEqual(actions, ["draft", "context"]);
+  assert.deepEqual(actions, ["draft"]);
 });
 
 function documentFixture() {
@@ -379,32 +369,14 @@ test("whole-comment reply input follows the current action capabilities", () => 
   assert.equal(preview.disabled, true);
 });
 
-test("optional authorization is visible when needed and stays separate from account switches", async () => {
-  const handlers = new Map();
+test("a switched scan account displays a prompt to reopen the document", () => {
   const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
-  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
-  loadDocs({ window, document, URL, CSS: { escape: String } });
-  const docs = window.collieInboxDocs, authorize = /data-doc-action="authorize"/;
-  const conv = { id: "doc:optional-auth", name: "示例文档" };
-  const result = { status: "ok", can_reply: true, can_resolve: true, can_context: true,
-    comments: [{ id: "thread", block: "block", replies: [] }] };
-  const detail = { conv, doc: { result, can_authorize: true } };
-  for (const capability of ["can_reply", "can_resolve", "can_context"]) {
-    assert.match(docs.render({ conv, doc: { can_authorize: true, result: { ...result, [capability]: false } } }), authorize);
-  }
-  assert.doesNotMatch(docs.render(detail), authorize);
-  let errorCode = "oauth_required";
-  docs.bind(async () => { throw Object.assign(new Error("操作凭据不可用"), { code: errorCode }); });
-  const button = { dataset: { docAction: "context" }, closest: () => ({ dataset: { docCard: conv.id } }) };
-  const click = () => handlers.get("click")({ target: { closest: () => button } });
-  await click();
-  assert.match(docs.render(detail), authorize);
-  errorCode = "account_mismatch";
-  await click();
-  assert.doesNotMatch(docs.render(detail), authorize);
-  const switched = docs.render({ conv: { ...conv, id: "doc:switched" }, doc: { can_authorize: true, result: { status: "account_mismatch" } } });
-  assert.match(switched, /扫码账号已变更/);
-  assert.doesNotMatch(switched, authorize);
+  loadDocs({ window, URL });
+  const html = window.collieInboxDocs.render({
+    conv: { id: "doc:switched", name: "示例文档" },
+    doc: { result: { status: "account_mismatch" } },
+  });
+  assert.match(html, /扫码账号已变更，请重新打开文档/);
 });
 
 test("comment links replace old preview IDs and locate threads without blocks", async () => {

@@ -27,7 +27,7 @@ class WebDocs:
         self.type = OBJECT_TYPES.get(self.kind)
         self.session = WebSession(auth, url, request, user_agent=user_agent, csrf_for_host=csrf_for_host)
         uid = str(getattr(auth, "user_id", "") or "")
-        self.identity = {"name": name or "当前扫码账号", "ids": {uid} if uid else set(), "can_context": False}
+        self.identity = {"name": name or "当前扫码账号", "ids": {uid} if uid else set()}
         self.snapshot = None
 
     def load(self):
