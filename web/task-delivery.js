@@ -6,7 +6,7 @@
 
 
   function action() {
-    return '<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">交付</button>';
+    return '<button type="button" class="chip tp-chip" data-task-delivery aria-haspopup="dialog" aria-controls="task-delivery">查看交付</button>';
   }
 
   const diffEndpoint = (path) => "/api/super/task/delivery/diff?" + new URLSearchParams({ path });
@@ -113,8 +113,8 @@
       </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
     }
 
-    async function open(path, title) {
-      const entry = { path, abort: new AbortController() };
+    async function open(path, title, panelState) {
+      const entry = { path, panelState, abort: new AbortController() };
       active = entry;
       sheet.querySelector(".sheet-note").textContent = title;
       draw();
@@ -152,10 +152,10 @@
     sheet.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); });
     sheet.addEventListener("close", () => {
       if (!active || reading || sheet.open) return;
-      const { path } = active;
+      const { path, panelState } = active;
       reset();
       if (!chatRoute()) return;
-      if (panel.hidden) reopenPanel();
+      if (panel.hidden) reopenPanel(panelState);
       panel.querySelector(`[data-task="${CSS.escape(path)}"] [data-task-delivery]`)?.focus({ preventScroll: true });
     });
 

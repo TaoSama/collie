@@ -102,10 +102,11 @@
     </div></div>`;
   }
 
-  function doneRow({ path, title, at }, projectNames, esc) {
+  function doneRow({ path, title, at }, projectNames, esc, delivery) {
     return `<div class="tp-item tp-result" data-task="${esc(path)}">
       <div class="tp-top"><button type="button" class="tp-name" title="打开归档">${esc(title)}</button><time class="tp-time" datetime="${esc(at)}">${timeFormat.format(new Date(at))}</time></div>
       ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(esc).join(" / ")}</div>` : ""}
+      <div class="tp-actions">${delivery}</div>
     </div>`;
   }
 

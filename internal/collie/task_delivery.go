@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -149,10 +150,6 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sp := s.sup
-	if !validTaskPath(path) || !deliveryTaskExists(sp, path) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务"})
-		return
-	}
 	task, worker, binding, err := sp.taskDeliverySnapshot(path)
 	if errors.Is(err, errTaskMissing) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务"})
@@ -229,9 +226,34 @@ func (s *Server) superTaskDelivery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
-func deliveryTaskExists(sp *Super, path string) bool {
-	info, err := os.Stat(filepath.Join(sp.memDir(), path))
-	return err == nil && info.Mode().IsRegular()
+// Archived tasks keep their delivery records under the original task path.
+func (sp *Super) taskDeliveryKeyLocked(path string) string {
+	dir := sp.memDir()
+	if validTaskPath(path) {
+		task := sp.st.TaskFollowups[path]
+		info, err := os.Stat(filepath.Join(dir, path))
+		if err == nil && info.Mode().IsRegular() && (task == nil || task.ClosedAt.IsZero()) {
+			return path
+		}
+		return ""
+	}
+	name, archived := strings.CutPrefix(path, "tasks/done/")
+	key := "tasks/" + name
+	if !archived || !validTaskPath(key) {
+		return ""
+	}
+	task := sp.st.TaskFollowups[key]
+	if task == nil || task.ClosedAt.IsZero() || task.Outcome != taskOutcomeDone {
+		return ""
+	}
+	if _, err := os.Lstat(filepath.Join(dir, key)); !os.IsNotExist(err) {
+		return ""
+	}
+	info, err := os.Lstat(filepath.Join(dir, path))
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	return key
 }
 
 type deliveryWorker struct {
@@ -296,18 +318,19 @@ func (sp *Super) taskDeliverySnapshot(path string) (TaskFollowup, *deliveryWorke
 }
 
 func (sp *Super) taskDeliverySnapshotLocked(path string) (TaskFollowup, *deliveryWorker, deliveryBinding, error) {
-	var task TaskFollowup
+	key := sp.taskDeliveryKeyLocked(path)
+	if key == "" {
+		return TaskFollowup{}, nil, deliveryBinding{}, errTaskMissing
+	}
+	task := TaskFollowup{Path: key}
 	var worker *deliveryWorker
-	if t := sp.st.TaskFollowups[path]; t != nil {
-		if !t.ClosedAt.IsZero() {
-			return task, nil, deliveryBinding{}, errTaskMissing
-		}
+	if t := sp.st.TaskFollowups[key]; t != nil {
 		task = *t
 		worker = workerDeliveryIdentity(sp.taskWorkerLocked(t))
 	}
 	var raw string
 	var binding deliveryBinding
-	err := sp.db.QueryRow("SELECT v FROM kv WHERE k=?", "task-delivery:"+path).Scan(&raw)
+	err := sp.db.QueryRow("SELECT v FROM kv WHERE k=?", "task-delivery:"+key).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 	} else if err == nil {
@@ -328,14 +351,14 @@ func (sp *Super) finishTaskDelivery(ctx context.Context, path string, task TaskF
 		return result
 	}
 	current, currentWorker, bound, err := sp.taskDeliverySnapshotLocked(path)
-	if err != nil || bound != binding || !deliveryTaskExists(sp, path) || !sameTaskDeliveryRun(task, worker, current, currentWorker) {
+	if err != nil || bound != binding || !sameTaskDeliveryRun(task, worker, current, currentWorker) {
 		return taskDelivery{Status: "unknown"}
 	}
 	head := result.Head
 	if result.PR != nil && result.PR.Head != "" {
 		head = result.PR.Head
 	}
-	files, err := sp.mergeDeliveryEvidence(ctx, path, head, result.Machine, result.Artifacts, at)
+	files, err := sp.mergeDeliveryEvidence(ctx, current.Path, head, result.Machine, result.Artifacts, at)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("load task delivery evidence: %v", err)
@@ -349,17 +372,15 @@ func (sp *Super) finishTaskDelivery(ctx context.Context, path string, task TaskF
 func (sp *Super) saveDeliveryBinding(path string, before, binding deliveryBinding) error {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if !deliveryTaskExists(sp, path) {
-		return errTaskMissing
-	}
-	if t := sp.st.TaskFollowups[path]; t != nil && !t.ClosedAt.IsZero() {
+	key := sp.taskDeliveryKeyLocked(path)
+	if key == "" {
 		return errTaskMissing
 	}
 	raw, err := json.Marshal(binding)
 	if err != nil {
 		return err
 	}
-	key := "task-delivery:" + path
+	key = "task-delivery:" + key
 	var written sql.Result
 	if before.URL == "" {
 		written, err = sp.db.Exec("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO NOTHING", key, string(raw))

@@ -260,6 +260,49 @@ func TestDeliveryBindingSurvivesReloadAndRejectsStaleWrite(t *testing.T) {
 	}
 }
 
+func TestDeliveryArchivedTaskReadsAndUpdatesExistingPRBinding(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	_, _, pr := deliveryTestRepo(t)
+	t.Setenv("DELIVERY_TEST_PR", pr)
+	const taskPath = "tasks/project.md"
+	const prURL = "https://github.com/example/project/pull/12"
+	writeTaskProjectFixture(t, sp, taskPath, "# Project")
+	if r := call("POST", "/api/super/task", TaskUpdate{Action: "start", Path: taskPath}); r.Code != 200 {
+		t.Fatalf("start: %d %s", r.Code, r.Body)
+	}
+	if r := call("POST", "/api/super/task/delivery?path="+taskPath, map[string]any{"url": prURL, "version": 0}); r.Code != 200 {
+		t.Fatalf("bind active task: %d %s", r.Code, r.Body)
+	}
+	if r := call("POST", "/api/super/task", TaskUpdate{Action: "close", Path: taskPath, Outcome: "done", Detail: "Reviewed"}); r.Code != 200 {
+		t.Fatalf("close: %d %s", r.Code, r.Body)
+	}
+	archivePath := taskArchivePath(taskPath)
+	writeTaskProjectFixture(t, sp, archivePath, "# Project")
+	endpoint := "/api/super/task/delivery?path=" + archivePath
+	if r := call("GET", endpoint, nil); r.Code != 404 {
+		t.Fatalf("archive with source still present: %d %s", r.Code, r.Body)
+	}
+	if err := os.Remove(filepath.Join(sp.memDir(), taskPath)); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []struct {
+		method  string
+		body    any
+		version uint64
+	}{
+		{"GET", nil, 1},
+		{"POST", map[string]any{"url": prURL, "version": 1}, 2},
+		{"GET", nil, 2},
+	} {
+		r := call(request.method, endpoint, request.body)
+		var got taskDelivery
+		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil ||
+			got.PR == nil || got.PR.URL != prURL || got.Version != request.version {
+			t.Fatalf("%s version %d: %d %s", request.method, request.version, r.Code, r.Body)
+		}
+	}
+}
+
 func TestDeliveryHubFallbackHasItsOwnBudget(t *testing.T) {
 	req := taskDeliveryRequest{PR: "https://github.com/example/project/pull/1"}
 	var nodeCtx context.Context
