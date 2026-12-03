@@ -129,7 +129,7 @@
   padding: 10px; border: var(--bw) solid var(--line-2); border-radius: calc(12px * var(--round));
   background: var(--bg); color: var(--fg); box-shadow: var(--shadow-pop);
 }
-.inline-emoji-picker h3 { margin: 4px 0 6px; font-size: var(--fs-small); color: var(--fg-3); }
+.inline-emoji-picker h3 { margin: 4px 0 6px; font-size: var(--fs-small); color: var(--t-meta); }
 .inline-emoji-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
 .inline-emoji-grid + h3 { margin-top: 10px; }
 .inline-emoji-grid button {

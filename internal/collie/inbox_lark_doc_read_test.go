@@ -58,10 +58,15 @@ func TestLarkDocAutomaticRead(t *testing.T) {
 				if err := json.Unmarshal(raw, &req); err != nil || method != extproto.MInboxLarkDoc {
 					t.Errorf("unexpected connector call %s: %v", method, err)
 				}
-				if req.Action == "list" {
-					return extproto.LarkDocResult{Status: "ok"}, nil
+				switch req.Action {
+				case "list", "emoji":
+					return extproto.LarkDocResult{Status: "ok", Lark: &extproto.LarkInbox{}}, nil
+				case "read_many":
+					requests <- req
+				default:
+					t.Errorf("unexpected document action %q", req.Action)
+					return nil, extproto.Errorf("unexpected", "unexpected action")
 				}
-				requests <- req
 				if tc.fail && req.Source.FeedID == first.Doc.Source.FeedID {
 					return nil, extproto.Errorf("uncertain", "飞书仍有未读")
 				}

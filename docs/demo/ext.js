@@ -819,8 +819,8 @@
               <div class="files" hidden></div>
               <div class="conv-media-warn" data-conv-media-warn hidden></div>
               <textarea class="conv-draft-text" rows="${workbench ? 2 : 3}" data-conv-draft-text aria-label="编辑 AI 起草的回复">${esc(draft.text)}</textarea>
-              ${workbench ? assistBar(confirm, `${footer}${attachBtn}${discard}`, "发送") : `<div class="cbar conv-cbar conv-draft-foot">
-                ${attachBtn}${footer}
+              ${workbench ? assistBar(confirm, `${footer}${attachBtn}${emojiBtn}${discard}`, "发送") : `<div class="cbar conv-cbar conv-draft-foot">
+                ${attachBtn}${emojiBtn}${footer}
                 <span class="spacer"></span>
                 <div class="conv-draft-acts">
                   ${shortcutHint("发送")}${discard}${confirm}
@@ -879,7 +879,7 @@
         <div class="conv-title">
           ${workbench ? workbenchAvatar(c, chName) : avatar(c)}
           <div class="conv-title-meta">
-            <div class="conv-title-name"${c.name && c.name !== c.chat ? ` title="${esc(c.chat)}"` : ""}>${esc(topicRoot ? collieInboxLark.title(topicRoot) : c.name || c.chat)}</div>
+            <div class="conv-title-name"${c.name && c.name !== c.chat ? ` title="${esc(c.chat)}"` : ""}>${topicRoot ? window.collieInboxEmoji.text(collieInboxLark.title(topicRoot), lark) : esc(c.name || c.chat)}</div>
             <div class="conv-title-sub">${esc(subParts.join(" · "))}</div>
           </div>
         </div>

@@ -36,10 +36,18 @@ func docError(w http.ResponseWriter, status int, msg, code string) {
 func (s *Server) callLarkDoc(ctx context.Context, c InboxConv, req extproto.LarkDocRequest) (extproto.LarkDocResult, error) {
 	var result extproto.LarkDocResult
 	run := s.ext.run(larkxID)
-	if c.Doc == nil || run == nil || !run.running() || !run.man.has(capLarkDoc) {
+	if run == nil || !run.running() || !run.man.has(capLarkDoc) {
 		return result, extproto.Errorf("offline", "飞书文档详情暂不可用")
 	}
-	if req.Source.Account == "" {
+	if c.Doc == nil {
+		if req.Action != "emoji" {
+			return result, extproto.Errorf("offline", "飞书文档详情暂不可用")
+		}
+		// Older notification-only rows have no stored account. The catalog belongs to the active account.
+		run.mu.Lock()
+		req.Source.Account = run.status.AccountID
+		run.mu.Unlock()
+	} else if req.Source.Account == "" {
 		req.Source = *c.Doc
 	}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
@@ -116,6 +124,14 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	detail["ai"] = ai
 	result.Target = nil
+	if result.Lark == nil {
+		catalog, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "emoji"})
+		if err != nil {
+			log.Printf("inbox: read document emoji: %v", err)
+		} else {
+			result.Lark = catalog.Lark
+		}
+	}
 	if result.Lark != nil {
 		s.inboxEmojiURLs(c, result.Lark)
 		out["lark"], result.Lark = result.Lark, nil

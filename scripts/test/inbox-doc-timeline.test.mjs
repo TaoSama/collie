@@ -70,11 +70,13 @@ test("document panel renders bracket emoji in replies and notices and exposes a 
   const html = render({ conv, lark, doc: { result: {
     can_reply: true, comments: [{ id: "thread", replies: [m] }],
   } } });
-  assert.equal((html.match(/class="im-emoji"/g) || []).length, 1);
+  assert.equal((html.match(/class="im-emoji"/g) || []).length, 2);
+  assert.match(html, /data-doc-thread="thread"[^]*?alt="\[皱眉\]"/);
   assert.match(html, /data-inline-emoji[^>]+aria-expanded="false">/);
   const notice = render({ conv: { ...conv, id: "doc:emoji-notice" }, lark, msgs: [
     { id: "n", text: "[皱眉]", doc_notice: { kind: "comment" } },
+    { id: "n2", text: "文字", doc_notice: { kind: "reply" } },
   ] });
-  assert.match(notice, /alt="\[皱眉\]"/);
+  assert.match(notice, /data-doc-notice="n"[^]*?alt="\[皱眉\]"/);
   assert.doesNotMatch(notice, /data-inline-emoji/);
 });

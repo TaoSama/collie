@@ -173,6 +173,9 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	if err := h.store.receiveLarkDoc(m); err != nil {
 		t.Fatal(err)
 	}
+	catalog := &extproto.LarkInbox{
+		Emoji: []extproto.LarkEmoji{{Key: "FROWN", Label: "皱眉", URL: avatar}}, RecentEmoji: []string{"FROWN"},
+	}
 	hubConn, connectorConn := net.Pipe()
 	defer hubConn.Close()
 	defer connectorConn.Close()
@@ -185,10 +188,16 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		}
 		received <- req
 		switch req.Action {
+		case "emoji":
+			return extproto.LarkDocResult{Lark: catalog}, nil
 		case "list":
-			return extproto.LarkDocResult{CanReply: true, Lark: &extproto.LarkInbox{
-				Emoji: []extproto.LarkEmoji{{Key: "FROWN", Label: "皱眉", URL: avatar}}, RecentEmoji: []string{"FROWN"},
-			}, Comments: []extproto.LarkDocComment{
+			if strings.HasSuffix(req.Source.URL, "/unsupported") {
+				return nil, extproto.Errorf("unsupported", "fixture")
+			}
+			if strings.HasSuffix(req.Source.URL, "/unavailable") {
+				return nil, extproto.Errorf("web_unavailable", "fixture")
+			}
+			return extproto.LarkDocResult{CanReply: true, Lark: catalog, Comments: []extproto.LarkDocComment{
 				{ID: "example_comment", Quote: "示例引用", Replies: []extproto.LarkDocReply{{ID: "r1", Text: "测试正文", At: time.Now().Unix(), Avatar: avatar},
 					{ID: "r2", Text: "楼层回复", Avatar: "https://not-allowed.example/fixture.png"}}},
 			}}, nil
@@ -268,6 +277,51 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		}
 	}
 	take("list")
+	for _, tt := range []struct{ path, status string }{
+		{"unsupported", "unsupported"}, {"unavailable", "web_unavailable"},
+		{"", "notifications_only"}, {"legacy", "notifications_only"},
+	} {
+		t.Run(tt.status+"/"+tt.path, func(t *testing.T) {
+			c, _ := h.store.conv(cid)
+			source := extproto.LarkDocSource{Account: m.Doc.Source.Account}
+			c.Doc = nil
+			if tt.path != "legacy" {
+				source = m.Doc.Source
+				source.Type, source.URL = 2, ""
+				if tt.path != "" {
+					source.URL = "https://example.feishu.cn/docx/" + tt.path
+				}
+				c.Doc = &source
+			}
+			w := httptest.NewRecorder()
+			sp.s.inboxLarkDocDetail(w, httptest.NewRequest("GET", "/api/inbox/conv?id="+url.QueryEscape(cid), nil), c)
+			var got struct {
+				Lark *extproto.LarkInbox
+				Doc  struct{ Result extproto.LarkDocResult }
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || got.Doc.Result.Status != tt.status ||
+				got.Lark == nil || len(got.Lark.Emoji) != 1 || got.Lark.Emoji[0].URL != proxy {
+				t.Fatalf("fallback detail %d: %s", w.Code, w.Body)
+			}
+			actions := []string{"emoji"}
+			if source.URL != "" {
+				actions = append([]string{"list"}, actions...)
+			}
+			for _, action := range actions {
+				select {
+				case req := <-received:
+					if req.Action != action || req.Source != source {
+						t.Fatalf("unexpected connector request: %+v", req)
+					}
+				default:
+					t.Fatalf("missing %s connector request", action)
+				}
+			}
+		})
+	}
 	post := func(body map[string]any, code int) map[string]string {
 		t.Helper()
 		body["id"] = cid

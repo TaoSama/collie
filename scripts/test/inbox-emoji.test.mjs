@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-test("emoji picker inserts at selection, dispatches input and resets its trigger when dismissed", () => {
+test("emoji picker toggles from its trigger and maintains state across dismissal and insertion", () => {
+  const queued = [];
+  let shown;
   class Picker extends EventTarget {
     style = {};
     attributes = new Map();
@@ -13,13 +15,15 @@ test("emoji picker inserts at selection, dispatches input and resets its trigger
       assert.equal(this.attributes.get("popover"), "auto");
       assert.equal(source, trigger);
       this.open = true;
+      shown = this;
     }
     hidePopover() {
+      this.dispatchEvent(Object.assign(new Event("beforetoggle"), { newState: "closed" }));
       this.open = false;
-      this.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" }));
+      queued.push(() => this.dispatchEvent(Object.assign(new Event("toggle"), { newState: "closed" })));
     }
     matches() { return this.open; }
-    remove() { trigger.nextElementSibling = null; }
+    remove() { this.removed = true; }
     press(label) {
       const target = { closest: () => ({ dataset: { emojiLabel: label } }) };
       const click = new Event("click");
@@ -31,7 +35,7 @@ test("emoji picker inserts at selection, dispatches input and resets its trigger
     expanded: "false",
     hasAttribute: (name) => name === "data-inline-emoji",
     setAttribute(_name, value) { this.expanded = value; },
-    after(picker) { this.nextElementSibling = picker; },
+    after() {},
     getBoundingClientRect: () => ({ left: 24, top: 600, bottom: 632 }),
   };
   const input = {
@@ -52,8 +56,27 @@ test("emoji picker inserts at selection, dispatches input and resets its trigger
   vm.runInContext(readFileSync(new URL("../../web/inbox-emoji.js", import.meta.url), "utf8"), context);
   const lark = { emoji: [{ key: "FROWN", label: "皱眉" }, { key: "HEART", label: "爱心" }] };
   const { click } = window.collieInboxEmoji;
-  assert.equal(click(trigger, lark, input), true);
-  const picker = trigger.nextElementSibling;
+  function pressTrigger() {
+    // A button associated with the popover is exempt from pointerup light-dismiss.
+    if (shown?.open && shown !== trigger.popoverTargetElement) shown.hidePopover();
+    const event = new Event("click", { cancelable: true });
+    assert.equal(click(trigger, lark, input, event), true);
+    assert.equal(event.defaultPrevented, true);
+  }
+  pressTrigger();
+  const first = trigger.popoverTargetElement;
+  assert.equal(trigger.expanded, "true");
+  assert.equal(first.open, true);
+  pressTrigger();
+  assert.equal(first.open, false);
+  assert.equal(trigger.expanded, "false");
+  // The previous popover's queued close event must leave the newly opened one alone.
+  pressTrigger();
+  const picker = trigger.popoverTargetElement;
+  assert.notEqual(picker, first);
+  queued.shift()();
+  assert.ok(first.removed && picker.open);
+  assert.equal(trigger.popoverTargetElement, picker);
   assert.equal(trigger.expanded, "true");
   picker.press("皱眉");
   picker.press("爱心");
@@ -64,5 +87,7 @@ test("emoji picker inserts at selection, dispatches input and resets its trigger
   // Escape and light dismiss both make the native popover emit this toggle.
   picker.hidePopover();
   assert.equal(trigger.expanded, "false");
-  assert.equal(trigger.nextElementSibling, null);
+  queued.shift()();
+  assert.equal(trigger.popoverTargetElement, null);
+  assert.ok(picker.removed);
 });

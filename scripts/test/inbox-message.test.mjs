@@ -312,3 +312,19 @@ test("maps bracket labels outside code and escapes the label, URL and remaining 
   assert.match(post, /<pre><code>\[皱眉\]<\/code><\/pre>/);
   assert.match(render({ kind: "post", nodes: [{ kind: "emoji", text: "皱眉" }] }, { lark }), /class="im-emoji"/);
 });
+
+test("post and forwarded message titles and entries use the inline emoji catalog", () => {
+  const lark = { emoji: [{ key: "FROWN", label: "皱眉", url: "/api/inbox/avatar?id=frown" }] };
+  const post = { kind: "post", title: "发布 [皱眉]" };
+  assert.match(render(post, { lark }), /<strong>发布 <img[^>]+alt="\[皱眉\]"/);
+  const forward = { kind: "forward", title: "记录 [皱眉]", forward: { entries: [
+    { text: "正文 [皱眉] `[皱眉]`" }, { text: "", view: post },
+  ] } };
+  const preview = render(forward, { lark });
+  assert.match(preview, /class="im-forward-title">记录 <img[^>]+alt="\[皱眉\]"/);
+  assert.match(preview, /正文 <img[^>]+alt="\[皱眉\]"/);
+  const full = forwardView(forward, true, lark);
+  assert.match(full, /正文 <img[^>]+alt="\[皱眉\]"/);
+  assert.match(full, /<strong>发布 <img[^>]+alt="\[皱眉\]"/);
+  assert.match(full, /`\[皱眉\]`/);
+});
