@@ -326,7 +326,7 @@ func (sp *Super) tick(parent context.Context) {
 			}
 			continue
 		}
-		if target == routerName && turn != nil && turn.Pane == a.Pane && (routerIdle || turn.Failed) {
+		if target == routerName && turn != nil && !turn.acceptsDelivery(a.Pane, routerIdle) {
 			continue // settle or recover the current turn before starting another
 		}
 		if target == routerName && a.Status == "blocked" {

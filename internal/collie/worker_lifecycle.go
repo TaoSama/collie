@@ -373,6 +373,9 @@ func (sp *Super) workerAgentError(ctx context.Context, w *Worker, summary string
 }
 
 func agentStopLine(screen, summary string) string {
+	if _, msg, _ := sendError(screen); msg != "" {
+		return clip(msg, 200)
+	}
 	var tail []string
 	for _, l := range strings.Split(screen, "\n") {
 		if strings.Contains(l, workerResumeMark) {
@@ -385,7 +388,7 @@ func agentStopLine(screen, summary string) string {
 		tail = tail[len(tail)-12:]
 	}
 	for _, l := range tail {
-		if workerStopRe.MatchString(l) && !strings.Contains(summary, strings.Trim(l, "⎿⏺●•✗✘⚠■│ ")) {
+		if !sendErrorHeading.MatchString(l) && workerStopRe.MatchString(l) && !strings.Contains(summary, strings.Trim(l, "⎿⏺●•✗✘⚠■│ ")) {
 			return clip(strings.Trim(l, "⎿⏺●•✗✘⚠■│ "), 200)
 		}
 	}

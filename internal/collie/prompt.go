@@ -50,6 +50,8 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
+		case v == promptRejected:
+			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case v == promptIn, v == promptUnknown && err == nil:
 			return nil
 		case more && v == promptTyped:
@@ -69,6 +71,7 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 	ctx, cancel := context.WithTimeout(ctx, promptConfirmWait)
 	defer cancel()
 	v := promptUnknown
+	echo := false
 	var nextLog time.Time
 	if !mark.ok {
 		mark.size = -promptLogTail
@@ -90,8 +93,11 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 		if !ok {
 			continue
 		}
+		echo = now.typed == 0 && now.seen > before.seen
 		switch {
-		case now.typed == 0 && now.seen > before.seen:
+		case now.rejectedAfter(before):
+			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
+		case echo && !now.awaitingSendError():
 			r.Confirmed = receiptTime()
 			return nil
 		case baseline && now.typed > before.typed:
@@ -107,8 +113,14 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 			v = promptMissing
 		}
 	}
+	if echo {
+		r.Confirmed = receiptTime()
+		return nil
+	}
 	return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
 }
+
+const promptRejectedCode = "prompt_rejected"
 
 // promptConfirmWait: how long one read-back waits for the agent to show it.
 var promptConfirmWait = 4 * time.Second
@@ -129,10 +141,11 @@ const (
 type promptVerdict int
 
 const (
-	promptIn      promptVerdict = iota // the agent took it
-	promptTyped                        // it sits in the input box: Enter didn't take
-	promptMissing                      // no sign of it
-	promptUnknown                      // can't tell (mid-turn, or the pane unreadable)
+	promptIn       promptVerdict = iota // the agent took it
+	promptTyped                         // it sits in the input box: Enter didn't take
+	promptMissing                       // no sign of it
+	promptUnknown                       // can't tell (mid-turn, or the pane unreadable)
+	promptRejected                      // the CLI explicitly failed to start a conversation
 )
 
 func (v promptVerdict) why() string {
@@ -154,6 +167,9 @@ type promptLook struct {
 	seen       int  // probe occurrences above the input box
 	typed      int  // probe and collapsed paste occurrences in the input box
 	probeTyped bool // the probe itself is visible in the input box
+	sendErrors int
+	sendError  string
+	rejected   bool
 }
 
 // lookPrompt reads the agent's state and screen, and finds probe on it.
@@ -179,7 +195,18 @@ func (h *Herdr) lookPrompt(ctx context.Context, pane, probe string) (promptLook,
 func (l promptLook) with(screen, probe string) promptLook {
 	on := screenPrompt(screen, probe, l.kind)
 	l.seen, l.typed = on.seen, on.typed
+	if externalKinds[l.kind] == "agy" {
+		l.sendErrors, l.sendError, l.rejected = sendError(screen)
+	}
 	return l
+}
+
+func (l promptLook) awaitingSendError() bool {
+	return externalKinds[l.kind] == "agy" && (l.status == "idle" || l.status == "done")
+}
+
+func (l promptLook) rejectedAfter(before promptLook) bool {
+	return l.awaitingSendError() && l.rejected && l.sendErrors > before.sendErrors
 }
 
 // promptMark is where the agent's log ends, read before a send; ok is false
@@ -218,9 +245,10 @@ func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark)
 // log or its screen shows the message taken.
 func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before promptLook, mark promptMark) (promptVerdict, promptLook) {
 	v, last := promptUnknown, promptLook{}
+	accepted := false
 	for until := time.Now().Add(promptConfirmWait); ; {
 		if sleepCtx(ctx, promptPoll) != nil {
-			return v, last
+			break
 		}
 		if mark.ok {
 			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
@@ -229,14 +257,22 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 		}
 		if now, _, ok := h.lookPrompt(ctx, pane, probe); ok {
 			v, last = judgePrompt(before, now), now
-			if v == promptIn {
+			accepted = accepted || v == promptIn
+			if v == promptRejected {
 				return v, last
+			}
+			if accepted && !now.awaitingSendError() {
+				return promptIn, last
 			}
 		}
 		if time.Now().After(until) {
-			return v, last
+			break
 		}
 	}
+	if accepted {
+		return promptIn, last
+	}
+	return v, last
 }
 
 // judgePrompt compares a pane before and after a send. The agent changing
@@ -247,6 +283,8 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 // taken as a lost message.
 func judgePrompt(before, now promptLook) promptVerdict {
 	switch {
+	case now.rejectedAfter(before):
+		return promptRejected
 	case now.seq != before.seq, now.status != before.status && now.status != "unknown":
 		return promptIn
 	case now.typed > before.typed:

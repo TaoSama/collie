@@ -29,7 +29,7 @@ const (
 const (
 	handOffPat = `please run /login|not logged in|log ?in again|invalid api key|unauthori[sz]ed|authentication|\b40[13]\b|forbidden|token (has )?expired|credit balance|out of credits`
 	quotaPat   = `usage limit|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota exceeded|exceeded your( current)? quota|resource.?exhausted|daily limit|rate.?limit(ed)?\b|\b429\b|too many requests|try again (at|in) `
-	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout`
+	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout|` + sendErrorPat
 )
 
 var (
@@ -106,7 +106,7 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 }
 
 func (w *Worker) clearResume() {
-	w.ResumeAt, w.Resumed, w.RuntimeError = time.Time{}, 0, false
+	w.ResumeAt, w.Resumed, w.RuntimeError, w.RetryBrief = time.Time{}, 0, false, ""
 }
 
 // recovery is for the UI. Scheduling still uses the herdr state in Status.
@@ -153,7 +153,7 @@ func resumedNote(n int) string {
 // resumeDueLocked says whether to send w its "carry on" now: it's due, w is
 // still running and idle, and nothing new waits for it.
 func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
-	if w.ResumeAt.IsZero() || w.Ended || now.Before(w.ResumeAt) || (status != "idle" && status != "done") {
+	if w.RetryBrief != "" || w.ResumeAt.IsZero() || w.Ended || now.Before(w.ResumeAt) || (status != "idle" && status != "done") {
 		return false
 	}
 	for _, t := range sp.st.Triggers {

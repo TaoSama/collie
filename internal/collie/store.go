@@ -72,6 +72,7 @@ type Worker struct {
 	ResumeAt      time.Time `json:"resume_at,omitempty"`
 	Resumed       int       `json:"resumed,omitempty"`
 	RuntimeError  bool      `json:"runtime_error,omitempty"` // agent stopped and needs intervention
+	RetryBrief    string    `json:"retry_brief,omitempty"`   // rejected initial trigger waiting to be submitted again
 	resumeSending bool
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`

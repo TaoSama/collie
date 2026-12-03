@@ -19,6 +19,9 @@ var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?
 // Codex's placeholder. A completed reply resolves ambiguous plain text;
 // an explicit CLI stop after the reply can still be a real failure.
 func routerScreenError(screen string, replied bool) (string, agentStop) {
+	if _, msg, _ := sendError(screen); msg != "" {
+		return clip(msg, 240), classifyStop(msg)
+	}
 	lines := strings.Split(screen, "\n")
 	top, bottom, framed := claudePromptRules(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -90,7 +93,7 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	sp.mu.Lock()
 	turn := sp.routerTurn
-	if turn == nil || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
+	if turn == nil || len(turn.Rejected) > 0 || turn.HandoffUnconfirmed || turn.Pane != pane || sp.privateAskPane == pane ||
 		sp.routerRestarting || sp.routerSwitch != nil || sp.routerBusySendingLocked() || time.Since(turn.LastAt) < 4*time.Second {
 		sp.mu.Unlock()
 		return

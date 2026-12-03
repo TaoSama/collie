@@ -142,7 +142,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				w.Background = nil
 			case "working":
 				w.Background = nil
-				w.ResumeAt = time.Time{} // it got going again: a message, the human, or Collie's own nudge
+				if w.RetryBrief == "" {
+					w.ResumeAt = time.Time{} // it got going again
+				}
 				w.RuntimeError = false
 			}
 		}
@@ -152,7 +154,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
 				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
 			interrupted := prev == "blocked" && a.CompletionSeq <= prevComp
-			if docTurn && a.CompletionSeq > prevComp {
+			// Fast turns can reach idle between ticks. The completion sequence
+			// still advances when herdr observed them.
+			agy := externalKinds[a.Kind] == "agy"
+			if (docTurn || (agy && prev != "blocked")) && a.CompletionSeq > prevComp {
 				completed = true
 			}
 			if completed {
@@ -174,7 +179,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
 				}
 				fin = append(fin, workerTickResult{w: w})
-			case draft == "" && completed && (docTurn || now.Sub(w.ReportAt) > workerReportGrace):
+			case draft == "" && completed && w.RetryBrief == "" && !(agy && w.RuntimeError) && (docTurn || now.Sub(w.ReportAt) > workerReportGrace):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
 					w.Background = &workerBackgroundWait{Since: now, clearAt: now}

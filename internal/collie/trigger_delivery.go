@@ -119,7 +119,10 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		if next.ConvTrigger == list[0].ID && (retry || (failure != "" && isDocWorker(w))) {
 			next.ConvTrigger = ""
 		}
-		if next.DraftTrigger != w.DraftTrigger || next.ConvTrigger != w.ConvTrigger {
+		if !retry && next.RetryBrief == list[0].ID {
+			next.clearResume()
+			worker = &next
+		} else if next.DraftTrigger != w.DraftTrigger || next.ConvTrigger != w.ConvTrigger {
 			worker = &next
 		}
 	}
@@ -131,6 +134,14 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 		} else if turn := sp.routerTurn; turn != nil && turn.Handoff == t.ID {
 			pane := t.Deliveries[target].Pane
 			progress = &routerProgress{turn: failedRouterHandoff(turn, pane, failure), fresh: sp.routerFresh}
+		} else if turn := sp.routerTurn; turn != nil && slices.Contains(turn.Rejected, t.ID) {
+			// An ambiguous retry follows ordinary receipt rules. Do not resend it.
+			progress = &routerProgress{fresh: sp.routerFresh}
+			if len(turn.Triggers) > 0 {
+				next := *turn
+				next.Rejected, next.RetryAt = nil, time.Time{}
+				progress.turn = &next
+			}
 		}
 	}
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
@@ -237,8 +248,7 @@ func (sp *Super) updateDeliveryStateLocked(list []*Trigger, notice *Entry, worke
 		progress.publish(sp)
 	}
 	if worker != nil {
-		sp.st.Workers[worker.Name].DraftTrigger = worker.DraftTrigger
-		sp.st.Workers[worker.Name].ConvTrigger = worker.ConvTrigger
+		*sp.st.Workers[worker.Name] = *worker
 	}
 	return true
 }
@@ -288,8 +298,8 @@ func (sp *Super) saveDeliveryProgressLocked(list []Trigger, notice *Entry, worke
 	return tx.Commit()
 }
 
-// inLog: the tail of pane's agent log holds probe. A trigger's id is never
-// sent twice, so no mark from before the send is needed.
+// inLog looks for probe in the tail of the pane's agent log. A trigger ID
+// is reused only when the CLI explicitly refused the previous submission.
 func (sp *Super) inLog(ctx context.Context, pane, probe string) bool {
 	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
 	defer cancel()
