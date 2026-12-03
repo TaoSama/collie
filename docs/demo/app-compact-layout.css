@@ -108,7 +108,7 @@
   .hs-mobile { font-size: var(--fs-tiny); gap: 4px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hs-panel, .hs-panel.is-entering, .hs-panel.is-closing, .hs-panel.is-snapping,
-  .hs-scrim, .hs-scrim.is-entering, .hs-scrim.is-closing, .hs-scrim.is-snapping,
+  .hs-panel, .hs-panel.is-entering,
+  .hs-scrim, .hs-scrim.is-entering,
   .hs-fill, .hs-ref.spinning svg, .hs-chev { animation: none; transition: none; }
 }

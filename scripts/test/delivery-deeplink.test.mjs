@@ -15,6 +15,7 @@ function routeFixture() {
   const state = {
     window: { collieIcons: {} },
     location: { hash: "#/collie" }, taskAuthenticated: true, active: null, panelOpen: false,
+    narrow: () => false,
     prevHistoryHash: () => "",
     replaceHash(hash) { state.location.hash = hash; },
     findDeliveryTitle(path) { return new Promise((resolve) => reads.push({ path, resolve })); },
@@ -207,5 +208,49 @@ test("failed and closed delivery links pop their history entry when chat is unde
     assert.equal(state.active, null);
     assert.equal(state.panelOpen, failure);
     assert.equal(notices.length, Number(failure));
+  }
+});
+
+test("closing a valid mobile delivery link returns to its previous page", async () => {
+  const { state, reads, notices, visit } = routeFixture();
+  const prev = "#/wb";
+  state.narrow = () => true;
+  state.prevHistoryHash = () => prev;
+  let back = 0;
+  state.history = { back() { back++; } };
+
+  const pending = visit(hashFor("tasks/review.md"));
+  reads[0].resolve("Review");
+  await pending;
+  state.active.close();
+  assert.equal(back, 1);
+  await visit(prev); // The router receives popstate after history.back().
+  assert.equal(state.active, null);
+  assert.equal(state.panelOpen, false);
+  assert.deepEqual(notices, []);
+});
+
+test("invalid and missing mobile deliveries keep the task panel open after arriving from another page", async () => {
+  for (const prev of ["#/", "#/wb", "#/p/worker", "#/collie?entry=e12"]) {
+    // Invalid paths fail before lookup; a 404 can still follow a successful lookup.
+    for (const missing of [false, true]) {
+      const { state, reads, notices, visit } = routeFixture();
+      state.narrow = () => true;
+      state.prevHistoryHash = () => prev;
+      state.history = { back() { assert.fail("delivery error traversed back to " + prev); } };
+      if (missing) {
+        const pending = visit(hashFor("tasks/review.md"));
+        reads[0].resolve("Review");
+        await pending;
+        state.active.close({ status: 404 });
+      } else {
+        await visit(hashFor("notes/review.md"));
+        assert.deepEqual(reads, []);
+      }
+      assert.equal(state.location.hash, "#/collie");
+      assert.equal(state.panelOpen, true);
+      assert.equal(notices.length, 1);
+      assert.match(notices[0], missing ? /找不到这项交付/ : /路径无效/);
+    }
   }
 });

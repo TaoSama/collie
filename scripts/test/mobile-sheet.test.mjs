@@ -7,19 +7,22 @@ import { readAppSource } from "./app-source.cjs";
 const source = readFileSync(new URL("../../web/app-mobile-sheet.js", import.meta.url), "utf8");
 const app = readAppSource();
 const fileSelector = ".has-file #file-view";
-const fileDismissal = app.slice(app.indexOf("  function stepFileHistory("), app.indexOf("  function openReaderLink("));
+const fileSource = app.slice(app.indexOf('  const pane = $("#file-view");'), app.indexOf("  function openReaderLink("));
+const layersSource = app.slice(app.indexOf("  function layerStep("), app.indexOf("  function goBack("));
+const runHistorySource = app.slice(app.indexOf("  function dismissRun("), app.indexOf("  function closeRun("));
 
-function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1 } = {}) {
+function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false } = {}) {
   const listeners = new Map();
-  let open = true;
-  const fileEntry = { path: "preview.md", start: 2 };
-  const entries = [{ collieIdx: 0 }, { collieIdx: 1 }, ...Array.from({ length: nestedFiles }, (_, i) =>
-    ({ collieIdx: i + 2, file: fileEntry }))];
+  const classes = new Set(nestedRun ? ["has-run"] : []);
+  classes.contains = classes.has.bind(classes);
+  classes.remove = classes.delete.bind(classes);
+  const open = () => classes.contains("has-file");
+  const entries = [{ collieIdx: 0 }, { collieIdx: 1, ...(nestedRun ? { run: "e12" } : {}) }];
   const motions = [];
   let traversals = 0;
   const sheet = {
-    isConnected: true, offsetHeight: 844, classList: new Set(), style: {}, tagName: "ASIDE",
-    matches: (selector) => open && selector === fileSelector,
+    isConnected: true, hidden: true, offsetHeight: 844, classList: new Set(), style: {}, tagName: "ASIDE",
+    matches: (selector) => open() && selector === fileSelector,
     closest: () => null,
     contains: (node) => node === sheet || node === target,
     getBoundingClientRect: () => ({ top: 0 }),
@@ -32,23 +35,37 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
   sheet.classList.remove = sheet.classList.delete.bind(sheet.classList);
   const target = {
     parentElement: sheet, scrollTop, scrollHeight: 1600, clientHeight: 750,
-    closest: (selector) => selector === fileSelector && open ? sheet : selector === ".fv-head" && header ? target : null,
+    closest: (selector) => selector === fileSelector && open() ? sheet : selector === ".fv-head" && header ? target : null,
   };
   const env = {
     location: { hash: "#/collie" }, innerHeight: 844, performance: { now: () => 0 },
     window: { getSelection: () => null }, matchMedia: () => ({ matches: false }),
     requestAnimationFrame: (callback) => callback(),
     getComputedStyle: (node) => ({ overflowY: node === target ? "auto" : "hidden" }),
-    document: { addEventListener: (type, callback) => listeners.set(type, callback) },
-    navCur: entries.length - 1, fileIdx: entries.length - 1, fileShut: -1, fileEntry,
-    $: () => ({ classList: { contains: () => open } }),
-    closeFilePane: () => { open = false; },
+    document: {
+      addEventListener: (type, callback) => listeners.set(type, callback),
+      documentElement: { style: { setProperty() {} } },
+    },
+    navCur: 1, navHash: "#/collie", navTrail: new Map(), fileHistory: new Map(), fileSeq: 0, fileUrl: "",
+    runIdx: 1, runShut: -1, runOpen: nestedRun ? { root: "e12" } : null,
+    $: (selector) => ({ "#app": { classList: classes }, "#file-view": sheet, ".side": { offsetWidth: 0 } })[selector],
+    innerWidth: 390, MAIN_MIN: 360, besideW: () => 0, store: { get: (_, fallback) => fallback },
+    narrow: () => narrow, roomFor: () => false, hdrStatus: {}, deliveryLayer: null,
+    inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
+    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearTimeout() {}, setTimeout: (close) => close(),
+    closeRun() {
+      env.runOpen = null;
+      classes.remove("has-run");
+    },
     history: {
       get state() { return entries[env.navCur]; },
+      pushState(state) { entries.push(state); },
+      replaceState(state) { entries[env.navCur] = state; },
       go(steps) {
         traversals++;
         env.navCur += steps;
         env.syncFile();
+        env.syncRun();
       },
       back() { this.go(-1); },
     },
@@ -60,7 +77,8 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     init.next();
   } };
   vm.createContext(env);
-  vm.runInContext(fileDismissal, env);
+  vm.runInContext(layersSource + runHistorySource + fileSource, env);
+  for (let i = 0; i < nestedFiles; i++) env.showFilePane(`preview-${i}.md`, false, { relative: i > 0 });
   vm.runInContext(source, env);
 
   const emit = (type, y, timeStamp, { x = 90, count = 1 } = {}) => {
@@ -71,7 +89,7 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     listeners.get(type)(event);
     return !!event.defaultPrevented;
   };
-  return { emit, motions, sheet, env, open: () => open, traversals: () => traversals };
+  return { emit, motions, sheet, env, open, traversals: () => traversals };
 }
 
 test("a pull over the threshold dismisses all linked-file steps, and the next Back leaves chat", () => {
@@ -86,6 +104,23 @@ test("a pull over the threshold dismisses all linked-file steps, and the next Ba
   assert.equal(f.env.navCur, 1);
   assert.equal(f.traversals(), 1);
   f.env.history.back();
+  assert.equal(f.env.navCur, 0);
+});
+
+test("pulling a file closed returns to the replies drawer before the next Back returns to chat", () => {
+  const f = fixture({ header: true, nestedRun: true });
+  assert.equal(f.env.history.state.run, "e12");
+  assert.equal(f.env.runOpen?.root, "e12");
+  f.emit("touchstart", 40, 0);
+  f.emit("touchmove", 220, 210);
+  f.emit("touchend", 220, 280, { count: 0 });
+  f.motions[0].onfinish();
+  assert.equal(f.open(), false);
+  assert.equal(f.env.runOpen?.root, "e12");
+  assert.equal(f.env.history.state.run, "e12");
+  assert.equal(f.env.navCur, 1);
+  f.env.history.back();
+  assert.equal(f.env.runOpen, null);
   assert.equal(f.env.navCur, 0);
 });
 
