@@ -406,5 +406,3 @@ func (sp *Super) closeOldDreams(ctx context.Context, machine string) {
 		}
 	}
 }
-
-// writeDreamInput condenses what happened since the last dream into dream/input.md.

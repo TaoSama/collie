@@ -11,6 +11,7 @@ import (
 	"time"
 )
 
+// writeDreamInput condenses what happened since the last dream into dream/input.md.
 func (sp *Super) writeDreamInput(ctx context.Context) error {
 	since := sp.lastDream()
 	var b strings.Builder

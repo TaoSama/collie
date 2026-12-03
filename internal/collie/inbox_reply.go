@@ -100,6 +100,9 @@ func loadInboxUploadFiles(refs []inboxReplyFile) ([]sendFile, error) {
 	return out, nil
 }
 
+// sendInboxReply sends a human-authored or human-confirmed message (and optional
+// uploaded files/images) from the inbox UI through the extension's normal outbox
+// & idempotent ref pipeline.
 func (h *extHost) sendInboxReply(c InboxConv, text string, aiFooter bool, ri runInfo, files []sendFile, replyTo, replyMode string) (*OutboxItem, error) {
 	return h.sendInboxReplyVia(c, text, aiFooter, ri, files, replyTo, replyMode, nil)
 }

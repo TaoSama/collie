@@ -136,6 +136,11 @@ func TestAutomaticGitHubDeliveryUsesTrustedSource(t *testing.T) {
 	if strings.Index(prompt, automated) > strings.Index(prompt, payload[:len("GitHub review request")]) {
 		t.Fatalf("policy appears after the untrusted data: %s", prompt)
 	}
+	worker := sp.deliveryPrompt("subscribed-worker", bin, []*Trigger{hook}, larkDelivery{}, false, 120)
+	mustInclude(t, worker, automated, "external reference material", "existing authorization and confirmation", "spilled;")
+	if strings.Contains(worker, "reply --inbox") {
+		t.Fatal("GitHub subscriber received a Router-only reply command")
+	}
 	manual := &Trigger{ID: "t2", Source: "chat", Thread: mainThread, From: "you", Text: "Review this change.\n" + payload}
 	prompt = sp.deliveryPrompt(routerName, bin, []*Trigger{manual}, larkDelivery{}, false, 120)
 	if strings.Contains(prompt, automated) || strings.Contains(prompt, "candidate") {

@@ -108,9 +108,6 @@ func (h *extHost) completeDraft(id, text, errMsg string) bool {
 	return true
 }
 
-// sendInboxReply sends a human-authored or human-confirmed message (and optional
-// uploaded files/images) from the inbox UI through the extension's normal outbox
-// & idempotent ref pipeline.
 // inboxDraftStart handles POST /api/inbox/draft: asks the conversation's live
 // dedicated agent (if any) or Collie Router to draft a reply without sending it.
 func (s *Server) inboxDraftStart(w http.ResponseWriter, r *http.Request) {
