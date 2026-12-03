@@ -102,19 +102,22 @@ def _number(value):
         return 0
 
 
-def _reply(row, rid, ids, users):
-    uid = str(row.get("user_id") or "")
+def _reply(row, rid, ids, users, include_author_id):
+    uid = "" if row.get("author_conflict") else str(row.get("user_id") or "")
     text, parts, at_me = body(str(row.get("content") or ""), ids)
     stamp = _number(row.get("create_timestamp"))
-    return {"id": rid, "author": users.get(uid) or "文档成员", "text": text, "parts": parts,
-            "at_me": at_me, "mine": uid in ids, "at": stamp // 1000 if stamp >= 10**12 else stamp}
+    reply = {"id": rid, "author": users.get(uid) or "文档成员", "text": text, "parts": parts,
+             "at_me": at_me, "mine": uid in ids, "at": stamp // 1000 if stamp >= 10**12 else stamp}
+    if include_author_id:
+        reply["author_id"] = uid
+    return reply
 
 
 def _present(fields):
     return {key: value for key, value in fields.items() if value is not None and value != ""}
 
 
-def threads(public, private, token, identity):
+def threads(public, private, token, identity, include_author_id=False):
     aliases, names, merged = set(identity["ids"]), {}, {}
     user_table = {**_users(public), **_users(_mapping(private))}
     for key, user in _records(user_table):
@@ -131,11 +134,16 @@ def threads(public, private, token, identity):
             for rkey, row in _records(item.get("comment_list")):
                 rid = str(row.get("reply_id") or rkey)
                 if ID.fullmatch(rid):
-                    replies[rid] = {**replies.get(rid, {}), **_present(row)}
+                    prior = replies.get(rid, {})
+                    before, after = prior.get("user_id"), row.get("user_id")
+                    merged_reply = {**prior, **_present(row)}
+                    if before and after and str(before) != str(after):
+                        merged_reply["author_conflict"] = True
+                    replies[rid] = merged_reply
             merged[cid] = ({**previous, **_present(item)}, replies)
     result = []
     for cid, (item, rows) in merged.items():
-        replies = sorted((_reply(row, rid, aliases, names) for rid, row in rows.items()), key=lambda row: row["at"])
+        replies = sorted((_reply(row, rid, aliases, names, include_author_id) for rid, row in rows.items()), key=lambda row: row["at"])
         quote = str(item.get("quote") or "")
         title = " ".join(quote.split()) or (" ".join(replies[0]["text"].split()) if replies else "")
         result.append({"id": cid, "title": title[:32] or "文档评论", "quote": quote[:4000], "block": _block(item, token),

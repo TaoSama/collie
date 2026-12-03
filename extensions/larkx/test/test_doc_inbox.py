@@ -143,6 +143,7 @@ class DocumentFeedTest(unittest.TestCase):
         got = []
         backend.doc_feed.push(request.SerializeToString(), got.append)
         self.assertEqual({item["id"] for item in got}, {"doc:" + MID, "doc:" + OTHER})
+        self.assertTrue(all(item["doc"]["live"] for item in got))
         method, params = backend.calls[0]
         self.assertEqual(method, "docs.PullDocFeedsByIdsRequest")
         self.assertEqual(params["missedMessageIds"][FEED]["messageIds"], [MID, OTHER])

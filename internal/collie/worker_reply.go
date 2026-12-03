@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 )
 
@@ -84,6 +85,9 @@ func (sp *Super) lastReply(ctx context.Context, w *Worker, most int, screen bool
 						return cut(out.Text)
 					}
 					if out.Trigger == nil {
+						if w.Conv != "" && strings.HasPrefix(w.Thread, larkSource+":doc:") {
+							return ""
+						}
 						log.Printf("worker %s: node %s returned a legacy reply without request verification", w.Name, machine)
 						return cut(out.Text)
 					}

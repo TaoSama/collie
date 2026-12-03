@@ -148,13 +148,21 @@ class DocumentInbox:
                 user_agent = session.headers["User-Agent"]
         docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent,
                                        csrf_for_host=self._csrf_scope(backend, account, client))
-        identity = docs.load()
+        identity = docs.load(include_author_id=action == "snapshot")
         needed = {"prepare_reply": "can_reply", "reply": "can_reply",
                   "resolve": "can_resolve", "reopen": "can_resolve"}.get(action)
         if needed and not identity[needed]:
             raise peer.Error("web_unavailable", "当前扫码会话暂时无法写入文档评论")
         if client is not backend.client or account != backend.personal_account():
             raise peer.Error("account_mismatch", "飞书扫码账号已变更")
+        if action == "snapshot":
+            return {**docs.snapshot, "target": docs.target}
+        if action == "auto_reply":
+            if request.get("target") != docs.target:
+                raise peer.Error("invalid_params", "评论所在文档已变更")
+            request = {**request, "action": "reply"}
+            if not identity["can_reply"]:
+                raise peer.Error("web_unavailable", "扫码会话缺少评论写入凭据")
         return self._comments(backend, account, docs, token, identity, request)
 
     def _comments(self, backend, account, docs, token, identity, req):
@@ -162,7 +170,7 @@ class DocumentInbox:
         caps = {key: identity[key] for key in ("can_reply", "can_resolve")}
         caps["can_reply_whole"] = identity.get("can_reply_whole", False)
         if action == "list":
-            return {**docs.list(token, req.get("cursor"), identity), **caps, "account": identity["name"], "can_draft": self.drafts.available()}
+            return {**docs.list(token, req.get("cursor"), identity), **caps, "target": docs.target, "account": identity["name"], "can_draft": self.drafts.available()}
         if not doc_comments.ID.fullmatch(cid):
             raise peer.Error("invalid_params", "请选择一条评论")
         if action == "comment":
@@ -187,7 +195,7 @@ class DocumentInbox:
         text, ref = req.get("text") or "", req.get("ref") or ""
         if not text.strip() or len(text) > 4000 or not doc_comments.ID.fullmatch(ref):
             raise peer.Error("invalid_params", "回复或确认凭据无效")
-        digest = hashlib.sha256(json.dumps([account, token, cid, text]).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps([account, token, cid, text] + ([req["target"]] if "target" in req else []), sort_keys=True).encode()).hexdigest()
         key = "reply:" + ref
         claimed, previous = self.claim(key, digest)
         if not claimed:

@@ -64,11 +64,12 @@ func (c *InboxConv) setLarkAccess(previous InboxConv, allow *bool) error {
 // larkRequest is written only by extension ingress. A zero grant never
 // acquires permission retroactively. Reopening public triggers starts a new epoch.
 type larkRequest struct {
-	Sender       string `json:"sender,omitempty"`
-	BindingEpoch uint64 `json:"binding_epoch,omitempty"`
-	Actor        string `json:"actor"`
-	Grant        uint64 `json:"grant,omitempty"`
-	PublicEpoch  uint64 `json:"public_epoch,omitempty"`
+	Doc          *larkDocReplyRoute `json:"doc,omitempty"`
+	Sender       string             `json:"sender,omitempty"`
+	BindingEpoch uint64             `json:"binding_epoch,omitempty"`
+	Actor        string             `json:"actor"`
+	Grant        uint64             `json:"grant,omitempty"`
+	PublicEpoch  uint64             `json:"public_epoch,omitempty"`
 }
 
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
@@ -101,6 +102,10 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	req := t.LarkRequest
 	if req == nil {
 		req = &larkRequest{Actor: larkUnknown}
+	}
+	if req.Doc != nil {
+		_, id, _ := channelOf(t.Thread)
+		return larkDelivery{actor: larkOwner, mode: larkOwner}, req.Actor == larkOwner && sp.s != nil && sp.s.ext != nil && sp.s.ext.docAICurrent(id, req.Doc)
 	}
 	if req.Actor == larkOwner {
 		return larkDelivery{actor: larkOwner, mode: larkOwner}, true

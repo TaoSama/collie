@@ -209,6 +209,9 @@ func (sp *Super) tick(parent context.Context) {
 		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
 			sp.syncLarkBotRouteLocked(t)
 		}
+		if t.LarkRequest != nil && t.LarkRequest.Doc != nil && sp.s.ext != nil && sp.s.ext.docAIAccount() == "" {
+			continue
+		}
 		if _, ok := sp.larkDeliveryLocked(t); !ok {
 			sp.cancelLarkDeliveryLocked(t)
 			continue

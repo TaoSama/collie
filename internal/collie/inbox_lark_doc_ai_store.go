@@ -1,0 +1,166 @@
+package collie
+
+import (
+	"database/sql"
+	"net/http"
+	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
+)
+
+// fileDocSnapshot establishes the baseline or commits new floors and their
+// triggers together. A failed snapshot leaves the previously observed IDs intact.
+func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool) error {
+	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
+		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
+	}
+	var candidates []docCandidate
+	if !baseline {
+		if *result.Target != c.DocAI.Target {
+			return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
+		}
+		var err error
+		candidates, err = h.docCandidates(c, result, maxTime(started, c.DocAI.Since), hint)
+		if err != nil {
+			return err
+		}
+	}
+	if h.docAIAccount() != c.Doc.Account {
+		return extproto.Errorf("account_mismatch", "飞书扫码账号已变更")
+	}
+
+	sp, st := h.sp, h.store
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	current := st.convs[c.ID]
+	if current == nil || current.Doc == nil || current.Doc.Account != c.Doc.Account {
+		return extproto.Errorf("missing", "找不到这个文档")
+	}
+	if baseline && current.DocAIEpoch != c.DocAIEpoch {
+		return extproto.Errorf("conflict", "文档评论 AI 设置已变更，请重试")
+	}
+	if baseline && current.DocAI != nil {
+		return nil
+	}
+	if !baseline && (current.DocAI == nil || !current.DocAI.matches(*c.DocAI)) {
+		return nil
+	}
+	c = *current
+	if baseline {
+		c.DocAI = &larkDocWatch{Target: *result.Target, Since: time.Now()}
+		c.Handler = handlerAgent
+	}
+	key := c.DocAI.key(c.Doc.Account)
+	if baseline {
+		for id, other := range st.convs {
+			if id != c.ID && other.DocAI != nil && other.DocAI.key(other.Doc.Account) == key {
+				return extproto.Errorf("conflict", "同一文档已在另一个收件箱入口开启评论 AI")
+			}
+		}
+	}
+	tx, err := st.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer rollbackLarkDoc(tx)
+	type queued struct {
+		t  *Trigger
+		th *Thread
+	}
+	var tasks []queued
+	for _, x := range candidates {
+		comment, reply := x.comment.ID, x.reply.ID
+		added, err := rememberDocFloor(tx, key, comment, reply)
+		if err != nil {
+			return err
+		}
+		if !added {
+			continue
+		}
+		t, th := sp.prepareTriggerLocked(larkSource, c.threadOf(comment), "you", x.prompt, "", "", reply)
+		t.LarkRequest = &larkRequest{Actor: larkOwner, Doc: &larkDocReplyRoute{Source: *c.Doc, Watch: *c.DocAI, Comment: comment, Reply: reply}}
+		t.LarkText, t.Alias = x.request, x.alias
+		h.prepareConvDeliveryLocked(c, comment, t, true)
+		// The most recent staged thread also includes earlier floors in this batch.
+		for i := len(tasks) - 1; i >= 0; i-- {
+			if tasks[i].th.ID == th.ID {
+				th.Triggers = append(append([]string(nil), tasks[i].th.Triggers...), t.ID)
+				break
+			}
+		}
+		if err := sp.persistTriggerLocked(tx, t, th); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`UPDATE lark_doc_floors SET trigger=? WHERE doc=? AND comment=? AND reply=?`, t.ID, key, comment, reply); err != nil {
+			return err
+		}
+		tasks = append(tasks, queued{t, th})
+	}
+	for _, comment := range result.Comments {
+		if !larkInboxID.MatchString(comment.ID) {
+			continue
+		}
+		for _, reply := range comment.Replies {
+			if !larkInboxID.MatchString(reply.ID) {
+				continue
+			}
+			if _, err := rememberDocFloor(tx, key, comment.ID, reply.ID); err != nil {
+				return err
+			}
+		}
+	}
+	if baseline {
+		if err := putInboxConv(tx, &c); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if baseline {
+		st.convs[c.ID] = &c
+	}
+	for _, task := range tasks {
+		sp.publishTriggerLocked(task.t, task.th)
+	}
+	return nil
+}
+
+func rememberDocFloor(tx *sql.Tx, key, comment, reply string) (bool, error) {
+	row, err := tx.Exec(`INSERT INTO lark_doc_floors(doc,comment,reply) VALUES (?,?,?) ON CONFLICT DO NOTHING`, key, comment, reply)
+	if err != nil {
+		return false, err
+	}
+	changed, err := row.RowsAffected()
+	return changed == 1, err
+}
+
+func maxTime(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func (s *Server) setDocAI(watch bool, c InboxConv, r *http.Request) error {
+	if c.Doc == nil {
+		return extproto.Errorf("unsupported", "当前文档无法开启评论 AI")
+	}
+	if !watch {
+		_, _, err := s.ext.store.changeConv(c.ID, func(c *InboxConv) error { c.DocAI = nil; c.DocAIEpoch++; return nil })
+		return err
+	}
+	if c.DocAI != nil {
+		return nil
+	}
+	if s.ext.docAIAccount() != c.Doc.Account {
+		return extproto.Errorf("offline", "飞书评论 AI 暂不可用，请检查扩展版本和登录状态")
+	}
+	snapshot, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "snapshot"})
+	if err != nil {
+		return err
+	}
+	return s.ext.fileDocSnapshot(c, snapshot, time.Time{}, "", true)
+}

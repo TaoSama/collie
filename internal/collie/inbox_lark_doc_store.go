@@ -27,6 +27,9 @@ func (st *extStore) receiveLarkDoc(m extproto.Message) error {
 	}
 	event := m.Doc
 	src, notice := event.Source, event.Notice
+	if notice.CommentID == "" {
+		notice.CommentID = larkDocPreview(src.URL)
+	}
 	if src.Account == "" || !larkInboxNumericID.MatchString(src.FeedID) ||
 		!larkInboxID.MatchString(src.Token) || src.Type < 1 ||
 		!larkInboxNumericID.MatchString(notice.ID) || m.ID != "doc:"+notice.ID ||

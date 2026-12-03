@@ -288,6 +288,72 @@ class InboxRoutingTest(unittest.TestCase):
             result = self.inbox.action(self.backend, self.request)
         self.assertEqual(result["comments"][0]["id"], "thread")
 
+    def test_snapshot_and_auto_reply_use_the_same_object_for_every_supported_type(self):
+        from doc_web_comments import OBJECT_TYPES
+
+        self.backend.client.auth = legacy(csrf_token="fixture_csrf")
+        self.inbox.claim = Mock(return_value=(True, None))
+        self.inbox.finish = Mock()
+        for kind, obj_type in OBJECT_TYPES.items():
+            for wiki in (False, True):
+                with self.subTest(kind=kind, wiki=wiki):
+                    prefix = "wiki" if wiki else kind
+                    source = {**SOURCE, "url": f"https://unit.feishu.cn/{prefix}/sample"}
+                    resolved = response({"code": 0, "data": {"obj_type": obj_type, "obj_token": "sample"}})
+                    read = [resolved] if wiki else []
+                    read.append(broadcast(row("root", "/ai 示例")))
+                    if obj_type == 22:
+                        read.append(response({"code": 0, "data": {}}))
+                    with patch("requests.request", side_effect=read):
+                        snapshot = self.inbox.action(self.backend, {"action": "snapshot", "source": source})
+                    target = snapshot["target"]
+                    self.assertEqual((target["type"], target["token"]), (obj_type, "sample"))
+                    self.assertEqual(snapshot["comments"][0]["replies"][0]["author_id"], "reader")
+                    write = response({"code": 0, "data": {"reply_id": "posted"}})
+                    refresh = [broadcast(row("root"), row("posted"))]
+                    if obj_type == 22:
+                        refresh.append(response({"code": 0, "data": {}}))
+                    with patch("requests.request", side_effect=[*read, write, *refresh]) as req:
+                        result = self.inbox.action(self.backend, {"action": "auto_reply", "source": source,
+                            "target": target, "comment": "thread", "ref": "fixture-auto", "text": "示例回评"})
+                    self.assertEqual(result["reply"]["id"], "posted")
+                    form = req.call_args_list[len(read)].kwargs["data"]
+                    self.assertEqual((form["token"], form["comment_id"], form["obj_type"]), ("sample", "thread", obj_type))
+
+    def test_conflicting_webdocs_author_is_unknown(self):
+        private = thread({**row("root"), "user_id": "other"})
+        returned = [response({"code": 0, "data": DOC}), broadcast(row("root")),
+                    response({"code": 0, "data": {"thread": private}})]
+        with patch("requests.request", side_effect=returned):
+            snapshot = self.inbox.action(self.backend, {"action": "snapshot", "source": SOURCE})
+        root = snapshot["comments"][0]["replies"][0]
+        self.assertEqual(root["author_id"], "")
+        self.assertFalse(root["mine"])
+
+    def test_auto_reply_rejects_changed_target_and_reports_web_write_failures(self):
+        source = {**SOURCE, "url": "https://unit.feishu.cn/sheets/sample"}
+        args = {"action": "auto_reply", "source": source, "comment": "thread", "ref": "fixture",
+                "target": {"type": 3, "token": "sample", "kind": "sheets"}, "text": "回评"}
+        self.inbox.claim = Mock(return_value=(True, None))
+        read = broadcast(row("root"))
+        with patch("requests.request", return_value=read) as req, self.assertRaises(peer.Error) as err:
+            self.inbox.action(self.backend, args)
+        self.assertEqual(err.exception.code, "web_unavailable")
+        self.assertEqual(req.call_count, 1)
+        self.backend.client.auth = legacy(csrf_token="fixture_csrf")
+        wrong = {**args, "target": {**args["target"], "token": "other"}}
+        with patch("requests.request", return_value=read) as req, self.assertRaises(peer.Error) as err:
+            self.inbox.action(self.backend, wrong)
+        self.assertEqual(err.exception.code, "invalid_params")
+        self.assertEqual(req.call_count, 1)
+        for code, status, retries in (("permission", 403, 1), ("rate_limited", 429, 3)):
+            with self.subTest(status=status):
+                with patch("requests.request", side_effect=[read] + [response(status=status)] * retries) as req:
+                    with self.assertRaises(peer.Error) as err:
+                        self.inbox.action(self.backend, args)
+                self.assertEqual(err.exception.code, code)
+                self.assertEqual(req.call_count, 1 + retries)
+
     def test_broadcast_cookie_is_reused_only_for_the_current_client_and_host(self):
         source = {**SOURCE, "url": "https://team.feishu.cn/sheets/example"}
         signed = broadcast(row("root"))
