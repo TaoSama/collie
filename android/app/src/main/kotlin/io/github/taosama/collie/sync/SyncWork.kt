@@ -46,6 +46,11 @@ internal class SyncWork(context: Context) {
         manager.cancelUniqueWork("collie-now-$scope")
         manager.cancelUniqueWork("collie-periodic-$scope")
     }
+
+    fun cancelSyncWork() {
+        // WorkManager tags requests with their worker class name, including existing requests.
+        manager.cancelAllWorkByTag(HubSyncWorker::class.java.name)
+    }
 }
 
 class HubSyncWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {

@@ -62,7 +62,7 @@ class HubApiTest {
         val api = fakeHub { it.reply(200, """{"ok":true}""") }
         val pane = "p-demo@machine-demo"
         val task = "tasks/测试 & QA.md"
-        api.get(credentials, "/api/panes/$pane/ask")
+        api.paneAsk(credentials, pane)
         api.get(credentials, "/api/super/task/delivery", mapOf("path" to task))
         api.post(credentials, "/api/super/decide", JSONObject().put("id", "e123"))
         api.revoke(credentials)
@@ -75,6 +75,30 @@ class HubApiTest {
         assertEquals("/api/devices/android-demo/delete", requests[3].url.encodedPath)
         assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
         assertTrue(requests.none { it.url.queryParameterNames.contains("access_token") })
+    }
+
+    @Test
+    fun paneAskEscapesTheWholeIdentifierAsOneSegment() = runBlocking {
+        val api = fakeHub { it.reply(200, """{"asking":true}""") }
+        val pane = "root/../p#1%2F?view@节点"
+        assertTrue(api.paneAsk(credentials, pane).getBoolean("asking"))
+
+        val url = requests.single().url
+        assertEquals(listOf("api", "panes", pane, "ask"), url.pathSegments)
+        assertTrue(url.encodedPath.contains("root%2F..%2Fp%231%252F%3Fview"))
+        assertNull(url.query)
+        assertNull(url.fragment)
+    }
+
+    @Test
+    fun paneAskRejectsBlankAndDotSegmentsBeforeRequest() {
+        val api = fakeHub { error("No request expected") }
+        listOf("", " ", ".", "..").forEach { pane ->
+            assertThrows(IOException::class.java) {
+                runBlocking { api.paneAsk(credentials, pane) }
+            }
+        }
+        assertTrue(requests.isEmpty())
     }
 
     @Test

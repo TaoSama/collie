@@ -1,5 +1,9 @@
 package io.github.taosama.collie.ui
 
+import io.github.taosama.collie.data.DeliveryArtifact
+import io.github.taosama.collie.data.DeliveryBranch
+import io.github.taosama.collie.data.DeliveryItem
+import io.github.taosama.collie.data.TaskItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -15,6 +19,23 @@ class RoutesTest {
         assertEquals("#/inbox/larkx/a%2Fb/thread-one", Routes.inbox("larkx", "a/b", "thread-one"))
         assertTrue(Routes.valid(Routes.inbox("larkx", "a/b", "thread-one")!!))
         assertTrue(Routes.valid(Routes.delivery("tasks/阶段 (一).md")!!))
+    }
+
+    @Test fun taskDeliveryRequiresEvidenceAndKeepsTheDeliveryDeepLink() {
+        val task = TaskItem("tasks/a b.md")
+        assertNull(Routes.deliveryFor(task))
+        assertNull(Routes.deliveryFor(task.copy(delivery = DeliveryItem(status = "none"))))
+        assertNull(Routes.deliveryFor(task.copy(delivery = DeliveryItem(status = "unknown"))))
+
+        // The Hub can supply branch or archived evidence without a matching PR.
+        val branch = DeliveryItem(status = "none", branch = DeliveryBranch("feature", "abc", "", ""))
+        val archive = DeliveryItem(
+            status = "none",
+            artifacts = listOf(DeliveryArtifact("report.md", "Report", "report", "abc", true, null)),
+        )
+        assertEquals("#/collie?delivery=tasks%2Fa%20b.md", Routes.deliveryFor(task.copy(delivery = branch)))
+        assertEquals("#/collie?delivery=tasks%2Fa%20b.md", Routes.deliveryFor(task.copy(delivery = archive)))
+        assertNull(Routes.deliveryFor(task.copy(path = "tasks/../a.md", delivery = branch)))
     }
 
     @Test fun rejectsNonCollieRoutesAndUnsafeTaskPaths() {

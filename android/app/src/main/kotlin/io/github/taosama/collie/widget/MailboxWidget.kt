@@ -21,9 +21,8 @@ import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.provideContent
 import androidx.glance.appwidget.updateAll
 import io.github.taosama.collie.CollieApplication
+import io.github.taosama.collie.sync.CompanionRuntime
 import java.io.IOException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -83,15 +82,21 @@ class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
         val mapped = oldIds.zip(newIds.toTypedArray()).filter { (_, id) ->
             ownsMailboxWidget(context, id)
         }.toMap()
-        inBackground("Could not restore Widget preferences") {
+        inBackground(context, "Could not restore Widget preferences") {
             WidgetConfigStore(context).restore(mapped)
             val manager = AppWidgetManager.getInstance(context)
             val glanceManager = GlanceAppWidgetManager(context)
             for (id in mapped.values) {
+                val glanceId = try {
+                    glanceManager.getGlanceIdBy(id)
+                } catch (error: IllegalArgumentException) {
+                    Log.w(LOG_TAG, "Widget was removed during restore", error)
+                    continue
+                }
                 manager.updateAppWidgetOptions(id, Bundle().apply {
                     putBoolean(AppWidgetManager.OPTION_APPWIDGET_RESTORE_COMPLETED, true)
                 })
-                glanceAppWidget.update(context, glanceManager.getGlanceIdBy(id))
+                glanceAppWidget.update(context, glanceId)
             }
         }
     }
@@ -103,10 +108,9 @@ class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
         val scope = target[1]
         val decisionId = target[2]
         if (!ownsMailboxWidget(context, id)) return
-        inBackground("Could not acknowledge Widget decision") {
+        inBackground(context, "Could not acknowledge Widget decision") { runtime ->
             val config = WidgetConfigStore(context).read(id)
             if (!config.quickAcknowledge || WidgetModule.PENDING !in config.modules) return@inBackground
-            val runtime = (context.applicationContext as CollieApplication).runtime
             runtime.awaitReady()
             val state = runtime.state.value
             if (state.scopeKey != scope) return@inBackground
@@ -117,11 +121,12 @@ class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
         }
     }
 
-    private fun inBackground(errorMessage: String, block: suspend () -> Unit) {
+    private fun inBackground(context: Context, errorMessage: String, block: suspend (CompanionRuntime) -> Unit) {
+        val runtime = (context.applicationContext as CollieApplication).runtime
         val result = goAsync()
-        CoroutineScope(Dispatchers.IO).launch {
+        runtime.appScope.launch {
             try {
-                block()
+                block(runtime)
             } catch (error: IOException) {
                 Log.w(LOG_TAG, errorMessage, error)
             } finally {

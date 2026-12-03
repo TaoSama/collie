@@ -1,8 +1,17 @@
 pluginManagement {
+    resolutionStrategy {
+        eachPlugin {
+            val version = requested.version
+            if (requested.id.id == "org.jetbrains.kotlin.plugin.compose" && version != null) {
+                useModule("org.jetbrains.kotlin:compose-compiler-gradle-plugin:$version")
+            }
+        }
+    }
     repositories {
-        google()
+        google {
+            content { excludeGroupByRegex("org[.]jetbrains[.]kotlin([.].*)?") }
+        }
         mavenCentral()
-        gradlePluginPortal()
     }
 }
 

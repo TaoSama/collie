@@ -29,7 +29,7 @@ internal class HubSnapshotSync(private val api: HubApi) {
     suspend fun readDetails(credentials: HubCredentials, dashboard: Dashboard) = coroutineScope {
         val asks = async {
             details(dashboard.blocked.take(4).map { it.id }) { id ->
-                val ask = api.get(credentials, "/api/panes/$id/ask")
+                val ask = api.paneAsk(credentials, id)
                 JSONObject().apply {
                     ask.opt("asking")?.let { put("asking", it) }
                     ask.opt("sig")?.let { put("sig", it) }

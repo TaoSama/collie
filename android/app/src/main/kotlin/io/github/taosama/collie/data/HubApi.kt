@@ -103,6 +103,13 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
     suspend fun post(credentials: HubCredentials, path: String, body: JSONObject): JSONObject =
         execute(request(credentials.origin, path, credentials.token, body = body))
 
+    suspend fun paneAsk(credentials: HubCredentials, paneId: String): JSONObject {
+        if (paneId.isBlank() || paneId == "." || paneId == "..") {
+            throw IOException("Hub 返回了无效的窗格标识")
+        }
+        return execute(request(credentials.origin, listOf("api", "panes", paneId, "ask"), credentials.token))
+    }
+
     suspend fun revoke(credentials: HubCredentials) {
         require(DEVICE_ID.matches(credentials.deviceId)) { "无效的设备标识" }
         if (!post(credentials, "/api/devices/${credentials.deviceId}/delete", JSONObject()).optBoolean("ok")) {
@@ -170,10 +177,24 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         body: JSONObject? = null,
         accept: String = "application/json",
     ): Request {
-        require(path.startsWith("/api/") && path.split('/').none { it == "." || it == ".." })
+        val segments = path.removePrefix("/").split('/')
+        require(path.startsWith("/api/") && segments.none { it == "." || it == ".." })
+        return request(origin, segments, token, query, body, accept)
+    }
+
+    private fun request(
+        origin: String,
+        segments: List<String>,
+        token: String?,
+        query: Map<String, String> = emptyMap(),
+        body: JSONObject? = null,
+        accept: String = "application/json",
+    ): Request {
         val url = canonicalHubOrigin(origin).toHttpUrl().newBuilder()
-            .addPathSegments(path.removePrefix("/"))
-            .apply { query.forEach { (name, value) -> addQueryParameter(name, value) } }
+            .apply {
+                segments.forEach { addPathSegment(it) }
+                query.forEach { (name, value) -> addQueryParameter(name, value) }
+            }
             .build()
         return Request.Builder().url(url).header("Accept", accept).apply {
             if (token != null) header("Authorization", "Bearer $token")

@@ -105,6 +105,7 @@ class CompanionRuntime(private val context: Context) {
         lock.withLock {
             if (saved == null) {
                 clearCache()
+                work.cancelSyncWork()
                 notifications.forgetSession()
                 mutableState.value = CompanionState(busy = false)
             } else {
@@ -190,9 +191,12 @@ class CompanionRuntime(private val context: Context) {
 
     internal suspend fun refresh(expectedScope: String): Boolean {
         awaitReady()
-        val session = paired.value?.takeIf { it.scope == expectedScope } ?: return true
         return refreshLock.withLock {
-            if (paired.value !== session) return@withLock true
+            val session = paired.value?.takeIf { it.scope == expectedScope }
+            if (session == null) {
+                work.cancel(expectedScope)
+                return@withLock true
+            }
             try {
                 val core = nextVersion(session)
                 val overview = nextVersion(session)

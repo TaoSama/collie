@@ -6,6 +6,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -20,7 +21,7 @@ import kotlinx.coroutines.launch
 internal fun UnpairDialog(onUnpair: suspend (Boolean) -> Unit, onClose: () -> Unit) {
     var localOnly by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf(R.string.companion_unpair_prompt) }
+    var message by remember { mutableIntStateOf(R.string.companion_unpair_prompt) }
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },

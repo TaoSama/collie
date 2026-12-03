@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import io.github.taosama.collie.data.TaskItem
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -27,6 +28,10 @@ object Routes {
     fun task(path: String) = taskPath(path)?.let { "#/auto/memory?file=$it" }
     fun delivery(path: String) =
         path.takeUnless { it.startsWith("tasks/done/") }?.let(::taskPath)?.let { "#/collie?delivery=$it" }
+
+    internal fun deliveryFor(task: TaskItem): String? = task.delivery
+        ?.takeIf { it.summary.isNotBlank() || it.artifacts.isNotEmpty() }
+        ?.let { delivery(task.path) }
 
     fun inbox(channel: String, convId: String, topic: String? = null): String? {
         val channelPart = channel.takeIf { it.matches(Regex("[a-z][a-z0-9-]{0,31}")) } ?: return null

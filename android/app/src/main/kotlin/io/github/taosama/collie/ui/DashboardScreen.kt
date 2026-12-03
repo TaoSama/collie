@@ -152,7 +152,7 @@ internal fun DashboardScreen(
         if (data.tasks.isNotEmpty()) {
             item("task-header") { DashboardSection(stringResource(R.string.companion_tasks)) }
             items(data.tasks.take(PREVIEW_ROWS), key = { "task:${it.path}" }) { item ->
-                val deliveryRoute = item.delivery?.let { Routes.delivery(item.path) }
+                val deliveryRoute = Routes.deliveryFor(item)
                 Column {
                     DashboardRow(
                         item.title,
