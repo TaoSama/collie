@@ -84,6 +84,19 @@ func (sp *Super) machineBin(m *Machine) string {
 	return "collie" // a node too old to say: whatever is on its PATH
 }
 
+// promptBin resolves the CLI on the computer that receives a prompt.
+func (sp *Super) promptBin(machine string) string {
+	if machine == "" && sp.bin != "" {
+		return sp.bin
+	}
+	if machine != "" {
+		if m, err := sp.s.herdr.machine(machine); err == nil {
+			return sp.machineBin(m)
+		}
+	}
+	return "collie"
+}
+
 // routerTarget: the folder Collie works in and the collie binary it runs, on
 // machine. The folder of a computer not synced with yet is "".
 func (sp *Super) routerTarget(machine string) (dir, bin string) {
@@ -95,11 +108,7 @@ func (sp *Super) routerTarget(machine string) (dir, bin string) {
 		dir = sp.rsync.dir
 	}
 	sp.rsync.mu.Unlock()
-	bin = "collie"
-	if m, err := sp.s.herdr.machine(machine); err == nil {
-		bin = sp.machineBin(m)
-	}
-	return dir, bin
+	return dir, sp.promptBin(machine)
 }
 
 func (sp *Super) routerCwd(machine string) string {

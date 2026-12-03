@@ -96,7 +96,7 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	}
 	note := ""
 	if len(hint) > 0 {
-		note = "\n\n[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
+		note = "[The human picked where this runs: spawn with " + strings.Join(hint, " ") + "]"
 	}
 	e, t, err := sp.sayLocked(body.Text, body.Re, note, clientID)
 	sp.mu.Unlock()
@@ -120,7 +120,8 @@ func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger,
 		}
 		prompt = "[In reply to what " + said + " earlier: \"" + clip(re.Text, 300) + "\"]\n" + prompt
 	}
-	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt+note, "", routerName, e.ID)
+	t, th := sp.prepareTriggerLocked("chat", mainThread, "you", prompt, "", routerName, e.ID)
+	t.PromptNote = strings.TrimSpace(note)
 	e.ClientID = clientID
 	trackReceipt(e, t, routerName, sp.routerOnLocked())
 	if err := sp.commitTriggerLocked(t, th, e, nil); err != nil {

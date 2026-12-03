@@ -261,8 +261,9 @@ func (sp *Super) workerDialog(ctx context.Context, w *Worker) {
 		}
 		return
 	}
+	bin := shellQuote(sp.promptBin(sp.routerOnLocked()))
 	sp.ingestLocked("worker", w.Thread, w.Name,
-		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `collie answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), w.Name), "", "", w.Name)
+		fmt.Sprintf("worker %s is BLOCKED on a dialog in its terminal (decision entry %s; the human also sees it as a card in chat). Screen:\n%s%s\nIf the answer follows from what the human asked, or is routine, answer it yourself: `%s answer %s <choice>`. Leave it to the human only when it is theirs to decide (see ROUTER.md).", w.Name, decision, summary, choicesText(dialog), bin, w.Name), "", "", w.Name)
 }
 
 func (sp *Super) workerDialogCurrentLocked(w *Worker, pane string) bool {

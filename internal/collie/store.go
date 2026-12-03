@@ -12,45 +12,6 @@ import (
 // It lives in one JSON file so the router/worker sessions (compute) can be
 // restarted at any time without losing what the system knows (state).
 
-type Trigger struct {
-	ID      string    `json:"id"`
-	Source  string    `json:"source"` // chat | timer | worker | webhook:<name> | system
-	Thread  string    `json:"thread"`
-	From    string    `json:"from,omitempty"`
-	Text    string    `json:"text"`
-	At      time.Time `json:"at"`
-	Action  string    `json:"action"` // respond | candidate | ignore (fast-path decision)
-	Status  string    `json:"status"` // queued | delivered | ignored | failed
-	Targets []string  `json:"targets,omitempty"`
-	// Deliveries records each target whose prompt may already be in its terminal.
-	Deliveries  map[string]deliveryAttempt `json:"deliveries,omitempty"`
-	Receipt     *deliveryReceipt           `json:"delivery_receipt,omitempty"`
-	LarkText    string                     `json:"lark_text,omitempty"` // the request without the assembled prompt context
-	LarkRequest *larkRequest               `json:"lark_request,omitempty"`
-	// LarkRequestTrigger is the original request copied onto a worker report.
-	LarkRequestTrigger string   `json:"lark_request_trigger,omitempty"`
-	LarkReplyRun       *runInfo `json:"lark_reply_run,omitempty"`
-	// WaitForConvWorker keeps a dedicated extension request queued until its worker is live.
-	WaitForConvWorker bool `json:"wait_for_conv_worker,omitempty"`
-	// Alias is the launcher alias requested for a dedicated extension worker ("" for default/current).
-	Alias string `json:"alias,omitempty"`
-	Key   string `json:"key,omitempty"` // idempotency key
-	Ref   string `json:"ref,omitempty"` // related object id (worker, timer…)
-}
-
-type deliveryAttempt struct {
-	Pane         string            `json:"pane"`
-	At           time.Time         `json:"at"`
-	SessionStart bool              `json:"session_start,omitempty"`
-	ReadBack     *deliveryReadBack `json:"read_back,omitempty"`
-}
-
-type deliveryReadBack struct {
-	Submitted *time.Time `json:"submitted,omitempty"`
-	Until     time.Time  `json:"until"`
-	Reason    string     `json:"reason"`
-}
-
 type Thread struct {
 	ID          string    `json:"id"`
 	Title       string    `json:"title,omitempty"`

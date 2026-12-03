@@ -310,6 +310,7 @@ func (sp *Super) removeReceiptsLocked(triggers []*Trigger) error {
 func (sp *Super) retryReceiptLocked(e *Entry, t *Trigger, r *deliveryReceipt) error {
 	row := *e
 	next, th := sp.prepareTriggerLocked(t.Source, t.Thread, t.From, t.Text, "", r.Target, t.Ref)
+	next.PromptNote = t.PromptNote
 	trackReceipt(&row, next, r.Target, r.Machine)
 	// A new ID keeps read-back from matching the earlier attempt.
 	if err := sp.commitTriggerLocked(next, th, nil, nil, &row); err != nil {

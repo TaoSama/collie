@@ -159,7 +159,8 @@ func tracksDelivery(t *Trigger, target string) bool {
 }
 
 // deliveryPrompt writes the policy outside the portion that can spill.
-func (sp *Super) deliveryPrompt(target string, list []*Trigger, lark larkDelivery, fresh bool, words int) string {
+func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int) string {
+	bin = shellQuote(bin)
 	var b strings.Builder
 	if fresh {
 		b.WriteString(sp.sessionStart())
@@ -196,18 +197,49 @@ func (sp *Super) deliveryPrompt(target string, list []*Trigger, lark larkDeliver
 			lark.writePrompt(&b, t, target)
 			text = larkPromptData(text)
 		}
-		text = strings.TrimSpace(text)
-		if len([]rune(text)) > 700 { // Inline & Spill
-			text = string([]rune(text)[:700]) + fmt.Sprintf(" … [spilled; run `collie show %s`]", t.ID)
+		if t.PromptNote != "" {
+			fmt.Fprintln(&b, t.PromptNote)
 		}
-		b.WriteString(indent(text, "  "))
-		b.WriteString("\n")
+		if t.Source == inboxDraftSource {
+			fmt.Fprintln(&b, draftDeliveryInstructions(target, bin, t.Thread))
+			// Previously queued drafts carried their return instructions at the end.
+			if strings.HasPrefix(text, "[AI 帮回起草请求 · ") {
+				if i := strings.LastIndex(text, "\n要求："); i >= 0 {
+					text = text[:i]
+				}
+			}
+		}
+		writeDeliveryText(&b, t, target, bin, text)
 	}
 	if target == routerName {
-		fmt.Fprintf(&b, "\nReply with `collie reply`, usually ≤%d characters.", words)
+		fmt.Fprintf(&b, "\nReply with `%s reply`, usually ≤%d characters.", bin, words)
 	}
 
 	return b.String()
+}
+
+const (
+	deliveryTextLimit = 700
+	workerTaskLimit   = 3000
+)
+
+func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {
+	limit, footer := deliveryTextLimit, ""
+	// Both new and persisted dispatches have this envelope. Check trusted
+	// routing fields too, so a follow-up cannot masquerade as a first brief.
+	if t.Source == "system" && t.From == routerName && target != routerName && t.Ref == target &&
+		strings.HasPrefix(text, workerBriefHeader(target, t.Thread)+"\n") {
+		if i := strings.LastIndex(text, workerBriefFooter); i >= 0 {
+			text, footer, limit = text[:i], text[i:], workerTaskLimit
+		}
+	}
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) > limit {
+		text = string(runes[:limit]) + fmt.Sprintf(" … [spilled; run `%s show %s`]", bin, t.ID)
+	} else {
+		text = string(runes)
+	}
+	fmt.Fprintln(b, indent(text+footer, "  "))
 }
 
 func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDelivery, bool, int, bool) {
@@ -290,7 +322,7 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 		if !ok {
 			return
 		}
-		text = sp.deliveryPrompt(target, list, lark, fresh, words)
+		text = sp.deliveryPrompt(target, sp.promptBin(machineOf(pane)), list, lark, fresh, words)
 	}
 	var evidence deliveryReceipt
 	var err error

@@ -354,10 +354,13 @@ func (s *Server) cacheLarkDocSearch(c InboxConv, comments []extproto.LarkDocComm
 
 func (s *Server) sendLarkDocHandoff(w http.ResponseWriter, c InboxConv, req extproto.LarkDocRequest, excerpts []string, sourceLink bool) {
 	text := fmt.Sprintf("飞书文档评论交办\n文档：%s\n任务：%s", c.Name, req.Text)
-	note := "\n\n只在 Collie 内处理；任何飞书回复都须由用户审阅后通过文档评论界面发送。"
+	s.sup.mu.Lock()
+	bin := s.sup.promptBin(s.sup.routerOnLocked())
+	s.sup.mu.Unlock()
+	note := "只在 Collie 内处理；任何飞书回复都须由用户审阅后通过文档评论界面发送。"
 	if req.Comment != "" {
 		href := inboxLinkPrefix + larkxID + "/" + url.QueryEscape(c.Chat) + "/" + req.Comment
-		note += "\n如需返回评论回复草稿，在主对话用 collie reply --inbox " + href + " --draft '<草稿正文>' 附上草稿。"
+		note += "\n如需返回评论回复草稿，在主对话用 " + shellQuote(bin) + " reply --inbox " + shellQuote(href) + " --draft '<草稿正文>' 附上草稿。"
 	}
 	if c.Doc != nil && sourceLink {
 		if source := larkDocURL(c.Doc.URL); source != "" {

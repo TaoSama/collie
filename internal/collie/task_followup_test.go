@@ -370,7 +370,7 @@ func TestTaskFollowupRestartAndRouterDelivery(t *testing.T) {
 	if !slices.Equal(trigger.Targets, []string{routerName}) || trigger.Action != "respond" {
 		t.Fatalf("check won't reach the new Router: %+v", trigger)
 	}
-	prompt := sp.deliveryPrompt(routerName, []*Trigger{trigger}, larkDelivery{}, true, 200)
+	prompt := sp.deliveryPrompt(routerName, "collie", []*Trigger{trigger}, larkDelivery{}, true, 200)
 	if !strings.Contains(prompt, "Session start") || !strings.Contains(prompt, fmt.Sprintf("%s (version %d)", start.Path, second.Version)) {
 		t.Fatalf("new Router will not receive the review and version: %q", prompt)
 	}

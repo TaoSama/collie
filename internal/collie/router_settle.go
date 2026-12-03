@@ -35,7 +35,7 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 	start := 0
 	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "Reply with `collie reply`") || strings.HasPrefix(line, routerRetryMark) ||
+		if strings.HasPrefix(line, "Reply with `") && strings.Contains(line, " reply`") || strings.HasPrefix(line, routerRetryMark) ||
 			strings.HasPrefix(line, "❯ ") || strings.HasPrefix(line, "› ") {
 			start = i + 1
 		}

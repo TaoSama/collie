@@ -15,7 +15,7 @@ func TestSayAliasHint(t *testing.T) {
 	last := func() string {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		return sp.st.Triggers[len(sp.st.Triggers)-1].Text
+		return sp.st.Triggers[len(sp.st.Triggers)-1].PromptNote
 	}
 	for _, c := range []struct {
 		body map[string]any
@@ -50,7 +50,7 @@ func TestAliasDropsModel(t *testing.T) {
 	last := func() string {
 		sp.mu.Lock()
 		defer sp.mu.Unlock()
-		return sp.st.Triggers[len(sp.st.Triggers)-1].Text
+		return sp.st.Triggers[len(sp.st.Triggers)-1].PromptNote
 	}
 	for _, c := range []struct {
 		body  map[string]any

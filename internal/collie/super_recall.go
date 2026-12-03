@@ -37,6 +37,9 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 			fmt.Fprintf(&b, "original Feishu request: #%s\n", t.LarkRequestTrigger)
 		}
 		writeInboxHref(&b, t.Thread)
+		if t.PromptNote != "" {
+			fmt.Fprintf(&b, "\n%s\n", t.PromptNote)
+		}
 		fmt.Fprintf(&b, "\n%s\n", t.Text)
 		return b.String(), true
 	}

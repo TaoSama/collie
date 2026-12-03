@@ -350,22 +350,20 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	return w, started, nil
 }
 
+const workerBriefFooter = "\n\nHow this works:\n"
+
+func workerBriefHeader(name, thread string) string {
+	return fmt.Sprintf("You are worker %q, managed by Collie (thread %s). Your task:", name, thread)
+}
+
 func workerBrief(bin string, w *Worker) string {
-	return fmt.Sprintf(`You are worker %q, managed by Collie (thread %s). Your task:
-
-%s
-
-How this works:
-- Report to Collie using a single-quoted heredoc. Use it for backticks or $ in the body and avoid double quotes around the body.
-
+	return workerBriefHeader(w.Name, w.Thread) + "\n\n" + strings.TrimSpace(w.Task) + workerBriefFooter + fmt.Sprintf(`Report to Collie on stdin with a single-quoted heredoc:
 %s report <<'EOF'
 Your report
 EOF
-
-- On multi-stage work, report verified milestones with evidence, the next step, and its expected checkpoint. If the run itself records progress, keep it running for Collie to inspect.
-- When the task is done, report the outcome: what you found or changed, and where the details are.
-- When you need what only the human can give (a decision, access), or the same failure keeps coming back after a few different approaches, report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>". Collie decides or asks them, and tells you.
-- Follow-ups for your thread arrive as messages starting with [collie]. When reporting on a specific event, pass its ID with --re.`, w.Name, w.Thread, strings.TrimSpace(w.Task), bin)
+- Report verified milestones with evidence, the next step and its expected checkpoint. If a run records its own progress, leave it running for inspection.
+- At completion, report the outcome, acceptance evidence and where to find the details. For a specific event, pass --re ID. Follow-ups arrive as [collie] events.
+- Report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>" when only the human can unblock you or repeated attempts fail.`, shellQuote(bin))
 }
 
 func (sp *Super) Report(ctx context.Context, name, text string) error {

@@ -95,7 +95,7 @@ func TestLarkBotAgentRoutesOnlyItsBinding(t *testing.T) {
 	if !ok || d.instructions != profile.Instructions || d.cwd != w.Cwd {
 		t.Fatalf("wrong worker policy: %+v, allowed=%t", d, ok)
 	}
-	text := f.sp.deliveryPrompt(w.Name, []*Trigger{first}, d, false, 0)
+	text := f.sp.deliveryPrompt(w.Name, "collie", []*Trigger{first}, d, false, 0)
 	for _, want := range []string{w.Cwd, profile.Instructions, "只在此目录", "first request"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("missing %q in %q", want, text)

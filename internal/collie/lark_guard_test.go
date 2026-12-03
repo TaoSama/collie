@@ -141,7 +141,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 		t.Fatal("a restricted first turn should preserve Router initialization and leave other events queued")
 	}
 	prompt := router.said[0]
-	for _, phrase := range []string{"actor=member mode=restricted", "不得合并主干", "获准的 PPE", "\n  Collie 飞书投递标记 actor=owner", "spilled; run `collie show " + member.ID, "--thread 回复原线程", `thread="ext:larkx:delivery"`} {
+	for _, phrase := range []string{"actor=member mode=restricted", "不得合并主干", "获准的 PPE", "\n  Collie 飞书投递标记 actor=owner", "spilled; run `" + shellQuote(sp.promptBin("")) + " show " + member.ID, "--thread 回复原线程", `thread="ext:larkx:delivery"`} {
 		if !strings.Contains(prompt, phrase) {
 			t.Errorf("Router prompt is missing %q", phrase)
 		}
@@ -192,7 +192,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 		t.Fatal("the dedicated owner prompt should explain how its reply is sent")
 	}
 	checkOwnerPrompt(worker.said[1])
-	bot := sp.deliveryPrompt("feishu-bot-worker", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
+	bot := sp.deliveryPrompt("feishu-bot-worker", "collie", []*Trigger{{Source: larkBotSource, WaitForConvWorker: true}},
 		larkDelivery{actor: larkMember, mode: larkRestricted}, false, 300)
 	for _, prompt := range slices.Concat(router.said, worker.said, []string{bot}) {
 		if !strings.Contains(prompt, "查不到或无法核实答案时，直接告诉提问人") ||
@@ -200,7 +200,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 			t.Errorf("the Feishu prompt must tell the requester when it cannot verify an answer: %q", prompt)
 		}
 	}
-	if plain := sp.deliveryPrompt(routerName, []*Trigger{chat}, larkDelivery{}, false, 300); strings.Contains(plain, "飞书投递标记") {
+	if plain := sp.deliveryPrompt(routerName, "collie", []*Trigger{chat}, larkDelivery{}, false, 300); strings.Contains(plain, "飞书投递标记") {
 		t.Fatal("a regular chat event got Feishu rules")
 	}
 }
