@@ -123,6 +123,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.push.watch(list)
 	sp.finishLaunchCleanup(ctx, answered)
+	sp.closeRetiredRouters(ctx, list, answered)
 	live := sp.byName(list)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)

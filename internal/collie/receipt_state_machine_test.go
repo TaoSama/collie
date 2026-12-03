@@ -165,7 +165,7 @@ func TestPendingTypedReceiptKeepsDeadlineIfScreenUnavailable(t *testing.T) {
 }
 
 func TestLateRouterReceiptRecordsTurn(t *testing.T) {
-	for _, mode := range []string{"background", "reply", "concurrent", "replaced", "private", "switching", "handover", "dream"} {
+	for _, mode := range []string{"background", "duplicate name", "reply", "concurrent", "replaced", "private", "switching", "handover", "dream"} {
 		t.Run(mode, func(t *testing.T) {
 			f, sp, p := simAgent(t)
 			const paneID = "wA:p1"
@@ -183,6 +183,14 @@ func TestLateRouterReceiptRecordsTurn(t *testing.T) {
 			reply := func() { sp.Reply(mainThread, "received", tr.ID, nil) }
 			switch mode {
 			case "background":
+				reconcile()
+			case "duplicate name":
+				old := newFakeHerdr(t)
+				old.add("old", routerLabel, routerName, "claude", t.TempDir())
+				sp.s.herdr.attach(&Machine{ID: "old", Online: true, conn: &herdrConn{dial: old.dial}})
+				if _, ok := sp.liveAgents(t.Context()); !ok {
+					t.Fatal("could not list both Routers")
+				}
 				reconcile()
 			case "reply":
 				reply()

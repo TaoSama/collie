@@ -110,7 +110,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	f := newFakeHerdr(t)
 	sp.s.herdr.local.conn.dial = f.dial
-	router := f.panes[f.add("router-test", "router", routerName, "claude", "/")]
+	router := f.panes[f.add("router-test", "router", routerName, "claude", sp.routerDir())]
 	worker := f.panes[f.add("worker-test", "worker", "feishu-worker", "claude", "/")]
 	router.sim, worker.sim = true, true
 	sp.routerFresh = true

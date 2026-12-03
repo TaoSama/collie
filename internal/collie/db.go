@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"log"
 	"sort"
 	"strconv"
@@ -121,6 +122,11 @@ func loadState(db *sql.DB) (*State, error) {
 		st.Settings.migrateReply()
 		st.Settings.WorkerTitle = normalizeWorkerTitle(st.Settings.WorkerTitle)
 	}
+	if raw := kv["retired_routers"]; raw != "" {
+		if err := json.Unmarshal([]byte(raw), &st.retiredRouters); err != nil {
+			return nil, fmt.Errorf("load retired Routers: %w", err)
+		}
+	}
 	if v, ok := kv["policies"]; ok {
 		json.Unmarshal([]byte(v), &st.Policies)
 	}
@@ -208,6 +214,7 @@ func saveState(db *sql.DB, st *State, deletedTimers []string) error {
 
 	err = writeStateSeq(tx, st.Seq)
 	put(`INSERT INTO kv(k,v) VALUES('settings',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Settings))
+	put(`INSERT INTO kv(k,v) VALUES('retired_routers',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.retiredRouters))
 	put(`INSERT INTO kv(k,v) VALUES('policies',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, js(st.Policies))
 	dismissed := make([]string, 0, len(st.Dismissed))
 	for id, on := range st.Dismissed {

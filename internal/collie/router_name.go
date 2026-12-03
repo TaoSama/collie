@@ -12,7 +12,7 @@ import (
 // a Router that was alive all along (out of sight while its computer
 // reconnected), or names the new one "collie-2", "collie-3", …. Everywhere
 // else the Router is routerName: liveAgents maps whichever agent has its
-// herdr name to it, and herdrTarget turns it back into that name.
+// herdr name to it, and routerPane resolves its full location for delivery.
 
 // maxRouterNames bounds the spare names tried: collie-2 … collie-9.
 const maxRouterNames = 9
@@ -43,12 +43,24 @@ func (sp *Super) setRouterNameLocked(name string) {
 	}
 }
 
-// herdrTarget is the herdr name that reaches target.
-func (sp *Super) herdrTarget(target string) string {
-	if target == routerName {
-		return sp.routerAgent()
+func (sp *Super) listedRouterPaneLocked() string {
+	machine := sp.routerOnLocked()
+	return sp.s.herdr.listedPaneAt(agentLocation{sp.routerAgentLocked(), machine, sp.routerCwd(machine)})
+}
+
+func (sp *Super) routerPane(ctx context.Context) string {
+	sp.mu.Lock()
+	pane := sp.listedRouterPaneLocked()
+	sp.mu.Unlock()
+	if pane != "" {
+		return pane
 	}
-	return target
+	if _, err := sp.s.herdr.Agents(ctx); err != nil {
+		return ""
+	}
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.listedRouterPaneLocked()
 }
 
 // isRouterAgent reports whether a is a live Router named name on machine in cwd.

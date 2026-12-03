@@ -58,6 +58,7 @@ type Herdr struct {
 	local    *Machine
 	remote   map[string]*Machine
 	names    map[string]string // agent name → its pane id, suffixed on remote machines
+	located  map[agentLocation]string
 	onChange func()
 	// logged finds a prompt in the agent's own log (Server.promptLogged);
 	// nil leaves Prompt with the screen alone.
@@ -380,6 +381,15 @@ func (h *Herdr) listedPaneOfName(name string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.names[name]
+}
+
+// agentLocation distinguishes same-named agents owned by different instances.
+type agentLocation struct{ name, machine, cwd string }
+
+func (h *Herdr) listedPaneAt(location agentLocation) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.located[location]
 }
 
 func (h *Herdr) paneOfName(ctx context.Context, name string) string {

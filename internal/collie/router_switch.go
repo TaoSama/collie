@@ -15,7 +15,7 @@ type routerSelection struct {
 	configured                              routerSelectionSettings
 	requestedAt                             time.Time
 	pane, session                           string
-	sourceOffline                           bool
+	awaitSource, sourceOffline              bool
 	restart, useSavedSettings, skipHandover bool
 }
 
@@ -91,8 +91,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		fail(http.StatusServiceUnavailable, "目标电脑未响应，请检查设备连接")
 		return
 	}
-	target.sourceOffline = !answered[target.source.Machine]
-	if !target.sourceOffline && sp.routerCwd(target.source.Machine) == "" {
+	target.awaitSource = !answered[target.source.Machine]
+	if !target.awaitSource && sp.routerCwd(target.source.Machine) == "" {
 		fail(http.StatusServiceUnavailable, "暂时无法确认 Collie 的运行状态，请先检查设备连接")
 		return
 	}
@@ -100,8 +100,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	idle := a.Status == "idle" || a.Status == "done"
-	target.skipHandover = alive && ((sp.routerTurn != nil && sp.routerTurn.Failed) ||
-		sp.routerProblem == routerStalledProblem || (idle && a.Session == ""))
+	target.skipHandover = alive && sp.skipRouterHandoverLocked(a)
 	same := alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target)
 	if same && target.matchesSaved() {
 		target.restart, target.useSavedSettings = true, true
@@ -119,7 +118,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case alive && !target.skipHandover && (!idle || sp.routerTurn != nil):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
 		return
-	case target.sourceOffline || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
+	case target.awaitSource || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
 		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
@@ -128,7 +127,25 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
-	writeJSON(w, http.StatusAccepted, map[string]bool{"handover": alive && !target.skipHandover})
+	writeJSON(w, http.StatusAccepted, map[string]bool{
+		"handover": (alive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine)),
+	})
+}
+
+func (sp *Super) skipRouterHandoverLocked(a liveAgent) bool {
+	return (sp.routerTurn != nil && sp.routerTurn.Failed) || sp.routerProblem == routerStalledProblem ||
+		((a.Status == "idle" || a.Status == "done") && a.Session == "")
+}
+
+// A connected node gets the same grace as a missing worker. The hub's
+// local herdr has no tunnel state, so it also uses the unanswered clock.
+func (sp *Super) routerSourceOfflineLocked(machine string) bool {
+	m, err := sp.s.herdr.machine(machine)
+	if err != nil {
+		return true
+	}
+	since, waiting := sp.unanswered[machine]
+	return waiting && time.Since(since) >= awayGrace && time.Since(m.Since) >= awayGrace
 }
 
 func (s *Server) validateRouterSelection(ctx context.Context, target routerSelection) error {
