@@ -53,6 +53,11 @@ func fakeManifest(id, mode string) *ExtManifest {
 
 func newExtTestHub(t *testing.T) (*Super, *extHost, string) {
 	t.Helper()
+	return newExtTestHubOn(t, &Server{})
+}
+
+func newExtTestHubOn(t *testing.T, srv *Server) (*Super, *extHost, string) {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("COLLIE_HOME", dir)
 	db, err := openDB(filepath.Join(dir, "herd.db"))
@@ -64,7 +69,12 @@ func newExtTestHub(t *testing.T) (*Super, *extHost, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &Server{herdr: newHerdr("", "test", dir), home: dir}
+	if srv.herdr == nil {
+		srv.herdr = newHerdr("", "test", dir)
+	}
+	if srv.home == "" {
+		srv.home = dir
+	}
 	sp := &Super{s: srv, db: db, dir: dir, bin: "collie", st: st, subs: map[chan struct{}]bool{}}
 	srv.sup = sp
 	h := newExtHost(srv, sp, dir)
