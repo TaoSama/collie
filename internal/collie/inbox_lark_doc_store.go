@@ -172,6 +172,13 @@ func (st *extStore) markLarkDoc(id, notice string, ifCurrent *inboxReadPosition)
 }
 
 func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPosition, upstream bool) error {
+	if upstream {
+		return st.changeLarkDocRead(id, "", ifCurrent, []string{notice}, nil)
+	}
+	return st.changeLarkDocRead(id, notice, ifCurrent, nil, nil)
+}
+
+func (st *extStore) changeLarkDocRead(id, notice string, ifCurrent *inboxReadPosition, confirmed []string, pending map[string][]string) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	old := st.conversationLocked(id)
@@ -183,21 +190,39 @@ func (st *extStore) updateLarkDocRead(id, notice string, ifCurrent *inboxReadPos
 	if ifCurrent != nil && (!c.LastAt.Equal(ifCurrent.LastAt) || c.Unread != ifCurrent.Unread || c.AppUnread != ifCurrent.AppUnread) {
 		return errInboxReadChanged
 	}
+	if pending != nil && c.AppUnread > 0 {
+		err := loadRows(st.db, `SELECT data FROM ext_msgs WHERE conv=? AND json_extract(data,'$.doc_notice.unread')=1 AND (?='' OR id=?) ORDER BY at,id`,
+			func(m *InboxMsg) {
+				n := m.DocNotice
+				pending[n.FeedID] = append(pending[n.FeedID], n.ID)
+			}, id, notice, "doc:"+notice)
+		if err != nil {
+			return err
+		}
+	}
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer rollbackLarkDoc(tx)
-	if notice == "" && c.LastAt.After(c.DocReadAt) {
+	if confirmed == nil && notice == "" && c.LastAt.After(c.DocReadAt) {
 		c.DocReadAt = c.LastAt
 	}
 	if c.Doc == nil {
 		c.markRead()
 	} else {
-		if _, err := tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true'),
-			'$.doc_notice.unread',json(CASE WHEN ? OR json_extract(data,'$.doc_notice.unread')=0 THEN 'false' ELSE 'true' END))
-			WHERE conv=? AND json_extract(data,'$.doc_notice.id') IS NOT NULL AND (?='' OR id=?)`,
-			upstream, id, notice, "doc:"+notice); err != nil {
+		if confirmed == nil {
+			_, err = tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true'))
+				WHERE conv=? AND json_extract(data,'$.doc_notice.unread')=1 AND (?='' OR id=?)`, id, notice, "doc:"+notice)
+		} else {
+			ids, marshalErr := json.Marshal(confirmed)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			_, err = tx.Exec(`UPDATE ext_msgs SET data=json_set(data,'$.doc_notice.seen',json('true'),'$.doc_notice.unread',json('false'))
+				WHERE conv=? AND id IN (SELECT 'doc:' || value FROM json_each(?))`, id, string(ids))
+		}
+		if err != nil {
 			return err
 		}
 		if err := refreshLarkDocUnread(tx, &c); err != nil {

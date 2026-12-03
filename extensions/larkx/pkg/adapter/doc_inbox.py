@@ -134,13 +134,13 @@ class DocumentInbox:
                 self.drafts.cancel(ref)
                 return {}
             return self.drafts.generate(ref, request.get("text") or "", request.get("draft_context") or "")
-        if action == "read":
+        if action in ("read", "read_many"):
             if not self.enabled_read:
                 raise peer.Error("disabled", "文档已读同步未开启")
-            mid = request.get("notice") or ""
-            if not re.fullmatch(r"[1-9][0-9]{0,19}", mid) or int(mid) >= 2 ** 63:
+            ids = [request.get("notice") or ""] if action == "read" else request.get("notices") or []
+            if not ids or any(not re.fullmatch(r"[1-9][0-9]{0,19}", mid) or int(mid) >= 2 ** 63 for mid in ids):
                 raise peer.Error("invalid_params", "通知标识无效")
-            return backend.doc_feed.mark_read(request, client, lambda key: self.claim(key)[0])
+            return backend.doc_feed.mark_read(source, ids, client)
         auth = getattr(client, "auth", None)
         user_agent = ""
         if auth is not None and hasattr(backend, "U"):

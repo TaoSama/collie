@@ -13,8 +13,8 @@ function loadDocs(globals) {
   return context;
 }
 
-test("document redraws release the previous observer and scroll handler and mount the next card once", async () => {
-  const handlers = new Map(), liveObservers = new Set();
+test("document redraws release the previous scroll handler and mount the next card once", async () => {
+  const handlers = new Map();
   const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
   let current, focused;
   class Editor {
@@ -72,10 +72,6 @@ test("document redraws release the previous observer and scroll handler and moun
   };
   loadDocs({
     window, document, URL, CSS: { escape: String }, HTMLTextAreaElement: Editor,
-    IntersectionObserver: class {
-      observe() { liveObservers.add(this); }
-      disconnect() { liveObservers.delete(this); }
-    },
   });
   const docs = window.collieInboxDocs, history = window.collieInboxHistory;
   const root = {
@@ -87,7 +83,6 @@ test("document redraws release the previous observer and scroll handler and moun
   const checkMounted = () => {
     docs.mount(current);
     assert.equal(current.scroller.listeners.size, 1);
-    assert.equal(liveObservers.size, 1);
   };
   checkMounted();
   current.scroller.scrollTop = 24;
@@ -119,7 +114,6 @@ test("document redraws release the previous observer and scroll handler and moun
   const beforeClose = current;
   history.patchDetail(root, "", false);
   assert.equal(beforeClose.scroller.listeners.size, 0);
-  assert.equal(liveObservers.size, 0);
 });
 
 test("document discussions render safe links, reply counts and unavailable notices", () => {
@@ -412,3 +406,61 @@ test("comment links replace old preview IDs and locate threads without blocks", 
     assert.equal(anchor(docs.render(detail)), base + "two&amp;view=full");
   }
 });
+
+test("document detail shows unconfirmed read-back only when needed", () => {
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  loadDocs({ window, URL });
+  const render = window.collieInboxDocs.render;
+  const detail = { conv: { id: "doc:read", name: "示例文档", unread: 0, app_unread: 2 },
+    msgs: [{ id: "notice", text: "文档通知", doc_notice: { unread: true, seen: true } }],
+    doc: { read_back: true, result: { status: "ok" } } };
+  assert.match(render(detail), /飞书仍有未读通知。重新打开文档可同步/);
+  assert.match(render({ ...detail, read_error: "飞书已读尚未确认" }), /飞书已读尚未确认/);
+  assert.doesNotMatch(render({ ...detail, doc: { ...detail.doc, read_back: false } }), /重新打开文档|同步为飞书已读/);
+  assert.doesNotMatch(render({ ...detail, conv: { ...detail.conv, app_unread: 0 } }), /重新打开文档|同步为飞书已读/);
+});
+
+test("opening a document replaces an in-flight preview with the explicit read request", async () => {
+  const app = readAppSource();
+  const code = app.slice(app.indexOf("  let inboxLoading = null;"), app.indexOf("  async function setConv("));
+  const requests = [], id = "larkx:doc:sample";
+  const ctx = {
+    inboxCur: id, inboxDetail: null, inboxPreview: null, inboxOlder: null, inboxDetails: new Map(),
+    INBOX_DETAIL_TTL_MS: 100, INBOX_DETAIL_CACHE_SIZE: 10,
+    collieInboxHistory: { applyReceipts: (rows) => rows },
+    refreshInboxUnread() {}, resolveInboxUnread() {}, inboxLark: { async refreshTopic() {} },
+    api: (path, opts) => new Promise((resolve) => requests.push({ path, opts, resolve })),
+  };
+  const load = vm.runInNewContext(code + "\nloadConv", ctx);
+  const preview = load();
+  const opened = load(false, true);
+  assert.deepEqual(requests.map(({ path, opts }) => [path.split("?")[0], opts?.method || "GET"]),
+    [["/api/inbox/conv", "GET"], ["/api/inbox/conv/open", "POST"]]);
+  assert.equal(load(), opened);
+  requests[1].resolve({ conv: { id, kind: "doc", unread: 0 } });
+  await opened;
+  requests[0].resolve({ conv: { id, kind: "doc", unread: 2 } });
+  await preview;
+  assert.equal(ctx.inboxDetail.conv.unread, 0);
+});
+
+for (const settings of [{ docsOnly: false, enabled: true }, { docsOnly: true, enabled: true }, { docsOnly: true, enabled: false }]) {
+  test(`全部已读 follows the displayed scope and document setting (${JSON.stringify(settings)})`, async () => {
+    const app = readAppSource(), calls = [], confirmations = [];
+    const convs = [{ id: "doc", kind: "doc", ext: "larkx", label: "飞书", unread: 2 },
+      { id: "chat", kind: "dm", ext: "larkx", label: "飞书", unread: 1 }];
+    const inbox = { convs, read_back: {}, doc_read_back: settings.enabled };
+    const ctx = {
+      autoData: { inbox }, inboxList: { present: (r) => r },
+      shownInboxConvs: (r) => settings.docsOnly ? r.convs.filter((c) => c.kind === "doc") : r.convs,
+      ask: async (dialog) => { confirmations.push(dialog); return true; },
+      api: async (path, { body }) => { calls.push([path, Array.from(body.ids)]); return { read: body.ids.length }; },
+      busy() {}, toast() {}, fetchAuto: async () => {}, inboxOpen: () => false,
+    };
+    const run = vm.runInNewContext(app.slice(app.indexOf("  async function markInboxShownRead("),
+      app.indexOf("  function handleInboxToolbar(")) + "\nmarkInboxShownRead", ctx);
+    await run({});
+    assert.deepEqual(calls, [["/api/inbox/read-all", settings.docsOnly ? ["doc"] : ["doc", "chat"]]]);
+    assert.equal(confirmations.length, Number(settings.enabled));
+  });
+}

@@ -186,14 +186,16 @@ collieApp.register(function* (shared) {
     }
   }
   let inboxLoading = null;
-  function loadConv(preview = false) {
+  function loadConv(preview = false, openDoc = false) {
     const id = shared.inboxCur;
     if (!id) return Promise.resolve();
-    if (inboxLoading?.id === id) return inboxLoading.promise;
-    const request = { id };
+    if (inboxLoading?.id === id && (!openDoc || inboxLoading.openDoc)) return inboxLoading.promise;
+    const request = { id, openDoc };
     inboxLoading = request;
     const url = "/api/inbox/conv?id=" + encodeURIComponent(id);
-    const fresh = (0, shared.api)(url);
+    const fresh = openDoc
+      ? (0, shared.api)(url.replace("/conv?", "/conv/open?"), { method: "POST" })
+      : (0, shared.api)(url);
     // The list preview paints immediately. A small local window can arrive
     // next while the history request waits for the extension.
     if (preview && !shared.inboxDetail && (!shared.inboxPreview || shared.inboxPreview.conv.on)) {

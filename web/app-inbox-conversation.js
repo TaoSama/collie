@@ -70,11 +70,17 @@ collieApp.register(function* (shared) {
     const legacySeen = !preview && prevConv && prevConv.ext !== "larkx";
     if (legacySeen) shared.inboxList.seen(id);
     (0, shared.drawAuto)(autoData.inbox);
-    return (0, shared.loadConv)(!activeInboxLink?.topic).then(() => {
+    const openDoc = !preview && (!prevConv || prevConv.kind === "doc");
+    return (0, shared.loadConv)(!activeInboxLink?.topic, openDoc).then(() => {
       if (shared.inboxCur !== id || !(0, shared.inboxOpen)()) return;
       (0, shared.resolveInboxUnread)(shared.inboxDetail, true);
       if (!shared.inboxPreviewSelection && !legacySeen && shared.inboxDetail && shared.inboxDetail.conv.kind !== "doc" && !shared.inboxDetail.history_unavailable &&
           (!shared.inboxDetail.history?.read || !shared.inboxDetail.conv.read_source)) shared.inboxList.seen(id);
+      if (openDoc && shared.inboxDetail?.conv.kind === "doc") {
+        void fetchAuto("inbox").then(() => {
+          if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox, null, true);
+        }).catch((err) => console.debug("Inbox refresh:", err.message));
+      }
       if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
       (0, shared.drawAuto)(autoData.inbox, null, true);
     });
@@ -401,10 +407,10 @@ collieApp.register(function* (shared) {
   async function markInboxShownRead(button) {
     const r = shared.inboxList.present(autoData.inbox);
     const convs = (0, shared.shownInboxConvs)(r).filter((c) => c.unread > 0);
-    const back = [...new Set(convs.filter((c) => r?.read_back?.[c.ext]).map((c) => c.label))];
+    const back = [...new Set(convs.filter((c) => c.kind === "doc" ? r?.doc_read_back : r?.read_back?.[c.ext]).map((c) => c.label))];
     if (back.length && !(await (0, shared.ask)({ title: `把 ${convs.length} 个会话标为已读？`, text: `${back.join("、")}里也会标为已读（接入里开着「同步为已读」）。`, ok: "全部已读" }))) return;
     (0, shared.busy)(button);
-    try { const res = await (0, shared.api)("/api/inbox/read", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)(`${res.read} 个会话已读`); }
+    try { const res = await (0, shared.api)("/api/inbox/read-all", { body: { ids: convs.map((c) => c.id) } }); (0, shared.toast)(`${res.read} 个会话已读`); }
     catch (err) { (0, shared.toast)(err.message, "attn"); }
     await fetchAuto("inbox").catch(() => {});
     if ((0, shared.inboxOpen)()) (0, shared.drawAuto)(autoData.inbox);

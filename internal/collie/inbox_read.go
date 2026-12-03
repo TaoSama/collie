@@ -32,7 +32,31 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.IfCurrent == nil {
-		writeJSON(w, 200, map[string]any{"read": s.ext.readConvs(body.IDs)})
+		var chats []string
+		n, failed := 0, 0
+		for _, id := range body.IDs {
+			if c, ok := s.ext.store.conv(id); ok && c.Kind == "doc" {
+				if !s.ext.showLarkDoc(c) {
+					continue
+				}
+				if err := s.markLarkDocRead(r.Context(), c, nil); err != nil {
+					log.Printf("inbox: mark document read: %v", err)
+					failed++
+					if !errors.Is(err, errLarkDocReadSync) {
+						continue
+					}
+				}
+				n++
+			} else {
+				chats = append(chats, id)
+			}
+		}
+		n += s.ext.readConvs(chats)
+		if failed > 0 {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"read": n, "error": "部分文档未能完成已读同步。重新打开文档可重试。"})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"read": n})
 		return
 	}
 	if len(body.IDs) != 1 {
@@ -40,7 +64,7 @@ func (s *Server) inboxRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if c, ok := s.ext.store.conv(body.IDs[0]); ok && c.Kind == "doc" {
-		s.readLarkDoc(w, c, "", body.IfCurrent)
+		s.writeLarkDocRead(w, r, c, body.IfCurrent)
 		return
 	}
 	position := body.IfCurrent
@@ -148,12 +172,6 @@ func (h *extHost) readConvs(ids []string) int {
 	byExt := map[string][]string{}
 	n := 0
 	for _, id := range ids {
-		if c, ok := h.store.conv(id); ok && c.Kind == "doc" {
-			if h.showLarkDoc(c) && h.store.markLarkDoc(c.ID, "", nil) == nil {
-				n++
-			}
-			continue
-		}
 		var had bool
 		c, ok := h.store.update(id, func(c *InboxConv) { had = c.Unread > 0 || c.AppUnread > 0; c.markRead() })
 		if !ok {

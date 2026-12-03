@@ -31,8 +31,8 @@ class MockFeed:
     def __init__(self):
         self.unread = [MID, OTHER]
         self.calls = []
-        self.uncertain = False
-        self.client = types.SimpleNamespace(api=self.api, _gateway_post=self.gateway_post)
+        self.read_only = set()
+        self.client = types.SimpleNamespace(_gateway_post=self.gateway_post)
         self.U = U
         self.gateway_failure = None
         self.doc_feed = doc_feed.DocFeed(self)
@@ -46,11 +46,13 @@ class MockFeed:
     def gateway_post(self, packet):
         from google.protobuf.json_format import MessageToDict
         outer = packet
-        methods = {1000: "feed.PullFeedCardsRequest", 14005: "docs.PullDocFeedsByIdsRequest"}
+        methods = {1000: "feed.PullFeedCardsRequest", 14005: "docs.PullDocFeedsByIdsRequest",
+                   14014: "docs.PutReadDocMessagesRequest"}
         method = methods[outer.cmd]
         _, request, response = U.gateway.resolve_cmd(method)
         params = MessageToDict(request.FromString(outer.payload), use_integers_for_enums=True)
         if self.gateway_failure == method:
+            self.calls.append((method, params))
             return U.P.Packet(status=429).SerializeToString()
         raw = self.api(method, params)
         return U.P.Packet(cmd=outer.cmd, payload=U.gateway.request_from_dict(response, raw).SerializeToString()).SerializeToString()
@@ -70,9 +72,7 @@ class MockFeed:
             missed = {OTHER: {**msg, "id": OTHER, "type": 3}}
             return {"docFeeds": {FEED: feed}, "missedDocMessages": missed}
         if method == "docs.PutReadDocMessagesRequest":
-            if self.uncertain:
-                raise OSError("no receipt")
-            self.unread.remove(params["messageIds"][0])
+            self.unread = [mid for mid in self.unread if mid not in params["messageIds"] or mid in self.read_only]
             return {}
         raise AssertionError(method)
 
@@ -151,6 +151,13 @@ class DocumentFeedTest(unittest.TestCase):
         request.docFeed.ClearField("unreadMessageIds")
         backend.doc_feed.push(request.SerializeToString(), got.append)
         self.assertEqual(backend.calls, [])
+        request.status = 4
+        backend.unread = [OTHER]
+        got.clear()
+        backend.doc_feed.push(request.SerializeToString(), got.append)
+        self.assertEqual({item["doc"]["notice"]["id"]: item["doc"]["notice"]["unread"] for item in got},
+                         {MID: False, OTHER: True})
+        self.assertEqual([method for method, _ in backend.calls], ["docs.PullDocFeedsByIdsRequest"])
 
     def test_retryable_gateway_failure_does_not_abort_other_stream_or_checkpoint_failed_page(self):
         backend = MockFeed()
@@ -202,29 +209,51 @@ class DocumentFeedTest(unittest.TestCase):
                     self.assertEqual(len(saved), 1)
                     self.assertEqual(state[key]["cursor"], "7000000000000000021")
 
-    def test_one_read_attempt_only_for_selected_id(self):
+    def test_batch_read_checks_gateway_and_reconciles_only_requested_ids(self):
         backend = MockFeed()
-        claims = set()
+        method = "docs.PutReadDocMessagesRequest"
+        cmd, request, _ = U.gateway.resolve_cmd(method)
+        self.assertEqual(cmd, 14014)
+        self.assertEqual([(field.camelcase_name, field.number, field.type, field.label) for field in request.DESCRIPTOR.fields],
+                         [("messageIds", 1, 3, 3), ("token", 2, 9, 1), ("type", 3, 14, 1)])
 
-        def claim(key):
-            if key in claims:
-                return False
-            claims.add(key)
-            return True
+        def writes():
+            return [params for name, params in backend.calls if name == method]
 
-        result = backend.doc_feed.mark_read({"source": SOURCE, "notice": MID}, backend.client, claim)
-        self.assertEqual(result["status"], "read")
+        third = "7000000000000000014"
+        backend.unread.append(third)
+        self.assertEqual(backend.doc_feed.mark_read(SOURCE, [OTHER, MID, OTHER], backend.client), {"status": "read"})
+        self.assertEqual(writes(), [{"messageIds": [MID, OTHER], "token": TOKEN, "type": 8}])
+        self.assertEqual(backend.unread, [third])
+        self.assertEqual(backend.doc_feed.mark_read(SOURCE, [MID, OTHER], backend.client), {"status": "read"})
+        self.assertEqual(len(writes()), 1)
+        self.assertEqual(backend.calls[-1], ("docs.PullDocFeedsByIdsRequest", {"docFeedIds": [FEED]}))
+
+    def test_read_failure_keeps_unconfirmed_ids_retryable(self):
+        backend = MockFeed()
+        method = "docs.PutReadDocMessagesRequest"
+        backend.gateway_failure = method
+        with self.assertRaisesRegex(peer.Error, "状态 429"):
+            backend.doc_feed.mark_read(SOURCE, [MID, OTHER], backend.client)
+        self.assertEqual(backend.unread, [MID, OTHER])
+        backend.gateway_failure = None
+        backend.read_only.add(OTHER)
+        with self.assertRaisesRegex(peer.Error, "暂未确认"):
+            backend.doc_feed.mark_read(SOURCE, [MID, OTHER], backend.client)
         self.assertEqual(backend.unread, [OTHER])
-        self.assertEqual([params for method, params in backend.calls if method == "docs.PutReadDocMessagesRequest"],
-                         [{"messageIds": [MID], "token": TOKEN, "type": 8}])
-        with self.assertRaises(peer.Error):
-            backend.doc_feed.mark_read({"source": {**SOURCE, "token": "other"}, "notice": OTHER}, backend.client, claim)
-        backend.uncertain = True
-        for _ in range(2):
-            with self.assertRaisesRegex(peer.Error, "暂未确认"):
-                backend.doc_feed.mark_read({"source": SOURCE, "notice": OTHER}, backend.client, claim)
-        self.assertEqual(sum(method == "docs.PutReadDocMessagesRequest" for method, _ in backend.calls), 2)
-        self.assertEqual(backend.unread, [OTHER])
+        backend.read_only.clear()
+        self.assertEqual(backend.doc_feed.mark_read(SOURCE, [MID, OTHER], backend.client), {"status": "read"})
+        self.assertEqual(backend.unread, [])
+        self.assertEqual([p["messageIds"] for name, p in backend.calls if name == method], [[MID, OTHER], [MID, OTHER], [OTHER]])
+
+    def test_read_cannot_confirm_when_the_feed_omits_unread_ids(self):
+        backend = MockFeed()
+        feed = {"token": TOKEN, "type": 8, "newMessageCount": 2, "unreadMessageIds": [MID, OTHER]}
+        incomplete = {**feed, "newMessageCount": 1, "unreadMessageIds": []}
+        with patch.object(backend.doc_feed, "refresh", side_effect=[(feed, {}), (incomplete, {})]):
+            with self.assertRaisesRegex(peer.Error, "未返回完整"):
+                backend.doc_feed.mark_read(SOURCE, [MID, OTHER], backend.client)
+
 
 
 class MockDocs:
@@ -271,7 +300,7 @@ class DocumentActionTest(unittest.TestCase):
         self.assertEqual(len(self.docs.calls), 2)
 
     def test_read_setting_defaults_to_on(self):
-        request = {"action": "read", "source": SOURCE, "notice": MID}
+        request = {"action": "read_many", "source": SOURCE, "notices": [MID, OTHER]}
         for config in ({}, {"doc_read_back": None}, {"doc_read_back": True}):
             with self.subTest(config=config):
                 backend = MockFeed()
@@ -279,12 +308,12 @@ class DocumentActionTest(unittest.TestCase):
                     self.ext.data = data
                     inbox = doc_inbox.DocumentInbox(self.ext, config)
                     self.assertEqual(inbox.action(backend, request), {"status": "read"})
-                self.assertNotIn(MID, backend.unread)
+                self.assertEqual(backend.unread, [])
 
     def test_disabled_read_and_wrong_account_block_before_network(self):
         disabled = doc_inbox.DocumentInbox(self.ext, {"doc_read_back": False})
         with self.assertRaisesRegex(peer.Error, "未开启"):
-            disabled.action(self.backend, {"action": "read", "source": SOURCE, "notice": MID})
+            disabled.action(self.backend, {"action": "read_many", "source": SOURCE, "notices": [MID]})
         with self.assertRaisesRegex(peer.Error, "账号已变更"):
             self.inbox.action(self.backend, {"action": "read", "source": {**SOURCE, "account": "feishu:1009"}, "notice": MID})
         self.assertFalse(self.backend.calls)

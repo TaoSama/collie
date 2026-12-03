@@ -34,15 +34,47 @@ func (h *extHost) larkDocReadBack() bool {
 	return !ok || on
 }
 
-func (s *Server) readLarkDoc(w http.ResponseWriter, c InboxConv, notice string, ifCurrent *inboxReadPosition) {
+func (s *Server) markLarkDocRead(ctx context.Context, c InboxConv, ifCurrent *inboxReadPosition) error {
+	var pending map[string][]string
+	if c.Doc != nil && s.ext.larkDocReadBack() {
+		pending = make(map[string][]string)
+	}
+	if err := s.ext.store.changeLarkDocRead(c.ID, "", ifCurrent, nil, pending); err != nil {
+		return err
+	}
+	var syncErr error
+	for feed, ids := range pending {
+		source := *c.Doc
+		source.FeedID = feed
+		res, err := s.callLarkDoc(ctx, c, extproto.LarkDocRequest{Action: "read_many", Source: source, Notices: ids})
+		if err == nil && res.Status != "read" {
+			err = extproto.Errorf("uncertain", "飞书未确认已读")
+		}
+		if err == nil {
+			err = s.ext.store.changeLarkDocRead(c.ID, "", nil, ids, nil)
+		}
+		if err != nil {
+			log.Printf("inbox: sync document read %s: %v", c.ID, err)
+			syncErr = errLarkDocReadSync
+		}
+	}
+	return syncErr
+}
+
+var errLarkDocReadSync = errors.New("Collie 已标为已读，飞书已读尚未确认。重新打开文档可重试。")
+
+func (s *Server) writeLarkDocRead(w http.ResponseWriter, r *http.Request, c InboxConv, ifCurrent *inboxReadPosition) {
 	if !s.ext.showLarkDoc(c) {
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}
-	if err := s.ext.store.markLarkDoc(c.ID, notice, ifCurrent); err != nil {
-		if errors.Is(err, errInboxReadChanged) {
+	if err := s.markLarkDocRead(r.Context(), c, ifCurrent); err != nil {
+		switch {
+		case errors.Is(err, errInboxReadChanged):
 			docError(w, http.StatusConflict, err.Error(), "")
-		} else {
+		case errors.Is(err, errLarkDocReadSync):
+			docError(w, http.StatusBadGateway, err.Error(), "")
+		default:
 			log.Printf("inbox: mark document read: %v", err)
 			docError(w, http.StatusInternalServerError, "未能标为已读", "")
 		}
@@ -89,8 +121,19 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 		docError(w, http.StatusNotFound, "找不到这个文档", "")
 		return
 	}
-	msgs := s.ext.store.larkDocNotices(c.ID)
-	out := map[string]any{"conv": s.convView(c), "msgs": msgs, "outbox": map[string]any{}, "requested": r.URL.Query().Get("id")}
+	out := map[string]any{"outbox": map[string]any{}, "requested": r.URL.Query().Get("id")}
+	if r.Method == http.MethodPost && r.URL.Query().Get("preview") != "1" {
+		if err := s.markLarkDocRead(r.Context(), c, nil); err != nil {
+			if !errors.Is(err, errLarkDocReadSync) {
+				log.Printf("inbox: mark open document read: %v", err)
+				docError(w, http.StatusInternalServerError, "未能标为已读", "")
+				return
+			}
+			out["read_error"] = err.Error()
+		}
+		c, _ = s.ext.store.conv(c.ID)
+	}
+	out["conv"], out["msgs"] = s.convView(c), s.ext.store.larkDocNotices(c.ID)
 	if r.URL.Query().Get("preview") == "1" {
 		writeExtView(w, r, out)
 		return
@@ -148,6 +191,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	req := body.LarkDocRequest
 	req.DraftContext = ""
+	req.Notices = nil
 	req.Source = extproto.LarkDocSource{} // only server-owned targets can reach the connector
 	req.Text = strings.TrimSpace(req.Text)
 	if (req.Comment != "" && !larkInboxID.MatchString(req.Comment)) ||
@@ -170,7 +214,12 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			docError(w, http.StatusBadRequest, "请选择一条文档通知", "")
 			return
 		}
-		s.readLarkDoc(w, c, req.Notice, nil)
+		if err := s.ext.store.markLarkDoc(c.ID, req.Notice, nil); err != nil {
+			log.Printf("inbox: mark document notice seen: %v", err)
+			docError(w, http.StatusInternalServerError, "未能标为已读", "")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]int{"read": 1})
 		return
 	case "read":
 		if c.Doc == nil || notice == nil || !notice.Unread || !s.ext.larkDocReadBack() {
@@ -238,6 +287,10 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"account": res.Account, "ref": req.Ref, "proof": s.larkDocReplyProof(c, req)})
 		return
 	case "read":
+		if res.Status != "read" {
+			docError(w, http.StatusBadGateway, errLarkDocReadSync.Error(), "uncertain")
+			return
+		}
 		if err := s.ext.store.updateLarkDocRead(c.ID, req.Notice, nil, true); err != nil {
 			log.Printf("inbox: save document read state: %v", err)
 			docError(w, http.StatusInternalServerError, "飞书已读已确认，Collie 未能保存已读状态", "")

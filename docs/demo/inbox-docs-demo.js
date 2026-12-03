@@ -48,20 +48,24 @@
   let draft;
   const clone = (x) => structuredClone(x);
 
-  function inboxRead(id, notice) {
+  function inboxRead(id, sync, notice) {
     const item = byID.get(id);
     if (!item) return;
-    for (const m of item.notices) if (!notice || m.doc_notice.id === notice) m.doc_notice.seen = true;
-    const unread = item.notices.filter((m) => m.doc_notice.unread && !m.doc_notice.seen);
-    item.conv.unread = unread.length;
-    item.conv.at_me = unread.some((m) => m.at_me);
+    for (const m of item.notices) if (!notice || m.doc_notice.id === notice) {
+      m.doc_notice.seen = true;
+      if (sync) m.doc_notice.unread = false;
+    }
+    const unread = item.notices.filter((m) => m.doc_notice.unread);
+    item.conv.app_unread = unread.length;
+    item.conv.unread = unread.filter((m) => !m.doc_notice.seen).length;
+    item.conv.at_me = unread.some((m) => !m.doc_notice.seen && m.at_me);
   }
 
-  function detail(id) {
+  function detail(id, readBack) {
     const item = byID.get(id);
     if (!item) return;
     const result = { status: "ok", comments: item.comments, can_reply: true, can_resolve: true, can_draft: true, account: "示例账号" };
-    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, url: item.url, read_back: true } });
+    return clone({ conv: item.conv, msgs: item.notices, doc: { version: 1, type: 8, result, url: item.url, read_back: readBack } });
   }
 
   function action(input) {
@@ -76,13 +80,12 @@
         return { replies: thread?.next === input.cursor
           ? [reply("reply-2", "演示成员", "已经把判断口径补进值班清单。", 10, 26)] : [] };
       case "seen":
-        inboxRead(input.id, input.notice);
+        inboxRead(input.id, false, input.notice);
         return { read: 1 };
       case "read": {
         const event = item.notices.find((m) => m.doc_notice.id === input.notice);
         if (!event) return { error: "找不到这条通知" };
-        event.doc_notice.unread = false;
-        inboxRead(input.id, input.notice);
+        inboxRead(input.id, true, input.notice);
         return { status: "read" };
       }
       case "prepare_reply": {

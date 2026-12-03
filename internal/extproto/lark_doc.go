@@ -30,6 +30,7 @@ type LarkDocRequest struct {
 	Action       string        `json:"action"`
 	Comment      string        `json:"comment,omitempty"`
 	Notice       string        `json:"notice,omitempty"`
+	Notices      []string      `json:"notices,omitempty"`
 	Cursor       string        `json:"cursor,omitempty"`
 	Text         string        `json:"text,omitempty"`
 	DraftContext string        `json:"draft_context,omitempty"`

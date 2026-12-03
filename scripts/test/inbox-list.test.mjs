@@ -26,8 +26,8 @@ function fixture({ sending, committing, drawing } = {}) {
       data.convs[0] = change(data.convs[0]);
     },
     draw: drawing || (() => {}),
-    toast: (_, _kind, opts) => {
-      const notice = { action: opts?.action, closed: false };
+    toast: (text, _kind, opts) => {
+      const notice = { text, action: opts?.action, closed: false };
       notices.push(notice);
       return () => { notice.closed = true; };
     },
@@ -147,3 +147,26 @@ for (const changed of [false, true]) {
     }
   });
 }
+
+test("swiping a document read uses the row snapshot and the document sync setting", async () => {
+  const calls = [];
+  const f = fixture({ sending: async (path, { body }) => calls.push({ path, body }) });
+  Object.assign(f.data.convs[0], { kind: "doc", ext: "larkx", label: "飞书", unread: 2, app_unread: 2 });
+  f.data.doc_read_back = true;
+  const row = {
+    dataset: { conv: "chat" }, offsetWidth: 360, setPointerCapture() {},
+    parentElement: { classList: { add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } },
+  };
+  f.listeners.get("pointerdown")({
+    isPrimary: true, pointerType: "touch", pointerId: 1, clientX: 130, clientY: 100,
+    target: { closest: (selector) => selector === ".inbox-row" ? row : null },
+  });
+  f.listeners.get("pointermove")({ pointerId: 1, clientX: 230, clientY: 100 });
+  f.listeners.get("pointerup")({ type: "pointerup", pointerId: 1, clientX: 230 });
+  assert.match(f.notices[0].text, /将同步飞书/);
+  assert.equal(calls.length, 0);
+  await [...f.timers.values()][0]();
+  assert.equal(calls[0].path, "/api/inbox/read");
+  assert.equal(calls[0].body.if_current.app_unread, 2);
+  assert.equal(f.data.convs[0].unread, 0);
+});

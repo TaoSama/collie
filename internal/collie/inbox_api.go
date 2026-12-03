@@ -61,7 +61,7 @@ func (s *Server) inboxList(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now()
 	writeExtView(w, r, map[string]any{
-		"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "icon_urls": iconURLs,
+		"convs": out, "trigger": s.ext.trigger(), "read_back": readBack, "doc_read_back": s.ext.larkDocReadBack(), "icon_urls": iconURLs,
 		"channel_issues": s.ext.inboxChannelIssues(now), "channel_sync": s.ext.inboxChannelSync(now),
 		"channels": s.ext.inboxItemChannels(r.Context()),
 	})

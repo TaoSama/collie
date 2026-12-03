@@ -661,6 +661,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
       read_back: { type: "boolean", title: "在 Collie 里读过的同步为飞书已读", description: "普通会话同步浏览到的位置和「读到这里」。右滑标为已读或点「全部已读」会在飞书读到会话末尾。会改你在飞书上的未读状态。话题群的已读只记在 Collie。", default: false, "x-read-back": true },
+      doc_read_back: { type: "boolean", title: "允许同步飞书文档通知已读", description: "开启后，进入文档详情、标为已读或点「全部已读」会自动同步飞书文档通知的已读状态。关闭后，这些操作只更新 Collie。", default: true },
       hide_muted: { type: "boolean", title: "免打扰的会话不显示", description: "关掉后照样显示，未读数是灰色，也不提醒。", default: true, "x-hide": "muted" },
       hide_meego_story: { type: "boolean", title: "Meego 需求同步群不显示", description: "Meego 为需求建的群：群描述是需求链接，群名带「[需求同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-story", "name:[需求同步群]"] },
       hide_meego_bug: { type: "boolean", title: "Meego 缺陷同步群不显示", description: "Meego 为缺陷建的群：群描述是缺陷链接，群名带「[缺陷同步群]」。群名太长被截短时也认得出。", default: true, "x-hide": ["tag:meego-issue", "name:[缺陷同步群]"] } } } };
@@ -757,6 +758,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
   };
   const docsDemo = window.collieDemoDocs;
+  const docReadBack = () => extData.extensions.find((x) => x.manifest.id === "larkx").setting.config.doc_read_back !== false;
   const inboxConvs = [
     { id: "lark-bot:demo-default/oc_1", ext: "lark-bot", chat: "demo-default/oc_1", label: "飞书机器人", name: "飞书私聊", kind: "dm", last_at: ago(4), preview: "今天有什么要处理？", on: true, owner: true, send_as: "bot", send_media: "all", handler: "collie" },
     ...["团队助理", "开发协作", "日常同步"].map((name, i) => ({ id: "lark-bot:demo-team/oc_" + i, ext: "lark-bot", chat: "demo-team/oc_" + i, label: "飞书机器人", name, kind: i ? "group" : "dm", last_at: ago(16 + i), send_as: "bot", send_media: i ? "none" : "all", handler: "collie" })),
@@ -1091,6 +1093,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         v.setting.config = { conversation_name: name };
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;
       }
+      if (v?.manifest.id === "larkx" && body.config) Object.assign(v.setting.config, body.config);
       if (v?.manifest.id === "github" && body.config) Object.assign(gh.settings, body.config);
       return json({ setting: v?.setting, view: v });
     }
@@ -1109,7 +1112,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
             : { state: "off" }];
         }));
       const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
-      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, channel_sync: channelSync,
+      return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(), channel_sync: channelSync,
         channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
     }
     if (p.startsWith("/api/inbox/channel/github/")) {
@@ -1135,9 +1138,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       c.pinned = body.pinned;
       return json({ pinned: c.pinned });
     }
-    if (p === "/api/inbox/read" && method === "POST") {
+    if ((p === "/api/inbox/read" || p === "/api/inbox/read-all") && method === "POST") {
       const cs = inboxConvs.filter((x) => body.ids.includes(x.id));
-      for (const c of cs) if (c.kind === "doc") docsDemo.inboxRead(c.id);
       const pos = body.if_current;
       if (pos && cs.some((c) => c.last_at === pos.last_at && !c.unread && (c.app_unread || 0) <= pos.app_unread)) {
         return json({ read: 0 });
@@ -1145,7 +1147,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (pos && !cs.some((c) => c.last_at === pos.last_at && (c.unread || 0) === pos.unread && (c.app_unread || 0) === pos.app_unread)) {
         return json({ error: "会话有新的未读状态，请重试" }, 409);
       }
-      for (const c of cs) { c.unread = 0; c.at_me = false; }
+      for (const c of cs) if (c.kind === "doc") docsDemo.inboxRead(c.id, docReadBack());
+      else { c.unread = 0; c.at_me = false; }
       return json({ read: cs.length });
     }
     if (p === "/api/inbox/conv" && method === "POST") {
@@ -1169,8 +1172,9 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const draft = docsDemo.draft(q.get("id"));
       if (draft) return json(draft);
     }
-    if (p === "/api/inbox/conv") {
-      const doc = docsDemo.detail(q.get("id"));
+    if (p === "/api/inbox/conv" || p === "/api/inbox/conv/open") {
+      if (p.endsWith("/open") && method === "POST") docsDemo.inboxRead(q.get("id"), docReadBack());
+      const doc = docsDemo.detail(q.get("id"), docReadBack());
       if (doc) return json(doc);
       const c = inboxConvs.find((x) => x.id === q.get("id"));
       const conv = demoConv(c);

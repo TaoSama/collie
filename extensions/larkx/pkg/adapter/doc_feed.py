@@ -54,6 +54,7 @@ class DocFeed:
     def __init__(self, backend):
         self.backend = backend
         self.scan_lock = threading.Lock()
+        self.read_lock = threading.Lock()
         self.push_lock = threading.Lock()
         self.pending = set()
 
@@ -242,32 +243,38 @@ class DocFeed:
                 return
             cursor = next_cursor
 
-    def mark_read(self, request, client, claim):
-        source, mid = request["source"], request["notice"]
-        try:
+    def mark_read(self, source, ids, client):
+        from lark_inbox import _request
+
+        def unread():
             feed, _ = self.refresh(client, source["feed_id"])
-        except OSError as exc:
-            raise peer.Error("unavailable", "未能取得飞书通知的最新状态") from exc
-        if str(feed.get("token")) != source["token"] or int(feed.get("type") or 0) != source["type"]:
-            raise peer.Error("missing", "飞书通知已变更")
-        if mid not in _unread(feed):
-            return {"status": "read"}
-        key = "read:" + source["account"] + ":" + mid
-        if self.backend.client is not client or self.backend.personal_account() != source["account"]:
-            raise peer.Error("account_mismatch", "飞书扫码账号已变更")
-        if claim(key):
-            try:
-                client.api("docs.PutReadDocMessagesRequest", {"messageIds": [mid], "token": source["token"],
-                                                               "type": source["type"]})
-            except Exception as exc:
-                log.info("document read request had no usable receipt: %s", type(exc).__name__)
-        for attempt in range(2):
-            if attempt:
-                threading.Event().wait(0.6)
-            try:
-                latest, _ = self.refresh(client, source["feed_id"])
-            except (OSError, peer.Error):
-                continue
-            if str(latest.get("token")) == source["token"] and int(latest.get("type") or 0) == source["type"] and mid not in _unread(latest):
+            if str(feed.get("token")) != source["token"] or int(feed.get("type") or 0) != source["type"]:
+                raise peer.Error("missing", "飞书通知已变更")
+            unread_ids = _unread(feed)
+            if len(unread_ids) < (feed.get("newMessageCount") or 0):
+                raise peer.Error("unavailable", "飞书未返回完整的文档未读状态")
+            return unread_ids
+
+        with self.read_lock:
+            if self.backend.client is not client or self.backend.personal_account() != source["account"]:
+                raise peer.Error("account_mismatch", "飞书扫码账号已变更")
+            pending = sorted(set(ids) & unread())
+            if not pending:
                 return {"status": "read"}
-        raise peer.Error("uncertain", "暂未确认飞书已读，请到飞书查看")
+            if self.backend.client is not client or self.backend.personal_account() != source["account"]:
+                raise peer.Error("account_mismatch", "飞书扫码账号已变更")
+            unconfirmed = "暂未确认飞书已读"
+            try:
+                _request(self.backend, "docs.PutReadDocMessagesRequest",
+                         {"messageIds": pending, "token": source["token"], "type": source["type"]},
+                         client=client, uncertain_message=unconfirmed)
+            except ValueError as exc:
+                raise peer.Error("read_failed", str(exc)) from exc
+            except peer.Error as exc:
+                log.info("document read request had no usable receipt: %s", exc.code)
+            if not set(pending) & unread():
+                return {"status": "read"}
+            threading.Event().wait(0.6)
+            if not set(pending) & unread():
+                return {"status": "read"}
+            raise peer.Error("uncertain", unconfirmed)

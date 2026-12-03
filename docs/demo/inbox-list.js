@@ -110,7 +110,8 @@
           draw();
         }
       }, UNDO_MS);
-      const close = toast(data()?.read_back?.[c.ext] ? `已标为已读 · 将同步${c.label}` : "已标为已读", "", {
+      const sync = c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext];
+      const close = toast(sync ? `已标为已读 · 将同步${c.label}` : "已标为已读", "", {
         ms: UNDO_MS, action: { label: "撤销", onClick: () => {
           if (reads.get(c.id) === pending) cancelRead(c.id);
           draw();

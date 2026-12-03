@@ -62,7 +62,7 @@
     const id = detail.conv.id;
     states ??= window.collieInboxHistory.documentDetails();
     const state = states.use(id, () => ({ id, accountRevision, mode: "direct", drafts: drafts.get(id) || new Map(),
-      threads: new Map(), seen: new Set(), thread: "", notice: "", filter: "all", scroll: 0 }));
+      threads: new Map(), thread: "", notice: "", filter: "all", scroll: 0 }));
     if (state.detail !== detail) {
       state.detail = detail;
       const doc = detail.doc || {};
@@ -137,6 +137,8 @@
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const status = state.result.status;
     const statusMessage = statusText[status] || (status && status !== "ok" ? statusText.unavailable : "");
+    const readStatus = detail.read_error || (doc.read_back && !c.unread && c.app_unread > 0
+      ? "飞书仍有未读通知。重新打开文档可同步。" : "");
     const empty = state.linkError || statusMessage ||
       (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
     const choose = (kind, id, title, text, active) =>
@@ -163,6 +165,7 @@
       </div>` : ""}
       <div class="doc-scroll">
         ${t && state.result.status === "partial" ? '<p class="doc-status" role="status">部分评论暂未加载</p>' : ""}
+        ${readStatus ? `<p class="doc-status" role="status">${esc(readStatus)}</p>` : ""}
         ${state.error ? `<p class="doc-status" role="status">${esc(state.error)}</p>` : ""}
         ${t ? `<div class="doc-title"><h2>${esc(t.title || "文档评论")}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? "已解决" : "待处理"}</span>
           ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? "重开" : "解决", !!state.busy, "btn ghost small doc-resolve") : ""}</div>
@@ -177,7 +180,6 @@
               summary(m.text) || "查看通知", m.id === notice.id)).join("")}</div>` : ""}
             ${timeline([notice])}<div class="doc-notice-actions">
             ${n?.comment_id && ["ok", "partial"].includes(state.result.status) ? button("locate", "查看对应评论", !!state.busy, "btn ghost") : ""}
-            ${n?.unread && doc.read_back && !state.synced?.has(n.id) ? button("read", "同步为飞书已读", !!state.busy, "btn ghost") : ""}
             </div>` : ""}`}
         ${state.next ? button("list", "加载更早评论", !!state.busy, "btn ghost") : ""}
       </div>
@@ -188,28 +190,12 @@
     if (!card || card._releaseDoc) return;
     const state = options(card.dataset.docCard), scroller = card.querySelector(".doc-scroll");
     const rememberScroll = () => { state.scroll = scroller.scrollTop; };
-    let visible;
     card._releaseDoc = () => {
       scroller.removeEventListener("scroll", rememberScroll);
-      visible?.disconnect();
     };
     states.open(state);
     scroller.scrollTop = state.scroll;
     scroller.addEventListener("scroll", rememberScroll, { passive: true });
-    const firstLine = scroller.querySelector(".doc-message");
-    const pending = state.notices.filter((row) => {
-      const n = row.doc_notice;
-      return n?.unread && !n.seen && !state.seen.has(n.id) &&
-        (row.id === state.notice && !state.thread || n.comment_id && n.comment_id === state.thread);
-    });
-    if (!firstLine || !pending.length) return;
-    visible = new IntersectionObserver(([entry], observer) => {
-      if (!card.isConnected) { observer.disconnect(); return; }
-      if (!entry.isIntersecting) return;
-      observer.disconnect();
-      for (const row of pending) card.dispatchEvent(new CustomEvent("doc-visible", { bubbles: true, detail: row.doc_notice.id }));
-    }, { root: scroller });
-    visible.observe(firstLine);
   }
   function release(card) {
     if (!card?._releaseDoc) return;
@@ -301,7 +287,7 @@
     async function act(state, action, thread, draft, key) {
       const review = (...args) => state.accountRevision === accountRevision && reviewDocument(...args);
       const c = state.detail.conv, comment = thread?.id || "";
-      const notice = currentNotice(state)?.doc_notice, mid = notice?.id || "";
+      const notice = currentNotice(state)?.doc_notice;
       const title = [c.name, thread?.title].filter(Boolean).join(" · ");
       if (action === "locate") await readThread(state, notice.comment_id);
       if (action === "list") {
@@ -323,10 +309,6 @@
           mergeComments(state, result.comments);
           if (result.status === "refresh_failed") state.error = "评论状态已更新，暂时无法刷新。";
         }
-      }
-      if (action === "read" && await review("同步为飞书已读", c.name, currentNotice(state)?.text, "同步已读")) {
-        await ask(state, "read", { notice: mid });
-        (state.synced ||= new Set()).add(mid);
       }
       if (action === "review") {
         const text = draft.text.trim();
@@ -366,13 +348,6 @@
       }
     }
 
-    document.addEventListener("doc-visible", async (event) => {
-      const state = options(event.target.dataset.docCard), notice = event.detail;
-      if (!state || state.seen.has(notice) || document.visibilityState !== "visible") return;
-      state.seen.add(notice);
-      try { await ask(state, "seen", { notice }); }
-      catch (err) { state.seen.delete(notice); console.debug("document notice progress:", err.message); }
-    });
     document.addEventListener("input", (event) => {
       if (!event.target.matches("[data-doc-input]")) return;
       const card = cardOf(event.target), state = options(card.dataset.docCard), key = draftKey(state);
