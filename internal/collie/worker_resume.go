@@ -31,7 +31,7 @@ const (
 	handOffPat = `please run /login|not logged in|log ?in again|invalid api key|unauthori[sz]ed|authentication|\b40[13]\b|forbidden|token (has )?expired|credit balance|out of credits`
 	payloadPat = `\b(?:(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|api error)[: ]+413\b|(?:payload|request entity|request body|413 content) too large\b|request body .*exceeds?.*limit\b)`
 	quotaPat   = `usage limit|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota exceeded|exceeded your( current)? quota|resource.?exhausted|daily limit|rate.?limit(ed)?\b|\b429\b|too many requests|try again (at|in) `
-	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout|` + sendErrorPat
+	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout`
 )
 
 var (
@@ -80,23 +80,39 @@ const (
 // error: plan a "carry on" when it passes by itself, otherwise hand the job
 // to the Router as before.
 func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Time) {
-	kind, n := classifyStop(msg), w.Resumed
+	n, quota := w.planStop(msg, now)
+	sp.announceWorkerStopLocked(w, msg, summary, n, quota)
+}
+
+// planStop can update a copy so rejected delivery state is saved before publishing it.
+func (w *Worker) planStop(msg string, now time.Time) (n int, quota bool) {
+	kind := classifyStop(msg)
+	n = w.Resumed
 	if kind.retryable() && n < len(routerRetryWait) {
-		at, quota := now.Add(routerRetryWait[n]), false
+		at := now.Add(routerRetryWait[n])
 		if kind == stopQuota {
 			if t, ok := resetTime(msg, now); ok && t.Sub(now) < maxQuotaWait {
 				at, quota = later(t, now).Add(resumeAfterReset), true
 			}
 		}
 		w.Resumed, w.ResumeAt, w.RuntimeError = n+1, at, false
+		return n, quota
+	}
+	w.clearResume()
+	w.RuntimeError = true
+	return n, false
+}
+
+func (sp *Super) announceWorkerStopLocked(w *Worker, msg, summary string, n int, quota bool) {
+	if !w.ResumeAt.IsZero() {
 		sp.changed()
-		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, msg, at.Format(time.DateTime), w.Resumed, len(routerRetryWait))
+		log.Printf("worker %s stopped on an agent error (%s); carry on at %s (%d/%d)", w.Name, msg, w.ResumeAt.Format(time.DateTime), w.Resumed, len(routerRetryWait))
 		if quota {
 			// Waiting may be too slow for the job: the Router can decide.
 			sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 				"worker %s hit a usage limit: %s\nCollie will tell it to carry on at %s, after the limit resets (auto-resume %d of %d). Nothing to do if the job can wait. If it can't: `collie stop %s` first, so the two don't both carry on, then hand the job to another kind of agent.",
-				w.Name, msg, at.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
-			sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, at.Format("01-02 15:04")), w.Name, "info")
+				w.Name, msg, w.ResumeAt.Format("01-02 15:04"), w.Resumed, len(routerRetryWait), w.Name), "", "", w.Name)
+			sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 用完了额度，%s 额度重置后 Collie 让它自动继续", w.Name, w.ResumeAt.Format("01-02 15:04")), w.Name, "info")
 			return
 		}
 		sp.addEntryLocked("event", w.Thread, fmt.Sprintf("%s 遇到模型 API 错误（%s），%s后自动继续（第 %d/%d 次）",
@@ -107,10 +123,8 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 	if n > 0 {
 		again = fmt.Sprintf("Collie already told it to carry on %d times; the error keeps coming back.\n", n)
 	}
-	w.clearResume()
-	w.RuntimeError = true
 	advice := "If this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on."
-	if kind == stopPayload {
+	if classifyStop(msg) == stopPayload {
 		advice = fmt.Sprintf("Request body too large (413). Retrying adds to the request body. Run `collie stop %s` and continue in a fresh session with a summary of the task and progress. Use smaller images if needed.", w.Name)
 		sp.addEntryLocked("event", w.Thread, w.Name+" "+payloadStopNotice, w.Name, "error")
 	}

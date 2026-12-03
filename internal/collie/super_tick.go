@@ -261,6 +261,8 @@ func (sp *Super) tick(parent context.Context) {
 			}
 		}
 	}
+	sp.pruneRejectedDeliveriesLocked()
+	turn = sp.routerTurn
 	// Persist the state that produced these triggers before sending them.
 	// The delivery journal alone cannot preserve an advanced timer or the ID sequence.
 	if !paused && len(deliveries) > 0 {
