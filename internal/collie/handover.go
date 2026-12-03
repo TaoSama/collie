@@ -87,8 +87,8 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	// A stopped Router on a computer that answered still has memory to sync.
-	if target != nil && !alive && answered[target.source.Machine] {
+	// An unavailable source cannot hand over. A stopped source can still sync.
+	if target != nil && (target.sourceOffline || (!alive && answered[target.source.Machine])) {
 		next := *target
 		next.pane, next.skipHandover = "", true
 		sp.mu.Unlock()
@@ -180,7 +180,7 @@ This turn is for the files alone: edit them, then stop. Your next session handle
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()
-	if sp.routerSwitch != target || sp.routerTurn != nil || sp.routerRestarting || sp.routerBusySendingLocked() {
+	if sp.routerSwitch != target || sp.st.Settings.Paused || sp.routerTurn != nil || sp.routerRestarting || sp.routerBusySendingLocked() {
 		sp.mu.Unlock()
 		return
 	}
@@ -248,8 +248,12 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 	sp.handover = nil
 	sp.routerUsage = ctxUsage{}
 	text := "Collie 换了一个新会话，记忆已交接"
-	if h.target != nil && h.target.skipHandover {
-		text = "Collie 正在换新会话，已同步原有记忆"
+	if h.target != nil {
+		if h.target.sourceOffline {
+			text = "原电脑离线或未响应，已跳过原电脑的记忆交接与同步，正在用已保存的记忆启动 Collie。"
+		} else if h.target.skipHandover {
+			text = "Collie 正在换新会话，已同步原有记忆"
+		}
 	}
 	ref := ""
 	if e.ID != "" {
@@ -272,8 +276,10 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		// location is recorded, so a trailing sync cannot race the move.
 		sp.rsync.run.Lock()
 		defer sp.rsync.run.Unlock()
-		if err := sp.syncRouterWith(ctx, machine); err != nil {
-			return fmt.Errorf("无法同步原会话的记忆：%w", err)
+		if !target.sourceOffline {
+			if err := sp.syncRouterWith(ctx, machine); err != nil {
+				return fmt.Errorf("无法同步原会话的记忆：%w", err)
+			}
 		}
 	}
 	if target.pane != "" {
@@ -304,6 +310,6 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 	sp.selectAgentLocked(target)
 	sp.routerSwitch = nil
 	sp.routerLaunchAt = time.Time{}
-	sp.ensureRouterLocked(true)
+	sp.ensureRouterLocked(true, target.sourceOffline)
 	return nil
 }

@@ -2,13 +2,14 @@ package collie
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -61,47 +62,86 @@ func TestRouterSwitchKeepsLaunchArgsOnAnotherComputer(t *testing.T) {
 	}
 }
 
-func TestRouterSwitchDoesNotStartIfOldComputerDidNotAnswer(t *testing.T) {
-	dir := t.TempDir()
-	herdr := newHerdr(filepath.Join(dir, "test.sock"), "test", dir)
-	herdr.local.conn.dial = func(context.Context) (net.Conn, error) {
-		client, server := net.Pipe()
-		go func() {
-			defer server.Close()
-			var req struct{ ID string }
-			if err := json.NewDecoder(server).Decode(&req); err != nil {
-				t.Errorf("read herdr request: %v", err)
-				return
-			}
-			if err := json.NewEncoder(server).Encode(map[string]any{"id": req.ID, "result": map[string]any{"agents": []Agent{}}}); err != nil {
-				t.Errorf("write herdr response: %v", err)
-			}
-		}()
-		return client, nil
+func TestRouterSwitchRejectsOfflineDestination(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	sp.setRouterOn("old", "")
+	sp.st.Settings.RouterMachine = "old"
+	for _, target := range []string{"new", "old"} {
+		w := requestTestRouterSwitch(sp, target)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "电脑离线") ||
+			sp.routerSwitch != nil || sp.st.Settings.RouterMachine != "old" || f.count("workspace.create") != 0 {
+			t.Fatalf("switch to %s: %d %s", target, w.Code, w.Body)
+		}
 	}
-	s := &Server{herdr: herdr, home: dir}
-	s.sup = &Super{
-		s: s, st: &State{Settings: Settings{RouterKind: "claude", RouterMachine: "old"}},
-		routerLaunched: &routerLaunch{Machine: "old"},
+	sp.s.herdr.local.conn.dial = func(context.Context) (net.Conn, error) {
+		return nil, errors.New("destination herdr did not answer")
 	}
-	// A CLI on the destination passes validation. An unanswered source must
-	// still prevent a second session from starting.
-	machine := ""
-	kind := "claude"
-	if err := os.MkdirAll(filepath.Join(dir, ".local", "bin"), 0o700); err != nil {
+	w := requestTestRouterSwitch(sp, "")
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), "目标电脑未响应") ||
+		sp.routerSwitch != nil || sp.st.Settings.RouterMachine != "old" {
+		t.Fatalf("switch to an unresponsive hub: %d %s", w.Code, w.Body)
+	}
+}
+
+func requestTestRouterSwitch(sp *Super, machine string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	body := `{"kind":"claude","machine":` + strconv.Quote(machine) + `,"confirm":true}`
+	sp.s.superSwitchAgent(w, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)))
+	return w
+}
+
+func TestPausingDeliveryCancelsWaitingRouterSwitch(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("old", routerLabel, routerName, "claude", sp.routerDir())
+	f.panes[pane].sim = true
+	f.panes[pane].log = filepath.Join(t.TempDir(), "old-session.jsonl")
+	if err := os.WriteFile(f.panes[pane].log, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ".local", "bin", kind), []byte("#!/bin/sh\n"), 0o700); err != nil {
+	sp.st.Settings.RouterModel = "old-model"
+	w := requestTestRouterSwitch(sp, "")
+	if w.Code != http.StatusAccepted || sp.routerSwitch == nil {
+		t.Fatalf("switch: %d %s", w.Code, w.Body)
+	}
+	sp.st.Settings.Paused = true
+	sp.tick(t.Context())
+	if sp.routerSwitch != nil || sp.handover != nil || f.count("workspace.close") != 0 ||
+		!strings.Contains(chatEvents(sp), "已暂停投递") {
+		t.Fatalf("waiting switch should cancel on pause: %s", chatEvents(sp))
+	}
+}
+
+func TestPausingDeliveryLetsStartedRouterHandoverFinish(t *testing.T) {
+	isolateHistory(t)
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	pane := f.add("old", routerLabel, routerName, "claude", sp.routerDir())
+	f.panes[pane].sim = true
+	f.panes[pane].log = filepath.Join(t.TempDir(), "old-session.jsonl")
+	if err := os.WriteFile(f.panes[pane].log, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	body, err := json.Marshal(routerSwitchRequest{Kind: kind, Machine: &machine, Confirm: true})
-	if err != nil {
-		t.Fatal(err)
+	w := requestTestRouterSwitch(sp, "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("switch: %d %s", w.Code, w.Body)
 	}
-	response := httptest.NewRecorder()
-	s.superSwitchAgent(response, httptest.NewRequest(http.MethodPost, "/api/super/router/switch-agent", strings.NewReader(string(body))))
-	if response.Code != http.StatusServiceUnavailable || s.sup.routerSwitch != nil || s.sup.st.Settings.RouterMachine != "old" {
-		t.Fatalf("switch with unknown source: status=%d settings=%+v", response.Code, s.sup.st.Settings)
+	sp.tick(t.Context())
+	if sp.handover == nil {
+		t.Fatal("handover did not start")
+	}
+	sp.handover.at = time.Now().Add(-6 * time.Second)
+	f.panes[pane].status = "idle"
+	f.panes[pane].completionSeq++
+	sp.st.Settings.Paused = true
+	sp.tick(t.Context())
+	if sp.routerSwitch != nil || sp.handover != nil {
+		t.Fatal("started handover should finish while delivery is paused")
+	}
+	launchRouter(t, sp)
+	if f.count("workspace.close") != 1 || f.count("agent.start") != 1 || !sp.st.Settings.Paused {
+		t.Fatal("handover should replace the old session and leave delivery paused")
 	}
 }
 
@@ -264,7 +304,7 @@ func TestExplicitRouterAliasStillRequiredAfterFailedLaunch(t *testing.T) {
 	f.createError = &HerdrError{Code: "test_start_failed", Message: "test launch failed"}
 
 	sp.mu.Lock()
-	sp.ensureRouterLocked(true)
+	sp.ensureRouterLocked(true, false)
 	sp.mu.Unlock()
 	launchRouter(t, sp)
 	if sp.routerProblem == "" || !sp.routerLaunchLocked().StrictAlias {

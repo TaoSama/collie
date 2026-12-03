@@ -51,6 +51,8 @@ func (sp *Super) watchdog(ctx context.Context, live map[string]liveAgent, router
 	sp.watchRouter(ctx, live, stall)
 }
 
+const routerStalledProblem = "Collie 再次卡住，可以查看终端或点「换 Agent 重试」。"
+
 // watchRouter catches Collie itself hanging mid-turn (a stream that never
 // ends, a tool that never returns): nothing but the timer moves on its screen.
 // A private turn gets a bare interrupt. For other turns, the first interrupt
@@ -62,6 +64,10 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		sp.routerScreen = screenMark{}
 		if ok && (a.Status == "done" || a.Status == "idle") {
 			sp.routerNudged = false
+			if sp.routerProblem == routerStalledProblem {
+				sp.routerProblem = ""
+				sp.changed()
+			}
 		}
 		sp.mu.Unlock()
 		return
@@ -105,7 +111,8 @@ func (sp *Super) watchRouter(ctx context.Context, live map[string]liveAgent, sta
 		return
 	}
 	if sp.routerNudged {
-		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 又卡住了（%d 分钟没有动静，自动打断过一次没好）；可以在终端里看看它，或在 自动化 → 设置 里给 Collie 换一个 agent", mins), routerName, "error")
+		sp.routerProblem = routerStalledProblem
+		sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 又卡住了（%d 分钟没有动静，自动打断过一次没好）。可以查看终端或点「换 Agent 重试」。", mins), routerName, "error")
 		sp.mu.Unlock()
 		return
 	}

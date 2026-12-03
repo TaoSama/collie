@@ -15,6 +15,7 @@ type routerSelection struct {
 	configured                              routerSelectionSettings
 	requestedAt                             time.Time
 	pane, session                           string
+	sourceOffline                           bool
 	restart, useSavedSettings, skipHandover bool
 }
 
@@ -83,8 +84,15 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		fail(http.StatusBadRequest, err.Error())
 		return
 	}
-	list, answered, ok := sp.agentsListed(ctx)
-	if !ok || !answered[target.source.Machine] || sp.routerCwd(target.source.Machine) == "" {
+	listCtx, cancel := context.WithTimeout(ctx, tickListWait)
+	list, answered, ok := sp.agentsListed(listCtx)
+	cancel()
+	if !ok || !answered[target.Machine] {
+		fail(http.StatusServiceUnavailable, "目标电脑未响应，请检查设备连接")
+		return
+	}
+	target.sourceOffline = !answered[target.source.Machine]
+	if !target.sourceOffline && sp.routerCwd(target.source.Machine) == "" {
 		fail(http.StatusServiceUnavailable, "暂时无法确认 Collie 的运行状态，请先检查设备连接")
 		return
 	}
@@ -92,7 +100,8 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	idle := a.Status == "idle" || a.Status == "done"
-	target.skipHandover = alive && ((sp.routerTurn != nil && sp.routerTurn.Failed) || (idle && a.Session == ""))
+	target.skipHandover = alive && ((sp.routerTurn != nil && sp.routerTurn.Failed) ||
+		sp.routerProblem == routerStalledProblem || (idle && a.Session == ""))
 	same := alive && !target.restart && kinds[a.Kind] == kinds[target.Kind] && sp.sameRouterSelectionLocked(target)
 	if same && target.matchesSaved() {
 		target.restart, target.useSavedSettings = true, true
@@ -110,14 +119,14 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case alive && !target.skipHandover && (!idle || sp.routerTurn != nil):
 		fail(http.StatusConflict, "当前会话还不能安全交接，请等它处理完再试")
 		return
-	case alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
+	case target.sourceOffline || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
 		target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 		sp.routerSwitch = &target
 		sp.changed()
 	default:
 		sp.selectAgentLocked(target)
 		sp.routerLaunchAt = time.Time{}
-		sp.ensureRouterLocked(true)
+		sp.ensureRouterLocked(true, false)
 	}
 	writeJSON(w, http.StatusAccepted, map[string]bool{"handover": alive && !target.skipHandover})
 }
@@ -204,7 +213,9 @@ func (sp *Super) expireAgentSwitchLocked(now time.Time) {
 		return
 	}
 	if sp.handover == nil {
-		if now.Sub(sp.routerSwitch.requestedAt) >= routerSwitchWait {
+		if sp.st.Settings.Paused {
+			sp.cancelAgentSwitchLocked("已暂停投递，恢复后可重试。")
+		} else if now.Sub(sp.routerSwitch.requestedAt) >= routerSwitchWait {
 			sp.cancelAgentSwitchLocked("等待交接超时，可以稍后重试。")
 		}
 	} else if now.Sub(sp.handover.at) >= 5*time.Minute {
