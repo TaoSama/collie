@@ -5,6 +5,7 @@ collieApp.register(function* (shared) {
     get MD_EXT() { return MD_EXT; },
     get HTML_EXT() { return HTML_EXT; },
     get fileLinkAttrs() { return fileLinkAttrs; },
+    get fileLinkTarget() { return fileLinkTarget; },
     get IMG_TYPE() { return IMG_TYPE; },
     get imgMime() { return imgMime; },
     get fileContextMachine() { return fileContextMachine; },
@@ -21,6 +22,20 @@ collieApp.register(function* (shared) {
   const fileLinkAttrs = (rawPath, escapedPath, titleText) => IMG_EXT.test(rawPath)
     ? `class="fpath img-link" href="#" data-path="${escapedPath}" title="${(0, shared.esc)("查看大图 " + (rawPath.split("/").pop() || rawPath))}"`
     : `class="fpath" href="#" data-path="${escapedPath}" title="${titleText}"`;
+  function fileLinkTarget(link) {
+    const { path, fileMachine, fileFallback } = link.dataset;
+    if (fileMachine !== undefined) {
+      const name = fileMachine.toLowerCase();
+      const machines = shared.state.machines || [];
+      const match = machines.find((m) => m.id.toLowerCase() === name) ?? machines.find((m) => m.name?.toLowerCase() === name);
+      const machine = !name || name === "hub" || name === "local" || match?.local ? "" : match?.id ?? fileMachine;
+      return { path, machine, fallback: fileFallback === "1" };
+    }
+    if (fileFallback !== "1") return { path };
+    const source = link.closest("#fv-body") ? shared.fvCur : link.closest("#rv-body") ? shared.rvCur : null;
+    const machine = source?.machine ?? link.closest(".msg")?.dataset.fileOrigin ?? fileContextMachine() ?? "";
+    return { path, machine, fallback: true };
+  }
   const IMG_TYPE = { svg: "image/svg+xml", jpg: "image/jpeg", jpeg: "image/jpeg", ico: "image/x-icon" };
   const imgMime = (p) => {
     const ext = String(p || "").split(".").pop().toLowerCase();
@@ -129,9 +144,8 @@ collieApp.register(function* (shared) {
   // Where the message came from first, then the computer this browser runs
   // on (reached directly: no need to wait on the others' "not here"), then
   // the hub, then every other computer.
-  const fileTries = () => {
+  const fileTries = (from = fileContextMachine()) => {
     const ms = (shared.state.machines || []).filter((m) => !m.hub && (m.local || m.online)).map((m) => m.local ? "" : m.id);
-    const from = fileContextMachine();
     return [...new Set([...(from == null ? [] : [from]), ...ms.filter((m) => (0, shared.directOfMachine)(m)), "", ...ms])];
   };
   // Every computer is asked at once (one after another took a round trip
@@ -148,7 +162,13 @@ collieApp.register(function* (shared) {
     if (f.machine && !(0, shared.hubOf)(f.machine)) lanAllowed().then((ok) => ok && (0, shared.probeDirectMachine)(f.machine));
     return f;
   };
-  async function findFile(path, tries = fileTries(), opts = {}) {
+  async function findFile(path, tries = fileTries(), { preferFirst = false, ...opts } = {}) {
+    if (preferFirst) {
+      const [first, ...rest] = tries;
+      const file = await fetchFile(path, first, opts);
+      if (file) return found(file);
+      tries = rest;
+    }
     const ctl = new AbortController();
     const asks = tries.map((m) => fetchFile(path, m, { ...opts, signal: ctl.signal }).catch((err) => ({ err })));
     let err = null;

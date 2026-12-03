@@ -6,11 +6,12 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const context = vm.createContext({ window: {} });
-for (const file of ["markdown.js", "highlight.js"]) {
+for (const file of ["markdown.js", "rich-content.js", "highlight.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { createRenderer, esc } = context.window.collieMarkdown;
 const md = createRenderer({
+  fileLinkAttrs: (path, escaped) => `href="#" data-path="${escaped}"${/\.png$/.test(path) ? ' class="img-link"' : ""}`,
   filePattern: /(?!)/g, imagePattern: /\.(png|jpg)$/, thumbnailURL: () => "",
   ...context.window.collieHighlight.createHighlighter(esc),
 });
@@ -220,4 +221,18 @@ test("Feishu topic links carry the root message in their own segment", () => {
   assert.equal(inboxLink("#/inbox/github/item/om_root"), null);
   assert.equal(inboxLink("#/inbox/lark-bot/oc_1/om_root"), null);
   assert.equal(inboxLink("#/inbox/larkx/oc_1/om_root?extra=1"), null);
+});
+
+test("Markdown file links distinguish locked hosts, preferred paths, and URLs", () => {
+  assert.match(reply("[T](node-1:/a/b.md)"), /data-path="\/a\/b.md" data-file-machine="node-1">T/);
+  assert.match(reply("[T](node-1:/a/b.png)"), /data-path="\/a\/b.png" class="img-link" data-file-machine="node-1"/);
+  assert.match(reply("[T](hub:/a/b.md)"), /data-file-machine="hub"/);
+  for (const href of ["/a/b.md", "file:///a/b.md"]) {
+    assert.match(reply(`[T](${href})`), /data-path="\/a\/b.md" data-file-fallback="1"/);
+  }
+  assert.match(reply("[T](https://x/y)"), /href="https:\/\/x\/y"/);
+  for (const href of ["javascript:/a", "data:/a", "mailto:/a", "file:/a", "node-1://a/b.md",
+    "node:~/a.md", "bad name:/a.md", "node-1:/a b.md", "node-1:/a%20b.md", "node-1:/a%00b.md"]) {
+    assert.doesNotMatch(reply(`[T](${href})`), /<a\b/, href);
+  }
 });

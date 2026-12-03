@@ -40,7 +40,7 @@ function harness(api, storage = new Map()) {
       removeItem: (key) => storage.delete(key),
     } },
   });
-  for (const file of ["markdown.js", "workbench-tools.js"]) {
+  for (const file of ["markdown.js", "rich-content.js", "workbench-tools.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
   }
   const { collieWorkbenchTools, collieMarkdown } = context.window;

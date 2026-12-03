@@ -183,12 +183,12 @@ collieApp.register(function* (shared) {
   function replyFilesHTML(files) {
     if (!files?.length) return "";
     const { esc, ico, IMG_EXT } = shared;
-    return `<ul class="reply-files" role="list">${files.map(({ name, path, machine }) => {
+    return `<ul class="reply-files" role="list">${files.map(({ name, path, machine, fallback }) => {
       const image = IMG_EXT.test(path);
       const ext = String(name || "").match(/[^./\\]\.([a-z0-9]{1,8})$/i)?.[1] || "";
       const kind = image ? "image" : /^(html?|xhtml)$/i.test(ext) ? "globe" :
         REPLY_CODE_EXT.test(ext) ? "file-code" : "file-text";
-      return `<li><a class="fpath reply-file${image ? " img-link" : ""}" href="#" data-path="${esc(path)}" data-file-machine="${esc(machine)}" title="${esc(path)}">
+      return `<li><a class="fpath reply-file${image ? " img-link" : ""}" href="#" data-path="${esc(path)}" data-file-machine="${esc(machine)}"${fallback ? ` data-file-fallback="1"` : ""} title="${esc(path)}">
         ${ico(kind)}<span class="reply-file-name">${esc(name)}</span>
         ${ext ? `<span class="reply-file-meta" aria-hidden="true"><span class="reply-file-machine">${esc(machine ? shared.machineName(machine) : "hub")} ·</span>${ext.toUpperCase()}</span>` : ""}
         ${ico("arrow-up-right", "reply-file-open")}
@@ -197,11 +197,12 @@ collieApp.register(function* (shared) {
   }
   function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "" }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
+    const fileOrigin = e.machine ? ` data-file-origin="${(0, shared.esc)(e.machine)}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
       return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${tip}>${pinBadge}${quote}${(0, shared.md)(e.text, { rich: true })}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${tip}>${pinBadge}${quote}${(0, shared.md)(e.text, { rich: true })}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {

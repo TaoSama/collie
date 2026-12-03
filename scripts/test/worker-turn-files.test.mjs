@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const window = {};
 const context = vm.createContext({ window });
-for (const file of ["markdown.js", "icons.js", "worker-turn-files.js"]) {
+for (const file of ["markdown.js", "rich-content.js", "icons.js", "worker-turn-files.js"]) {
   vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
 }
 const turns = window.collieWorkerTurns;

@@ -94,5 +94,174 @@
     return blocks;
   }
 
+  const isEscapedAt = (s, idx) => {
+    let bs = 0;
+    for (let k = idx - 1; k >= 0 && s[k] === "\\"; k--) bs++;
+    return (bs & 1) === 1;
+  };
+  const hasUnescapedToken = (s, token) => {
+    for (let p = s.indexOf(token); p >= 0; p = s.indexOf(token, p + token.length)) {
+      if (!isEscapedAt(s, p)) return true;
+    }
+    return false;
+  };
+  // Heuristic for \(...\) and \[...\] so genuine LaTeX formulas render while
+  // CommonMark-escaped prose like \(parens\) or \[brackets\] unescapes cleanly.
+  function looksLikeLatexMath(raw) {
+    const s = String(raw || "").trim();
+    if (!s || /https?:\/\//i.test(s)) return false;
+    if (/\\(?:[A-Za-z]+|[,;:!{}|%#$&_])/.test(s)) return true;
+    if (/[=^_+<>~±×÷≈≠≤≥∞∑∫√∂∇∈∉⊂⊆∪∩∀∃→←↔⇒⇔α-ωΑ-Ω]/.test(s)) return true;
+    if (/(?:^|\s)-\s*[A-Za-z0-9(\\]|(?<![A-Za-z])[A-Za-z0-9)\]]\s*-\s*(?:\d+|[A-Za-z](?![A-Za-z])|[(\\]|[A-Za-z]\()/.test(s)) return true;
+    if (/^(?:\d+(?:\.\d+)?|[A-Za-z])(?:\s*[\/\*]\s*(?:\d+(?:\.\d+)?|[A-Za-z]))+$/.test(s)) return true;
+    if (/^(?:\d+[A-Za-z]['′]?|[A-Za-z]['′]?(?:\s*,\s*[A-Za-z]['′]?)*|[A-Za-z]\([^()\n]+\)|\|[^|\n]+\|)$/.test(s)) return true;
+    return false;
+  }
+  function renderMath(tex, displayMode, inlineWrap = false) {
+    const src = String(tex || "").trim();
+    if (!src) return "";
+    const k = typeof katex !== "undefined" ? katex : (typeof globalThis !== "undefined" ? globalThis.katex : null);
+    if (k && typeof k.renderToString === "function") {
+      try {
+        const html = k.renderToString(src, {
+          displayMode: !!displayMode,
+          throwOnError: false,
+          errorColor: "var(--attn)",
+          strict: "ignore",
+          trust: false,
+          maxSize: 20,
+          maxExpand: 1000,
+        });
+        if (displayMode) {
+          return inlineWrap
+            ? `<span class="md-math-block" role="region" aria-label="数学公式">${html}</span>`
+            : `<div class="md-math-block" tabindex="0" role="region" aria-label="数学公式">${html}</div>`;
+        }
+        return `<span class="md-math">${html}</span>`;
+      } catch {}
+    }
+    return displayMode
+      ? (inlineWrap
+        ? `<span class="md-math-block md-math-fallback"><code>${esc(src)}</code></span>`
+        : `<div class="md-math-block md-math-fallback"><code>${esc(src)}</code></div>`)
+      : `<span class="md-math md-math-fallback"><code>${esc(src)}</code></span>`;
+  }
+  function extractMathBlocks(text, blocks, blockSpans) {
+    const rawLines = text.split("\n");
+    const outLines = [];
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i];
+      const trimmed = line.trim();
+      if (trimmed.startsWith("$$")) {
+        if (trimmed.length > 4 && trimmed.endsWith("$$") && !isEscapedAt(trimmed, trimmed.length - 2)) {
+          const inner = trimmed.slice(2, -2);
+          if (inner.trim() && !hasUnescapedToken(inner, "$$")) {
+            blocks.push(renderMath(inner, true));
+            outLines.push(`\u0000${blocks.length - 1}\u0000`);
+            continue;
+          }
+        }
+        const afterOpen = trimmed.slice(2);
+        if (!hasUnescapedToken(afterOpen, "$$")) {
+          let matched = false;
+          for (let j = i + 1; j < rawLines.length; j++) {
+            const nextTrim = rawLines[j].trim();
+            if (!nextTrim || /^\u0000\d+\u0000$/.test(nextTrim)) break;
+            const rt = rawLines[j].trimEnd();
+            if (rt.endsWith("$$") && !isEscapedAt(rt, rt.length - 2)) {
+              const beforeClose = rt.slice(0, -2);
+              if (!hasUnescapedToken(beforeClose, "$$")) {
+                const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
+                if (expr) {
+                  blockSpans?.set(blocks.length, j - i);
+                  blocks.push(renderMath(expr, true));
+                  outLines.push(`\u0000${blocks.length - 1}\u0000`);
+                  i = j;
+                  matched = true;
+                }
+              }
+              break;
+            }
+            if (hasUnescapedToken(rawLines[j], "$$")) break;
+          }
+          if (matched) continue;
+        }
+      } else if (trimmed.startsWith("\\[")) {
+        if (trimmed.length > 4 && trimmed.endsWith("\\]") && !isEscapedAt(trimmed, trimmed.length - 2)) {
+          const inner = trimmed.slice(2, -2);
+          if (!hasUnescapedToken(inner, "\\]") && looksLikeLatexMath(inner)) {
+            blocks.push(renderMath(inner, true));
+            outLines.push(`\u0000${blocks.length - 1}\u0000`);
+            continue;
+          }
+        }
+        const afterOpen = trimmed.slice(2);
+        if (!hasUnescapedToken(afterOpen, "\\]")) {
+          let matched = false;
+          for (let j = i + 1; j < rawLines.length; j++) {
+            const nextTrim = rawLines[j].trim();
+            if (!nextTrim || /^\u0000\d+\u0000$/.test(nextTrim)) break;
+            const rt = rawLines[j].trimEnd();
+            if (rt.endsWith("\\]") && !isEscapedAt(rt, rt.length - 2)) {
+              const beforeClose = rt.slice(0, -2);
+              if (!hasUnescapedToken(beforeClose, "\\]")) {
+                const expr = [afterOpen, ...rawLines.slice(i + 1, j), beforeClose].join("\n").trim();
+                if (looksLikeLatexMath(expr)) {
+                  blockSpans?.set(blocks.length, j - i);
+                  blocks.push(renderMath(expr, true));
+                  outLines.push(`\u0000${blocks.length - 1}\u0000`);
+                  i = j;
+                  matched = true;
+                }
+              }
+              break;
+            }
+            if (hasUnescapedToken(rawLines[j], "\\]")) break;
+          }
+          if (matched) continue;
+        }
+      }
+      outLines.push(line);
+    }
+    return outLines.join("\n");
+  }
+  const findLatexClose = (s, start, closeCh) => {
+    for (let j = start; j < s.length; j++) {
+      const ch = s[j];
+      if (ch === "`") return -1;
+      if (ch === "\\") {
+        if (s[j + 1] === closeCh) return j;
+        j++;
+      }
+    }
+    return -1;
+  };
+  const findDoubleDollarClose = (s, start) => {
+    for (let j = start; j < s.length - 1; j++) {
+      if (s[j] === "`") return -1;
+      if (s[j] === "\\") { j++; continue; }
+      if (s[j] === "$" && s[j + 1] === "$") return j;
+    }
+    return -1;
+  };
+  const findDollarClose = (s, start) => {
+    let braces = 0;
+    for (let j = start; j < s.length; j++) {
+      const ch = s[j];
+      if (ch === "`") return -1;
+      if (ch === "\\") { j++; continue; }
+      if (ch === "{") { braces++; continue; }
+      if (ch === "}") { if (--braces < 0) return -1; continue; }
+      if (ch === "$") {
+        if (j === start || braces !== 0) return -1;
+        if (s[j + 1] === "$") return -1;
+        if (/\s/.test(s[j - 1])) return -1;
+        if (j + 1 < s.length && /[A-Za-z0-9_${]/.test(s[j + 1])) return -1;
+        return j;
+      }
+    }
+    return -1;
+  };
+  window.collieMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose };
   window.collieRichContent = { fence, inline, highlight, listItem, calloutMarker, callout, detailsBlocks };
 })();

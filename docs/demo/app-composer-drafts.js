@@ -45,11 +45,11 @@ collieApp.register(function* (shared) {
     if (files.some((f) => f.err)) throw new Error("有文件没传上去，点 ↻ 重传或移除后再发");
     return attachText(text, files.map((f) => f.path));
   }
-  // Images a Collie message points at (a screenshot a worker took) show
-  // under it, so you need not open each one.
+  // Bare image paths also get thumbnails. Markdown links keep their own
+  // machine scope and are opened through the link.
   const IMG_PATH = /(?:^|[\s(（`"'：:，、,;；>])((?:~|\/)[^\s`"'()（）<>，、,;；]*\.(?:png|jpe?g|gif|webp|svg))(?=$|[\s)）`"'，。、,;；!?！？])/gim;
   function imagesIn(t) {
-    const clean = String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/!\[[^\]\n]*\]\([^)\n]+\)/g, " ");
+    const clean = String(t || "").replace(/```[\s\S]*?```/g, " ").replace(/!?\[[^\]\n]*\]\([^)\n]+\)/g, " ");
     const ps = [...new Set([...clean.matchAll(IMG_PATH)].map((m) => m[1]))].slice(0, 6);
     return ps.length ? `<span class="thumbs">${ps.map(shared.thumbBtn).join("")}</span>` : "";
   }

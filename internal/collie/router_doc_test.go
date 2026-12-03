@@ -24,10 +24,10 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 			}
 			for _, want := range []string{
 				"is `" + tc.mode + "`.", "--file PATH",
-				"Use `machine:/absolute/path` only\n  with `--file`.",
-				"[Title](/absolute/path)", "Omit the machine prefix from these links.",
-				"Collie looks up the file across\n  computers when needed.",
-				"in the same reply", "--opt \"已办好，继续\"",
+				"With `--file` and Markdown links like `[Title](/absolute/path)`",
+				"checks this computer first, then other online computers if the file is missing.",
+				"Use `machine:/absolute/path` in either format to lock it to one computer.",
+				"in one reply", "--opt \"已办好，继续\"",
 				"`sequenceDiagram`", "`stateDiagram-v2`", "<summary>Title</summary>",
 			} {
 				if !strings.Contains(string(data), want) {

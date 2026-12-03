@@ -25,7 +25,8 @@ collieApp.register(function* (shared) {
     const q = new URLSearchParams(String(rawQuery || "").replace(/^\?/, ""));
     const path = (q.get("path") || "").trim();
     const machineHint = (q.get("machine") || "").trim(), isHTML = shared.HTML_EXT.test(path);
-    const sameMachine = q.get("same") === "1";
+    const fallback = q.get("fallback") === "1";
+    const sameMachine = fallback || q.get("same") === "1";
     const body = (0, shared.$)("#rv-body"), sc = (0, shared.$)("#rv-scroller"), seq = ++shared.wideSeq;
     quoteSelection.clear();
     shared.rvCur = null;
@@ -44,12 +45,12 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#rv-path").textContent = (machineHint ? (0, shared.machineName)(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    const tries = sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)) ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
+    const tries = fallback ? (0, shared.fileTries)(machineHint) : sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)) ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
     let f = null;
     try {
       if (machineHint.includes("!")) await shared.hubsLoaded;
       if (seq !== shared.wideSeq || shared.view !== "file") return;
-      f = await (0, shared.findFile)(path, tries, { sameMachine });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback });
     } catch (e) {
       if (seq === shared.wideSeq && shared.view === "file") body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;

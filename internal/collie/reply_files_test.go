@@ -96,9 +96,26 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	serve(400, "master", map[string]any{"text": "Invalid", "to": "wechat", "file_paths": []string{local}})
 
 	want := []replyFile{
-		{Name: "report & notes.md", Path: filepath.Clean(local)},
+		{Name: "report & notes.md", Path: filepath.Clean(local), Fallback: true},
 		{Name: "build.html", Path: "/work/build.html", Machine: machine.ID},
 	}
+	machine.Online = true
+	missing := filepath.Join(dir, "node-only.md")
+	body, err = parseReply([]string{"--file", missing, "--file", "NODE-1:/work/locked.md", "Remote report"}, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(200, "master", body)
+	remoteWant := []replyFile{
+		{Name: "node-only.md", Path: missing, Fallback: true},
+		{Name: "locked.md", Path: "/work/locked.md", Machine: machine.ID},
+	}
+	for _, prefix := range []string{"hub:", "local:"} {
+		serve(400, "master", map[string]any{"text": "Invalid", "file_paths": []string{prefix + missing}})
+	}
+
+	serve(200, "node-token", map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other"})
+	machine.Online = false
 	rec := call("GET", "/api/super", "master", nil)
 	var view superView
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
@@ -117,8 +134,32 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(reloaded.Entries) != 2 || !slices.Equal(reloaded.Entries[0].Files, want) ||
-		!slices.Equal(reloaded.Entries[1].Files, []replyFile{{Name: "test.md", Path: "/work/test.md", Machine: machine.ID}, want[0]}) {
+	if len(reloaded.Entries) != 4 || !slices.Equal(reloaded.Entries[0].Files, want) ||
+		reloaded.Entries[1].Machine != machine.ID ||
+		!slices.Equal(reloaded.Entries[1].Files, []replyFile{
+			{Name: "test.md", Path: "/work/test.md", Machine: machine.ID, Fallback: true},
+			{Name: want[0].Name, Path: want[0].Path},
+		}) || !slices.Equal(reloaded.Entries[2].Files, remoteWant) ||
+		reloaded.Entries[3].Machine != machine.ID || len(reloaded.Entries[3].Files) != 0 {
 		t.Fatalf("unexpected stored entries: %+v", reloaded.Entries)
+	}
+}
+
+func TestLegacyReplyFilesStayLocked(t *testing.T) {
+	var entry Entry
+	legacy := `{"files":[{"name":"old.md","path":"/work/old.md","machine":""},{"name":"old.png","path":"/work/old.png","machine":"node-1"}]}`
+	if err := json.Unmarshal([]byte(legacy), &entry); err != nil {
+		t.Fatal(err)
+	}
+	want := []replyFile{{Name: "old.md", Path: "/work/old.md"}, {Name: "old.png", Path: "/work/old.png", Machine: "node-1"}}
+	if !slices.Equal(entry.Files, want) {
+		t.Fatalf("legacy files changed: %+v", entry.Files)
+	}
+	got, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(got, []byte(`"fallback"`)) {
+		t.Fatalf("legacy files grew a fallback flag: %s", got)
 	}
 }

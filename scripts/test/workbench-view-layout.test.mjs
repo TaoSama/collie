@@ -11,7 +11,7 @@ test("workbench view renders a plain-text summary before sections and displays v
     setInterval: () => 0,
     clearInterval() {},
   });
-  for (const file of ["markdown.js", "workbench-views.js"]) {
+  for (const file of ["markdown.js", "rich-content.js", "workbench-views.js"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
   }
   const main = { innerHTML: "", contains: () => false };

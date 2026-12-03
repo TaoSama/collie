@@ -5,14 +5,16 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"unicode"
 )
 
 type replyFile struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Machine string `json:"machine"` // empty pins the reader to the hub
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	Machine  string `json:"machine"` // empty identifies the hub
+	Fallback bool   `json:"fallback,omitempty"`
 }
 
 func isReplyFileThread(thread string) bool {
@@ -39,19 +41,17 @@ func splitReplyFile(raw string) (machine, file string, err error) {
 	return machine, path.Clean(file), nil
 }
 
-func isRegularReplyFile(file string) bool {
-	info, err := os.Stat(file)
-	return err == nil && info.Mode().IsRegular()
+func (s *Server) replyOrigin(r *http.Request) string {
+	_, device := s.identity(r)
+	if device != nil && device.Kind == "machine" {
+		return device.ID
+	}
+	return ""
 }
 
-func (s *Server) replyFiles(r *http.Request, paths []string) ([]replyFile, error) {
+func (s *Server) replyFiles(origin string, paths []string) ([]replyFile, error) {
 	if len(paths) == 0 {
 		return nil, nil
-	}
-	_, device := s.identity(r)
-	var origin string
-	if device != nil && device.Kind == "machine" {
-		origin = device.ID
 	}
 	files := make([]replyFile, 0, len(paths))
 	for i, raw := range paths {
@@ -59,31 +59,37 @@ func (s *Server) replyFiles(r *http.Request, paths []string) ([]replyFile, error
 		if err != nil {
 			return nil, fmt.Errorf("--file %d: %w", i+1, err)
 		}
-		switch machine {
+		fallback := machine == ""
+		switch strings.ToLower(machine) {
 		case "":
 			machine = origin
 		case "hub", "local":
 			machine = ""
 		default:
-			known := false
-			if s.herdr != nil {
-				for _, m := range s.herdr.Machines() {
-					if m.ID == machine || strings.EqualFold(m.Name, machine) {
-						machine, known = m.ID, true
-						break
-					}
-				}
-			}
-			if !known {
+			if s.herdr == nil {
 				return nil, fmt.Errorf("--file %d: unknown machine", i+1)
 			}
+			machines := s.herdr.Machines()
+			idx := slices.IndexFunc(machines, func(m Machine) bool { return strings.EqualFold(m.ID, machine) })
+			if idx < 0 {
+				idx = slices.IndexFunc(machines, func(m Machine) bool { return strings.EqualFold(m.Name, machine) })
+			}
+			if idx < 0 {
+				return nil, fmt.Errorf("--file %d: unknown machine", i+1)
+			}
+			machine = machines[idx].ID
 		}
 		// Remote references can be created while the node is offline. The
 		// authenticated reader checks the target when the viewer opens it.
-		if machine == "" && !isRegularReplyFile(file) {
-			return nil, fmt.Errorf("--file %d: expected an existing regular file", i+1)
+		if machine == "" {
+			info, err := os.Stat(file)
+			missingWithNodes := fallback && os.IsNotExist(err) && s.herdr != nil &&
+				slices.ContainsFunc(s.herdr.Machines(), func(m Machine) bool { return !m.Local && m.Online })
+			if !missingWithNodes && (err != nil || !info.Mode().IsRegular()) {
+				return nil, fmt.Errorf("--file %d: expected an existing regular file", i+1)
+			}
 		}
-		files = append(files, replyFile{Name: path.Base(file), Path: file, Machine: machine})
+		files = append(files, replyFile{Name: path.Base(file), Path: file, Machine: machine, Fallback: fallback})
 	}
 	return files, nil
 }

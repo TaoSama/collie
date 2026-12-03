@@ -231,12 +231,8 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		}
 		if *to == "" && isReplyFileThread(*thread) {
 			for _, file := range files {
-				machine, file, err := splitReplyFile(file)
-				if err != nil {
+				if _, _, err := splitReplyFile(file); err != nil {
 					return nil, err
-				}
-				if machine == "" && !isRegularReplyFile(file) {
-					return nil, fmt.Errorf("--file %q: expected an existing regular file", file)
 				}
 			}
 			body["file_paths"] = []string(files)

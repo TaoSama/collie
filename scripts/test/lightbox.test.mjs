@@ -12,6 +12,7 @@ const thumbKeySource = app.match(/^  const thumbKey = .*;$/m);
 assert.ok(thumbKeySource, "thumbnail cache key");
 const zoomSource = readFileSync(new URL("../../web/image-zoom.js", import.meta.url), "utf8")
   .replace("}, reset, render, key, wheel", "}, get x() { return x; }, get y() { return y; }, zoomTo, reset, render, key, wheel");
+const fileSource = app.slice(app.indexOf("  const IMG_EXT ="), app.indexOf("\n  }\n", app.indexOf("    } finally { ctl.abort(); }")) + 5);
 const source = thumbKeySource[0] + "\n" + app.slice(start, end);
 
 function el(props = {}) {
@@ -50,7 +51,7 @@ function el(props = {}) {
   };
 }
 
-function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66, imgW = 939, imgH = 704, natW = 1600, natH = 1200, isNarrow = false } = {}) {
+function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66, imgW = 939, imgH = 704, natW = 1600, natH = 1200, isNarrow = false, machines = [], fetch } = {}) {
   let now = 1000;
   const lightbox = el({
     showModal() { this.open = true; },
@@ -73,7 +74,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     "#lb-zoom": el(), "#lb-zoom-pct": el(), "#lb-open": el(), "#lb-dl": el(),
     "#lb-prev": el(), "#lb-next": el(), "#lb-close": el(), "#lb-edit": el(),
   };
-  const doc = el({ activeElement: null, querySelector: () => null });
+  const doc = el({ activeElement: null, querySelector: () => null, querySelectorAll: () => [] });
   const ctx = vm.createContext({
     $: (s) => nodes[s] || null,
     document: doc,
@@ -81,11 +82,13 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     HTMLDialogElement: function HTMLDialogElement() {},
     performance: { now: () => now },
     requestAnimationFrame: (fn) => fn(),
-    URL: { revokeObjectURL() {} },
-    state: { machines: [] },
+    URL, AbortController, Blob, fetch, navigator: {}, CSS: { escape: String },
+    state: { machines }, ext: [], IMG_FIXED: /$^/,
+    directOfMachine: () => false,
+    hubOf: () => null,
+    routeReq: (url) => ({ url }),
     thumbs: new Map(),
     thumbMeta: new Map(),
-    IMG_EXT: /\.(png|jpg)$/i,
     narrow: () => isNarrow,
     view: "collie",
     viewScroller: () => null,
@@ -97,7 +100,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   vm.runInContext(zoomSource, ctx);
   ctx.collieImageZoom = ctx.window.collieImageZoom;
   vm.runInContext(
-    source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
+    fileSource + source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
     ctx,
   );
   const api = ctx.__lb;
@@ -367,4 +370,33 @@ test("reader zoom leaves single clicks at 1x and routes 1x swipes only", () => {
   drag(100, 0);
   drag(-100, 0);
   assert.deepEqual(moves, [-1, 1]);
+});
+
+test("lightbox retries other online machines only after a preferred image is missing", async () => {
+  for (const [status, fallback, expected, winner] of [
+    [200, true, ["origin"], "origin"],
+    [404, true, ["origin", "", "other"], "other"],
+    [404, false, ["origin"], undefined],
+  ]) {
+    const requests = [];
+    const lb = makeLightbox({
+      machines: [{ id: "origin", online: true }, { id: "other", online: true }, { id: "offline" }],
+      fetch: async (url) => {
+        const machine = new URL(url, "https://local.example").searchParams.get("machine") || "";
+        requests.push(machine);
+        if (machine !== winner) return new Response(null, { status });
+        return new Response("image", { headers: { "X-File-Kind": "image", "X-File-Size": "5" } });
+      },
+    });
+    lb.api.openLightbox([{ path: "/work/chart.png", machine: "origin", fallback }]);
+    await new Promise(setImmediate);
+    assert.deepEqual(requests, expected);
+    if (winner) {
+      assert.match(lb.nodes["#lb-meta"].textContent, new RegExp(winner));
+      assert.equal(lb.lbImg.hidden, false);
+    } else {
+      assert.equal(lb.lbImg.hidden, true);
+    }
+    lb.lightbox.close();
+  }
 });

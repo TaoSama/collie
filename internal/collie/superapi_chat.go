@@ -217,7 +217,8 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "--file only goes to an extension conversation (ext:… thread or --to)"})
 		return
 	}
-	files, err := s.replyFiles(r, body.Paths)
+	origin := s.replyOrigin(r)
+	files, err := s.replyFiles(origin, body.Paths)
 	if err != nil {
 		writeJSON(w, 400, map[string]string{"error": err.Error()})
 		return
@@ -226,7 +227,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if body.Inbox != "" {
 		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
 	}
-	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files)
+	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn

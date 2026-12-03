@@ -42,14 +42,15 @@ collieApp.register(function* (shared) {
     return (0, shared.md)(text, { sourceLines: true, relativeFiles: true,
       fileImage: { machine: file.machine, resolve: (path) => relativeFilePath(file.path, path) } });
   }
-  const wideFileHash = (path, machine, handoff = null, sameMachine = false) => {
+  const wideFileHash = (path, machine, handoff = null, sameMachine = false, fallback = false) => {
     const q = new URLSearchParams({ path });
     if (machine || (machine === "" && (sameMachine || handoff || shared.HTML_EXT.test(path)))) q.set("machine", machine);
     if (handoff) {
       q.set("from", handoff.from);
       q.set("feedback", handoff.target);
     }
-    if (sameMachine) q.set("same", "1");
+    if (fallback) q.set("fallback", "1");
+    else if (sameMachine) q.set("same", "1");
     return "#/file?" + q.toString();
   };
   const baseFileName = (raw) => {
@@ -257,9 +258,9 @@ collieApp.register(function* (shared) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
   }
-  async function openFile(path, fromHistory = false, { machine, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
+  async function openFile(path, fromHistory = false, { machine, fallback = false, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
     const sameMachine = machine !== undefined;
-    if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path }], 0); return; }
+    if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
     fileImageZoom = null;
     shared.quoteSelection.clear();
@@ -271,20 +272,20 @@ collieApp.register(function* (shared) {
     (0, shared.loadTargetDefault)();
     body.classList.remove("is-code");
     const isHTML = shared.HTML_EXT.test(path), initMachine = machine ?? (0, shared.fileContextMachine)();
-    syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine) });
+    syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine, fallback) });
     (0, shared.$)("#fv-name").textContent = alt || baseFileName(path);
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, origin, relative, inPane, imageURL, alt });
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt });
     if (imageURL) {
       syncFileBar("fv", {});
       (0, shared.showFileImage)(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
       return;
     }
-    const tries = sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
+    const tries = fallback ? (0, shared.fileTries)(initMachine) : sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback });
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});

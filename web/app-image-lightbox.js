@@ -93,7 +93,7 @@ collieApp.register(function* (shared) {
     const thread = message?.closest("#super-thread, #run-thread, #thread, #x-thread");
     const scope = thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
     if (!scope) return { items: [fallbackItem], index: 0 };
-    const keyOf = (it) => it.path ? "p:" + (0, shared.thumbKey)(it.path, it.machine) : "u:" + it.url;
+    const keyOf = (it) => it.path ? (it.fallback ? "f:" : "p:") + (0, shared.thumbKey)(it.path, it.machine) : "u:" + it.url;
     const want = keyOf(fallbackItem), seen = new Map(), items = [];
     let index = -1;
     for (const el of scope.querySelectorAll(".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path], img")) {
@@ -106,7 +106,7 @@ collieApp.register(function* (shared) {
         item = { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
       } else if (el.matches("a.fpath[data-path]")) {
         const p = el.dataset.path || "";
-        if (shared.IMG_EXT.test(p)) item = { path: p, machine: el.dataset.fileMachine, alt: "" };
+        if (shared.IMG_EXT.test(p)) item = (0, shared.fileLinkTarget)(el);
       } else if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
         const u = el.currentSrc || el.getAttribute("src") || "";
         if (u) item = { url: u, alt: el.getAttribute("alt") || "" };
@@ -196,7 +196,7 @@ collieApp.register(function* (shared) {
 
     // 2. Cached in `thumbs`: instant display, zero refetch, never revoked on close.
     const key = (0, shared.thumbKey)(item.path, item.machine);
-    const cached = shared.thumbs.get(key), cm = shared.thumbMeta.get(key) || {};
+    const cached = !item.fallback && shared.thumbs.get(key), cm = shared.thumbMeta.get(key) || {};
     if (cached && !cm.thumb) {
       lbStatus.hidden = true;
       showUrl(cached, { size: cm.size || 0, machine: cm.machine ?? (0, shared.fileContextMachine)() ?? "" });
@@ -217,13 +217,13 @@ collieApp.register(function* (shared) {
       lbStatus.textContent = "读取原图中…";
       lbStatus.hidden = false;
     }
-    const tries = item.machine !== undefined ? [item.machine]
+    const tries = item.fallback ? (0, shared.fileTries)(item.machine) : item.machine !== undefined ? [item.machine]
       : cached ? [...new Set([cm.machine ?? "", ...(0, shared.fileTries)()])] : (0, shared.fileTries)();
     // Without the original the stand-in stays: better than an error over a picture.
     const fail = (msg) => { if (!cached) showErr(msg); };
     let f = null;
     try {
-      f = await (0, shared.findFile)(item.path, tries, { sameMachine: item.machine !== undefined });
+      f = await (0, shared.findFile)(item.path, tries, { sameMachine: item.machine !== undefined, preferFirst: item.fallback });
     } catch (err) {
       fail(err.message || "打不开这张图片。");
       return;
@@ -238,7 +238,7 @@ collieApp.register(function* (shared) {
       return;
     }
     let blobUrl;
-    const matchingThumb = [...document.querySelectorAll(`.thumb[data-img="${CSS.escape(item.path)}"]`)]
+    const matchingThumb = !item.fallback && [...document.querySelectorAll(`.thumb[data-img="${CSS.escape(item.path)}"]`)]
       .some((el) => el.dataset.imgMachine === item.machine);
     if (matchingThumb) {
       blobUrl = (0, shared.showThumb)(item.path, { ...f, thumb: false }, item.machine);

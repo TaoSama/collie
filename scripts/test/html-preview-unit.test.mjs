@@ -63,6 +63,7 @@ function viewer(options = {}) {
     Object.assign(globalThis, {
       fileContextMachine, fetchFile, fileLinkAttrs, wideFileHash, openFile, openWideFile, renderHTMLFile,
       setHubs(values, ready) { hubs = values; hubsLoaded = ready; },
+      currentFileMachine() { return rvCur?.machine; },
     });
   `, ctx);
   return { ctx, nodes, requests };
@@ -258,4 +259,33 @@ test("version polling uses a routed HEAD and reads no response body", async () =
   assert.equal(requests[0].init.method, "HEAD");
   ctx.findReport = () => documentReport();
   assert.equal(await ctx.fetchFile(path, "node!remote", { versionOnly: true }), null);
+});
+
+test("preferred HTML reads the origin once and only fans out after a 404", async () => {
+  for (const [status, fallback, expected, winner] of [
+    [200, true, ["origin"], "origin"],
+    [404, true, ["origin", "", "other"], "other"],
+    [403, true, ["origin"], undefined],
+    [404, false, ["origin"], undefined],
+  ]) {
+    const { ctx, requests } = viewer({
+      state: { machines: [{ id: "origin", online: true }, { id: "other", online: true }, { id: "offline", online: false }] },
+      findReport: (_, init) => {
+        const { machine } = JSON.parse(init.body);
+        if (machine === "other" || (machine === "origin" && status === 200)) {
+          return Response.json({ url: previewPath, path, size: Buffer.byteLength(html) });
+        }
+        return Response.json({ error: "cannot read" }, { status: machine === "origin" ? status : 404 });
+      },
+    });
+    await ctx.openFile(path, false, { machine: "origin", fallback });
+    assert.deepEqual(requests.map(({ init }) => JSON.parse(init.body).machine), expected);
+    requests.length = 0;
+
+    ctx.view = "file";
+    const hash = ctx.wideFileHash(path, "origin", null, true, fallback);
+    await ctx.openWideFile(hash.slice("#/file?".length));
+    assert.deepEqual(requests.map(({ init }) => JSON.parse(init.body).machine), expected);
+    assert.equal(ctx.currentFileMachine(), winner);
+  }
 });

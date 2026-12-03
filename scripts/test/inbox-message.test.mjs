@@ -4,7 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></svg>" } }, URL });
-for (const file of ["markdown.js", "inbox-message.js"]) {
+for (const file of ["markdown.js", "rich-content.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { render, plainText, legacyPreview, forwardView } = context.window.collieInboxMessage;

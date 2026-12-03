@@ -18,7 +18,7 @@ function section(start, end) {
 const source = [
   section("  const DRAFT_CHANGE =", "  // One column: phones,"),
   section("  function offerReload()", "  // ───────────────────────────── other hubs"),
-  section("  function bindFiles(", "  // Images a Collie message"),
+  section("  function bindFiles(", "  const IMG_PATH = "),
   section("  const draftStorage =", '  bindComposer($("#composer")'),
   section('  document.addEventListener("click", (ev) => {\n    const b = ev.target.closest("[data-act=ask-reply]");', "  // How long a turn took"),
 ].join("\n");
@@ -103,7 +103,7 @@ function composer({
     machineOf: () => machine,
     scope: () => pane,
   });
-  for (const file of ["markdown", "html-selection", "file-quotes"]) {
+  for (const file of ["markdown", "rich-content", "html-selection", "file-quotes"]) {
     vm.runInContext(readFileSync(new URL(`../../web/${file}.js`, import.meta.url), "utf8"), context);
     Object.assign(context, context.window);
   }

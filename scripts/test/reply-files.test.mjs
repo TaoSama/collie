@@ -1,3 +1,4 @@
+import { readAppSource } from "./app-source.cjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -12,7 +13,7 @@ test("chat file cards escape metadata and use the existing preview click handler
     inboxLink: () => null,
     machineName: (id) => id === "node-2" ? "Build node" : id,
     dragGrip: () => {},
-    IMG_EXT: /\.png$/i,
+    state: { machines: [{ id: "node-2", name: "Build node" }] },
     openFile: (...args) => opens.push(args),
     collectGallery: (_, item) => { galleries.push(item); return { items: [item], index: 0 }; },
     openLightbox: (...args) => lightboxes.push(args),
@@ -37,16 +38,18 @@ test("chat file cards escape metadata and use the existing preview click handler
   shared.ico = context.window.collieIcons.svg;
   load("markdown.js");
   shared.esc = context.window.collieMarkdown.esc;
+  load("app-file-fetch.js");
   load("app-file-feedback-message-actions.js");
   load("app-file-preview-controls.js");
 
-  const html = shared.talkHTML({ id: "e1", files: [
+  const html = shared.talkHTML({ id: "e1", machine: "node-2", files: [
     { name: 'Report "</a>.md', path: '/reports/Read "me".md', machine: "" },
     { name: "Chart.PNG", path: "/reports/chart.png", machine: "node&1" },
-    { name: "Trends.html", path: "/reports/trends.html", machine: "node-2" },
+    { name: "Trends.html", path: "/reports/trends.html", machine: "node-2", fallback: true },
     { name: "check.go", path: "/reports/check.go", machine: "" },
     { name: "Makefile", path: "/reports/Makefile", machine: "" },
   ] }, {});
+  assert.match(html, /data-file-origin="node-2"/);
   assert.match(html, /<p>Reply text<\/p><ul class="reply-files" role="list">/);
   assert.match(html, /data-path="\/reports\/Read &quot;me&quot;\.md" data-file-machine=""/);
   assert.match(html, /Report &quot;&lt;\/a&gt;\.md/);
@@ -62,6 +65,8 @@ test("chat file cards escape metadata and use the existing preview click handler
     assert.ok(card.includes(`<span class="reply-file-machine">${machine} ·</span>${label}</span>`));
     assert.ok(card.includes(shared.ico("arrow-up-right", "reply-file-open")));
   }
+  assert.match(cards[2], /data-file-machine="node-2" data-file-fallback="1"/);
+  assert.doesNotMatch(cards[0], /data-file-fallback/);
   assert.doesNotMatch(cards[4], /reply-file-meta/);
   for (const [file, machine, label] of [
     [{ name: "a.json", path: "/reports/a.json" }, "hub", "JSON"],
@@ -82,8 +87,10 @@ test("chat file cards escape metadata and use the existing preview click handler
   }
   assert.doesNotMatch(shared.talkHTML({ id: "legacy" }, {}), /reply-files/);
 
-  function click(path, machine) {
-    const link = { dataset: { path, fileMachine: machine }, closest: () => null };
+  function click(path, machine, fallback, origin) {
+    const link = { dataset: { path, fileMachine: machine, fileFallback: fallback },
+      closest: (selector) => selector === ".msg" && origin ? { dataset: { fileOrigin: origin } } : null };
+
     let prevented = false;
     listeners.get("click")({
       target: { closest: (selector) => selector === "a.fpath" ? link : null },
@@ -95,11 +102,32 @@ test("chat file cards escape metadata and use the existing preview click handler
   assert.equal(opens[0][0], "/reports/Read me.md");
   assert.equal(opens[0][1], false);
   assert.equal(opens[0][2].machine, "");
-  click("/reports/trends.html", "node-2");
+  click("/reports/trends.html", "node-2", "1");
   assert.equal(opens[1][0], "/reports/trends.html");
   assert.equal(opens[1][2].machine, "node-2");
+  assert.equal(opens[1][2].fallback, true);
   click("/reports/chart.png", "node&1");
   assert.equal(galleries[0].path, "/reports/chart.png");
   assert.equal(galleries[0].machine, "node&1");
   assert.equal(lightboxes[0][0][0], galleries[0]);
+
+  click("/reports/notes.md", undefined, "1", "node-2");
+  assert.equal(opens[2][2].machine, "node-2");
+  assert.equal(opens[2][2].fallback, true);
+  click("/reports/notes.md", "BUILD NODE", undefined, "node-1");
+  assert.equal(opens[3][2].machine, "node-2");
+  assert.equal(opens[3][2].fallback, false);
+  click("/reports/notes.md", "LOCAL");
+  click("/reports/notes.md", "unknown");
+  assert.equal(opens[4][2].machine, "");
+  assert.equal(opens[5][2].machine, "unknown");
+  assert.equal(opens[5][2].fallback, false);
+});
+
+test("Markdown image links only use their own machine-scoped target", () => {
+  const app = readAppSource();
+  const start = app.indexOf("  const IMG_PATH ="), end = app.indexOf("  // Markdown as one plain line", start);
+  const imagesIn = vm.runInNewContext(app.slice(start, end) + "\nimagesIn", { thumbBtn: (path) => path });
+  const html = imagesIn("[Locked](node-1:/reports/chart.png) [Preferred](/reports/plot.png) /reports/bare.png");
+  assert.equal(html, '<span class="thumbs">/reports/bare.png</span>');
 });
