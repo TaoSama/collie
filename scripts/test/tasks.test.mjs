@@ -209,6 +209,7 @@ function taskLoader() {
   const panel = vm.createContext({
     ...emptyLeader,
     Date: { now: () => now },
+    clearDeliveryLink() {},
     document: {},
     history: { state: null },
     window: ctx.window,

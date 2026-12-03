@@ -129,15 +129,16 @@ collieApp.register(function* (shared) {
     shared.booted = false;
     if (shared.activeInboxLink) (0, shared.endInboxLink)();
     shared.view = undefined;
-    // A phone opened straight into a session (a notification, a shared link)
-    // gets the session list underneath, so the system back gesture lands
-    // there instead of leaving the app.
+    // Give a fresh delivery link a chat page to return to. A phone opened
+    // straight into another view gets the session list underneath.
     const deep = location.hash;
-    if ((0, shared.narrow)() && typeof history.state?.collieIdx !== "number" && deep.length > 2) {
-      history.replaceState({ collieIdx: 0 }, "", "#/");
+    const delivery = collieTaskDelivery.deliveryLink.test(deep);
+    if ((delivery || (0, shared.narrow)()) && typeof history.state?.collieIdx !== "number" && deep.length > 2) {
+      const parent = delivery ? "#/collie" : "#/";
+      history.replaceState({ collieIdx: 0 }, "", parent);
       shared.navTrail.clear();
-      shared.navTrail.set(0, "#/");
-      history.pushState({ collieIdx: 1, colliePrev: "#/" }, "", deep);
+      shared.navTrail.set(0, parent);
+      history.pushState({ collieIdx: 1, colliePrev: parent }, "", deep);
       shared.navCur = 1;
       shared.navHash = (0, shared.normHash)(deep);
       shared.navTrail.set(1, shared.navHash);
@@ -277,7 +278,8 @@ collieApp.register(function* (shared) {
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
     if (signing !== shared.signOutVersion) return;
-    const fromSnap = !shared.draftsSignedOut && !t && !code && !shared.collieEntryLink.test(location.hash) && loadSnap();
+    const fromSnap = !shared.draftsSignedOut && !t && !code && !shared.collieEntryLink.test(location.hash) &&
+      !collieTaskDelivery.deliveryLink.test(location.hash) && loadSnap();
     shared.hubsLoaded = (0, shared.loadHubs)();
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;
@@ -307,6 +309,7 @@ collieApp.register(function* (shared) {
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
     if (earlyChat) showApp();
     if (fromSnap) {
+      if (collieTaskDelivery.deliveryLink.test(location.hash)) (0, shared.route)();
       (0, shared.renderSide)();
       if (shared.view === "collie") {
         const freshPosition = (launchRead?.id !== shared.superRead.read?.id || launchRead?.first_unread !== shared.superRead.read?.first_unread)

@@ -10,6 +10,7 @@ collieApp.register(function* (shared) {
     get revealMem() { return revealMem; },
     get renderTaskPanel() { return renderTaskPanel; },
     get prefetchTasks() { return prefetchTasks; },
+    get findDeliveryTitle() { return findDeliveryTitle; },
     get taskMemoryChanged() { return taskMemoryChanged; },
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
@@ -155,6 +156,18 @@ collieApp.register(function* (shared) {
   function prefetchTasks() {
     if (taskAuthenticated && shared.view === "collie" && Date.now() - taskAt >= TASK_REFRESH_MS) loadTasks();
   }
+  async function findDeliveryTitle(path) {
+    let file;
+    if (window.collieTasks.donePath(path)) {
+      const { files } = await (0, shared.api)("/api/super/memory?area=closed-tasks", { signal: AbortSignal.timeout(TASK_REFRESH_MS) });
+      file = files.find((f) => f.name === path);
+    } else if ((0, shared.isOpenTask)({ name: path })) {
+      if (taskLoad || Date.now() - taskAt >= TASK_REFRESH_MS) await loadTasks();
+      if (taskErr) throw new Error(taskErr);
+      file = taskFiles?.find((f) => f.name === path);
+    }
+    return file && taskParseCache.get(file.name, file.text).title;
+  }
   function clearTaskSnapshot() {
     taskParseCache.clear();
     taskLoad = taskFiles = null;
@@ -176,6 +189,7 @@ collieApp.register(function* (shared) {
   }
   function resetTaskPanel() {
     taskAuthenticated = false;
+    (0, shared.clearDeliveryLink)(true);
     taskDelivery.reset();
     taskCompletions.clear();
     clearTaskSnapshot();
@@ -318,6 +332,7 @@ collieApp.register(function* (shared) {
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
     if (!item) return;
     if (e.target.closest("[data-task-delivery]")) {
+      (0, shared.clearDeliveryLink)();
       taskDelivery.open(item.dataset.task, item.querySelector(".tp-name").textContent, taskPanelSnapshot());
     } else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
     else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task, true);

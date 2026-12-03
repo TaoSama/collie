@@ -1,4 +1,5 @@
 import { readAppSource } from "./app-source.cjs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import vm from "node:vm";
@@ -9,13 +10,14 @@ const begin = app.indexOf("  async function boot()");
 const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
 
-function startup(hash, fromSnap = false) {
+function startup(hash, fromSnap = false, authorized = true) {
   const requests = [];
   let receiveState;
   const state = new Promise((resolve) => { receiveState = resolve; });
   const waitForPaint = new Promise((resolve) => setImmediate(resolve));
   const appNode = { hidden: true };
   const context = {
+    window: { collieIcons: {} },
     URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
     draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
@@ -26,6 +28,7 @@ function startup(hash, fromSnap = false) {
     api: async (path) => {
       requests.push(path);
       if (path === "/api/state") return state;
+      if (path === "/api/session" && !authorized) throw new Error("unauthorized");
       return { entries: [], workbench: hash.startsWith("#/wb") };
     },
     sup: null, normSup: (data) => data,
@@ -39,8 +42,12 @@ function startup(hash, fromSnap = false) {
     clearInterval() {}, setInterval() {}, loadHistory() {}, offerLocalApp() {}, syncPush() {},
     setTimeout() {}, saveSnap() {},
   };
-  const result = vm.runInNewContext(link + "\n" + app.slice(begin, end) + "\nboot();", context);
-  return { appNode, requests, receiveState, result, waitForPaint, context };
+  vm.createContext(context);
+  vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
+  context.collieTaskDelivery = context.window.collieTaskDelivery;
+  vm.runInContext(link + "\n" + app.slice(begin, end), context);
+  const result = context.boot();
+  return { appNode, requests, receiveState, result, waitForPaint, context, signIn() { authorized = true; return context.boot(); } };
 }
 
 test("cold main chat is available while device state is still loading", async () => {
@@ -103,6 +110,24 @@ test("a chat entry link waits for live history even with a cached snapshot", asy
   run.receiveState({});
   await run.result;
   assert.equal(run.appNode.hidden, false);
+});
+
+test("delivery link keeps its hash through an unauthorized boot and routes after login", async () => {
+  const hash = "#/collie?delivery=tasks%2Freview.md";
+  const run = startup(hash, true, false);
+  await run.result;
+  assert.equal(run.appNode.hidden, true);
+  assert.equal(run.context.taskAuthenticated, false);
+  assert.equal(run.context.location.hash, hash);
+
+  let routed;
+  run.context.showApp = () => {
+    assert.equal(run.context.taskAuthenticated, true);
+    routed = run.context.location.hash;
+  };
+  run.receiveState({});
+  await run.signIn();
+  assert.equal(routed, hash);
 });
 
 test("the terminal script is shared across callers and can be retried after failure", async () => {

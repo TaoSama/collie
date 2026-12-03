@@ -51,6 +51,7 @@ function deliveryPanel(result, linked) {
   const delivery = context.window.collieTaskDelivery.create(taskPanel, {
     api: async (path, options) => {
       requests.push({ path, body: options.body });
+      if (result instanceof Error) throw result;
       return options.body ? linked : result;
     },
     busy() {}, esc: String, openPR() {},
@@ -66,7 +67,7 @@ function deliveryPanel(result, linked) {
       sheet.events.pointerdown({ target: sheet, button: 0, clientY: 45, ...start });
       sheet.events.click({ target: sheet, clientY: 45, ...end });
     },
-    start: (path = "tasks/review.md", state) => delivery.open(path, "Review", state),
+    start: (path = "tasks/review.md", state, onClose) => delivery.open(path, "Review", state, onClose),
     get html() { return contents.innerHTML; },
     async bind() {
       const button = { disabled: false }, error = { hidden: true };
@@ -84,6 +85,16 @@ function deliveryPanel(result, linked) {
     },
   };
 }
+
+test("a deep delivery returns its HTTP error without any write", async () => {
+  const error = Object.assign(new Error("找不到任务"), { status: 404 });
+  const panel = deliveryPanel(error);
+  let failure;
+  await panel.start(undefined, undefined, (err) => { failure = err; });
+  assert.equal(failure, error);
+  assert.equal(panel.sheet.open, false);
+  assert.deepEqual(panel.requests, [{ path: "/api/super/task/delivery?path=tasks%2Freview.md", body: undefined }]);
+});
 
 test("legacy delivery backdrop requires the click to start and end outside the dialog", async () => {
   const panel = deliveryPanel({ status: "unknown" });
