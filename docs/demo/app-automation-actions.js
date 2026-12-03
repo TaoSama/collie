@@ -65,7 +65,7 @@ collieApp.register(function* (shared) {
       }
       return;
     }
-    if (shared.inboxLark.click(b)) return;
+    if (shared.inboxLark.click(b, e)) return;
     if (b.hasAttribute("data-wb-inbox-done")) {
       const id = shared.inboxCur;
       shared.inboxList.act(id, "read");

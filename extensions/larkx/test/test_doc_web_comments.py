@@ -321,6 +321,16 @@ class InboxRoutingTest(unittest.TestCase):
         self.assertEqual(result["comments"][0]["id"], "thread")
         self.assertEqual(result["lark"], self.catalog)
 
+    def test_reads_emoji_catalog_without_document_metadata(self):
+        request = {"action": "emoji", "source": {"account": SOURCE["account"]}}
+        with patch("requests.request") as web:
+            self.assertEqual(self.inbox.action(self.backend, request), {"lark": self.catalog})
+            web.assert_not_called()
+        request["source"]["account"] = "other"
+        with self.assertRaises(peer.Error) as err:
+            self.inbox.action(self.backend, request)
+        self.assertEqual(err.exception.code, "account_mismatch")
+
     def test_snapshot_and_auto_reply_use_the_same_object_for_every_supported_type(self):
         from doc_web_comments import OBJECT_TYPES
 

@@ -73,12 +73,18 @@
     picker.setAttribute("aria-label", "插入表情");
     picker.innerHTML = panel(lark);
     trigger.after(picker);
+    trigger.popoverTargetElement = picker;
     picker.showPopover({ source: trigger });
     trigger.setAttribute("aria-expanded", "true");
     place(picker, trigger, input, window.visualViewport);
+    picker.addEventListener("beforetoggle", (event) => {
+      if (event.newState === "closed" && trigger.popoverTargetElement === picker) {
+        trigger.setAttribute("aria-expanded", "false");
+      }
+    });
     picker.addEventListener("toggle", (event) => {
       if (event.newState !== "closed") return;
-      trigger.setAttribute("aria-expanded", "false");
+      if (trigger.popoverTargetElement === picker) trigger.popoverTargetElement = null;
       picker.remove();
     });
     picker.addEventListener("pointerdown", (event) => {
@@ -94,9 +100,11 @@
     picker.querySelector("button")?.focus({ preventScroll: true });
   }
 
-  function click(trigger, lark, input) {
+  function click(trigger, lark, input, event) {
     if (!trigger.hasAttribute("data-inline-emoji") || !lark?.emoji?.length || !input || input.disabled) return false;
-    const picker = trigger.nextElementSibling;
+    // Keep native light-dismiss aware of the trigger while toggling here.
+    event.preventDefault();
+    const picker = trigger.popoverTargetElement;
     if (picker?.matches(".inline-emoji-picker:popover-open")) picker.hidePopover();
     else open(trigger, input, lark);
     return true;

@@ -674,3 +674,13 @@ test("closing the failure banner persists that ref and a new failure still appea
   outbox.second = second;
   assert.match(render(), /data-conv-out-alert-close="second"/);
 });
+
+test("topic detail title and the Feishu AI reply editor share the emoji catalog", () => {
+  const conv = { id: "larkx:g1", ext: "larkx", chat: "g1", kind: "group" };
+  const topicRoot = { id: "root", text: "发布 [皱眉]", at: "2026-11-27T15:00:00+08:00", thread_id: "thread" };
+  const lark = { topic_mode: true, emoji: [{ key: "FROWN", label: "皱眉", url: "/api/inbox/avatar?id=frown" }] };
+  const opts = { topicRoot, topicMsgs: [topicRoot], composerMode: "ai", draft: { text: "回复草稿" } };
+  const html = ext.convHTML({ conv, lark, msgs: [topicRoot] }, "/ai", opts);
+  assert.match(html, /class="conv-title-name"[^>]*>发布 <img[^>]+alt="\[皱眉\]"/);
+  assert.match(html, /data-conv-draft-text[^]*?class="icon-btn attach"[^]*?<\/button>\s*<button[^>]+data-inline-emoji/);
+});

@@ -123,6 +123,11 @@ class DocumentInbox:
         client = getattr(backend, "client", None)
         if client is None:
             raise peer.Error("offline", "飞书暂未连接")
+        if action == "emoji":
+            catalog = backend.emoji_picker()
+            if client is not backend.client or account != backend.personal_account():
+                raise peer.Error("account_mismatch", "飞书扫码账号已变更")
+            return {"lark": catalog}
         token, feed_id = source.get("token") or "", source.get("feed_id") or ""
         if not doc_comments.ID.fullmatch(token) or not re.fullmatch(r"[1-9][0-9]{0,19}", feed_id):
             raise peer.Error("invalid_params", "文档标识无效")

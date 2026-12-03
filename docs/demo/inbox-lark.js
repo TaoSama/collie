@@ -194,7 +194,7 @@
       if (detail) {
         dialog.classList.toggle("forward", false);
         dialog.setAttribute("aria-label", target.view.forward.type === "topic" ? "话题详情" : "合并转发详情");
-        dialog.innerHTML = collieInboxMessage.forwardView(target.view, true);
+        dialog.innerHTML = collieInboxMessage.forwardView(target.view, true, getDetail().lark);
         trigger = el;
         if (!dialog.open) dialog.showModal();
         dialog.scrollTop = 0;
@@ -494,10 +494,10 @@
       const m = getDetail().msgs?.find((m) => isRoot(m) && m.thread_id === threadID);
       if (m) openTopic(m, false, true);
     }
-    function click(b) {
+    function click(b, event) {
       if (!isCurrent()) return false;
       if (Object.hasOwn(b.dataset, "inlineEmoji") && !b.closest(".doc-card")) {
-        return window.collieInboxEmoji.click(b, getDetail().lark, b.closest(".conv-cbox")?.querySelector("[data-conv-input]"));
+        return window.collieInboxEmoji.click(b, getDetail().lark, b.closest(".conv-cbox")?.querySelector("[data-conv-input], [data-conv-draft-text]"), event);
       }
       const data = b.dataset;
       const msg = getMessage(b.closest("[data-msg-id]")?.dataset.msgId);

@@ -359,12 +359,14 @@
     return name || url ? `<span class="im-forward-origin"><span class="im-forward-avatar" aria-hidden="true">${avatar}</span><span>${prefix}<b>${esc(name || "原作者")}</b></span></span>` : "";
   }
 
-  function forwardView(view, detail = false) {
+  function forwardView(view, detail = false, lark) {
     const { type, count, entries } = view.forward;
     const topic = type === "topic", records = type === "messages";
     const items = entries || [];
     const first = items[0];
-    const excerpt = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    const compact = (s) => s.replace(/\s+/g, " ");
+    const excerpt = (s) => compact(String(s || "")).trim();
+    const summaryHTML = (s) => window.collieInboxEmoji.text(String(s || "").trim(), lark, (chunk) => esc(compact(chunk)));
     const introLine = String(first?.text || "").split(/\r?\n/).map(excerpt).find(Boolean) || "";
     const intro = [...introLine.replace(/^[，,：:]+\s*/, "")];
     const topicTitle = intro.length > 28 ? intro.slice(0, 28).join("") + "…" : intro.join("");
@@ -374,31 +376,31 @@
     const total = Math.max(count || 0, items.length);
     const amount = `${total} 条内容`;
     const origin = topic ? forwardOrigin(first) : "";
-    const heading = title ? `<strong class="im-forward-title">${esc(title)}</strong>` : "";
+    const heading = title ? `<strong class="im-forward-title">${window.collieInboxEmoji.text(title, lark)}</strong>` : "";
     if (detail) {
       return `<header class="im-forward-head"><h2>${topic ? "话题详情" : records ? "合并转发记录" : "合并转发详情"}</h2>
         <button type="button" class="icon-btn" data-lark-forward-close aria-label="关闭详情">${window.collieIcons.svg("x")}</button></header>
-        <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? esc(view.subtitle) + " · " : ""}${amount}</p>
+        <div class="im-forward-detail-body">${origin}<p class="im-forward-meta">${view.subtitle ? window.collieInboxEmoji.text(view.subtitle, lark) + " · " : ""}${amount}</p>
           ${items.map((item, index) => `<article class="im-forward-entry">${topic && !index ? heading : forwardOrigin(item, "")}
-            <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small>${item.view ? render(item.view) : `<p>${esc(item.text || "")}</p>`}</article>`).join("")}
+            <small>${topic && !index ? "话题首条" : `消息 ${index + 1}`}</small>${item.view ? render(item.view, { lark }) : `<p>${window.collieInboxEmoji.text(item.text, lark)}</p>`}</article>`).join("")}
           ${total > items.length ? `<p class="im-forward-meta">已显示 ${items.length} 条内容</p>` : ""}</div>`;
     }
     return `<button type="button" class="im-forward" data-lark-forward-view aria-haspopup="dialog">
       <span class="im-forward-body"><span class="im-forward-label"><strong>${label}</strong><span>${amount}</span></span>
         ${origin}${heading}<span class="im-forward-summary">${items.slice(0, 3).map((item) =>
-          `<span>${!topic && item.sender_name ? esc(item.sender_name) + "：" : ""}${esc(excerpt(item.text))}</span>`).join("")}</span>
+          `<span>${!topic && item.sender_name ? esc(item.sender_name) + "：" : ""}${summaryHTML(item.text)}</span>`).join("")}</span>
       </span><span class="im-forward-foot"><span>${action}</span><span aria-hidden="true">›</span></span>
     </button>`;
   }
 
   function render(view, ctx = {}) {
-    if (view.kind === "forward" && view.forward) return forwardView(view);
+    if (view.kind === "forward" && view.forward) return forwardView(view, false, ctx.lark);
     const body = nodes(view.nodes, 0, view.kind === "post", ctx.lark);
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";
     const tone = cardColor(view.tone) || "blue";
-    const title = esc(view.title || (isEvent ? "日程" : isCard && !body ? "飞书卡片" : ""));
+    const title = window.collieInboxEmoji.text(view.title || (isEvent ? "日程" : isCard && !body ? "飞书卡片" : ""), ctx.lark);
     const url = httpURL(view.url);
     const header = title || view.subtitle ? `<header class="im-heading"><strong>${url && title ? external(url, title) : title}</strong>${
       view.subtitle ? `<span>${esc(view.subtitle)}</span>` : ""}</header>` : "";

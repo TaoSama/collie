@@ -156,7 +156,7 @@
     const empty = state.linkError || statusMessage ||
       (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
     const choose = (kind, id, title, text, active) =>
-      `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${esc(text)}</span></button>`;
+      `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${window.collieInboxEmoji.text(text, detail.lark)}</span></button>`;
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
@@ -401,7 +401,7 @@
       const state = options(cardOf(button).dataset.docCard);
       const { docMode, docThread, docNotice, docAction, inlineEmoji } = button.dataset;
       if (inlineEmoji !== undefined) {
-        window.collieInboxEmoji.click(button, state.detail.lark, button.closest(".conv-dock")?.querySelector("[data-doc-input]"));
+        window.collieInboxEmoji.click(button, state.detail.lark, button.closest(".conv-dock")?.querySelector("[data-doc-input]"), event);
         return;
       }
       if (docAction === "ai-panel") { state.settingsOpen = !state.settingsOpen; redraw(state, '[data-doc-action="ai-panel"]'); return; }
