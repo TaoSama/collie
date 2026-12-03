@@ -139,6 +139,28 @@ func TestLarkDocNoticeQueries(t *testing.T) {
 	}
 }
 
+func TestLarkDocReadBack(t *testing.T) {
+	_, h, _ := newExtTestHub(t)
+	for _, tc := range []struct {
+		name   string
+		config map[string]any
+		want   bool
+	}{
+		{name: "unset", want: true},
+		{name: "off", config: map[string]any{"doc_read_back": false}, want: false},
+		{name: "on", config: map[string]any{"doc_read_back": true}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.mu.Lock()
+			h.sets[larkxID] = ExtSetting{ID: larkxID, Config: tc.config}
+			h.mu.Unlock()
+			if got := h.larkDocReadBack(); got != tc.want {
+				t.Fatalf("larkDocReadBack() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	m := fixtureLarkDoc(time.Now())
@@ -219,6 +241,9 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		}
 		return result
 	}
+	h.mu.Lock()
+	h.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"doc_read_back": false}}
+	h.mu.Unlock()
 	post(map[string]any{"action": "read", "notice": fixtureDocNotice}, http.StatusConflict)
 	post(map[string]any{"action": "read", "notice": fixtureDocOtherNotice}, http.StatusNotFound)
 	prepared := post(map[string]any{"action": "prepare_reply", "comment": "example_comment", "text": "回复正文"}, http.StatusOK)
@@ -230,7 +255,7 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	post(request, http.StatusOK)
 	take("reply")
 	h.mu.Lock()
-	h.sets[larkxID] = ExtSetting{ID: larkxID, Config: map[string]any{"doc_read_back": true}}
+	delete(h.sets, larkxID)
 	h.mu.Unlock()
 	post(map[string]any{"action": "read", "notice": fixtureDocNotice}, http.StatusOK)
 	if req := take("read"); req.Notice != fixtureDocNotice {

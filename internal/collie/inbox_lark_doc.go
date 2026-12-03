@@ -30,8 +30,8 @@ func (h *extHost) showLarkDoc(c InboxConv) bool {
 }
 
 func (h *extHost) larkDocReadBack() bool {
-	on, _ := h.setting(larkxID).Config["doc_read_back"].(bool)
-	return on
+	on, ok := h.setting(larkxID).Config["doc_read_back"].(bool)
+	return !ok || on
 }
 
 func (s *Server) readLarkDoc(w http.ResponseWriter, c InboxConv, notice string, ifCurrent *inboxReadPosition) {

@@ -270,9 +270,21 @@ class DocumentActionTest(unittest.TestCase):
             post(doc_inbox.DocumentInbox(self.ext, {}), failed)
         self.assertEqual(len(self.docs.calls), 2)
 
-    def test_switch_and_default_read_setting_block_before_network(self):
+    def test_read_setting_defaults_to_on(self):
+        request = {"action": "read", "source": SOURCE, "notice": MID}
+        for config in ({}, {"doc_read_back": None}, {"doc_read_back": True}):
+            with self.subTest(config=config):
+                backend = MockFeed()
+                with tempfile.TemporaryDirectory() as data:
+                    self.ext.data = data
+                    inbox = doc_inbox.DocumentInbox(self.ext, config)
+                    self.assertEqual(inbox.action(backend, request), {"status": "read"})
+                self.assertNotIn(MID, backend.unread)
+
+    def test_disabled_read_and_wrong_account_block_before_network(self):
+        disabled = doc_inbox.DocumentInbox(self.ext, {"doc_read_back": False})
         with self.assertRaisesRegex(peer.Error, "未开启"):
-            self.inbox.action(self.backend, {"action": "read", "source": SOURCE, "notice": MID})
+            disabled.action(self.backend, {"action": "read", "source": SOURCE, "notice": MID})
         with self.assertRaisesRegex(peer.Error, "账号已变更"):
             self.inbox.action(self.backend, {"action": "read", "source": {**SOURCE, "account": "feishu:1009"}, "notice": MID})
         self.assertFalse(self.backend.calls)

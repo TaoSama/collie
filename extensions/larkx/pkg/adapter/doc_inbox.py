@@ -21,7 +21,7 @@ REF_TTL = 7 * 86400
 class DocumentInbox:
     def __init__(self, ext, config):
         self.ext = ext
-        self.enabled_read = config.get(READ_BACK) is True
+        self.enabled_read = config.get(READ_BACK) is not False
         self.drafts = doc_draft.Drafts()
         self.mu = threading.Lock()
         self._web_session = None
