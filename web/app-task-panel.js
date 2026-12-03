@@ -33,7 +33,7 @@ collieApp.register(function* (shared) {
   const taskBtn = (0, shared.$)("#task-btn"), taskPanel = (0, shared.$)("#task-panel"), taskReminder = (0, shared.$)("#task-reminder");
   const taskDelivery = collieTaskDelivery.create(taskPanel, { api:shared.api, busy:shared.busy, esc:shared.esc, openPR: (path, pr) => (0, shared.openDeliveryPR)(path, pr),
     openDiff: (path, change) => (0, shared.openDeliveryDiff)(path, change),
-    openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }), reopenPanel: syncTaskPanel });
+    openArtifact: (path, machine) => (0, shared.openFile)(path, false, { machine, inPane: true }), reopenPanel: (snapshot = {}) => syncTaskPanel(snapshot) });
   // Use live decisions and workers before the file's newest entry.
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
