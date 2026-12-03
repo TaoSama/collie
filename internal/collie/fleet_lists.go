@@ -26,6 +26,9 @@ func (h *Herdr) AgentsListed(ctx context.Context) ([]Agent, map[string]bool, err
 	return r.Agents, answered, err
 }
 
+// skipListMachine omits the unavailable Router source during a recovery launch.
+type skipListMachine struct{}
+
 func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage, map[string]bool, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
 	ms := h.Machines()
@@ -36,8 +39,9 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 	}
 	ch := make(chan res, len(ms))
 	n := 0
+	skip, skipping := ctx.Value(skipListMachine{}).(string)
 	for _, m := range ms {
-		if !m.Local && !m.Online {
+		if (skipping && m.ID == skip) || (!m.Local && !m.Online) {
 			continue
 		}
 		n++
@@ -90,9 +94,11 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 		ok++
 		byMachine[r.id] = r.items
 	}
-	h.mu.Lock()
-	h.local.Online = localErr == nil
-	h.mu.Unlock()
+	if !skipping || skip != "" {
+		h.mu.Lock()
+		h.local.Online = localErr == nil
+		h.mu.Unlock()
+	}
 	if ok == 0 && localErr != nil {
 		return nil, nil, localErr
 	}

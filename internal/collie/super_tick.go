@@ -297,6 +297,9 @@ func (sp *Super) tick(parent context.Context) {
 	sp.finishBotAgentRetirements(ctx, answered)
 
 	if paused {
+		if sp.handingOver() {
+			sp.checkHandover(ctx, live, answered, false)
+		}
 		return
 	}
 	var resuming sync.WaitGroup

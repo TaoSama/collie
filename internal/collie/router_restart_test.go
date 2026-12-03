@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,7 +157,7 @@ func completeSettingsHandover(t *testing.T, sp *Super) {
 
 func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 	isolateHistory(t)
-	for _, scenario := range []string{"idle", "stopped", "sync failed", "offline"} {
+	for _, scenario := range []string{"idle", "stopped", "sync failed", "offline", "unresponsive"} {
 		t.Run(scenario, func(t *testing.T) {
 			remote, _, nodeDir := remoteRig(t)
 			f, old := newFakeHerdr(t), newFakeHerdr(t)
@@ -175,6 +177,16 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 				}
 			}
 			const note = "memory/notes/handoff.md"
+			offline := scenario == "offline" || scenario == "unresponsive"
+			hubNote := filepath.Join(sp.routerDir(), note)
+			if offline {
+				if err := os.MkdirAll(filepath.Dir(hubNote), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(hubNote, []byte("last saved snapshot"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := os.MkdirAll(filepath.Dir(filepath.Join(nodeDir, note)), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -187,6 +199,9 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 				case "/api/context":
 					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("{}"))}, nil
 				case "/api/router/files":
+					if offline {
+						t.Error("contacted the unavailable source for memory")
+					}
 					if old.count("workspace.close") != 0 || f.count("workspace.create") != 0 {
 						t.Error("Router closed or launched before the old computer synced")
 					}
@@ -196,21 +211,31 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 				}
 				return rt.RoundTrip(r)
 			})
+			var sourceLists atomic.Int32
 			if scenario == "offline" {
 				sp.s.herdr.detach("mac", node)
+			} else if scenario == "unresponsive" {
+				node.conn = &herdrConn{dial: func(context.Context) (net.Conn, error) {
+					sourceLists.Add(1)
+					return nil, errors.New("source herdr did not answer")
+				}}
 			}
 
-			w := requestSettingsRestart(sp)
-			if scenario == "offline" {
-				if w.Code != http.StatusServiceUnavailable || sp.routerSwitch != nil || f.count("workspace.create") != 0 {
-					t.Fatalf("unconfirmed source: %d %s", w.Code, w.Body)
-				}
-				return
+			var w *httptest.ResponseRecorder
+			if scenario == "unresponsive" {
+				w = requestTestRouterSwitch(sp, "")
+			} else {
+				w = requestSettingsRestart(sp)
 			}
 			if w.Code != http.StatusAccepted || sp.routerSwitch == nil || old.count("workspace.close") != 0 {
 				t.Fatalf("restart should wait for sync: %d %s", w.Code, w.Body)
 			}
-			if scenario == "stopped" {
+			if offline {
+				if !strings.Contains(w.Body.String(), `"handover":false`) {
+					t.Fatalf("offline source should skip handover: %s", w.Body)
+				}
+				sp.tick(t.Context())
+			} else if scenario == "stopped" {
 				sp.checkHandover(context.Background(), nil, map[string]bool{"mac": true}, false)
 			} else {
 				completeSettingsHandover(t, sp)
@@ -223,8 +248,18 @@ func TestSettingsRestartSyncsOldComputer(t *testing.T) {
 				return
 			}
 			launchRouter(t, sp)
-			got, err := os.ReadFile(filepath.Join(sp.routerDir(), note))
-			if err != nil || string(got) != "open task on old computer" || f.count("agent.start") != 1 ||
+			if scenario == "unresponsive" && sourceLists.Load() != 2 {
+				t.Fatalf("source probes = %d, want only the request and tick probes", sourceLists.Load())
+			}
+			wantNote := "open task on old computer"
+			if offline {
+				wantNote = "last saved snapshot"
+				if !strings.Contains(chatEvents(sp), "原电脑离线或未响应，已跳过原电脑的记忆交接与同步") || old.count("pane.send_keys") != 0 {
+					t.Fatalf("offline switch should explain the skipped handover: %s", chatEvents(sp))
+				}
+			}
+			got, err := os.ReadFile(hubNote)
+			if err != nil || string(got) != wantNote || f.count("agent.start") != 1 ||
 				sp.routerOn() != "" || (old.count("workspace.close") == 1) != (scenario == "idle") {
 				t.Fatalf("new Router started without old memory: note=%q err=%v", got, err)
 			}

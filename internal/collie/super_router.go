@@ -22,10 +22,10 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	sp.ensureRouterLocked(false)
+	sp.ensureRouterLocked(false, false)
 }
 
-func (sp *Super) ensureRouterLocked(explicit bool) {
+func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second {
 		return
 	}
@@ -55,6 +55,9 @@ func (sp *Super) ensureRouterLocked(explicit bool) {
 		defer func() { sp.mu.Lock(); sp.routerLaunching = false; sp.mu.Unlock() }()
 		lctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
+		if sourceOffline {
+			lctx = context.WithValue(lctx, skipListMachine{}, prevLaunch.Machine)
+		}
 		// Another computer's paths go into ROUTER.md: learn them before writing it.
 		err := sp.syncRouter(lctx)
 		if err == nil {
@@ -166,7 +169,7 @@ func (sp *Super) RestartRouter(ctx context.Context) error {
 		sp.resetRouterPaneLocked(pane)
 		sp.routerLaunchAt = time.Time{}
 		if sp.s != nil && sp.s.herdr != nil {
-			sp.ensureRouterLocked(false)
+			sp.ensureRouterLocked(false, false)
 		}
 	}
 	sp.mu.Unlock()
