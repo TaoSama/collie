@@ -350,12 +350,10 @@ func TestConvWorkerInternalErrorsStayInCollie(t *testing.T) {
 	convReplyRetries, convReplyWait = 1, time.Millisecond
 	t.Cleanup(func() { convReplyRetries, convReplyWait = oldRetries, oldWait })
 
-	sp, h, _ := newExtTestHub(t)
 	s, f, pane := chatServer(t, 0, "codex")
 	s.home = t.TempDir()
 	t.Setenv("CODEX_HOME", s.home)
-	sp.s.herdr = s.herdr
-	sp.s.home = s.home
+	sp, h, _ := newExtTestHubOn(t, s)
 	sp.transcripts = map[string]*transcript{}
 
 	conv := larkxID + ":c_dm"
@@ -433,9 +431,7 @@ func TestFastTurnBetweenTicksSettlesWorker(t *testing.T) {
 	f.panes[pane].title = "Topic | me"
 	f.panes[pane].status = "done"
 
-	sp, h, _ := newExtTestHub(t)
-	sp.s.herdr = s.herdr
-	sp.s.home = s.home
+	sp, h, _ := newExtTestHubOn(t, s)
 	sp.transcripts = map[string]*transcript{}
 
 	conv := larkxID + ":c_fast"

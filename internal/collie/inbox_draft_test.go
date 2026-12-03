@@ -132,9 +132,8 @@ const draftWorkerLog = "sessions/2026/11/26/rollout-date-id.jsonl"
 
 func newDraftWorkerTest(t *testing.T) *draftWorkerTest {
 	t.Helper()
-	sp, h, dir := newExtTestHub(t)
 	s, f, pane := chatServer(t, 0, "codex")
-	sp.s.herdr = s.herdr
+	sp, h, dir := newExtTestHubOn(t, s)
 	sp.transcripts, sp.lastScreen = map[string]*transcript{}, map[string]screenMark{}
 	t.Setenv("CODEX_HOME", dir)
 	w := &Worker{Name: "larkx-draft", Kind: "codex", PaneID: pane, Conv: "larkx:chat", Thread: "ext:larkx:chat", Status: "idle"}
