@@ -332,8 +332,7 @@ collieApp.register(function* (shared) {
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
     if (!item) return;
     if (e.target.closest("[data-task-delivery]")) {
-      (0, shared.clearDeliveryLink)();
-      taskDelivery.open(item.dataset.task, item.querySelector(".tp-name").textContent, taskPanelSnapshot());
+      (0, shared.openTaskDelivery)(item.dataset.task, item.querySelector(".tp-name").textContent, taskPanelSnapshot());
     } else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
     else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task, true);
   });

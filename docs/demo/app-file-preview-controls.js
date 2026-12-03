@@ -109,7 +109,7 @@ collieApp.register(function* (shared) {
       fileIdx = shared.navCur; fileShut = -1;
     }
     shared.fileHistory.set(shared.navCur, start);
-    if (!(0, shared.roomFor)("file", 360)) (0, shared.dismissRun)();
+    if (!(0, shared.narrow)() && !(0, shared.roomFor)("file", 360)) (0, shared.dismissRun)();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
