@@ -1,0 +1,11 @@
+<resources>
+    <string name="mailbox_widget_name">待答信箱</string>
+    <string name="mailbox_widget_description">在桌面查看 Collie 的待答、任务与收件箱。</string>
+    <color name="mailbox_paper">#FFFAF0</color>
+    <color name="mailbox_paper_highlight">#FFFDF8</color>
+    <color name="mailbox_ink">#392A22</color>
+    <color name="mailbox_meta">#6C5345</color>
+    <color name="mailbox_stamp">#A43428</color>
+    <color name="mailbox_rule">#DDCDB8</color>
+    <color name="mailbox_on_stamp">#FFFDF8</color>
+</resources>

@@ -1,0 +1,67 @@
+package io.github.taosama.collie.ui
+
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import io.github.taosama.collie.R
+import java.io.IOException
+import java.security.GeneralSecurityException
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun UnpairDialog(onUnpair: suspend (Boolean) -> Unit, onClose: () -> Unit) {
+    var localOnly by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf(R.string.companion_unpair_prompt) }
+    val scope = rememberCoroutineScope()
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        title = { Text(stringResource(R.string.companion_unpair)) },
+        text = { Text(stringResource(message)) },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    busy = true
+                    scope.launch {
+                        try {
+                            onUnpair(localOnly)
+                            onClose()
+                        } catch (_: IOException) {
+                            message = if (localOnly) {
+                                R.string.companion_unpair_failed
+                            } else {
+                                localOnly = true
+                                R.string.companion_unpair_unavailable
+                            }
+                        } catch (_: GeneralSecurityException) {
+                            message = R.string.companion_unpair_failed
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                enabled = !busy,
+            ) {
+                val label = when {
+                    busy -> R.string.companion_unpair_busy
+                    localOnly -> R.string.companion_unpair_local
+                    else -> R.string.companion_unpair
+                }
+                Text(stringResource(label), color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onClose, enabled = !busy) {
+                Text(stringResource(R.string.companion_cancel))
+            }
+        },
+    )
+}

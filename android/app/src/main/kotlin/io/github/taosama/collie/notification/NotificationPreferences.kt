@@ -1,0 +1,97 @@
+package io.github.taosama.collie.notification
+
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import androidx.core.content.edit
+import java.security.MessageDigest
+import java.util.HexFormat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+private const val PREFS = "notification_preferences"
+private const val LIVE = "live"
+private const val REMINDERS = "reminders"
+private const val FOLLOWED = "followed"
+private const val SCOPE = "scope"
+private const val DISMISSED = "dismissed"
+private const val DISMISS_ACTION = "io.github.taosama.collie.action.DISMISS_NOTIFICATION"
+private const val DISMISS_SCHEME = "collie-notification"
+private val dismissRef = Regex("[a-f0-9]{64}")
+private val preferencesLock = Any()
+
+internal class NotificationPreferences(context: Context) {
+    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    private val mutableSettings = MutableStateFlow(loadSettings())
+    val settings = mutableSettings.asStateFlow()
+
+    private fun loadSettings() = NotificationSettings(
+        liveEnabled = prefs.getBoolean(LIVE, true),
+        remindersEnabled = prefs.getBoolean(REMINDERS, true),
+        followedIds = prefs.getStringSet(FOLLOWED, null).orEmpty().toSet(),
+    )
+
+    fun setLiveEnabled(enabled: Boolean) = synchronized(preferencesLock) {
+        prefs.edit { putBoolean(LIVE, enabled) }
+        mutableSettings.value = loadSettings()
+    }
+
+    fun setRemindersEnabled(enabled: Boolean) = synchronized(preferencesLock) {
+        prefs.edit { putBoolean(REMINDERS, enabled) }
+        mutableSettings.value = loadSettings()
+    }
+
+    fun setFollowed(id: String, followed: Boolean) = synchronized(preferencesLock) {
+        val previous = mutableSettings.value.followedIds
+        prefs.edit { putStringSet(FOLLOWED, if (followed) previous + id else previous - id) }
+        mutableSettings.value = loadSettings()
+    }
+
+    fun bind(scope: String): Set<String> = synchronized(preferencesLock) {
+        val previous = prefs.getString(SCOPE, null)
+        if (previous != scope) {
+            prefs.edit {
+                putString(SCOPE, scope)
+                remove(DISMISSED)
+                if (previous != null) remove(FOLLOWED)
+            }
+            mutableSettings.value = loadSettings()
+        }
+        prefs.getStringSet(DISMISSED, null).orEmpty().toSet()
+    }
+
+    fun forgetSession() = synchronized(preferencesLock) {
+        prefs.edit { remove(SCOPE).remove(DISMISSED).remove(FOLLOWED) }
+        mutableSettings.value = loadSettings()
+    }
+}
+
+internal fun noticeDigest(value: String): String =
+    HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
+
+internal fun deleteIntent(context: Context, scope: String, ref: String): PendingIntent {
+    val uri = Uri.Builder().scheme(DISMISS_SCHEME).authority("dismiss")
+        .appendPath(scope).appendPath(ref).build()
+    val intent = Intent(context, DismissedNotificationReceiver::class.java)
+        .setAction(DISMISS_ACTION)
+        .setData(uri)
+    return PendingIntent.getBroadcast(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
+}
+
+class DismissedNotificationReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != DISMISS_ACTION) return
+        val uri = intent.data ?: return
+        if (uri.scheme != DISMISS_SCHEME || uri.authority != "dismiss") return
+        val path = uri.pathSegments
+        if (path.size != 2 || !dismissRef.matches(path[1])) return
+        synchronized(preferencesLock) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(SCOPE, null) != path[0]) return
+            val dismissed = prefs.getStringSet(DISMISSED, null).orEmpty()
+            prefs.edit { putStringSet(DISMISSED, dismissed + path[1]) }
+        }
+    }
+}

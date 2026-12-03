@@ -1,0 +1,208 @@
+package io.github.taosama.collie.data
+
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HubApiTest {
+    private val credentials = HubCredentials("https://hub.example.org", "android-demo", "test-device-bearer")
+    private val requests = CopyOnWriteArrayList<Request>()
+
+    @Test
+    fun pairingRequestsABrowserTokenAndVerifiesIt() = runBlocking {
+        val api = fakeHub { request ->
+            when (request.url.encodedPath) {
+                "/api/pair" -> request.reply(200, """{"ok":true,"id":"android-demo","token":"test-device-bearer"}""")
+                "/api/session" -> request.reply(200, """{"ok":true}""")
+                else -> error("Unexpected request")
+            }
+        }
+        val paired = api.pair(" https://HUB.example.org:443/ ", " ABCDEFGH ", " Collie Test ")
+        assertEquals(credentials, paired)
+        assertFalse(paired.toString().contains(credentials.token))
+        val (pair, session) = requests
+        assertEquals("POST", pair.method)
+        assertNull(pair.header("Authorization"))
+        val body = JSONObject(pair.bodyText())
+        assertEquals("browser", body.getString("kind"))
+        assertEquals("android", body.getString("os"))
+        assertEquals("Collie Test", body.getString("name"))
+        assertEquals("ABCDEFGH", body.getString("code"))
+        assertTrue(body.getBoolean("want_token"))
+        assertEquals("GET", session.method)
+        assertEquals("Bearer ${credentials.token}", session.header("Authorization"))
+    }
+
+    @Test
+    fun pairingRejectsMissingBearerAndDoesNotOpenASession() {
+        val api = fakeHub { it.reply(200, """{"ok":true,"id":"android-demo"}""") }
+        assertThrows(IOException::class.java) {
+            runBlocking { api.pair(credentials.origin, "ABCDEFGH", "Collie Test") }
+        }
+        assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun authenticatedRequestsKeepIdentifiersAsData() = runBlocking {
+        val api = fakeHub { it.reply(200, """{"ok":true}""") }
+        val pane = "p-demo@machine-demo"
+        val task = "tasks/测试 & QA.md"
+        api.get(credentials, "/api/panes/$pane/ask")
+        api.get(credentials, "/api/super/task/delivery", mapOf("path" to task))
+        api.post(credentials, "/api/super/decide", JSONObject().put("id", "e123"))
+        api.revoke(credentials)
+
+        assertEquals(listOf("api", "panes", pane, "ask"), requests[0].url.pathSegments)
+        assertEquals(task, requests[1].url.queryParameter("path"))
+        assertEquals(setOf("path"), requests[1].url.queryParameterNames)
+        assertEquals("""{"id":"e123"}""", requests[2].bodyText())
+        assertTrue(requests[2].body!!.isOneShot())
+        assertEquals("/api/devices/android-demo/delete", requests[3].url.encodedPath)
+        assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
+        assertTrue(requests.none { it.url.queryParameterNames.contains("access_token") })
+    }
+
+    @Test
+    fun authAndReconciliationErrorsKeepTheirStatusEvenForPlainText() {
+        listOf(401, 404, 409).forEach { status ->
+            val api = fakeHub { it.reply(status, "not JSON") }
+            val error = assertThrows(HubHttpException::class.java) {
+                runBlocking { api.post(credentials, "/api/super/decide", JSONObject().put("id", "e123")) }
+            }
+            assertEquals(status, error.status)
+        }
+        assertEquals(3, requests.size)
+    }
+
+    @Test
+    fun originRejectsCredentialsPathsAndNonHttpsSchemes() {
+        assertEquals("https://hub.example.org:8443", canonicalHubOrigin("https://HUB.example.org:8443/"))
+        listOf(
+            "//hub.example.org",
+            "http://hub.example.org",
+            "https://user@hub.example.org",
+            "https://@hub.example.org",
+            "https://hub.example.org/nested",
+            "https://hub.example.org/a/..",
+            "https://hub.example.org/%2F",
+            "https://hub.example.org/?",
+            "https://hub.example.org/#",
+            "https://hub.example.org\\@other.example.org",
+        ).forEach { input ->
+            assertThrows(IllegalArgumentException::class.java) { canonicalHubOrigin(input) }
+        }
+    }
+
+    @Test
+    fun sameOriginHttpsRedirectRemainsAuthenticated() = runBlocking {
+        val api = fakeHub { request ->
+            if (request.url.encodedPath == "/api/session") {
+                request.reply(302, "", location = "/api/session-verified")
+            } else {
+                request.reply(200, """{"ok":true}""")
+            }
+        }
+        api.verifySession(credentials)
+        assertEquals(listOf("/api/session", "/api/session-verified"), requests.map { it.url.encodedPath })
+        assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
+    }
+
+    @Test
+    fun redirectsCannotLeakCredentialsOrRewriteAPostAsAGet() {
+        val redirects = listOf(
+            "/api/session-verified",
+            "http://hub.example.org/api/session",
+            "https://other.example.org/api/session",
+            "https://hub.example.org:8443/api/session",
+            "https://other.example.org@hub.example.org/api/session",
+        )
+        redirects.forEachIndexed { index, location ->
+            val api = fakeHub { it.reply(if (index == 0) 302 else 307, "", location = location) }
+            assertThrows(IOException::class.java) {
+                runBlocking { api.post(credentials, "/api/super/decide", JSONObject().put("id", "e123")) }
+            }
+        }
+        assertEquals(redirects.size, requests.size)
+        assertTrue(requests.all { it.url.host == "hub.example.org" && it.method == "POST" })
+    }
+
+    @Test
+    fun eventStreamUsesBearerAndParsesSnapshotsVersionAndPings() = runBlocking {
+        val api = fakeHub {
+            it.reply(
+                200,
+                ": ping\r\n\r\n" +
+                    "event: super\ndata: {\"pending\": []}\n\n" +
+                    "event: session-lifecycle\ndata: 42\n\n" +
+                    "event: state\ndata: {\ndata: \"ok\":false\ndata: }\n\n",
+                contentType = "text/event-stream; charset=utf-8",
+            )
+        }
+        val events = api.events(credentials).toList()
+        val request = requests.single()
+        assertEquals("/api/events", request.url.encodedPath)
+        assertEquals("summary", request.url.queryParameter("workers"))
+        assertEquals("text/event-stream", request.header("Accept"))
+        assertEquals("Bearer ${credentials.token}", request.header("Authorization"))
+        assertEquals(listOf("ping", "super", "session-lifecycle", "state"), events.map(HubEvent::type))
+        assertEquals(0, events[1].data.getJSONArray("pending").length())
+        assertEquals(42L, events[2].data.getLong("version"))
+        assertFalse(events[3].data.getBoolean("ok"))
+    }
+
+    @Test
+    fun eventStreamReturnsUnauthorizedStatus() {
+        val api = fakeHub { it.reply(401, """{"error":"unauthorized"}""") }
+        val error = assertThrows(HubHttpException::class.java) {
+            runBlocking { api.events(credentials).toList() }
+        }
+        assertEquals(401, error.status)
+    }
+
+    @Test
+    fun incompleteFrameDoesNotReplaceTheLastSnapshot() {
+        val source = Buffer().writeUtf8("event: state\ndata: {\"ok\":true}\n")
+        val events = mutableListOf<HubEvent>()
+        readHubEvents(source) { events.add(it) }
+        assertTrue(events.isEmpty())
+    }
+
+    private fun fakeHub(respond: (Request) -> Response): HubApi = HubApi(
+        OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests.add(request)
+            respond(request)
+        }.build(),
+    )
+
+    private fun Request.bodyText(): String = Buffer().also { body!!.writeTo(it) }.readUtf8()
+
+    private fun Request.reply(
+        status: Int,
+        body: String,
+        location: String? = null,
+        contentType: String = "application/json",
+    ): Response = Response.Builder()
+        .request(this)
+        .protocol(Protocol.HTTP_1_1)
+        .code(status)
+        .message("Test hub response")
+        .body(body.toResponseBody(contentType.toMediaType()))
+        .apply { if (location != null) header("Location", location) }
+        .build()
+}

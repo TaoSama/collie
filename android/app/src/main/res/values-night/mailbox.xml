@@ -1,0 +1,9 @@
+<resources>
+    <color name="mailbox_paper">#211F21</color>
+    <color name="mailbox_paper_highlight">#2A262A</color>
+    <color name="mailbox_ink">#F1E5D7</color>
+    <color name="mailbox_meta">#C7AEA0</color>
+    <color name="mailbox_stamp">#FF9F91</color>
+    <color name="mailbox_rule">#51413F</color>
+    <color name="mailbox_on_stamp">#351914</color>
+</resources>

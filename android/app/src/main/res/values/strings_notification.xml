@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notification_live_channel">Collie 实况</string>
+    <string name="notification_live_description">正在处理的待答事项和长任务</string>
+    <string name="notification_reminder_channel">Collie 待答提醒</string>
+    <string name="notification_reminder_description">需要查看或确认的独立通知</string>
+</resources>

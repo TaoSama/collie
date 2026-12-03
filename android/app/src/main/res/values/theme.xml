@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Collie" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:windowBackground">#FFFDF8</item>
+    </style>
+</resources>
