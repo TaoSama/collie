@@ -38,9 +38,12 @@ data class PendingDecision(
     val explicit: Boolean = false,
     val taskPath: String = "",
     val machineId: String = "",
+    val taskTitle: String = "",
 ) {
+    val displayTitle: String get() = taskTitle.ifBlank { task }
     val canAcknowledge: Boolean get() = check && options.isEmpty() && !requireChoice
-    val expiresAt: Instant? get() = at?.takeUnless { check || requireChoice }?.plus(optionLifetime)
+    val expiresAt: Instant?
+        get() = at?.takeIf { options.isNotEmpty() && !check && !requireChoice }?.plus(optionLifetime)
 }
 
 data class BlockedPane(
@@ -52,7 +55,33 @@ data class BlockedPane(
     val sig: String = "",
     val at: Instant? = null,
     val taskPath: String = "",
-)
+    val taskTitle: String = "",
+) {
+    val displayTitle: String get() = taskTitle.ifBlank { title }
+}
+
+internal sealed interface AttentionItem {
+    val at: Instant?
+
+    data class Decision(val item: PendingDecision) : AttentionItem {
+        override val at: Instant? get() = item.at
+    }
+
+    data class Session(val item: BlockedPane) : AttentionItem {
+        override val at: Instant? get() = item.at
+    }
+}
+
+internal val Dashboard.attentionItems: List<AttentionItem>
+    get() = (pending.map { AttentionItem.Decision(it) } + blocked.map { AttentionItem.Session(it) })
+        .sortedByDescending { it.at }
+
+internal val Dashboard.attentionCount: Int get() = pending.size + blocked.size
+internal val Dashboard.activeLeaders: List<LeaderItem> get() = leaders.filter { it.parent.isBlank() && it.active }
+internal val Dashboard.activeTasks: List<TaskItem> get() = tasks.filter { it.status == "work" }
+internal val Dashboard.unreadCount: Int get() = inbox.count { it.unread > 0 && !it.muted }
+internal val Dashboard.onlineComputerCount: Int get() = nodes.count { it.online }
+internal val Dashboard.enabledTimerCount: Int get() = timers.count { it.enabled }
 
 data class TaskItem(
     val path: String,
@@ -74,6 +103,7 @@ data class TaskItem(
     val workerNames: Set<String> = emptySet(),
     val machineIds: Set<String> = emptySet(),
     val workerPanes: Set<String> = emptySet(),
+    val statusFetchedAt: Instant? = null,
 )
 
 data class ProjectItem(val id: String, val name: String, val context: String = "")
@@ -92,6 +122,7 @@ data class LeaderItem(
     val children: ChildCounts? = null,
     val machineId: String = "",
     val taskPath: String = "",
+    val updatedAt: Instant? = null,
 ) {
     val active: Boolean get() = state in activeLeaderStates
 }

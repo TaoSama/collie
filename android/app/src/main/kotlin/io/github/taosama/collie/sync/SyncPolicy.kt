@@ -1,6 +1,5 @@
 package io.github.taosama.collie.sync
 
-import io.github.taosama.collie.data.PendingDecision
 import java.time.Duration
 import java.time.Instant
 
@@ -9,9 +8,6 @@ internal object SyncPolicy {
 
     fun checkIsFresh(now: Instant, fetchedAt: Instant?): Boolean =
         fetchedAt != null && !fetchedAt.isAfter(now) && now < fetchedAt.plus(checkLifetime)
-
-    fun allowsCheck(decision: PendingDecision?): Boolean =
-        decision?.canAcknowledge == true
 
     fun backoffMillis(attempt: Int, jitter: Double): Long =
         (1_000L shl attempt.coerceIn(0, 6)).let { (it * (0.8 + 0.4 * jitter)).toLong() }

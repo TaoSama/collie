@@ -1,5 +1,8 @@
 package io.github.taosama.collie.data
 
+import io.github.taosama.collie.sync.CheckProtocol
+import io.github.taosama.collie.sync.DecisionAction
+import io.github.taosama.collie.sync.DecisionResult
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.flow.toList
@@ -64,7 +67,7 @@ class HubApiTest {
         val task = "tasks/测试 & QA.md"
         api.paneAsk(credentials, pane)
         api.get(credentials, "/api/super/task/delivery", mapOf("path" to task))
-        api.post(credentials, "/api/super/decide", JSONObject().put("id", "e123"))
+        api.submitDecision(credentials, "e123", null)
         api.revoke(credentials)
 
         assertEquals(listOf("api", "panes", pane, "ask"), requests[0].url.pathSegments)
@@ -75,6 +78,37 @@ class HubApiTest {
         assertEquals("/api/devices/android-demo/delete", requests[3].url.encodedPath)
         assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
         assertTrue(requests.none { it.url.queryParameterNames.contains("access_token") })
+    }
+
+    @Test
+    fun reconcileOpenDecisionBeforeSubmittingTheHubChoiceBody() = runBlocking {
+        val api = fakeHub { request ->
+            when (request.url.encodedPath) {
+                "/api/super/decision" -> request.reply(
+                    200, """{"id":"e123","status":"open","kind":"options","options":["按原样执行","先审阅 · A/B"]}""",
+                )
+                "/api/super/decide" -> request.reply(200, """{"ok":true,"picked":"先审阅 · A/B"}""")
+                else -> error("Unexpected request")
+            }
+        }
+        val flow = CheckProtocol(
+            readDecision = { api.decision(credentials, it) },
+            refreshPending = { error("Unexpected snapshot refresh") },
+            postDecision = { api.submitDecision(credentials, it.id, it.choice); true },
+            isCurrent = { true },
+        )
+        assertEquals(DecisionResult.CHOSEN, flow.run(DecisionAction("e123", "先审阅 · A/B"), fresh = true))
+        val (read, submit) = requests
+        assertEquals("GET", read.method)
+        assertEquals("e123", read.url.queryParameter("id"))
+        assertEquals("POST", submit.method)
+        assertEquals("/api/super/decide", submit.url.encodedPath)
+        val body = JSONObject(submit.bodyText())
+        assertEquals(setOf("id", "choice"), body.keys().asSequence().toSet())
+        assertEquals("e123", body.getString("id"))
+        assertEquals("先审阅 · A/B", body.getString("choice"))
+        assertTrue(submit.body!!.isOneShot())
+        assertTrue(requests.all { it.header("Authorization") == "Bearer ${credentials.token}" })
     }
 
     @Test

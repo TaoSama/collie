@@ -3,12 +3,16 @@ package io.github.taosama.collie.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.util.Log
+import io.github.taosama.collie.R
 import io.github.taosama.collie.data.CredentialStore
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
+import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.data.observeStateDialogs
 import io.github.taosama.collie.notification.LiveNotifications
+import io.github.taosama.collie.ui.Routes
 import io.github.taosama.collie.widget.updateMailboxWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -46,6 +50,7 @@ data class CompanionState(
     val message: String? = null,
     val scopeKey: String? = null,
     val busy: Boolean = true,
+    val decisionPhases: Map<String, DecisionPhase> = emptyMap(),
 )
 
 internal class PairedSession(val credentials: HubCredentials) {
@@ -129,7 +134,7 @@ class CompanionRuntime(private val context: Context) {
     suspend fun pair(origin: String, code: String, name: String) = withContext(Dispatchers.IO) {
         awaitReady()
         auth.withLock {
-            check(paired.value == null) { "请先解除当前配对" }
+            check(paired.value == null) { context.getString(R.string.runtime_pair_already_connected) }
             lock.withLock { mutableState.value = CompanionState(busy = true) }
             try {
                 val result = api.pair(origin, code, name)
@@ -163,7 +168,10 @@ class CompanionRuntime(private val context: Context) {
                     if (error.status != 401 && error.status != 404) throw error
                 }
             }
-            invalidate(session, if (localOnly) "本机已解绑，请在 Hub 的设备页撤销此设备" else "已解除配对")
+            invalidate(
+                session,
+                context.getString(if (localOnly) R.string.runtime_unpaired_local else R.string.runtime_unpaired),
+            )
         }
     }
 
@@ -178,9 +186,18 @@ class CompanionRuntime(private val context: Context) {
             val session = paired.value ?: return@launch
             if (!directRefresh.tryLock()) return@launch
             try {
+                lock.withLock {
+                    if (paired.value !== session) return@launch
+                    mutableState.value = mutableState.value.copy(busy = true)
+                }
                 if (!refresh(session.scope) && paired.value === session) work.queue(session.scope)
             } finally {
-                directRefresh.unlock()
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false)
+                    }
+                    directRefresh.unlock()
+                }
             }
         }
     }
@@ -236,11 +253,14 @@ class CompanionRuntime(private val context: Context) {
             val value = if (feed == Feed.SUPER) discardSettled(payload, session.settled) else payload
             feeds[feed] = Sample(value, at)
         }
-        val newGoodState = changes[Feed.STATE]?.takeIf { it.optBoolean("ok") }
+        val receivedGoodState = changes[Feed.STATE]?.takeIf { it.optBoolean("ok") }
+        val previousGoodState = session.snapshot.goodState
+        val stateToObserve = receivedGoodState ?: previousGoodState?.takeIf { Feed.ASKS in changes }
+        val newGoodState = stateToObserve?.let { observeStateDialogs(it, previousGoodState, changes[Feed.ASKS], at) }
         save(session, CachedSnapshot(
             feeds,
-            newGoodState ?: session.snapshot.goodState,
-            if (newGoodState != null) at else session.snapshot.goodStateAt,
+            newGoodState ?: previousGoodState,
+            if (receivedGoodState != null) at else session.snapshot.goodStateAt,
         ))
         val status = if (Feed.SUPER in changes || changes[Feed.STATE]?.optBoolean("ok") == true) {
             SyncStatus.SYNCED
@@ -256,68 +276,91 @@ class CompanionRuntime(private val context: Context) {
 
     internal suspend fun handleConnectionError(session: PairedSession, error: IOException): Boolean {
         if (error is HubHttpException && error.status == 401) {
-            invalidate(session, "配对已失效，请重新配对")
+            invalidate(session, context.getString(R.string.runtime_pair_expired))
             return true
         }
         markOffline(session)
         return false
     }
 
-    suspend fun acknowledge(id: String, expectedScope: String) {
+    suspend fun acknowledge(id: String, expectedScope: String): DecisionResult =
+        submit(DecisionAction(id), expectedScope)
+
+    suspend fun decide(id: String, choice: String, expectedScope: String): DecisionResult =
+        submit(DecisionAction(id, choice), expectedScope)
+
+    private suspend fun submit(action: DecisionAction, expectedScope: String): DecisionResult {
         awaitReady()
-        val session = paired.value?.takeIf { it.scope == expectedScope } ?: return
-        val locked = lock.withLock { paired.value === session && session.checks.begin(id) }
-        if (!locked) return
-        try {
-            val result = withTimeoutOrNull(ACK_TIMEOUT_MILLIS) { performCheck(session, id) }
-            if (result == null) {
-                message(session, "结果待核对，下次同步会重新确认")
-                work.queue(session.scope)
-            }
-        } finally {
-            withContext(NonCancellable) {
-                lock.withLock { session.checks.end(id) }
-            }
-        }
+        val session = paired.value?.takeIf { it.scope == expectedScope } ?: return DecisionResult.SESSION_CHANGED
+        if (Routes.decision(action.id) == null) return DecisionResult.CHANGED
+        // Once accepted, a write must be reconciled even if its caller leaves the screen.
+        return appScope.async { submitInSession(session, action) }.await()
     }
 
-    private suspend fun performCheck(session: PairedSession, id: String) {
-        if (paired.value !== session) return
-        val dashboard = state.value.dashboard
-        if (!SyncPolicy.allowsCheck(dashboard.pending.find { it.id == id })) return
-        val protocol = CheckProtocol(
-            readDecision = { api.get(session.credentials, "/api/super/decision", mapOf("id" to it)) },
-            refreshPending = { target ->
-                refreshPending(session)
-                state.value.dashboard.pending.any { it.id == target }
-            },
-            postCheck = { api.post(session.credentials, "/api/super/decide", JSONObject().put("id", it)) },
-            isCurrent = { paired.value === session },
-        )
+    private suspend fun submitInSession(session: PairedSession, action: DecisionAction): DecisionResult {
+        val id = action.id
+        val dashboard = lock.withLock {
+            if (paired.value !== session) return DecisionResult.SESSION_CHANGED
+            val current = state.value.dashboard
+            val pending = current.pending.find { it.id == id } ?: return DecisionResult.ALREADY_CLOSED
+            if (!action.matches(pending)) return DecisionResult.CHANGED
+            if (!session.checks.begin(id)) return DecisionResult.IN_FLIGHT
+            updateDecisionPhase(id, DecisionPhase.CHECKING)
+            current
+        }
         try {
-            val result = protocol.run(id, SyncPolicy.checkIsFresh(Instant.now(), dashboard.pendingFetchedAt))
+            val protocol = CheckProtocol(
+                readDecision = { api.decision(session.credentials, it) },
+                refreshPending = { refreshPending(session, it) },
+                postDecision = {
+                    auth.withLock {
+                        val current = lock.withLock {
+                            (paired.value === session).also { valid ->
+                                if (valid) updateDecisionPhase(id, DecisionPhase.SUBMITTING)
+                            }
+                        }
+                        if (current) api.submitDecision(session.credentials, it.id, it.choice)
+                        current
+                    }
+                },
+                isCurrent = { paired.value === session },
+            )
+            val result = withTimeoutOrNull(DECISION_TIMEOUT_MILLIS) {
+                protocol.run(action, SyncPolicy.checkIsFresh(Instant.now(), dashboard.pendingFetchedAt))
+            } ?: DecisionResult.UNVERIFIED
             when (result) {
-                CheckResult.ACKNOWLEDGED -> {
-                    settle(session, id)
-                    work.queue(session.scope)
-                }
-                CheckResult.UNVERIFIED -> {
+                DecisionResult.ACKNOWLEDGED, DecisionResult.CHOSEN -> settle(session, id)
+                DecisionResult.UNVERIFIED -> {
                     markOffline(session)
-                    message(session, result.message)
-                    work.queue(session.scope)
+                    if (paired.value === session) work.queue(session.scope)
                 }
-                CheckResult.SESSION_CHANGED -> Unit
-                else -> message(session, result.message)
+                else -> Unit
             }
+            return if (paired.value === session) result else DecisionResult.SESSION_CHANGED
         } catch (error: HubHttpException) {
             handleConnectionError(session, error)
+            return DecisionResult.SESSION_CHANGED
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock {
+                    session.checks.end(id)
+                    if (paired.value === session) updateDecisionPhase(id, null)
+                }
+            }
         }
     }
 
-    private suspend fun refreshPending(session: PairedSession) {
+    private fun updateDecisionPhase(id: String, phase: DecisionPhase?) {
+        val state = mutableState.value
+        val phases = if (phase == null) state.decisionPhases - id else state.decisionPhases + (id to phase)
+        mutableState.value = state.copy(decisionPhases = phases)
+    }
+
+    private suspend fun refreshPending(session: PairedSession, id: String): PendingDecision? {
         val version = nextVersion(session)
         val pending = fetch.read(session.credentials, Feed.SUPER)
         apply(session, version, mapOf(Feed.SUPER to pending))
+        return state.value.takeIf { it.scopeKey == session.scope }?.dashboard?.pending?.find { it.id == id }
     }
 
     private suspend fun settle(session: PairedSession, id: String) = lock.withLock {
@@ -329,14 +372,8 @@ class CompanionRuntime(private val context: Context) {
             feeds[Feed.SUPER] = previous.copy(payload = discardSettled(previous.payload, session.settled))
         }
         save(session, session.snapshot.copy(feeds = feeds))
-        publish(session, SyncStatus.SYNCED, "已看")
-    }
-
-    private suspend fun message(session: PairedSession, text: String) = lock.withLock {
-        if (paired.value === session) {
-            mutableState.value = mutableState.value.copy(message = text)
-            refreshSurfaces()
-        }
+        publish(session, SyncStatus.SYNCED)
+        work.queue(session.scope)
     }
 
     private suspend fun invalidate(session: PairedSession, text: String) = lock.withLock {
@@ -347,7 +384,7 @@ class CompanionRuntime(private val context: Context) {
             credentials.clear()
         } catch (error: Exception) {
             Log.e(TAG, "Could not delete the Hub credentials", error)
-            message = "无法删除本机凭证，请在 Hub 撤销此设备"
+            message = context.getString(R.string.runtime_unpair_credentials_failed)
         }
         clearCache()
         work.cancel(session.scope)
@@ -373,19 +410,20 @@ class CompanionRuntime(private val context: Context) {
         }
     }
 
-    private fun publish(session: PairedSession, status: SyncStatus, message: String? = null) {
+    private fun publish(session: PairedSession, status: SyncStatus) {
         val dashboard = session.snapshot.project()
+        val previous = mutableState.value.takeIf { it.scopeKey == session.scope }
         mutableState.value = CompanionState(
             dashboard = dashboard,
             origin = session.credentials.origin,
             status = status,
             lastSyncAt = dashboard.pendingFetchedAt,
-            message = message,
             scopeKey = session.scope,
-            busy = false,
+            busy = previous?.busy ?: false,
+            decisionPhases = previous?.decisionPhases.orEmpty(),
         )
         val active = dashboard.pending.isNotEmpty() || dashboard.blocked.isNotEmpty() ||
-            dashboard.leaders.any { it.active && it.parent.isBlank() } || dashboard.tasks.any { it.long && it.status == "work" }
+            dashboard.leaders.any { it.active && it.parent.isBlank() } || dashboard.tasks.any { it.status == "work" }
         if (active != session.activeSchedule) {
             work.periodic(session.scope, active)
             session.activeSchedule = active
@@ -422,7 +460,7 @@ class CompanionRuntime(private val context: Context) {
 
     private companion object {
         const val TAG = "CollieSync"
-        const val ACK_TIMEOUT_MILLIS = 8_000L
+        const val DECISION_TIMEOUT_MILLIS = 8_000L
     }
 }
 

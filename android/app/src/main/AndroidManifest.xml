@@ -40,6 +40,12 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/mailbox_widget_info" />
         </receiver>
+        <activity
+            android:name=".notification.DecisionNotificationActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name=".notification.DecisionNotificationReceiver" android:exported="false" />
         <receiver android:name=".notification.DismissedNotificationReceiver" android:exported="false" />
     </application>
 </manifest>

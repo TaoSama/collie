@@ -6,6 +6,7 @@ import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
 import io.github.taosama.collie.data.SnapshotParts
 import io.github.taosama.collie.data.localDayWindow
+import io.github.taosama.collie.data.projectSuperActivity
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -81,7 +82,7 @@ internal fun projectPayload(feed: Feed, payload: JSONObject): JSONObject {
     val keys = when (feed) {
         Feed.SUPER -> {
             if (!payload.has("pending") && !payload.has("entries") && !payload.has("workers") &&
-                !payload.has("unread")) throw IOException("Hub 待答快照格式无效")
+                !payload.has("unread")) throw IOException("Invalid Hub decision snapshot")
             listOf("pending", "workers", "leaders", "workbench")
         }
         Feed.STATE -> listOf("ok", "agents", "machines")
@@ -91,11 +92,14 @@ internal fun projectPayload(feed: Feed, payload: JSONObject): JSONObject {
         Feed.TIMERS -> listOf("timers")
         Feed.ASKS, Feed.DELIVERIES -> return payload
     }
-    if (feed == Feed.STATE && payload.opt("ok") !is Boolean) throw IOException("Hub 设备快照格式无效")
+    if (feed == Feed.STATE && payload.opt("ok") !is Boolean) throw IOException("Invalid Hub device snapshot")
     if (feed != Feed.SUPER && feed != Feed.STATE && keys.none(payload::has)) {
-        throw IOException("Hub 模块快照格式无效")
+        throw IOException("Invalid Hub feed snapshot")
     }
-    return JSONObject().apply { keys.filter(payload::has).forEach { put(it, payload.get(it)) } }
+    return JSONObject().apply {
+        keys.filter(payload::has).forEach { put(it, payload.get(it)) }
+        if (feed == Feed.SUPER) put("activity", projectSuperActivity(payload))
+    }
 }
 
 internal fun CachedSnapshot.project(): Dashboard {
@@ -121,5 +125,6 @@ internal fun CachedSnapshot.project(): Dashboard {
         inboxFetchedAt = at(Feed.INBOX),
         completedFetchedAt = at(Feed.COMPLETED),
         timersFetchedAt = at(Feed.TIMERS),
+        asksFetchedAt = at(Feed.ASKS),
     ).project()
 }

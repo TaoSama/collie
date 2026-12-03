@@ -80,7 +80,25 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.robolectric:robolectric:4.18.1")
 }
 
 tasks.register("testDebugUnitTest") { dependsOn("testDevDebugUnitTest") }
 tasks.register("lintDebug") { dependsOn("lintDevDebug") }
+
+val checkSourceFileLengths = tasks.register("checkSourceFileLengths") {
+    val sourceFiles = fileTree("src") { include("**/*.kt", "**/*.java") }
+    inputs.files(sourceFiles)
+    doLast {
+        val maxLines = 500
+        val oversized = sourceFiles.files.mapNotNull { source ->
+            val lineCount = source.useLines { it.count() }
+            if (lineCount > maxLines) "${source.relativeTo(projectDir)} ($lineCount lines)" else null
+        }.sorted()
+        check(oversized.isEmpty()) {
+            "Android source files exceeding $maxLines lines:\n${oversized.joinToString("\n")}"
+        }
+    }
+}
+
+tasks.named("testDebugUnitTest") { dependsOn(checkSourceFileLengths) }

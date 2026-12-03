@@ -14,6 +14,7 @@ import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import io.github.taosama.collie.CollieApplication
+import io.github.taosama.collie.R
 import java.io.IOException
 import kotlinx.coroutines.launch
 
@@ -67,7 +68,7 @@ class WidgetConfigActivity : ComponentActivity() {
                                     finish()
                                 } catch (error: IOException) {
                                     Log.w(TAG, "Could not save Widget configuration", error)
-                                    callback("保存失败，请重试")
+                                    callback(getString(R.string.mailbox_settings_save_failed))
                                 } finally {
                                     saving = false
                                 }

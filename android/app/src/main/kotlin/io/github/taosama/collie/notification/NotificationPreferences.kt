@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 private const val PREFS = "notification_preferences"
 private const val LIVE = "live"
 private const val REMINDERS = "reminders"
-private const val FOLLOWED = "followed"
+private const val LEGACY_FOLLOWED = "followed"
 private const val SCOPE = "scope"
 private const val DISMISSED = "dismissed"
 private const val DISMISS_ACTION = "io.github.taosama.collie.action.DISMISS_NOTIFICATION"
@@ -25,12 +25,15 @@ private val preferencesLock = Any()
 internal class NotificationPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val mutableSettings = MutableStateFlow(loadSettings())
+
+    init {
+        if (prefs.contains(LEGACY_FOLLOWED)) prefs.edit { remove(LEGACY_FOLLOWED) }
+    }
     val settings = mutableSettings.asStateFlow()
 
     private fun loadSettings() = NotificationSettings(
         liveEnabled = prefs.getBoolean(LIVE, true),
         remindersEnabled = prefs.getBoolean(REMINDERS, true),
-        followedIds = prefs.getStringSet(FOLLOWED, null).orEmpty().toSet(),
     )
 
     fun setLiveEnabled(enabled: Boolean) = synchronized(preferencesLock) {
@@ -43,19 +46,12 @@ internal class NotificationPreferences(context: Context) {
         mutableSettings.value = loadSettings()
     }
 
-    fun setFollowed(id: String, followed: Boolean) = synchronized(preferencesLock) {
-        val previous = mutableSettings.value.followedIds
-        prefs.edit { putStringSet(FOLLOWED, if (followed) previous + id else previous - id) }
-        mutableSettings.value = loadSettings()
-    }
-
     fun bind(scope: String): Set<String> = synchronized(preferencesLock) {
         val previous = prefs.getString(SCOPE, null)
         if (previous != scope) {
             prefs.edit {
                 putString(SCOPE, scope)
                 remove(DISMISSED)
-                if (previous != null) remove(FOLLOWED)
             }
             mutableSettings.value = loadSettings()
         }
@@ -63,7 +59,7 @@ internal class NotificationPreferences(context: Context) {
     }
 
     fun forgetSession() = synchronized(preferencesLock) {
-        prefs.edit { remove(SCOPE).remove(DISMISSED).remove(FOLLOWED) }
+        prefs.edit { remove(SCOPE).remove(DISMISSED) }
         mutableSettings.value = loadSettings()
     }
 }

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="companion_diagnostics_heading">运行自检 · %1$s</string>
+    <string name="companion_diagnostics_normal">全部正常</string>
+    <string name="companion_diagnostics_attention">需要检查</string>
+    <string name="companion_diagnostics_checking">检查中…</string>
+    <string name="companion_diagnostics_expand">展开查看</string>
+    <string name="companion_diagnostics_collapse">收起</string>
+    <string name="companion_diagnostics_expanded">已展开</string>
+    <string name="companion_diagnostics_collapsed">已收起</string>
+    <string name="companion_diagnostics_live_channel">实时动态通道</string>
+    <string name="companion_diagnostics_reminder_channel">待确认提醒通道</string>
+    <string name="companion_diagnostics_battery">电池优化</string>
+    <string name="companion_diagnostics_background">后台运行</string>
+    <string name="companion_diagnostics_unrestricted">无限制</string>
+    <string name="companion_diagnostics_battery_restricted">受省电限制</string>
+    <string name="companion_diagnostics_background_restricted">受限</string>
+    <string name="companion_diagnostics_exit">上次后台退出</string>
+    <string name="companion_diagnostics_exit_none">未检测到系统终止记录。</string>
+    <string name="companion_diagnostics_exit_memory">系统在内存不足时终止了进程。</string>
+    <string name="companion_diagnostics_exit_resource">系统因资源用量过高终止了进程。</string>
+    <string name="companion_diagnostics_exit_frozen">系统暂停后台运行后终止了进程。</string>
+    <string name="companion_diagnostics_exit_killed">进程被强制终止，系统未提供具体原因。</string>
+    <string name="companion_diagnostics_exit_unavailable">系统退出记录暂不可读。</string>
+    <string name="companion_diagnostics_autostart">自启动设置</string>
+    <string name="companion_diagnostics_autostart_help">%1$s · 可在系统设置检查自启动。</string>
+    <string name="companion_diagnostics_rom_hyper">澎湃 OS</string>
+    <string name="companion_diagnostics_rom_miui">MIUI</string>
+    <string name="companion_diagnostics_rom_color">ColorOS</string>
+    <string name="companion_diagnostics_rom_origin">OriginOS</string>
+    <string name="companion_diagnostics_rom_magic">MagicOS</string>
+    <string name="companion_diagnostics_rom_android">Android</string>
+</resources>

@@ -62,7 +62,9 @@ internal fun MailboxCard(
 ) {
     val context = LocalContext.current
     val fontScale = context.resources.configuration.fontScale
-    val rows = state.dashboard.mailboxRows(config, size, fontScale, state.scopeKey)
+    val rows = state.dashboard.mailboxRows(config, size, fontScale, state.scopeKey) { resource, arguments ->
+        context.getString(resource, *arguments)
+    }
     val open = actionStartActivity(
         if (state.scopeKey != null) Routes.intent(context, Routes.home(), state.scopeKey)
         else Intent(context, MainActivity::class.java),
@@ -92,11 +94,14 @@ internal fun MailboxCard(
             Column(GlanceModifier.fillMaxWidth().defaultWeight()) {
                 if (state.scopeKey == null || rows.selected.isEmpty()) {
                     val status = when {
-                        state.scopeKey == null -> state.message ?: "打开 Collie 配对"
-                        state.status == SyncStatus.CONNECTING && state.lastSyncAt == null -> "正在同步"
-                        state.status == SyncStatus.OFFLINE && state.lastSyncAt == null -> "暂时无法连接"
-                        config.filter.type in setOf(WidgetFilterType.TASK, WidgetFilterType.MACHINE) -> "已无匹配"
-                        else -> "这组暂无待办"
+                        state.scopeKey == null -> state.message ?: context.getString(R.string.mailbox_open_pair)
+                        state.status == SyncStatus.CONNECTING && state.lastSyncAt == null ->
+                            context.getString(R.string.mailbox_syncing)
+                        state.status == SyncStatus.OFFLINE && state.lastSyncAt == null ->
+                            context.getString(R.string.mailbox_unreachable)
+                        config.filter.type in setOf(WidgetFilterType.TASK, WidgetFilterType.MACHINE) ->
+                            context.getString(R.string.mailbox_no_match)
+                        else -> context.getString(R.string.mailbox_empty)
                     }
                     Rule()
                     Box(
@@ -127,12 +132,13 @@ internal fun MailboxCard(
 
 @Composable
 private fun MailboxHeader(count: Int, size: WidgetSize, open: Action) {
+    val name = LocalContext.current.getString(R.string.mailbox_widget_name)
     if (size == WidgetSize.STRIP) {
         Column(
             modifier = GlanceModifier.fillMaxWidth().clickable(open).padding(bottom = 4.dp),
         ) {
-            MailText("待答信箱", size = 12, bold = true, family = FontFamily.Serif)
-            Postmark(count, short = true)
+            MailText(name, size = 12, bold = true, family = FontFamily.Serif)
+            Postmark(count)
         }
     } else {
         Row(
@@ -140,20 +146,20 @@ private fun MailboxHeader(count: Int, size: WidgetSize, open: Action) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MailText(
-                "待答信箱", modifier = GlanceModifier.defaultWeight(),
+                name, modifier = GlanceModifier.defaultWeight(),
                 size = if (size == WidgetSize.WIDE_SHORT || !size.isWide) 13 else 15,
                 bold = true, family = FontFamily.Serif,
             )
-            Postmark(count, short = !size.isWide)
+            Postmark(count)
         }
     }
 }
 
 @Composable
-private fun Postmark(count: Int, short: Boolean) {
+private fun Postmark(count: Int) {
     val number = if (count > 99) "99+" else count.toString()
     MailText(
-        "$number ${if (short) "待答" else "待确认"}",
+        LocalContext.current.getString(R.string.mailbox_pending_count, number),
         modifier = GlanceModifier.background(ImageProvider(R.drawable.mailbox_postmark))
             .padding(horizontal = 3.dp, vertical = 1.dp),
         size = 9, bold = true, color = R.color.mailbox_stamp, family = FontFamily.Monospace,
@@ -162,6 +168,7 @@ private fun Postmark(count: Int, short: Boolean) {
 
 @Composable
 private fun CategoryTabs(config: WidgetConfig, narrow: Boolean, fontScale: Float) {
+    val context = LocalContext.current
     Row(GlanceModifier.fillMaxWidth().padding(bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
         config.categories.forEachIndexed { index, category ->
             if (index > 0) Spacer(GlanceModifier.width(if (narrow) 4.dp else 9.dp))
@@ -174,9 +181,9 @@ private fun CategoryTabs(config: WidgetConfig, narrow: Boolean, fontScale: Float
             }
             val label = if (narrow && fontScale >= 1.3f) category.shortLabel else category.label
             MailText(
-                label,
+                context.getString(label),
                 modifier = underline.clickable(action).padding(start = 1.dp, end = 1.dp, top = 3.dp, bottom = 4.dp)
-                    .semantics { contentDescription = category.label },
+                    .semantics { contentDescription = context.getString(category.label) },
                 size = if (narrow) 9 else 10,
                 bold = active,
                 color = if (active) R.color.mailbox_stamp else R.color.mailbox_meta,
@@ -194,6 +201,7 @@ private fun MailboxItem(
     action: Action,
     quickAction: Action?,
 ) {
+    val context = LocalContext.current
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         val short = size == WidgetSize.WIDE_SHORT
         val strip = size == WidgetSize.STRIP
@@ -202,7 +210,9 @@ private fun MailboxItem(
             contentAlignment = Alignment.CenterStart,
         ) {
             Column(GlanceModifier.padding(vertical = if (short) 0.dp else 2.dp)) {
-                val title = if (short && row.summary.isNotBlank()) "${row.title} · ${row.summary}" else row.title
+                val title = if (short && row.summary.isNotBlank()) {
+                    context.getString(R.string.mailbox_row_single_line, row.title, row.summary)
+                } else row.title
                 MailText(title, size = if (size.isWide) 12 else 11, bold = true, lines = if (strip) 2 else 1)
                 if (!short && !strip && row.summary.isNotBlank() && (fontScale < 1.5f || size == WidgetSize.WIDE_TALL)) {
                     MailText(row.summary, size = 10, color = R.color.mailbox_meta)
@@ -217,7 +227,7 @@ private fun MailboxItem(
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 MailText(
-                    "✓ 已看",
+                    context.getString(R.string.mailbox_acknowledge),
                     modifier = GlanceModifier.background(ImageProvider(R.drawable.mailbox_chip))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
                     size = if (size.isWide) 11 else 10, bold = true, color = R.color.mailbox_stamp,
@@ -233,15 +243,16 @@ private fun MailboxFooter(context: Context, state: CompanionState, id: Int, size
     val time = state.lastSyncAt?.let { shortClock(it) }
     val strip = size == WidgetSize.STRIP
     val status = when {
-        state.scopeKey == null -> "待配对"
+        state.scopeKey == null -> context.getString(R.string.mailbox_pairing_needed)
         state.status == SyncStatus.OFFLINE && time != null && size.isWide ->
-            "上次 $time · ${state.message ?: "离线"}"
-        state.status == SyncStatus.OFFLINE && time != null -> if (strip) "缓存\n$time" else "缓存 $time"
+            context.getString(R.string.mailbox_last_sync, time, state.message ?: context.getString(R.string.mailbox_offline))
+        state.status == SyncStatus.OFFLINE && time != null ->
+            context.getString(if (strip) R.string.mailbox_cached_multiline else R.string.mailbox_cached, time)
         state.message != null -> state.message.orEmpty()
-        state.status == SyncStatus.CONNECTING -> "正在同步"
-        time == null -> "等待同步"
+        state.status == SyncStatus.CONNECTING -> context.getString(R.string.mailbox_syncing)
+        time == null -> context.getString(R.string.mailbox_waiting_for_sync)
         strip -> time
-        else -> "同步 $time"
+        else -> context.getString(R.string.mailbox_synced, time)
     }
     Row(
         modifier = GlanceModifier.fillMaxWidth(),
@@ -254,7 +265,8 @@ private fun MailboxFooter(context: Context, state: CompanionState, id: Int, size
         MailText(
             status, modifier = GlanceModifier.defaultWeight().clickable(refresh)
                 .semantics {
-                    contentDescription = if (state.scopeKey == null) "打开 Collie 配对" else "${status.replace('\n', ' ')}，刷新信箱"
+                    contentDescription = if (state.scopeKey == null) context.getString(R.string.mailbox_open_pair)
+                    else context.getString(R.string.mailbox_sync_description, status.replace('\n', ' '))
                 },
             size = if (size.isWide) 10 else 9, color = R.color.mailbox_meta, family = FontFamily.Monospace,
             lines = if (strip) 2 else 1,
@@ -264,7 +276,7 @@ private fun MailboxFooter(context: Context, state: CompanionState, id: Int, size
                 .width(if (size == WidgetSize.STRIP) 30.dp else 48.dp)
                 .height(if (size == WidgetSize.WIDE_SHORT) 22.dp else 28.dp)
                 .clickable(actionStartActivity(WidgetConfigActivity.intent(context, id)))
-                .semantics { contentDescription = "配置信箱" },
+                .semantics { contentDescription = context.getString(R.string.mailbox_configure) },
             contentAlignment = Alignment.CenterEnd,
         ) {
             Image(ImageProvider(R.drawable.mailbox_envelope), contentDescription = null, modifier = GlanceModifier.size(14.dp))

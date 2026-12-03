@@ -10,12 +10,13 @@ data class DeliveryItem(
     val change: DeliveryChange? = null,
     val artifacts: List<DeliveryArtifact> = emptyList(),
 ) {
+    val currentArtifactCount: Int get() = artifacts.count { !it.old }
+
     val summary: String
         get() = when {
             pull != null && pull.number > 0 -> "PR #${pull.number} · ${pull.title}".trimEnd(' ', '·')
             branch != null -> branch.name
             change != null -> change.title
-            artifacts.any { !it.old } -> "${artifacts.count { !it.old }} 项交付成果"
             else -> ""
         }
 }

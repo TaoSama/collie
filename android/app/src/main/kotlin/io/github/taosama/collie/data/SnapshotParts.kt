@@ -25,6 +25,7 @@ data class SnapshotParts(
     val inboxFetchedAt: Instant? = null,
     val completedFetchedAt: Instant? = null,
     val timersFetchedAt: Instant? = null,
+    val asksFetchedAt: Instant? = null,
 ) {
     fun project(now: Instant = Instant.now(), zone: ZoneId = ZoneId.systemDefault()): Dashboard {
         val stateAvailable = state?.optBoolean("ok") == true
@@ -33,28 +34,36 @@ data class SnapshotParts(
         val paneById = panes.associateBy { it.string("pane_id") }
         val machineState = state?.takeIf { it.optJSONArray("machines") != null } ?: paneState
         val nodes = nodes(machineState, panes, stateAvailable)
-        val workers = superView.objects("workers").mapNotNull { worker(it, paneById) }
-        val pending = pendingDecisions(superView, now)
+        val activity = superView?.optJSONObject("activity") ?: projectSuperActivity(superView)
+        val workers = superView.objects("workers").mapNotNull { worker(it, paneById, pendingFetchedAt, stateFetchedAt) }
+        val pending = pendingDecisions(superView)
         val tasks = taskItems(
             memory, tasksFetchedAt, workers, pending, deliveries,
             pendingFetchedAt,
         )
+        val leaders = leaders(superView, nodes, paneById, tasks, activity.optJSONObject("cards"))
         val pendingWithTask = pending.map { entry ->
             val task = tasks.firstOrNull { it.decision == entry.id }
                 ?: tasks.singleOrNull { entry.task.isNotBlank() && entry.task in it.workerNames }
+            val leader = leaders.firstOrNull { it.decision == entry.id }
             val worker = workers.filter {
                 it.name == entry.task && (entry.at == null || it.createdAt == null || it.createdAt <= entry.at)
             }.maxByOrNull { it.createdAt ?: Instant.MIN }
             entry.copy(
-                taskPath = task?.path.orEmpty(),
-                machineId = task?.machineId ?: worker?.machineId.orEmpty(),
+                taskPath = task?.path ?: leader?.taskPath.orEmpty(),
+                machineId = task?.machineId?.ifBlank { null } ?: leader?.machineId?.ifBlank { null }
+                    ?: worker?.machineId.orEmpty(),
+                taskTitle = task?.title ?: leader?.title.orEmpty(),
             )
         }
         return Dashboard(
             pending = pendingWithTask,
-            blocked = blockedPanes(panes, nodes, tasks, asks),
+            blocked = blockedPanes(
+                panes, nodes, tasks, asks, asksFetchedAt, activity.optJSONObject("dialogs"),
+                (lastGoodState ?: paneState)?.optJSONObject("observed_dialogs"),
+            ),
             tasks = tasks,
-            leaders = leaders(superView, nodes, paneById, tasks),
+            leaders = leaders,
             inbox = inboxItems(inbox),
             completed = completedItems(completed, now, zone),
             nodes = nodes,
@@ -72,14 +81,14 @@ data class SnapshotParts(
     }
 }
 
-private fun pendingDecisions(payload: JSONObject?, now: Instant): List<PendingDecision> =
+private fun pendingDecisions(payload: JSONObject?): List<PendingDecision> =
     payload.objects("pending").mapNotNull { entry ->
         val id = entry.string("id")
         val at = entry.instant("at")
         val check = entry.optBoolean("check")
         val requireChoice = entry.optBoolean("require_choice")
         val options = entry.strings("options")
-        if (id.isBlank() || (!check && options.isEmpty())) return@mapNotNull null
+        if (id.isBlank()) return@mapNotNull null
         PendingDecision(
             id = id,
             summary = entry.string("summary"),
@@ -89,7 +98,7 @@ private fun pendingDecisions(payload: JSONObject?, now: Instant): List<PendingDe
             options = options,
             requireChoice = requireChoice,
             explicit = entry.optBoolean("explicit"),
-        ).takeUnless { it.expiresAt?.isBefore(now) == true }
+        )
     }.distinctBy { it.id }
 
 private fun blockedPanes(
@@ -97,26 +106,36 @@ private fun blockedPanes(
     nodes: List<NodeItem>,
     tasks: List<TaskItem>,
     asks: Map<String, JSONObject>,
+    asksFetchedAt: Instant?,
+    dialogActivity: JSONObject?,
+    observedDialogs: JSONObject?,
 ): List<BlockedPane> = panes.filter {
     it.string("status") == "blocked" && !it.optBoolean("archived")
 }.map { pane ->
     val id = pane.string("pane_id")
-    val ask = asks[id]?.takeIf { it.optBoolean("asking") }
+    val dialog = dialogActivity?.optJSONObject(id)?.takeUnless { it.optBoolean("done") }
+    val dialogSig = dialog.string("sig")
+    val locallyObservedAt = observedDialogs?.optJSONObject(id).instant("at")
+    val ask = asks[id]?.takeIf {
+        it.optBoolean("asking") && (dialogSig.isBlank() || dialogSig == it.string("sig")) &&
+            (asksFetchedAt == null || locallyObservedAt == null || asksFetchedAt >= locallyObservedAt)
+    }
     val approval = ask?.optJSONObject("approval")
     val machineId = machineKey(pane.string("machine"))
+    val task = tasks.singleOrNull { id in it.workerPanes }
     BlockedPane(
         id = id,
-        title = approval.string("title").ifBlank {
-            pane.string("topic").ifBlank { pane.string("name").ifBlank { pane.string("title") } }
-        }.ifBlank { "终端卡点" },
+        title = pane.string("topic").ifBlank { pane.string("name") }
+            .ifBlank { pane.string("title") }.ifBlank { approval.string("title") },
         summary = approval.string("question"),
         machineId = machineId,
         machineName = nodes.firstOrNull { it.id == machineId }?.name.orEmpty(),
-        sig = ask.string("sig"),
-        at = pane.instant("human_at"),
-        taskPath = tasks.singleOrNull { id in it.workerPanes }?.path.orEmpty(),
+        sig = dialogSig.ifBlank { ask.string("sig") },
+        at = dialog.instant("at") ?: locallyObservedAt ?: pane.instant("human_at"),
+        taskPath = task?.path.orEmpty(),
+        taskTitle = task?.title.orEmpty(),
     )
-}.distinctBy { it.id }
+}.distinctBy { it.id }.sortedByDescending { it.at }
 
 private fun nodes(state: JSONObject?, panes: List<JSONObject>, stateAvailable: Boolean): List<NodeItem> {
     val counts = panes.groupingBy { machineKey(it.string("machine")) }.eachCount()
@@ -141,6 +160,7 @@ private fun leaders(
     nodes: List<NodeItem>,
     panes: Map<String, JSONObject>,
     tasks: List<TaskItem>,
+    cardActivity: JSONObject?,
 ): List<LeaderItem> = payload.objects("leaders").mapNotNull { leader ->
     val id = leader.string("id")
     if (id.isBlank()) return@mapNotNull null
@@ -152,22 +172,25 @@ private fun leaders(
     val task = tasks.singleOrNull {
         (decisionId.isNotBlank() && it.decision == decisionId) || paneId in it.workerPanes
     }
+    val card = leader.string("card")
+    val progress = leader.optJSONObject("progress")?.let(::leaderProgress)
     LeaderItem(
         id = id,
         title = leader.string("title"),
         state = leader.string("state"),
         note = leader.string("note").ifBlank { leader.string("evidence") },
         parent = leader.string("parent"),
-        card = leader.string("card"),
+        card = card,
         decision = decisionId,
         pane = paneId,
         machineName = machineName,
-        progress = leader.optJSONObject("progress")?.let(::leaderProgress),
+        progress = progress,
         children = leader.optJSONObject("child_counts")?.let {
             ChildCounts(it.optInt("completed", -1), it.optInt("total", -1))
         }?.takeIf { it.total > 0 && it.completed in 0..it.total },
         machineId = machineId,
         taskPath = task?.path.orEmpty(),
+        updatedAt = progress?.observedAt ?: task?.updatedAt ?: cardActivity.instant(card),
     )
 }.distinctBy { it.id }
 
@@ -188,6 +211,55 @@ private fun leaderProgress(payload: JSONObject): LeaderProgress = LeaderProgress
     },
     state = payload.string("state"),
 )
+
+// Keep event times and fingerprints without writing the conversation or terminal text to disk.
+internal fun projectSuperActivity(payload: JSONObject?): JSONObject {
+    val cardIds = payload.objects("leaders").map { it.string("card") }.filter(String::isNotBlank).toSet()
+    val cards = JSONObject()
+    val dialogs = JSONObject()
+    for (entry in payload.objects("entries")) {
+        if (entry.optBoolean("removed")) continue
+        val at = entry.instant("at") ?: continue
+        val id = entry.string("id")
+        if (id in cardIds) cards.put(id, at.toString())
+        val ask = entry.optJSONObject("ask") ?: continue
+        val pane = ask.string("pane")
+        if (pane.isBlank()) continue
+        val previous = dialogs.optJSONObject(pane)?.instant("at")
+        if (previous != null && at < previous) continue
+        dialogs.put(
+            pane,
+            JSONObject().put("at", at.toString()).put("sig", ask.string("sig"))
+                .put("done", ask.optJSONObject("done") != null),
+        )
+    }
+    return JSONObject().put("cards", cards).put("dialogs", dialogs)
+}
+
+internal fun observeStateDialogs(
+    state: JSONObject,
+    previousState: JSONObject?,
+    asks: JSONObject?,
+    observedAt: Instant,
+): JSONObject {
+    val previous = previousState?.optJSONObject("observed_dialogs")
+    val observed = JSONObject()
+    for (pane in state.objects("agents")) {
+        if (pane.string("status") != "blocked" || pane.optBoolean("archived")) continue
+        val id = pane.string("pane_id")
+        if (id.isBlank()) continue
+        val prior = previous?.optJSONObject(id)
+        val priorSig = prior.string("sig")
+        val sig = asks?.optJSONObject(id)?.takeIf { it.optBoolean("asking") }.string("sig")
+        val changed = sig.isNotBlank() && priorSig.isNotBlank() && sig != priorSig
+        val at = prior.instant("at").takeUnless { changed } ?: observedAt
+        observed.put(id, JSONObject().put("at", at.toString()).put("sig", sig.ifBlank { priorSig }))
+    }
+    return JSONObject().apply {
+        state.keys().forEach { put(it, state.get(it)) }
+        put("observed_dialogs", observed)
+    }
+}
 
 internal fun machineKey(raw: String): String = raw.ifBlank { LOCAL_NODE_ID }
 

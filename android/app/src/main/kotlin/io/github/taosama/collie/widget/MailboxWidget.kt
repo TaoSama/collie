@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -23,9 +24,11 @@ import androidx.glance.appwidget.updateAll
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.sync.CompanionRuntime
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private const val LOG_TAG = "CollieMailbox"
 private const val ACTION_ACKNOWLEDGE = "io.github.taosama.collie.widget.action.ACKNOWLEDGE"
@@ -117,7 +120,10 @@ class MailboxWidgetReceiver : GlanceAppWidgetReceiver() {
             val entry = state.dashboard.pending.firstOrNull { it.id == decisionId && it.canAcknowledge }
                 ?: return@inBackground
             if (!config.filter.accepts(WidgetModule.PENDING, scope, entry.taskPath, entry.machineId)) return@inBackground
-            runtime.acknowledge(decisionId, scope)
+            val message = runtime.acknowledge(decisionId, scope).message ?: return@inBackground
+            withContext(Dispatchers.Main) {
+                if (runtime.state.value.scopeKey == scope) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            }
         }
     }
 

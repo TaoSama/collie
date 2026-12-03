@@ -82,7 +82,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                     }
                     overviewJob?.cancel()
                 }
-                throw IOException("Hub 已关闭实时连接")
+                throw IOException("The Hub closed the event stream")
             }
             // Periodic authorization catches revocations on otherwise quiet streams.
             backoff.reset()

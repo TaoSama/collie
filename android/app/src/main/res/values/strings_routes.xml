@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="route_browser_missing">请安装浏览器以打开 Collie</string>
+    <string name="route_expired">入口已过期，请重新打开 Collie</string>
+</resources>

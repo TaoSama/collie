@@ -1,6 +1,7 @@
 package io.github.taosama.collie.widget
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.MutablePreferences
@@ -11,6 +12,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import io.github.taosama.collie.R
 import java.io.File
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -19,22 +21,22 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
-internal enum class WidgetCategory(val label: String, val shortLabel: String = label) {
-    DECISIONS("待答"),
-    WORK("任务"),
-    INBOX("收件箱", "收件"),
-    NODES("节点"),
+internal enum class WidgetCategory(@get:StringRes val label: Int, @get:StringRes val shortLabel: Int = label) {
+    DECISIONS(R.string.mailbox_pending_short, R.string.mailbox_pending_narrow),
+    WORK(R.string.mailbox_work),
+    INBOX(R.string.mailbox_inbox, R.string.mailbox_inbox_short),
+    NODES(R.string.mailbox_computers),
 }
 
-enum class WidgetModule(val label: String, val description: String) {
-    PENDING("待你确认", "待选方案和已看确认"),
-    BLOCKED("终端卡点", "等待你继续的会话"),
-    TASKS("进行中任务与交付", "进展、分支和交付物"),
-    LEADER("Leader 进度", "工作流和子会话进展"),
-    INBOX("收件箱", "@我和未读消息"),
-    COMPLETED("今日完成", "今日已归档的任务"),
-    NODES("节点在线", "在线电脑和会话数"),
-    TIMERS("定时任务", "下一次触发时间"),
+enum class WidgetModule(@get:StringRes val label: Int, @get:StringRes val description: Int) {
+    PENDING(R.string.mailbox_pending, R.string.mailbox_pending_description),
+    BLOCKED(R.string.mailbox_session_confirmation, R.string.mailbox_blocked_description),
+    TASKS(R.string.mailbox_active_work, R.string.mailbox_tasks_description),
+    LEADER(R.string.mailbox_workflow, R.string.mailbox_leader_description),
+    INBOX(R.string.mailbox_inbox, R.string.mailbox_inbox_description),
+    COMPLETED(R.string.mailbox_completed, R.string.mailbox_completed_description),
+    NODES(R.string.mailbox_computers, R.string.mailbox_nodes_description),
+    TIMERS(R.string.mailbox_timers, R.string.mailbox_timers_description),
     ;
 
     internal val category: WidgetCategory
@@ -46,16 +48,16 @@ enum class WidgetModule(val label: String, val description: String) {
         }
 }
 
-enum class WidgetDensity(val label: String) {
-    COMPACT("紧凑"),
-    COMFORTABLE("舒适"),
+enum class WidgetDensity(@get:StringRes val label: Int) {
+    COMPACT(R.string.mailbox_density_compact),
+    COMFORTABLE(R.string.mailbox_density_comfortable),
 }
 
-enum class WidgetFilterType(val label: String) {
-    ALL("全部"),
-    PENDING("仅待确认"),
-    TASK("按任务"),
-    MACHINE("按电脑"),
+enum class WidgetFilterType(@get:StringRes val label: Int) {
+    ALL(R.string.mailbox_filter_all),
+    PENDING(R.string.mailbox_filter_pending),
+    TASK(R.string.mailbox_filter_task),
+    MACHINE(R.string.mailbox_filter_computer),
 }
 
 data class WidgetFilter(val type: WidgetFilterType = WidgetFilterType.ALL, val value: String = "") {

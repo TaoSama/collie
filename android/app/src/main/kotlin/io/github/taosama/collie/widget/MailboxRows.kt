@@ -1,8 +1,15 @@
 package io.github.taosama.collie.widget
 
+import androidx.annotation.StringRes
+import io.github.taosama.collie.R
+import io.github.taosama.collie.data.AttentionItem
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.LeaderItem
 import io.github.taosama.collie.data.TaskItem
+import io.github.taosama.collie.data.attentionItems
+import io.github.taosama.collie.data.onlineComputerCount
+import io.github.taosama.collie.notification.ProgressUnit
+import io.github.taosama.collie.notification.measuredProgress
 import io.github.taosama.collie.ui.Routes
 import java.time.Instant
 import java.time.ZoneId
@@ -23,17 +30,20 @@ internal data class MailboxRows(
     val selected: List<MailboxRow>,
 )
 
+internal fun interface MailboxStrings {
+    fun get(@StringRes resource: Int, vararg arguments: Any): String
+}
+
 internal fun Dashboard.mailboxRows(
     config: WidgetConfig,
     size: WidgetSize,
     scale: Float,
     scope: String?,
+    strings: MailboxStrings,
 ): MailboxRows {
-    val rows = buildList {
-        for (module in WidgetModule.entries.filter { it in config.modules }) {
-            addAll(rowsFor(module, config.filter, scope))
-        }
-    }.filter { it.module in config.modules && config.filter.accepts(it.module, scope, it.taskPath, it.machineId) }
+    val candidates = attentionItems.mapNotNull { it.mailboxRow(strings) } +
+        config.modules.sortedBy { it.ordinal }.flatMap { rowsFor(it, config.filter, scope, strings) }
+    val rows = candidates.filter { it.module in config.modules && config.filter.accepts(it.module, scope, it.taskPath, it.machineId) }
     val priority = if (size.showCategories) {
         val primary = rows.filter { it.module.category == config.category }
         if (size == WidgetSize.WIDE_TALL && config.category == WidgetCategory.DECISIONS) {
@@ -45,110 +55,128 @@ internal fun Dashboard.mailboxRows(
         rows
     }
     return MailboxRows(
-        pendingCount = rows.count { it.module == WidgetModule.PENDING },
+        pendingCount = rows.count { it.module.category == WidgetCategory.DECISIONS },
         selected = priority.take(size.rowLimit(config.density, scale)),
     )
 }
 
-private fun Dashboard.rowsFor(module: WidgetModule, filter: WidgetFilter, scope: String?): List<MailboxRow> =
-    when (module) {
-        WidgetModule.PENDING -> pending.mapNotNull { item ->
-            Routes.decision(item.id)?.let { route ->
-                MailboxRow(
-                    module, item.task.ifBlank { if (item.canAcknowledge) "已看确认" else "待你确认" },
-                    item.summary, route, item.taskPath, item.machineId, item.id.takeIf { item.canAcknowledge },
-                )
-            }
-        }
-        WidgetModule.BLOCKED -> blocked.mapNotNull { item ->
-            val route = Routes.paneDecision(item.id).takeIf { item.sig.isNotBlank() }
-                ?: Routes.pane(item.id)
-            route?.let {
-                MailboxRow(
-                    module, item.title.ifBlank { module.label },
-                    item.summary.ifBlank { item.machineName.ifBlank { "打开会话" } },
-                    it, item.taskPath, item.machineId,
-                )
-            }
-        }
-        WidgetModule.TASKS -> tasks.map { task ->
-            val machine = task.machineIds.firstOrNull { filter.matches(scope, it) } ?: task.machineId
-            val delivery = Routes.delivery(task.path).takeIf { task.delivery?.summary?.isNotBlank() == true }
+private fun AttentionItem.mailboxRow(strings: MailboxStrings): MailboxRow? = when (this) {
+    is AttentionItem.Decision -> Routes.decision(item.id)?.let { route ->
+        MailboxRow(
+            WidgetModule.PENDING,
+            item.displayTitle.ifBlank { strings.get(R.string.mailbox_pending) },
+            item.summary.ifBlank { strings.get(R.string.companion_attention_fallback) },
+            route, item.taskPath, item.machineId, item.id.takeIf { item.canAcknowledge },
+        )
+    }
+    is AttentionItem.Session -> {
+        val route = Routes.paneDecision(item.id).takeIf { item.sig.isNotBlank() } ?: Routes.pane(item.id)
+        route?.let {
             MailboxRow(
-                module, task.title.ifBlank { module.label }, task.widgetSummary(),
-                delivery ?: Routes.task(task.path) ?: Routes.home(), task.path, machine,
+                WidgetModule.BLOCKED,
+                item.displayTitle.ifBlank { strings.get(R.string.mailbox_session_confirmation) },
+                item.summary.ifBlank { strings.get(R.string.companion_attention_fallback) },
+                it, item.taskPath, item.machineId,
             )
-        }
-        WidgetModule.LEADER -> leaders.filter { it.parent.isBlank() }.map { leader ->
-            MailboxRow(
-                module, leader.title.ifBlank { module.label }, leader.widgetSummary(),
-                Routes.entry(leader.decision.ifBlank { leader.card }) ?: Routes.pane(leader.pane) ?: Routes.home(),
-                leader.taskPath, leader.machineId,
-            )
-        }
-        WidgetModule.INBOX -> inbox.filter { it.unread > 0 || it.atMe }.map { item ->
-            val label = when {
-                item.atMe && item.unread > 0 -> "@我 · ${item.unread} 条"
-                item.atMe -> "@我"
-                else -> "${item.unread} 条未读"
-            }
-            MailboxRow(
-                module, "${item.name} · $label", item.preview,
-                Routes.inbox(item.channel, item.chat) ?: Routes.inbox(),
-            )
-        }
-        WidgetModule.COMPLETED -> completed.take(1).map { item ->
-            val route = if (workbenchEnabled && completed.size > 1) Routes.completed() else Routes.task(item.path)
-            MailboxRow(module, "今日完成 · ${completed.size}", item.title, route ?: Routes.home(), item.path)
-        }
-        WidgetModule.NODES -> if (filter.type == WidgetFilterType.MACHINE) {
-            nodes.filter { filter.matches(scope, it.id) }.map { node ->
-                val summary = if (node.online) "在线 · ${node.sessions} 个会话" else "离线"
-                MailboxRow(module, node.name, summary, Routes.devices(), machineId = node.id)
-            }
-        } else if (nodes.isNotEmpty()) {
-            val offline = nodes.filterNot { it.online }
-            listOf(
-                MailboxRow(
-                    module, "${nodes.size - offline.size} / ${nodes.size} 台在线",
-                    offline.firstOrNull()?.let { "${it.name} 离线" } ?: "节点在线",
-                    Routes.devices(),
-                ),
-            )
-        } else {
-            emptyList()
-        }
-        WidgetModule.TIMERS -> timers.filter { it.enabled }.take(1).map { item ->
-            val time = item.nextRun?.let { shortClock(it) }
-            MailboxRow(module, time?.let { "$it 定时" } ?: module.label, item.text, Routes.timers())
         }
     }
-
-private fun TaskItem.widgetSummary(): String {
-    val statusText = when (status) {
-        "wait" -> "等你"
-        "work" -> "在做"
-        "ship" -> "待上线"
-        "review" -> "待评审"
-        "offline" -> "离线"
-        "stalled" -> "待跟进"
-        else -> "空闲"
-    }
-    val detail = delivery?.summary.orEmpty().ifBlank { summary }
-    return if (detail.isNotBlank()) "$statusText · $detail" else statusText
 }
 
-private fun LeaderItem.widgetSummary(): String {
-    val knownRun = progress?.takeIf { it.state == "observed" }?.runs?.singleOrNull()?.takeIf {
-        val total = it.total
-        total != null && total > 0 && it.completed in 0..total && it.failed in 0..(total - it.completed) && !it.partial
+private fun Dashboard.rowsFor(
+    module: WidgetModule,
+    filter: WidgetFilter,
+    scope: String?,
+    strings: MailboxStrings,
+): List<MailboxRow> = when (module) {
+    WidgetModule.PENDING, WidgetModule.BLOCKED -> emptyList()
+    WidgetModule.TASKS -> tasks.map { task ->
+        val machine = task.machineIds.firstOrNull { filter.matches(scope, it) } ?: task.machineId
+        MailboxRow(
+            module, task.title.ifBlank { strings.get(module.label) }, task.widgetSummary(strings),
+            Routes.deliveryFor(task) ?: Routes.task(task.path) ?: Routes.home(), task.path, machine,
+        )
     }
-    if (knownRun != null) {
-        val failed = if (knownRun.failed > 0) " · ${knownRun.failed} 项失败" else ""
-        return "${knownRun.completed} / ${knownRun.total} 项$failed"
+    WidgetModule.LEADER -> leaders.filter { it.parent.isBlank() }.map { leader ->
+        MailboxRow(
+            module, leader.title.ifBlank { strings.get(module.label) }, leader.widgetSummary(strings),
+            Routes.decision(leader.decision) ?: Routes.entry(leader.card) ?: Routes.pane(leader.pane) ?: Routes.home(),
+            leader.taskPath, leader.machineId,
+        )
     }
-    return children?.takeIf { it.total > 0 && it.completed in 0..it.total }
-        ?.let { "${it.completed} / ${it.total} 个子会话" } ?: note.ifBlank { "查看工作流" }
+    WidgetModule.INBOX -> inbox.filter { it.unread > 0 || it.atMe }.map { item ->
+        val label = when {
+            item.atMe && item.unread > 0 -> strings.get(R.string.mailbox_inbox_mention_unread, item.unread)
+            item.atMe -> strings.get(R.string.mailbox_inbox_mention)
+            else -> strings.get(R.string.mailbox_inbox_unread, item.unread)
+        }
+        MailboxRow(
+            module, strings.get(R.string.mailbox_row_single_line, item.name, label), item.preview,
+            Routes.inbox(item.channel, item.chat) ?: Routes.inbox(),
+        )
+    }
+    WidgetModule.COMPLETED -> completed.take(1).map { item ->
+        val route = if (workbenchEnabled && completed.size > 1) Routes.completed() else Routes.task(item.path)
+        MailboxRow(
+            module, strings.get(R.string.mailbox_completed_total, completed.size), item.title,
+            route ?: Routes.home(), item.path,
+        )
+    }
+    WidgetModule.NODES -> if (filter.type == WidgetFilterType.MACHINE) {
+        nodes.filter { filter.matches(scope, it.id) }.map { node ->
+            val summary = if (node.online) strings.get(R.string.mailbox_computer_sessions, node.sessions)
+                else strings.get(R.string.mailbox_offline)
+            MailboxRow(module, node.name, summary, Routes.devices(), machineId = node.id)
+        }
+    } else if (nodes.isNotEmpty()) {
+        val offline = nodes.firstOrNull { !it.online }
+        listOf(
+            MailboxRow(
+                module, strings.get(R.string.mailbox_online_total, onlineComputerCount, nodes.size),
+                offline?.let { strings.get(R.string.mailbox_named_computer_offline, it.name) }
+                    ?: strings.get(R.string.mailbox_computers_online),
+                Routes.devices(),
+            ),
+        )
+    } else {
+        emptyList()
+    }
+    WidgetModule.TIMERS -> timers.filter { it.enabled }.take(1).map { item ->
+        val time = item.nextRun?.let { shortClock(it) }
+        MailboxRow(
+            module, time?.let { strings.get(R.string.mailbox_timer_at, it) } ?: strings.get(module.label),
+            item.text, Routes.timers(),
+        )
+    }
+}
+
+private fun TaskItem.widgetSummary(strings: MailboxStrings): String {
+    val status = strings.get(when (status) {
+        "wait" -> R.string.mailbox_pending
+        "work" -> R.string.mailbox_status_work
+        "ship" -> R.string.mailbox_status_ship
+        "review" -> R.string.mailbox_status_review
+        "offline" -> R.string.mailbox_computer_offline
+        "stalled" -> R.string.mailbox_status_stalled
+        else -> R.string.mailbox_status_idle
+    })
+    val detail = delivery?.let {
+        it.summary.ifBlank {
+            val count = it.currentArtifactCount
+            if (count > 0) strings.get(R.string.mailbox_artifact_count, count) else ""
+        }
+    }.orEmpty().ifBlank { summary }
+    return if (detail.isNotBlank()) strings.get(R.string.mailbox_row_single_line, status, detail) else status
+}
+
+private fun LeaderItem.widgetSummary(strings: MailboxStrings): String {
+    val progress = measuredProgress(this) ?: return note.ifBlank { strings.get(R.string.mailbox_view_workflow) }
+    return when {
+        progress.unit == ProgressUnit.ChildSessions ->
+            strings.get(R.string.mailbox_child_sessions, progress.completed, progress.total)
+        progress.failed > 0 ->
+            strings.get(R.string.mailbox_work_items_failed, progress.completed, progress.total, progress.failed)
+        else -> strings.get(R.string.mailbox_work_items, progress.completed, progress.total)
+    }
 }
 
 private val clockFormat = DateTimeFormatter.ofPattern("HH:mm")

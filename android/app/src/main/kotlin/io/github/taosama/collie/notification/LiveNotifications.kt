@@ -8,7 +8,6 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.provider.Settings
@@ -19,8 +18,8 @@ import io.github.taosama.collie.ui.Routes
 import java.time.Duration
 import java.time.Instant
 
-private const val LIVE_CHANNEL = "collie_activity"
-private const val REMINDER_CHANNEL = "collie_pending"
+internal const val LIVE_CHANNEL = "collie_activity"
+internal const val REMINDER_CHANNEL = "collie_pending"
 private const val LIVE_PREFIX = "collie-live/"
 private const val REMINDER_PREFIX = "collie-pending/"
 private const val NOTICE_ID = 1
@@ -41,23 +40,25 @@ private data class Publication(
     val promoted: Boolean,
     val stale: Boolean,
 ) {
-    val expiry: Instant get() = if (live) notice.endsAt else notice.freshUntil
+    val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
     fun matchesRecentlyPublished(previous: Publication): Boolean {
-        val deadlineChange = Duration.between(previous.expiry, expiry)
-        return !deadlineChange.isNegative && deadlineChange < renewalInterval &&
-            live == previous.live && promoted == previous.promoted && stale == previous.stale &&
-            notice.key == previous.notice.key && notice.route == previous.notice.route &&
-            notice.privateCopy == previous.notice.privateCopy && notice.progress == previous.notice.progress &&
-            notice.capsule == previous.notice.capsule && notice.pendingCount == previous.notice.pendingCount
+        if (copy(notice = notice.copy(fetchedAt = previous.notice.fetchedAt)) != previous) return false
+        val deadline = expiry ?: return true
+        val previousDeadline = previous.expiry ?: return false
+        val shift = Duration.between(previousDeadline, deadline)
+        return !shift.isNegative && shift < renewalInterval
     }
 }
 
 class LiveNotifications(context: Context) {
     private val app = context.applicationContext
-    private val manager = requireNotNull(app.getSystemService(NotificationManager::class.java))
+    private val manager by lazy {
+        requireNotNull(app.getSystemService(NotificationManager::class.java)).also(::createChannels)
+    }
     private val preferences = NotificationPreferences(app)
     private val lastPublished = mutableMapOf<String, Publication>()
+    private val freshnessWork = NotificationFreshnessWork(app)
 
     val settings = preferences.settings
 
@@ -65,21 +66,16 @@ class LiveNotifications(context: Context) {
 
     fun setRemindersEnabled(enabled: Boolean) = preferences.setRemindersEnabled(enabled)
 
-    fun setFollowed(id: String, isFollowed: Boolean) = preferences.setFollowed(id, isFollowed)
-
-    fun appNotificationSettingsIntent(): Intent = settingsIntent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
-
     fun promotedSettingsIntent(): Intent = settingsIntent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
 
     private fun settingsIntent(action: String) = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
 
     fun permissionStatus(): NotificationPermissionStatus {
-        createChannels()
         return NotificationPermissionStatus(
             notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
             promotionAllowed = manager.canPostPromotedNotifications(),
-            liveChannelVisible = channelImportance(LIVE_CHANNEL) > NotificationManager.IMPORTANCE_NONE,
-            ordinaryChannelVisible = channelImportance(REMINDER_CHANNEL) > NotificationManager.IMPORTANCE_NONE,
+            liveChannelVisible = notificationChannelEnabled(manager, LIVE_CHANNEL),
+            ordinaryChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
         )
     }
 
@@ -103,18 +99,20 @@ class LiveNotifications(context: Context) {
             now,
         ) { noticeDigest(it) in dismissed }
 
+        val active = activeTags()
+        val liveTag = LIVE_PREFIX + scope
         val desired = buildMap {
-            plan.primary?.let {
+            val primary = plan.primary ?: staleActivity.takeIf { !plan.canWithdrawPrimary && liveTag in active }
+            primary?.let {
                 val canPromote = permission.promotionAllowed &&
                     channelImportance(LIVE_CHANNEL) > NotificationManager.IMPORTANCE_MIN
-                put(LIVE_PREFIX + scope, Publication(it, live = true, promoted = canPromote, stale = it.isStale(now)))
+                put(liveTag, Publication(it, live = true, promoted = canPromote, stale = it.isStale(now)))
             }
             plan.reminders.forEach {
                 val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(it.key))
                 put(tag, Publication(it, live = false, promoted = false, stale = false))
             }
         }
-        val active = activeTags()
         for (tag in (active + lastPublished.keys) - desired.keys) {
             manager.cancel(tag, NOTICE_ID)
             lastPublished.remove(tag)
@@ -122,12 +120,13 @@ class LiveNotifications(context: Context) {
         for ((tag, publication) in desired) {
             val previous = lastPublished[tag]
             if (tag in active && previous != null && publication.matchesRecentlyPublished(previous)) continue
-            val timeout = Duration.between(Instant.now(), publication.expiry).toMillis()
-            if (timeout <= 0) continue
-            if (publish(tag, buildNotification(publication, scope, now, timeout))) {
+            val timeout = publication.expiry?.let { Duration.between(Instant.now(), it).toMillis() }
+            if (timeout != null && timeout <= 0) continue
+            if (publish(tag, buildNotification(publication, scope, timeout))) {
                 lastPublished[tag] = publication
             }
         }
+        freshnessWork.schedule(scope, plan.nextChangeAt, now)
         return plan.nextChangeAt
     }
 
@@ -135,6 +134,7 @@ class LiveNotifications(context: Context) {
     fun clear() {
         for (tag in activeTags() + lastPublished.keys) manager.cancel(tag, NOTICE_ID)
         lastPublished.clear()
+        freshnessWork.clear()
     }
 
     @Synchronized
@@ -168,32 +168,38 @@ class LiveNotifications(context: Context) {
     private fun buildNotification(
         publication: Publication,
         scope: String,
-        now: Instant,
-        timeoutMillis: Long,
+        timeoutMillis: Long?,
     ): Notification {
         val notice = publication.notice
         val channel = if (publication.live) LIVE_CHANNEL else REMINDER_CHANNEL
-        val icon = Icon.createWithResource(app, R.drawable.ic_collie_notification)
-        val isStale = publication.stale
-        val public = baseBuilder(channel, icon, notice.publicCopy(now))
+        val genericIcon = Icon.createWithResource(app, R.drawable.ic_collie_notification)
+        val stale = publication.stale
+        val public = baseBuilder(channel, genericIcon, notice.publicCopy(stale))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
-        val builder = baseBuilder(channel, icon, notice.visibleCopy(now))
+        val icon = if (publication.live) notice.liveIcon(stale) else genericIcon
+        val builder = baseBuilder(channel, icon, notice.visibleCopy(stale))
             .setCategory(if (publication.live) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_REMINDER)
             .setContentIntent(Routes.pendingIntent(app, notice.route, scope))
-            .setDeleteIntent(deleteIntent(app, scope, noticeDigest(notice.key)))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setOnlyAlertOnce(true)
             .setWhen((notice.updatedAt ?: notice.fetchedAt).toEpochMilli())
-            .setTimeoutAfter(timeoutMillis)
             .setOngoing(publication.live)
         if (publication.live) {
-            val tracker = Icon.createWithResource(app, R.drawable.ic_collie_notification).setTint(Color.BLACK)
-            builder.setStyle(progressStyle(notice.progress?.takeUnless { isStale }, tracker))
+            val progress = notice.progress?.takeUnless { stale }
+            val tracker = progress?.let { LiveNoticeIcons.progress(it.completed, it.total).setTint(TRACKER_COLOR) }
+            builder.setStyle(progressStyle(progress, tracker))
+            builder.setColor(if (!stale && notice.kind.requiresAttention) ATTENTION_COLOR else RUNNING_COLOR)
+        } else {
+            builder.setDeleteIntent(deleteIntent(app, scope, noticeDigest(notice.key)))
+            timeoutMillis?.let(builder::setTimeoutAfter)
+        }
+        if (!stale) {
+            notice.pending?.let { addDecisionNotificationActions(app, builder, scope, it) }
         }
         if (publication.promoted) {
-            builder.setShortCriticalText(if (isStale) "待同步" else notice.capsule)
+            builder.setShortCriticalText(notice.shortCriticalText(stale).resolve(app))
             builder.addExtras(Bundle().apply { putBoolean(PROMOTION_REQUEST, true) })
         }
         return builder.build().also { notification ->
@@ -205,8 +211,8 @@ class LiveNotifications(context: Context) {
 
     private fun baseBuilder(channel: String, icon: Icon, copy: NoticeCopy) = Notification.Builder(app, channel)
         .setSmallIcon(icon)
-        .setContentTitle(copy.title)
-        .setContentText(copy.body)
+        .setContentTitle(copy.title.resolve(app))
+        .setContentText(copy.body.resolve(app))
         .setShowWhen(true)
         .setColorized(false)
         .setLocalOnly(true)
@@ -215,33 +221,53 @@ class LiveNotifications(context: Context) {
     private fun channelImportance(channel: String) =
         manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_NONE
 
-    private fun createChannels() {
-        if (manager.getNotificationChannel(LIVE_CHANNEL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(LIVE_CHANNEL, app.getString(R.string.notification_live_channel),
-                    NotificationManager.IMPORTANCE_LOW).apply {
-                    description = app.getString(R.string.notification_live_description)
-                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                    setShowBadge(false)
-                },
-            )
-        }
-        if (manager.getNotificationChannel(REMINDER_CHANNEL) == null) {
-            manager.createNotificationChannel(
-                NotificationChannel(REMINDER_CHANNEL, app.getString(R.string.notification_reminder_channel),
-                    NotificationManager.IMPORTANCE_DEFAULT).apply {
-                    description = app.getString(R.string.notification_reminder_description)
-                    lockscreenVisibility = Notification.VISIBILITY_PRIVATE
-                },
-            )
-        }
+    private fun createChannels(manager: NotificationManager) {
+        val liveName = app.getString(R.string.notification_live_channel)
+        val live = manager.getNotificationChannel(LIVE_CHANNEL)
+            ?: NotificationChannel(LIVE_CHANNEL, liveName, NotificationManager.IMPORTANCE_LOW).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+                setShowBadge(false)
+            }
+        live.name = liveName
+        live.description = app.getString(R.string.notification_live_description)
+        val reminderName = app.getString(R.string.notification_reminder_channel)
+        val reminders = manager.getNotificationChannel(REMINDER_CHANNEL)
+            ?: NotificationChannel(REMINDER_CHANNEL, reminderName, NotificationManager.IMPORTANCE_DEFAULT).apply {
+                lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+            }
+        reminders.name = reminderName
+        reminders.description = app.getString(R.string.notification_reminder_description)
+        manager.createNotificationChannels(listOf(live, reminders))
     }
+}
+
+// A surviving scoped notification is evidence of past activity after cache loss.
+private val staleActivity = Notice(
+    key = "stale",
+    kind = NoticeKind.Running,
+    route = Routes.home(),
+    fetchedAt = Instant.EPOCH,
+    updatedAt = null,
+    title = "",
+    summary = "",
+)
+
+private const val ATTENTION_COLOR = 0xFFF0A24A.toInt()
+private const val RUNNING_COLOR = 0xFF1D4ED8.toInt()
+private const val TRACKER_COLOR = 0xFF567BDF.toInt()
+
+private fun Notice.liveIcon(stale: Boolean): Icon = when {
+    stale -> LiveNoticeIcons.stale()
+    kind.requiresAttention -> LiveNoticeIcons.attention()
+    progress != null -> LiveNoticeIcons.progress(progress.completed, progress.total)
+    kind == NoticeKind.LongTask -> LiveNoticeIcons.longTask()
+    else -> LiveNoticeIcons.running()
 }
 
 private val segmentPalette = intArrayOf(0xFF426DD8.toInt(), 0xFF258766.toInt())
 private const val POINT_COLOR = 0xFF858994.toInt()
 
-private fun progressStyle(progress: MeasuredProgress?, icon: Icon): Notification.ProgressStyle {
+private fun progressStyle(progress: MeasuredProgress?, icon: Icon?): Notification.ProgressStyle {
     val style = Notification.ProgressStyle()
         .setStyledByProgress(true)
         .setProgressTrackerIcon(icon)

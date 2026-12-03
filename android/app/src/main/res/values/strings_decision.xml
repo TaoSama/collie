@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="decision_acknowledged">已看</string>
+    <string name="decision_chosen">已提交选项</string>
+    <string name="decision_already_closed">这条确认已处理</string>
+    <string name="decision_changed">确认状态已更新，请重新查看</string>
+    <string name="decision_still_open">这条确认仍待处理，请核对后再试</string>
+    <string name="decision_unverified">结果待核对，已保留上次同步</string>
+    <string name="runtime_pair_already_connected">请先解除当前配对</string>
+    <string name="runtime_unpaired">已解除配对</string>
+    <string name="runtime_unpaired_local">本机已解除配对，请在 Collie 网页的设备页撤销此设备</string>
+    <string name="runtime_unpair_credentials_failed">无法删除本机凭证，请在 Collie 网页撤销此设备</string>
+    <string name="runtime_pair_expired">配对已失效，请重新配对</string>
+</resources>

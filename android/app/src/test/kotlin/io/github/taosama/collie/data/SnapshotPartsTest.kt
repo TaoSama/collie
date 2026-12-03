@@ -48,7 +48,7 @@ class SnapshotPartsTest {
     }
 
     @Test
-    fun onlyOrdinaryOptionDecisionsExpireLocally() {
+    fun expiryDatesApplyOnlyToOrdinaryOptionsAndDoNotOverrideHubPresence() {
         val dashboard = SnapshotParts(superView = json("""
             {"pending":[
               {"id":"e10","at":"2026-11-24T09:00:00Z","options":["继续"]},
@@ -58,7 +58,10 @@ class SnapshotPartsTest {
               {"id":"e14","at":"0001-01-01T00:00:00Z","options":["继续"]}
             ]}
         """)).project(now)
-        assertEquals(listOf("e11", "e12", "e13", "e14"), dashboard.pending.map { it.id })
+        assertEquals(listOf("e10", "e11", "e12", "e13", "e14"), dashboard.pending.map { it.id })
+        assertEquals(Instant.parse("2026-12-01T09:00:00Z"), dashboard.pending.first().expiresAt)
+        assertNull(dashboard.pending[1].expiresAt)
+        assertNull(dashboard.pending[2].expiresAt)
         assertNull(dashboard.pending.last().at)
     }
 
@@ -158,6 +161,8 @@ class SnapshotPartsTest {
         assertEquals(true, task.delivery?.artifacts?.single()?.old)
         assertEquals("组件", task.projects.single().name)
         assertEquals("tasks/companion.md", dashboard.pending.single().taskPath)
+        assertEquals("伴侣任务", dashboard.pending.single().displayTitle)
+        assertEquals("确认交付", dashboard.pending.single().summary)
         assertEquals("old", dashboard.pending.single().machineId)
         assertEquals("整理收件箱", legacy.title)
         assertEquals("runner", legacy.machineId)
@@ -194,6 +199,7 @@ class SnapshotPartsTest {
         val leader = dashboard.leaders.single()
         assertEquals(ChildCounts(3, 5), leader.children)
         assertEquals("runner", leader.machineId)
+        assertEquals(now.minusSeconds(1800), leader.updatedAt)
         assertEquals("observed", leader.progress?.state)
         val runs = requireNotNull(leader.progress).runs
         assertEquals(13, runs.first().completed)

@@ -1,9 +1,7 @@
 package io.github.taosama.collie.ui
 
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -25,10 +23,20 @@ internal fun UnpairDialog(onUnpair: suspend (Boolean) -> Unit, onClose: () -> Un
     val scope = rememberCoroutineScope()
     AlertDialog(
         onDismissRequest = { if (!busy) onClose() },
+        containerColor = collieColors.bg,
+        shape = CompanionControlShape,
         title = { Text(stringResource(R.string.companion_unpair)) },
         text = { Text(stringResource(message)) },
         confirmButton = {
-            TextButton(
+            val label = when {
+                busy -> R.string.companion_unpair_busy
+                localOnly -> R.string.companion_unpair_local
+                else -> R.string.companion_unpair
+            }
+            CompanionButton(
+                text = stringResource(label),
+                primary = true,
+                destructive = true,
                 onClick = {
                     busy = true
                     scope.launch {
@@ -50,19 +58,14 @@ internal fun UnpairDialog(onUnpair: suspend (Boolean) -> Unit, onClose: () -> Un
                     }
                 },
                 enabled = !busy,
-            ) {
-                val label = when {
-                    busy -> R.string.companion_unpair_busy
-                    localOnly -> R.string.companion_unpair_local
-                    else -> R.string.companion_unpair
-                }
-                Text(stringResource(label), color = MaterialTheme.colorScheme.error)
-            }
+            )
         },
         dismissButton = {
-            TextButton(onClick = onClose, enabled = !busy) {
-                Text(stringResource(R.string.companion_cancel))
-            }
+            CompanionButton(
+                text = stringResource(R.string.companion_cancel),
+                onClick = onClose,
+                enabled = !busy,
+            )
         },
     )
 }

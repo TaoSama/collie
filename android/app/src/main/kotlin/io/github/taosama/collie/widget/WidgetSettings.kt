@@ -50,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +58,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.activeLeaders
+import io.github.taosama.collie.data.enabledTimerCount
+import io.github.taosama.collie.data.onlineComputerCount
 
 private val previewSizes = listOf(
     WidgetSize.WIDE_TALL, WidgetSize.WIDE_MEDIUM, WidgetSize.WIDE_SHORT,
@@ -97,7 +101,7 @@ internal fun WidgetSettings(
                                 onClick = onClose,
                                 enabled = !submitting,
                                 colors = ButtonDefaults.textButtonColors(contentColor = colorResource(R.color.mailbox_stamp)),
-                            ) { Text("取消") }
+                            ) { Text(stringResource(R.string.mailbox_settings_cancel)) }
                             Button(
                                 enabled = canSave && !submitting,
                                 shape = choiceShape,
@@ -109,7 +113,7 @@ internal fun WidgetSettings(
                                         submitting = false
                                     }
                                 },
-                            ) { Text("保存") }
+                            ) { Text(stringResource(R.string.mailbox_settings_save)) }
                         }
                     }
                 }
@@ -120,13 +124,13 @@ internal fun WidgetSettings(
                     .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 16.dp),
             ) {
                 Text(
-                    "待答信箱设置",
+                    stringResource(R.string.mailbox_settings_title),
                     style = MaterialTheme.typography.headlineSmall,
                     fontFamily = FontFamily.Serif,
                     fontWeight = FontWeight.SemiBold,
                 )
                 Text(
-                    "当前桌面档位 ${currentSize.label} · 长按小组件调整大小",
+                    stringResource(R.string.mailbox_settings_current_size, currentSize.label),
                     modifier = Modifier.padding(top = 4.dp),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -147,22 +151,26 @@ internal fun WidgetSettings(
                         config.modules.size > 1 &&
                             (config.filter.type != WidgetFilterType.PENDING || module != WidgetModule.PENDING)
                         )
-                    val description = if (scope == null) module.description else dashboard.settingsSummary(module)
-                    SettingCheck(module.label, description, selected, enabled) { checked ->
+                    val description = if (scope == null) stringResource(module.description) else dashboard.settingsSummary(module)
+                    SettingCheck(stringResource(module.label), description, selected, enabled) { checked ->
                         config = config.copy(
                             modules = if (checked) config.modules + module else config.modules - module,
                         )
                     }
                 }
-                SettingCheck("桌面快捷确认", "在宽度足够的已看确认行显示「✓ 已看」", config.quickAcknowledge) {
+                SettingCheck(
+                    stringResource(R.string.mailbox_settings_quick_action),
+                    stringResource(R.string.mailbox_settings_quick_action_explanation),
+                    config.quickAcknowledge,
+                ) {
                     config = config.copy(quickAcknowledge = it)
                 }
                 PaperDivider()
 
-                SectionLabel("筛选")
+                SectionLabel(stringResource(R.string.mailbox_settings_filter))
                 ChoiceRow {
                     WidgetFilterType.entries.forEach { type ->
-                        PaperChoice(type.label, config.filter.type == type) {
+                        PaperChoice(stringResource(type.label), config.filter.type == type) {
                             if (config.filter.type != type) {
                                 val modules = if (type == WidgetFilterType.PENDING) {
                                     config.modules + WidgetModule.PENDING
@@ -176,10 +184,10 @@ internal fun WidgetSettings(
                     FilterTargets(config.filter, dashboard, scope) { config = config.copy(filter = it) }
                 }
 
-                SectionLabel("密度")
+                SectionLabel(stringResource(R.string.mailbox_settings_density))
                 ChoiceRow {
                     WidgetDensity.entries.forEach { density ->
-                        PaperChoice(density.label, config.density == density) {
+                        PaperChoice(stringResource(density.label), config.density == density) {
                             config = config.copy(density = density)
                         }
                     }
@@ -228,43 +236,46 @@ private fun PaperChoice(label: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun SizeDetails(size: WidgetSize, density: WidgetDensity) {
     val rows = size.rowLimit(density, LocalDensity.current.fontScale)
-    val categoryHint = if (size.showCategories) " · 显示分类" else ""
+    val detail = if (size.showCategories) R.string.mailbox_settings_size_details_with_tabs
+    else R.string.mailbox_settings_size_details
     Text(
-        "${size.label} 档最多显示 $rows 条$categoryHint",
+        stringResource(detail, size.label, rows),
         modifier = Modifier.padding(bottom = 4.dp),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
 }
 
+@Composable
 private fun Dashboard.settingsSummary(module: WidgetModule): String = when (module) {
     WidgetModule.PENDING -> pendingFetchedAt?.let {
         val checks = pending.count { it.canAcknowledge }
-        "${pending.size - checks} 项待选方案 · $checks 项待看"
+        stringResource(R.string.mailbox_settings_pending_summary, pending.size, checks)
     }
     WidgetModule.BLOCKED -> stateFetchedAt?.takeIf { stateAvailable || blocked.isNotEmpty() }
-        ?.let { "${blocked.size} 个会话等待继续" }
+        ?.let { stringResource(R.string.mailbox_settings_blocked_summary, blocked.size) }
     WidgetModule.TASKS -> tasksFetchedAt?.let {
-        val deliveries = tasks.count { !it.delivery?.summary.isNullOrBlank() }
-        "${tasks.size} 项任务 · $deliveries 项有交付"
+        val deliveries = tasks.count { task ->
+            task.delivery?.let { it.summary.isNotBlank() || it.currentArtifactCount > 0 } == true
+        }
+        stringResource(R.string.mailbox_settings_tasks_summary, tasks.size, deliveries)
     }
     WidgetModule.LEADER -> pendingFetchedAt?.let {
-        val topLevel = leaders.filter { it.parent.isBlank() }
-        "${topLevel.count { it.active }} / ${topLevel.size} 个工作流运行中"
+        val topLevel = leaders.count { it.parent.isBlank() }
+        stringResource(R.string.mailbox_settings_workflows_summary, activeLeaders.size, topLevel)
     }
     WidgetModule.INBOX -> inboxFetchedAt?.let {
-        "${inbox.count { it.unread > 0 || it.atMe }} 个会话有未读或提及"
+        stringResource(R.string.mailbox_settings_inbox_summary, inbox.count { it.unread > 0 || it.atMe })
     }
-    WidgetModule.COMPLETED -> completedFetchedAt?.let { "今日完成 ${completed.size} 项任务" }
+    WidgetModule.COMPLETED -> completedFetchedAt?.let { stringResource(R.string.mailbox_settings_completed_summary, completed.size) }
     WidgetModule.NODES -> stateFetchedAt?.takeIf { nodes.isNotEmpty() || stateAvailable }
-        ?.let { "${nodes.count { it.online }} / ${nodes.size} 台在线" }
+        ?.let { stringResource(R.string.mailbox_online_total, onlineComputerCount, nodes.size) }
     WidgetModule.TIMERS -> timersFetchedAt?.let {
-        val enabled = timers.filter { it.enabled }
-        val next = enabled.mapNotNull { it.nextRun }.minOrNull()
-        val nextHint = next?.let { " · 下次 ${shortClock(it)}" }.orEmpty()
-        "${enabled.size} 项启用$nextHint"
+        val next = timers.filter { it.enabled }.mapNotNull { it.nextRun }.minOrNull()
+        if (next == null) stringResource(R.string.mailbox_settings_timers_summary, enabledTimerCount)
+        else stringResource(R.string.mailbox_settings_timers_summary_next, enabledTimerCount, shortClock(next))
     }
-} ?: module.description
+} ?: stringResource(module.description)
 
 @Composable
 private fun FilterTargets(filter: WidgetFilter, dashboard: Dashboard, scope: String?, select: (WidgetFilter) -> Unit) {
@@ -277,13 +288,15 @@ private fun FilterTargets(filter: WidgetFilter, dashboard: Dashboard, scope: Str
     val choices = scope?.let { pairing ->
         candidates.map { (target, name) -> WidgetFilter.bound(filter.type, pairing, target) to name }
     }.orEmpty()
-    val selected = choices.firstOrNull { it.first == filter }?.second ?: when {
-        filter.value.isNotEmpty() -> "已无匹配"
-        scope == null -> "配对后可选择"
-        choices.isEmpty() -> "暂无可选对象"
-        filter.type == WidgetFilterType.TASK -> "选择任务"
-        else -> "选择电脑"
-    }
+    val selected = choices.firstOrNull { it.first == filter }?.second ?: stringResource(
+        when {
+            filter.value.isNotEmpty() -> R.string.mailbox_no_match
+            scope == null -> R.string.mailbox_settings_pair_first
+            choices.isEmpty() -> R.string.mailbox_settings_no_filter_targets
+            filter.type == WidgetFilterType.TASK -> R.string.mailbox_settings_choose_task
+            else -> R.string.mailbox_settings_choose_computer
+        },
+    )
     Column {
         OutlinedButton(
             onClick = { expanded = true },
@@ -382,9 +395,9 @@ internal fun WidgetSettingsError(onClose: () -> Unit) {
             Modifier.fillMaxSize().background(colorResource(R.color.mailbox_paper)).padding(20.dp),
             verticalArrangement = Arrangement.Center,
         ) {
-            Text("无法读取信箱设置", style = MaterialTheme.typography.titleMedium)
+            Text(stringResource(R.string.mailbox_settings_load_error), style = MaterialTheme.typography.titleMedium)
             Spacer(Modifier.size(8.dp))
-            Button(onClick = onClose) { Text("关闭") }
+            Button(onClick = onClose) { Text(stringResource(R.string.mailbox_settings_close)) }
         }
     }
 }

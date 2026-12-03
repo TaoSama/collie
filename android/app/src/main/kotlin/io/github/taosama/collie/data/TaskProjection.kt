@@ -10,9 +10,15 @@ internal data class WorkerSnapshot(
     val machineId: String,
     val status: String,
     val ended: Boolean,
+    val statusFetchedAt: Instant?,
 )
 
-internal fun worker(payload: JSONObject, panes: Map<String, JSONObject>): WorkerSnapshot? {
+internal fun worker(
+    payload: JSONObject,
+    panes: Map<String, JSONObject>,
+    workerFetchedAt: Instant?,
+    paneFetchedAt: Instant?,
+): WorkerSnapshot? {
     val name = payload.string("name")
     if (name.isBlank()) return null
     val id = payload.string("pane_id")
@@ -28,13 +34,15 @@ internal fun worker(payload: JSONObject, panes: Map<String, JSONObject>): Worker
         payload.has("machine") -> machineKey(payload.string("machine"))
         else -> ""
     }
+    val paneStatus = pane.string("status")
     return WorkerSnapshot(
         name = name,
         pane = pane.string("pane_id").ifBlank { id },
         createdAt = payload.instant("created_at"),
         machineId = machineId,
-        status = pane.string("status").ifBlank { payload.string("status") },
+        status = paneStatus.ifBlank { payload.string("status") },
         ended = ended,
+        statusFetchedAt = if (paneStatus.isNotBlank()) paneFetchedAt else workerFetchedAt,
     )
 }
 
@@ -72,12 +80,13 @@ internal fun taskItems(
             latestWorkers.filter { workerNamePattern(it.name).containsMatchIn(body) }
         }
         val crew = assigned.filterNot { it.ended }
+        val working = crew.filter { it.status in busyStates }
         val decision = followup.string("decision").takeIf { !pendingAuthoritative || it in pendingIds }.orEmpty()
         val hasSettledDecision = followup.string("last_decision").isNotBlank() ||
             (followup.string("decision").isNotBlank() && decision.isBlank())
         val status = when {
             decision.isNotBlank() || crew.any { it.status == "blocked" || it.name in pendingWorkerNames } -> "wait"
-            crew.any { it.status in busyStates } -> "work"
+            working.isNotEmpty() -> "work"
             markdown.phase == "wait" && !hasSettledDecision -> "wait"
             markdown.phase == "ship" -> "ship"
             rawStatus in setOf("review", "offline", "stalled") -> rawStatus
@@ -105,6 +114,9 @@ internal fun taskItems(
             workerNames = assigned.mapTo(mutableSetOf()) { it.name },
             machineIds = machineIds,
             workerPanes = crewPanes,
+            statusFetchedAt = working.mapNotNull { it.statusFetchedAt }.maxOrNull()?.let {
+                if (tasksFetchedAt == null) it else minOf(it, tasksFetchedAt)
+            },
         )
     }.distinctBy { it.path }.sortedBy { taskStatusOrder.indexOf(it.status) }
 }

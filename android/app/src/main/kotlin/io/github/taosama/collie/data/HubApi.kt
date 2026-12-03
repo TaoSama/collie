@@ -39,7 +39,7 @@ fun canonicalHubOrigin(input: String): String {
     val uri = try {
         URI(value)
     } catch (_: URISyntaxException) {
-        throw IllegalArgumentException("请输入有效的 Hub HTTPS 地址")
+        throw IllegalArgumentException("Invalid Hub HTTPS origin")
     }
     val url = value.toHttpUrlOrNull()
     require(
@@ -47,7 +47,7 @@ fun canonicalHubOrigin(input: String): String {
             (uri.rawPath.isNullOrEmpty() || uri.rawPath == "/") &&
             uri.rawAuthority?.contains('@') == false && uri.rawQuery == null && uri.rawFragment == null
     ) {
-        "请输入 Hub 的 HTTPS 地址，仅包含主机和可选端口"
+        "The Hub origin must be HTTPS with a host and optional port"
     }
     return url.toString().removeSuffix("/")
 }
@@ -81,7 +81,7 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         if (!reply.optBoolean("ok") || deviceId == null || !DEVICE_ID.matches(deviceId) ||
             token.isNullOrBlank() || token.any { it.code !in 33..126 }
         ) {
-            throw IOException("Hub 未返回有效的配对凭证")
+            throw IOException("The Hub returned invalid pairing credentials")
         }
         val credentials = HubCredentials(address, deviceId, token)
         verifySession(credentials)
@@ -90,7 +90,7 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
 
     suspend fun verifySession(credentials: HubCredentials) {
         if (!get(credentials, "/api/session").optBoolean("ok")) {
-            throw IOException("Hub 未确认配对会话")
+            throw IOException("The Hub did not verify the paired session")
         }
     }
 
@@ -103,17 +103,28 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
     suspend fun post(credentials: HubCredentials, path: String, body: JSONObject): JSONObject =
         execute(request(credentials.origin, path, credentials.token, body = body))
 
+    internal suspend fun decision(credentials: HubCredentials, id: String): JSONObject =
+        get(credentials, "/api/super/decision", mapOf("id" to id))
+
+    internal suspend fun submitDecision(credentials: HubCredentials, id: String, choice: String?) {
+        val body = JSONObject().put("id", id)
+        if (choice != null) body.put("choice", choice)
+        if (!post(credentials, "/api/super/decide", body).optBoolean("ok")) {
+            throw IOException("Hub did not confirm the decision")
+        }
+    }
+
     suspend fun paneAsk(credentials: HubCredentials, paneId: String): JSONObject {
         if (paneId.isBlank() || paneId == "." || paneId == "..") {
-            throw IOException("Hub 返回了无效的窗格标识")
+            throw IOException("The Hub returned an invalid pane identifier")
         }
         return execute(request(credentials.origin, listOf("api", "panes", paneId, "ask"), credentials.token))
     }
 
     suspend fun revoke(credentials: HubCredentials) {
-        require(DEVICE_ID.matches(credentials.deviceId)) { "无效的设备标识" }
+        require(DEVICE_ID.matches(credentials.deviceId)) { "Invalid device identifier" }
         if (!post(credentials, "/api/devices/${credentials.deviceId}/delete", JSONObject()).optBoolean("ok")) {
-            throw IOException("Hub 未确认解除配对")
+            throw IOException("The Hub did not confirm unpairing")
         }
     }
 
@@ -137,7 +148,7 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
                         val body = successfulBody(it)
                         val mediaType = body.contentType()
                         if (mediaType?.type != "text" || mediaType.subtype != "event-stream") {
-                            throw IOException("Hub 未返回事件流")
+                            throw IOException("The Hub did not respond with an event stream")
                         }
                         readHubEvents(body.source()) { event -> trySendBlocking(event).isSuccess }
                     }
@@ -223,13 +234,13 @@ private class HubWrite(body: JSONObject) : RequestBody() {
 
 private fun successfulBody(response: Response): okhttp3.ResponseBody {
     if (!response.isSuccessful) throw HubHttpException(response.code)
-    return response.body ?: throw IOException("Hub 返回了空响应")
+    return response.body ?: throw IOException("The Hub response was empty")
 }
 
 private fun parseObject(value: String): JSONObject = try {
     JSONObject(value)
 } catch (_: JSONException) {
-    throw IOException("Hub 返回了无效的 JSON")
+    throw IOException("The Hub returned invalid JSON")
 }
 
 private const val MAX_HUB_REDIRECTS = 3
@@ -246,14 +257,14 @@ private fun followHubRedirects(chain: Interceptor.Chain): Response {
         if (next == null || !sameHttpsOrigin(request.url, next) || !next.encodedPath.startsWith("/api/") ||
             request.method != "GET" && response.code !in setOf(307, 308)
         ) {
-            throw IOException("Hub 请求重定向到了未授权的地址")
+            throw IOException("The Hub redirected to an unauthorized URL")
         }
         request = request.newBuilder().url(next).build()
     }
     val response = chain.proceed(request)
     if (response.code !in HUB_REDIRECT_CODES) return response
     response.close()
-    throw IOException("Hub 重定向次数超限")
+    throw IOException("Too many Hub redirects")
 }
 
 private fun sameHttpsOrigin(from: HttpUrl, to: HttpUrl): Boolean =
@@ -274,7 +285,7 @@ internal fun readHubEvents(source: BufferedSource, emit: (HubEvent) -> Boolean) 
                     type == "super" || type == "state" -> HubEvent(type, parseObject(data.toString()))
                     type == "session-lifecycle" -> {
                         val version = data.toString().trim().toLongOrNull()
-                            ?: throw IOException("Hub 返回了无效的会话版本")
+                            ?: throw IOException("The Hub returned an invalid session version")
                         HubEvent(type, JSONObject().put("version", version))
                     }
                     else -> null
@@ -286,7 +297,7 @@ internal fun readHubEvents(source: BufferedSource, emit: (HubEvent) -> Boolean) 
             line.startsWith(":") -> if (!emit(HubEvent("ping", JSONObject()))) return
             line.startsWith("event:") -> type = line.removePrefix("event:").removePrefix(" ")
             line.startsWith("data:") -> {
-                if (data.length + line.length > MAX_EVENT_LENGTH) throw IOException("Hub 事件过大")
+                if (data.length + line.length > MAX_EVENT_LENGTH) throw IOException("The Hub event was too large")
                 data.appendLine(line.removePrefix("data:").removePrefix(" "))
             }
         }

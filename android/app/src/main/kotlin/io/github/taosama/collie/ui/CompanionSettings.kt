@@ -1,18 +1,13 @@
 package io.github.taosama.collie.ui
 
 import android.Manifest
-import android.appwidget.AppWidgetManager
-import android.content.ComponentName
 import android.content.Intent
-import android.net.Uri
-import android.provider.Settings
-import android.util.Log
+import android.content.pm.PackageManager
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.StringRes
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,353 +19,333 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.taosama.collie.R
+import io.github.taosama.collie.diagnostics.PhoneReadiness
+import io.github.taosama.collie.diagnostics.PhoneRom
+import io.github.taosama.collie.diagnostics.PhoneSettingsPage
+import io.github.taosama.collie.diagnostics.openPhoneSettings
+import io.github.taosama.collie.notification.LiveNotifications
 import io.github.taosama.collie.notification.NotificationPermissionStatus
 import io.github.taosama.collie.sync.CompanionRuntime
 import io.github.taosama.collie.sync.CompanionState
-import io.github.taosama.collie.widget.MailboxWidgetReceiver
-import io.github.taosama.collie.widget.WidgetConfig
-import io.github.taosama.collie.widget.WidgetConfigActivity
-import io.github.taosama.collie.widget.WidgetConfigStore
-import io.github.taosama.collie.widget.WidgetSize
-import java.io.IOException
+import io.github.taosama.collie.sync.SyncStatus
+import kotlin.math.abs
+
+private const val DIAGNOSTICS_SECTION_INDEX = 4
 
 @Composable
 internal fun CompanionSettings(
     runtime: CompanionRuntime,
     state: CompanionState,
     permissions: NotificationPermissionStatus,
+    readiness: PhoneReadiness?,
     openIntent: (Intent) -> Unit,
     showMessage: (Int) -> Unit,
     onPermissionChange: () -> Unit,
+    onBack: () -> Unit,
+    showDiagnostics: Boolean = false,
 ) {
     val context = LocalContext.current
     val notifications = runtime.notifications
     val notificationSettings by notifications.settings.collectAsStateWithLifecycle()
-    val widgetManager = remember(context) { AppWidgetManager.getInstance(context) }
-    val widgetConfigs = remember(context) { WidgetConfigStore(context) }
-    val widgetComponent = remember(context) { ComponentName(context, MailboxWidgetReceiver::class.java) }
-    var systemRevision by remember { mutableIntStateOf(0) }
-    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        onPermissionChange()
-        runtime.refreshSurfaces()
-    }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
-        systemRevision++
-        runtime.refreshSurfaces()
-    }
-    val activeLongTasks = state.dashboard.tasks.filter { it.long && it.status == "work" }
-    val widgetInstances = remember(widgetManager, widgetComponent, systemRevision) {
-        widgetManager.getAppWidgetIds(widgetComponent).sorted().map { id ->
-            id to WidgetSize.current(context, id).label
+    val openSystemPage: (PhoneSettingsPage) -> Unit = { page ->
+        if (!openPhoneSettings(context, page, readiness?.rom ?: PhoneRom.ANDROID)) {
+            showMessage(R.string.companion_no_activity)
         }
     }
-
-    var showUnpair by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(showDiagnostics) {
+        if (showDiagnostics) listState.scrollToItem(DIAGNOSTICS_SECTION_INDEX)
+    }
+    var showUnpair by rememberSaveable { mutableStateOf(false) }
     if (showUnpair) UnpairDialog(runtime::unpair) { showUnpair = false }
 
-    val colors = MaterialTheme.colorScheme
-    LazyColumn(
-        Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 20.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-    ) {
-        item("title") {
-            Text(
-                stringResource(R.string.companion_settings),
-                Modifier.semantics { heading() },
-                style = MaterialTheme.typography.headlineMedium,
-            )
-        }
-        item("connection") {
-            SettingsSection(R.string.companion_settings_connection) {
-                Column(
-                    Modifier.padding(horizontal = 14.dp).padding(top = 12.dp, bottom = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    ConnectionBadge(state.status)
-                    Text(
-                        state.origin.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                    )
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        SettingsDetail(syncTime(state.lastSyncAt), modifier = Modifier.weight(1f))
-                        OutlinedButton(
-                            onClick = { showUnpair = true },
-                            enabled = !state.busy,
-                            shape = CompanionControlShape,
-                            border = BorderStroke(
-                                1.dp,
-                                if (state.busy) colors.outlineVariant else colors.error.copy(alpha = 0.4f),
-                            ),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
-                        ) {
-                            Text(stringResource(R.string.companion_unpair))
-                        }
-                    }
-                }
-            }
-        }
-        item("notifications") {
-            SettingsSection(R.string.companion_notifications) {
-                SettingsText(
-                    stringResource(R.string.companion_notification_permission),
-                    stringResource(
-                        if (permissions.notificationsEnabled) R.string.companion_notification_granted
-                        else R.string.companion_notification_denied,
-                    ),
-                    Modifier.padding(horizontal = 14.dp).padding(top = 12.dp, bottom = 4.dp),
-                )
-                if (!permissions.notificationsEnabled) {
-                    SettingsAction(R.string.companion_allow_notification) {
-                        permissionRequest.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                }
-                SettingsAction(R.string.companion_notification_settings) {
-                    openIntent(notifications.appNotificationSettingsIntent())
-                }
-                CompanionDivider()
-                SettingsAction(
-                    R.string.companion_promotion_settings,
-                    detail = stringResource(
-                        if (permissions.promotionAllowed) R.string.companion_promotion_allowed
-                        else R.string.companion_promotion_disabled,
-                    ),
-                ) {
-                    openIntent(notifications.promotedSettingsIntent())
-                }
-                CompanionDivider()
-                SettingsSwitch(
-                    title = stringResource(R.string.companion_live_switch),
-                    detail = stringResource(R.string.companion_live_summary),
-                    checked = notificationSettings.liveEnabled,
-                    onValue = notifications::setLiveEnabled,
-                    notice = if (!permissions.liveChannelVisible) {
-                        stringResource(R.string.companion_live_channel_disabled)
-                    } else null,
-                )
-                CompanionDivider()
-                SettingsSwitch(
-                    title = stringResource(R.string.companion_reminders_switch),
-                    detail = stringResource(R.string.companion_reminders_summary),
-                    checked = notificationSettings.remindersEnabled,
-                    onValue = notifications::setRemindersEnabled,
-                    notice = if (!permissions.ordinaryChannelVisible) {
-                        stringResource(R.string.companion_reminder_channel_disabled)
-                    } else null,
+    Column(Modifier.fillMaxWidth()) {
+        SettingsTopBar(onBack)
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f),
+            state = listState,
+            contentPadding = PaddingValues(horizontal = PagePadding, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item("notifications") {
+                NotificationSection(
+                    permissions = permissions,
+                    notifications = notifications,
+                    liveEnabled = notificationSettings.liveEnabled,
+                    openIntent = openIntent,
+                    openSystemNotifications = { openSystemPage(PhoneSettingsPage.NOTIFICATIONS) },
+                    onPermissionChange = {
+                        onPermissionChange()
+                        runtime.refreshSurfaces()
+                    },
                 )
             }
-        }
-        item("followed-header") {
-            SettingsSection(R.string.companion_followed) {
-                Column(
-                    Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SettingsDetail(stringResource(R.string.companion_followed_help))
-                    if (state.dashboard.leaders.isEmpty() && activeLongTasks.isEmpty()) {
-                        SettingsDetail(stringResource(R.string.companion_followed_empty))
-                    }
-                }
+            item("reminders") {
+                ReminderSection(notificationSettings.remindersEnabled, notifications::setRemindersEnabled)
             }
-        }
-        items(state.dashboard.leaders, key = { "leader:${it.id}" }) { leader ->
-            CompanionCard {
-                SettingsSwitch(
-                    title = leader.title,
-                    detail = leader.machineName,
-                    checked = leader.id in notificationSettings.followedIds,
-                    onValue = { notifications.setFollowed(leader.id, it) },
-                )
+            item("widgets") { SettingsWidgets(openIntent, showMessage) }
+            item("connection") {
+                PairingInformation(state, onUnpair = { showUnpair = true })
             }
-        }
-        items(activeLongTasks, key = { "follow-task:${it.path}" }) { task ->
-            CompanionCard {
-                SettingsSwitch(
-                    title = task.title,
-                    detail = stringResource(R.string.companion_long_task),
-                    checked = task.path in notificationSettings.followedIds,
-                    onValue = { notifications.setFollowed(task.path, it) },
-                )
-            }
-        }
-        item("widgets-header") {
-            SettingsSection(R.string.companion_widgets) {
-                if (widgetInstances.isEmpty()) {
-                    SettingsDetail(
-                        stringResource(R.string.companion_widgets_empty),
-                        Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    )
-                }
-                if (widgetManager.isRequestPinAppWidgetSupported) {
-                    SettingsAction(R.string.companion_widget_add) {
-                        try {
-                            if (!widgetManager.requestPinAppWidget(widgetComponent, null, null)) {
-                                showMessage(R.string.companion_widget_add_failed)
-                            }
-                        } catch (failure: IllegalStateException) {
-                            Log.i("Collie", "Widget pin request unavailable", failure)
-                            showMessage(R.string.companion_widget_add_failed)
-                        }
-                    }
-                }
-            }
-        }
-        items(widgetInstances, key = { "widget:${it.first}" }) { (id, size) ->
-            val configuration by produceState<WidgetConfig?>(null, id, systemRevision) {
-                try {
-                    value = widgetConfigs.read(id)
-                } catch (failure: IOException) {
-                    Log.w("Collie", "Could not read the widget configuration", failure)
-                }
-            }
-            CompanionCard {
-                Row(
-                    Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    val configurationText = configuration?.let { "${it.filter.type.label} · ${it.density.label}" }
-                    SettingsText(
-                        stringResource(R.string.companion_widget_instance, id),
-                        listOfNotNull(size, configurationText).joinToString(" · "),
-                        Modifier.weight(1f).padding(vertical = 12.dp),
-                    )
-                    TextButton(
-                        onClick = { openIntent(WidgetConfigActivity.intent(context, id)) },
-                        colors = ButtonDefaults.textButtonColors(contentColor = colors.secondary),
-                    ) {
-                        Text(stringResource(R.string.companion_widget_configure))
-                    }
-                }
-            }
-        }
-        item("background") {
-            SettingsSection(R.string.companion_background) {
-                SettingsAction(
-                    R.string.companion_background_open,
-                    detail = stringResource(R.string.companion_background_help),
-                ) {
-                    openIntent(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
-                }
-            }
+            item("diagnostics") { SettingsDiagnostics(readiness, showDiagnostics, openSystemPage) }
         }
     }
 }
 
 @Composable
-private fun SettingsSection(@StringRes title: Int, content: @Composable () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+private fun SettingsTopBar(onBack: () -> Unit) {
+    val backLabel = stringResource(R.string.companion_settings_back)
+    val iconColor = collieColors.fg2
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 53.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.size(48.dp).semantics { contentDescription = backLabel },
+        ) {
+            Canvas(Modifier.size(18.dp)) {
+                val tip = Offset(size.width * (if (rtl) 0.82f else 0.18f), center.y)
+                val shaftEnd = Offset(size.width - tip.x, center.y)
+                val arm = (shaftEnd.x - tip.x) / 2f
+                val stroke = 1.6.dp.toPx()
+                drawLine(iconColor, tip, shaftEnd, stroke, StrokeCap.Round)
+                drawLine(iconColor, tip, Offset(tip.x + arm, tip.y - abs(arm)), stroke, StrokeCap.Round)
+                drawLine(iconColor, tip, Offset(tip.x + arm, tip.y + abs(arm)), stroke, StrokeCap.Round)
+            }
+        }
         Text(
-            stringResource(title),
+            stringResource(R.string.companion_settings),
             Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleMedium,
         )
-        CompanionCard { Column { content() } }
     }
+    CompanionDivider()
 }
 
 @Composable
-private fun SettingsAction(
-    @StringRes title: Int,
-    detail: String = "",
-    onClick: () -> Unit,
+private fun NotificationSection(
+    permissions: NotificationPermissionStatus,
+    notifications: LiveNotifications,
+    liveEnabled: Boolean,
+    openIntent: (Intent) -> Unit,
+    openSystemNotifications: () -> Unit,
+    onPermissionChange: () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        SettingsText(
-            stringResource(title),
-            detail,
-            modifier = Modifier.weight(1f),
-            titleColor = MaterialTheme.colorScheme.secondary,
-        )
-        DisclosureChevron()
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val colors = collieColors
+    val permission = Manifest.permission.POST_NOTIFICATIONS
+    var requestedPermission by rememberSaveable { mutableStateOf(false) }
+    val permissionRequest = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        onPermissionChange()
     }
-}
-
-@Composable
-private fun SettingsSwitch(
-    title: String,
-    detail: String,
-    checked: Boolean,
-    onValue: (Boolean) -> Unit,
-    notice: String? = null,
-) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(checked, role = Role.Switch, onValueChange = onValue)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            SettingsText(title, detail)
-            notice?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = companionAttentionColor())
+    SettingsSection(R.string.companion_notifications) {
+        Row(
+            Modifier.fillMaxWidth().padding(end = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clickable(role = Role.Button, onClick = openSystemNotifications)
+                    .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.companion_notification_permission),
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                SettingsPill(
+                    stringResource(
+                        if (permissions.notificationsEnabled) R.string.companion_settings_on
+                        else R.string.companion_settings_off,
+                    ),
+                    if (permissions.notificationsEnabled) colors.ok else colors.attn,
+                )
+                DisclosureChevron()
+            }
+            if (!permissions.notificationsEnabled) {
+                CompanionButton(
+                    text = stringResource(R.string.companion_allow_notification),
+                    onClick = {
+                        val alreadyGranted =
+                            ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+                        val cannotAskAgain = requestedPermission && activity != null &&
+                            !ActivityCompat.shouldShowRequestPermissionRationale(activity, permission)
+                        if (alreadyGranted || cannotAskAgain) {
+                            openSystemNotifications()
+                        } else {
+                            requestedPermission = true
+                            permissionRequest.launch(permission)
+                        }
+                    },
+                    primary = true,
+                )
             }
         }
-        val trackColor = if (checked) colors.primary else colors.surfaceContainerHighest
-        val strokeColor = if (checked) colors.primary else colors.outline
-        Box(
-            Modifier.size(width = 34.dp, height = 20.dp).background(trackColor, CircleShape)
-                .border(1.dp, strokeColor, CircleShape).padding(3.dp),
-            contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart,
+        CompanionDivider()
+        SettingsActionRow(
+            title = stringResource(R.string.companion_promotion_settings),
+            detail = stringResource(
+                if (permissions.promotionAllowed) R.string.companion_promotion_allowed
+                else R.string.companion_promotion_disabled,
+            ),
+        ) { openIntent(notifications.promotedSettingsIntent()) }
+        CompanionDivider()
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(14.dp).background(if (checked) colors.onPrimary else colors.outline, CircleShape))
+            SettingsText(
+                stringResource(R.string.companion_live_switch),
+                stringResource(R.string.companion_live_summary),
+                Modifier.weight(1f).padding(vertical = 6.dp),
+            )
+            val toggleLabel = stringResource(R.string.companion_live_switch)
+            CompanionSwitch(
+                liveEnabled,
+                notifications::setLiveEnabled,
+                Modifier.semantics { contentDescription = toggleLabel },
+            )
         }
     }
 }
 
 @Composable
-private fun SettingsText(
-    title: String,
-    detail: String,
-    modifier: Modifier = Modifier,
-    titleColor: Color = MaterialTheme.colorScheme.onSurface,
-) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, style = MaterialTheme.typography.titleSmall, color = titleColor)
-        if (detail.isNotBlank()) SettingsDetail(detail)
+private fun ReminderSection(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    SettingsSection(R.string.companion_reminder_mode) {
+        Column(Modifier.selectableGroup()) {
+            ReminderOption(
+                selected = !enabled,
+                title = stringResource(R.string.companion_reminder_web),
+                detail = stringResource(R.string.companion_reminder_web_help),
+                onSelect = { onChange(false) },
+            )
+            CompanionDivider()
+            ReminderOption(
+                selected = enabled,
+                title = stringResource(R.string.companion_reminder_local),
+                detail = stringResource(R.string.companion_reminder_local_help),
+                onSelect = { onChange(true) },
+            )
+        }
     }
 }
 
 @Composable
-private fun SettingsDetail(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+private fun ReminderOption(selected: Boolean, title: String, detail: String, onSelect: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .selectable(selected = selected, onClick = onSelect, role = Role.RadioButton)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        RadioButton(
+            selected = selected,
+            onClick = null,
+            modifier = Modifier.size(17.dp),
+            colors = RadioButtonDefaults.colors(
+                selectedColor = collieColors.accent,
+                unselectedColor = collieColors.fg4,
+            ),
+        )
+        SettingsText(title, detail, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun PairingInformation(state: CompanionState, onUnpair: () -> Unit) {
+    val now = rememberHomeClock()
+    val colors = collieColors
+    val (label, tone) = when {
+        state.busy || state.status == SyncStatus.CONNECTING -> R.string.companion_settings_syncing to colors.info
+        state.status == SyncStatus.SYNCED -> R.string.companion_settings_connected to colors.ok
+        else -> R.string.companion_offline to colors.attn
+    }
+    CompanionCard {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.companion_settings_connection),
+                        Modifier.semantics { heading() },
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    SettingsPill(stringResource(label), tone)
+                }
+                Text(
+                    state.origin.orEmpty(),
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                )
+                SettingsDetail(
+                    state.lastSyncAt?.let { stringResource(R.string.companion_sync_time, relativeTime(it, now)) }
+                        ?: stringResource(R.string.companion_sync_none),
+                )
+            }
+            CompanionButton(
+                text = stringResource(R.string.companion_unpair),
+                onClick = onUnpair,
+                enabled = !state.busy,
+                destructive = true,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun SettingsPill(label: String, tone: Color) {
+    Row(
+        Modifier.background(tone.copy(alpha = 0.11f), CircleShape).padding(horizontal = 7.dp, vertical = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(5.dp).background(tone, CircleShape))
+        Text(label, color = tone, style = MaterialTheme.typography.labelSmall)
+    }
 }

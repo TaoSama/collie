@@ -8,6 +8,7 @@ import androidx.activity.ComponentActivity
 import androidx.core.net.toUri
 import androidx.lifecycle.lifecycleScope
 import io.github.taosama.collie.CollieApplication
+import io.github.taosama.collie.R
 import kotlinx.coroutines.launch
 
 class RouteActivity : ComponentActivity() {
@@ -24,11 +25,11 @@ class RouteActivity : ComponentActivity() {
                     startActivity(Intent(Intent.ACTION_VIEW, (state.origin + "/" + route).toUri())
                         .addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (_: ActivityNotFoundException) {
-                    Toast.makeText(this@RouteActivity, "请安装浏览器以打开 Collie", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@RouteActivity, R.string.route_browser_missing, Toast.LENGTH_LONG).show()
                 }
             } else {
                 if (route != null && scope != null) {
-                    Toast.makeText(this@RouteActivity, "入口已过期，请重新打开 Collie", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@RouteActivity, R.string.route_expired, Toast.LENGTH_SHORT).show()
                 }
                 startActivity(Intent(this@RouteActivity, MainActivity::class.java))
             }

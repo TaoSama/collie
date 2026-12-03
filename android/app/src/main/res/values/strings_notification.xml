@@ -1,7 +1,34 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="notification_live_channel">Collie 实况</string>
-    <string name="notification_live_description">正在处理的待答事项和长任务</string>
+    <string name="notification_brand">Collie</string>
+    <string name="notification_live_channel">Collie 实时动态</string>
+    <string name="notification_live_description">自动展示待你确认、会话确认和正在运行的任务</string>
     <string name="notification_reminder_channel">Collie 待答提醒</string>
     <string name="notification_reminder_description">需要查看或确认的独立通知</string>
+    <string name="notification_short_attention">%1$d待确认</string>
+    <string name="notification_short_many_attention">99+待确认</string>
+    <string name="notification_short_session">会话确认</string>
+    <string name="notification_short_fraction">%1$d/%2$d</string>
+    <string name="notification_short_percent">%1$d%%</string>
+    <string name="notification_short_long">长任务</string>
+    <string name="notification_short_running">运行中</string>
+    <string name="notification_short_running_count">运行·%1$d</string>
+    <string name="notification_short_many_running">运行·99+</string>
+    <string name="notification_short_stale">待同步</string>
+    <string name="notification_public_attention">%1$d 项待确认</string>
+    <string name="notification_public_session">有会话待确认</string>
+    <string name="notification_public_running">有任务正在运行</string>
+    <string name="notification_stale_short_description">活动待同步</string>
+    <string name="notification_stale_title">Collie 活动待同步</string>
+    <string name="notification_stale_description">打开 Collie 查看最新状态</string>
+    <string name="notification_look">待你查看</string>
+    <string name="notification_workflow">工作流</string>
+    <string name="notification_running">正在运行</string>
+    <string name="notification_launching">任务正在启动</string>
+    <string name="notification_session_starting">等待会话就绪</string>
+    <string name="notification_session_verifying">正在核对启动状态</string>
+    <string name="notification_session_uncertain">待核实任务状态</string>
+    <string name="notification_child_progress">子会话 %1$d / %2$d</string>
+    <string name="notification_workflow_progress">工作流 %1$d / %2$d 项</string>
+    <string name="notification_workflow_progress_failed">工作流 %1$d / %2$d 项 · %3$d 项失败</string>
 </resources>
