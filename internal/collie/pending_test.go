@@ -81,7 +81,7 @@ func TestPendingScopeAndExplicitResolution(t *testing.T) {
 		t.Fatalf("non-option or non-main pending = %v, want empty", got)
 	}
 
-	// Rule ① / ②: tapping an option button or quoting (re == e.ID) resolves it,
+	// Tapping an option or quoting with an exact match resolves it,
 	// even if another Collie message arrived in between.
 	e1, _ := sp.Reply(mainThread, "发布说明写好了，要直接开 PR 吗？", "", []string{"直接开 PR", "先不用"})
 	sp.Reply(mainThread, "顺便报个进度：分页测试跑完一半了。", "", nil)
@@ -137,8 +137,20 @@ func TestPendingScopeAndExplicitResolution(t *testing.T) {
 	if rec := call("POST", "/api/super/say", map[string]any{"text": "依赖下周再升", "re": eA.ID}); rec.Code != 200 {
 		t.Fatalf("say quoting task A = %d", rec.Code)
 	}
+	if got := pendingIDs(t, call); !slices.Equal(got, []string{eA.ID, e4.ID}) {
+		t.Fatalf("follow-up should leave both options pending, got %v", got)
+	}
+	if d := decisionOf(t, sp, "id="+eA.ID); d.Status != decisionOpen || d.Answer != nil {
+		t.Fatalf("follow-up settled decision: %+v", d)
+	}
+	if rec := call("POST", "/api/super/say", map[string]any{"text": "  先等等  ", "re": eA.ID}); rec.Code != 200 {
+		t.Fatalf("say matching task A = %d: %s", rec.Code, rec.Body)
+	}
 	if got := pendingIDs(t, call); !slices.Equal(got, []string{e4.ID}) {
-		t.Fatalf("quoting task A should leave only %s, got %v", e4.ID, got)
+		t.Fatalf("matching reply should leave only %s, got %v", e4.ID, got)
+	}
+	if d := decisionOf(t, sp, "id="+eA.ID); d.Status != decisionDone || d.Answer == nil || d.Answer.Choice != "先等等" {
+		t.Fatalf("expected the matching reply as the answer: %+v", d)
 	}
 
 	// Dismissing e4 via POST /api/super/dismiss resolves it and is idempotent.

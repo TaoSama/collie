@@ -178,6 +178,17 @@ func TestDecisionSettledBeforeSendingIsDropped(t *testing.T) {
 	}
 }
 
+func TestNotificationOptionKeepsCanonicalLabel(t *testing.T) {
+	sp, _, _, _ := decisionTestSuper(t)
+	e, _ := sp.Reply(mainThread, "要继续吗？", "", []string{"Continue"})
+	if code, out := decide(t, sp, map[string]any{"id": e.ID, "choice": "continue"}); code != 200 || out["picked"] != "Continue" {
+		t.Fatalf("decide: %d %v", code, out)
+	}
+	if d := decisionOf(t, sp, "id="+e.ID); d.Status != decisionDone || d.Answer == nil || d.Answer.Choice != "Continue" {
+		t.Fatalf("notification choice did not settle decision: %+v", d)
+	}
+}
+
 func TestEntryDecisions(t *testing.T) {
 	sp, _, _, got := decisionTestSuper(t)
 	qe, _ := sp.Reply(mainThread, "README 里的授权怎么写？", "", []string{"授权一并配置", "由其他 worker 配置"})

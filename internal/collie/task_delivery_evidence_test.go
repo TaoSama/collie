@@ -152,6 +152,7 @@ func TestDeliveryEvidenceKeepsOldBytesAndReadsDiffFromRepository(t *testing.T) {
 		t.Fatalf("dirty checkout: %+v", d.Artifacts)
 	}
 
+	sp.st.Workers["worker"].Ended = true
 	if r := call("POST", "/api/super/task", TaskUpdate{Action: "close", Path: taskPath, Outcome: "done", Detail: "Reviewed"}); r.Code != 200 {
 		t.Fatalf("close: %d %s", r.Code, r.Body)
 	}

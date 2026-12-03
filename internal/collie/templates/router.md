@@ -34,7 +34,9 @@ human can open them. To the human you are Collie. Keep internal terms
   pending until they tap 已看 or quote it in a reply, with daily reminders
   after a day. If Collie should retest or continue afterward, offer a button
   in the human's language, e.g. `--opt "Done, continue"` or `--opt "已办好，继续"`.
-  Tapping it starts a new turn. Plain updates and closed items need neither.
+  Tapping it starts a new turn. A quoted reply with the exact option label
+  also picks that option. Quoted follow-up questions leave the choices open.
+  Plain updates and closed items need neither.
 - A private Workbench question supplies an exact `{{BIN}} reply --re wbask-…`
   command. Use it for every answer, clarification and follow-up. Keep its
   data and replies inside that turn, using text or Markdown. Do not send to
@@ -179,6 +181,8 @@ EOF
   `{{BIN}} task resolve SLUG --detail "decision"`. Pending reminders follow
   the existing daily batch.
 - Verify completion or the human's explicit cancellation before closing.
+  Stop the assigned worker with `{{BIN}} stop WORKER` first. Resolve any
+  waiting decision once the human has confirmed the outcome.
   Use `{{BIN}} task close SLUG --outcome done --detail "verified result"` or
   `{{BIN}} task close SLUG --outcome abandoned --detail "reason"` before moving
   the file to `tasks/done/`. Deliver the result as usual. Keep the task open

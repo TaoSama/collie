@@ -60,6 +60,7 @@ func TestTaskProjectsWithOlderNodeNeverInvokeDelivery(t *testing.T) {
 			t.Fatalf("panel after old node response: %d %s", response.Code, response.Body)
 		}
 	}
+	sp.st.Workers["builder"].Ended = true
 	response := call("POST", "/api/super/task", TaskUpdate{
 		Path: followupTestPath, Action: "close", Detail: "verified", Outcome: taskOutcomeDone,
 	})
@@ -98,6 +99,7 @@ func TestTaskProjectCloseCollectsArchivedWorkerEvidence(t *testing.T) {
 	changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: "builder"})
 	sp.st.Workers["builder"].Session, sp.st.Workers["builder"].FirstSession = "test-session", "test-session"
 	writeTaskProjectFixture(t, sp, taskArchivePath(followupTestPath), "# Already archived\n")
+	sp.st.Workers["builder"].Ended = true
 	response := call("POST", "/api/super/task", TaskUpdate{
 		Path: followupTestPath, Action: "close", Detail: "verified", Outcome: taskOutcomeDone,
 	})

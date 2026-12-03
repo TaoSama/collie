@@ -31,6 +31,7 @@ collieApp.register(function* (shared) {
     get loadSuperReadAnchor() { return loadSuperReadAnchor; },
     get openSuperRead() { return openSuperRead; },
     get activePending() { return activePending; },
+    get answersPending() { return answersPending; },
     get clientPinSummary() { return clientPinSummary; },
     get activePinned() { return activePinned; },
     get togglePin() { return togglePin; },
@@ -243,8 +244,12 @@ collieApp.register(function* (shared) {
     updateSuperJump();
   }
 
-  function optimisticallyResolved({ id }) {
-    return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && m.re?.entry === id);
+  function answersPending(message, id, options) {
+    return message.role === "user" && !message.removed && message.re?.entry === id &&
+      (!options?.length || options.includes(message.text.trim()));
+  }
+  function optimisticallyResolved({ id, options }) {
+    return dismissedLocal.has(id) || pendingSays.some((m) => m.pending && answersPending(m, id, options));
   }
   function activePending() {
     return (shared.sup.pending || []).filter((p) => p?.id && !optimisticallyResolved(p));
