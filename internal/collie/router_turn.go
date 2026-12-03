@@ -156,6 +156,31 @@ func (sp *Super) deliveredRouterProgressLocked(list []*Trigger) *routerProgress 
 	return &progress
 }
 
+func (sp *Super) lateRouterProgressLocked(t *Trigger) *routerProgress {
+	r := t.Receipt
+	if r.Target != routerName || t.Source == wbAskSource || sp.routerLaunching || sp.routerRestarting ||
+		machineOf(r.PaneID) != sp.routerOnLocked() || sp.s.herdr.listedPaneOfName(sp.routerAgentLocked()) != r.PaneID {
+		return nil
+	}
+
+	next := routerTurn{Pane: r.PaneID, StartedAt: *r.Started, LastAt: *r.Started}
+	if turn := sp.routerTurn; turn != nil {
+		if turn.Pane != r.PaneID || slices.Contains(turn.Triggers, t.ID) {
+			return nil
+		}
+		next = *turn
+		if r.Started.Before(next.StartedAt) {
+			next.StartedAt = *r.Started
+		}
+		if r.Started.After(next.LastAt) {
+			next.LastAt = *r.Started
+		}
+	}
+	next.Triggers = append(slices.Clone(next.Triggers), t.ID)
+	next.RedactError = next.RedactError || privateRouterEvent(t)
+	return &routerProgress{turn: &next}
+}
+
 func privateRouterEvent(t *Trigger) bool {
 	return isLarkSource(t.Source) || t.LarkRequestTrigger != "" || strings.HasPrefix(t.Thread, extThreadPrefix) || strings.HasPrefix(t.Thread, draftThreadPrefix)
 }

@@ -376,17 +376,18 @@ func (h *Herdr) hasName(name string) bool {
 	return ok
 }
 
-func (h *Herdr) paneOfName(ctx context.Context, name string) string {
-	h.mu.RLock()
-	p, ok := h.names[name]
-	h.mu.RUnlock()
-	if ok {
-		return p
-	}
-	h.Agents(ctx) // refreshes the name index
+func (h *Herdr) listedPaneOfName(name string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.names[name]
+}
+
+func (h *Herdr) paneOfName(ctx context.Context, name string) string {
+	if pane := h.listedPaneOfName(name); pane != "" {
+		return pane
+	}
+	h.Agents(ctx) // refreshes the name index
+	return h.listedPaneOfName(name)
 }
 
 func machineOf(id string) string { _, m := split(id); return m }

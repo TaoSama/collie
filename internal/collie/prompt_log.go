@@ -14,6 +14,7 @@ import (
 
 // An agent logs what it was sent the moment it takes it: Claude writes the
 // user line, or a queue-operation line while busy; Codex its rollout.
+// Antigravity writes USER_INPUT when it starts processing the message.
 
 const (
 	promptLogMax  = 8 << 20 // the most of a log one look reads
@@ -40,8 +41,16 @@ func (s *Server) promptLogPath(ctx context.Context, pane string) string {
 	}
 	// Session metadata is enough. The fleet call also reads the terminal to fix dialog status.
 	raw, err := s.herdr.local.conn.call(ctx, "agent.get", map[string]any{"target": pane})
-	if err != nil || json.Unmarshal(raw, &info) != nil || deref(info.Agent.Agent) == "agy" {
-		return "" // agy's log isn't the JSON it was sent
+	if err != nil || json.Unmarshal(raw, &info) != nil {
+		return ""
+	}
+	if externalKinds[deref(info.Agent.Agent)] == "agy" {
+		var kind, value string
+		if session := info.Agent.Session; session != nil {
+			kind, value = session.Kind, session.Value
+		}
+		path, _ := s.agyPaneSession(ctx, pane, deref(info.Agent.Cwd), kind, value)
+		return transcriptPath(path, "agy")
 	}
 	tr := s.transcriptFor("logged:"+pane, pane, info.Agent, map[string]*transcript{})
 	if tr == nil {
@@ -168,6 +177,12 @@ func eventLogText(line []byte) string {
 	}
 	var content json.RawMessage
 	switch {
+	case row.Type == "USER_INPUT":
+		text := textOf(row.Content)
+		if request := agyRequestRe.FindStringSubmatch(text); request != nil {
+			return request[1]
+		}
+		return text
 	case row.Type == "queue-operation" && row.Operation == "enqueue":
 		content = row.Content
 	case row.Type == "user":

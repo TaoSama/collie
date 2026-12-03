@@ -310,12 +310,9 @@ func (sp *Super) tick(parent context.Context) {
 		if target == routerName && a.Status == "blocked" {
 			sp.trustOwnDir(ctx, a.Pane)
 		}
-		// Nothing is typed over a dialog or into an agent that is still
-		// starting. Otherwise a message goes in mid-turn: Claude, Codex and agy
-		// queue typed input and pick it up between steps, so corrections and
-		// questions arrive now rather than after the current step. Collie's
-		// other events (reports, timers) batch up while it works; the human's
-		// own messages don't wait.
+		// Never type over a dialog or into an agent that's still starting.
+		// Claude and Codex can take a human's next message mid-turn. The agy
+		// Router takes its next batch after the current turn.
 		if a.stillStarting() || a.Kind == "" || a.Status == compacting || a.Status == "blocked" || (!a.Ready && a.Status == "unknown") {
 			continue
 		}
@@ -324,6 +321,9 @@ func (sp *Super) tick(parent context.Context) {
 				continue // a dedicated Feishu agent finishes its turn before the next request
 			}
 			if target == routerName {
+				if externalKinds[a.Kind] == "agy" {
+					continue
+				}
 				sp.mu.Lock()
 				private := sp.privateAskPane == a.Pane
 				sp.mu.Unlock()

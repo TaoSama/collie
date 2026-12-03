@@ -23,7 +23,11 @@ func (sp *Super) currentReceiptLocked(t *Trigger) bool {
 
 func (sp *Super) confirmReceiptLocked(t *Trigger, now time.Time) {
 	late := t.Receipt.State == "unknown"
-	if sp.updateDeliveryLocked([]*Trigger{t}, nil, func(next *Trigger) {
+	var progress *routerProgress
+	if late {
+		progress = sp.lateRouterProgressLocked(t)
+	}
+	if sp.updateDeliveryStateLocked([]*Trigger{t}, nil, nil, progress, func(next *Trigger) {
 		r := *next.Receipt
 		r.Confirmed = &now
 		if late {
@@ -182,6 +186,7 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 }
 
 type receiptEvidence struct {
+	screen string
 	found  map[string]bool
 	mark   promptEventCursor
 	legacy bool
@@ -199,7 +204,7 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 		}
 	}
 	if !logAllowed || len(missing) == 0 {
-		return receiptEvidence{found: found}
+		return receiptEvidence{screen: text, found: found}
 	}
 
 	// All requested IDs must have covered the prefix before the shared mark.
@@ -218,7 +223,7 @@ func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids
 	for _, id := range result.Found {
 		found[id] = true
 	}
-	return receiptEvidence{found, result.Cursor, result.Found == nil}
+	return receiptEvidence{text, found, result.Cursor, result.Found == nil}
 }
 
 func receiptProbe(id string) string { return "#" + id + " · " }
@@ -329,15 +334,26 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 	}
 	sp.mu.Unlock()
 
-	settle := func(target string, items []item, found bool) {
+	settle := func(target string, items []item, found, waiting bool) {
 		readBack := items[0].readBack
 		evidence := deliveryReceipt{Submitted: readBack.Submitted}
 		var reason string
-		if found {
+		until := readBack.Until
+		switch {
+		case found:
 			evidence.Confirmed = receiptTime()
-		} else if ctx.Err() == nil && (!now.Before(readBack.Until) || !time.Now().Before(readBack.Until)) {
+		case ctx.Err() != nil:
+			return
+		case waiting && readBack.Submitted != nil:
+			// A zero deadline records that an acknowledged submission is
+			// waiting for the current turn, even across a Hub restart.
+			until = time.Time{}
+		case until.IsZero():
+			until = now.Add(receiptReadBackWait)
+		case !now.Before(until) || !time.Now().Before(until):
 			reason = readBack.Reason
-		} else {
+		}
+		if evidence.Confirmed == nil && reason == "" && until.Equal(readBack.Until) {
 			return
 		}
 		sp.mu.Lock()
@@ -348,7 +364,17 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 				list = append(list, c.trigger)
 			}
 		}
-		sp.finishDeliveryLocked(target, list, false, reason, evidence)
+		if until.Equal(readBack.Until) {
+			sp.finishDeliveryLocked(target, list, false, reason, evidence)
+		} else if len(list) != 0 {
+			next := *readBack
+			next.Until = until
+			sp.updateDeliveryLocked(list, nil, func(t *Trigger) {
+				attempt := t.Deliveries[target]
+				attempt.ReadBack = &next
+				t.Deliveries[target] = attempt
+			})
+		}
 	}
 
 	var checks sync.WaitGroup
@@ -372,15 +398,27 @@ func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, li
 			}
 			for key, items := range batches {
 				id := items[0].trigger.ID
-				if live[key.target].Pane != pane {
-					settle(key.target, items, false)
-				} else if evidence.legacy && !evidence.found[id] {
+				a := live[key.target]
+				if a.Pane != pane {
+					settle(key.target, items, false, false)
+					continue
+				}
+				readBack := items[0].readBack
+				waiting := a.Status == "working" ||
+					readBack.Until.IsZero() && a.Status != "idle" && a.Status != "done"
+				if waiting && readBack.Submitted != nil && !evidence.found[id] {
+					look := screenPrompt(evidence.screen, receiptProbe(id), kind)
+					// A collapsed paste has no event ID. Use it only when the
+					// synchronous read already saw this payload in the box.
+					waiting = !look.probeTyped && (look.typed == 0 || readBack.Reason != promptTyped.why())
+				}
+				if evidence.legacy && !evidence.found[id] {
 					// Older nodes still look up each payload independently.
 					checks.Go(func() {
-						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence))
+						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence), waiting)
 					})
 				} else {
-					settle(key.target, items, evidence.found[id])
+					settle(key.target, items, evidence.found[id], waiting)
 				}
 			}
 		})

@@ -69,14 +69,22 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 	ctx, cancel := context.WithTimeout(ctx, promptConfirmWait)
 	defer cancel()
 	v := promptUnknown
+	var nextLog time.Time
 	if !mark.ok {
 		mark.size = -promptLogTail
+		nextLog = time.Now().Add(promptMissingLogPoll)
 	}
 	nextEnter := time.Now().Add(promptConfirmWait / 2)
 	for enters := 0; sleepCtx(ctx, promptPoll) == nil; {
-		if h.logged != nil && h.inLog(ctx, pane, "\n"+probe, &mark) {
-			r.Confirmed = receiptTime()
-			return nil
+		if h.logged != nil && !time.Now().Before(nextLog) {
+			found, ok := h.inLog(ctx, pane, "\n"+probe, &mark)
+			if found {
+				r.Confirmed = receiptTime()
+				return nil
+			}
+			if !ok {
+				nextLog = time.Now().Add(promptMissingLogPoll)
+			}
 		}
 		now, _, ok := h.lookPrompt(ctx, pane, probe)
 		if !ok {
@@ -110,10 +118,11 @@ var promptConfirmWait = 4 * time.Second
 const promptLogWait = 2 * time.Second
 
 const (
-	promptTries      = 3 // reads back; between them another Enter, or one resend
-	promptPoll       = 300 * time.Millisecond
-	promptReadLines  = 120
-	promptProbeRunes = 16
+	promptTries          = 3 // reads back; between them another Enter, or one resend
+	promptPoll           = 300 * time.Millisecond
+	promptMissingLogPoll = 1500 * time.Millisecond
+	promptReadLines      = 120
+	promptProbeRunes     = 16
 )
 
 // promptVerdict is what a pane shows of a message sent to it.
@@ -139,11 +148,12 @@ func (v promptVerdict) why() string {
 // promptLook is one read of an agent: its state and how often the message's
 // first words show on its screen outside the input box.
 type promptLook struct {
-	kind   string
-	status string
-	seq    uint64
-	seen   int // probe occurrences above the input box
-	typed  int // probe and collapsed paste occurrences in the input box
+	kind       string
+	status     string
+	seq        uint64
+	seen       int  // probe occurrences above the input box
+	typed      int  // probe and collapsed paste occurrences in the input box
+	probeTyped bool // the probe itself is visible in the input box
 }
 
 // lookPrompt reads the agent's state and screen, and finds probe on it.
@@ -191,7 +201,7 @@ func (h *Herdr) logMark(ctx context.Context, pane string) promptMark {
 
 // inLog looks for probe past mark, then moves mark up to what it read, less
 // enough to still find a probe the log was midway through writing.
-func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark) bool {
+func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark) (bool, bool) {
 	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
 	defer cancel()
 	size, found, ok := h.logged(ctx, pane, probe, mark.size)
@@ -201,7 +211,7 @@ func (h *Herdr) inLog(ctx context.Context, pane, probe string, mark *promptMark)
 		}
 		mark.size = max(mark.size, size)
 	}
-	return found
+	return found, ok
 }
 
 // awaitPrompt polls the pane for promptConfirmWait, returning as soon as its
@@ -212,8 +222,10 @@ func (h *Herdr) awaitPrompt(ctx context.Context, pane, probe string, before prom
 		if sleepCtx(ctx, promptPoll) != nil {
 			return v, last
 		}
-		if mark.ok && h.inLog(ctx, pane, probe, &mark) {
-			return promptIn, last
+		if mark.ok {
+			if found, _ := h.inLog(ctx, pane, probe, &mark); found {
+				return promptIn, last
+			}
 		}
 		if now, _, ok := h.lookPrompt(ctx, pane, probe); ok {
 			v, last = judgePrompt(before, now), now
@@ -282,7 +294,9 @@ func screenPrompt(screen, probe, kind string) promptLook {
 	}
 	l := promptLook{typed: strings.Count(in, "[Pasted text") + strings.Count(in, "[Pasted Content")}
 	if probe != "" {
-		l.typed += strings.Count(in, probe)
+		count := strings.Count(in, probe)
+		l.typed += count
+		l.probeTyped = count > 0
 		for _, s := range above {
 			if strings.HasPrefix(probe, "#t") && strings.HasSuffix(probe, " · ") {
 				if strings.HasPrefix(strings.TrimLeft(s, " \t"), probe) {

@@ -1,0 +1,260 @@
+package collie
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func queueRouterChat(t *testing.T, sp *Super, text string) *Trigger {
+	t.Helper()
+	_, tr, err := sp.sayLocked(text, "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+func TestAgyRouterQueuesChatUntilIdle(t *testing.T) {
+	for _, kind := range []string{"agy", "antigravity"} {
+		t.Run(kind, func(t *testing.T) {
+			f, sp, p := simAgent(t)
+			p.name, p.cwd, p.kind, p.status = routerName, sp.routerDir(), kind, "working"
+			first := queueRouterChat(t, sp, "first request")
+			second := queueRouterChat(t, sp, "second request")
+
+			sp.tick(t.Context())
+			for _, tr := range []*Trigger{first, second} {
+				if got := sp.receiptViewLocked(tr, sp.s.receiptMachines()).State; got != "queued" {
+					t.Fatalf("working Router receipt = %s", got)
+				}
+			}
+			if f.count("agent.prompt") != 0 {
+				t.Fatal("working Router received a prompt")
+			}
+
+			f.mu.Lock()
+			p.status = "idle"
+			f.mu.Unlock()
+			sp.tick(t.Context())
+			for _, tr := range []*Trigger{first, second} {
+				assertReconciledReceipt(t, sp, tr, "delivered")
+			}
+			if f.count("agent.prompt") != 1 || !slices.Equal(sp.routerTurn.Triggers, []string{first.ID, second.ID}) {
+				t.Fatalf("idle Router did not receive one batch: %+v", sp.routerTurn)
+			}
+		})
+	}
+}
+
+func TestPendingReceiptWaitsForWorkingPane(t *testing.T) {
+	f, sp, pane := simAgent(t)
+	const paneID, worker = "wA:p1", "worker-1"
+	ack := queueBatchReceipt(t, sp, paneID)
+	ackSibling := queueBatchReceipt(t, sp, paneID)
+	interrupted := queueBatchReceipt(t, sp, paneID)
+	draft := queueBatchReceipt(t, sp, paneID)
+	type batch struct {
+		list      []*Trigger
+		submitted *time.Time
+	}
+	submitted := receiptTime()
+	batches := []batch{
+		{[]*Trigger{ack, ackSibling}, submitted},
+		{[]*Trigger{interrupted}, nil},
+		{[]*Trigger{draft}, submitted},
+	}
+	for _, b := range batches {
+		if !sp.beginDeliveryLocked(worker, paneID, b.list, false) {
+			t.Fatal("could not journal the batch")
+		}
+	}
+	for _, b := range batches {
+		if !sp.deferDeliveryReadBackLocked(worker, b.list, promptMissing.why(), b.submitted) {
+			t.Fatal("could not defer the batch")
+		}
+	}
+	pane.box = receiptProbe(draft.ID) + "still typed"
+	live := map[string]liveAgent{worker: {Pane: paneID, Kind: "claude", Status: "working"}}
+	at := submitted.Add(2 * receiptReadBackWait)
+	reads := f.count("pane.read")
+	sp.reconcilePendingReceipts(t.Context(), at, live, nil)
+	if got := f.count("pane.read") - reads; got != 1 {
+		t.Fatalf("same pane read %d times", got)
+	}
+	for _, tr := range []*Trigger{ack, ackSibling} {
+		if back := tr.Deliveries[worker].ReadBack; back == nil || !back.Until.IsZero() {
+			t.Fatalf("working batch deadline was not paused: %+v", back)
+		}
+	}
+	for _, tr := range []*Trigger{interrupted, draft} {
+		if tr.Receipt.State != "unknown" {
+			t.Fatalf("only acknowledged submissions should wait: %+v", tr.Receipt)
+		}
+	}
+
+	sp = reopenRouterHub(t, sp)
+	ack, ackSibling = sp.st.trigger(ack.ID), sp.st.trigger(ackSibling.ID)
+	at = at.Add(time.Minute)
+	sp.reconcilePendingReceipts(t.Context(), at, live, nil)
+	live[worker] = liveAgent{Pane: paneID, Kind: "claude", Status: compacting}
+	sp.reconcilePendingReceipts(t.Context(), at.Add(time.Second), live, nil)
+	live[worker] = liveAgent{Pane: paneID, Kind: "claude", Status: "idle"}
+	idleAt := at.Add(30 * time.Second)
+	sp.reconcilePendingReceipts(t.Context(), idleAt, live, nil)
+	deadline := idleAt.Add(receiptReadBackWait)
+	sp.reconcilePendingReceipts(t.Context(), deadline.Add(-time.Nanosecond), live, nil)
+	for _, tr := range []*Trigger{ack, ackSibling} {
+		if back := tr.Deliveries[worker].ReadBack; back == nil || !back.Until.Equal(deadline) {
+			t.Fatalf("batch did not get the full idle grace period: %+v", back)
+		}
+	}
+	sp.reconcilePendingReceipts(t.Context(), deadline, live, nil)
+	for _, tr := range []*Trigger{ack, ackSibling} {
+		if tr.Receipt.State != "unknown" {
+			t.Fatalf("idle batch did not expire: %+v", tr.Receipt)
+		}
+	}
+}
+
+func TestLateRouterReceiptRecordsTurn(t *testing.T) {
+	for _, mode := range []string{"background", "reply", "concurrent", "replaced"} {
+		t.Run(mode, func(t *testing.T) {
+			f, sp, p := simAgent(t)
+			const paneID = "wA:p1"
+			p.name, p.cwd, p.dropPrompts = routerName, sp.routerDir(), 1
+			promptConfirmWait = 120 * time.Millisecond
+			tr := queueRouterChat(t, sp, "late request")
+			sp.deliver(t.Context(), routerName, []*Trigger{tr})
+			expireTestReceipt(t, sp, tr, routerName)
+			if tr.Receipt.State != "unknown" || sp.routerTurn != nil {
+				t.Fatalf("expected an unsettled receipt and no turn: %+v", tr.Receipt)
+			}
+			live := map[string]liveAgent{routerName: {Pane: paneID, Kind: "claude"}}
+			p.said = []string{"[collie]\n" + receiptProbe(tr.ID) + "late request"}
+			reconcile := func() { sp.reconcileUnknownReceipts(t.Context(), time.Now(), live) }
+			reply := func() { sp.Reply(mainThread, "received", tr.ID, nil) }
+			switch mode {
+			case "background":
+				reconcile()
+			case "reply":
+				reply()
+			case "concurrent":
+				var wg sync.WaitGroup
+				wg.Go(reconcile)
+				wg.Go(reply)
+				wg.Wait()
+			case "replaced":
+				p.name = "previous"
+				other := f.add("replacement", routerLabel, routerName, "claude", sp.routerDir())
+				if _, ok := sp.liveAgents(t.Context()); !ok {
+					t.Fatal("could not list the replacement Router")
+				}
+				active := &routerTurn{Pane: other, Triggers: []string{"t999"}}
+				if !sp.saveRouterProgressLocked(active, false) {
+					t.Fatal("could not persist the replacement turn")
+				}
+				reply()
+				assertReconciledReceipt(t, sp, tr, "delivered")
+				if sp.routerTurn != active {
+					t.Fatalf("late receipt modified a different Router turn: %+v", sp.routerTurn)
+				}
+				return
+			}
+
+			assertReconciledReceipt(t, sp, tr, "delivered")
+			sp = reopenRouterHub(t, sp)
+			if turn := sp.routerTurn; turn == nil || turn.Pane != paneID || !slices.Equal(turn.Triggers, []string{tr.ID}) {
+				t.Fatalf("late receipt did not record exactly one durable turn: %+v", turn)
+			}
+			f.mu.Lock()
+			p.sim, p.status, p.screen = false, "idle", "429\n❯"
+			f.mu.Unlock()
+			ageRouterTurn(t, sp, false)
+			sp.routerSettled(t.Context(), paneID)
+			if !sp.routerTurn.Failed || sp.routerTurn.RetryAt.IsZero() {
+				t.Fatalf("late delivery did not enter Router recovery: %+v", sp.routerTurn)
+			}
+			if err := sp.queueRouterHandoffLocked("replacement:p1"); err != nil {
+				t.Fatal(err)
+			}
+			handoff := sp.st.trigger(sp.routerTurn.Handoff)
+			if handoff == nil || !strings.Contains(handoff.Text, "- "+tr.ID+" · late request") {
+				t.Fatalf("handoff omitted the late delivery: %+v", handoff)
+			}
+		})
+	}
+}
+
+func TestAgyReceiptLogReadsBatchInputs(t *testing.T) {
+	_, sp, p := simAgent(t)
+	p.kind = "antigravity"
+	const paneID, worker = "wA:p1", "worker-1"
+	a := queueBatchReceipt(t, sp, paneID)
+	b := queueBatchReceipt(t, sp, paneID)
+	c := queueBatchReceipt(t, sp, paneID)
+	for _, tr := range []*Trigger{a, b, c} {
+		failBatchReceipt(t, sp, tr, paneID)
+	}
+	dir := filepath.Join(sp.s.agyCLIHome(), "brain", "test-session")
+	path := filepath.Join(dir, agyTranscriptRelPath)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The fake herdr derives its reported session ID from the log name.
+	p.log = filepath.Join(dir, "test-session.jsonl")
+	input := map[string]string{
+		"type": "USER_INPUT", "source": "USER_EXPLICIT",
+		"content": "<USER_REQUEST>\n[collie]\n" + receiptProbe(a.ID) + "first\n" + receiptProbe(b.ID) + "second\n</USER_REQUEST>",
+	}
+	quoted := map[string]string{"type": "PLANNER_RESPONSE", "content": "[collie]\n" + receiptProbe(c.ID) + "quoted"}
+	var log strings.Builder
+	for _, row := range []map[string]string{input, quoted} {
+		if err := json.NewEncoder(&log).Encode(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(log.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, found, ok := sp.s.promptLogged(t.Context(), paneID, "\n"+receiptProbe(a.ID), -promptLogTail); !ok || !found {
+		t.Fatal("single-event lookup missed Antigravity input")
+	}
+	live := map[string]liveAgent{worker: {Pane: paneID, Kind: p.kind}}
+	sp.reconcileUnknownReceipts(t.Context(), time.Now(), live)
+	assertReconciledReceipt(t, sp, a, "in_session")
+	assertReconciledReceipt(t, sp, b, "in_session")
+	if c.Receipt.State != "unknown" {
+		t.Fatalf("agent output confirmed a receipt: %+v", c.Receipt)
+	}
+}
+
+func TestAwaitReceiptBacksOffWhenLogIsMissing(t *testing.T) {
+	f, sp, _ := simAgent(t)
+	promptConfirmWait = 4 * time.Second
+	h := sp.s.herdr
+	var calls []time.Time
+	h.logged = func(_ context.Context, _, _ string, _ int64) (int64, bool, bool) {
+		calls = append(calls, time.Now())
+		found := len(calls) == 2
+		return 0, found, found
+	}
+	var r deliveryReceipt
+	start := time.Now()
+	if err := h.awaitReceipt(t.Context(), "wA:p1", receiptProbe("t1"), promptLook{}, promptMark{}, false, &r); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 || calls[0].Sub(start) < promptMissingLogPoll || calls[1].Sub(calls[0]) < promptMissingLogPoll || r.Confirmed == nil {
+		t.Fatalf("log retry did not back off and confirm: %v, %+v", calls, r)
+	}
+	if f.count("pane.read") < 3 {
+		t.Fatal("screen polling stopped while waiting for the log")
+	}
+}
