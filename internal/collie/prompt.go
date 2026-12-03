@@ -22,6 +22,10 @@ func (h *Herdr) Prompt(ctx context.Context, target, text string) error {
 }
 
 func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt) error {
+	return h.promptReadBack(ctx, target, text, eventProbe, receipt, true)
+}
+
+func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe string, receipt *deliveryReceipt, allowResend bool) error {
 	pane := target
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
@@ -38,25 +42,25 @@ func (h *Herdr) prompt(ctx context.Context, target, text, eventProbe string, rec
 	if receipt != nil && err == nil {
 		receipt.Submitted = receiptTime()
 	}
-	if errors.As(err, &he) || (!seen && receipt == nil) {
+	if errors.As(err, &he) || (!seen && receipt == nil && allowResend) {
 		return err // refused, so nothing was typed; or nothing to read back
 	}
 	if receipt != nil {
 		return h.awaitReceipt(ctx, pane, probe, before, mark, seen, receipt)
 	}
 	// A transport error may still have typed the text. Read back before retrying.
-	resent := false
+	resent := !allowResend
 	for tries := 1; ; tries++ {
 		v, now := h.awaitPrompt(ctx, pane, probe, before, mark)
 		more := tries < promptTries && ctx.Err() == nil
 		switch {
 		case v == promptRejected:
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
-		case v == promptIn, v == promptUnknown && err == nil:
+		case v == promptIn, v == promptUnknown && err == nil && allowResend:
 			return nil
 		case more && v == promptTyped:
 			err = h.SendKeys(ctx, pane, "enter")
-		case v == promptMissing && err != nil:
+		case v == promptMissing && err != nil && allowResend:
 			return err
 		case more && v == promptMissing && !resent &&
 			(now.status == "idle" || now.status == "done" && !h.ScreenAsks(ctx, pane)):
@@ -169,6 +173,7 @@ type promptLook struct {
 	probeTyped bool // the probe itself is visible in the input box
 	sendErrors int
 	sendError  string
+	errorFrame string
 	rejected   bool
 }
 
@@ -196,7 +201,7 @@ func (l promptLook) with(screen, probe string) promptLook {
 	on := screenPrompt(screen, probe, l.kind)
 	l.seen, l.typed = on.seen, on.typed
 	if externalKinds[l.kind] == "agy" {
-		l.sendErrors, l.sendError, l.rejected = sendError(screen)
+		l.sendErrors, l.sendError, l.rejected, l.errorFrame = sendError(screen)
 	}
 	return l
 }
@@ -206,7 +211,10 @@ func (l promptLook) awaitingSendError() bool {
 }
 
 func (l promptLook) rejectedAfter(before promptLook) bool {
-	return l.awaitingSendError() && l.rejected && l.sendErrors > before.sendErrors
+	// A long echo can scroll the previous warning out of the read-back.
+	// A sequence change alone cannot distinguish an unchanged old warning.
+	return l.awaitingSendError() && l.rejected && (l.sendErrors > before.sendErrors ||
+		l.seen > before.seen || (l.seq != before.seq && l.errorFrame != before.errorFrame))
 }
 
 // promptMark is where the agent's log ends, read before a send; ok is false

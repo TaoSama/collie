@@ -82,8 +82,17 @@ func (sp *Super) loadRouterTurn() error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	if sp.routerTurn != nil {
-		sp.routerProblem = sp.routerTurn.problem()
+	if turn := sp.routerTurn; turn != nil {
+		// Older versions could save a terminal rejection without any work to recover.
+		if turn.Failed && len(turn.Triggers) == 0 && len(turn.Rejected) == 0 {
+			progress := routerProgress{fresh: sp.routerFresh}
+			if err := sp.saveDeliveryProgressLocked(nil, nil, nil, &progress); err != nil {
+				return fmt.Errorf("clear empty failed Router turn: %w", err)
+			}
+			progress.publish(sp)
+		} else {
+			sp.routerProblem = turn.problem()
+		}
 	}
 	return nil
 }
@@ -207,6 +216,15 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 }
 
 const routerHandoffRef = "router-turn-handoff"
+
+func (turn *routerTurn) withoutRejected() *routerTurn {
+	if len(turn.Triggers) == 0 {
+		return nil
+	}
+	next := *turn
+	next.Rejected, next.RetryAt, next.Retries = nil, time.Time{}, 0
+	return &next
+}
 
 func (turn *routerTurn) problem() string {
 	switch {

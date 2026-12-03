@@ -19,7 +19,7 @@ var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?
 // Codex's placeholder. A completed reply resolves ambiguous plain text;
 // an explicit CLI stop after the reply can still be a real failure.
 func routerScreenError(screen string, replied bool) (string, agentStop) {
-	if _, msg, _ := sendError(screen); msg != "" {
+	if _, msg, _, _ := sendError(screen); msg != "" {
 		return clip(msg, 240), classifyStop(msg)
 	}
 	lines := strings.Split(screen, "\n")

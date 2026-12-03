@@ -358,9 +358,12 @@ func (sp *Super) deliver(ctx context.Context, target string, list []*Trigger) {
 	}
 	var evidence deliveryReceipt
 	var err error
-	if tracked || retrying {
+	switch {
+	case tracked:
 		err = h.prompt(ctx, pane, text, "#"+list[0].ID+" · ", &evidence)
-	} else {
+	case retrying:
+		err = h.promptReadBack(ctx, pane, text, "#"+list[0].ID+" · ", nil, false)
+	default:
 		err = h.Prompt(ctx, pane, text)
 	}
 	sp.mu.Lock()

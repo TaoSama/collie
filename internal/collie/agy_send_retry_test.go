@@ -16,6 +16,10 @@ func TestSendMessageErrorScreen(t *testing.T) {
 		want   bool
 	}{
 		{"rejected", "❯ request\n" + sendFailure + "\n❯", true},
+		{"framed empty input", "> request\n" + sendFailure + "\n╭─────────╮\n│ >       │\n╰─────────╯", true},
+		{"framed placeholder", "> request\n" + sendFailure + "\n│ > Type your message... │", true},
+		{"bare placeholder", "> request\n" + sendFailure + "\n> Ask anything", true},
+		{"input box not painted", "> request\n" + sendFailure, true},
 		{"ordinary output", "❯ request\n● The log mentioned Send Message Error and backend returned an empty conversation id.\n❯", false},
 		{"quoted diagnostic", "❯ request\n● The log contains:\n  " + strings.ReplaceAll(sendFailure, "\n", "\n  ") + "\n❯", false},
 		{"old error", sendFailure + "\n❯ new request\n● Completed the task.\n❯", false},
@@ -233,5 +237,26 @@ func TestAcceptedBriefIgnoresOldSendError(t *testing.T) {
 	sp.tick(t.Context())
 	if sends != 1 || w.recovery() != "" || !strings.Contains(chatEvents(sp), "完成了一轮") {
 		t.Fatalf("clean settlement: sends=%d recovery=%q events=%q", sends, w.recovery(), chatEvents(sp))
+	}
+}
+
+func TestSendMessageErrorAfterScreenRefresh(t *testing.T) {
+	const probe = "#t2 · "
+	before := (promptLook{kind: "agy", status: "idle", seq: 2}).with(sendFailure+"\n❯", probe)
+	after := before.with("❯ input\n"+probe+"original brief\n"+sendFailure+"\n❯", probe)
+	after.seq++
+	if !after.rejectedAfter(before) || after.sendErrors != before.sendErrors {
+		t.Fatalf("fresh rejection after the previous warning scrolled away: before=%+v after=%+v", before, after)
+	}
+	before = after
+	after = before.with("❯ input\n"+probe+"original brief\nwrapped continuation\n"+sendFailure+"\n❯", probe)
+	after.seq++
+	if !after.rejectedAfter(before) || after.sendErrors != before.sendErrors || after.seen != before.seen {
+		t.Fatalf("rejection in a redrawn frame with the same probe count: before=%+v after=%+v", before, after)
+	}
+	stale := before.with(before.errorFrame+"\n│ > Type your message... │", probe)
+	stale.seq++
+	if stale.rejectedAfter(before) {
+		t.Fatal("a state sequence change alone made the unchanged warning look new")
 	}
 }

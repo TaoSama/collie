@@ -2,6 +2,7 @@ package collie
 
 import (
 	"fmt"
+	"log"
 	"slices"
 	"time"
 )
@@ -27,6 +28,35 @@ func (sp *Super) pendingRejectedDeliveryLocked(target string, list []*Trigger) (
 	return list, false
 }
 
+// Clear abandoned retries after routing has applied cancellations and target
+// changes. An in-flight trigger still counts as queued.
+func (sp *Super) pruneRejectedDeliveriesLocked() {
+	queuedFor := func(id, target string) bool {
+		t := sp.st.trigger(id)
+		return t != nil && t.Status == "queued" && slices.Contains(t.Targets, target)
+	}
+	if turn := sp.routerTurn; turn != nil && len(turn.Rejected) > 0 &&
+		!slices.ContainsFunc(turn.Rejected, func(id string) bool { return queuedFor(id, routerName) }) {
+		next := turn.withoutRejected()
+		if sp.saveRouterProgressLocked(next, sp.routerFresh) && next == nil {
+			sp.routerProblem = ""
+		}
+	}
+	for _, w := range sp.st.Workers {
+		if w.RetryBrief == "" || queuedFor(w.RetryBrief, w.Name) {
+			continue
+		}
+		next := *w
+		next.clearResume()
+		if err := sp.saveDeliveryStateLocked(nil, nil, &next); err != nil {
+			log.Printf("worker %s: clear canceled brief retry: %v", w.Name, err)
+			continue
+		}
+		*w = next
+		sp.changed()
+	}
+}
+
 func (turn *routerTurn) acceptsDelivery(pane string, idle bool) bool {
 	if len(turn.Rejected) > 0 {
 		return idle
@@ -40,6 +70,8 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 	var progress *routerProgress
 	var notice *Entry
 	retry := false
+	var workerAttempts int
+	var workerQuota bool
 	switch {
 	case target == routerName && !isRouterHandoff(list[0]):
 		next := routerTurn{Pane: pane, StartedAt: now}
@@ -70,16 +102,20 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 				Text: "Collie 出错了：" + reason}
 		}
 		next.LastAt = now
-		progress = &routerProgress{turn: &next, fresh: sp.routerFresh}
+		progress = &routerProgress{fresh: sp.routerFresh}
+		if retry || len(next.Triggers) > 0 {
+			progress.turn = &next
+		}
 	case workerInitialBrief(list[0], target):
 		if w := sp.st.Workers[target]; w != nil && !w.Ended {
-			w.Background = nil
-			sp.workerStoppedLocked(w, reason, "", now)
-			retry = !w.ResumeAt.IsZero()
+			next := *w
+			next.Background = nil
+			workerAttempts, workerQuota = next.planStop(reason, now)
+			retry = !next.ResumeAt.IsZero()
 			if retry {
-				w.RetryBrief = list[0].ID
+				next.RetryBrief = list[0].ID
 			}
-			worker = w
+			worker = &next
 		}
 	default:
 		// Preserve the existing recovery path for other prompts.
@@ -107,7 +143,13 @@ func (sp *Super) deliveryRejectedLocked(target, pane string, list []*Trigger, re
 		return
 	}
 	if progress != nil {
-		sp.routerProblem = progress.turn.problem()
+		sp.routerProblem = ""
+		if progress.turn != nil {
+			sp.routerProblem = progress.turn.problem()
+		}
+	}
+	if worker != nil {
+		sp.announceWorkerStopLocked(worker, reason, "", workerAttempts, workerQuota)
 	}
 	if notice != nil {
 		sp.appendEntryLocked(notice)

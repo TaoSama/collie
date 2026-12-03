@@ -136,12 +136,7 @@ func (sp *Super) finishDeliveryLocked(target string, list []*Trigger, retry bool
 			progress = &routerProgress{turn: failedRouterHandoff(turn, pane, failure), fresh: sp.routerFresh}
 		} else if turn := sp.routerTurn; turn != nil && slices.Contains(turn.Rejected, t.ID) {
 			// An ambiguous retry follows ordinary receipt rules. Do not resend it.
-			progress = &routerProgress{fresh: sp.routerFresh}
-			if len(turn.Triggers) > 0 {
-				next := *turn
-				next.Rejected, next.RetryAt = nil, time.Time{}
-				progress.turn = &next
-			}
+			progress = &routerProgress{turn: turn.withoutRejected(), fresh: sp.routerFresh}
 		}
 	}
 	if !sp.updateDeliveryStateLocked(list, notice, worker, progress, func(t *Trigger) {
