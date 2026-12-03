@@ -445,7 +445,7 @@ test("document AI switch and receipts stay on the anchored comment thread", asyn
 test("document settings reuse the chat controls and post a document-only patch", async () => {
   const { docs, detail, click, calls } = documentFixture();
   const input = detail("settings");
-  input.doc.ai = { available: true, enabled: true, trigger: "/ask", all: true, anyone: true, handler: "agent" };
+  input.doc.ai = { available: true, enabled: true, trigger: "/ask", all: true, anyone: true, handler: "agent", worker: "larkx-document" };
   docs.render(input);
   await click(input, "ai-panel");
   const open = docs.render(input);
@@ -453,7 +453,8 @@ test("document settings reuse the chat controls and post a document-only patch",
   assert.match(open, /忽略 \/ask 开头（全量触发）/);
   assert.match(open, /谁能唤起.*只有我.*任何人/s);
   assert.match(open, /允许危险操作/);
-  assert.match(open, /交给.*Collie.*专属 agent/s);
+  assert.match(open, /交给.*Collie.*专属 agent.*larkx-document/s);
+  assert.match(open, /保存文档上下文/);
   await click(input, "ai-toggle", { docSetting: "handler", docValue: "collie" });
   assert.equal(calls.at(-1).action, "ai_settings");
   assert.equal(JSON.stringify(calls.at(-1).settings), '{"handler":"collie"}');

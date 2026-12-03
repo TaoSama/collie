@@ -16,7 +16,7 @@ type docAIStatus struct {
 }
 
 type docAIView struct {
-	Workers        map[string]string        `json:"workers,omitempty"`
+	Worker         string                   `json:"worker,omitempty"`
 	All            bool                     `json:"all"`
 	Anyone         bool                     `json:"anyone"`
 	AllowDangerous bool                     `json:"allow_dangerous"`
@@ -31,13 +31,10 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 	view := docAIView{Enabled: c.DocAI != nil, Trigger: h.trigger(), All: c.DocAIAll, Anyone: c.Anyone,
 		AllowDangerous: c.AllowDangerous, Handler: docAIHandler(c)}
 	view.Available = view.Enabled || supported && c.Doc != nil && h.docAIAccount() == c.Doc.Account
-	view.Workers = map[string]string{}
 	if c.DocAI != nil && c.Handler == handlerAgent {
 		h.sp.mu.Lock()
-		for id, ask := range c.Topics {
-			if worker := h.sp.st.Workers[ask.Worker]; worker != nil && !worker.Ended {
-				view.Workers[id] = worker.Name
-			}
+		if worker := h.sp.convWorkerLocked(c, ""); worker != nil && !worker.Ended {
+			view.Worker = worker.Name
 		}
 		h.sp.mu.Unlock()
 	}
@@ -45,8 +42,8 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 	rows, err := h.store.db.Query(`SELECT json_extract(t.data,'$.ref'), json_extract(t.data,'$.status'),
 		json_extract(t.data,'$.lark_request.doc.comment'), COALESCE(o.data,'')
 		FROM triggers t LEFT JOIN ext_outbox o ON o.ref='doc-' || t.id
-		WHERE t.at>=? AND t.source=? AND instr(t.thread,?)=1 AND json_type(t.data,'$.lark_request.doc')='object'
-		ORDER BY t.n`, time.Now().Add(-outboxKeep).Unix(), larkSource, c.thread()+extTopicSep)
+		WHERE t.at>=? AND t.source=? AND (t.thread=? OR instr(t.thread,?)=1) AND json_type(t.data,'$.lark_request.doc')='object'
+		ORDER BY t.n`, time.Now().Add(-outboxKeep).Unix(), larkSource, c.thread(), c.thread()+extTopicSep)
 	if err != nil {
 		return view, err
 	}

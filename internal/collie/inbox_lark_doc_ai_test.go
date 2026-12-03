@@ -133,7 +133,7 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 	}
 	replay.Wait()
 	ts := sp.st.Triggers
-	if len(ts) != 3 || ts[0].Thread != c.threadOf("second") || ts[1].Thread != c.threadOf("first") ||
+	if len(ts) != 3 || ts[0].Thread != c.thread() || ts[1].Thread != c.thread() ||
 		ts[2].Thread != ts[1].Thread || ts[1].Alias != "fast" || ts[1].LarkText != "核对阈值" ||
 		ts[2].Alias != "" || strings.Contains(ts[2].Text, "preview_comment_id") || !strings.Contains(ts[2].Text, "批注原文甲") || !strings.Contains(ts[2].Text, "fast 核对阈值") {
 		t.Fatalf("routed document tasks = %+v", ts)
@@ -146,8 +146,8 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(freshStore.Triggers) != 3 || len(freshStore.Threads[ts[1].Thread].Triggers) != 2 {
-		t.Fatal("tasks and topic history did not commit together")
+	if len(freshStore.Triggers) != 3 || len(freshStore.Threads[c.thread()].Triggers) != 3 {
+		t.Fatal("tasks and document history did not commit together")
 	}
 
 	h.mu.Lock()
@@ -200,7 +200,7 @@ func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 		for range 2 {
 			writes.Go(func() {
 				answer := "示例回答"
-				switch topicOf(task.Thread) {
+				switch task.LarkRequest.Doc.Comment {
 				case "first":
 					answer = strings.Repeat("答", 4500)
 				case "credential":

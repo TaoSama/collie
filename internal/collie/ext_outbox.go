@@ -207,7 +207,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		if anchorErr != nil {
 			return nil, anchorErr
 		}
-		if docRoute == nil || docRoute.Comment != topic || kind != extproto.KindAnswer || len(files) != 0 {
+		if docRoute == nil || (topic != "" && docRoute.Comment != topic) || kind != extproto.KindAnswer || len(files) != 0 {
 			return nil, fmt.Errorf("文档评论只接受原请求的纯文字回答")
 		}
 		return h.queueDocReply(conv, o, docRoute, text, footer)

@@ -226,8 +226,8 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cuto
 				continue
 			}
 			var alias string
-			if triggered && c.Handler == handlerAgent {
-				in := incomingMsg{Chat: c.Chat, Topic: comment.ID, ChatKind: "doc", Text: reply.Text, Owner: owner}
+			if triggered && c.Handler == handlerAgent && (owner || c.AllowDangerous && reply.AuthorID != "") {
+				in := incomingMsg{Chat: c.Chat, ChatKind: "doc", Text: reply.Text, Owner: owner}
 				var aliasWord, rest string
 				alias, aliasWord, rest = h.resolveConvAlias(h.manifest(larkxID), in)
 				if first, _ := splitFirstWord(request); alias != "" && first == aliasWord {
@@ -257,13 +257,10 @@ func docPrompt(c InboxConv, comment extproto.LarkDocComment, reply extproto.Lark
 			break
 		}
 		history = append(history, fmt.Sprintf("%s · %s\n%s", clip(floor.Author, 80),
-			time.Unix(floor.At, 0).Format(time.RFC3339), clip(floor.Text, 400)))
+			time.Unix(floor.At, 0).Format(time.RFC3339), floor.Text))
 	}
-	if len(history) > 8 {
-		history = append([]string{history[0], "（省略较早楼层）"}, history[len(history)-7:]...)
-	}
-	return fmt.Sprintf("本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n触发楼层（%s）\n%s\n\n此前楼层\n%s",
-		request, clip(c.Name, 160), c.DocAI.Target.Kind, docPromptURL(c.Doc.URL), clip(comment.Quote, 600),
+	return fmt.Sprintf("本轮评论串：%s\n本轮请求\n%s\n\n文档及评论资料\n文档：%s（%s）\n来源：%s\n批注原文：%s\n\n触发楼层（%s）\n%s\n\n此前楼层\n%s",
+		comment.ID, request, clip(c.Name, 160), c.DocAI.Target.Kind, docPromptURL(c.Doc.URL), comment.Quote,
 		reply.ID, reply.Text, strings.Join(history, "\n\n"))
 }
 

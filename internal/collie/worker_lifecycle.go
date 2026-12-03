@@ -202,6 +202,10 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
 }
 
+func isDocWorker(w *Worker) bool {
+	return w.Conv != "" && strings.HasPrefix(w.Thread, larkSource+":doc:")
+}
+
 const workerDialogReadAttempts = 3
 
 // workerDialog runs for each blocked observation. The live menu, not the

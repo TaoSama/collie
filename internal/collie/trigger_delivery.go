@@ -30,7 +30,9 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	}
 	var worker *Worker
 	if w := sp.st.Workers[target]; w != nil && w.Conv != "" {
-		if w.BotAgentRetiring {
+		// A document answer is read and queued using the current trigger ID.
+		// Another prompt must not replace that ID before the turn is settled.
+		if w.BotAgentRetiring || (w.ConvTrigger != "" && isDocWorker(w)) {
 			return false
 		}
 		if w.DraftTrigger != "" {
