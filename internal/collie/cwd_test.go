@@ -320,3 +320,49 @@ func TestSuperSpawnRemoteDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestSpawnRemoteDirectoryTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name, botLaunch string
+		lookupError     error
+		detach          bool
+	}{
+		{name: "dedicated node goes offline", lookupError: io.EOF, detach: true},
+		{name: "bot timeout", botLaunch: "configured", lookupError: context.DeadlineExceeded},
+		{name: "bot disconnected stream", botLaunch: "configured", lookupError: io.EOF},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			node := &Machine{ID: "node", Name: "node", Home: t.TempDir(), Online: true, conn: &herdrConn{dial: f.dial}}
+			node.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Path != "/api/dirs" {
+					t.Errorf("unexpected request: %s", r.URL.Path)
+				}
+				if tc.detach {
+					sp.s.herdr.detach(node.ID, node)
+				}
+				return nil, tc.lookupError
+			})}
+			sp.s.herdr.attach(node)
+
+			w, started, err := sp.Spawn(SpawnSpec{Kind: "claude", Machine: node.ID, Cwd: "project",
+				Conv: "sample:conversation", BotAgentLaunch: tc.botLaunch})
+			var failure *workerLaunchError
+			if !errors.As(err, &failure) || failure.Category != "retry" {
+				t.Fatalf("wanted a retryable error, got %v", err)
+			}
+			if tc.detach {
+				var offline *HerdrError
+				if !errors.As(err, &offline) || offline.Code != "machine_offline" {
+					t.Fatalf("dedicated conversation should wait for reconnect, got %v", err)
+				}
+			} else if !errors.Is(err, tc.lookupError) {
+				t.Fatalf("wanted the original transport error, got %v", err)
+			}
+			if w != nil || started != nil || len(sp.st.Workers) != 0 || f.count("workspace.create") != 0 {
+				t.Fatal("started a worker after a failed directory check")
+			}
+		})
+	}
+}

@@ -96,6 +96,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		dir, err = sp.s.resolveDirOn(m, cwd)
 		if err != nil && !errors.Is(err, errDirectoryNotFound) {
+			if _, offline := sp.s.herdr.machine(machine); offline != nil {
+				err = offline
+			}
 			return nil, nil, classifyLaunch(err, "", "")
 		}
 		dir, fallback = orHome(m.Home, dir, err)

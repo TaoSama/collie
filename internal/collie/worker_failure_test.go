@@ -18,6 +18,8 @@ import (
 
 func TestClassifyLaunch(t *testing.T) {
 	timeout := &HerdrError{Code: "timeout", Message: "timed out waiting for agent startup"}
+	var reply map[string]any
+	malformedJSON := json.Unmarshal([]byte(`{"path": invalid}`), &reply)
 	tests := []struct {
 		name, tail, category string
 		err                  error
@@ -36,6 +38,8 @@ func TestClassifyLaunch(t *testing.T) {
 		{"missing package", "throw new Error(\nError: Missing optional dependency @openai/codex-darwin-arm64. Reinstall Codex\n    at findCodexExecutable", "unavailable", timeout},
 		{"explicit disconnect", "", "retry", &HerdrError{Code: "machine_offline", Message: "offline"}},
 		{"timeout with explicit config error", "error: unknown option '--oops'", "configuration", context.DeadlineExceeded},
+		{"bad node JSON", "", "unknown", malformedJSON},
+		{"node authentication failed", "", "unknown", errors.New("401 Unauthorized")},
 		{"unrecognized timeout", "Error: could not start", "unknown", timeout},
 		{"unrecognized message", "❯ check if the command is not logged in", "unknown", timeout},
 	}
