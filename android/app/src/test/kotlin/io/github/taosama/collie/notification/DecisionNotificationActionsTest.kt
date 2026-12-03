@@ -4,10 +4,15 @@ import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
 import io.github.taosama.collie.sync.nativeChoices
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -48,6 +53,63 @@ class DecisionNotificationActionsTest {
         assertTrue(DecisionResult.CHANGED.shouldOpenWeb)
         assertTrue(DecisionResult.ALREADY_CLOSED.shouldOpenWeb)
         assertTrue(DecisionResult.UNVERIFIED.shouldOpenWeb)
-        assertTrue(DecisionResult.SESSION_CHANGED.shouldOpenWeb)
+        assertFalse(DecisionResult.SESSION_CHANGED.shouldOpenWeb)
+    }
+
+    @Test fun consecutiveTapsKeepTheirDecisionAndScopeWhileOnlyTheLatestResultMayNavigate() = runTest {
+        val dispatch = DecisionNotificationDispatch()
+        val ack = ScopedNotificationDecision(scope, DecisionAction("e12"))
+        val otherScope = "b".repeat(64)
+        val option = ScopedNotificationDecision(otherScope, DecisionAction("e14", "批准"))
+        val ackResult = CompletableDeferred<DecisionResult>()
+        val requests = mutableListOf<ScopedNotificationDecision>()
+        val acknowledge: suspend (String, String) -> DecisionResult = { id, key ->
+            requests.add(ScopedNotificationDecision(key, DecisionAction(id)))
+            ackResult.await()
+        }
+        val decide: suspend (String, String, String) -> DecisionResult = { id, choice, key ->
+            requests.add(ScopedNotificationDecision(key, DecisionAction(id, choice)))
+            DecisionResult.UNVERIFIED
+        }
+
+        dispatch.send(ack, this, acknowledge, decide)
+        val first = requireNotNull(dispatch.active.value)
+        dispatch.send(option, this, acknowledge, decide)
+        val second = requireNotNull(dispatch.active.value)
+        dispatch.send(ack, this, acknowledge, decide)
+        val latest = requireNotNull(dispatch.active.value)
+        assertSame(first.result, latest.result)
+        dispatch.send(ack, this, acknowledge, decide)
+        assertSame(latest, dispatch.active.value)
+
+        assertEquals(DecisionResult.UNVERIFIED, second.result.await())
+        assertFalse(dispatch.consume(second))
+        ackResult.complete(DecisionResult.STILL_OPEN)
+        assertEquals(DecisionResult.STILL_OPEN, latest.result.await())
+        assertEquals(listOf(ack, option), requests)
+        assertTrue(dispatch.consume(latest))
+        assertFalse(dispatch.consume(latest))
+        assertNull(dispatch.active.value)
+    }
+
+    @Test fun cancellingTheActivityWaiterDoesNotCancelTheAcceptedDecision() = runTest {
+        val dispatch = DecisionNotificationDispatch()
+        val request = ScopedNotificationDecision(scope, DecisionAction("e12"))
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<DecisionResult>()
+        dispatch.send(
+            request,
+            this,
+            acknowledge = { _, _ -> started.complete(Unit); release.await() },
+            decide = { _, _, _ -> error("Unexpected choice") },
+        )
+        val submission = requireNotNull(dispatch.active.value)
+        val waiter = async { submission.result.await() }
+        started.await()
+        waiter.cancelAndJoin()
+        assertFalse(submission.result.isCancelled)
+        release.complete(DecisionResult.ACKNOWLEDGED)
+        assertEquals(DecisionResult.ACKNOWLEDGED, submission.result.await())
+        assertTrue(dispatch.consume(submission))
     }
 }

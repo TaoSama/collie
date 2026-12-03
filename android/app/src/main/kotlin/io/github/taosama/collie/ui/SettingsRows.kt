@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -51,7 +52,7 @@ internal fun SettingsActionRow(
     detail: String = "",
     trailingText: String? = null,
     status: String? = null,
-    warning: Boolean = false,
+    statusTone: Color = collieColors.ok,
     onClick: () -> Unit,
 ) {
     Row(
@@ -65,7 +66,7 @@ internal fun SettingsActionRow(
             Text(trailingText, color = collieColors.fg2, style = MaterialTheme.typography.labelMedium)
         }
         if (status != null) {
-            SettingsPill(status, if (warning) collieColors.attn else collieColors.ok)
+            SettingsPill(status, statusTone)
         }
         DisclosureChevron()
     }

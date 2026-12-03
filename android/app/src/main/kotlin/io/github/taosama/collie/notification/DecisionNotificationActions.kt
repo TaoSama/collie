@@ -1,9 +1,7 @@
 package io.github.taosama.collie.notification
 
-import android.app.Activity
 import android.app.Notification
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -11,8 +9,10 @@ import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.viewModels
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
@@ -20,18 +20,20 @@ import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
 import io.github.taosama.collie.sync.nativeChoices
 import io.github.taosama.collie.ui.Routes
+import io.github.taosama.collie.ui.openHubRoute
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 
 private const val ACTION = "io.github.taosama.collie.action.DECIDE_NOTIFICATION"
 private const val AUTHORITY = "decide"
 private const val SCHEME = "collie-notification"
 private const val CHOICE = "choice"
-private const val ACTION_TIMEOUT_MILLIS = 9_000L
 private const val TAG = "CollieNotificationAction"
 private val scopeHash = Regex("[a-f0-9]{64}")
 
@@ -86,7 +88,8 @@ internal fun DecisionAction.actionKey(): String = if (choice == null) "ack" else
 
 internal val DecisionResult.shouldOpenWeb: Boolean
     get() = when (this) {
-        DecisionResult.ACKNOWLEDGED, DecisionResult.CHOSEN, DecisionResult.IN_FLIGHT -> false
+        DecisionResult.ACKNOWLEDGED, DecisionResult.CHOSEN,
+        DecisionResult.IN_FLIGHT, DecisionResult.SESSION_CHANGED -> false
         else -> true
     }
 
@@ -98,73 +101,82 @@ private fun requestFrom(intent: Intent): ScopedNotificationDecision? {
     return ScopedNotificationDecision.from(path[0], path[1], path[2], intent.getStringExtra(CHOICE))
 }
 
-// The system opens this activity directly. Android blocks activities launched
-// by a notification's receiver when no activity was opened by the user.
 class DecisionNotificationActivity : ComponentActivity() {
     private val dispatch: DecisionNotificationDispatch by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        submit(intent)
+        val runtime = (application as CollieApplication).runtime
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                dispatch.active.collectLatest { submission ->
+                    if (submission == null) return@collectLatest
+                    val outcome = submission.result.await()
+                    if (isFinishing || !dispatch.consume(submission)) return@collectLatest
+                    val request = submission.request
+                    if (outcome.shouldOpenWeb) openHubRoute(runtime.state.value, request.route, request.scope)
+                    finish()
+                }
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        submit(intent)
+    }
+
+    private fun submit(intent: Intent) {
         val request = requestFrom(intent)
         if (request == null) {
-            finish()
+            if (dispatch.active.value == null) finish()
             return
         }
-        dispatch.send(applicationContext, requireNotNull(intent.data), request.action.choice)
-        lifecycleScope.launch {
-            if (dispatch.openWeb.filterNotNull().first()) {
-                startActivity(Routes.intent(this@DecisionNotificationActivity, request.route, request.scope))
-            }
-            finish()
-        }
+        val runtime = (application as CollieApplication).runtime
+        dispatch.send(request, runtime.appScope, runtime::acknowledge, runtime::decide)
     }
 }
+
+internal data class DecisionNotificationSubmission(
+    val request: ScopedNotificationDecision,
+    val result: Deferred<DecisionResult>,
+)
 
 internal class DecisionNotificationDispatch : ViewModel() {
-    val openWeb = MutableStateFlow<Boolean?>(null)
-    private var sent = false
+    private val inFlight = mutableMapOf<ScopedNotificationDecision, Deferred<DecisionResult>>()
+    private val mutableActive = MutableStateFlow<DecisionNotificationSubmission?>(null)
+    val active = mutableActive.asStateFlow()
 
-    fun send(context: Context, data: Uri, choice: String?) {
-        if (sent) return
-        sent = true
-        val request = Intent(context, DecisionNotificationReceiver::class.java).setAction(ACTION).setData(data)
-            .putExtra(CHOICE, choice)
-            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-        val result = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) {
-                openWeb.value = resultCode != Activity.RESULT_OK
-            }
-        }
-        try {
-            context.sendOrderedBroadcast(request, null, result, null, Activity.RESULT_CANCELED, null, null)
-        } catch (error: SecurityException) {
-            Log.w(TAG, "Could not dispatch the notification action", error)
-            openWeb.value = true
-        }
-    }
-}
-
-class DecisionNotificationReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (!isOrderedBroadcast) return
-        val request = requestFrom(intent) ?: return
-        val result = goAsync()
-        val runtime = (context.applicationContext as CollieApplication).runtime
-        runtime.appScope.launch {
-            try {
-                val outcome = withTimeoutOrNull(ACTION_TIMEOUT_MILLIS) {
-                    val action = request.action
-                    if (action.choice == null) runtime.acknowledge(action.id, request.scope)
-                    else runtime.decide(action.id, action.choice, request.scope)
+    fun send(
+        request: ScopedNotificationDecision,
+        appScope: CoroutineScope,
+        acknowledge: suspend (String, String) -> DecisionResult,
+        decide: suspend (String, String, String) -> DecisionResult,
+    ) {
+        if (mutableActive.value?.request == request) return
+        inFlight.values.removeAll { it.isCompleted }
+        // A new tap changes which result may navigate. Accepted writes outlive the activity.
+        val result = inFlight.getOrPut(request) {
+            appScope.async {
+                try {
+                    val (id, choice) = request.action
+                    if (choice == null) acknowledge(id, request.scope) else decide(id, choice, request.scope)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: RuntimeException) {
+                    Log.w(TAG, "Could not process the notification action", error)
+                    DecisionResult.UNVERIFIED
                 }
-                if (outcome?.shouldOpenWeb == false) result.resultCode = Activity.RESULT_OK
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "Could not process the notification action", error)
-            } finally {
-                result.finish()
             }
         }
+        mutableActive.value = DecisionNotificationSubmission(request, result)
+    }
+
+    fun consume(submission: DecisionNotificationSubmission): Boolean {
+        if (mutableActive.value !== submission) return false
+        mutableActive.value = null
+        return true
     }
 }

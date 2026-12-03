@@ -61,7 +61,7 @@ internal val DarkCollieColors = CollieColors(
     attn = Color(0xFFF0A24A),
     attnSoft = Color(0xFF21190F),
     ok = Color(0xFF4ADE80),
-    info = Color(0xFF60A5FA),
+    info = Color(0xFF6EA8FE),
     danger = Color(0xFFF26D6D),
     onDanger = Color(0xFF0B0B0C),
 )

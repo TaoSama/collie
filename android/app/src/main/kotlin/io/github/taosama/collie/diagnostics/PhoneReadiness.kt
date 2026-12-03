@@ -18,6 +18,9 @@ internal const val DIAGNOSTICS_TAG = "CollieDiagnostics"
 
 internal enum class BackgroundExit {
     NONE, LOW_MEMORY, RESOURCE_LIMIT, FROZEN, KILLED, UNAVAILABLE,
+    ;
+
+    val needsAttention: Boolean get() = this != NONE && this != UNAVAILABLE
 }
 
 internal data class PhoneReadiness(
@@ -27,10 +30,10 @@ internal data class PhoneReadiness(
     val previousExit: BackgroundExit,
     val rom: PhoneRom,
 ) {
-    val hasIssues: Boolean
-        get() = !notifications.notificationsEnabled || !notifications.liveChannelVisible ||
-            !notifications.ordinaryChannelVisible || !batteryUnrestricted || backgroundRestricted ||
-            previousExit != BackgroundExit.NONE
+    fun hasIssues(remindersEnabled: Boolean): Boolean =
+        !notifications.notificationsEnabled || !notifications.liveChannelVisible ||
+            (remindersEnabled && !notifications.ordinaryChannelVisible) ||
+            !batteryUnrestricted || backgroundRestricted || previousExit.needsAttention
 }
 
 internal suspend fun phoneReadiness(

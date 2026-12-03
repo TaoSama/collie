@@ -32,7 +32,7 @@ import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.R
 
 internal val PagePadding = 16.dp
-internal val CompanionControlShape = RoundedCornerShape(10.dp)
+internal val CompanionControlShape = RoundedCornerShape(8.dp)
 
 @Composable
 internal fun CompanionCard(content: @Composable () -> Unit) {

@@ -54,11 +54,12 @@ internal fun rememberPhoneReadiness(permissions: NotificationPermissionStatus?):
 @Composable
 internal fun SettingsDiagnostics(
     report: PhoneReadiness?,
+    remindersEnabled: Boolean,
     initiallyExpanded: Boolean,
     open: (PhoneSettingsPage) -> Unit,
 ) {
     var expandedOverride by rememberSaveable(initiallyExpanded) { mutableStateOf<Boolean?>(null) }
-    val hasIssues = report?.hasIssues == true
+    val hasIssues = report?.hasIssues(remindersEnabled) == true
     val expanded = expandedOverride ?: (hasIssues || initiallyExpanded)
     val status = when {
         report == null -> R.string.companion_diagnostics_checking
@@ -95,13 +96,18 @@ internal fun SettingsDiagnostics(
                 val rotation = if (expanded == rightToLeft) 90f else -90f
                 Box(Modifier.rotate(rotation)) { DisclosureChevron() }
             }
-            if (expanded && report != null) PhoneDiagnosticRows(report, open)
+            if (expanded && report != null) PhoneDiagnosticRows(report, remindersEnabled, open)
         }
     }
 }
 
 @Composable
-private fun PhoneDiagnosticRows(report: PhoneReadiness, open: (PhoneSettingsPage) -> Unit) {
+private fun PhoneDiagnosticRows(
+    report: PhoneReadiness,
+    remindersEnabled: Boolean,
+    open: (PhoneSettingsPage) -> Unit,
+) {
+    val colors = collieColors
     CompanionDivider()
     NotificationDiagnosticRow(
         title = R.string.companion_notification_permission,
@@ -116,6 +122,7 @@ private fun PhoneDiagnosticRows(report: PhoneReadiness, open: (PhoneSettingsPage
     NotificationDiagnosticRow(
         title = R.string.companion_diagnostics_reminder_channel,
         enabled = report.notifications.ordinaryChannelVisible,
+        warnIfDisabled = remindersEnabled,
     ) { open(PhoneSettingsPage.REMINDER_CHANNEL) }
     CompanionDivider()
     SettingsActionRow(
@@ -124,7 +131,7 @@ private fun PhoneDiagnosticRows(report: PhoneReadiness, open: (PhoneSettingsPage
             if (report.batteryUnrestricted) R.string.companion_diagnostics_unrestricted
             else R.string.companion_diagnostics_battery_restricted,
         ),
-        warning = !report.batteryUnrestricted,
+        statusTone = if (report.batteryUnrestricted) colors.ok else colors.attn,
     ) { open(PhoneSettingsPage.BATTERY) }
     CompanionDivider()
     SettingsActionRow(
@@ -133,16 +140,18 @@ private fun PhoneDiagnosticRows(report: PhoneReadiness, open: (PhoneSettingsPage
             if (report.backgroundRestricted) R.string.companion_diagnostics_background_restricted
             else R.string.companion_diagnostics_unrestricted,
         ),
-        warning = report.backgroundRestricted,
+        statusTone = if (report.backgroundRestricted) colors.attn else colors.ok,
     ) { open(PhoneSettingsPage.APP_DETAILS) }
     CompanionDivider()
     SettingsActionRow(
         title = stringResource(R.string.companion_diagnostics_exit),
         detail = stringResource(report.previousExit.label()),
-        status = report.previousExit.takeUnless { it == BackgroundExit.NONE }?.let {
+        status = if (report.previousExit.needsAttention) {
             stringResource(R.string.companion_diagnostics_attention)
+        } else {
+            null
         },
-        warning = report.previousExit != BackgroundExit.NONE,
+        statusTone = colors.attn,
     ) { open(PhoneSettingsPage.APP_DETAILS) }
     CompanionDivider()
     SettingsActionRow(
@@ -152,11 +161,21 @@ private fun PhoneDiagnosticRows(report: PhoneReadiness, open: (PhoneSettingsPage
 }
 
 @Composable
-private fun NotificationDiagnosticRow(title: Int, enabled: Boolean, onClick: () -> Unit) {
+private fun NotificationDiagnosticRow(
+    title: Int,
+    enabled: Boolean,
+    warnIfDisabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val colors = collieColors
     SettingsActionRow(
         title = stringResource(title),
         status = stringResource(if (enabled) R.string.companion_settings_on else R.string.companion_settings_off),
-        warning = !enabled,
+        statusTone = when {
+            enabled -> colors.ok
+            warnIfDisabled -> colors.attn
+            else -> colors.fg3
+        },
         onClick = onClick,
     )
 }

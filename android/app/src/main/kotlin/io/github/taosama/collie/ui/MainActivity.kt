@@ -52,6 +52,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CompanionScreen(runtime: CompanionRuntime) {
         val state by runtime.state.collectAsStateWithLifecycle()
+        val notificationSettings by runtime.notifications.settings.collectAsStateWithLifecycle()
         var ready by remember { mutableStateOf(false) }
         LaunchedEffect(runtime) {
             runtime.awaitReady()
@@ -117,7 +118,13 @@ class MainActivity : ComponentActivity() {
                     scopeKey != null && state.origin != null && permissions != null -> Box(page) {
                         if (settingsOpen) {
                             CompanionSettings(
-                                runtime, state, permissions, readiness, openIntent, showMessage,
+                                runtime = runtime,
+                                state = state,
+                                permissions = permissions,
+                                readiness = readiness,
+                                notificationSettings = notificationSettings,
+                                openIntent = openIntent,
+                                showMessage = showMessage,
                                 onPermissionChange = { permissionRevision++ },
                                 onBack = closeSettings,
                                 showDiagnostics = diagnosticsOpen,
@@ -130,7 +137,7 @@ class MainActivity : ComponentActivity() {
                                         runtime::requestSync,
                                         openRoute,
                                         onSettings = { settingsOpen = true },
-                                        showDiagnostics = readiness?.hasIssues == true,
+                                        showDiagnostics = readiness?.hasIssues(notificationSettings.remindersEnabled) == true,
                                         onDiagnostics = {
                                             diagnosticsOpen = true
                                             settingsOpen = true

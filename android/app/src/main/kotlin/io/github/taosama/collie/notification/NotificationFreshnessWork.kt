@@ -13,6 +13,8 @@ import java.time.Instant
 import java.util.concurrent.TimeUnit
 
 private const val INPUT_SCOPE = "paired-scope"
+// WorkManager also assigns the worker class name to requests persisted by older versions.
+private val FRESHNESS_TAG = NotificationFreshnessWorker::class.java.name
 
 internal class NotificationFreshnessWork(private val context: Context) {
     private data class Deadline(val scope: String, val at: Instant)
@@ -32,6 +34,7 @@ internal class NotificationFreshnessWork(private val context: Context) {
         val next = scheduled ?: return
 
         val request = OneTimeWorkRequestBuilder<NotificationFreshnessWorker>()
+            .addTag(FRESHNESS_TAG)
             .setInputData(workDataOf(INPUT_SCOPE to scope))
             .setInitialDelay((Duration.between(now, next.at).toMillis() + 1).coerceAtLeast(1), TimeUnit.MILLISECONDS)
             .build()
@@ -39,7 +42,7 @@ internal class NotificationFreshnessWork(private val context: Context) {
     }
 
     fun clear() {
-        scheduled?.let(::cancel)
+        WorkManager.getInstance(context).cancelAllWorkByTag(FRESHNESS_TAG)
         scheduled = null
     }
 

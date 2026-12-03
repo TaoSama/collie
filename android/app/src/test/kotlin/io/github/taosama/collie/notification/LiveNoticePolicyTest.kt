@@ -257,7 +257,7 @@ class LiveNoticePolicyTest {
             running.shortCriticalText(false) to "运行中",
             running.copy(count = 2).shortCriticalText(false) to "运行·2",
             running.copy(count = 120).shortCriticalText(false) to "运行·99+",
-            one.copy(kind = NoticeKind.LongTask).shortCriticalText(false) to "长任务",
+            one.copy(kind = NoticeKind.LongTask).shortCriticalText(false) to "运行中",
             measured.shortCriticalText(false) to "3/5",
             measured.copy(progress = measuredProgress(workflow("wide", 3000, 5000))).shortCriticalText(false) to "60%",
             one.shortCriticalText(true) to "待同步",

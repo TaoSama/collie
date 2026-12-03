@@ -20,7 +20,7 @@ class PhoneReadinessTest {
 
     @Test
     fun eachRestrictionIndependentlyFlagsSelfCheck() {
-        assertFalse(healthy.hasIssues)
+        assertFalse(healthy.hasIssues(remindersEnabled = true))
         listOf(
             healthy.copy(notifications = permission.copy(notificationsEnabled = false)),
             healthy.copy(notifications = permission.copy(liveChannelVisible = false)),
@@ -28,8 +28,20 @@ class PhoneReadinessTest {
             healthy.copy(batteryUnrestricted = false),
             healthy.copy(backgroundRestricted = true),
             healthy.copy(previousExit = BackgroundExit.FROZEN),
-            healthy.copy(previousExit = BackgroundExit.UNAVAILABLE),
-        ).forEach { assertTrue(it.hasIssues) }
+        ).forEach { assertTrue(it.hasIssues(remindersEnabled = true)) }
+    }
+
+    @Test
+    fun unavailableExitHistoryIsInformational() {
+        assertFalse(healthy.copy(previousExit = BackgroundExit.UNAVAILABLE).hasIssues(remindersEnabled = true))
+    }
+
+    @Test
+    fun disabledReminderChannelOnlyWarnsWhenAppRemindersAreEnabled() {
+        val report = healthy.copy(notifications = permission.copy(ordinaryChannelVisible = false))
+        assertFalse(report.hasIssues(remindersEnabled = false))
+        assertTrue(report.hasIssues(remindersEnabled = true))
+        assertTrue(report.copy(backgroundRestricted = true).hasIssues(remindersEnabled = false))
     }
 
     @Test

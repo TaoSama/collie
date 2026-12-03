@@ -51,7 +51,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.PhoneReadiness
 import io.github.taosama.collie.diagnostics.PhoneRom
@@ -59,6 +58,7 @@ import io.github.taosama.collie.diagnostics.PhoneSettingsPage
 import io.github.taosama.collie.diagnostics.openPhoneSettings
 import io.github.taosama.collie.notification.LiveNotifications
 import io.github.taosama.collie.notification.NotificationPermissionStatus
+import io.github.taosama.collie.notification.NotificationSettings
 import io.github.taosama.collie.sync.CompanionRuntime
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
@@ -72,6 +72,7 @@ internal fun CompanionSettings(
     state: CompanionState,
     permissions: NotificationPermissionStatus,
     readiness: PhoneReadiness?,
+    notificationSettings: NotificationSettings,
     openIntent: (Intent) -> Unit,
     showMessage: (Int) -> Unit,
     onPermissionChange: () -> Unit,
@@ -80,7 +81,6 @@ internal fun CompanionSettings(
 ) {
     val context = LocalContext.current
     val notifications = runtime.notifications
-    val notificationSettings by notifications.settings.collectAsStateWithLifecycle()
     val openSystemPage: (PhoneSettingsPage) -> Unit = { page ->
         if (!openPhoneSettings(context, page, readiness?.rom ?: PhoneRom.ANDROID)) {
             showMessage(R.string.companion_no_activity)
@@ -121,7 +121,9 @@ internal fun CompanionSettings(
             item("connection") {
                 PairingInformation(state, onUnpair = { showUnpair = true })
             }
-            item("diagnostics") { SettingsDiagnostics(readiness, showDiagnostics, openSystemPage) }
+            item("diagnostics") {
+                SettingsDiagnostics(readiness, notificationSettings.remindersEnabled, showDiagnostics, openSystemPage)
+            }
         }
     }
 }

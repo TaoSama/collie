@@ -41,7 +41,7 @@ internal fun Notice.shortCriticalText(stale: Boolean): NoticeText.Resource {
                 text(R.string.notification_short_percent, it.percent)
             }
         }
-        NoticeKind.LongTask -> text(R.string.notification_short_long)
+        NoticeKind.LongTask -> text(R.string.notification_short_running)
         NoticeKind.Running -> when {
             count == 1 -> text(R.string.notification_short_running)
             count > MAX_STATUS_COUNT -> text(R.string.notification_short_many_running)

@@ -264,7 +264,7 @@ private fun Notice.liveIcon(stale: Boolean): Icon = when {
     else -> LiveNoticeIcons.running()
 }
 
-private val segmentPalette = intArrayOf(0xFF426DD8.toInt(), 0xFF258766.toInt())
+private val segmentPalette = intArrayOf(RUNNING_COLOR, 0xFF13773A.toInt())
 private const val POINT_COLOR = 0xFF858994.toInt()
 
 private fun progressStyle(progress: MeasuredProgress?, icon: Icon?): Notification.ProgressStyle {
