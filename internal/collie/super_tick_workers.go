@@ -40,6 +40,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					if !sp.clearDraftTurnLocked(w, next) {
 						continue
 					}
+					sp.failWorkerDocTurnLocked(w, docWorkerExited)
 				case w.DraftTrigger == "" || a.Status == "working" || a.Status == "blocked":
 					*w = next
 				default:
@@ -150,7 +151,8 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			docTurn := w.ConvTrigger != "" && isDocWorker(w)
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
 				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
-			if docTurn && (a.CompletionSeq > prevComp || prev == "blocked") {
+			interrupted := prev == "blocked" && a.CompletionSeq <= prevComp
+			if docTurn && a.CompletionSeq > prevComp {
 				completed = true
 			}
 			if completed {
@@ -164,7 +166,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Status, w.CompletionSeq = prev, prevComp
 					continue
 				}
-				fin = append(fin, workerTickResult{w: w, draft: draft, interrupted: prev == "blocked" && a.CompletionSeq <= prevComp})
+				fin = append(fin, workerTickResult{w: w, draft: draft, interrupted: interrupted})
+			case docTurn && interrupted:
+				sp.failWorkerDocTurnLocked(w, "专属助手处理已中断，请在 Collie 查看会话")
 			case draft == "" && w.Background != nil:
 				if prevComp > 0 && a.CompletionSeq > prevComp {
 					w.Background = &workerBackgroundWait{Since: now, clearAt: now}

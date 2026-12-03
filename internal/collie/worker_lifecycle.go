@@ -79,14 +79,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	if w.Stopped {
 		return
 	}
-	if sp.s.ext != nil && w.ConvTrigger != "" {
-		request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
-		if err != nil {
-			log.Printf("worker %s: read interrupted conversation turn: %v", w.Name, err)
-		} else {
-			sp.s.ext.failDocTurn(request, "专属助手已退出，请在 Collie 查看会话")
-		}
-	}
+	sp.failWorkerDocTurnLocked(w, docWorkerExited)
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
 		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
@@ -121,6 +114,9 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 			request, err = sp.deliveryTriggerLocked(trigger)
 		}
 		sp.mu.Unlock()
+		if trigger != "" {
+			defer sp.clearConvTrigger(w, trigger)
+		}
 		if err != nil {
 			sp.notifyConvError(w, fmt.Sprintf("无法读取专属助手 %s 的回复请求：%v", w.Name, err))
 			return
@@ -128,9 +124,6 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		ext, _, _ := channelOf(snapshot.Thread)
 		if trigger == "" && isLarkExtension(ext) {
 			return
-		}
-		if trigger != "" {
-			defer sp.clearConvTrigger(w, trigger)
 		}
 		// An extension conversation's agent: its turn's last message is the
 		// answer, sent back to that chat, not a report for the Router.
@@ -200,6 +193,22 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 	sp.publishTriggerLocked(t, th)
 	w.clearResume()
 	sp.addEntryLocked("event", w.Thread, w.Name+" 完成了一轮", w.Name, "done")
+}
+
+const docWorkerExited = "专属助手已退出，请在 Collie 查看会话"
+
+func (sp *Super) failWorkerDocTurnLocked(w *Worker, reason string) {
+	if w.ConvTrigger == "" || !isDocWorker(w) {
+		return
+	}
+	request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
+	if err != nil {
+		log.Printf("worker %s: read interrupted document turn: %v", w.Name, err)
+	} else if sp.s.ext != nil {
+		sp.s.ext.failDocTurn(request, reason)
+	}
+	w.ConvTrigger = ""
+	sp.changed()
 }
 
 func isDocWorker(w *Worker) bool {
