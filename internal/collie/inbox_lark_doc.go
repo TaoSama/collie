@@ -117,6 +117,12 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	} else if source := legacyLarkDocURL(c.Preview); source != "" {
 		detail["url"] = source
 	}
+	ai, err := s.ext.docAIView(c, result.Target != nil)
+	if err != nil {
+		log.Printf("inbox: read document AI status: %v", err)
+	}
+	detail["ai"] = ai
+	result.Target = nil
 	detail["result"] = result
 	out["doc"] = detail
 	writeExtView(w, r, out)
@@ -148,7 +154,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	req := body.LarkDocRequest
 	req.DraftContext = ""
-	req.Source = extproto.LarkDocSource{} // only server-owned targets can reach the connector
+	req.Source, req.Target = extproto.LarkDocSource{}, nil // only server-owned targets can reach the connector
 	req.Text = strings.TrimSpace(req.Text)
 	if (req.Comment != "" && !larkInboxID.MatchString(req.Comment)) ||
 		(req.Notice != "" && !larkInboxNumericID.MatchString(req.Notice)) ||
@@ -165,6 +171,22 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch req.Action {
+	case "ai_enable", "ai_disable", "ai_status":
+		if req.Action != "ai_status" {
+			if err := s.setDocAI(req.Action == "ai_enable", c, r); err != nil {
+				s.writeLarkDocFailure(w, req.Action, err)
+				return
+			}
+			c, _ = s.ext.store.conv(c.ID)
+		}
+		view, err := s.ext.docAIView(c, true)
+		if err != nil {
+			log.Printf("inbox: read document AI status: %v", err)
+			s.writeLarkDocFailure(w, req.Action, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+		return
 	case "seen":
 		if notice == nil {
 			docError(w, http.StatusBadRequest, "请选择一条文档通知", "")
@@ -244,6 +266,7 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	res.Target = nil
 	writeJSON(w, http.StatusOK, res)
 }
 

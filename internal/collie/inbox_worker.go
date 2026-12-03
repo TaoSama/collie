@@ -55,7 +55,7 @@ func (h *extHost) resolveConvAlias(m *ExtManifest, in incomingMsg) (alias, word,
 		return "", "", ""
 	}
 	topic := ""
-	if c.Kind == chatGroup || (!ok && in.ChatKind == chatGroup) {
+	if c.Kind == chatGroup || c.Kind == "doc" || (!ok && in.ChatKind == chatGroup) {
 		topic = in.Topic
 	}
 	machine := h.convMachine(m.ID)

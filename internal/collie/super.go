@@ -331,6 +331,9 @@ func (sp *Super) publishTriggerLocked(t *Trigger, th *Thread) {
 // ---------------------------------------------------------------- run loop
 
 func (sp *Super) Run(ctx context.Context) {
+	if sp.s != nil && sp.s.ext != nil {
+		go sp.s.ext.runDocAI(ctx)
+	}
 	// A new build may change the router's instructions: the next session
 	// (a handover, a dream, a restart) reads them fresh.
 	if err := sp.writeRouterFiles(); err != nil {

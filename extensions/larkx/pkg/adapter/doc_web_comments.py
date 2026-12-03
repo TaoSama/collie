@@ -30,8 +30,8 @@ class WebDocs:
         self.identity = {"name": name or "当前扫码账号", "ids": {uid} if uid else set()}
         self.snapshot = None
 
-    def load(self):
-        target = ""
+    def load(self, include_author_id=False):
+        target = self.kind
         if self.type is None:
             node = self.session.api("wiki/v2/tree/get_node/", params={"wiki_token": self.token})
             node = node if isinstance(node, dict) else {}
@@ -43,6 +43,9 @@ class WebDocs:
             if not target or not ID.fullmatch(self.token):
                 raise peer.Error("unsupported", "此知识库页面的文档类型无法读取评论")
             self.type = OBJECT_TYPES[target]
+        elif self.kind == WIKI:
+            target = self.target["kind"]
+        self.target = {"type": self.type, "token": self.token, "kind": target}
         public = self.session.api("broadcast/get_init_data/", params={
             "obj_type": self.type, "obj_token": self.token, "data_type": "COMMENT",
         })
@@ -59,8 +62,9 @@ class WebDocs:
                     status = "partial"
             except peer.Error:
                 status = "partial"
-        self.snapshot = {"comments": threads(public, private, self.token, self.identity), "status": status, "next": ""}
-        if target:
+        self.snapshot = {"comments": threads(public, private, self.token, self.identity, include_author_id),
+                         "status": status, "next": ""}
+        if self.kind == WIKI:
             self.snapshot["target_type"] = target
         can_reply = self.session.can_write(ADD_REPLY)
         self.identity.update({"can_reply": can_reply, "can_reply_whole": can_reply,

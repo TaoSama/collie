@@ -83,6 +83,7 @@ class DocFeed:
                     return True
                 self.pending.add(key)
             try:
+                event["doc"]["live"] = True
                 return receive(event)
             finally:
                 with self.push_lock:

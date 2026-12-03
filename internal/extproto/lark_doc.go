@@ -21,19 +21,28 @@ type LarkDocNotice struct {
 }
 
 type LarkDocEvent struct {
+	Live   bool          `json:"live,omitempty"`
 	Source LarkDocSource `json:"source"`
 	Notice LarkDocNotice `json:"notice"`
 }
 
 type LarkDocRequest struct {
-	Source       LarkDocSource `json:"source"`
-	Action       string        `json:"action"`
-	Comment      string        `json:"comment,omitempty"`
-	Notice       string        `json:"notice,omitempty"`
-	Cursor       string        `json:"cursor,omitempty"`
-	Text         string        `json:"text,omitempty"`
-	DraftContext string        `json:"draft_context,omitempty"`
-	Ref          string        `json:"ref,omitempty"`
+	Source       LarkDocSource  `json:"source"`
+	Action       string         `json:"action"`
+	Comment      string         `json:"comment,omitempty"`
+	Notice       string         `json:"notice,omitempty"`
+	Cursor       string         `json:"cursor,omitempty"`
+	Text         string         `json:"text,omitempty"`
+	DraftContext string         `json:"draft_context,omitempty"`
+	Target       *LarkDocTarget `json:"target,omitempty"`
+	Ref          string         `json:"ref,omitempty"`
+}
+
+// LarkDocTarget identifies the web comment object after resolving its link.
+type LarkDocTarget struct {
+	Type  int    `json:"type"`
+	Token string `json:"token"`
+	Kind  string `json:"kind"`
 }
 
 type LarkDocReplyPart struct {
@@ -42,13 +51,14 @@ type LarkDocReplyPart struct {
 }
 
 type LarkDocReply struct {
-	ID     string             `json:"id"`
-	Author string             `json:"author,omitempty"`
-	Text   string             `json:"text"`
-	Parts  []LarkDocReplyPart `json:"parts,omitempty"`
-	At     int64              `json:"at,omitempty"`
-	AtMe   bool               `json:"at_me,omitempty"`
-	Mine   bool               `json:"mine,omitempty"`
+	ID       string             `json:"id"`
+	AuthorID string             `json:"author_id,omitempty"`
+	Author   string             `json:"author,omitempty"`
+	Text     string             `json:"text"`
+	Parts    []LarkDocReplyPart `json:"parts,omitempty"`
+	At       int64              `json:"at,omitempty"`
+	AtMe     bool               `json:"at_me,omitempty"`
+	Mine     bool               `json:"mine,omitempty"`
 }
 
 type LarkDocComment struct {
@@ -63,6 +73,7 @@ type LarkDocComment struct {
 }
 
 type LarkDocResult struct {
+	Target        *LarkDocTarget   `json:"target,omitempty"`
 	TargetType    string           `json:"target_type,omitempty"`
 	Comments      []LarkDocComment `json:"comments,omitempty"`
 	Replies       []LarkDocReply   `json:"replies,omitempty"`

@@ -38,6 +38,12 @@ CREATE TABLE IF NOT EXISTS timers   (id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS push_subs (endpoint TEXT PRIMARY KEY, device TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ext_convs  (id TEXT PRIMARY KEY, ext TEXT NOT NULL, last_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ext_msgs   (conv TEXT NOT NULL, id TEXT NOT NULL, at INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY (conv, id));
+CREATE TABLE IF NOT EXISTS lark_doc_floors (
+ doc TEXT NOT NULL, comment TEXT NOT NULL, reply TEXT NOT NULL,
+ trigger TEXT NOT NULL DEFAULT '', outref TEXT NOT NULL DEFAULT '',
+ PRIMARY KEY(doc, comment, reply)
+);
+CREATE INDEX IF NOT EXISTS lark_doc_floor_trigger ON lark_doc_floors(trigger) WHERE trigger != '';
 CREATE TABLE IF NOT EXISTS ext_outbox (ref TEXT PRIMARY KEY, conv TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ext_outbox_conv ON ext_outbox(conv, at);
 CREATE INDEX IF NOT EXISTS ext_outbox_state ON ext_outbox(state, at);

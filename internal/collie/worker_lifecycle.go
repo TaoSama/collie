@@ -135,11 +135,13 @@ func (sp *Super) workerSettled(ctx context.Context, w *Worker, blocked bool) {
 		text := sp.convLastReply(ctx, &snapshot, replyTrigger)
 		label := sp.s.ext.convLabel(snapshot.Conv)
 		if msg := sp.workerAgentError(ctx, &snapshot, text); msg != "" {
+			sp.s.ext.failDocTurn(request, "专属助手运行失败，请在 Collie 查看会话")
 			sp.markWorkerRuntimeError(w)
 			sp.notifyConvError(w, fmt.Sprintf("专属助手 %s（%s）出错，未发回外部会话：%s", w.Name, label, msg))
 			return
 		}
 		if text == "" {
+			sp.s.ext.failDocTurn(request, "未能核对本轮助手答复，请在 Collie 查看会话")
 			sp.notifyConvError(w, fmt.Sprintf("没取到专属助手 %s（%s）的回答（找不到会话记录），未发回外部会话。请在 Collie 里查看 %s。", w.Name, label, w.Name))
 			return
 		}

@@ -49,6 +49,7 @@
         "inbox_recent",
         "lark_inbox",
         "lark_doc",
+        "lark_doc_ai",
         "bot_dm_text"
       ]
     },
