@@ -297,16 +297,18 @@ func addWBAgendaDecision(rows map[string]wbAgendaRow, day wbAgendaDay, entry *En
 	}
 }
 
+// SQLite can round a fractional timestamp up to the end second.
+// The exact half-open range is applied by addWBAgendaDecision.
+const wbAgendaDecisionQuery = `SELECT data FROM entries
+		WHERE (at >= ? AND at < ? AND data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL)
+		   OR (unixepoch(data->>'$.ask.done.at') >= ? AND unixepoch(data->>'$.ask.done.at') <= ?)`
+
 func (sp *Super) wbAgendaDecisionEntries(ctx context.Context, day wbAgendaDay) (map[string]*Entry, error) {
 	entries := map[string]*Entry{}
 	if sp.db == nil {
 		return entries, nil
 	}
-	// SQLite can round a fractional timestamp up to the end second.
-	// The exact half-open range is applied by addWBAgendaDecision.
-	rows, err := sp.db.QueryContext(ctx, `SELECT data FROM entries
-		WHERE (at >= ? AND at < ? AND data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL)
-		   OR (unixepoch(data->>'$.ask.done.at') >= ? AND unixepoch(data->>'$.ask.done.at') <= ?)`,
+	rows, err := sp.db.QueryContext(ctx, wbAgendaDecisionQuery,
 		day.from.Unix(), day.to.Unix(), day.from.Unix(), day.to.Unix())
 	if err != nil {
 		return nil, err

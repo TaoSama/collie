@@ -1,16 +1,113 @@
 package collie
 
 import (
+	"database/sql"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestWorkbenchAgendaDecisionIndexes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "herd.db")
+	start := time.Date(2026, 12, 2, 0, 0, 0, 0, time.FixedZone("viewer", 8*3600))
+	day := wbAgendaDay{start, start.AddDate(0, 0, 1)}
+	closeDB := func(db *sql.DB) {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	}
+	checkPlan := func(db *sql.DB, want ...string) {
+		t.Helper()
+		rows, err := db.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+wbAgendaDecisionQuery,
+			day.from.Unix(), day.to.Unix(), day.from.Unix(), day.to.Unix())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var plan []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			plan = append(plan, detail)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		for _, part := range want {
+			if !slices.ContainsFunc(plan, func(detail string) bool { return strings.Contains(detail, part) }) {
+				t.Fatalf("query plan %v is missing %q", plan, part)
+			}
+		}
+		t.Log(plan)
+	}
+	scanned := func() map[string]*Entry {
+		db, err := openDB(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeDB(db)
+		if _, err := db.Exec("DROP INDEX entries_reply_at; DROP INDEX entries_decision_done_at"); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := db.Begin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		for _, entry := range []*Entry{
+			{ID: "e1", Role: "user", Re: &Quote{Entry: "e0"}, At: day.from},
+			{ID: "e2", Role: "user", Re: &Quote{Entry: "e0"}, At: day.to},
+			{ID: "e3", Role: "event", At: day.from},
+			{ID: "e4", Role: "event", At: day.from.Add(-time.Hour),
+				Ask: &DialogAsk{Done: &Answer{At: day.to.Add(-100 * time.Microsecond)}}},
+			{ID: "e5", Role: "event", At: day.from.Add(-time.Hour),
+				Ask: &DialogAsk{Done: &Answer{At: day.to}}},
+		} {
+			if err := writeEntry(tx, entry); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		checkPlan(db, "SCAN entries")
+		entries, err := (&Super{db: db}).wbAgendaDecisionEntries(t.Context(), day)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}()
+	if ids := slices.Sorted(maps.Keys(scanned)); !slices.Equal(ids, []string{"e1", "e4", "e5"}) {
+		t.Fatalf("scan found %v", ids)
+	}
+
+	db, err := openDB(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeDB(db)
+	checkPlan(db, "MULTI-INDEX OR", "SEARCH entries USING INDEX entries_reply_at (at>? AND at<?)",
+		"SEARCH entries USING INDEX entries_decision_done_at (<expr>>? AND <expr><?)")
+	indexed, err := (&Super{db: db}).wbAgendaDecisionEntries(t.Context(), day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(indexed, scanned) {
+		t.Fatalf("index candidates differ from the scan: indexed %v, scanned %v",
+			slices.Sorted(maps.Keys(indexed)), slices.Sorted(maps.Keys(scanned)))
+	}
+}
 
 func TestWorkbenchAgendaTimerRuns(t *testing.T) {
 	loc := time.FixedZone("hub", 8*3600)
