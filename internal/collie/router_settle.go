@@ -13,7 +13,7 @@ import (
 // auth terms and generic tool errors require a CLI error prefix (except 429).
 var routerToolStart = regexp.MustCompile(`^(?:[⏺●] [[:alpha:]][[:alnum:]_]*\(|• (?:Ran|Explored|Called)\b)`)
 
-var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?(?:hit your|reached your) (?:\w+ )?limit\b|usage limit\b|limit reached\b|quota exceeded\b|exceeded your (?:current )?quota\b|resource.?exhausted\b|daily limit\b|rate.?limit(ed)?\b|too many requests\b|please run /login\b|not logged in\b|log ?in again\b|invalid api key\b|token (?:has )?expired\b|(?:your )?credit balance\b|out of credits\b|unexpected status \d{3}\b|stream (?:error|disconnected)\b|connection (?:dropped|reset|refused|closed|error)\b|overloaded\b|(?:econnreset|econnrefused|etimedout|socket hang up|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout)\b)`)
+var routerProviderStart = regexp.MustCompile(`(?i)^(429$|(?:you(?:'ve| have)? )?(?:hit your|reached your) (?:\w+ )?limit\b|usage limit\b|limit reached\b|quota exceeded\b|exceeded your (?:current )?quota\b|resource.?exhausted\b|daily limit\b|rate.?limit(ed)?\b|too many requests\b|please run /login\b|not logged in\b|log ?in again\b|invalid api key\b|token (?:has )?expired\b|(?:your )?credit balance\b|out of credits\b|unexpected status \d{3}\b|stream (?:error|disconnected)\b|connection (?:dropped|reset|refused|closed|error)\b|overloaded\b|(?:econnreset|econnrefused|etimedout|socket hang up|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout)\b|` + payloadPat + `)`)
 
 // Scan the end of the current turn above the active input box, including
 // Codex's placeholder. A completed reply resolves ambiguous plain text;
@@ -118,6 +118,9 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	msg, kind := routerScreenError(rr.Text, replied)
 	if msg != "" && private {
 		msg = "Agent API error"
+		if kind == stopPayload {
+			msg = "413 Payload Too Large"
+		}
 	}
 	if msg == "" {
 		if sp.saveRouterProgressLocked(nil, sp.routerFresh) {
@@ -126,13 +129,13 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 
-	if !turn.RetryAt.IsZero() {
+	if kind != stopPayload && !turn.RetryAt.IsZero() {
 		if !time.Now().Before(turn.RetryAt) {
 			sp.retryRouterLocked(ctx, turn)
 		}
 		return
 	}
-	canRetry := kind != stopHandOff && turn.Retries < len(routerRetryWait)
+	canRetry := kind.retryable() && turn.Retries < len(routerRetryWait)
 	if !canRetry && turn.Alerted && turn.FailReason == msg {
 		return
 	}
@@ -147,8 +150,13 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 		return
 	}
+	next.RetryAt = time.Time{}
+	text := "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
+	if kind == stopPayload {
+		text = "Collie " + routerPayloadStopNotice
+	}
 	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: time.Now(), Ref: routerName, Tone: "error",
-		Text: "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"}
+		Text: text}
 	progress := routerProgress{turn: &next, fresh: sp.routerFresh}
 	if err := sp.saveDeliveryProgressLocked(nil, notice, nil, &progress); err != nil {
 		log.Printf("save Router failure: %v", err)
