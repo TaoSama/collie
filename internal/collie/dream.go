@@ -204,19 +204,7 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 				return
 			}
 		}
-		prompt := strings.ReplaceAll(dreamPrompt, "{{DATE}}", journalName(at))
-		prompt = strings.ReplaceAll(prompt, "{{BIN}}", bin)
-		prompt = strings.ReplaceAll(prompt, "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10))
-		migrate := ""
-		if sp.legacyMemory() {
-			migrate = "\nFirst: " + migrateNote + "\n"
-		}
-		prompt = strings.ReplaceAll(prompt, "{{MIGRATE}}", migrate)
-		wbDir, wbStep := "", ""
-		if sp.s.workbenchOn() {
-			wbDir, wbStep = dreamWBDir, dreamWBStep
-		}
-		prompt = strings.NewReplacer("{{WBDIR}}", wbDir, "{{WBSTEP}}", wbStep).Replace(prompt)
+		prompt := sp.renderDreamPrompt(at, bin)
 		deadline := time.Now().Add(90 * time.Second)
 		for {
 			err := sp.s.herdr.Prompt(bg, dreamName, prompt)
