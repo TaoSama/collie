@@ -40,7 +40,7 @@
 }
 .wb-messages-toolbar .inbox-chip:hover { background-color: var(--bg-2); }
 .wb-messages-toolbar .inbox-chip.on { background-color: var(--message-selection); color: var(--fg); }
-.wb-messages-toolbar .inbox-nav-n { min-width: 0; padding: 0; background: transparent; color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
+.wb-messages-toolbar .inbox-nav-n:not(.info) { min-width: 0; padding: 0; background: transparent; color: var(--t-meta); font-size: var(--fs-small); font-weight: var(--fw-normal); }
 .wb-messages-tools { position: relative; flex: none; margin-inline-start: auto; }
 .wb-messages-tools > summary { list-style: none; cursor: pointer; }
 .wb-messages-tools > summary:has(span) { display: inline-flex; gap: 4px; width: auto; max-width: 112px; padding-inline: 6px; }

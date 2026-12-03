@@ -47,7 +47,7 @@ async function openInbox(context) {
 async function checkLayout(page) {
   const chips = page.locator(".inbox-filter-rail .inbox-chips");
   assert.deepEqual(await chips.locator("button").evaluateAll((buttons) => buttons.map((b) => b.dataset.inboxSub)),
-    ["", "pinned", "unread", "dm", "at", "group"]);
+    ["", "pinned", "unread", "dm", "at", "group", "doc"]);
   assert.equal(await chips.locator("button").evaluateAll((buttons) => new Set(buttons.map((b) => b.offsetTop)).size), 1);
   const readAll = page.locator(".inbox-search-actions .inbox-read-all");
   assert.equal(await readAll.locator("span").innerText(), "全部已读");
@@ -104,13 +104,13 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
 
     await chips.locator("button").first().focus();
     await page.keyboard.press("End");
-    const group = chips.locator('[data-inbox-sub="group"]');
-    assert(await group.evaluate((node) => node === document.activeElement));
+    const doc = chips.locator('[data-inbox-sub="doc"]');
+    assert(await doc.evaluate((node) => node === document.activeElement));
     const before = await scrollLeft();
     await page.keyboard.press("Enter");
-    await group.and(page.locator('[aria-current="true"]')).waitFor();
+    await doc.and(page.locator('[aria-current="true"]')).waitFor();
     assert.equal(await scrollLeft(), before);
-    assert(await group.evaluate((node) => node === document.activeElement));
+    assert(await doc.evaluate((node) => node === document.activeElement));
 
     const search = page.getByRole("searchbox", { name: "搜索会话" });
     await search.fill("值班");
@@ -141,9 +141,9 @@ test("inbox filters scroll without moving the bulk read action", { skip: !endpoi
     }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
     await page.locator("[data-inbox-filters][data-overflow-left]:not([data-overflow-right])").waitFor();
-    const group = chips.locator('[data-inbox-sub="group"]');
-    await group.tap();
-    await group.and(page.locator('[aria-current="true"]')).waitFor();
+    const doc = chips.locator('[data-inbox-sub="doc"]');
+    await doc.tap();
+    await doc.and(page.locator('[aria-current="true"]')).waitFor();
     assert(await page.locator("[data-inbox-filters][data-overflow-left]").isVisible());
   });
 });
