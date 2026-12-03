@@ -12,7 +12,7 @@ const turns = window.collieWorkerTurns;
 const user = { kind: "user", text: "Start." };
 const answer = { kind: "assistant", text: "Done.", turn_ms: 1000 };
 const edit = (path, added, removed) => ({
-  kind: "tool", name: "Edit", tool_done: true, tool_files: [{ path, added, removed, lines: ["@@ -3 +3 @@", "-old", "+new"] }],
+  kind: "tool", name: "Edit", input: path, tool_done: true, tool_files: [{ path, added, removed, lines: ["@@ -3 +3 @@", "-old", "+new"] }],
 });
 
 test("files are grouped by completed turn and merge changes to the same path", () => {
@@ -36,7 +36,7 @@ test("running view highlights only the pending step and retains failures", () =>
   assert.equal(group.failures[0].index, 1);
   assert.match(turns.failureRows(group)[0], /data-turn-failure="1".*Bash 失败.*退出码 1/s);
   assert.match(turns.live(running, 2, true), /正在运行 Bash.*halfway/s);
-  assert.equal(turns.plan([user, running], "blocked").turns.size, 0);
+  assert.equal(turns.plan([user, running], "blocked").turns.get(1).active, true);
 });
 
 test("failure jump expands the original details and both containing folds", () => {
@@ -91,11 +91,11 @@ test("paged turns use the summary until their beginning is loaded", () => {
 });
 
 function threadRenderer(id, worker = false) {
-  const el = { id, _historyWorker: false, querySelector: () => null };
+  const el = { id, children: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
   const registration = { addEventListener() {} };
   const shared = {
-    $: () => registration, $$: () => [], find: () => ({ name: "sample" }),
-    isWorker: () => worker, nearBottom: () => true, stick() {},
+    $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
+    find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
     userText: (text) => text, md: (text) => text, esc: (text) => text,
     prefs: { fold: () => true }, took: () => "1s",
   };
@@ -135,8 +135,60 @@ test("first running tool keeps its explanation and restores the cached tail on r
     ? { querySelector: (child) => child === "[data-turn-tail]" ? tail : null }
     : null;
   el.draw([user, { kind: "assistant", text: "Checking the file." }, { kind: "tool", name: "Read" }], el);
-  assert.match(el.innerHTML, /过程说明/);
-  assert.doesNotMatch(el.innerHTML, /已执行 0 个步骤/);
+  assert.match(el.innerHTML, /worker-turn-active.*Checking the file\./s);
+  assert.doesNotMatch(el.innerHTML, /<details class="turn worker-turn"/);
   assert.equal(tail.textContent, "live command output");
   assert.equal(tail.hidden, false);
+});
+
+test("a completed turn renders one closed process row and preserves a manually opened row", () => {
+  const el = threadRenderer("thread", true);
+  const messages = [user, { kind: "assistant", text: "Checking." }, edit("src/a.js", 1, 2),
+    edit("src/b.js", 1, 1), { kind: "assistant", text: "Running tests." }, answer];
+  el.draw(messages, el);
+  assert.equal(el._blocks.length, 4);
+  assert.match(el._blocks[1], /^<details class="turn worker-turn" data-i="turn5" ><summary>.*2 个步骤.*<\/summary>/);
+  assert.match(el._blocks[1], /Checking\..*工具 Diff.*Running tests\./s);
+  assert.match(el._blocks[2], /worker-turn-answer.*Done/);
+  assert.match(el._blocks[3], /本轮改动.*2 个文件/s);
+  el.openDetails = [{ dataset: { i: "turn5" } }];
+  el.draw([{ kind: "assistant", text: "Earlier." }, ...messages], el);
+  assert.match(el._blocks[2], /data-i="turn6" open/);
+  el.openDetails = [];
+  el.draw([{ kind: "assistant", text: "Earlier." }, ...messages], el);
+  assert.doesNotMatch(el._blocks[2], /data-i="turn6" open/);
+});
+
+test("waiting keeps steps and the decision expanded while completed turns stay folded", () => {
+  const el = threadRenderer("thread", true);
+  el._workerStatus = "blocked";
+  el.draw([user, edit("previous.js", 1, 1), answer, user, edit("current.js", 2, 1),
+    { kind: "ask", name: "AskUserQuestion", text: "Proceed?", options: ["Yes"], turn_done: true }], el);
+  assert.equal(el._blocks.filter((block) => block.startsWith('<details class="turn worker-turn"')).length, 1);
+  assert.match(el.innerHTML, /worker-turn-active.*current\.js.*ask-card open.*Proceed\?/s);
+});
+
+test("the plan panel reads the supplied snapshot even with no plan calls in the window", () => {
+  const el = threadRenderer("x-thread");
+  el._historyWorker = true;
+  el._plan = [{ text: "Read logs", status: "completed" }, { text: "Check results", status: "in_progress" }];
+  el.draw([user, answer], el);
+  assert.equal(el.panel.hidden, false);
+  assert.equal(el.panel.open, true);
+  assert.match(el.panel.innerHTML, /1 \/ 2.*Read logs.*Check results/s);
+  el.panel.open = false;
+  el.draw([user, answer], el);
+  assert.equal(el.panel.open, false);
+  el._plan = [];
+  el.draw([user, answer], el);
+  assert.equal(el.panel.hidden, true);
+  assert.equal(el.panel.innerHTML, "");
+});
+
+test("completed tool-only turns from older logs still get a fold and file receipt", () => {
+  const el = threadRenderer("x-thread");
+  el._historyWorker = true;
+  el.draw([user, edit("old.js", 1, 1)], el);
+  assert.match(el._blocks[1], /<details class="turn worker-turn"[^>]*><summary>.*1 个步骤/s);
+  assert.match(el._blocks[2], /本轮改动.*old\.js/s);
 });

@@ -74,7 +74,7 @@ function paneContext(initial = {}, extra = {}) {
     return nodes.get(selector);
   };
   const ctx = vm.createContext({
-    localStorage, view: "pane", current: "A", find: () => ({ is_agent: true }), $, $$: () => [],
+    localStorage, view: "pane", current: "A", find: () => ({ is_agent: true }), workerAtPane: () => null, $, $$: () => [],
     hideJump: noop, closeStream: noop, resetChat: noop, resetScreen: noop, openStream: noop, ...extra,
   });
   vm.runInContext(paneSource, ctx);
@@ -205,3 +205,16 @@ for (const locale of ["en-US", "en-GB"]) {
     assert.match(format.fullTime(lastYear), /2026/);
   });
 }
+
+test("a worker reported as a shell uses chat unless its own terminal toggle was selected", () => {
+  const ctx = paneContext({ mode2: "screen" }, {
+    current: "worker@node", workerAtPane: (id) => id === "worker@node" && { status: "starting" },
+    find: (id) => id === "missing" ? undefined : { is_agent: false, status: "shell" },
+  });
+  const run = (code) => vm.runInContext(code, ctx);
+  assert.equal(run("curMode()"), "chat");
+  assert.equal(run('setMode("screen"); curMode()'), "screen");
+  assert.equal(run('setMode("chat"); curMode()'), "chat");
+  assert.equal(run('current = "missing"; curMode()'), "chat");
+  assert.equal(run('current = "plain-shell"; curMode()'), "screen");
+});

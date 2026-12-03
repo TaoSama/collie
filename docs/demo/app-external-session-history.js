@@ -294,8 +294,8 @@ collieApp.register(function* (shared) {
     }
     if (!stillOpening()) return;
     (0, shared.resetEarlier)(el, (c) => `/api/transcript?${q}&before=${c}`);
-    el._msgs = r.messages || []; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
-    (0, shared.keepThread)("h:" + hid, el._msgs);
+    el._msgs = r.messages || []; el._plan = r.plan; el._generation = r.generation; el._liveEarlier = r.earlier || 0;
+    (0, shared.keepThread)("h:" + hid, el._msgs, el._plan);
     el._redraw = () => { if (mine()) (0, shared.drawThread)((0, shared.threadMsgs)(el), el, "这个会话没有消息。"); };
     el._redraw();
   }

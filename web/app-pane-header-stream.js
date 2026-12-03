@@ -47,18 +47,23 @@ collieApp.register(function* (shared) {
   // CTX_WARN_PCT: a session this full is close to compacting.
   const CTX_WARN_PCT = 80;
   function renderHead() {
-    const v = (0, shared.find)(shared.current);
+    const pane = (0, shared.find)(shared.current);
+    const worker = (0, shared.workerAtPane)(shared.current, pane);
+    const v = pane || (worker && { ...worker, status: worker.status || "starting" });
     if (!v) return;
     (0, shared.markSeen)(v);
-    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? "Collie 的终端" : v.is_agent ? (0, shared.title)(v) : (0, shared.termName)(v);
+    (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? "Collie 的终端" : v.is_agent ? (0, shared.title)(v) : (worker?.name || (0, shared.termName)(v));
     (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? `名字：${v.name}` : "";
-    (0, shared.$)("#d-kind").textContent = v.is_agent ? (shared.KIND_LABEL[v.kind] || v.kind) : "";
-    const role = (0, shared.isWorker)(v.name) ? "Collie 派出" : "";
+    const kind = v.kind || worker?.kind;
+    const kindLabel = shared.KIND_LABEL[kind] || kind || "";
+    (0, shared.$)("#d-kind").textContent = kindLabel;
+    const role = worker ? "Collie 派出" : "";
     (0, shared.$)("#d-worker").hidden = !role;
     (0, shared.$)("#d-worker").textContent = role;
+    const status = worker && !v.is_agent ? worker.status || "starting" : v.status;
     const st = (0, shared.$)("#d-status");
-    st.className = "status " + v.status;
-    st.innerHTML = `<span class="dot ${(0, shared.esc)(v.status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[v.status] || v.status)}`;
+    st.className = "status " + status;
+    st.innerHTML = `<span class="dot ${(0, shared.esc)(status)}"></span>${(0, shared.esc)(shared.STATUS_LABEL[status] || status)}`;
     // With more than one computer, say which one it runs on; its own home
     // folder shortens to ~ (big Linux boxes keep homes outside /home).
     const ms = shared.state.machines || [];
@@ -75,7 +80,7 @@ collieApp.register(function* (shared) {
     // terminal): once it does, switch to the view that fits.
     if (shared.view === "pane" && stream && (0, shared.$)("#viewer").dataset.mode !== curMode()) { (0, shared.closeStream)(); (0, shared.resetChat)(); resetScreen(); (0, shared.openStream)(); }
     (0, shared.$)("#input")._slashPrefetch?.();
-    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? "直接在 Collie 的终端里输入…" : v.is_agent ? `给 ${shared.KIND_LABEL[v.kind] || v.kind} 发消息…` : "输入命令…";
+    (0, shared.$)("#input").placeholder = (0, shared.isLocalRouter)(v) ? "直接在 Collie 的终端里输入…" : (v.is_agent || worker) ? `给 ${kindLabel || "Agent"} 发消息…` : "输入命令…";
   }
 
   // Claude's effort picker applies to the current session. Its model chip
@@ -192,7 +197,7 @@ collieApp.register(function* (shared) {
   const defaultMode = () => shared.store.get("mode2", "chat");
   const PANE_MODE_LIMIT = 200;
   const paneModes = () => new Map(shared.store.get("paneModes", []));
-  const paneMode = (pane) => paneModes().get(pane) || defaultMode();
+  const paneMode = (pane) => paneModes().get(pane) || ((0, shared.workerAtPane)(pane) || !(0, shared.find)(pane) ? "chat" : defaultMode());
   function rememberPaneMode(pane, mode) {
     const modes = paneModes();
     const choice = mode || modes.get(pane);
@@ -289,7 +294,10 @@ collieApp.register(function* (shared) {
   }
 
   // A plain shell has no conversation to show, so it opens on the screen.
-  const isShell = () => { const v = (0, shared.find)(shared.current); return !!v && !v.is_agent; };
+  const isShell = () => {
+    const v = (0, shared.find)(shared.current);
+    return !!v && !v.is_agent && v.status !== "starting" && !(0, shared.workerAtPane)(shared.current, v);
+  };
   let shellMode = null; // a shell's own pick; never overwrites the agent default
   const curMode = () => {
     const fallback = defaultMode();

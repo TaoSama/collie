@@ -11,8 +11,8 @@ function section(from, to) {
 }
 const msg = (text) => ({ kind: "assistant", text });
 
-function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async () => ({ messages: [msg("older")], earlier: 0, generation: "one" }) } = {}) {
-  const sources = [], timers = new Map(), shown = [], events = new EventTarget();
+function fixture({ mode = "chat", worker = false, random = 0.5, terminalLoad, loadPage = async () => ({ messages: [msg("older")], earlier: 0, generation: "one" }) } = {}) {
+  const sources = [], timers = new Map(), shown = [], emptyStates = [], events = new EventTarget();
   const buttons = [];
   const document = Object.assign(new EventTarget(), {
     hidden: false,
@@ -44,12 +44,13 @@ function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async (
     loadTermScript: () => typeof terminalLoad === "function" ? terminalLoad() : terminalLoad,
     navigator: { onLine: true }, Math: Object.assign(Object.create(Math), { random: () => random }),
     curMode: () => mode, applyMode() {}, primeThread() {}, keepThread() {},
-    withSending: (_, msgs) => msgs,
+    withSending: (_, msgs) => msgs, workerAtPane: () => worker && { status: "starting" },
+    threadCache: new Map(),
     directOf: () => null, probeDirect: async () => null,
     find: () => ({ machine: "test-computer" }),
     openES: (url) => new Source(url), paneURL: (id, part) => `/${id}/${part}`,
     wheelOut: { drop() {} }, wheelUp: { home() {}, forget() {} },
-    drawThread: (msgs) => shown.push(Array.from(msgs, (m) => m.text)),
+    drawThread: (msgs, _, empty) => { shown.push(Array.from(msgs, (m) => m.text)); emptyStates.push(empty); },
     drawLog: (log) => shown.push(log), paintScreenFrame: (f) => shown.push(f.text),
     drawLive() {}, drawFallback: (log) => shown.push(log),
     resetChat() { nodes["#thread"]._msgs = null; shown.push([]); },
@@ -65,7 +66,7 @@ function fixture({ mode = "chat", random = 0.5, terminalLoad, loadPage = async (
     return timer.delay;
   };
   runtime.open();
-  return { runtime, sources, timers, shown, nodes, events, document, buttons, runTimer };
+  return { runtime, sources, timers, shown, emptyStates, nodes, events, document, buttons, runTimer };
 }
 
 test("chat retries a 503 with increasing jittered backoff and clears status on a usable frame", () => {
@@ -228,4 +229,36 @@ test("a page resolved against a different transcript is ignored", async () => {
   f.sources[0].emit("patch", { base: 0, from: 0, earlier: 100, generation: "one", msgs: [msg("current")] });
   await f.runtime.load();
   assert.deepEqual(f.shown.at(-1), ["current"]);
+});
+
+test("a cold worker stays in structured chat through the remote shell and log events", () => {
+  const f = fixture({ worker: true });
+  const [source] = f.sources;
+  source.emit("meta", { status: "shell", structured: false });
+  source.emit("log", { text: "remote startup terminal" });
+  source.emit("live", { status: "shell" });
+  assert.equal(f.emptyStates.at(-1), "Worker 正在启动，正在等待会话记录…");
+  source.emit("reset");
+  source.emit("meta", { status: "working", structured: true });
+  source.emit("patch", { base: 0, from: 0, msgs: [msg("structured first message")] });
+  assert.equal(f.sources.length, 1);
+  assert.ok(f.shown.every(Array.isArray));
+  assert.deepEqual(f.shown.at(-1), ["structured first message"]);
+});
+
+test("plan updates, including clearing, do not restore the older page's plan", async () => {
+  const steps = [{ text: "Verify", status: "in_progress" }];
+  const f = fixture({ loadPage: async () => ({
+    messages: [msg("older")], earlier: 0, generation: "one",
+    plan: [{ text: "Obsolete", status: "pending" }],
+  }) });
+  const [source] = f.sources;
+  source.emit("patch", { base: 10, from: 10, earlier: 100, generation: "one", msgs: [msg("current")], plan: steps });
+  const thread = f.nodes["#thread"];
+  assert.equal(thread._plan[0].text, "Verify");
+  await f.runtime.load();
+  assert.equal(thread._plan[0].text, "Verify");
+  source.emit("patch", { base: 10, from: 11, earlier: 100, generation: "one", msgs: [], plan: [] });
+  assert.equal(thread._plan.length, 0);
+  assert.deepEqual(f.shown.at(-1), ["older", "current"]);
 });

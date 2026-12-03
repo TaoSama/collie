@@ -161,6 +161,8 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 	path := filepath.Join(claudeRoot(s.home), "projects", "sample", "turn.jsonl")
 	must(t, os.MkdirAll(filepath.Dir(path), 0700))
 	var log strings.Builder
+	log.WriteString(`{"type":"user","message":{"content":"set a plan"}}` + "\n")
+	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Edit the workspace","status":"in_progress"}]},"id":"plan"}]}}` + "\n")
 	log.WriteString(`{"type":"user","message":{"content":"edit twice"}}` + "\n")
 	for i := 1; i <= maxMessages+3; i++ {
 		name, input := "Read", `{"file_path":"workspace.txt"}`
@@ -200,6 +202,9 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 	must(t, scanner.Err())
 	if len(patch.Msgs) != maxMessages || patch.Earlier == 0 || patch.Msgs[0].ToolStep <= 1 {
 		t.Fatalf("expected a paged turn, got %d messages at %d", len(patch.Msgs), patch.Earlier)
+	}
+	if want := []planStep{{Text: "Edit the workspace", Status: "in_progress"}}; !slices.Equal(patch.Plan, want) {
+		t.Fatalf("live chat plan = %+v, want %+v", patch.Plan, want)
 	}
 	final := patch.Msgs[len(patch.Msgs)-1]
 	if !final.TurnDone || final.TurnFiles == nil || len(final.TurnFiles.Files) != 1 {

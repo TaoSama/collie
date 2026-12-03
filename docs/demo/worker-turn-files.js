@@ -48,27 +48,46 @@
     let start = 0;
     const sending = msgs.findIndex((m) => m.kind === "user" && m.sending);
     const limit = sending < 0 ? msgs.length : sending;
-    for (let i = 0; i < limit; i++) {
-      const m = msgs[i];
-      if (m.kind === "user") start = i + 1;
-      if (!m.turn_ms && !m.turn_done) continue;
-      const ask = m.kind === "ask";
+    const working = status === "working";
+    const waiting = status === "waiting" || status === "blocked";
+    const active = working || waiting || status === "compacting" || status === "starting";
+    const finish = (i, held = false) => {
+      const m = msgs[i], ask = m.kind === "ask";
       const end = m.kind === "assistant" || ask ? i : i + 1;
       const foldEnd = ask && i > start && msgs[i - 1].kind === "assistant" ? i - 1 : end;
+      if (foldEnd < start) return;
       const turn = collect(msgs, start, foldEnd);
-      if (foldEnd > start) turns.set(start, { ...turn, ms: m.turn_ms });
+      if (foldEnd > start) turns.set(start, { ...turn, active: held, ms: m.turn_ms });
       // A visible user message or preceding turn marker brings the whole turn into view.
       const summary = start === 0 ? m.turn_files : null;
       const files = summary?.files || turn.files;
-      if (files.length) receipts.set(ask && foldEnd < i ? i - 1 : i, { files, partial: summary?.partial });
+      if (files.length && (!held || m.turn_done || m.turn_ms)) {
+        receipts.set(ask && foldEnd < i ? i - 1 : i, { files, partial: summary?.partial });
+      }
+    };
+    for (let i = 0; i < limit; i++) {
+      const m = msgs[i];
+      if (m.kind === "user") {
+        if (i > start) finish(i - 1);
+        start = i + 1;
+        continue;
+      }
+      if (m.kind === "ask") {
+        const held = m.name !== "recap" && !m.output && waiting && !msgs.slice(i + 1, limit).some((next) => next.kind === "user");
+        finish(i, held);
+      } else if (m.turn_ms || m.turn_done) {
+        finish(i);
+      } else {
+        continue;
+      }
       start = i + 1;
     }
-    if (status === "working") {
-      let end = limit;
-      if (msgs[end - 1]?.kind === "assistant") end--;
-      const turn = collect(msgs, start, end);
-      if (turn.steps && !msgs.slice(start, end).some((m) => m.kind === "ask")) {
-        turns.set(start, { ...turn, running: true });
+    if (start < limit) {
+      const turn = collect(msgs, start, limit);
+      if (active && turn.steps) {
+        turns.set(start, { ...turn, active: true, running: working });
+      } else if (!active && (status === "done" || msgs[limit - 1].kind === "assistant")) {
+        finish(limit - 1);
       }
     }
     return { turns, receipts };

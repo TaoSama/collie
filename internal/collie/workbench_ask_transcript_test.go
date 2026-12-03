@@ -35,8 +35,10 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 	}
 	writeUser("early normal prompt")
 	writeAssistant(0, "early normal answer")
+	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Public plan","status":"completed"}]},"id":"public-plan"}]}}` + "\n")
 	privatePrompt := sp.wbAskDeliveryPrompt(&Trigger{ID: "t24", Source: wbAskSource, At: time.Now()}, "private question and summary", wbAskTestRef, false)
 	writeUser(privatePrompt)
+	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"private plan content","status":"in_progress"}]},"id":"private-plan"}]}}` + "\n")
 	log.WriteString(`{"type":"user","isCompactSummary":true,"message":{"content":"private compaction summary"}}` + "\n")
 	// More than one read window and message page, split well after the marker.
 	for i := range 170 {
@@ -62,7 +64,7 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("read %s: %d: %s", query, w.Code, w.Body.String())
 		}
-		for _, text := range []string{wbAskTestRef, "private question and summary", "private answer", "private compaction summary", "private later summary"} {
+		for _, text := range []string{wbAskTestRef, "private question and summary", "private answer", "private compaction summary", "private later summary", "private plan content"} {
 			if strings.Contains(w.Body.String(), text) {
 				t.Fatalf("read %s exposed %q", query, text)
 			}
@@ -76,6 +78,9 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 	}
 	if len(page.Messages) != maxMessages || page.Earlier == 0 || page.Messages[len(page.Messages)-1].Text != "later normal answer 89" {
 		t.Fatalf("unexpected latest page: %+v", page)
+	}
+	if !reflect.DeepEqual(page.Plan, []planStep{{Text: "Public plan", Status: "completed"}}) {
+		t.Fatalf("latest public plan was not retained: %+v", page.Plan)
 	}
 	d := bufio.NewScanner(read("&stream=1").Body)
 	var streamed transcriptPage
@@ -106,11 +111,11 @@ func TestWorkbenchAskTranscriptPages(t *testing.T) {
 		}
 		all = append(page.Messages, all...)
 	}
-	if len(all) != 184 {
+	if len(all) != 185 {
 		t.Fatalf("pagination dropped ordinary messages: got %d", len(all))
 	}
-	if all[0].Text != "early normal prompt" || all[2].Text != quoted {
-		t.Fatalf("first normal prompt = %q, quoted example = %q", all[0].Text, all[2].Text)
+	if all[0].Text != "early normal prompt" || all[3].Text != quoted {
+		t.Fatalf("first normal prompt = %q, quoted example = %q", all[0].Text, all[3].Text)
 	}
 }
 
