@@ -14,6 +14,7 @@ type AgentView struct {
 	Name           string     `json:"name"`
 	Kind           string     `json:"kind"`
 	Status         string     `json:"status"`
+	QuietAsk       bool       `json:"quiet_ask,omitempty"`
 	Cwd            string     `json:"cwd"`
 	Title          string     `json:"title"`
 	Topic          string     `json:"topic,omitempty"`   // the session's own title
@@ -148,6 +149,17 @@ func (s *Server) state(ctx context.Context) PaneState {
 			}
 			return list[i].PaneID < list[j].PaneID
 		}
+	}
+	if sp := s.sup; sp != nil {
+		sp.mu.Lock()
+		for i, a := range st.Agents {
+			if a.Status == "blocked" {
+				if w := sp.st.Workers[sp.workerByPaneLocked(a.PaneID)]; w != nil {
+					st.Agents[i].QuietAsk = sp.workerAskQuietLocked(w)
+				}
+			}
+		}
+		sp.mu.Unlock()
 	}
 	alive := map[string]bool{}
 	for _, p := range panes { // shells too: an agent may not show as one yet

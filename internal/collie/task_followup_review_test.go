@@ -233,7 +233,7 @@ func TestTaskFollowupResumesAfterNativeDialogAnswer(t *testing.T) {
 		sp.st.Workers[w.Name] = w
 		changeTask(t, sp, now, TaskUpdate{Action: "start", Worker: w.Name, Long: long})
 		sp.mu.Lock()
-		askID := sp.addAskLocked(w, nil)
+		askID := sp.addAskLocked(w, nil, 0).ID
 		sp.mu.Unlock()
 		wait := changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: askID})
 		if !wait.Waiting || wait.Decision != askID {
@@ -295,7 +295,7 @@ func TestTaskFollowupCanLinkAReopenedNativeDialog(t *testing.T) {
 
 	approval := &Approval{Choices: []Choice{{Label: "允许"}, {Label: "拒绝"}}}
 	sp.mu.Lock()
-	askID := sp.addAskLocked(w, approval)
+	askID := sp.addAskLocked(w, approval, 0).ID
 	sp.mu.Unlock()
 	changeTask(t, sp, now, TaskUpdate{Action: "wait", Decision: askID})
 
@@ -310,7 +310,7 @@ func TestTaskFollowupCanLinkAReopenedNativeDialog(t *testing.T) {
 
 	sp.mu.Lock()
 	w.Status = "blocked"
-	reopened := sp.addAskLocked(w, approval)
+	reopened := sp.addAskLocked(w, approval, 0).ID
 	sp.mu.Unlock()
 	if reopened != askID {
 		t.Fatalf("dialog redraw should reuse the same entry, got %s and %s", askID, reopened)

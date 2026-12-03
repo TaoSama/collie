@@ -56,11 +56,24 @@ func resolveDir(home, p string) (string, error) {
 
 // launchDir checks the working directory on the computer opening the workspace.
 func launchDir(home, p string) (string, error) {
+	candidates := launchDirCandidates(home, p)
+	dir, err := findLaunchDir(candidates)
+	if dir == "" && err == nil {
+		return "", fmt.Errorf("目录不存在：%s", strings.Join(candidates, "，也未找到 "))
+	}
+	return dir, err
+}
+
+func launchDirCandidates(home, p string) []string {
 	dir := expandIn(home, p)
 	candidates := []string{dir}
 	if alt := rehome(dir, home); alt != "" {
 		candidates = append(candidates, alt)
 	}
+	return candidates
+}
+
+func findLaunchDir(candidates []string) (string, error) {
 	for _, candidate := range candidates {
 		info, err := os.Stat(candidate)
 		if err == nil {
@@ -80,7 +93,7 @@ func launchDir(home, p string) (string, error) {
 			return "", fmt.Errorf("无法检查目录：%w", err)
 		}
 	}
-	return "", fmt.Errorf("目录不存在：%s", strings.Join(candidates, "，也未找到 "))
+	return "", nil
 }
 
 // checkedLaunchDir keeps blank and home launches compatible with older nodes.
@@ -120,12 +133,9 @@ func (s *Server) resolveDirOn(m *Machine, p string) (string, error) {
 	}
 	dir, err := s.remoteDir(m, p)
 	if errors.Is(err, errDirectoryNotFound) {
-		for _, o := range s.herdr.Machines() {
-			if t := tildeIn(o.Home, p); o.Home != "" && o.Home != m.Home && t != p {
-				if d, e := s.remoteDir(m, t); !errors.Is(e, errDirectoryNotFound) {
-					dir, err = d, e
-				}
-				break
+		if t := s.rehomeFromFleet(m, p); t != p {
+			if d, e := s.remoteDir(m, t); !errors.Is(e, errDirectoryNotFound) {
+				dir, err = d, e
 			}
 		}
 	}
@@ -136,6 +146,17 @@ func (s *Server) resolveDirOn(m *Machine, p string) (string, error) {
 		log.Printf("%s: %s is not there, using %s", m.Name, want, dir)
 	}
 	return dir, nil
+}
+
+func (s *Server) rehomeFromFleet(m *Machine, p string) string {
+	for _, o := range s.herdr.Machines() {
+		if o.Home != "" && o.Home != m.Home {
+			if t := tildeIn(o.Home, p); t != p {
+				return t
+			}
+		}
+	}
+	return p
 }
 
 // remoteDir asks m's node, through its directory listing, where p is.

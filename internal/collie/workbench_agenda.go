@@ -209,7 +209,7 @@ func (sp *Super) wbAgendaHistory(ctx context.Context, day wbAgendaDay) ([]wbAgen
 	}
 	resolved := map[string]wbAgendaRow{}
 	for _, entry := range entries {
-		if entry.Removed {
+		if entry.Removed || entry.quietAsk() {
 			continue
 		}
 		switch {

@@ -61,12 +61,14 @@ type Worker struct {
 	BotAgentRetiring bool   `json:"bot_agent_retiring,omitempty"`
 	ConvTrigger      string `json:"conv_trigger,omitempty"`
 	Restricted       bool   `json:"restricted,omitempty"`
+	AskPermissions   bool   `json:"ask_permissions,omitempty"`
 	RestrictedLaunch bool   `json:"restricted_launch,omitempty"` // started with explicit CLI restrictions
 	// DraftTrigger identifies a dedicated draft turn independently of the in-memory draft's lifetime.
 	DraftTrigger string `json:"draft_trigger,omitempty"`
 	// CwdFallback records why the worker started in home, including after a restart.
 	CwdFallback        string `json:"cwd_fallback,omitempty"`
 	dialogReadFailures int
+	quietAsk           bool // computed on the browser snapshot
 	// ResumeAt is when Collie tells it to carry on after its agent stopped
 	// on an error that passes (worker_resume.go); Resumed counts those in a row.
 	ResumeAt      time.Time `json:"resume_at,omitempty"`

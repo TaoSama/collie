@@ -221,8 +221,7 @@ func TestCheckedLaunchRoutesToTargetNode(t *testing.T) {
 	}
 }
 
-// A directory that isn't there starts the worker in home, and says so.
-func TestSpawnMissingDirFallsBackToHome(t *testing.T) {
+func TestSpawnCreatesMissingDir(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
 	w, started, err := sp.Spawn(SpawnSpec{Kind: "claude", Cwd: "/Users/collie-nobody/nope", Task: "x", Name: "lost", Alias: new(string)})
@@ -232,19 +231,17 @@ func TestSpawnMissingDirFallsBackToHome(t *testing.T) {
 	if err := <-started; err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	if w.Cwd != sp.s.home || !strings.Contains(w.CwdFallback, "/Users/collie-nobody/nope") {
-		t.Errorf("cwd = %q, fallback = %q; want home %s and a reason", w.Cwd, w.CwdFallback, sp.s.home)
+	want := filepath.Join(sp.s.home, "nope")
+	if w.Cwd != want || w.CwdFallback != "" || !isDir(want) {
+		t.Fatalf("cwd = %q, fallback = %q, want created directory %q", w.Cwd, w.CwdFallback, want)
 	}
 	sp.flush()
 	persisted, err := loadState(sp.db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if restored := persisted.Workers[w.Name]; restored == nil || restored.CwdFallback != w.CwdFallback {
-		t.Fatalf("directory fallback was lost on reload: %+v", restored)
-	}
-	if ev := chatEvents(sp); !strings.Contains(ev, "目录不存在") {
-		t.Errorf("chat = %q, want the fallback said", ev)
+	if restored := persisted.Workers[w.Name]; restored == nil || restored.Cwd != want {
+		t.Fatalf("working directory was lost on reload: %+v", restored)
 	}
 }
 
@@ -252,10 +249,18 @@ func TestSuperSpawnRemoteDirectory(t *testing.T) {
 	for _, tc := range []struct {
 		name, category string
 		lookupError    error
+		createError    error
+		conflict       bool
+		denyCreate     bool
 		remap          bool
 		readError      bool
 	}{
 		{name: "missing"},
+		{name: "missing on remap", remap: true},
+		{name: "create timeout", category: "retry", createError: context.DeadlineExceeded},
+		{name: "create disconnected", category: "retry", createError: io.ErrUnexpectedEOF},
+		{name: "file conflict", category: "configuration", conflict: true},
+		{name: "permission denied during creation", category: "configuration", denyCreate: true},
 		{name: "timeout", category: "retry", lookupError: context.DeadlineExceeded},
 		{name: "disconnected", category: "retry", lookupError: io.EOF},
 		{name: "disconnected on remap", category: "retry", lookupError: io.EOF, remap: true},
@@ -264,9 +269,27 @@ func TestSuperSpawnRemoteDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, f)
-			nodeHome := t.TempDir()
+			nodeRoot := t.TempDir()
+			nodeHome := filepath.Join(t.TempDir(), "home-link")
+			if err := os.Symlink(nodeRoot, nodeHome); err != nil {
+				t.Fatal(err)
+			}
+			if tc.conflict {
+				if err := os.WriteFile(filepath.Join(nodeHome, "missing"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			node := (&Server{home: nodeHome, node: true, web: fstest.MapFS{}}).NodeRoutes()
 			cwd := "missing"
+			if tc.denyCreate {
+				if os.Geteuid() == 0 {
+					t.Skip("root can create directories despite write permission bits")
+				}
+				if err := os.Mkdir(filepath.Join(nodeHome, "readonly"), 0o500); err != nil {
+					t.Fatal(err)
+				}
+				cwd = "readonly/missing"
+			}
 			if tc.remap {
 				const sourceHome = "/srv/sample"
 				sp.s.herdr.attach(&Machine{ID: "source", Home: sourceHome, Online: true})
@@ -276,6 +299,9 @@ func TestSuperSpawnRemoteDirectory(t *testing.T) {
 				conn: &herdrConn{dial: f.dial},
 				client: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
+					if r.URL.Path == workerDirPath && tc.createError != nil {
+						return nil, tc.createError
+					}
 					if r.URL.Path == "/api/dirs" {
 						switch {
 						case tc.lookupError != nil && (!tc.remap || r.URL.Query().Get("path") == "~/missing"):
@@ -307,11 +333,18 @@ func TestSuperSpawnRemoteDirectory(t *testing.T) {
 			}
 			events := chatEvents(sp)
 			if tc.category == "" {
-				if w.Code != http.StatusAccepted || response.Cwd != nodeHome || !strings.Contains(response.Fallback, "directory not found") ||
-					!strings.Contains(events, "目录不存在，在主目录") || f.count("workspace.create") != 1 {
-					t.Fatalf("wanted home fallback and notice, got %d: %s, events: %s", w.Code, w.Body, events)
+				want := filepath.Join(nodeHome, "missing")
+				if w.Code != http.StatusAccepted || response.Cwd != want || response.Fallback != "" ||
+					!isDir(filepath.Join(nodeRoot, "missing")) || f.count("workspace.create") != 1 {
+					t.Fatalf("wanted created remote cwd %q, got %d: %s, events: %s", want, w.Code, w.Body, events)
 				}
 				return
+			}
+			if tc.denyCreate && !strings.Contains(w.Body.String(), "permission denied") {
+				t.Fatalf("wanted permission denied, got %s", w.Body)
+			}
+			if tc.conflict && !strings.Contains(w.Body.String(), "这不是目录") {
+				t.Fatalf("wanted a file conflict, got %s", w.Body)
 			}
 			if w.Code != http.StatusBadRequest || response.Failure.Category != tc.category || response.Fallback != "" ||
 				strings.Contains(w.Body.String()+events, "目录不存在") || len(sp.st.Workers) != 0 || f.count("workspace.create") != 0 {

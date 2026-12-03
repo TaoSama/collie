@@ -238,6 +238,7 @@ collieApp.register(function* (shared) {
   // Live work and dialogs take precedence when the two streams update separately.
   const workerStatus = (w, pane = liveWorkerPane(w)) => {
     const status = pane?.status || w.status;
+    if (status === "blocked" && (pane ? pane.quiet_ask : w.quiet_ask)) return "working";
     return w.recovery && ["idle", "done", "unknown"].includes(status) ? w.recovery : status;
   };
   const workingStatus = (status) => ["working", "compacting", "starting", "waiting"].includes(status);

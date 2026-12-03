@@ -250,7 +250,7 @@ collieApp.register(function* (shared) {
     }
     if (r.problem && !recoveryShown) html += renderRouterError(r.problem);
     // Everything waiting on the human, in one place, answerable right here.
-    const needs = shared.state.agents.filter((a) => a.status === "blocked");
+    const needs = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask);
     if (needs.length) {
       const items = needs.map((a) => {
         const got = superAsks.get(a.pane_id);

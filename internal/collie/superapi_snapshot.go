@@ -73,6 +73,7 @@ type workerSummary struct {
 	Name       string     `json:"name"`
 	Kind       string     `json:"kind"`
 	Status     string     `json:"status"`
+	QuietAsk   bool       `json:"quiet_ask,omitempty"`
 	Recovery   string     `json:"recovery,omitempty"`
 	Searchable bool       `json:"searchable,omitempty"`
 	PaneID     string     `json:"pane_id,omitempty"`
@@ -92,7 +93,7 @@ func (v superView) wireView(summary bool) any {
 	workers := make([]workerSummary, 0, len(v.Workers))
 	for _, w := range v.Workers {
 		workers = append(workers, workerSummary{
-			Name: w.Name, Kind: w.Kind, Status: w.Status, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
+			Name: w.Name, Kind: w.Kind, Status: w.Status, QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
 			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
 		})
 	}
@@ -194,6 +195,7 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	for _, w := range sp.st.Workers {
 		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
 			cp := *w
+			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
 			v.Workers = append(v.Workers, &cp)
 		}
 	}

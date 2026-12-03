@@ -409,7 +409,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 }
 
 // superAnswer: the router answers a dialog a worker is stuck on, by choice
-// number, label words or "esc". The human sees what it picked.
+// number, label words or "esc". A surfaced decision also gets an answer event.
 func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Worker string `json:"worker"`
@@ -430,7 +430,7 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 404, map[string]any{"error": "no running worker " + body.Worker})
 		return
 	}
-	label, err := sp.answerPane(r.Context(), pane, byCollie, dialogSelection{Choice: body.Choice})
+	label, err := sp.answerPane(r.Context(), pane, byCollie, dialogSelection{Choice: body.Choice, reportWorker: wk})
 	var none noChoiceError
 	switch {
 	case errors.Is(err, errNotAsking):
@@ -447,8 +447,5 @@ func (s *Server) superAnswer(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	sp.mu.Lock()
-	sp.addEntryLocked("event", wk.Thread, "替 "+wk.Name+" 选了："+clip(label, 80), wk.Name, "info")
-	sp.mu.Unlock()
 	writeJSON(w, 200, map[string]any{"ok": true, "picked": label})
 }

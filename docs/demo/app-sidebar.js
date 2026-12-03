@@ -78,7 +78,7 @@ collieApp.register(function* (shared) {
     return days === 0 ? hm : days === 1 ? "明天 " + hm : `${d.getMonth() + 1}月${d.getDate()}日 ${hm}`;
   }
   function renderSide() {
-    const blocked = shared.state.agents.filter((a) => a.status === "blocked");
+    const blocked = shared.state.agents.filter((a) => a.status === "blocked" && !a.quiet_ask);
     const machines = (shared.state.machines || [{ id: "", name: "本机", local: true, online: shared.state.ok }]);
     const multi = machines.length > 1;
 
