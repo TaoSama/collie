@@ -130,6 +130,10 @@ class Fake:
         with self.lock:
             return copy.deepcopy([m for m in self.inbox if m["chat_id"] == chat])
 
+    def emoji_picker(self):
+        return {"emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
+                "recent_emoji": list(EMOJI)[:6]}
+
     def inbox_recent(self, chat, before=""):
         messages = self.recent(chat)
         history = {}
@@ -138,9 +142,7 @@ class Fake:
         elif chat == GROUP and any(m["id"] == "9002" and (m.get("view") or {}).get("kind") != "recalled" for m in messages):
             history = {"group_reads": {"9002": {"read": 1, "unread": 1}}}
         return {"messages": messages, **({"history": history} if history else {}),
-                "lark": {"topic_mode": chat == TOPICS,
-                         "emoji": [{"key": k, "label": v} for k, v in EMOJI.items()],
-                         "recent_emoji": list(EMOJI)[:6]}}
+                "lark": {"topic_mode": chat == TOPICS, **self.emoji_picker()}}
 
     def inbox_lark_action(self, params):
         chat, mid = params["chat_id"], params.get("message_id")

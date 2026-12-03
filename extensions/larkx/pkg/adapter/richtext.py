@@ -140,11 +140,15 @@ def inner_text(bl):
     return "\n".join(lines)
 
 
-def build(L, markdown, footer=""):
+EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
+
+
+def build(L, markdown, footer="", emojis=None):
     """A lark.entities.RichText for the post, from lark_all_pb2 (L)."""
     E = L.entities.RichTextElement
     rt = L.entities.RichText()
     seq = [0]
+    labels = None
 
     def add(parent, tag, prop, style=None):
         seq[0] += 1
@@ -157,11 +161,30 @@ def build(L, markdown, footer=""):
         parent.append(eid)
         return el
 
+    def text_elements(parent, text, style):
+        nonlocal labels
+        start = 0
+        for match in EMOJI_TOKEN.finditer(text):
+            if labels is None:
+                catalog = (emojis() if callable(emojis) else emojis) or {}
+                labels = {}
+                for key, (label, _) in catalog.items():
+                    labels.setdefault(label, key)
+            key = labels.get(match[1])
+            if not key:
+                continue
+            if start < match.start():
+                add(parent, TAG_TEXT, E.TextProperty(content=text[start:match.start()]), style)
+            add(parent, TAG_EMOTION, E.EmotionProperty(key=key))
+            start = match.end()
+        if start < len(text):
+            add(parent, TAG_TEXT, E.TextProperty(content=text[start:]), style)
+
     def paragraph(parent, pieces):
         p = add(parent, TAG_P, E.ParagraphProperty())
         for kind, *rest in pieces or [("text", " ", {})]:
             if kind == "text":
-                add(p.childIds, TAG_TEXT, E.TextProperty(content=rest[0]), rest[1])
+                text_elements(p.childIds, rest[0], rest[1])
             elif kind == "a":
                 add(p.childIds, TAG_A, E.AnchorProperty(href=rest[1], content=rest[0], textContent=rest[0], isCustom=True))
                 rt.anchorIds.append(p.childIds[-1])

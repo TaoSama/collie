@@ -3,11 +3,11 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const window = { collieIcons: { svg: () => "" } };
+const window = { collieIcons: { svg: () => "" }, addEventListener() {} };
 const context = vm.createContext({
-  window, URL, setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout,
+  window, document: { addEventListener() {} }, URL, setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout,
 });
-for (const file of ["markdown.js", "inbox-message.js", "inbox-history.js", "lark-doc-icons.js", "inbox-docs.js"]) {
+for (const file of ["markdown.js", "inbox-emoji.js", "inbox-message.js", "inbox-history.js", "lark-doc-icons.js", "inbox-docs.js"]) {
   vm.runInContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), context);
 }
 
@@ -60,4 +60,21 @@ test("the shared avatar error handler removes the picture overlay", () => {
   } });
   assert.equal(capture, true);
   assert.deepEqual(avatar, { initial: "张", image: false });
+});
+
+test("document panel renders bracket emoji in replies and notices and exposes a reply picker", () => {
+  const lark = { emoji: [{ key: "FROWN", label: "皱眉", url: "/api/inbox/avatar?id=frown" }] };
+  const { render } = window.collieInboxDocs;
+  const conv = { id: "doc:emoji", name: "文档" };
+  const m = { id: "r", author: "同事", text: "[皱眉]", parts: [{ text: "[皱眉]" }, { text: "[皱眉]", literal: true }] };
+  const html = render({ conv, lark, doc: { result: {
+    can_reply: true, comments: [{ id: "thread", replies: [m] }],
+  } } });
+  assert.equal((html.match(/class="im-emoji"/g) || []).length, 1);
+  assert.match(html, /data-inline-emoji[^>]+aria-expanded="false">/);
+  const notice = render({ conv: { ...conv, id: "doc:emoji-notice" }, lark, msgs: [
+    { id: "n", text: "[皱眉]", doc_notice: { kind: "comment" } },
+  ] });
+  assert.match(notice, /alt="\[皱眉\]"/);
+  assert.doesNotMatch(notice, /data-inline-emoji/);
 });

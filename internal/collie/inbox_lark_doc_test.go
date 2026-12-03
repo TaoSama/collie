@@ -186,7 +186,9 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		received <- req
 		switch req.Action {
 		case "list":
-			return extproto.LarkDocResult{CanReply: true, Comments: []extproto.LarkDocComment{
+			return extproto.LarkDocResult{CanReply: true, Lark: &extproto.LarkInbox{
+				Emoji: []extproto.LarkEmoji{{Key: "FROWN", Label: "皱眉", URL: avatar}}, RecentEmoji: []string{"FROWN"},
+			}, Comments: []extproto.LarkDocComment{
 				{ID: "example_comment", Quote: "示例引用", Replies: []extproto.LarkDocReply{{ID: "r1", Text: "测试正文", At: time.Now().Unix(), Avatar: avatar},
 					{ID: "r2", Text: "楼层回复", Avatar: "https://not-allowed.example/fixture.png"}}},
 			}}, nil
@@ -217,6 +219,7 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	}
 	var view struct {
 		Msgs []InboxMsg
+		Lark *extproto.LarkInbox
 		Doc  struct{ Result extproto.LarkDocResult }
 	}
 	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
@@ -225,6 +228,10 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	reply := view.Doc.Result.Comments[0].Replies
 	notice := view.Msgs[0]
 	proxy := notice.Avatar
+	if view.Lark == nil || len(view.Lark.Emoji) != 1 || view.Lark.Emoji[0].URL != proxy ||
+		view.Lark.Emoji[0].Label != "皱眉" || !slices.Equal(view.Lark.RecentEmoji, []string{"FROWN"}) {
+		t.Fatalf("missing proxied document emoji catalog: %+v", view.Lark)
+	}
 	if strings.Contains(get.Body.String(), "fixture_secret") || strings.Contains(get.Body.String(), "feishucdn.com") ||
 		!strings.HasPrefix(proxy, "/api/inbox/avatar?") || reply[0].Avatar != proxy || reply[1].Avatar != "" ||
 		!slices.Equal(notice.DocNotice.Parts, m.Doc.Notice.Parts) {

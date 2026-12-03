@@ -35,7 +35,7 @@ def enrich(adapter, chat, links, rows):
                 _, preview = message_view.describe(adapter.U, msg, emojis=adapter.emojis, me=adapter.me)
                 sender = str(msg["from_id"])
                 text = ""
-                if not preview and msg["msg_type"] in (message_view.TEXT, message_view.POST):
+                if msg["msg_type"] in (message_view.TEXT, message_view.POST):
                     text = adapter._written(sender, msg["content_data"] or {})[0]
                 by_id[mid] = {"preview": preview, "text": text}
                 authors[mid] = sender
@@ -50,7 +50,12 @@ def enrich(adapter, chat, links, rows):
         if not original or (original.get("view") or {}).get("kind") == "recalled":
             continue
         name = original["sender_name"]
-        summary = " ".join((original["preview"] or original["text"]).split())
+        # Keep line breaks and code delimiters for inline emoji rendering.
+        text = original["text"]
+        if "`" in text or "~~~" in text:
+            summary = text.strip()
+        else:
+            summary = " ".join((original["preview"] or text).split())
         if name and summary:
             if len(summary) > SUMMARY_LIMIT:
                 summary = summary[:SUMMARY_LIMIT - 1] + "…"

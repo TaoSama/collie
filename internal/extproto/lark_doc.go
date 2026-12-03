@@ -51,6 +51,7 @@ type LarkDocReplyPart struct {
 	Text    string `json:"text"`
 	URL     string `json:"url,omitempty"`
 	Mention string `json:"mention,omitempty"`
+	Literal bool   `json:"literal,omitempty"`
 }
 
 type LarkDocReply struct {
@@ -77,6 +78,7 @@ type LarkDocComment struct {
 }
 
 type LarkDocResult struct {
+	Lark          *LarkInbox       `json:"lark,omitempty"`
 	Target        *LarkDocTarget   `json:"target,omitempty"`
 	TargetType    string           `json:"target_type,omitempty"`
 	Comments      []LarkDocComment `json:"comments,omitempty"`

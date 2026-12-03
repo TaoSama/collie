@@ -284,7 +284,7 @@ class FeishuConversations:
         req.cid = U.ids.generate_request_cid()
         req.isNotified = True
         req.version = 1
-        req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer))
+        req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer, emojis=self.emojis))
         if reply_to or reply_mode:
             try:
                 if reply_mode:
@@ -354,6 +354,9 @@ class FeishuConversations:
             value=params.get("value") or "",
             params=params.get("params") or {},
         )
+
+    def emoji_picker(self):
+        return self.native_inbox.emoji_picker()
 
     def emojis(self):
         """Emoji key -> (zh-CN label, CDN https URL), kept a day; {} when unavailable."""

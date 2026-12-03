@@ -53,7 +53,7 @@ def _has_source(feed):
     return bool(feed.get("token") and feed.get("type"))
 
 
-def _rich_parts(U, rich, self_id):
+def _rich_parts(U, rich, self_id, emojis):
     parts = []
 
     def append(nodes):
@@ -71,16 +71,20 @@ def _rich_parts(U, rich, self_id):
                 part["text"] = part["text"] or "[图片]"
             elif kind == "emoji":
                 part["text"] = "[" + part["text"] + "]"
+            elif kind in ("code", "code-block"):
+                parts.append({"text": part["text"] or "".join(child.get("text") or "" for child in children),
+                              "literal": True})
+                continue
             if part["text"]:
                 parts.append(part)
             append(children)
             if kind == "paragraph":
                 parts.append({"text": "\n"})
 
-    append(Tree(U, self_id=self_id).rich(rich))
+    append(Tree(U, emojis=emojis, self_id=self_id).rich(rich))
     if parts and parts[-1] == {"text": "\n"}:
         parts.pop()
-    return parts if any(part.get("mention") or part.get("url") for part in parts) else []
+    return parts if any(part.get("mention") or part.get("url") or part.get("literal") for part in parts) else []
 
 
 class DocFeed:
@@ -180,11 +184,11 @@ class DocFeed:
                 continue
             sender = str(message.get("fromId") or "")
             rich = message.get("richText")
-            body = (richtext.to_text(backend.U.L, rich).strip() if rich else "") or message.get("content") or ""
+            body = (richtext.to_text(backend.U.L, rich, emojis=backend.emojis).strip() if rich else "") or message.get("content") or ""
             if feed_id not in unread_by_feed:
                 unread_by_feed[feed_id] = _unread(feed)
             notice = {"id": mid, "feed_id": feed_id, "kind": kind, "unread": mid in unread_by_feed[feed_id]}
-            parts = _rich_parts(backend.U, rich, self_id) if rich else []
+            parts = _rich_parts(backend.U, rich, self_id, backend.emojis) if rich else []
             if not parts and "<at" in body.lower():
                 _, parts, _ = web_body(body, {self_id})
             if parts:

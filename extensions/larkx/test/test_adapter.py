@@ -116,6 +116,16 @@ class Build(unittest.TestCase):
         self.assertEqual(quote[0][2][0][1], FOOTER)
         self.assertTrue(rt.innerText.endswith(FOOTER))
 
+    def test_inline_emoji_round_trip(self):
+        catalog = {"Lark_Emoji_Frown_0": ("皱眉", "https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/emoji_frown.png")}
+        text = "前[皱眉][未知]后 `[皱眉]`\n```\n[皱眉]\n```"
+        rt = richtext.build(U.L, text, emojis=lambda: catalog)
+        encoded = [E.EmotionProperty.FromString(el.property).key for el in rt.elements.dictionary.values()
+                   if el.tag == E.EMOTION]
+        self.assertEqual(encoded, ["Lark_Emoji_Frown_0"])
+        self.assertEqual(rt.innerText, "前[皱眉][未知]后 [皱眉]\n[皱眉]")
+        self.assertEqual(richtext.to_text(U.L, protobuf_to_dict(rt), emojis=catalog), text)
+
     def test_back_to_text(self):
         rt = richtext.build(U.L, "第一行 `c`\n> 引\n```\nx\n```", FOOTER)
         text = richtext.to_text(U.L, protobuf_to_dict(rt))
