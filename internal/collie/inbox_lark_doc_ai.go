@@ -94,10 +94,13 @@ func (h *extHost) docAIAccount() string {
 	return r.status.AccountID
 }
 
+func (st *extStore) docAIGranted(id string, route *larkDocReplyRoute) bool {
+	c, ok := st.conv(id)
+	return ok && c.DocAI != nil && c.DocAI.matches(route.Watch) && c.Doc != nil && c.Doc.Account == route.Source.Account
+}
+
 func (h *extHost) docAICurrent(id string, route *larkDocReplyRoute) bool {
-	c, ok := h.store.conv(id)
-	return ok && c.DocAI != nil && c.DocAI.matches(route.Watch) && c.Doc != nil &&
-		c.Doc.Account == route.Source.Account && h.docAIAccount() == route.Source.Account
+	return h.store.docAIGranted(id, route) && h.docAIAccount() == route.Source.Account
 }
 
 func (h *extHost) runDocAI(ctx context.Context) {

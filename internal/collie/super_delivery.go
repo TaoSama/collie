@@ -256,6 +256,10 @@ func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string)
 }
 
 func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDelivery, bool, int, bool) {
+	if req := list[0].LarkRequest; req != nil && req.Doc != nil &&
+		(sp.s == nil || sp.s.ext == nil || sp.s.ext.docAIAccount() != req.Doc.Source.Account) {
+		return larkDelivery{}, false, 0, false
+	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, t := range list {
