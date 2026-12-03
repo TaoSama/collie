@@ -228,8 +228,7 @@ func (sp *Super) writeRouterFiles() error {
 	}
 	sp.mu.Lock()
 	words := sp.st.Settings.ReplyChars
-	wkind := sp.st.Settings.WorkerKind
-	wcwd := sp.s.tilde(sp.st.Settings.WorkerCwd)
+	defaults := sp.st.Settings.WorkerAgentSettings
 	mode := "bypass"
 	if sp.st.Settings.AskPermissions {
 		mode = "ask-before-tool"
@@ -246,7 +245,7 @@ func (sp *Super) writeRouterFiles() error {
 	if sp.s.workbenchOn() {
 		wbDoc = routerWBDoc
 	}
-	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WKIND}}", wkind, "{{WCWD}}", wcwd, "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.Replace(routerDoc, "{{WB}}", wbDoc, 1))
+	doc := strings.NewReplacer("{{LAYOUT}}", layout, "{{BIN}}", tbin, "{{WORDS}}", fmt.Sprint(words), "{{WDEFAULTS}}", workerDefaultsText(defaults), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10), "{{PERMS}}", mode).Replace(strings.Replace(routerDoc, "{{WB}}", wbDoc, 1))
 	for _, name := range []string{"ROUTER.md", "CLAUDE.md", "AGENTS.md", "GEMINI.md"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(doc), 0o600); err != nil {
 			return err
@@ -267,6 +266,29 @@ func (sp *Super) writeRouterFiles() error {
 	sp.ensureMemory()
 	sp.syncRouterNow()
 	return nil
+}
+
+func workerDefaultsText(st WorkerAgentSettings) string {
+	st.aliasOwnsModel()
+	machine, cwd := st.WorkerMachine, st.WorkerCwd
+	if machine == "" {
+		machine = "hub"
+	}
+	if cwd == "" {
+		cwd = "~"
+	}
+	text := fmt.Sprintf("kind %q, computer %q, cwd %q", st.WorkerKind, machine, cwd)
+	if st.WorkerAlias != "" {
+		text += fmt.Sprintf(", alias %q (supplies the model)", st.WorkerAlias)
+	} else if st.WorkerModel != "" {
+		text += fmt.Sprintf(", model %q", st.WorkerModel)
+	} else {
+		text += ", model chosen by the agent"
+	}
+	if st.WorkerEffort != "" {
+		text += fmt.Sprintf(", effort %q", st.WorkerEffort)
+	}
+	return text
 }
 
 // closeStaleRouterWorkspaces removes router workspaces whose agent has exited

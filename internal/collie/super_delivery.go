@@ -218,15 +218,16 @@ func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDe
 		writeDeliveryText(&b, t, target, bin, text)
 	}
 	if target == routerName {
-		fmt.Fprintf(&b, "\nReply with `%s reply`, usually ≤%d characters.", bin, words)
+		fmt.Fprintf(&b, "\n%s Follow each event’s return instructions. In ordinary Collie chat, use `%s reply` only for an answer, verified result or decision the human needs. Usually ≤%d characters.", routerReplyGuidance, bin, words)
 	}
 
 	return b.String()
 }
 
 const (
-	deliveryTextLimit = 700
-	workerTaskLimit   = 3000
+	routerReplyGuidance = "Reply when needed."
+	deliveryTextLimit   = 700
+	workerTaskLimit     = 3000
 )
 
 func writeDeliveryText(b *strings.Builder, t *Trigger, target, bin, text string) {

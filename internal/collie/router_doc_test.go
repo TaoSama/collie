@@ -28,6 +28,7 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 				"checks this computer first, then other online computers if the file is missing.",
 				"Use `machine:/absolute/path` in either format to lock it to one computer.",
 				"in one reply", "--opt \"已办好，继续\"",
+				"Continue without trusting", "Review hooks", "`esc`",
 				"`sequenceDiagram`", "`stateDiagram-v2`", "<summary>Title</summary>",
 			} {
 				if !strings.Contains(string(data), want) {
@@ -44,7 +45,7 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 func TestRouterDocWorkflowCommands(t *testing.T) {
 	for _, want := range []string{
 		"task start SLUG", "task review SLUG --worker WORKER", "task progress SLUG --detail",
-		"task list", "task review SLUG --version N", "15m twice, then 30m twice, then 1h",
+		"task list", "task review SLUG --version N", "Let Collie schedule routine rechecks.",
 		"task wait SLUG --decision ENTRY", "task resolve SLUG --detail",
 		"task close SLUG --outcome done", "task close SLUG --outcome abandoned", "tasks/done/",
 		"Rich blocks render only in Collie chat threads.",
@@ -55,6 +56,54 @@ func TestRouterDocWorkflowCommands(t *testing.T) {
 	} {
 		if !strings.Contains(routerDoc, want) {
 			t.Errorf("router template missing %q", want)
+		}
+	}
+}
+
+func TestRouterDocWorkerDefaultsAndColdStart(t *testing.T) {
+	sp := &Super{s: &Server{}, dir: t.TempDir(), bin: "collie", st: &State{}}
+	sp.st.Settings.WorkerAgentSettings = WorkerAgentSettings{
+		WorkerKind: "codex", WorkerMachine: "node-1", WorkerCwd: "/opt/work",
+		WorkerModel: "stored-model", WorkerEffort: "high", WorkerAlias: "test-launcher",
+	}
+	read := func() string {
+		t.Helper()
+		if err := sp.writeRouterFiles(); err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(sp.routerDir(), "ROUTER.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	doc := read()
+	mustInclude(t, doc, `kind "codex", computer "node-1", cwd "/opt/work"`, `alias "test-launcher" (supplies the model)`, `effort "high"`,
+		"Keep subjective comparisons out of launch decisions", "Run `herdr pane read` on the worker's computer.")
+	if strings.Contains(doc, "stored-model") || strings.Contains(doc, "{{WDEFAULTS}}") {
+		t.Fatal("manual has a stale model or unresolved defaults")
+	}
+	sp.st.Settings.WorkerAlias = ""
+	sp.st.Settings.WorkerMachine = ""
+	mustInclude(t, read(), `computer "hub"`, `model "stored-model"`)
+	mustInclude(t, sp.sessionStart(), "already has the generated Collie Router instructions", "Otherwise read ROUTER.md now.", "Then read memory/instructions.md")
+}
+
+func TestRouterConditionalReplyKeepsScreenBoundary(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	prompt := sp.deliveryPrompt(routerName, "/opt/bin/collie", []*Trigger{{ID: "t3", Text: "rate limit reached"}}, larkDelivery{}, false, 120)
+	_, guide, found := strings.Cut(prompt, "\n"+routerReplyGuidance)
+	if !found {
+		t.Fatal("delivery is missing the reply and screen boundary")
+	}
+	mustInclude(t, guide, "only for an answer, verified result or decision", "/opt/bin/collie reply", "≤120 characters", "Follow each event’s return instructions")
+	for _, boundary := range []string{routerReplyGuidance + guide, "Reply with `collie reply`, usually ≤120 characters."} {
+		screen := "rate limit reached\n" + boundary
+		if msg, _ := routerScreenError(screen+"\nDone\n❯", false); msg != "" {
+			t.Fatalf("counted a prompt echo as an API stop: %q", msg)
+		}
+		if msg, kind := routerScreenError(screen+"\nrate limit reached\n❯", false); msg != "rate limit reached" || kind != stopQuota {
+			t.Fatalf("missed a real failure following the prompt: %q (%v)", msg, kind)
 		}
 	}
 }

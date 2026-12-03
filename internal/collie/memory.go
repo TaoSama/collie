@@ -20,9 +20,9 @@ const memoryLayout = `memory/
                     and what finished work taught: where data lives, the command or query
                     that worked, pitfalls, where results are. One file per project or
                     data set (book-df.md, shop-api.md) by default; machines.md for
-                    computers; agents.md for which agent and model works where, what
-                    each is good at, how they fail; a how-to that spans projects gets
-                    its own. Facts that change (quotas, outages, how far a job has got)
+                    computers; agents.md for agent/model availability, machine-specific
+                    workarounds and explicit user preferences; a how-to that spans
+                    projects gets its own. Facts that change (quotas, outages, how far a job has got)
                     carry a date: "（截至 11-19）". Read when relevant; add a line to
                     index.md for each new file.
   tasks/<slug>.md   one file per piece of open work: goal, thread id, agents on it,
@@ -123,7 +123,7 @@ const migrateNote = "memory.md (and memory-archive.md, if present) are the old s
 // sessionStart is the preamble of a fresh session's first prompt.
 func (sp *Super) sessionStart() string {
 	var b strings.Builder
-	b.WriteString("[collie] Session start. Read ROUTER.md, then memory/instructions.md, memory/notes/index.md, memory/messages.md")
+	b.WriteString("[collie] Session start. If this session already has the generated Collie Router instructions from CLAUDE.md, AGENTS.md or GEMINI.md in context, use them. Otherwise read ROUTER.md now. Then read memory/instructions.md, memory/notes/index.md, memory/messages.md")
 	if t := sp.openTasks(); len(t) > 0 {
 		fmt.Fprintf(&b, " and the open tasks in memory/tasks/ (%s)", strings.Join(t, ", "))
 	} else {
