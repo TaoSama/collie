@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -87,9 +88,10 @@ func TestDeliveryEvidenceKeepsOldBytesAndReadsDiffFromRepository(t *testing.T) {
 		log += string(row) + "\n"
 		put(session, log)
 	}
+	path := taskPath
 	draw := func() taskDelivery {
 		t.Helper()
-		r := call("GET", "/api/super/task/delivery?path="+taskPath, nil)
+		r := call("GET", "/api/super/task/delivery?path="+path, nil)
 		var got taskDelivery
 		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil {
 			t.Fatalf("drawer: %d %s", r.Code, r.Body)
@@ -98,7 +100,7 @@ func TestDeliveryEvidenceKeepsOldBytesAndReadsDiffFromRepository(t *testing.T) {
 	}
 	diff := func(head, line string) {
 		t.Helper()
-		r := call("GET", "/api/super/task/delivery/diff?path="+taskPath, nil)
+		r := call("GET", "/api/super/task/delivery/diff?path="+path, nil)
 		var got deliveryDiff
 		if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &got) != nil || got.Change == nil ||
 			got.Change.Base != base || got.Change.Head != head || !strings.Contains(got.Patch, line) || strings.Contains(got.Patch, "review-report.md") {
@@ -148,6 +150,30 @@ func TestDeliveryEvidenceKeepsOldBytesAndReadsDiffFromRepository(t *testing.T) {
 	d := draw()
 	if len(d.Artifacts) != 3 || d.Artifacts[0].Version != "" || !d.Artifacts[1].Old || !d.Artifacts[2].Old {
 		t.Fatalf("dirty checkout: %+v", d.Artifacts)
+	}
+
+	if r := call("POST", "/api/super/task", TaskUpdate{Action: "close", Path: taskPath, Outcome: "done", Detail: "Reviewed"}); r.Code != 200 {
+		t.Fatalf("close: %d %s", r.Code, r.Body)
+	}
+	path = taskArchivePath(taskPath)
+	archive := filepath.Join(sp.memDir(), path)
+	if err := os.MkdirAll(filepath.Dir(archive), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(sp.memDir(), taskPath), archive); err != nil {
+		t.Fatal(err)
+	}
+	archived := draw()
+	if len(archived.Artifacts) != len(d.Artifacts) || archived.Artifacts[1].Snapshot != d.Artifacts[1].Snapshot {
+		t.Fatalf("archived evidence: %+v", archived.Artifacts)
+	}
+	diff(second, "+second revision")
+	for _, endpoint := range []string{"/api/super/task/delivery", "/api/super/task/delivery/diff"} {
+		for _, invalid := range []string{taskPath, "tasks/done/../done/delivery.md", "tasks/./done/delivery.md", "tasks/done/../../delivery.md"} {
+			if r := call("GET", endpoint+"?path="+url.QueryEscape(invalid), nil); r.Code != 404 {
+				t.Errorf("%s path %q: %d %s", endpoint, invalid, r.Code, r.Body)
+			}
+		}
 	}
 }
 

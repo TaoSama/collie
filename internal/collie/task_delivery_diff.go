@@ -2,6 +2,7 @@ package collie
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"os/exec"
@@ -169,11 +170,11 @@ func (s *Server) superTaskDeliveryDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Query().Get("path")
 	sp := s.sup
-	if !validTaskPath(path) || !deliveryTaskExists(sp, path) {
+	task, worker, binding, err := sp.taskDeliverySnapshot(path)
+	if errors.Is(err, errTaskMissing) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务"})
 		return
 	}
-	task, worker, binding, err := sp.taskDeliverySnapshot(path)
 	if err != nil || worker == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "找不到任务的工作目录"})
 		return
@@ -196,7 +197,7 @@ func (s *Server) superTaskDeliveryDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	current, currentWorker, currentBinding, err := sp.taskDeliverySnapshot(path)
-	if err != nil || !deliveryTaskExists(sp, path) || !sameTaskDeliveryRun(task, worker, current, currentWorker) || currentBinding != binding {
+	if err != nil || !sameTaskDeliveryRun(task, worker, current, currentWorker) || currentBinding != binding {
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "任务已更新，请重新打开交付"})
 		return
 	}
