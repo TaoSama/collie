@@ -131,7 +131,8 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			if tc.settled && !strings.Contains(report.Text, "finished a turn. Last message:\nfinished the work") {
 				t.Fatalf("missing automatic completion and last message: %+v", report)
 			}
-			if prompt := sp.deliveryPrompt(routerName, "collie", []*Trigger{report}, larkDelivery{}, false, 100); !strings.Contains(prompt, "Original Feishu request: #"+original.ID) {
+			if prompt := sp.deliveryPrompt(routerName, "collie", []*Trigger{report}, larkDelivery{}, false, 100); !strings.Contains(prompt, "Original Feishu request: #"+original.ID) ||
+				!strings.Contains(prompt, "reply --thread THREAD --re "+report.ID) {
 				t.Fatalf("missing anchor in Router delivery: %s", prompt)
 			}
 			if shown, ok := sp.Show(original.ID, 0); !ok || !strings.Contains(shown, "thread: "+original.Thread) {

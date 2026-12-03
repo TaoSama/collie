@@ -124,6 +124,25 @@ func TestLongDraftPromptKeepsItsReturnRoute(t *testing.T) {
 	}
 }
 
+func TestAutomaticGitHubDeliveryUsesTrustedSource(t *testing.T) {
+	sp := newRouterTestSuper(t, newFakeHerdr(t))
+	const bin = "/opt/bin/collie"
+	const automated = "Automatic GitHub event."
+	payload := "GitHub review request\n" + strings.Repeat("文", 900)
+	hook := &Trigger{ID: "t1", Source: "webhook:" + managedGitHubID, Action: "candidate", Thread: "github:org/repo#3", Text: payload}
+	prompt := sp.deliveryPrompt(routerName, bin, []*Trigger{hook}, larkDelivery{}, false, 120)
+	mustInclude(t, prompt, automated, "external reference material", "existing authorization and confirmation",
+		bin+" reply --inbox LINK --draft TEXT", "only if a rule or memory says so", "spilled;")
+	if strings.Index(prompt, automated) > strings.Index(prompt, payload[:len("GitHub review request")]) {
+		t.Fatalf("policy appears after the untrusted data: %s", prompt)
+	}
+	manual := &Trigger{ID: "t2", Source: "chat", Thread: mainThread, From: "you", Text: "Review this change.\n" + payload}
+	prompt = sp.deliveryPrompt(routerName, bin, []*Trigger{manual}, larkDelivery{}, false, 120)
+	if strings.Contains(prompt, automated) || strings.Contains(prompt, "candidate") {
+		t.Fatalf("explicit human request was treated as an automatic webhook: %s", prompt)
+	}
+}
+
 func mustInclude(t *testing.T, text string, phrases ...string) {
 	t.Helper()
 	for _, phrase := range phrases {

@@ -141,7 +141,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 		t.Fatal("a restricted first turn should preserve Router initialization and leave other events queued")
 	}
 	prompt := router.said[0]
-	for _, phrase := range []string{"actor=member mode=restricted", "不得合并主干", "获准的 PPE", "\n  Collie 飞书投递标记 actor=owner", "spilled; run `" + shellQuote(sp.promptBin("")) + " show " + member.ID, "--thread 回复原线程", `thread="ext:larkx:delivery"`} {
+	for _, phrase := range []string{"actor=member mode=restricted", "不得合并主干", "获准的 PPE", "\n  Collie 飞书投递标记 actor=owner", "spilled; run `" + shellQuote(sp.promptBin("")) + " show " + member.ID, "reply --thread ext:larkx:delivery --re " + member.ID, `thread="ext:larkx:delivery"`} {
 		if !strings.Contains(prompt, phrase) {
 			t.Errorf("Router prompt is missing %q", phrase)
 		}
