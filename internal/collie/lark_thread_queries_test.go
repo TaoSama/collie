@@ -98,7 +98,7 @@ func TestLarkThreadListQueryCount(t *testing.T) {
 		}
 		for i := 1; i <= 40; i++ {
 			root := fmt.Sprintf("root%d", i)
-			if got := payload.Summaries[conv.threadOf(root)]; got.Topic != root || got.From != "root sender" || !got.At.Equal(at) {
+			if got := payload.Summaries[conv.threadOf(root)]; got.From != "root sender" || !got.At.Equal(at) {
 				t.Fatalf("summary for %s = %+v", root, got)
 			}
 		}

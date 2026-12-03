@@ -17,7 +17,6 @@ import (
 
 type larkThreadSummary struct {
 	Name    string    `json:"name"`
-	Topic   string    `json:"topic,omitempty"`
 	IsTopic bool      `json:"is_topic,omitempty"`
 	From    string    `json:"from,omitempty"`
 	At      time.Time `json:"at,omitzero"`
@@ -60,19 +59,17 @@ func larkThreadSender(t *Trigger) string {
 	}
 }
 
-type larkThreadKey struct{ id, conv, root string }
+type larkThreadKey struct{ id, conv, root, source string }
 
 func (s *Server) larkThreadSummaries(threads []Thread) map[string]larkThreadSummary {
 	out := map[string]larkThreadSummary{}
 	var keys []larkThreadKey
-	titles := make(map[string]string, len(threads))
 	for _, th := range threads {
 		ext, convID, ok := channelOf(th.ID)
-		if !ok || ext != larkxID {
+		if !ok || !isLarkExtension(ext) {
 			continue
 		}
-		keys = append(keys, larkThreadKey{th.ID, convID, topicOf(th.ID)})
-		titles[th.ID] = th.Title
+		keys = append(keys, larkThreadKey{th.ID, convID, topicOf(th.ID), extThreadPrefix + ext})
 	}
 	meta, err := larkThreadMetadata(s.sup.db, keys)
 	if err != nil {
@@ -80,17 +77,13 @@ func (s *Server) larkThreadSummaries(threads []Thread) map[string]larkThreadSumm
 	}
 	for _, key := range keys {
 		conv, _ := s.ext.store.conv(key.conv)
-		title := titles[key.id]
-		view := larkThreadSummary{Name: cmp.Or(conv.Name, "飞书会话"), Topic: title, IsTopic: key.root != ""}
+		conv = s.ext.displayConversation(conv)
+		view := larkThreadSummary{Name: cmp.Or(conv.Name, "飞书会话"), IsTopic: key.root != ""}
 		first, root := meta[key.id].first, meta[key.id].root
-		if first != nil {
-			view.Topic = cmp.Or(view.Topic, clip(oneLine(larkThreadText(first)), 72))
-			if conv.Kind == chatGroup || view.IsTopic {
-				view.From = larkThreadSender(first)
-			}
+		if first != nil && (conv.Kind == chatGroup || view.IsTopic) {
+			view.From = larkThreadSender(first)
 		}
 		if root != nil && (first == nil || key.root != first.Ref) {
-			view.Topic = cmp.Or(title, clip(oneLine(root.Text), 72), view.Topic)
 			view.From = cmp.Or(root.SenderName, view.From)
 			if root.Mine {
 				view.From = "你"
@@ -117,11 +110,11 @@ type larkThreadMeta struct {
 
 // larkThreadSelection builds a VALUES clause for a nonempty set of keys.
 func larkThreadSelection(keys []larkThreadKey) (string, []any) {
-	args := make([]any, 0, 3*len(keys)+4)
+	args := make([]any, 0, 4*len(keys)+3)
 	for _, key := range keys {
-		args = append(args, key.id, key.conv, key.root)
+		args = append(args, key.id, key.conv, key.root, key.source)
 	}
-	return `WITH selected(thread, conv, root) AS (VALUES (?, ?, ?)` + strings.Repeat(", (?, ?, ?)", len(keys)-1) + ")", args
+	return `WITH selected(thread, conv, root, source) AS (VALUES (?, ?, ?, ?)` + strings.Repeat(", (?, ?, ?, ?)", len(keys)-1) + ")", args
 }
 
 func larkThreadMetadata(db *sql.DB, keys []larkThreadKey) (map[string]larkThreadMeta, error) {
@@ -134,10 +127,10 @@ func larkThreadMetadata(db *sql.DB, keys []larkThreadKey) (map[string]larkThread
 		SELECT s.thread, t.data, m.data
 		FROM selected s
 		LEFT JOIN triggers t ON t.id = (
-			SELECT id FROM triggers WHERE thread = s.thread AND source = ? ORDER BY n LIMIT 1
+			SELECT id FROM triggers WHERE thread = s.thread AND source = s.source ORDER BY n LIMIT 1
 		)
 		LEFT JOIN ext_msgs m ON m.conv = s.conv AND m.id = NULLIF(s.root, '')`
-	rows, err := db.Query(query, append(args, larkSource)...)
+	rows, err := db.Query(query, args...)
 	if err != nil {
 		return out, err
 	}
@@ -179,14 +172,14 @@ func larkThreadTimes(db *sql.DB, keys []larkThreadKey) (map[string]time.Time, er
 		return latest, nil
 	}
 	selected, args := larkThreadSelection(keys)
-	args = append(args, larkSource, showThreadPage, extproto.DeliverySent, showThreadPage)
+	args = append(args, showThreadPage, extproto.DeliverySent, showThreadPage)
 	// Search sends by conversation and time, even when the state index is cheaper on paper.
 	query := selected + `,
 		recent AS MATERIALIZED (
 			SELECT s.thread, t.id, t.at, json_extract(t.data, '$.at') AS stamp,
 				NULLIF(json_extract(t.data, '$.ref'), '') AS message
 			FROM selected s JOIN triggers t ON t.id IN (
-				SELECT id FROM triggers WHERE thread = s.thread AND source = ? ORDER BY n DESC LIMIT ?
+				SELECT id FROM triggers WHERE thread = s.thread AND source = s.source ORDER BY n DESC LIMIT ?
 			)
 		)
 		SELECT thread, stamp FROM recent
@@ -226,17 +219,17 @@ func larkThreadTimes(db *sql.DB, keys []larkThreadKey) (map[string]time.Time, er
 	return latest, rows.Err()
 }
 
-func (s *Server) larkThreadMessages(thread, conv, root string) ([]larkThreadMessage, error) {
+func (s *Server) larkThreadMessages(key larkThreadKey) ([]larkThreadMessage, error) {
 	var requests []*Trigger
 	if err := loadRows(s.sup.db, `SELECT data FROM triggers WHERE thread = ? AND source = ? ORDER BY n DESC LIMIT ?`,
-		func(t *Trigger) { requests = append(requests, t) }, thread, larkSource, showThreadPage); err != nil {
+		func(t *Trigger) { requests = append(requests, t) }, key.id, key.source, showThreadPage); err != nil {
 		return nil, err
 	}
 	out := make([]larkThreadMessage, 0, len(requests))
 	if len(requests) == 0 {
 		return out, nil
 	}
-	refs := []string{root}
+	refs := []string{key.root}
 	ids := make([]string, 0, len(requests))
 	since := requests[0].At
 	for _, t := range requests {
@@ -253,7 +246,7 @@ func (s *Server) larkThreadMessages(thread, conv, root string) ([]larkThreadMess
 	}
 	// An outbox item belongs to this thread only if it replies to its root
 	// or one of its requests. A group can have several threads at once.
-	args := []any{conv, extproto.DeliverySent, since.Unix()}
+	args := []any{key.conv, extproto.DeliverySent, since.Unix()}
 	args = append(args, toAny(refs)...)
 	args = append(args, toAny(ids)...)
 	args = append(args, showThreadPage)
@@ -282,11 +275,11 @@ func (s *Server) inboxLarkThread(w http.ResponseWriter, r *http.Request) {
 	s.sup.mu.Lock()
 	th := s.sup.st.Threads[id]
 	s.sup.mu.Unlock()
-	if !ok || ext != larkxID || th == nil {
+	if !ok || !isLarkExtension(ext) || th == nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "没有这条飞书线程"})
 		return
 	}
-	messages, err := s.larkThreadMessages(id, conv, topicOf(id))
+	messages, err := s.larkThreadMessages(larkThreadKey{id, conv, topicOf(id), extThreadPrefix + ext})
 	if err != nil {
 		log.Printf("lark thread messages: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "加载线程消息失败"})

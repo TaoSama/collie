@@ -124,7 +124,8 @@ collieApp.register(function* (shared) {
 
   function larkThreadRow(th, count, data, links) {
     const open = shared.larkThreadOpen?.id === th.id;
-    const label = [data.name, data.from, data.topic].filter(Boolean).join(" · ");
+    const label = [data.name, data.from, th.title].filter(Boolean).join(" · ");
+    const channel = th.id.startsWith("ext:lark-bot:") ? "飞书机器人" : "飞书";
     const detailId = "lark-thread-" + th.id;
     const subscribers = th.subscribers || [];
     const route = subscribers.length ? subscribers.map((name, i) => links[i]
@@ -138,7 +139,7 @@ collieApp.register(function* (shared) {
       <span class="badge">${count}</span>
       <div class="lark-thread-cell">
         <div class="meta">
-          <span class="lark-thread-name" title="${(0, shared.esc)(label)}">飞书 · ${(0, shared.esc)(label)}</span>${data.is_topic ? '<span class="pill plain lark-thread-topic">话题</span>' : ""}
+          <span class="lark-thread-name" title="${(0, shared.esc)(label)}">${channel} · ${(0, shared.esc)(label)}</span>${data.is_topic ? '<span class="pill plain lark-thread-topic">话题</span>' : ""}
           <span class="lark-thread-route">→ ${route}</span>
         </div>
         <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)((open ? "收起 " : "展开 ") + label)}">${(0, shared.ico)("chevron-left")}</button>
