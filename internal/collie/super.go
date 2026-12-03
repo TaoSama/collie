@@ -32,6 +32,7 @@ type Super struct {
 	mainRead              mainChatRead
 	receiptReconcileAt    time.Time
 	receiptReconcileAfter string
+	receiptEventMarks     map[string]promptEventCursor
 	receiptReconciling    bool
 	lateReceipts          []*Trigger
 	leaders               leaderBook

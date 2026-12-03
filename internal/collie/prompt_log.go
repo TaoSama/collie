@@ -27,17 +27,27 @@ func (s *Server) promptLogged(ctx context.Context, pane, probe string, since int
 	if local, machine := split(pane); machine != "" {
 		return s.nodeLogged(ctx, machine, local, probe, since)
 	}
+	path := s.promptLogPath(ctx, pane)
+	if path == "" {
+		return 0, false, false
+	}
+	return logHas(path, probe, since)
+}
+
+func (s *Server) promptLogPath(ctx context.Context, pane string) string {
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
-	if s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info) != nil || deref(info.Agent.Agent) == "agy" {
-		return 0, false, false // agy's log isn't the JSON it was sent
+	// Session metadata is enough. The fleet call also reads the terminal to fix dialog status.
+	raw, err := s.herdr.local.conn.call(ctx, "agent.get", map[string]any{"target": pane})
+	if err != nil || json.Unmarshal(raw, &info) != nil || deref(info.Agent.Agent) == "agy" {
+		return "" // agy's log isn't the JSON it was sent
 	}
 	tr := s.transcriptFor("logged:"+pane, pane, info.Agent, map[string]*transcript{})
 	if tr == nil {
-		return 0, false, false
+		return ""
 	}
-	return logHas(tr.path, probe, since)
+	return tr.path
 }
 
 // nodeLogged asks the node of machine, where that agent's log lives.
@@ -66,6 +76,12 @@ func (s *Server) nodeLogged(ctx context.Context, machine, pane, probe string, si
 func (s *Server) paneLogged(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	since, _ := strconv.ParseInt(q.Get("since"), 10, 64)
+	if ids := q["event"]; len(ids) != 0 {
+		mark := promptEventCursor{Generation: q.Get("generation"), Offset: since}
+		result := s.promptEvents(r.Context(), r.PathValue("id"), ids, mark)
+		writeJSON(w, 200, result)
+		return
+	}
 	size, found, ok := s.promptLogged(r.Context(), r.PathValue("id"), q.Get("probe"), since)
 	if !ok {
 		writeJSON(w, 404, map[string]any{"error": "no log"})
@@ -90,16 +106,7 @@ func logHas(path, probe string, since int64) (size int64, found, ok bool) {
 	if probe == "" {
 		return size, false, true
 	}
-	switch {
-	case since < 0:
-		since = max(0, size+since)
-	case since > size: // rewritten since: read it all
-		since = 0
-	}
-	if _, err := f.Seek(since, io.SeekStart); err != nil {
-		return size, false, false
-	}
-	b, err := io.ReadAll(io.LimitReader(f, promptLogMax))
+	b, since, err := readPromptLog(f, size, since)
 	if err != nil {
 		return size, false, false
 	}
@@ -108,11 +115,25 @@ func logHas(path, probe string, since int64) (size int64, found, ok bool) {
 	}
 	encoded := []byte(jsonInner(probe))
 	for line := range bytes.SplitSeq(b, []byte{'\n'}) {
-		if bytes.Contains(line, encoded) && eventInLogLine(line, probe) {
+		if bytes.Contains(line, encoded) && strings.Contains(eventLogText(line), probe) {
 			return size, true, true
 		}
 	}
 	return since + int64(bytes.LastIndexByte(b, '\n')+1), false, true
+}
+
+func readPromptLog(f *os.File, size, since int64) ([]byte, int64, error) {
+	switch {
+	case since < 0:
+		since = max(0, size+since)
+	case since > size: // rewritten since: read it all
+		since = 0
+	}
+	if _, err := f.Seek(since, io.SeekStart); err != nil {
+		return nil, since, err
+	}
+	b, err := io.ReadAll(io.LimitReader(f, promptLogMax))
+	return b, since, err
 }
 
 func eventLogProbe(probe string) bool {
@@ -121,7 +142,7 @@ func eventLogProbe(probe string) bool {
 
 // Only agent input records establish delivery; replies and tool output can
 // also mention the same event ID.
-func eventInLogLine(line []byte, probe string) bool {
+func eventLogText(line []byte) string {
 	var row struct {
 		Type      string          `json:"type"`
 		Operation string          `json:"operation"`
@@ -143,7 +164,7 @@ func eventInLogLine(line []byte, probe string) bool {
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(line, &row); err != nil || row.Sidechain || row.Meta || row.Compact {
-		return false
+		return ""
 	}
 	var content json.RawMessage
 	switch {
@@ -156,5 +177,5 @@ func eventInLogLine(line []byte, probe string) bool {
 	case row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user":
 		content = row.Payload.Content
 	}
-	return strings.Contains(textOf(content), probe)
+	return textOf(content)
 }

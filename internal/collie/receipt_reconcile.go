@@ -124,6 +124,8 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		kind    string
 	}
 	var checks []check
+	idsByPane := map[string][]string{}
+	marks := map[string]promptEventCursor{}
 	sp.mu.Lock()
 	if now.Before(sp.receiptReconcileAt) {
 		sp.mu.Unlock()
@@ -142,46 +144,104 @@ func (sp *Super) reconcileUnknownReceipts(ctx context.Context, now time.Time, li
 		}
 		if a := live[r.Target]; a.Pane == r.PaneID && sp.currentReceiptLocked(t) {
 			checks = append(checks, check{t, r, a.Kind})
+			idsByPane[a.Pane] = append(idsByPane[a.Pane], t.ID)
+			marks[t.ID] = sp.receiptEventMarks[t.ID]
 			if t.ID == sp.receiptReconcileAfter {
 				start++
 			}
 		}
 	}
+	sp.receiptEventMarks = marks
 	sp.mu.Unlock()
 
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	byPane := map[string]receiptEvidence{}
 	for _, c := range slices.Concat(checks[start:], checks[:start]) {
 		if ctx.Err() != nil {
 			return
 		}
-		found := sp.readDeliveredEvent(ctx, c.receipt.PaneID, c.kind, c.trigger.ID)
+		pane, id := c.receipt.PaneID, c.trigger.ID
+		evidence, read := byPane[pane]
+		if !read {
+			evidence = sp.readReceiptEvidence(ctx, pane, c.kind, idsByPane[pane], marks)
+			byPane[pane] = evidence
+		}
+		found := sp.receiptFound(ctx, pane, id, evidence)
 		sp.mu.Lock()
-		sp.receiptReconcileAfter = c.trigger.ID
-		if found && c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
-			sp.confirmReceiptLocked(c.trigger, time.Now())
+		sp.receiptReconcileAfter = id
+		if found {
+			if c.trigger.Status == "failed" && c.trigger.Receipt == c.receipt && sp.currentReceiptLocked(c.trigger) {
+				sp.confirmReceiptLocked(c.trigger, time.Now())
+			}
+		} else if evidence.mark.Generation != "" {
+			marks[id] = evidence.mark
 		}
 		sp.mu.Unlock()
 	}
 }
 
-func (sp *Super) readDeliveredEvent(ctx context.Context, pane, kind, id string) bool {
-	probe := "#" + id + " · "
-	readCtx, cancel := context.WithTimeout(ctx, time.Second)
-	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
-	cancel()
-	if err == nil {
-		look := screenPrompt(res.Text, probe, kind)
-		if look.seen > 0 && look.typed == 0 {
-			return true
-		}
-	} else {
-		var he *HerdrError
-		if errors.As(err, &he) && he.Code == "pane_not_found" {
-			return false
+type receiptEvidence struct {
+	found  map[string]bool
+	mark   promptEventCursor
+	legacy bool
+}
+
+func (sp *Super) readReceiptEvidence(ctx context.Context, pane, kind string, ids []string, marks map[string]promptEventCursor) receiptEvidence {
+	text, logAllowed := sp.receiptScreen(ctx, pane)
+	found := make(map[string]bool, len(ids))
+	var missing []string
+	for _, id := range ids {
+		if receiptOnScreen(text, kind, id) {
+			found[id] = true
+		} else {
+			missing = append(missing, id)
 		}
 	}
-	return sp.inLog(ctx, pane, "\n"+probe)
+	if !logAllowed || len(missing) == 0 {
+		return receiptEvidence{found: found}
+	}
+
+	// All requested IDs must have covered the prefix before the shared mark.
+	mark := marks[missing[0]]
+	for _, id := range missing[1:] {
+		prev := marks[id]
+		if prev.Generation != mark.Generation {
+			mark = promptEventCursor{}
+			break
+		}
+		mark.Offset = min(mark.Offset, prev.Offset)
+	}
+	ctx, cancel := context.WithTimeout(ctx, promptLogWait)
+	defer cancel()
+	result := sp.s.promptEvents(ctx, pane, missing, mark)
+	for _, id := range result.Found {
+		found[id] = true
+	}
+	return receiptEvidence{found, result.Cursor, result.Found == nil}
+}
+
+func receiptProbe(id string) string { return "#" + id + " · " }
+
+func receiptOnScreen(text, kind, id string) bool {
+	look := screenPrompt(text, receiptProbe(id), kind)
+	return look.seen > 0 && look.typed == 0
+}
+
+// A pane which has closed can no longer give evidence for the receipt.
+func (sp *Super) receiptScreen(ctx context.Context, pane string) (text string, logAllowed bool) {
+	readCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	res, err := sp.s.herdr.Read(readCtx, pane, "recent_unwrapped", "text", promptReadLines)
+	if err == nil {
+		return res.Text, true
+	}
+	var he *HerdrError
+	return "", !errors.As(err, &he) || he.Code != "pane_not_found"
+}
+
+func (sp *Super) receiptFound(ctx context.Context, pane, id string, evidence receiptEvidence) bool {
+	return evidence.found[id] || evidence.legacy && ctx.Err() == nil && sp.inLog(ctx, pane, "\n"+receiptProbe(id))
 }
 
 func (sp *Super) deferDeliveryReadBackLocked(target string, list []*Trigger, reason string, submitted *time.Time) bool {
@@ -245,51 +305,84 @@ func (sp *Super) startReceiptReconcile(ctx context.Context, now time.Time, live 
 
 func (sp *Super) reconcilePendingReceipts(ctx context.Context, now time.Time, live map[string]liveAgent, away map[string]bool) {
 	type batchKey struct {
-		target, pane string
-		at           time.Time
+		target string
+		at     time.Time
 	}
 	type item struct {
 		trigger  *Trigger
 		readBack *deliveryReadBack
 	}
-	pending := map[batchKey][]item{}
+	pending := map[string]map[batchKey][]item{}
 	sp.mu.Lock()
 	for _, t := range sp.st.Triggers {
 		for target, attempt := range t.Deliveries {
 			if attempt.ReadBack != nil {
-				key := batchKey{target, attempt.Pane, attempt.At}
-				pending[key] = append(pending[key], item{t, attempt.ReadBack})
+				batches := pending[attempt.Pane]
+				if batches == nil {
+					batches = map[batchKey][]item{}
+					pending[attempt.Pane] = batches
+				}
+				key := batchKey{target, attempt.At}
+				batches[key] = append(batches[key], item{t, attempt.ReadBack})
 			}
 		}
 	}
 	sp.mu.Unlock()
 
+	settle := func(target string, items []item, found bool) {
+		readBack := items[0].readBack
+		evidence := deliveryReceipt{Submitted: readBack.Submitted}
+		var reason string
+		if found {
+			evidence.Confirmed = receiptTime()
+		} else if ctx.Err() == nil && (!now.Before(readBack.Until) || !time.Now().Before(readBack.Until)) {
+			reason = readBack.Reason
+		} else {
+			return
+		}
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		var list []*Trigger
+		for _, c := range items {
+			if c.trigger.Deliveries[target].ReadBack == c.readBack {
+				list = append(list, c.trigger)
+			}
+		}
+		sp.finishDeliveryLocked(target, list, false, reason, evidence)
+	}
+
 	var checks sync.WaitGroup
-	for key, items := range pending {
-		if machine := machineOf(key.pane); machine != "" && away[machine] {
+	for pane, batches := range pending {
+		if machine := machineOf(pane); machine != "" && away[machine] {
 			continue
 		}
 		checks.Go(func() {
-			var evidence deliveryReceipt
-			readBack := items[0].readBack
-			evidence.Submitted = readBack.Submitted
-			var reason string
-			if a := live[key.target]; a.Pane == key.pane && sp.readDeliveredEvent(ctx, key.pane, a.Kind, items[0].trigger.ID) {
-				evidence.Confirmed = receiptTime()
-			} else if ctx.Err() == nil && (!now.Before(readBack.Until) || !time.Now().Before(readBack.Until)) {
-				reason = readBack.Reason
-			} else {
-				return
-			}
-			sp.mu.Lock()
-			defer sp.mu.Unlock()
-			var list []*Trigger
-			for _, c := range items {
-				if c.trigger.Deliveries[key.target].ReadBack == c.readBack {
-					list = append(list, c.trigger)
+			var ids []string
+			var kind string
+			for key, items := range batches {
+				if a := live[key.target]; a.Pane == pane {
+					// The first event is the probe for the original prompt payload.
+					ids = append(ids, items[0].trigger.ID)
+					kind = a.Kind
 				}
 			}
-			sp.finishDeliveryLocked(key.target, list, false, reason, evidence)
+			var evidence receiptEvidence
+			if len(ids) != 0 {
+				evidence = sp.readReceiptEvidence(ctx, pane, kind, ids, nil)
+			}
+			for key, items := range batches {
+				id := items[0].trigger.ID
+				if live[key.target].Pane != pane {
+					settle(key.target, items, false)
+				} else if evidence.legacy && !evidence.found[id] {
+					// Older nodes still look up each payload independently.
+					checks.Go(func() {
+						settle(key.target, items, sp.receiptFound(ctx, pane, id, evidence))
+					})
+				} else {
+					settle(key.target, items, evidence.found[id])
+				}
+			}
 		})
 	}
 	checks.Wait()
