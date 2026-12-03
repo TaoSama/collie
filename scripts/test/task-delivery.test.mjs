@@ -46,23 +46,27 @@ function deliveryPanel(result, linked) {
   });
   vm.runInContext(readFileSync(new URL("../../web/task-delivery.js", import.meta.url), "utf8"), context);
   const trigger = { focus: () => { focused = trigger; } };
-  const delivery = context.window.collieTaskDelivery.create({ querySelector: () => trigger }, {
+  const taskPanel = { hidden: false, querySelector: () => trigger };
+  let restoredPanel;
+  const delivery = context.window.collieTaskDelivery.create(taskPanel, {
     api: async (path, options) => {
       requests.push({ path, body: options.body });
       return options.body ? linked : result;
     },
-    busy() {}, esc: String, openPR() {}, reopenPanel() {},
+    busy() {}, esc: String, openPR() {},
+    reopenPanel(state) { restoredPanel = state; taskPanel.hidden = false; },
     openDiff: (path, change) => opened.push(["diff", path, change.head]),
     openArtifact: (path, machine) => opened.push(["file", path, machine]),
   });
   return {
-    opened, requests, sheet,
+    opened, requests, sheet, taskPanel,
+    get restoredPanel() { return restoredPanel; },
     get triggerFocused() { return focused === trigger; },
     backdropClick(start, end) {
       sheet.events.pointerdown({ target: sheet, button: 0, clientY: 45, ...start });
       sheet.events.click({ target: sheet, clientY: 45, ...end });
     },
-    start: () => delivery.open("tasks/review.md", "Review"),
+    start: (path = "tasks/review.md", state) => delivery.open(path, "Review", state),
     get html() { return contents.innerHTML; },
     async bind() {
       const button = { disabled: false }, error = { hidden: true };
@@ -92,6 +96,18 @@ test("legacy delivery backdrop requires the click to start and end outside the d
   assert.equal(panel.sheet.open, true);
   panel.backdropClick({ clientX: 5 }, { clientX: 5 });
   assert.equal(panel.sheet.open, false);
+  assert.equal(panel.triggerFocused, true);
+});
+
+test("closing archived delivery restores the completed tab and focuses its action", async () => {
+  const panel = deliveryPanel({ status: "unknown" });
+  const path = "tasks/done/review.md";
+  const state = { tab: "done", folded: ["done:project:web"], scrollTop: 42 };
+  await panel.start(path, state);
+  assert.equal(new URL(panel.requests[0].path, "https://example.com").searchParams.get("path"), path);
+  panel.taskPanel.hidden = true;
+  panel.sheet.close();
+  assert.equal(panel.restoredPanel, state);
   assert.equal(panel.triggerFocused, true);
 });
 

@@ -43,7 +43,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
       replaceState(state) { this.state = state; },
     },
   });
-  vm.runInContext(appSection("  function openTaskFile(", "  // The archive may"), panel);
+  vm.runInContext(appSection("  function taskPanelSnapshot(", "  // The archive may"), panel);
   vm.runInContext(appSection("  function renderTaskPanel(", "  setInterval(renderTaskPanel") +
     appSection("  function syncTaskPanel(", "  taskBtn.addEventListener"), panel);
 
@@ -155,7 +155,7 @@ test("task cards distinguish answerable decisions, decision history and new Mark
   // The demo provides an answerable decision without the redundant waiting flag.
   const live = render({ status: "waiting", decision: "e1" });
   assert.match(live, /tp-st wait/);
-  assert.match(live, /data-task-delivery/);
+  assert.match(live, /data-task-delivery[^>]*>查看交付<\/button>/);
   assert.match(live, /data-task-decision="e1">打开原问题/);
 
   const history = render({ status: "waiting", waiting: true, last_decision: "e1" });
@@ -437,6 +437,7 @@ test("completed task links remain usable when only the Workbench link is gated",
   const panel = vm.createContext({
     ...emptyLeader,
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
+    collieTaskDelivery: ctx.window.collieTaskDelivery,
     ico: ctx.window.collieIcons.svg,
     sup: {}, activePending: () => [], isOpenTask: () => true, taskFiles: [], taskTab: "done",
     foldedTaskGroups: new Set(), taskCompletions: { snapshot: () => ({ tasks: [result] }) },
@@ -447,7 +448,9 @@ test("completed task links remain usable when only the Workbench link is gated",
     panel.sup.workbench = status;
     const html = panel.taskPanelHTML();
     assert.match(html, /role="tab"[^>]*aria-selected="true"[^>]*>今日完成 1/);
-    assert.match(html, /data-task="tasks\/done\/docs.md"/);
+    assert.match(html, /data-task="tasks\/done\/docs.md"[\s\S]*class="tp-actions"/);
+    assert.ok(html.includes(ctx.window.collieTaskDelivery.action()));
+    assert.match(html, /data-task-delivery[^>]*>查看交付<\/button>/);
     assert.equal(html.includes('href="#/wb/_/completed/all"'), status === true);
     assert.equal(html.includes('M7 17 17 7'), status === true);
   }
