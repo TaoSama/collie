@@ -26,6 +26,7 @@ collieApp.register(function* (shared) {
     get layerStep() { return layerStep; },
     get goBack() { return goBack; },
     get collieEntryLink() { return collieEntryLink; },
+    get openTaskDelivery() { return openTaskDelivery; },
     get clearDeliveryLink() { return clearDeliveryLink; },
     get route() { return route; },
   };
@@ -228,6 +229,7 @@ collieApp.register(function* (shared) {
     if (!shared.hdrStatus.openId) delete st.hs;
     if (!((0, shared.inboxOpen)() && shared.inboxCur)) delete st.inboxConv;
     if (!st.inboxConv || !shared.inboxLark.opts().topicRoot) delete st.inboxTopic;
+    if (!deliveryLayer) delete st.delivery;
     const prev = navHash;
     discardForwardFiles();
     history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
@@ -254,6 +256,28 @@ collieApp.register(function* (shared) {
   const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
   const { deliveryLink, deliveryPath } = collieTaskDelivery;
   let deliveryVisit = null;
+  let deliveryLayer = null;
+  function openTaskDelivery(path, title, panelState) {
+    clearDeliveryLink();
+    if (!(0, shared.narrow)()) {
+      void shared.taskDelivery.open(path, title, panelState);
+      return;
+    }
+    const layer = { path, title, panelState, start: navCur + 1 };
+    layerStep({ delivery: layer });
+    syncDeliveryLayer(layer);
+  }
+  function syncDeliveryLayer(layer) {
+    if (layer && !shared.taskAuthenticated) layer = null;
+    if (layer?.start === deliveryLayer?.start) return;
+    if (deliveryLayer) shared.taskDelivery.reset();
+    deliveryLayer = layer;
+    if (!layer) return;
+    const { path, title, panelState, start } = layer;
+    void shared.taskDelivery.open(path, title, panelState, () => {
+      if (navCur === start && history.state?.delivery?.start === start) history.back();
+    });
+  }
   function clearDeliveryLink(keepHash = false) {
     const visit = deliveryVisit;
     deliveryVisit = null;
@@ -272,7 +296,8 @@ collieApp.register(function* (shared) {
         (0, shared.toggleTaskPanel)(true);
         (0, shared.toast)(error, "attn");
       }
-      if (prevHistoryHash() === "#/collie") history.back();
+      const prev = prevHistoryHash();
+      if (prev === "#/collie" || (prev && (0, shared.narrow)())) history.back();
       else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
@@ -309,6 +334,7 @@ collieApp.register(function* (shared) {
     let next = null, id = null;
     const entry = collieEntryLink.exec(h);
     const delivery = deliveryLink.test(h);
+    syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }

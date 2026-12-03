@@ -133,7 +133,7 @@
         if (active === entry && sheet.open) draw(result);
       } catch (err) {
         if (active !== entry || !sheet.open) return;
-        if (onClose) {
+        if (onClose && !panelState) {
           reset();
           onClose(err);
         } else draw({ status: "unknown" });
