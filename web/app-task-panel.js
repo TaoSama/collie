@@ -158,7 +158,7 @@ collieApp.register(function* (shared) {
       const { files } = await (0, shared.api)("/api/super/memory?area=closed-tasks", { signal: AbortSignal.timeout(TASK_REFRESH_MS) });
       file = files.find((f) => f.name === path);
     } else if ((0, shared.isOpenTask)({ name: path })) {
-      if (taskLoad || Date.now() - taskAt >= TASK_REFRESH_MS) await loadTasks();
+      if (taskLoad || taskErr || Date.now() - taskAt >= TASK_REFRESH_MS) await loadTasks();
       if (taskErr) throw new Error(taskErr);
       file = taskFiles?.find((f) => f.name === path);
     }

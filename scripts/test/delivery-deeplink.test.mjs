@@ -69,6 +69,34 @@ test("a title resolves only from the authorized task files with the exact path",
   assert.deepEqual(reads, ["/api/super/memory?area=closed-tasks"]);
 });
 
+test("delivery retries immediately after task prefetch fails", async () => {
+  const reads = [];
+  const now = 60_000;
+  const state = vm.createContext({
+    window: {}, AbortSignal, Date: { now: () => now }, TASK_REFRESH_MS: 10000,
+    taskAuthenticated: true, view: "collie", taskAt: 0, taskLoad: null, taskErr: "",
+    taskFiles: null, taskFollowup: {}, taskTimezone: "",
+    renderTaskPanel() {},
+    async api(path) {
+      reads.push(path);
+      if (reads.length === 1) throw new Error("Network error");
+      return { files: [{ name: "tasks/review.md", text: "# Review delivery" }] };
+    },
+  });
+  vm.runInContext(tasksSource, state);
+  state.taskParseCache = state.window.collieTasks.parseCache();
+  vm.runInContext(app.match(/^  const isOpenTask = .*$/m)[0] + "\n" +
+    app.slice(app.indexOf("  function prefetchTasks"), app.indexOf("  function clearTaskSnapshot")) +
+    app.slice(app.indexOf("  function loadTasks("), app.indexOf("  function editTaskReminder")), state);
+  state.prefetchTasks();
+  await state.taskLoad;
+  assert.equal(state.taskErr, "Network error");
+  assert.equal(state.taskAt, now);
+  assert.equal(await state.findDeliveryTitle("tasks/review.md"), "Review delivery");
+  assert.equal(state.taskErr, "");
+  assert.deepEqual(reads, Array(2).fill("/api/super/memory?area=tasks"));
+});
+
 test("delivery hash decodes once and rejects unsafe paths before reading tasks", async () => {
   const { reads, opened, notices, visit } = routeFixture();
   const invalid = [
@@ -155,4 +183,29 @@ test("unlisted paths and a delivery 404 leave the task panel open with a readabl
   state.active.close({ status: 404 });
   assert.equal(notices[1], notices[0]);
   assert.equal(state.location.hash, "#/collie");
+});
+
+test("failed and closed delivery links pop their history entry when chat is underneath", async () => {
+  for (const failure of [true, false]) {
+    const { state, reads, notices, visit } = routeFixture();
+    const hash = hashFor("tasks/review.md");
+    let wentBack = false;
+    state.prevHistoryHash = () => "#/collie";
+    state.history = { back() {
+      assert.equal(state.location.hash, hash);
+      assert.equal(state.panelOpen, failure);
+      assert.equal(notices.length, Number(failure));
+      wentBack = true;
+    } };
+    const pending = visit(hash);
+    reads[0].resolve(failure ? undefined : "Review");
+    await pending;
+    if (!failure) state.active.close();
+    assert.equal(wentBack, true);
+    await visit("#/collie"); // The popstate and hashchange arrive after history.back().
+    await visit();
+    assert.equal(state.active, null);
+    assert.equal(state.panelOpen, failure);
+    assert.equal(notices.length, Number(failure));
+  }
 });
