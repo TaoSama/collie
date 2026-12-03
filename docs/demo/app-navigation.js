@@ -297,7 +297,7 @@ collieApp.register(function* (shared) {
         (0, shared.toast)(error, "attn");
       }
       const prev = prevHistoryHash();
-      if (prev === "#/collie" || (prev && (0, shared.narrow)())) history.back();
+      if (prev === "#/collie" || (!error && prev && (0, shared.narrow)())) history.back();
       else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
