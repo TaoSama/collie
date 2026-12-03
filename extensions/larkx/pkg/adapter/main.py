@@ -327,6 +327,7 @@ class Extension(PendingMessages):
     # Starting, signing in, listening.
 
     def start(self):
+        stop = self.stop
         try:
             try:
                 backend = self._load()
@@ -342,13 +343,15 @@ class Extension(PendingMessages):
             with self.mu:
                 self.backend = backend
             self.loaded.set()
-            saved = self._saved()
+            saved = self._saved(stop)
             with self.mu:
-                self.restoring = bool(saved)
+                self.restoring = bool(saved) and not stop.is_set()
             tries = 0
-            while saved:
+            while saved and not stop.is_set():
                 try:
-                    self._signed_in(backend.restore(saved))
+                    account = backend.restore(saved)
+                    if not stop.is_set():
+                        self._signed_in(account)
                     break
                 except self.lark.Expired as e:
                     log.warning("kept sign-in no longer valid: %s", str(e).splitlines()[0])
@@ -361,7 +364,7 @@ class Extension(PendingMessages):
                     if tries == 1:
                         self._link("down")
                     log.warning("Feishu not reached, trying again in %ds: %s", wait, self.lark.short_reason(str(e)))
-                    if self.stop.wait(wait):
+                    if stop.wait(wait):
                         break
                 except Exception as e:  # a fault here, not Feishu: say so instead of waiting on the network forever
                     log.exception("signing in again failed")
@@ -393,11 +396,19 @@ class Extension(PendingMessages):
             return fake_backend.Fake(U, self.region, self._save)
         return lark.Feishu(U, self.region, self._save)
 
-    def _saved(self):
-        try:
-            res = self.peer.call("connector.secrets.load", {"contribution": ID}) or {}
-        except peer.Error as e:
-            log.warning("loading the kept sign-in: %s", e.message)
+    def _saved(self, stop):
+        tries = 0
+        while not stop.is_set():
+            try:
+                res = self.peer.call("connector.secrets.load", {"contribution": ID}) or {}
+                break
+            except peer.Error as e:
+                wait = RESTORE_WAITS[tries] if tries < len(RESTORE_WAITS) else RESTORE_RETRY
+                tries += 1
+                log.warning("loading the kept sign-in, trying again in %ds: %s", wait, e.message)
+                if stop.wait(wait):
+                    return None
+        else:
             return None
         if not res.get("data"):
             return None

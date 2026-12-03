@@ -672,9 +672,12 @@
     const noFooter = !!c.no_footer || botSend;
     const sendMedia = c.send_media || (c.ext === "larkx" ? "none" : (canSend ? "all" : "none"));
 
-    // Surface failed/uncertain outbox items even when the AI switch is off (UX-33).
-    const badOuts = Object.values(outs).filter((o) => o && (o.state === "failed" || o.state === "uncertain" || o.state === "expired"));
-    const outAlert = badOuts.length ? `<div class="conv-banner warn">${outLine(badOuts[badOuts.length - 1])}</div>` : "";
+    const outTime = (o) => Date.parse(o.done_at || o.at);
+    const orderedOuts = Object.values(outs).filter(Boolean).sort((a, b) => outTime(b) - outTime(a));
+    const failed = orderedOuts.find((o) => ["failed", "uncertain", "expired"].includes(o.state));
+    const sent = orderedOuts.find((o) => o.state === "sent");
+    const outAlert = failed && failed.ref !== opts.dismissedOutRef && !(sent && outTime(sent) > outTime(failed))
+      ? `<div class="conv-banner warn">${outLine(failed)}<button type="button" class="icon-btn" data-conv-out-alert-close="${esc(failed.ref)}" aria-label="关闭发件提示">${ico("x")}</button></div>` : "";
     const sentBanner = opts.sentBanner ? `<div class="conv-banner info"><span>${esc(opts.sentBanner)}</span><a href="#/collie">查看对话 →</a><button type="button" class="icon-btn" data-conv-banner-close aria-label="关闭提示">${ico("x")}</button></div>` : "";
 
     let indexedList, quoteIndex;

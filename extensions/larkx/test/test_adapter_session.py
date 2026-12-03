@@ -137,6 +137,7 @@ class Protocol(unittest.TestCase):
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE)
         self.secret = None
         self.secret_gate = None
+        self.fail_secret_once = False
         self.secret_loaded = threading.Event()
         self.received = []
         self.fail_receive = False
@@ -157,6 +158,10 @@ class Protocol(unittest.TestCase):
         for line in self.proc.stdout:
             f = json.loads(line)
             if f.get("method"):
+                if f["method"] == "connector.secrets.load" and self.fail_secret_once:
+                    self.fail_secret_once = False
+                    self.write({"id": f["id"], "error": {"code": "hub_unavailable", "message": "restarting"}})
+                    continue
                 if f["method"] == "connector.secrets.load" and self.secret_gate is not None:
                     gate = self.secret_gate
 
@@ -321,6 +326,27 @@ class Protocol(unittest.TestCase):
         self.call("connector.logout")
         err_after = self.call("channel.send", dict(send, ref="orestore2"))["error"]
         self.assertEqual(err_after["code"], "not_signed_in")
+
+    def test_send_not_ready_when_loading_secrets_retries(self):
+        saved = {"region": "feishu", "cookies": {"session": "example"}, "user_id": "u_me"}
+        self.secret = base64.b64encode(json.dumps(saved).encode()).decode()
+        self.fail_secret_once = True
+        self.secret_gate = threading.Event()
+        self.call("initialize", {"protocol": 1, "extension": {"id": "larkx", "data_dir": self.data}, "config": {}})
+        self.assertTrue(self.secret_loaded.wait(10), "secrets.load retried after the hub error")
+
+        send = {"ref": "oload-retry", "chat": "c_dm", "text": "恢复后再发", "kind": "answer"}
+        self.assertEqual(self.status()["detail"]["phase"], "正在连接飞书")
+        self.assertEqual(self.call("channel.send", send)["error"]["code"], "not_ready")
+        self.assertFalse(os.path.exists(os.path.join(self.data, "fake-posts.jsonl")))
+
+        self.secret_gate.set()
+        self.until("outbox woken after successful retry", lambda: any(
+            e.get("event") == "connector.changed" and (e.get("params") or {}).get("scope") == "outbox"
+            for e in self.events
+        ))
+        self.assertEqual(self.status()["account"], "示例账号")
+        self.assertEqual(self.call("channel.send", send)["result"], {"message_id": "m_sent_1"})
 
     def test_send_not_ready_while_loading_secrets_then_not_signed_in(self):
         """While secrets.load is in flight, send returns not_ready; once startup finishes without credentials, it returns not_signed_in."""

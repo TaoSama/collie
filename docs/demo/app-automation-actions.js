@@ -75,6 +75,11 @@ collieApp.register(function* (shared) {
     if (b.hasAttribute("data-conv-close")) { (0, shared.leaveInboxLink)(); (0, shared.closeInboxConv)(); return; }
     if (b.hasAttribute("data-inbox-older")) { (0, shared.loadInboxOlder)(); return; }
     if (b.hasAttribute("data-conv-cfg")) { shared.inboxCfgOpen = !shared.inboxCfgOpen; (0, shared.drawAuto)(shared.autoData.inbox); return; }
+    if (b.dataset.convOutAlertClose) {
+      shared.store.set(`inboxOutAlert:${shared.inboxCur}`, b.dataset.convOutAlertClose);
+      (0, shared.drawAuto)(shared.autoData.inbox);
+      return;
+    }
     if (b.hasAttribute("data-conv-banner-close")) { shared.inboxSentBanner = ""; (0, shared.drawAuto)(shared.autoData.inbox); return; }
     if (b.matches("[data-conv-jump-unread], [data-conv-jump-mention]")) { (0, shared.engageInboxPreview)(); await (0, shared.jumpToInboxUnread)(b); return; }
     if (b.hasAttribute("data-conv-jump-bottom")) {

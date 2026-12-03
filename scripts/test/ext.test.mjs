@@ -615,3 +615,56 @@ test("group read progress is interactive only on available outgoing human messag
     assert.equal(render({ ...row, ...fields }), "");
   }
 });
+
+test("the newest failure stays in the header only until a newer successful send", () => {
+  const conv = { id: "larkx:dm", ext: "larkx", kind: "dm" };
+  const failed = { ref: "failed", state: "failed", at: "2026-12-03T10:00:00Z", done_at: "2026-12-03T10:02:00Z", reason: "未登录" };
+  const older = { ref: "older", state: "expired", at: "2026-12-03T10:01:00Z" };
+  const sent = { ref: "sent", state: "sent", at: "2026-12-03T10:01:00Z" };
+  const pending = { ref: "pending", state: "pending", at: "2026-12-03T10:04:00Z" };
+  const msgs = [{ id: "msg", ref: failed.ref, mine: true, human: true, text: "测试", at: failed.at }];
+  const render = () => ext.convHTML({ conv, msgs, outbox: { failed, sent, older, pending } }, "/ai");
+  assert.match(render(), /class="conv-banner warn">.*未登录/);
+  sent.done_at = failed.done_at;
+  assert.match(render(), /class="conv-banner warn">.*未登录/);
+  sent.done_at = "2026-12-03T10:03:00Z";
+  assert.doesNotMatch(render(), /class="conv-banner warn"/);
+  assert.match(render(), /class="ext-out bad">没发出：未登录/);
+});
+
+test("closing the failure banner persists that ref and a new failure still appears", async () => {
+  const conv = { id: "larkx:dm", ext: "larkx", kind: "dm" };
+  const first = { ref: "first", state: "failed", at: "2026-12-03T10:00:00Z" };
+  const second = { ref: "second", state: "uncertain", at: "2026-12-03T10:01:00Z" };
+  const outbox = { first };
+  const saved = new Map();
+  let click, html;
+  const shared = {
+    inboxCur: conv.id,
+    autoData: {},
+    store: { get: (key) => saved.get(key), set: (key, value) => saved.set(key, value) },
+    $: () => ({ addEventListener: (_, handler) => { click = handler; } }),
+    handleInboxToolbar: () => false,
+    inboxLark: { opts: () => ({}), click: () => false },
+    workbenchInbox: () => false,
+    sendShortcut: () => "",
+  };
+  const runModule = (file) => vm.runInNewContext(readFileSync(new URL("../../web/" + file, import.meta.url), "utf8"), {
+    collieApp: { register: (module) => module(shared) },
+  });
+  const opts = runModule("app-inbox-message-position.js").next().value;
+  const render = () => ext.convHTML({ conv, outbox }, "/ai", opts.inboxDetailOpts());
+  shared.drawAuto = () => { html = render(); };
+  const actions = runModule("app-automation-actions.js");
+  actions.next();
+  actions.next();
+
+  const [, ref] = render().match(/data-conv-out-alert-close="([^"]+)" aria-label="关闭发件提示"/);
+  assert.equal(ref, first.ref);
+  const button = { dataset: { convOutAlertClose: ref }, hasAttribute: () => false };
+  await click({ target: { closest: (selector) => selector === "button" ? button : null } });
+  assert.doesNotMatch(html, /class="conv-banner warn"/);
+  assert.doesNotMatch(render(), /class="conv-banner warn"/);
+  outbox.second = second;
+  assert.match(render(), /data-conv-out-alert-close="second"/);
+});
