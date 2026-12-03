@@ -96,7 +96,6 @@ func (t *transcript) recoverPlan(ctx context.Context, f io.ReaderAt) error {
 		clear(scan.tools)
 	}
 	t.plan, t.planBoundary = scan.plan, scan.planBoundary
-	t.wbTurn, t.wbBoundary, t.wbSeen = scan.wbTurn, scan.wbBoundary, scan.wbSeen
 	return nil
 }
 

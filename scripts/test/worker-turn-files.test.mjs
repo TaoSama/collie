@@ -106,11 +106,22 @@ function threadRenderer(id, worker = false) {
     },
     collieApp: { register(init) {
       const generator = init(shared);
-      el.draw = generator.next().value.drawThread;
+      const renderer = generator.next().value;
+      el.draw = shared.drawThread = renderer.drawThread;
+      shared.drawWorkerPlan = renderer.drawWorkerPlan;
       generator.next();
     } },
   });
   vm.runInContext(readFileSync(new URL("../../web/app-pane-thread-render.js", import.meta.url), "utf8"), renderContext);
+  const direct = readFileSync(new URL("../../web/app-direct-machines.js", import.meta.url), "utf8");
+  const start = direct.indexOf("  function primeThread(");
+  const end = direct.indexOf("  function setThreadProgress(", start);
+  el.openCached = vm.runInNewContext(direct.slice(start, end) + `
+    ((el, key, msgs, plan) => {
+      threadCache.set(key, { msgs, plan });
+      primeThread(el, key);
+    })
+  `, { shared, threadCache: new Map() });
   return el;
 }
 
@@ -191,4 +202,18 @@ test("completed tool-only turns from older logs still get a fold and file receip
   el.draw([user, edit("old.js", 1, 1)], el);
   assert.match(el._blocks[1], /<details class="turn worker-turn"[^>]*><summary>.*1 个步骤/s);
   assert.match(el._blocks[2], /本轮改动.*old\.js/s);
+});
+
+test("opening cached worker history resets the panel even when two plans have identical content", () => {
+  const el = threadRenderer("x-thread");
+  el._historyWorker = true;
+  const active = [{ text: "Verify", status: "in_progress" }];
+  const done = [{ text: "Verify", status: "completed" }];
+  el.openCached(el, "one", [user, answer], active);
+  assert.equal(el.panel.open, true);
+  el.panel.open = false;
+  el.openCached(el, "two", [user, answer], active);
+  assert.equal(el.panel.open, true);
+  el.openCached(el, "three", [user, answer], done);
+  assert.equal(el.panel.open, false);
 });

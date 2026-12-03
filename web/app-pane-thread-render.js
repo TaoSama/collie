@@ -17,14 +17,14 @@ collieApp.register(function* (shared) {
 
   const ICON_STEPS = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l8.5 4.5-8.5 4.5L3.5 8z"/><path d="M3.5 12l8.5 4.5 8.5-4.5"/><path d="M3.5 16l8.5 4.5 8.5-4.5"/></svg>`;
   const ICON_MORE = `<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>`;
-  function drawWorkerPlan(el) {
+  function drawWorkerPlan(el, reset = false) {
     const panel = (0, shared.$)(el.id === "thread" ? "#pane-plan" : "#x-plan");
     const worker = el.id === "thread" ? (0, shared.workerAtPane)(shared.current) : el._historyWorker;
     const steps = worker && el._plan;
     panel.hidden = !steps?.length;
     const html = steps?.length ? planHTML(steps) : "";
+    if (reset || (!panel._html && html)) panel.open = !!steps?.some((step) => step.status === "in_progress");
     if (html === panel._html) return;
-    if (!panel._html && html) panel.open = steps.some((step) => step.status === "in_progress");
     panel.innerHTML = panel._html = html;
   }
 
@@ -43,6 +43,7 @@ collieApp.register(function* (shared) {
   }
 
   function drawThread(msgs, el = (0, shared.$)("#thread"), empty = "还没有对话。发一条消息开始吧。") {
+    el._anchored = false;
     const rest = el._restore;
     // Just opened: start at the latest message, unless restoring a scroll position.
     const was = rest ? !!rest.atBottom : (el._fresh || (0, shared.nearBottom)(el) || !el.childElementCount);
@@ -236,6 +237,7 @@ collieApp.register(function* (shared) {
     } else if (anchor) {
       const [scroll, index, top] = anchor;
       scroll.scrollTop += el.children[index].getBoundingClientRect().top - top;
+      el._anchored = true;
     } else {
       (0, shared.stick)(el, was);
     }
