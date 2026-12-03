@@ -93,6 +93,9 @@ func TestLeaderClaudeObserveRealJournalAndSummary(t *testing.T) {
 		t.Fatalf("running journal: %+v", runs)
 	}
 	f.write(".jsonl", leaderFixtureParent("tool-a", id))
+	if got := f.observe(o).Runs; !reflect.DeepEqual(got, runs) {
+		t.Fatalf("binding changed running progress: %+v to %+v", runs, got)
+	}
 	f.write("/workflows/"+id+".json", leaderFixtureData(t, "summary.json"))
 	runs = f.observe(o).Runs
 	if len(runs) != 1 || runs[0].Total == nil || *runs[0].Total != 6 || runs[0].Completed != 6 || runs[0].State != "completed" {
@@ -130,6 +133,59 @@ func TestLeaderClaudeObservePartialReplayAndRetry(t *testing.T) {
 {"type":"failed","key":"second","agentId":"a3"}
 `)
 	check(1, 0, 1)
+}
+
+func TestLeaderClaudeObserveJournalCountsAcrossAppendAndRotation(t *testing.T) {
+	f := newLeaderProgressFixture(t)
+	o := new(leaderClaudeObserver)
+	const id = "wf_counts"
+	const path = "/subagents/workflows/" + id + "/journal.jsonl"
+	f.write(".jsonl", leaderFixtureParent("tool-a", id))
+	initial := `{"type":"started","key":"first","agentId":"a1"}
+{"type":"result","key":"first","agentId":"a1","result":"ok"}
+{"type":"started","key":"second","agentId":"a2"}
+{"type":"failed","key":"second","agentId":"a2"}
+`
+	f.write(path, initial)
+	check := func(started, completed, failed int, partial bool) {
+		t.Helper()
+		want := leaderWorkflowProgress{Run: id, State: "running", Started: started, Completed: completed, Failed: failed, Partial: partial}
+		got := f.observe(o).Runs
+		if len(got) != 1 || got[0] != want {
+			t.Fatalf("journal = %+v; want %+v", got, want)
+		}
+	}
+	check(2, 1, 1, false)
+	check(2, 1, 1, false)
+	journal := o.journals[id]
+	if journal.cursor.offset != int64(len(initial)) || journal.completed != 1 || journal.failed != 1 {
+		t.Fatalf("unchanged journal lost cached progress: %+v", journal)
+	}
+
+	retry := `{"type":"started","key":"first","agentId":"a3","attempt":1}
+{"type":"failed","key":"first","agentId":"a1"}
+{"type":"started","key":"second","agentId":"a4","attempt":1}
+`
+	f.write(path, initial+retry)
+	check(2, 0, 0, false)
+	results := `{"type":"result","key":"first","agentId":"a3","attempt":1,"result":"ok"}
+{"type":"failed","key":"second","agentId":"a4","attempt":1}
+{"type":"failed","key":"second","agentId":"a4","attempt":1}
+`
+	f.write(path, initial+retry+results)
+	check(2, 1, 1, false)
+	if journal.cursor.offset != int64(len(initial+retry+results)) {
+		t.Fatalf("journal cursor did not advance: %d", journal.cursor.offset)
+	}
+
+	file := filepath.Join(testLeaderProject, testLeaderSession+path)
+	if err := f.root.Rename(file, file+".old"); err != nil {
+		t.Fatal(err)
+	}
+	check(2, 1, 1, true)
+	f.write(path, `{"type":"started","key":"third","agentId":"a5"}
+`)
+	check(1, 0, 0, false)
 }
 
 func TestLeaderClaudeObserveOnlyBoundRuns(t *testing.T) {

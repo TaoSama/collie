@@ -127,12 +127,23 @@ type leaderAttemptKey struct {
 }
 
 type leaderJournal struct {
-	cursor   leaderLogCursor
-	attempts map[leaderAttemptKey]string
-	latest   map[string]leaderAttemptKey
-	partial  bool
-	launched bool
-	last     leaderWorkflowProgress
+	cursor    leaderLogCursor
+	attempts  map[leaderAttemptKey]string
+	latest    map[string]leaderAttemptKey
+	completed int
+	failed    int
+	partial   bool
+	launched  bool
+	last      leaderWorkflowProgress
+}
+
+func (j *leaderJournal) count(state string, delta int) {
+	switch state {
+	case "result":
+		j.completed += delta
+	case "failed":
+		j.failed += delta
+	}
 }
 
 func (j *leaderJournal) apply(root *os.Root, dir string, line []byte) {
@@ -160,6 +171,10 @@ func (j *leaderJournal) apply(root *os.Root, dir string, line []byte) {
 	if existing, ok := j.attempts[key]; ok {
 		if row.Type == "failed" || existing == "started" && row.Type == "result" && len(row.Result) > 0 && string(row.Result) != "null" {
 			j.attempts[key] = row.Type
+			if j.latest[row.Key] == key {
+				j.count(existing, -1)
+				j.count(row.Type, 1)
+			}
 		}
 		return
 	}
@@ -181,6 +196,9 @@ func (j *leaderJournal) apply(root *os.Root, dir string, line []byte) {
 	}
 	j.attempts[key] = "started"
 	if previous, seen := j.latest[row.Key]; !seen || previous.attempt <= row.Attempt {
+		if seen {
+			j.count(j.attempts[previous], -1)
+		}
 		j.latest[row.Key] = key
 	}
 }
@@ -193,6 +211,7 @@ func (j *leaderJournal) scan(root *os.Root, session, id string) leaderWorkflowPr
 	reset := func() {
 		j.attempts = map[leaderAttemptKey]string{}
 		j.latest = map[string]leaderAttemptKey{}
+		j.completed, j.failed = 0, 0
 		j.partial, j.launched = false, false
 	}
 	if j.attempts == nil {
@@ -205,14 +224,9 @@ func (j *leaderJournal) scan(root *os.Root, session, id string) leaderWorkflowPr
 		return summary
 	}
 	prev := j.last
-	view := leaderWorkflowProgress{Run: id, State: "running", Started: len(j.latest), Partial: j.partial || part || err != nil}
-	for _, key := range j.latest {
-		switch j.attempts[key] {
-		case "result":
-			view.Completed++
-		case "failed":
-			view.Failed++
-		}
+	view := leaderWorkflowProgress{
+		Run: id, State: "running", Started: len(j.latest), Completed: j.completed, Failed: j.failed,
+		Partial: j.partial || part || err != nil,
 	}
 	if view.Partial && (prev.Total != nil || prev.Started > view.Started) {
 		prev.Partial = true
@@ -392,14 +406,16 @@ func (o *leaderClaudeObserver) observe(root *os.Root, project, session, digest s
 		o.journals = map[string]*leaderJournal{}
 	}
 	var candidates []string
-	dir := filepath.Join(path, "subagents", "workflows")
-	if f, err := root.Open(dir); err == nil {
-		list, err := f.ReadDir(leaderMaxWorkflows + 1)
-		f.Close()
-		if (err == nil || err == io.EOF) && len(list) <= leaderMaxWorkflows {
-			for _, item := range list {
-				if item.IsDir() && leaderWorkflowID.MatchString(item.Name()) && !o.parent.bound[item.Name()] {
-					candidates = append(candidates, item.Name())
+	if len(o.parent.tools) > 0 {
+		dir := filepath.Join(path, "subagents", "workflows")
+		if f, err := root.Open(dir); err == nil {
+			list, err := f.ReadDir(leaderMaxWorkflows + 1)
+			f.Close()
+			if (err == nil || err == io.EOF) && len(list) <= leaderMaxWorkflows {
+				for _, item := range list {
+					if item.IsDir() && leaderWorkflowID.MatchString(item.Name()) && !o.parent.bound[item.Name()] {
+						candidates = append(candidates, item.Name())
+					}
 				}
 			}
 		}
