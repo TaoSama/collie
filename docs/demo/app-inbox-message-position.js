@@ -34,6 +34,7 @@ collieApp.register(function* (shared) {
       inputText: shared.inboxInput,
       linkedTopicStatus: shared.activeInboxLink?.topic && !shared.inboxTopicContext
         ? shared.activeInboxLink.topicError || "正在打开飞书话题…" : "",
+      dismissedOutRef: shared.store.get(`inboxOutAlert:${shared.inboxCur}`),
       sentBanner: shared.inboxSentBanner,
       ...lark,
     };
