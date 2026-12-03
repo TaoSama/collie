@@ -32,6 +32,7 @@ class MockFeed:
         self.unread = [MID, OTHER]
         self.calls = []
         self.read_only = set()
+        self.self_chat = "1000"
         self.client = types.SimpleNamespace(_gateway_post=self.gateway_post)
         self.U = U
         self.gateway_failure = None
@@ -59,6 +60,9 @@ class MockFeed:
 
     def user_name(self, user, chat):
         return "示例作者"
+
+    def user_pictures(self, chat, users):
+        return {uid: "https://images.feishucdn.com/fixture.png" for uid in users}
 
     def api(self, method, params):
         self.calls.append((method, copy.deepcopy(params)))
@@ -101,6 +105,35 @@ class DocumentFeedTest(unittest.TestCase):
         self.assertEqual({params["businessType"] for params in pages}, {2})
         self.assertIn("7000000000000000014", [params.get("cursor") for params in pages])
         self.assertTrue(checkpoints[-1][ACCOUNT + ":done"]["complete"])
+
+    def test_delivered_notice_keeps_sender_picture_and_structured_mentions(self):
+        backend = MockFeed()
+        push = U.L.docs.PushDocFeedRequest()
+        message = push.docMessages[MID]
+        message.id, message.type, message.fromId, message.isAtMe = MID, 2, "1009", True
+        rich = U.L.entities.RichText()
+        element = U.L.entities.RichTextElement
+        for mid, uid, name in (("a", "1001", "读者"), ("b", "1002", "@同事")):
+            rich.elementIds.append(mid)
+            rich.elements.dictionary[mid].tag = element.AT
+            rich.elements.dictionary[mid].property = element.AtProperty(userId=uid, content=name).SerializeToString()
+        rich.elementIds.append("c")
+        rich.elements.dictionary["c"].tag = element.A
+        link = "https://team.feishu.cn/docx/fixture"
+        rich.elements.dictionary["c"].property = element.AnchorProperty(
+            textContent="@发布手册", href=link).SerializeToString()
+        message.richText.CopyFrom(rich)
+        events = []
+        backend.doc_feed.deliver(backend.client, ACCOUNT, {FEED: {"token": TOKEN, "type": 8}},
+                                 {MID: U.decoders.protobuf_to_dict(message)}, events.append)
+        event, = events
+        self.assertEqual(event["sender_avatar"], "https://images.feishucdn.com/fixture.png")
+        self.assertIn("读者", event["text"])
+        self.assertEqual(event["doc"]["notice"]["parts"], [
+            {"text": "读者", "mention": "self"},
+            {"text": "@同事", "mention": "person"},
+            {"text": "@发布手册", "url": link},
+        ])
 
     def test_delivery_indexes_unread_once_per_feed_and_batch(self):
         backend = MockFeed()
@@ -354,8 +387,8 @@ class WebDocsContractTest(unittest.TestCase):
                          ["示例作者", "纯文本名字", "嵌套名字", "备用名字", "文档成员"])
         self.assertEqual(thread["replies"][0], {
             "id": "reply-0", "author": "示例作者", "text": "@读者 示例链接", "at": 1712345678,
-            "parts": [{"text": "@读者"}, {"text": " "},
-                      {"text": "示例链接", "url": "https://example.test/docx/reference"}],
+            "parts": [{"text": "@读者", "mention": "self"}, {"text": " "},
+                      {"text": "示例链接", "url": "https://example.test/docx/reference", "mention": "link"}],
             "at_me": True, "mine": True,
         })
 

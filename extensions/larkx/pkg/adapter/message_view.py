@@ -44,7 +44,7 @@ def rich_confirmation(prop):
 
 
 class Tree(CardTree):
-    def __init__(self, U, emojis=None, actions=None, attachments=None, sender_cannot_click=False):
+    def __init__(self, U, emojis=None, actions=None, attachments=None, sender_cannot_click=False, self_id=""):
         self.E = U.L.entities.RichTextElement
         self.left = VIEW_NODES
         self.characters = BODY_MOST
@@ -54,6 +54,7 @@ class Tree(CardTree):
         self.images = obj(obj(attachments).get("images"))
         self.users = obj(obj(attachments).get("atUsers"))
         self.sender_cannot_click = bool(sender_cannot_click)
+        self.self_id = self_id
 
     def _action_target(self, action_id):
         if not action_id or self.sender_cannot_click:
@@ -160,7 +161,9 @@ class Tree(CardTree):
             lp = prop(E.LinkProperty)
             return [node("link", children=children, url=content(lp.pcUrl or lp.url))]
         if tag == E.AT:
-            return [node("mention", content(prop(E.AtProperty).content) or "@")]
+            at = prop(E.AtProperty)
+            tone = "self" if self.self_id and at.userId == self.self_id else ""
+            return [node("mention", content(at.content) or "@", tone=tone)]
         if tag == E.EMOTION:
             label, url = self.emoji(prop(E.EmotionProperty).key)
             return [node("emoji", label or "表情", url=url)]
@@ -382,7 +385,7 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
     kind, data = msg.get("msg_type"), obj(msg.get("content_data"))
     sender_locked = kind == CARD and data.get("extra") == 1 and bool(me) and str(msg.get("from_id") or "") == str(me)
     tree = Tree(U, emojis=emojis, actions=data.get("actions") if kind == CARD else None,
-                attachments=json_obj(data.get("jsonAttachment")), sender_cannot_click=sender_locked)
+                attachments=json_obj(data.get("jsonAttachment")), sender_cannot_click=sender_locked, self_id=str(me or ""))
     if kind == CARD:
         card = localized_card(data)
         header, old_header = obj(card.get("header")), obj(data.get("cardHeader"))

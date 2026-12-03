@@ -212,6 +212,7 @@
 .im-form { display: grid; gap: 8px; min-width: 0; }
 .im-field-input { display: grid; gap: 4px; font-size: var(--fs-meta); color: var(--t-secondary); }
 .im-mention { color: var(--info); }
+.im-mention[data-self] { color: var(--attn); font-weight: var(--fw-medium); }
 .im-event-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
 .im-event-time { display: inline-flex; align-items: center; gap: 5px; font-variant-numeric: tabular-nums; }
 .im-event-time > svg { width: 14px; height: 14px; flex: none; color: var(--t-icon); }

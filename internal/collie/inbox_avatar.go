@@ -1,8 +1,11 @@
 package collie
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -55,7 +58,7 @@ func (m *ExtManifest) hostAllowed(host string) bool {
 // avatarURL checks a picture's address against the extension's hosts.
 func avatarURL(m *ExtManifest, raw string) (string, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Host == "" {
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
 		return "", errors.New("not an https address")
 	}
 	if !m.hostAllowed(u.Hostname()) {
@@ -74,7 +77,7 @@ func avatarBucket(key string) byte {
 
 // avatarFile is the picture on disk, fetched again once a day; an old copy
 // stands in when the fetch fails.
-func avatarFile(raw string) (string, error) {
+func avatarFile(m *ExtManifest, raw string) (string, error) {
 	key := avatarKey(raw)
 	path := filepath.Join(avatarDir(), key)
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
@@ -88,7 +91,7 @@ func avatarFile(raw string) (string, error) {
 	if st, err := os.Stat(path); err == nil && time.Since(st.ModTime()) < avatarFresh {
 		return path, nil // fetched while this one waited
 	}
-	err := fetchAvatar(raw, path)
+	err := fetchAvatar(m, raw, path)
 	if err == nil {
 		return path, nil
 	}
@@ -99,8 +102,16 @@ func avatarFile(raw string) (string, error) {
 	return "", err
 }
 
-func fetchAvatar(raw, path string) error {
-	resp, err := avatarClient.Get(raw)
+func fetchAvatar(m *ExtManifest, raw, path string) error {
+	client := *avatarClient
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("too many avatar redirects")
+		}
+		_, err := avatarURL(m, req.URL.String())
+		return err
+	}
+	resp, err := client.Get(raw)
 	if err != nil {
 		return err
 	}
@@ -135,7 +146,10 @@ func (s *Server) inboxAvatar(w http.ResponseWriter, r *http.Request) {
 	c, ok := s.ext.store.conv(q.Get("id"))
 	m := s.ext.manifest(c.Ext)
 	pic := s.ext.conversationPicture(c)
-	if u := q.Get("u"); u != "" {
+	if sealed := q.Get("doc"); sealed != "" {
+		ok = ok && c.Ext == larkxID && c.Kind == "doc" && s.ext.showLarkDoc(c)
+		pic = s.openDocAvatar(c.ID, sealed)
+	} else if u := q.Get("u"); u != "" {
 		pic = u
 		ok = ok && hmac.Equal([]byte(q.Get("sig")), []byte(s.senderAvatarSig(c.ID, u)))
 	}
@@ -152,9 +166,9 @@ func serveInboxPicture(w http.ResponseWriter, r *http.Request, m *ExtManifest, p
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
-	path, err := avatarFile(raw)
+	path, err := avatarFile(m, raw)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadGateway)
+		http.Error(w, http.StatusText(http.StatusBadGateway), http.StatusBadGateway)
 		return
 	}
 	cacheExtResponse(w.Header(), avatarClientCache)
@@ -177,6 +191,61 @@ func (s *Server) senderAvatarPath(conv, raw string) string {
 		return ""
 	}
 	return "/api/inbox/avatar?" + url.Values{"id": {conv}, "u": {raw}, "sig": {s.senderAvatarSig(conv, raw)}}.Encode()
+}
+
+// Document CDN addresses may carry access parameters. Seal them with the
+// conversation ID so the browser receives only an opaque hub URL.
+func (s *Server) docAvatarCipher() (cipher.AEAD, error) {
+	key := sha256.Sum256([]byte("collie-doc-avatar-key\n" + s.token))
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCM(block)
+}
+
+func (s *Server) docAvatarPath(conv, raw string) string {
+	m := s.ext.manifest(larkxID)
+	if raw == "" || m == nil {
+		return ""
+	}
+	raw, err := avatarURL(m, raw)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.docAvatarCipher()
+	if err != nil {
+		log.Printf("document avatar cipher: %v", err)
+		return ""
+	}
+	// Keep the same URL for the same picture. The nonce is keyed separately
+	// and includes both the associated data and the plaintext.
+	nonceMAC := hmac.New(sha256.New, []byte("collie-doc-avatar-nonce\n"+s.token))
+	fmt.Fprintf(nonceMAC, "%q %q", conv, raw)
+	nonce := nonceMAC.Sum(nil)[:aead.NonceSize()]
+	sealed := aead.Seal(nonce, nonce, []byte(raw), []byte(conv))
+	return "/api/inbox/avatar?" + url.Values{"id": {conv}, "doc": {base64.RawURLEncoding.EncodeToString(sealed)}}.Encode()
+}
+
+func (s *Server) openDocAvatar(conv, encoded string) string {
+	sealed, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return ""
+	}
+	aead, err := s.docAvatarCipher()
+	if err != nil {
+		log.Printf("document avatar cipher: %v", err)
+		return ""
+	}
+	size := aead.NonceSize()
+	if len(sealed) < size {
+		return ""
+	}
+	raw, err := aead.Open(nil, sealed[:size], sealed[size:], []byte(conv))
+	if err != nil {
+		return ""
+	}
+	return string(raw)
 }
 
 func (s *Server) senderAvatarSig(conv, raw string) string {
