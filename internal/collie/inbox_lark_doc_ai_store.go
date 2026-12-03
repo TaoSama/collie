@@ -16,7 +16,7 @@ func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, st
 	}
 	var candidates []docCandidate
 	if !baseline {
-		if *result.Target != c.DocAI.Target {
+		if result.Target.Type != c.DocAI.Target.Type || result.Target.Token != c.DocAI.Target.Token {
 			return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
 		}
 		var err error

@@ -79,6 +79,14 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	if w.Stopped {
 		return
 	}
+	if sp.s.ext != nil && w.ConvTrigger != "" {
+		request, err := sp.deliveryTriggerLocked(w.ConvTrigger)
+		if err != nil {
+			log.Printf("worker %s: read interrupted conversation turn: %v", w.Name, err)
+		} else {
+			sp.s.ext.failDocTurn(request, "专属助手已退出，请在 Collie 查看会话")
+		}
+	}
 	if w.CompletionSeq > 0 || !w.ReportAt.IsZero() {
 		sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf(
 			"worker %s: %s is no longer running in its pane. Inspect the terminal before resuming. Last lines:\n%s",
