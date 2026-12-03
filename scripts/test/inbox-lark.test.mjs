@@ -37,7 +37,7 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
   });
   const document = eventTarget({ body: { append() {} }, createElement: () => dialog });
   const root = eventTarget({ querySelector: () => ({ focus: () => focusCount++ }) });
-  const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null };
+  const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
   const ctx = {
     window, document, TypeError, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
@@ -48,7 +48,7 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
       forwardView: (view, detail) => detail ? view.title : "",
     },
   };
-  vm.runInNewContext(source("inbox-lark.js"), ctx);
+  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark.js"]) vm.runInNewContext(source(file), ctx);
   const lark = window.collieInboxLark;
   lark.init((s) => String(s ?? ""));
   const conv = { id: "larkx:g", ext: "larkx", kind: "group" };
@@ -301,9 +301,9 @@ test("a missing or superseded linked root leaves the topic composer closed", asy
 
 
 test("conversation quotes read source IDs once and retain the first match", () => {
-  const window = { collieIcons: { svg: () => "" } };
-  const ctx = { window, collieInboxMessage: { legacyPreview: String, plainText: String } };
-  for (const file of ["inbox-lark.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
+  const window = { collieIcons: { svg: () => "" }, addEventListener() {} };
+  const ctx = { window, document: { addEventListener() {} }, collieInboxMessage: { legacyPreview: String, plainText: String } };
+  for (const file of ["markdown.js", "inbox-emoji.js", "inbox-lark.js", "ext.js"]) vm.runInNewContext(source(file), ctx);
   ctx.collieInboxLark = window.collieInboxLark;
   ctx.collieInboxLark.init(String);
   const ext = window.collieExt;
@@ -323,4 +323,16 @@ test("conversation quotes read source IDs once and retain the first match", () =
     topicRoot, topicMsgs: [topicRoot, { ...msgs[160], thread_id: "topic" }],
   });
   assert.match(topicHTML, /data-conv-jump-quote="root"/);
+});
+
+test("topic previews and quoted messages render catalog labels without turning code into emoji", () => {
+  const f = fixture({ topicMode: true });
+  const emoji = { key: "HEART", label: "爱心", url: "/api/inbox/avatar?id=heart" };
+  const lark = { topic_mode: true, emoji: [emoji] };
+  const msg = { ...topic, text: "[爱心] `[爱心]`" };
+  const html = f.lark.topicFeed([msg], f.detail.conv, lark, () => "", () => "", () => "", "", "", 0);
+  assert.equal((html.match(/class="im-emoji"/g) || []).length, 1);
+  assert.match(html, /`\[爱心\]`/);
+  const quote = f.lark.messageQuote({ sender_name: "同事", message_id: "m", summary: msg.text }, new Map(), null, lark);
+  assert.match(quote, /alt="\[爱心\]"/);
 });

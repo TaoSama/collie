@@ -38,6 +38,9 @@ class MockFeed:
         self.gateway_failure = None
         self.doc_feed = doc_feed.DocFeed(self)
 
+    def emojis(self):
+        return {"FROWN": ("皱眉", "https://sf3-cn.feishucdn.com/obj/lark-reaction-cn/emoji_frown.png")}
+
     def _personal_account(self, client):
         return self.personal_account() if client else ""
 
@@ -122,6 +125,9 @@ class DocumentFeedTest(unittest.TestCase):
         link = "https://team.feishu.cn/docx/fixture"
         rich.elements.dictionary["c"].property = element.AnchorProperty(
             textContent="@发布手册", href=link).SerializeToString()
+        rich.elementIds.append("d")
+        rich.elements.dictionary["d"].tag = element.EMOTION
+        rich.elements.dictionary["d"].property = element.EmotionProperty(key="FROWN").SerializeToString()
         message.richText.CopyFrom(rich)
         events = []
         backend.doc_feed.deliver(backend.client, ACCOUNT, {FEED: {"token": TOKEN, "type": 8}},
@@ -133,6 +139,7 @@ class DocumentFeedTest(unittest.TestCase):
             {"text": "读者", "mention": "self"},
             {"text": "@同事", "mention": "person"},
             {"text": "@发布手册", "url": link},
+            {"text": "[皱眉]"},
         ])
 
     def test_delivery_indexes_unread_once_per_feed_and_batch(self):

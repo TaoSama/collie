@@ -167,15 +167,20 @@ class Inbox:
         try:
             messages, history, topic_mode = adapter.history.page(chat)
             self.enrich_reactions(chat, messages)
-            return {"messages": messages, "history": history, "lark": {
-                "topic_mode": topic_mode,
-                "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.result().items()],
-                "recent_emoji": mru.result(),
-            }}
+            return {"messages": messages, "history": history,
+                    "lark": self.emoji_catalog(emojis.result(), mru.result(), topic_mode)}
         except Exception:
             emojis.cancel()
             mru.cancel()
             raise
+
+    @staticmethod
+    def emoji_catalog(emojis, recent, topic_mode=False):
+        return {"topic_mode": topic_mode, "recent_emoji": recent,
+                "emoji": [{"key": key, "label": label, "url": url} for key, (label, url) in emojis.items()]}
+
+    def emoji_picker(self):
+        return self.emoji_catalog(self.adapter.emojis(), self._recent_emoji())
 
     def _recent_emoji(self):
         with self.mru_lock:

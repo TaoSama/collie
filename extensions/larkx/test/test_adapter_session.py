@@ -225,7 +225,7 @@ class Protocol(unittest.TestCase):
         step = self.call("connector.login.step", {"step": "poll"})["result"]
         self.assertTrue(step["done"])
         self.assertIn("example", base64.b64decode(self.secret).decode())
-        self.until("its messages", lambda: len(self.received) == 3)
+        self.until("its messages", lambda: {"m1", "m2", "m3"} <= {m["id"] for m in self.received})
         self.assertEqual(self.call("channel.settings", {"trigger": "/ai"})["result"], {})
         self.assertEqual(self.call("channel.working", {"chat": "c_self", "message_id": "m3"})["result"], {})
         with open(os.path.join(self.data, "fake-reactions.jsonl")) as f:

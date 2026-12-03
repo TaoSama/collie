@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></svg>" } }, URL });
-for (const file of ["lark-doc-icons.js", "markdown.js", "rich-content.js", "inbox-message.js"]) {
+const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></svg>" }, addEventListener() {} }, document: { addEventListener() {} }, URL });
+for (const file of ["lark-doc-icons.js", "markdown.js", "rich-content.js", "inbox-emoji.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { render, plainText, legacyPreview, forwardView } = context.window.collieInboxMessage;
@@ -287,4 +287,28 @@ test("renders Card 2.0 panels and fallbacks without trusting style or action met
   assert.match(html, /disabled>缺回调<\/button><small>需在飞书中操作/);
   assert.match(html, /<figcaption class="im-note" hidden>图片暂不可用/);
   assert.doesNotMatch(html, /onclick=/);
+});
+
+test("maps bracket labels outside code and escapes the label, URL and remaining text", () => {
+  const url = "/api/inbox/avatar?id=x&image=frown";
+  const lark = { emoji: [{ key: "FROWN", label: "皱眉", url },
+    { key: "UNKNOWN", label: "失效", url: "javascript:alert(1)" },
+    { key: "QUOTE", label: '示例"<x>', url }] };
+  const plain = context.window.collieInboxEmoji.text;
+  const html = plain("这样[皱眉]，`[皱眉]` [未知] [失效]\n```js\n[皱眉]\n```\n[示例\"<x>] <svg>", lark);
+  assert.equal((html.match(/class="im-emoji"/g) || []).length, 2);
+  assert.match(html, /alt="\[皱眉\]" title="皱眉"/);
+  assert.match(html, /id=x&amp;image=frown/);
+  assert.match(html, /`\[皱眉\]` \[未知\] \[失效\]/);
+  assert.match(html, /```js\n\[皱眉\]\n```/);
+  assert.match(html, /title="示例&quot;&lt;x&gt;"/);
+  assert.doesNotMatch(html, /javascript:|<svg>/);
+
+  const nodes = [{ kind: "text", text: "[皱眉]" },
+    { kind: "code", children: [{ kind: "text", text: "[皱眉]" }] },
+    { kind: "code-block", text: "[皱眉]" }];
+  const post = render({ kind: "post", nodes }, { lark });
+  assert.equal((post.match(/class="im-emoji"/g) || []).length, 1);
+  assert.match(post, /<pre><code>\[皱眉\]<\/code><\/pre>/);
+  assert.match(render({ kind: "post", nodes: [{ kind: "emoji", text: "皱眉" }] }, { lark }), /class="im-emoji"/);
 });

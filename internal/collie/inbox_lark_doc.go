@@ -116,6 +116,10 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	detail["ai"] = ai
 	result.Target = nil
+	if result.Lark != nil {
+		s.inboxEmojiURLs(c, result.Lark)
+		out["lark"], result.Lark = result.Lark, nil
+	}
 	s.docReplyAvatarURLs(c.ID, &result)
 	detail["result"] = result
 	out["doc"] = detail
@@ -276,6 +280,9 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res.Target = nil
+	if res.Lark != nil {
+		s.inboxEmojiURLs(c, res.Lark)
+	}
 	s.docReplyAvatarURLs(c.ID, &res)
 	writeJSON(w, http.StatusOK, res)
 }

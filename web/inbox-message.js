@@ -225,14 +225,15 @@
     return `<span class="im-mention"${self ? ' data-self' : ""}>${body}</span>`;
   }
 
-  function nodes(values, depth = 0, linkify = false) {
+  function nodes(values, depth = 0, linkify = false, lark) {
     if (!Array.isArray(values) || depth > 20) return "";
     return values.slice(0, 400).map((n) => {
       if (!n || typeof n.kind !== "string") return "";
-      const text = esc(n.text);
+      const value = n.text;
+      const text = esc(value);
       const linkChildren = linkify && !["link", "code", "button"].includes(n.kind);
-      const children = nodes(n.children, depth + 1, linkChildren);
-      const inner = (linkify && n.kind === "text" ? plainText(n.text) : text) + children;
+      const children = nodes(n.children, depth + 1, linkChildren, ["link", "code", "button"].includes(n.kind) ? undefined : lark);
+      const inner = (n.kind === "text" ? window.collieInboxEmoji.text(value, lark, linkify ? plainText : esc) : text) + children;
       if (Object.hasOwn(containers, n.kind)) {
         const [tag, cls] = containers[n.kind];
         const attrs = n.kind === "group" || n.kind === "columns" ? panelAttrs(n) : "";
@@ -243,12 +244,7 @@
           return String(n.tone || "").split(" ").reduce((body, mark) =>
             Object.hasOwn(marks, mark) ? `<${marks[mark]}>${body}</${marks[mark]}>` : body, inner);
         case "mention": return mention(inner, n.tone === "self");
-        case "emoji": {
-          const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/avatar?") ? esc(n.url) : "";
-          const label = text || "表情";
-          return url ? `<img class="im-emoji" src="${url}" alt="[${label}]" title="${label}" loading="lazy" decoding="async">`
-            : `<span class="im-emoji-alt">[${label}]</span>`;
-        }
+        case "emoji": return window.collieInboxEmoji.icon(value || "表情", n.url, lark);
         case "markdown": return `<div class="im-markdown">${markdown(n.text)}</div>`;
         case "field": return `<div class="im-field${n.tone === "short" ? " short" : ""}">${inner}</div>`;
         case "table": return `<div class="im-table"><table><tbody>${inner}</tbody></table></div>`;
@@ -397,7 +393,7 @@
 
   function render(view, ctx = {}) {
     if (view.kind === "forward" && view.forward) return forwardView(view);
-    const body = nodes(view.nodes, 0, view.kind === "post");
+    const body = nodes(view.nodes, 0, view.kind === "post", ctx.lark);
     if (view.kind === "system") return `<div class="im-system">${body}</div>`;
     if (view.kind === "media") return `<div class="im-content im-attachments">${body}</div>`;
     const isCard = view.kind === "card", isEvent = view.kind === "calendar";

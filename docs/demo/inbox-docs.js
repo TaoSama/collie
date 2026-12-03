@@ -84,7 +84,7 @@
     return state;
   }
   const currentNotice = (state) => state.notices.find((m) => m.id === state.notice);
-  function timeline(rows) {
+  function timeline(rows, lark) {
     return `<ol class="doc-messages" aria-label="评论与回复">${rows.map((m, i) => {
       const author = m.mine ? "你" : m.author || m.sender_name || "文档成员";
       const date = typeof m.at === "number" ? m.at * 1000 : m.at;
@@ -97,8 +97,9 @@
         }
         const url = webLink(part.url, ["http:", "https:"]);
         const linkLabel = part.mention === "link" && !label.startsWith("@") ? "@" + label : label;
-        return openLink(url, linkLabel, "doc-inline-link") || label;
-      }).join("") : esc(m.text);
+        return openLink(url, linkLabel, "doc-inline-link") ||
+          (part.literal ? label : window.collieInboxEmoji.text(part.text, lark));
+      }).join("") : window.collieInboxEmoji.text(m.text, lark);
       const atMeBadge = m.at_me && !parts?.some((part) => part.mention === "self");
       const avatar = m.avatar?.startsWith("/api/inbox/avatar?")
         ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : "";
@@ -118,13 +119,14 @@
     const canDraft = !!(thread && !thread.solved && state.result.can_draft);
     const canAct = mode === "collie" || (mode === "direct" ? canReply : canDraft);
     const waiting = !!draft.waiting;
+    const editorEmoji = () => window.collieInboxEmoji.button(state.detail.lark, !canReply || waiting);
     let content;
     if (mode === "ai" && draft.generated) {
       content = `<div class="conv-draft">
         <div class="conv-draft-head"><b class="conv-draft-title">${ico("sparkles")} 回复草稿</b><span class="muted">待你确认</span></div>
         ${draft.context?.length ? `<details class="doc-context"><summary>查看起草所用上下文</summary>${draft.context.map((s) => `<p>${esc(s)}</p>`).join("")}</details>` : ""}
         <div class="doc-editor cbox"><textarea class="conv-draft-text" aria-label="编辑回复草稿" data-doc-input>${esc(draft.text)}</textarea></div>
-        <div class="doc-controls">${button("discard", "放弃草稿", waiting, "btn ghost")}${button("review", "预览回复", !canReply || !draft.text?.trim() || waiting)}</div>
+        <div class="doc-controls conv-cbar">${editorEmoji()}${button("discard", "放弃草稿", waiting, "btn ghost")}${button("review", "预览回复", !canReply || !draft.text?.trim() || waiting)}</div>
       </div>`;
     } else {
       const action = mode === "ai" ? "generate" : mode === "collie" ? "handoff" : "review";
@@ -132,7 +134,7 @@
       const disabledHint = thread?.solved ? "评论已解决" : thread?.whole && !state.result.can_reply_whole ? "全文评论请在飞书回复" : draft.uncertain ? "请到飞书确认回复是否发出" : "请在飞书中回复";
       content = `<div class="conv-dock-hint">${ico(mode === "ai" ? "file-text" : "info")}<span>${canAct ? hint : disabledHint}</span></div>
         <div class="doc-editor cbox"><textarea aria-label="${placeholder}" placeholder="${placeholder}" data-doc-input${disabled(waiting || !canAct)}>${esc(draft.text || "")}</textarea>
-        <div class="doc-controls conv-cbar">${waiting ? `${button("discard", "取消起草", false, "btn ghost")}<span role="status">正在起草…</span>`
+        <div class="doc-controls conv-cbar">${mode === "direct" ? editorEmoji() : ""}${waiting ? `${button("discard", "取消起草", false, "btn ghost")}<span role="status">正在起草…</span>`
           : button(action, label, !canAct || (mode === "direct" && !draft.text?.trim()))}</div></div>`;
     }
     return `<div class="conv-dock" data-mode="${mode}">
@@ -187,12 +189,12 @@
             ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
           </section>
           <div data-doc-ai-status aria-live="polite">${ai.docAIStatus(state)}</div>
-          ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
+          ${timeline(t.replies || [], detail.lark)}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
         : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
           ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
             choose("notice", m.id, [m.sender_name, labels[m.doc_notice?.kind]].filter(Boolean).join(" · ") || "飞书通知",
               summary(m.text) || "查看通知", m.id === notice.id)).join("")}</div>` : ""}
-            ${timeline([notice])}<div class="doc-notice-actions">
+            ${timeline([notice], detail.lark)}<div class="doc-notice-actions">
             ${n?.comment_id && ["ok", "partial"].includes(state.result.status) ? button("locate", "查看对应评论", !!state.busy, "btn ghost") : ""}
             </div>` : ""}`}
         ${state.next ? button("list", "加载更早评论", !!state.busy, "btn ghost") : ""}
@@ -253,11 +255,11 @@
       state.mode = "direct";
       state.scroll = 0;
     };
-    const reviewDocument = (title, target, text, label, parts = []) => new Promise((resolve) => {
+    const reviewDocument = (title, target, text, label, parts = [], lark) => new Promise((resolve) => {
       const dialog = document.createElement("dialog");
       dialog.className = "doc-review";
       dialog.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3><p class="muted">${esc(target)}</p>
-        <blockquote>${esc(text)}</blockquote>
+        <blockquote>${window.collieInboxEmoji.text(text, lark)}</blockquote>
         ${parts.length ? `<fieldset class="doc-review-parts"><legend>交办内容</legend>${parts.map(([id, label, part]) =>
           `<label><input type="checkbox" value="${id}" checked><b>${label}</b><span>${esc(part)}</span></label>`).join("")}</fieldset>` : ""}
         <div class="doc-controls"><button class="btn" value="cancel" autofocus>取消</button>
@@ -336,7 +338,7 @@
       if (action === "review") {
         const text = draft.text.trim();
         const prepared = await ask(state, "prepare_reply", { comment, text });
-        if (await review("确认以本人身份回复", `${title} · ${prepared.account}`, text, "确认发送")) {
+        if (await review("确认以本人身份回复", `${title} · ${prepared.account}`, text, "确认发送", [], state.detail.lark)) {
           try {
             const result = await ask(state, "reply", { comment, text, ref: prepared.ref, proof: prepared.proof });
             mergeComments(state, result.comments || (result.reply ? [{ id: comment, replies: [result.reply] }] : []));
@@ -394,10 +396,14 @@
       redraw(state, "[data-doc-filter]");
     });
     document.addEventListener("click", async (event) => {
-      const button = event.target.closest("[data-doc-mode], [data-doc-thread], [data-doc-notice], [data-doc-action]");
+      const button = event.target.closest("[data-doc-mode], [data-doc-thread], [data-doc-notice], [data-doc-action], .doc-card [data-inline-emoji]");
       if (!button) return;
       const state = options(cardOf(button).dataset.docCard);
-      const { docMode, docThread, docNotice, docAction } = button.dataset;
+      const { docMode, docThread, docNotice, docAction, inlineEmoji } = button.dataset;
+      if (inlineEmoji !== undefined) {
+        window.collieInboxEmoji.click(button, state.detail.lark, button.closest(".conv-dock")?.querySelector("[data-doc-input]"));
+        return;
+      }
       if (docAction === "ai-panel") { state.settingsOpen = !state.settingsOpen; redraw(state, '[data-doc-action="ai-panel"]'); return; }
       if (docMode) { state.mode = docMode; redraw(state, '[data-doc-mode][aria-pressed="true"]'); return; }
       if (docThread) { await readThread(state, docThread); redraw(state, '[data-doc-thread][aria-pressed="true"]'); return; }

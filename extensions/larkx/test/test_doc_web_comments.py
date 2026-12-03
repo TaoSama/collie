@@ -275,12 +275,13 @@ class WebCommentsTest(unittest.TestCase):
     def test_write_forms_and_confirmed_refresh_failure(self):
         sheet = {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}
         req = Mock(side_effect=[broadcast(row("root")), response({"code": 0, "data": {"reply_id": "new"}}),
-                                broadcast(row("root"), row("new", "回复")), response({"code": 0}), response(status=401),
+                                broadcast(row("root"), row("new", "&lt;回复&gt;[皱眉][foo]")), response({"code": 0}), response(status=401),
                                 response({"code": 0}), broadcast(row("root"))])
         docs = WebDocs(legacy(csrf_token="csrf_example"), sheet, "", req)
         identity = docs.load()
-        reply = docs.reply_result("sheet_sample", "thread", "<回复>", identity)
+        reply = docs.reply_result("sheet_sample", "thread", "<回复>[皱眉][foo]", identity)
         self.assertEqual(reply["reply"]["id"], "new")
+        self.assertEqual(reply["reply"]["text"], "<回复>[皱眉][foo]")
         self.assertEqual(len(reply["comments"][0]["replies"]), 2)
         self.assertEqual(docs.resolve("sheet_sample", "thread", True, identity),
                          {"solved": True, "status": "refresh_failed"})
@@ -290,7 +291,7 @@ class WebCommentsTest(unittest.TestCase):
             "/space/api/comment/reply/add/", "/space/api/comment/update/", "/space/api/comment/update/",
         ])
         self.assertEqual([call.kwargs["data"].get("finish") for call in calls], [None, 1, 0])
-        self.assertEqual(calls[0].kwargs["data"]["content"], "&lt;回复&gt;")
+        self.assertEqual(calls[0].kwargs["data"]["content"], "&lt;回复&gt;[皱眉][foo]")
         self.assertTrue(all(call.kwargs["headers"]["x-csrftoken"] == "csrf_example" for call in calls))
 
     def test_private_permission_returns_partial(self):
@@ -303,7 +304,9 @@ class WebCommentsTest(unittest.TestCase):
 
 class InboxRoutingTest(unittest.TestCase):
     def setUp(self):
-        self.backend = SimpleNamespace(personal_account=lambda: SOURCE["account"], client=SimpleNamespace(auth=legacy()))
+        self.catalog = {"emoji": [{"key": "FROWN", "label": "皱眉"}], "recent_emoji": ["FROWN"]}
+        self.backend = SimpleNamespace(personal_account=lambda: SOURCE["account"], client=SimpleNamespace(auth=legacy()),
+                                       emoji_picker=lambda: self.catalog)
         data = TemporaryDirectory()
         self.addCleanup(data.cleanup)
         ext = SimpleNamespace(region="feishu", account="示例账号", data=data.name)
@@ -316,6 +319,7 @@ class InboxRoutingTest(unittest.TestCase):
                                                     broadcast(row("root")), response({"code": 0, "data": {}})]):
             result = self.inbox.action(self.backend, self.request)
         self.assertEqual(result["comments"][0]["id"], "thread")
+        self.assertEqual(result["lark"], self.catalog)
 
     def test_snapshot_and_auto_reply_use_the_same_object_for_every_supported_type(self):
         from doc_web_comments import OBJECT_TYPES

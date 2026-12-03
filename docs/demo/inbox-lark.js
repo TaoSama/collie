@@ -56,19 +56,20 @@
     if (detail || m.view?.forward) {
       const view = heading ? { ...m.view, title: "" } : m.view;
       body = view && (view.kind !== "forward" || view.forward)
-        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id }) : collieInboxMessage.plainText(m.text);
+        ? collieInboxMessage.render(view, { convId: c.id, msgId: m.id, lark }) : window.collieInboxEmoji.text(m.text, lark, collieInboxMessage.plainText);
     } else {
-      const text = summary(m);
+      const text = collieInboxMessage.legacyPreview(m.text).trim();
       const preview = heading && text.startsWith(heading) ? text.slice(heading.length).trim() : text;
-      body = esc(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview);
+      body = window.collieInboxEmoji.text(preview.length > 240 ? preview.slice(0, 240).trimEnd() + "…" : preview, lark);
     }
+    const headingHTML = window.collieInboxEmoji.text(heading, lark);
     const boundary = m.comment_boundary;
     const unreadComments = m.unread_comments && (!boundary || Math.max(boundary.badge, c.read_topics?.[boundary.stream]?.badge || 0) < boundary.last_badge);
     return `<li class="lark-topic-card" data-msg-id="${esc(m.id)}"${unreadAnchor ? " data-unread-anchor" : ""}>
       <div class="lark-topic-body${detail ? " im-rich" : ""}"${messageAttrs(m, lark)}>
         <div class="lark-topic-meta"><span class="conv-ava" aria-hidden="true">${esc((m.sender_name || "?").slice(0, 1))}${m.avatar ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : ""}</span>
           <b>${esc(m.mine ? "你" : m.sender_name || "")}</b><time>${esc(clock(m.at))}</time>${unreadAnchor === "exact" ? '<span class="lark-topic-unread">第一条未读话题</span>' : ""}${unreadComments ? '<span class="lark-topic-unread">有未读评论</span>' : ""}</div>
-        ${heading ? `<h3>${detail ? esc(heading) : `<button type="button" data-lark-open-topic>${esc(heading)}</button>`}</h3>` : ""}
+        ${heading ? `<h3>${detail ? headingHTML : `<button type="button" data-lark-open-topic>${headingHTML}</button>`}</h3>` : ""}
         ${body ? `<div class="lark-topic-content">${body}</div>` : ""}
         ${reactions(m, m.reactions?.filter((r) => r.key !== LIKE))}
       </div>
@@ -116,14 +117,16 @@
     return index;
   }
 
-  function messageQuote(quote, messages, topicRoot) {
+  function messageQuote(quote, messages, topicRoot, lark) {
     if (!quote) return "";
-    const label = esc(`回复 ${quote.sender_name}：${quote.summary}`);
+    const prefix = `回复 ${quote.sender_name}：`;
+    const label = esc(prefix + quote.summary);
+    const body = esc(prefix) + window.collieInboxEmoji.text(quote.summary, lark);
     const original = rawID(topicRoot || {}) === quote.message_id ? topicRoot
       : messages.get(quote.message_id);
     return original
-      ? `<button type="button" class="lark-message-quote" data-conv-jump-quote="${esc(original.id)}" title="${label}">${label}</button>`
-      : `<div class="lark-message-quote" title="${label}">${label}</div>`;
+      ? `<button type="button" class="lark-message-quote" data-conv-jump-quote="${esc(original.id)}" title="${label}">${body}</button>`
+      : `<div class="lark-message-quote" title="${label}">${body}</div>`;
   }
 
   function messageReceipt(c, m) {
@@ -136,9 +139,9 @@
     return `<span class="lark-message-receipt${m.peer_read ? " read" : ""}" role="img" aria-label="${label}" title="${label}">${ico(m.peer_read ? "circle-check" : "circle")}</span>`;
   }
 
-  function quoteHTML(reply) {
+  function quoteHTML(reply, lark) {
     return reply?.message ? `<div class="lark-inbox-quote"><div><b>${reply.mode === "create_topic" ? "创建话题" : "回复"}${reply.message.sender_name ? ` · ${esc(reply.message.mine ? "你" : reply.message.sender_name)}` : ""}</b>
-      <span>${esc(summary(reply.message) || title(reply.message))}</span></div>
+      <span>${window.collieInboxEmoji.text(collieInboxMessage.legacyPreview(reply.message.text).trim() || title(reply.message), lark)}</span></div>
       <button type="button" class="icon-btn" data-lark-cancel-reply aria-label="取消引用" title="取消引用">${ico("x")}</button></div>` : "";
   }
 
@@ -493,6 +496,9 @@
     }
     function click(b) {
       if (!isCurrent()) return false;
+      if (Object.hasOwn(b.dataset, "inlineEmoji") && !b.closest(".doc-card")) {
+        return window.collieInboxEmoji.click(b, getDetail().lark, b.closest(".conv-cbox")?.querySelector("[data-conv-input]"));
+      }
       const data = b.dataset;
       const msg = getMessage(b.closest("[data-msg-id]")?.dataset.msgId);
       if (msg?.group_read && Object.hasOwn(data, "larkReaders")) {
@@ -549,7 +555,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!down || groupReceipts?.interacting() };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };

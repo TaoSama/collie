@@ -7,9 +7,10 @@ import { readAppSource } from "./app-source.cjs";
 const source = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
 function loadDocs(globals) {
   const context = vm.createContext({
-    setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout, ...globals,
+    setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout, document: { addEventListener() {} }, ...globals,
+    window: Object.assign(globals.window, { addEventListener() {} }),
   });
-  for (const file of ["lark-doc-icons.js", "inbox-docs.js", "inbox-history.js"]) vm.runInContext(source(file), context);
+  for (const file of ["inbox-emoji.js", "lark-doc-icons.js", "inbox-docs.js", "inbox-history.js"]) vm.runInContext(source(file), context);
   return context;
 }
 

@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const ctx = { window: {} };
+const ctx = { window: { addEventListener() {} }, document: { addEventListener() {} } };
 ctx.collieInboxMessage = ctx.window.collieInboxMessage = {
   render: (v) => String(v?.text || ""),
   legacyPreview: (s) => String(s || ""),
@@ -16,6 +16,9 @@ vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-group-receipts.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark.js", import.meta.url), "utf8"), ctx);
 ctx.collieInboxLark = ctx.window.collieInboxLark;
+for (const file of ["markdown.js", "inbox-emoji.js"]) {
+  vm.runInNewContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), ctx);
+}
 vm.runInNewContext(readFileSync(new URL("../../web/lark-doc-icons.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), ctx);
 const ext = ctx.window.collieExt;
@@ -360,8 +363,11 @@ test("a conversation render shares one emoji catalog between topic cards and mes
   assert.equal([...html.matchAll(/aria-label="回应新爱心，1 人"/g)].length, 2);
   assert.doesNotMatch(html, /旧爱心/);
 
-  ext.convHTML({ ...detail, msgs: [{ ...message, reactions: [] }] }, "/ai");
-  assert.equal(reads, 2, "a render without reactions does not read the catalog");
+  html = ext.convHTML({ ...detail, msgs: [{ ...message, reactions: [] }] }, "/ai");
+  assert.equal(reads, 3, "the composer reads the catalog even without reactions");
+  const composer = ext.convHTML({ ...detail, lark: { emoji: [{ key: "HEART", label: "爱心" }] } }, "/ai");
+  assert.match(composer, /class="icon-btn attach"[^]*?<\/button>\s*<button[^>]+data-inline-emoji/);
+  assert.doesNotMatch(ext.convHTML({ conv: { ...conv, ext: "wechat" }, msgs: [] }, "/ai"), /data-inline-emoji/);
 });
 
 function inboxBubbleText(source, messages) {

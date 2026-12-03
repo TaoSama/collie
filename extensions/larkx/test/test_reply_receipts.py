@@ -78,6 +78,16 @@ class ReplyReceiptsTest(unittest.TestCase):
         self.assertEqual(self.history.render_rows("31", [reply])[0]["reply_quote"], expected)
         self.api.assert_called_once_with("messages.PullMessagesByIdsRequest", {"messageIds": ["70"]})
 
+    def test_rich_quote_preserves_emoji_and_code_boundaries(self):
+        text = "[皱眉] `[皱眉]`\n```\n[皱眉]\n```"
+        original = self.raw("70")
+        rich = richtext.build(self.U.L, text, emojis={"FROWN": ("皱眉", "")})
+        original["content"] = self.U.L.entities.TextContent(richText=rich).SerializeToString()
+        self.adapter.emojis = lambda: {"FROWN": ("皱眉", "")}
+        self.api.return_value = {"messages": {"70": original}}
+        row, = self.history.render_rows("31", [self.raw("82", parentId="70")])
+        self.assertEqual(row["reply_quote"]["summary"], text)
+
     def test_lookup_failure_leaves_reply_body_intact(self):
         self.api.side_effect = OSError("gateway unavailable")
         with self.assertLogs("larkx", "WARNING"):

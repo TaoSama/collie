@@ -648,7 +648,7 @@
     const workbench = !!opts.workbench;
     const messageAlert = workbench && window.collieWorkbenchMessages.alert(c);
     const chName = c.label || (c.ext === "wechat" ? "微信" : "飞书");
-    const lark = c.ext === "larkx" ? d.lark : null;
+    const lark = c.ext === "larkx" && d.lark ? { ...d.lark } : null;
     const { topicRoot, topicMsgs, topicFilter = "all", larkReply, larkPublish } = opts;
     const reactions = lark || topicRoot ? collieInboxLark.reactionRenderer(lark) : null;
     const topicFeed = !!lark?.topic_mode && !topicRoot;
@@ -701,13 +701,13 @@
       const name = bot ? c.name : ai ? "" : m.mine ? "你" : m.sender_name || "";
       const onlyLinkCards = rich && m.view.kind === "post" && !m.view.title && Array.isArray(m.view.nodes) && m.view.nodes.length > 0 && m.view.nodes.every((n) => n && n.kind === "link-card");
       const card = rich && (["card", "calendar", "media", "forward"].includes(m.view.kind) || onlyLinkCards);
-      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id })
-        : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? collieInboxMessage.plainText(text) : esc(text);
+      const body = rich ? collieInboxMessage.render(m.view, { convId: c.id, msgId: m.id, lark })
+        : (m.ref && !m.human) ? md(m.text) : c.ext === "larkx" ? window.collieInboxEmoji.text(text, lark, collieInboxMessage.plainText) : esc(text);
       if (c.ext === "larkx" && m.reply_quote && indexedList !== list) {
         indexedList = list;
         quoteIndex = collieInboxLark.messageIndex(list);
       }
-      const quote = c.ext === "larkx" && m.reply_quote ? collieInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot) : "";
+      const quote = c.ext === "larkx" && m.reply_quote ? collieInboxLark.messageQuote(m.reply_quote, quoteIndex, topicRoot, lark) : "";
       const receipt = c.ext === "larkx" ? collieInboxLark.messageReceipt(c, m) : "";
       const metaInBubble = workbench && mine && !rich && (!m.ref || m.human);
       const meta = head ? `<div class="meta">${name ? `<b>${esc(name)}</b>` : ""}${ai ? `<span class="conv-ai">${ico("bot")}AI 代答</span>` : ""}${workbench && (name || ai) ? '<span aria-hidden="true">·</span>' : ""}<time title="${esc(fullTime(m.at))}">${esc(hhmm(m.at))}</time></div>` : "";
@@ -733,6 +733,7 @@
     const confirmBtnLabel = topicRoot ? "确认发表评论"
       : topicFeed || larkReply?.mode === "create_topic" ? "确认发布话题" : `确认发送到${chName}`;
     const attachBtn = `<button type="button" class="icon-btn attach" title="添加图片或文件" aria-haspopup="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>`;
+    const emojiBtn = c.ext === "larkx" ? window.collieInboxEmoji.button(lark) : "";
     const modeTabs = `<div class="conv-modes${hasAI ? "" : " two"}" role="tablist" aria-label="回复或处理方式">
       <button type="button" role="tab" class="conv-mode${mode === "reply" ? " on" : ""}" aria-selected="${mode === "reply"}" data-conv-mode="reply" ${canSend ? "" : "disabled title=\"该扩展不支持直接发送\""}>${ico("send")}<span>${esc(replyTabLabel)}</span></button>
       ${hasAI ? `<button type="button" role="tab" class="conv-mode${mode === "ai" ? " on" : ""}" aria-selected="${mode === "ai"}" data-conv-mode="ai">${ico("sparkles")}<span>AI 帮回</span></button>` : ""}
@@ -778,10 +779,10 @@
         <div class="cbox conv-cbox" data-send-media="${esc(sendMedia)}">
           <div class="files" hidden></div>
           <div class="conv-media-warn" data-conv-media-warn hidden></div>
-          ${larkReply ? collieInboxLark.quoteHTML(larkReply) : ""}
+          ${larkReply ? collieInboxLark.quoteHTML(larkReply, lark) : ""}
           <textarea class="conv-input" rows="${workbench ? 2 : 1}" data-conv-input placeholder="${esc(inputHint)}">${esc(inputText)}</textarea>
-          ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${topicCancel}`, "发送") : `<div class="cbar conv-cbar">
-            ${attachBtn}
+          ${workbench ? assistBar(sendPersonal || sendReply, `${personalSend ? sendReply : ""}${attachBtn}${emojiBtn}${topicCancel}`, "发送") : `<div class="cbar conv-cbar">
+            ${attachBtn}${emojiBtn}
             <span class="spacer"></span>
             ${shortcutHint("发送")}${topicCancel}${sendReply}${sendPersonal}
           </div>`}

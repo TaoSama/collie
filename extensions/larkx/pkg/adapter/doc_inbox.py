@@ -171,7 +171,9 @@ class DocumentInbox:
         caps = {key: identity[key] for key in ("can_reply", "can_resolve")}
         caps["can_reply_whole"] = identity.get("can_reply_whole", False)
         if action == "list":
-            return {**docs.list(token, req.get("cursor"), identity), **caps, "target": docs.target, "account": identity["name"], "can_draft": self.drafts.available()}
+            return {**docs.list(token, req.get("cursor"), identity), **caps, "target": docs.target,
+                    "account": identity["name"], "can_draft": self.drafts.available(),
+                    "lark": backend.emoji_picker()}
         if not doc_comments.ID.fullmatch(cid):
             raise peer.Error("invalid_params", "请选择一条评论")
         if action == "comment":

@@ -99,18 +99,25 @@ func (s *Server) inboxRecentWindow(ctx context.Context, c *InboxConv, stored []I
 		}
 	}
 	if c.Ext == larkxID && recent.Lark != nil && run.man.has(capLarkInbox) {
-		for i := range recent.Lark.Emoji {
-			e := &recent.Lark.Emoji[i]
-			if strings.HasPrefix(e.URL, "https://") {
-				e.URL = s.senderAvatarPath(c.ID, e.URL)
-			} else {
-				e.URL = ""
-			}
-		}
+		s.inboxEmojiURLs(*c, recent.Lark)
 		result.lark = recent.Lark
 	}
 	result.msgs = merged
 	return result
+}
+
+func (s *Server) inboxEmojiURLs(c InboxConv, lark *extproto.LarkInbox) {
+	for i := range lark.Emoji {
+		e := &lark.Emoji[i]
+		switch {
+		case c.Kind == "doc":
+			e.URL = s.docAvatarPath(c.ID, e.URL)
+		case strings.HasPrefix(e.URL, "https://"):
+			e.URL = s.senderAvatarPath(c.ID, e.URL)
+		default:
+			e.URL = ""
+		}
+	}
 }
 
 // latestLine is the newest message as the list shows it: who sent it (AI
