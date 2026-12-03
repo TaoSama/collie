@@ -215,7 +215,36 @@ class WebCommentsTest(unittest.TestCase):
         self.assertEqual(first["at"], 1712345678)
         self.assertIn("@成员", first["text"])
         self.assertIn("普通文字", first["text"])
-        self.assertEqual([part for part in first["parts"] if "url" in part], [{"text": "示例 & 标题", "url": LINK}])
+        self.assertEqual([part for part in first["parts"] if "url" in part], [{"text": "示例 & 标题", "url": LINK, "mention": "link"}])
+
+    def test_avatar_and_mentions_across_broadcast_and_comment_all(self):
+        mine = "https://images.feishucdn.com/me.png?fixture=token"
+        other = "https://images.feishucdn.com/colleague.png"
+        main = row("root", '/ai <at type="0" token="member_alias">读者</at> '
+                           '<at type="0" token="coworker">同事</at>')
+        public = broadcast(main)
+        public.json()["data"]["data"]["entities"]["users"]["member_alias"]["avatar_url"] = mine
+        private = {
+            "entities": {"users": {"member_alias": {"uid": "reader"},
+                                   "coworker": {"name": "同事", "avatar": {"thumbnail": {"urls": [other]}}},
+                                   "asset": {"avatar_key": "img_fixture"},
+                                   "missing": {"avatar_url": "javascript:bad()", "avatar_key": "a/b"}}},
+            "comments": {"thread": thread(main, {**row("other"), "user_id": "coworker"},
+                                         {**row("asset"), "user_id": "asset"},
+                                         {**row("missing"), "user_id": "missing"})},
+        }
+        req = Mock(side_effect=[response({"code": 0, "data": DOC}), public,
+                                response({"code": 0, "data": private})])
+        docs = WebDocs(legacy(), SOURCE, "", req)
+        docs.load(include_author_id=True)
+        root, reply, asset, missing = docs.snapshot["comments"][0]["replies"]
+        self.assertEqual((root["avatar"], root["author_id"], root["text"], root["at_me"]),
+                         (mine, "reader", "/ai @读者 @同事", True))
+        self.assertEqual([part["mention"] for part in root["parts"] if "mention" in part], ["self", "person"])
+        self.assertEqual(reply["avatar"], other)
+        self.assertFalse(reply["mine"])
+        self.assertTrue(asset["avatar"].startswith("https://s1-imfile.feishucdn.com/static-resource/v1/img_fixture~"))
+        self.assertNotIn("avatar", missing)
 
     def test_empty_fields_do_not_overwrite_details_but_zero_flags_do(self):
         public = broadcast(row("root", TEXT))

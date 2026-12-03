@@ -62,8 +62,9 @@ class WebDocs:
                     status = "partial"
             except peer.Error:
                 status = "partial"
-        self.snapshot = {"comments": threads(public, private, self.token, self.identity, include_author_id),
-                         "status": status, "next": ""}
+        comments = threads(public, private, self.token, self.identity, include_author_id,
+                           feishu="feishu.cn" in self.session.domains)
+        self.snapshot = {"comments": comments, "status": status, "next": ""}
         if self.kind == WIKI:
             self.snapshot["target_type"] = target
         can_reply = self.session.can_write(ADD_REPLY)

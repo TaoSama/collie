@@ -89,13 +89,24 @@
       const author = m.mine ? "你" : m.author || m.sender_name || "文档成员";
       const date = typeof m.at === "number" ? m.at * 1000 : m.at;
       const label = labels[m.doc_notice?.kind] || (i ? labels.reply : labels.comment);
-      const body = m.parts?.length ? m.parts.map((part) => {
+      const parts = m.parts || m.doc_notice?.parts;
+      const body = parts?.length ? parts.map((part) => {
+        const label = esc(part.text);
+        if (part.mention === "self" || part.mention === "person") {
+          return window.collieInboxMessage.mention(label, part.mention === "self");
+        }
         const url = webLink(part.url, ["http:", "https:"]);
-        return openLink(url, esc(part.text), "doc-inline-link") || esc(part.text);
+        const linkLabel = part.mention === "link" && !label.startsWith("@") ? "@" + label : label;
+        return openLink(url, linkLabel, "doc-inline-link") || label;
       }).join("") : esc(m.text);
-      return `<li class="doc-message${i ? " doc-reply" : ""}"><span class="doc-person" aria-hidden="true">${esc(Array.from(author)[0])}</span>
-        <div><div class="doc-message-meta"><b>${esc(author)}</b>${date ? `<time>${esc(collieExt.shortTime(date))}</time>` : ""}
-          <span>${label}</span>${m.at_me ? "<strong>@你</strong>" : ""}</div><p>${body}</p></div></li>`;
+      const atMeBadge = m.at_me && !parts?.some((part) => part.mention === "self");
+      const avatar = m.avatar?.startsWith("/api/inbox/avatar?")
+        ? `<img class="inbox-pic" src="${esc(m.avatar)}" alt="" loading="lazy" decoding="async">` : "";
+      return `<li class="conv-msg head them doc-message${i ? " doc-reply" : ""}">
+        <span class="conv-ava" aria-hidden="true">${esc(Array.from(author)[0])}${avatar}</span>
+        <div class="conv-body"><div class="meta"><b>${esc(author)}</b>${date ? `<time>${esc(collieExt.shortTime(date))}</time>` : ""}
+          <span>${label}</span>${atMeBadge ? '<span class="inbox-at">@你</span>' : ""}</div>
+          <p class="msg conv-bubble">${body}</p></div></li>`;
     }).join("")}</ol>`;
   }
   const canReplyTo = (state, thread, draft) => thread && !thread.solved &&

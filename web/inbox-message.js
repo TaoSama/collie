@@ -220,6 +220,11 @@
     return `<input type="${type}" class="im-picker" value="${esc(val)}"${act}${nameAttr}${disabled} aria-label="${ph}"${disabled ? ' title="在飞书中使用此操作"' : ""}>`;
   }
 
+  function mention(label, self) {
+    const body = self ? "@你" : (label.startsWith("@") ? "" : "@") + label;
+    return `<span class="im-mention"${self ? ' data-self' : ""}>${body}</span>`;
+  }
+
   function nodes(values, depth = 0, linkify = false) {
     if (!Array.isArray(values) || depth > 20) return "";
     return values.slice(0, 400).map((n) => {
@@ -237,7 +242,7 @@
         case "text":
           return String(n.tone || "").split(" ").reduce((body, mark) =>
             Object.hasOwn(marks, mark) ? `<${marks[mark]}>${body}</${marks[mark]}>` : body, inner);
-        case "mention": return `<span class="im-mention">${inner.startsWith("@") ? "" : "@"}${inner}</span>`;
+        case "mention": return mention(inner, n.tone === "self");
         case "emoji": {
           const url = typeof n.url === "string" && n.url.startsWith("/api/inbox/avatar?") ? esc(n.url) : "";
           const label = text || "表情";
@@ -414,5 +419,5 @@
   const legacyPreview = (text) => String(text || "").replace(
     /^(.*?\[(?:日历|分享日程|卡片|飞书消息)\])\s+[\[{].*$/s, "$1",
   );
-  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView };
+  window.collieInboxMessage = { render, plainText, legacyPreview, forwardView, mention };
 })();

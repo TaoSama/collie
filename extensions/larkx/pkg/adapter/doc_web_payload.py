@@ -2,7 +2,9 @@
 import json
 from html.parser import HTMLParser
 
+from card_view import media_key
 from doc_comments import ID, MAX_REPLY_TEXT, _block_id, _web_url
+from lark_conversations import FEISHU_PICTURE, picture_url
 
 
 def _mapping(value):
@@ -35,6 +37,20 @@ def _name(user):
     return ""
 
 
+def _avatar_url(user):
+    for field in ("avatar_url", "avatar", "avatar_key"):
+        value = user.get(field)
+        if isinstance(value, dict):
+            value = picture_url(value) or value.get("url")
+        if isinstance(value, str) and value.startswith("https://") and _web_url(value):
+            return value
+    return ""
+
+
+def _avatar_key(user):
+    return media_key(user.get("avatar_key") or _mapping(user.get("avatar")).get("key"))
+
+
 class _Body(HTMLParser):
     def __init__(self, ids):
         super().__init__(convert_charrefs=True)
@@ -57,10 +73,13 @@ class _Body(HTMLParser):
         self.mention = None
         title = "".join(bits)
         url = _web_url(attrs.get("href"))
+        mention = "link" if url else ""
         if not attrs.get("href") and attrs.get("type") == "0":
-            self.at_me |= attrs.get("token") in self.ids
+            is_self = attrs.get("token") in self.ids
+            self.at_me |= is_self
+            mention = "self" if is_self else "person"
             title = "@" + (title.lstrip("@") or "成员")
-        self._append(title or url, url)
+        self._append(title or url, url, mention)
 
     def handle_data(self, data):
         if self.mention is None:
@@ -68,10 +87,15 @@ class _Body(HTMLParser):
         else:
             self.mention[1].append(data)
 
-    def _append(self, text, url=""):
+    def _append(self, text, url="", mention=""):
         text = text[:self.remaining]
         if text:
-            self.parts.append({"text": text, "url": url} if url else {"text": text})
+            part = {"text": text}
+            if url:
+                part["url"] = url
+            if mention:
+                part["mention"] = mention
+            self.parts.append(part)
             self.remaining -= len(text)
 
 
@@ -81,7 +105,8 @@ def body(text, ids):
     parser.close()
     parser.handle_endtag("at")
     parts = parser.parts
-    return "".join(part["text"] for part in parts), parts if any("url" in part for part in parts) else [], parser.at_me
+    structured = any("url" in part or "mention" in part for part in parts)
+    return "".join(part["text"] for part in parts), parts if structured else [], parser.at_me
 
 
 def _block(item, token):
@@ -106,8 +131,11 @@ def _reply(row, rid, ids, users, include_author_id):
     uid = "" if row.get("author_conflict") else str(row.get("user_id") or "")
     text, parts, at_me = body(str(row.get("content") or ""), ids)
     stamp = _number(row.get("create_timestamp"))
-    reply = {"id": rid, "author": users.get(uid) or "文档成员", "text": text, "parts": parts,
+    name, avatar = users.get(uid, ("", ""))
+    reply = {"id": rid, "author": name or "文档成员", "text": text, "parts": parts,
              "at_me": at_me, "mine": uid in ids, "at": stamp // 1000 if stamp >= 10**12 else stamp}
+    if avatar:
+        reply["avatar"] = avatar
     if include_author_id:
         reply["author_id"] = uid
     return reply
@@ -117,14 +145,22 @@ def _present(fields):
     return {key: value for key, value in fields.items() if value is not None and value != ""}
 
 
-def threads(public, private, token, identity, include_author_id=False):
-    aliases, names, merged = set(identity["ids"]), {}, {}
-    user_table = {**_users(public), **_users(_mapping(private))}
-    for key, user in _records(user_table):
-        group = _aliases(key, user)
+def threads(public, private, token, identity, include_author_id=False, *, feishu=False):
+    aliases, users, merged = set(identity["ids"]), {}, {}
+    public_users, private_users = _users(public), _users(_mapping(private))
+    for key in dict.fromkeys((*public_users, *private_users)):
+        before, after = _mapping(public_users.get(key)), _mapping(private_users.get(key))
+        group = _aliases(key, before) | _aliases(key, after)
         if group & identity["ids"]:
             aliases.update(group)
-        names.update(dict.fromkeys(group, _name(user)))
+        name = _name(after) or _name(before)
+        avatar = _avatar_url(after) or _avatar_url(before)
+        if feishu and not avatar:
+            key = _avatar_key(after) or _avatar_key(before)
+            avatar = FEISHU_PICTURE % key if key else ""
+        for uid in group:
+            old_name, old_avatar = users.get(uid, ("", ""))
+            users[uid] = (name or old_name, avatar or old_avatar)
     for rows in (public.get("comments"), _mapping(private).get("comments", private)):
         for key, item in _records(rows):
             cid = str(item.get("comment_id") or key)
@@ -143,7 +179,7 @@ def threads(public, private, token, identity, include_author_id=False):
             merged[cid] = ({**previous, **_present(item)}, replies)
     result = []
     for cid, (item, rows) in merged.items():
-        replies = sorted((_reply(row, rid, aliases, names, include_author_id) for rid, row in rows.items()), key=lambda row: row["at"])
+        replies = sorted((_reply(row, rid, aliases, users, include_author_id) for rid, row in rows.items()), key=lambda row: row["at"])
         quote = str(item.get("quote") or "")
         title = " ".join(quote.split()) or (" ".join(replies[0]["text"].split()) if replies else "")
         result.append({"id": cid, "title": title[:32] or "文档评论", "quote": quote[:4000], "block": _block(item, token),

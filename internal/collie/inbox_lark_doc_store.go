@@ -117,7 +117,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 		}
 	}
 	msg := InboxMsg{ID: m.ID, Conv: id, At: at, Text: m.Text, SenderName: m.SenderName,
-		Mine: m.Owner != nil && *m.Owner, AtMe: m.AtMe, DocNotice: notice}
+		Mine: m.Owner != nil && *m.Owner, AtMe: m.AtMe, DocNotice: notice, Avatar: m.SenderAvatar}
 	if notice != nil {
 		notice.Seen = notice.Seen || !at.After(c.DocReadAt)
 		b, err := json.Marshal(msg)

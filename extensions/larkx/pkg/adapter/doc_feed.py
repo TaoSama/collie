@@ -6,6 +6,9 @@ from datetime import datetime, timezone
 
 import peer
 import richtext
+from doc_comments import _web_url
+from doc_web_payload import body as web_body
+from message_view import Tree
 
 log = logging.getLogger("larkx")
 DOCX = 8
@@ -48,6 +51,36 @@ def _known(feed, extra=()):
 
 def _has_source(feed):
     return bool(feed.get("token") and feed.get("type"))
+
+
+def _rich_parts(U, rich, self_id):
+    parts = []
+
+    def append(nodes):
+        for node in nodes:
+            kind, children = node["kind"], node.get("children") or []
+            part = {"text": node.get("text") or ""}
+            if kind == "mention":
+                part["mention"] = "self" if node.get("tone") == "self" else "person"
+            elif kind == "link":
+                label = part["text"] or "".join(child.get("text") or "" for child in children)
+                url = _web_url(node.get("url"))
+                parts.append({"text": label or url, "url": url})
+                continue
+            elif kind == "image":
+                part["text"] = part["text"] or "[图片]"
+            elif kind == "emoji":
+                part["text"] = "[" + part["text"] + "]"
+            if part["text"]:
+                parts.append(part)
+            append(children)
+            if kind == "paragraph":
+                parts.append({"text": "\n"})
+
+    append(Tree(U, self_id=self_id).rich(rich))
+    if parts and parts[-1] == {"text": "\n"}:
+        parts.pop()
+    return parts if any(part.get("mention") or part.get("url") for part in parts) else []
 
 
 class DocFeed:
@@ -120,12 +153,14 @@ class DocFeed:
     def deliver(self, client, account, feeds, messages, receive):
         backend = self.backend
         count = 0
-        author_names = {}
+        author_names, author_pictures = {}, {}
+        self_id = account.partition(":")[2]
         unread_by_feed = {}
         try:
             authors = list(dict.fromkeys(str(m.get("fromId")) for m in messages.values()
                                          if m.get("fromId") and int(m.get("type") or 0) in KINDS))
             if authors:
+                author_pictures = backend.user_pictures(backend.self_chat or "0", authors)
                 author_names = {uid: backend.user_name(uid, "") for uid in authors}
         except Exception as exc:
             log.info("document notice author lookup: %s", type(exc).__name__)
@@ -149,6 +184,11 @@ class DocFeed:
             if feed_id not in unread_by_feed:
                 unread_by_feed[feed_id] = _unread(feed)
             notice = {"id": mid, "feed_id": feed_id, "kind": kind, "unread": mid in unread_by_feed[feed_id]}
+            parts = _rich_parts(backend.U, rich, self_id) if rich else []
+            if not parts and "<at" in body.lower():
+                _, parts, _ = web_body(body, {self_id})
+            if parts:
+                notice["parts"] = parts
             # DocMessage IDs are notification IDs. Use only explicitly typed IDs from the source.
             for field in ("commentId", "replyId"):
                 value = message.get(field)
@@ -157,7 +197,7 @@ class DocFeed:
             event = {"id": "doc:" + mid, "chat_id": document_chat(source), "chat_kind": "doc",
                      "chat": feed.get("title") or "云文档", "text": body.strip(), "at_me": bool(message.get("isAtMe")),
                      "sender": sender, "sender_name": author_names.get(sender) or "",
-                     "owner": sender == account.partition(":")[2],
+                     "sender_avatar": author_pictures.get(sender) or "", "owner": sender == self_id,
                      "doc": {"source": source, "notice": notice}}
             at = message.get("createTime") or feed.get("updateTime")
             if at:

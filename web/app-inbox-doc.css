@@ -30,13 +30,10 @@
 .doc-card .conv-settings small { font-size: var(--fs-small); }
 .doc-quote .btn { margin-top: 8px; }
 .doc-messages { list-style: none; padding: 0; margin: 15px 0 0; }
-.doc-message { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 9px; padding: 0 0 10px; }
-.doc-reply { margin-left: 14px; border-left: var(--bw) solid var(--line); padding-left: 18px; }
-.doc-person { display: grid; place-items: center; border-radius: 50%; width: 30px; height: 30px; background: var(--bg-3); color: var(--t-secondary); }
-.doc-message-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: var(--t-meta); font-size: var(--fs-small); }
-.doc-message-meta b { color: var(--fg); }
-.doc-message-meta strong { color: var(--attn); }
-.doc-message p { margin: 3px 0 4px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.doc-messages .doc-message { padding-block: 0 10px; }
+.doc-reply { margin-inline-start: 14px; border-inline-start: var(--bw) solid var(--line); border-radius: 0; padding-inline-start: 14px; }
+.doc-message .meta { flex-wrap: wrap; }
+.doc-message .msg { margin: 0; }
 .doc-controls { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
 .doc-context { font-size: var(--fs-small); color: var(--t-secondary); }
 .doc-context summary { cursor: pointer; }

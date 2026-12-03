@@ -79,7 +79,11 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 		}
 		c, _ = s.ext.store.conv(c.ID)
 	}
-	out["conv"], out["msgs"] = s.convView(c), s.ext.store.larkDocNotices(c.ID)
+	notices := s.ext.store.larkDocNotices(c.ID)
+	for i := range notices {
+		notices[i].Avatar = s.docAvatarPath(c.ID, notices[i].Avatar)
+	}
+	out["conv"], out["msgs"] = s.convView(c), notices
 	if r.URL.Query().Get("preview") == "1" {
 		writeExtView(w, r, out)
 		return
@@ -112,6 +116,7 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 	}
 	detail["ai"] = ai
 	result.Target = nil
+	s.docReplyAvatarURLs(c.ID, &result)
 	detail["result"] = result
 	out["doc"] = detail
 	writeExtView(w, r, out)
@@ -271,7 +276,22 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res.Target = nil
+	s.docReplyAvatarURLs(c.ID, &res)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) docReplyAvatarURLs(conv string, res *extproto.LarkDocResult) {
+	for _, thread := range res.Comments {
+		for i := range thread.Replies {
+			thread.Replies[i].Avatar = s.docAvatarPath(conv, thread.Replies[i].Avatar)
+		}
+	}
+	for i := range res.Replies {
+		res.Replies[i].Avatar = s.docAvatarPath(conv, res.Replies[i].Avatar)
+	}
+	if res.Reply != nil {
+		res.Reply.Avatar = s.docAvatarPath(conv, res.Reply.Avatar)
+	}
 }
 
 func validDocReplyRef(ref string) bool {

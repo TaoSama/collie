@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -163,7 +165,11 @@ func TestLarkDocReadBack(t *testing.T) {
 
 func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
+	sp.s.token = "fixture"
 	m := fixtureLarkDoc(time.Now())
+	const avatar = "https://images.feishucdn.com/fixture.png?access=fixture_secret"
+	m.SenderAvatar = avatar
+	m.Doc.Notice.Parts = []extproto.LarkDocReplyPart{{Text: "@你", Mention: "self"}}
 	if err := h.store.receiveLarkDoc(m); err != nil {
 		t.Fatal(err)
 	}
@@ -181,12 +187,13 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		switch req.Action {
 		case "list":
 			return extproto.LarkDocResult{CanReply: true, Comments: []extproto.LarkDocComment{
-				{ID: "example_comment", Quote: "示例引用", Replies: []extproto.LarkDocReply{{ID: "r1", Text: "测试正文", At: time.Now().Unix()}}},
+				{ID: "example_comment", Quote: "示例引用", Replies: []extproto.LarkDocReply{{ID: "r1", Text: "测试正文", At: time.Now().Unix(), Avatar: avatar},
+					{ID: "r2", Text: "楼层回复", Avatar: "https://not-allowed.example/fixture.png"}}},
 			}}, nil
 		case "prepare_reply":
 			return extproto.LarkDocResult{Account: "示例账号"}, nil
 		case "reply":
-			return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "r2", Text: req.Text, At: time.Now().Unix()}}, nil
+			return extproto.LarkDocResult{Reply: &extproto.LarkDocReply{ID: "r2", Text: req.Text, At: time.Now().Unix(), Avatar: avatar}}, nil
 		case "read":
 			return extproto.LarkDocResult{Status: "read"}, nil
 		}
@@ -195,6 +202,7 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	go local.Serve(t.Context())
 	go remote.Serve(t.Context())
 	manifest := fakeManifest(larkxID, "receive")
+	manifest.Permissions.Network = []string{"*.feishucdn.com"}
 	manifest.Contributes.Connector.Capabilities = append(manifest.Contributes.Connector.Capabilities, capLarkDoc)
 	run := &extRun{h: h, man: manifest, peer: local, proc: extProcState{State: extRunning},
 		status: extproto.Status{State: extproto.StateOK, AccountID: m.Doc.Source.Account}}
@@ -206,6 +214,38 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 	sp.s.inboxConv(get, httptest.NewRequest("GET", "/api/inbox/conv?id="+url.QueryEscape(cid), nil))
 	if get.Code != 200 || !strings.Contains(get.Body.String(), "示例引用") || strings.Contains(get.Body.String(), "doc_example") {
 		t.Fatalf("document detail response %d: %s", get.Code, get.Body)
+	}
+	var view struct {
+		Msgs []InboxMsg
+		Doc  struct{ Result extproto.LarkDocResult }
+	}
+	if err := json.Unmarshal(get.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	reply := view.Doc.Result.Comments[0].Replies
+	notice := view.Msgs[0]
+	proxy := notice.Avatar
+	if strings.Contains(get.Body.String(), "fixture_secret") || strings.Contains(get.Body.String(), "feishucdn.com") ||
+		!strings.HasPrefix(proxy, "/api/inbox/avatar?") || reply[0].Avatar != proxy || reply[1].Avatar != "" ||
+		!slices.Equal(notice.DocNotice.Parts, m.Doc.Notice.Parts) {
+		t.Fatalf("unsafe or missing avatar/mention data: %s", get.Body.String())
+	}
+	if err := os.MkdirAll(avatarDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	picture := []byte("\x89PNG\r\n\x1a\nfixture")
+	if err := os.WriteFile(filepath.Join(avatarDir(), avatarKey(avatar)), picture, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{
+		proxy: http.StatusOK, proxy + "x": http.StatusNotFound,
+		strings.Replace(proxy, url.QueryEscape(cid), "different", 1): http.StatusNotFound,
+	} {
+		w := httptest.NewRecorder()
+		sp.s.inboxAvatar(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != want || want == http.StatusOK && w.Body.String() != string(picture) {
+			t.Fatalf("document avatar endpoint: status %d want %d", w.Code, want)
+		}
 	}
 	take := func(action string) extproto.LarkDocRequest {
 		t.Helper()
@@ -237,6 +277,12 @@ func TestLarkDocActionBoundToStoredSourceAndConfirmation(t *testing.T) {
 		if body["action"] == "prepare_reply" {
 			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
 				t.Fatal(err)
+			}
+		}
+		if body["action"] == "reply" && code == http.StatusOK {
+			var reply extproto.LarkDocResult
+			if err := json.Unmarshal(w.Body.Bytes(), &reply); err != nil || reply.Reply == nil || reply.Reply.Avatar != proxy {
+				t.Fatalf("reply avatar: %s, %v", w.Body.String(), err)
 			}
 		}
 		return result

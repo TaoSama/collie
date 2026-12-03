@@ -79,6 +79,8 @@ func TestColdAvatarFetchesCanRunTogether(t *testing.T) {
 	defer once.Do(func() { close(release) })
 	client := avatarClient
 	avatarClient = cdn.Client()
+	manifest := fakeManifest(larkxID, "receive")
+	manifest.Permissions.Network = []string{"127.0.0.1"}
 	defer func() { avatarClient = client }()
 	paths := make([]string, 0, 4)
 	used := map[byte]bool{}
@@ -93,7 +95,7 @@ func TestColdAvatarFetchesCanRunTogether(t *testing.T) {
 	results := make(chan error, len(paths)+1)
 	for _, url := range append(paths, paths[0]) {
 		go func() {
-			_, err := avatarFile(url)
+			_, err := avatarFile(manifest, url)
 			results <- err
 		}()
 	}

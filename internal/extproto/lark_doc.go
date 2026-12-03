@@ -11,13 +11,14 @@ type LarkDocSource struct {
 }
 
 type LarkDocNotice struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	FeedID    string `json:"feed_id"`
-	CommentID string `json:"comment_id,omitempty"`
-	ReplyID   string `json:"reply_id,omitempty"`
-	Unread    bool   `json:"unread"`
-	Seen      bool   `json:"seen,omitempty"`
+	ID        string             `json:"id"`
+	Kind      string             `json:"kind"`
+	FeedID    string             `json:"feed_id"`
+	CommentID string             `json:"comment_id,omitempty"`
+	ReplyID   string             `json:"reply_id,omitempty"`
+	Unread    bool               `json:"unread"`
+	Seen      bool               `json:"seen,omitempty"`
+	Parts     []LarkDocReplyPart `json:"parts,omitempty"`
 }
 
 type LarkDocEvent struct {
@@ -47,14 +48,16 @@ type LarkDocTarget struct {
 }
 
 type LarkDocReplyPart struct {
-	Text string `json:"text"`
-	URL  string `json:"url,omitempty"`
+	Text    string `json:"text"`
+	URL     string `json:"url,omitempty"`
+	Mention string `json:"mention,omitempty"`
 }
 
 type LarkDocReply struct {
 	ID       string             `json:"id"`
 	AuthorID string             `json:"author_id,omitempty"`
 	Author   string             `json:"author,omitempty"`
+	Avatar   string             `json:"avatar,omitempty"`
 	Text     string             `json:"text"`
 	Parts    []LarkDocReplyPart `json:"parts,omitempty"`
 	At       int64              `json:"at,omitempty"`
