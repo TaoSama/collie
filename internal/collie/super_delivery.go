@@ -272,6 +272,13 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 		sp.cancelLarkDeliveryLocked(list[0])
 		return larkDelivery{}, false, 0, false
 	}
+	if req := list[0].LarkRequest; req != nil && req.Doc != nil && target != routerName {
+		w := sp.st.Workers[target]
+		if w == nil || w.Ended || w.Conv != strings.TrimPrefix(list[0].Thread, extThreadPrefix) ||
+			w.PaneID != pane || !w.matchesDocAccess(lark.mode == larkRestricted) {
+			return larkDelivery{}, false, 0, false
+		}
+	}
 	if t := list[0]; t.Source == larkBotSource {
 		profile, accepted := sp.larkBotTargetProfileLocked(t, target)
 		if !accepted || sp.s.ext.larkBindingForThread(t.Thread) == nil ||

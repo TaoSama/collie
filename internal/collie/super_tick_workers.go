@@ -62,6 +62,10 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			if w.Status != "starting" && w.Status != "failed" && settled[w.Name] == w {
 				w.Ended, w.Status = true, "gone"
 				w.Background = nil
+				if w.ConvTrigger != "" && isDocWorker(w) {
+					dead = append(dead, w)
+					continue
+				}
 				sp.ingestLocked("worker", w.Thread, w.Name, fmt.Sprintf("worker %s exited (its herdr pane is gone).", w.Name), "", "", w.Name)
 				sp.addEntryLocked("event", w.Thread, w.Name+" 已退出", w.Name, "info")
 			}
@@ -143,8 +147,12 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		}
 		if a.Status == "done" || a.Status == "idle" {
 			draft := w.DraftTrigger
+			docTurn := w.ConvTrigger != "" && isDocWorker(w)
 			completed := prev == "working" || (a.Status == "done" && prev != "blocked" &&
 				(prev != "done" || (prevComp > 0 && a.CompletionSeq > prevComp)))
+			if docTurn && (a.CompletionSeq > prevComp || prev == "blocked") {
+				completed = true
+			}
 			if completed {
 				if jobs := sp.deliveryEvidenceJobsLocked(w); len(jobs) > 0 {
 					fin = append(fin, workerTickResult{evidence: jobs})
@@ -162,7 +170,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 					w.Background = &workerBackgroundWait{Since: now, clearAt: now}
 				}
 				fin = append(fin, workerTickResult{w: w})
-			case draft == "" && completed && now.Sub(w.ReportAt) > workerReportGrace:
+			case draft == "" && completed && (docTurn || now.Sub(w.ReportAt) > workerReportGrace):
 				if w.Conv == "" || sp.s.ext == nil {
 					// herdr can report completion before the agent paints its footer.
 					w.Background = &workerBackgroundWait{Since: now, clearAt: now}

@@ -74,6 +74,14 @@ type larkRequest struct {
 	PublicEpoch  uint64             `json:"public_epoch,omitempty"`
 }
 
+// A restricted document turn never resumes a session that had broader access.
+func (w *Worker) matchesDocAccess(restricted bool) bool {
+	if restricted {
+		return w.hasRestrictedLaunch()
+	}
+	return !w.Restricted
+}
+
 func newLarkRequest(c InboxConv, in incomingMsg) *larkRequest {
 	r := &larkRequest{Actor: larkUnknown, PublicEpoch: c.LarkPublicEpoch}
 	switch {
@@ -184,7 +192,11 @@ func (d larkDelivery) writePrompt(b *strings.Builder, t *Trigger, target, bin st
 		}
 		fmt.Fprintf(b, "需要答复时，用 `%s reply --thread %s --re %s` 回复到%s，正文从标准输入传入。需要向账户本人另行申请授权时，遵循本次投递的权限规则。\n", bin, shellQuote(t.Thread), shellQuote(t.ID), destination)
 	} else if t.WaitForConvWorker {
-		b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
+		if t.LarkRequest != nil && t.LarkRequest.Doc != nil {
+			b.WriteString("你是本文档的专属助手。Collie 会把本轮最后一条消息发回触发它的评论串。最后一条只写给该评论串的答复，可用 Markdown。\n")
+		} else {
+			b.WriteString("你是本会话的专属助手，最后一条消息会由 Collie 发回此会话。最后一条只写给对方的答复，可用 Markdown。\n")
+		}
 		if d.mode != larkOwner {
 			b.WriteString("请勿自行发消息或调用 report 命令。\n")
 		}

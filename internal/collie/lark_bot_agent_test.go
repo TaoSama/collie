@@ -197,7 +197,7 @@ func TestLarkBotAgentRejectsHub(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "dm", Sender: botOwner, Text: "hello"})
 	request := f.sp.st.Triggers[0]
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
-	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set))
+	f.h.startConvWorker(c, "", Worker{}, request, f.h.larkBotRoute(c, f.run.set), false)
 	if request.Status != "failed" || f.terminal.count("workspace.create") != 0 {
 		t.Fatalf("hub accepted private worker: %s", request.Status)
 	}
@@ -230,7 +230,7 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "old", Sender: botOwner, Text: "old request"})
 	c, _ := f.h.store.conv(convID(larkBotID, botDM))
-	f.h.startConvWorker(c, "", Worker{}, f.sp.st.Triggers[0], f.h.larkBotRoute(c, f.run.set))
+	f.h.startConvWorker(c, "", Worker{}, f.sp.st.Triggers[0], f.h.larkBotRoute(c, f.run.set), false)
 	old := f.sp.convWorkerLocked(c, "")
 	if old == nil || old.Cwd != nodeHome || old.Kind != "claude" || old.Machine != "mac" {
 		t.Fatalf("unexpected launch: %+v", old)
@@ -252,7 +252,7 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "new", Sender: botOwner, Text: "new request"})
 	c, _ = f.h.store.conv(c.ID)
 	request := f.sp.st.Triggers[len(f.sp.st.Triggers)-1]
-	f.h.startConvWorker(c, "", *old, request, f.h.larkBotRoute(c, f.run.set))
+	f.h.startConvWorker(c, "", *old, request, f.h.larkBotRoute(c, f.run.set), false)
 	c, _ = f.h.store.conv(c.ID)
 	current := f.sp.convWorkerLocked(c, "")
 	if current == nil || current == old || !old.BotAgentRetiring || current.Model != "opus" || current.Session != "" {
@@ -300,7 +300,7 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	botReceive(t, f.bot, extproto.Message{ChatID: botDM, ChatKind: "dm", ID: "alias", Sender: botOwner, Text: "hello"})
 	dm, _ := f.h.store.conv(convID(larkBotID, botDM))
 	dmRequest := f.sp.st.Triggers[0]
-	f.h.startConvWorker(dm, "", Worker{}, dmRequest, f.h.larkBotRoute(dm, f.run.set))
+	f.h.startConvWorker(dm, "", Worker{}, dmRequest, f.h.larkBotRoute(dm, f.run.set), false)
 	if dmRequest.Status != "failed" || f.terminal.count("workspace.create") != 0 {
 		t.Fatal("invalid alias silently fell back to direct launch")
 	}
@@ -313,7 +313,7 @@ func TestLarkBotAgentAliasFailsClosedAndGroupLaunchIgnoresIt(t *testing.T) {
 	}
 	group, _ := f.h.store.conv(convID(larkBotID, botGroup))
 	request := f.sp.st.Triggers[1]
-	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set))
+	f.h.startConvWorker(group, "", Worker{}, request, f.h.larkBotRoute(group, f.run.set), false)
 	worker := f.sp.convWorkerLocked(group, "")
 	if worker == nil || worker.Machine != machine.ID || !worker.hasRestrictedLaunch() || workerAlias(worker) != "" || worker.Cwd == nodeHome {
 		t.Fatalf("unexpected restricted group launch: %+v", worker)

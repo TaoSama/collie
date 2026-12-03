@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -106,17 +107,14 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		if dedicated {
 			target = ""
 		}
-		t, th := sp.prepareTriggerLocked(larkSource, c.threadOf(comment), from, x.prompt, "", target, reply)
+		t, th := sp.prepareTriggerLocked(larkSource, c.thread(), from, x.prompt, "", target, reply)
 		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
 		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: *c.DocAI, Comment: comment, Reply: reply}
 		t.LarkText, t.Alias = x.request, x.alias
-		h.prepareConvDeliveryLocked(c, comment, t, dedicated)
+		h.prepareConvDeliveryLocked(c, "", t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.
-		for i := len(tasks) - 1; i >= 0; i-- {
-			if tasks[i].th.ID == th.ID {
-				th.Triggers = append(append([]string(nil), tasks[i].th.Triggers...), t.ID)
-				break
-			}
+		if len(tasks) != 0 {
+			th.Triggers = append(slices.Clone(tasks[len(tasks)-1].th.Triggers), t.ID)
 		}
 		if err := sp.persistTriggerLocked(tx, t, th); err != nil {
 			return err

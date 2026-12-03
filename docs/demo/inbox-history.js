@@ -62,7 +62,7 @@
     const seg = (field, current, items) => `<div class="seg">${items.map(([value, label]) =>
       `<button type="button" data-doc-action="ai-toggle" data-doc-setting="${field}" data-doc-value="${value}" aria-pressed="${value === current}" class="${value === current ? "on" : ""}">${label}</button>`).join("")}</div>`;
     return `<div class="form conv-settings">
-      <div class="conv-rule">${docAISwitch("on", "处理这个文档", ai.enabled, state.busy)}<span><b>处理这个文档</b><small class="muted">监控新评论与回复，自动处理并保存评论串上下文</small></span></div>
+      <div class="conv-rule">${docAISwitch("on", "处理这个文档", ai.enabled, state.busy)}<span><b>处理这个文档</b><small class="muted">监控新评论与回复，自动处理并保存文档上下文</small></span></div>
       ${ai.enabled ? `
         <div class="conv-rule">${docAISwitch("all", fullLabel, ai.all, state.busy, "doc-ai-all-desc")}<span><b>${fullLabel}</b></span></div>
         <small class="muted" id="doc-ai-all-desc">打开后，符合「谁能唤起」的新评论和回复会直接交办。仍可用 ${trigger} &lt;alias&gt; 指定专属 agent，AI 自己的回复会被过滤。</small>
@@ -71,7 +71,7 @@
             ${docAISwitch("allow_dangerous", "允许危险操作", ai.allow_dangerous, state.busy, "doc-ai-danger-desc")}</div>
           <p class="ext-warn" id="doc-ai-danger-desc">关时，其他成员唤起的 Agent 不读私人资料、不执行高风险操作。<br>这是模型行为限制。开启后，本会话的任何成员都可以提出此类请求。</p>` : ""}
         <div class="conv-rule"><span class="tm-lab">交给</span>${seg("handler", ai.handler || "agent", [["collie", "Collie"], ["agent", "专属 agent"]])}
-          <span class="muted">${ai.handler === "collie" ? "由 Collie 处理并回复原评论串" : escDoc(ai.workers?.[state.thread] || "第一次唤起时启动")}</span></div>` : ""}
+          <span class="muted">${ai.handler === "collie" ? "由 Collie 处理并回复原评论串" : escDoc(ai.worker || "第一次唤起时启动")}</span></div>` : ""}
       ${state.error ? `<p class="ext-warn" role="status">${escDoc(state.error)}</p>` : ""}
     </div>`;
   }

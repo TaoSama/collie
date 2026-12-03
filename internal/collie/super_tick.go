@@ -185,6 +185,7 @@ func (sp *Super) tick(parent context.Context) {
 	sp.tickTaskFollowupsLocked(now, answered)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
+	docTurns := map[string]bool{}
 	for _, t := range sp.st.Triggers {
 		if t.Status != "queued" || (t.Receipt != nil && t.Receipt.State == "launching") {
 			continue
@@ -230,6 +231,12 @@ func (sp *Super) tick(parent context.Context) {
 		}
 		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) == nil {
 			continue // reconnect first so queued requests can be rechecked against the owner
+		}
+		if req := t.LarkRequest; t.WaitForConvWorker && req != nil && req.Doc != nil {
+			if docTurns[t.Thread] {
+				continue // an alias or permission change applies in request order
+			}
+			docTurns[t.Thread] = true
 		}
 		if !sp.routeExtensionLocked(t, live, away, paused) {
 			continue

@@ -41,7 +41,7 @@
     });
     return { conv: { id, chat, ext: "larkx", label: "飞书", name, kind: "doc", last_at: at, preview: author + "：" + text,
       unread: count, app_unread: count, at_me: i === 0, on: false, send_as: "none", send_media: "none" },
-      ai: { available: true, enabled: false, all: false, anyone: false, allow_dangerous: false, handler: "agent", trigger: "/ai", threads: {} },
+      ai: { available: true, enabled: i === 0, ...(i === 0 ? { worker: "larkx-release" } : {}), all: false, anyone: false, allow_dangerous: false, handler: "agent", trigger: "/ai", threads: {} },
       notices, comments, url: "https://docs.example.test/docx/example-" + key };
   });
   const byID = new Map(items.map((item) => [item.conv.id, item]));
