@@ -54,17 +54,21 @@
   }
 
   const LINK_TYPES = {
-    doc: ["file-text", "info"],
-    docx: ["file-text", "info"],
-    sheet: ["table-2", "ok"],
-    bitable: ["database", "ok"],
-    wiki: ["book-open", "info"],
-    slides: ["presentation", "attn"],
-    mindnote: ["git-branch", "attn"],
-    file: ["file", "muted"],
+    doc: [null, "info"],
+    docx: [null, "info"],
+    sheet: [null, "ok"],
+    sheets: [null, "ok"],
+    bitable: [null, "ok"],
+    base: [null, "ok"],
+    wiki: [null, "info"],
+    slides: [null, "attn"],
+    mindnote: [null, "attn"],
+    mindnotes: [null, "attn"],
+    file: [null, "muted"],
+    pages: [null, "info"],
     folder: ["folder", "muted"],
     minutes: ["video", "info"],
-    board: ["pen-tool", "attn"],
+    board: [null, "attn"],
     "meego-issue": ["bug", "danger"],
     "meego-story": ["clipboard-list", "info"],
     "meego-view": ["layout-dashboard", "info"],
@@ -97,7 +101,7 @@
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : null;
     if (!spec) return external(url, inner || esc(url));
     const [icoName, accent] = spec;
-    const ico = window.collieIcons?.svg ? window.collieIcons.svg(icoName) : "";
+    const ico = icoName ? window.collieIcons?.svg(icoName) || "" : window.collieLarkDocIcons.svg(n.tone);
     const isMeego = String(n.tone || "").startsWith("meego");
     const prefix = isMeego && n.name ? `<span class="im-rich-link-kind">[${esc(n.name)}]</span> ` : "";
     const tags = linkTags(n.options, true);
@@ -109,7 +113,7 @@
     const url = httpURL(n.url);
     const spec = Object.hasOwn(LINK_TYPES, n.tone) ? LINK_TYPES[n.tone] : ["globe", "info"];
     const [icoName, accent] = spec;
-    const ico = window.collieIcons?.svg ? window.collieIcons.svg(icoName) : "";
+    const ico = icoName ? window.collieIcons?.svg(icoName) || "" : window.collieLarkDocIcons.svg(n.tone);
     const extIco = window.collieIcons?.svg ? window.collieIcons.svg("external-link", "im-link-ext") : "";
     const title = esc(n.text || n.name || url || "链接");
     const metaParts = [n.name, n.meta, linkUpdated(n.updated_at)].filter(Boolean).map((s) => `<span class="im-link-seg">${esc(s)}</span>`);

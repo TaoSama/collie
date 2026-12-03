@@ -31,6 +31,7 @@ class WebDocs:
         self.snapshot = None
 
     def load(self):
+        target = ""
         if self.type is None:
             node = self.session.api("wiki/v2/tree/get_node/", params={"wiki_token": self.token})
             node = node if isinstance(node, dict) else {}
@@ -38,9 +39,10 @@ class WebDocs:
                 node = node["node"]
             kind = str(node.get("obj_type") or "")
             self.token = str(node.get("obj_token") or "")
-            if kind not in {str(value) for value in OBJECT_TYPES.values()} or not ID.fullmatch(self.token):
+            target = next((name for name, value in OBJECT_TYPES.items() if str(value) == kind), "")
+            if not target or not ID.fullmatch(self.token):
                 raise peer.Error("unsupported", "此知识库页面的文档类型无法读取评论")
-            self.type = int(kind)
+            self.type = OBJECT_TYPES[target]
         public = self.session.api("broadcast/get_init_data/", params={
             "obj_type": self.type, "obj_token": self.token, "data_type": "COMMENT",
         })
@@ -58,6 +60,8 @@ class WebDocs:
             except peer.Error:
                 status = "partial"
         self.snapshot = {"comments": threads(public, private, self.token, self.identity), "status": status, "next": ""}
+        if target:
+            self.snapshot["target_type"] = target
         can_reply = self.session.can_write(ADD_REPLY)
         self.identity.update({"can_reply": can_reply, "can_reply_whole": can_reply,
                               "can_resolve": self.session.can_write(UPDATE_COMMENT)})

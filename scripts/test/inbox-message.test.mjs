@@ -4,7 +4,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const context = vm.createContext({ window: { collieIcons: { svg: () => "<svg></svg>" } }, URL });
-for (const file of ["markdown.js", "rich-content.js", "inbox-message.js"]) {
+for (const file of ["lark-doc-icons.js", "markdown.js", "rich-content.js", "inbox-message.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { render, plainText, legacyPreview, forwardView } = context.window.collieInboxMessage;
@@ -235,7 +235,7 @@ test("renders Feishu doc and Meego link preview cards and inline rich links safe
   assert.match(html, /im-rich-link-kind">\[缺陷\]<\/span>/);
   assert.match(html, /im-link-tag inline" data-tone="attn">P1<\/span>/);
   assert.match(html, /class="im-link-card" href="https:\/\/docs\.example\/sheets\/DemoSheetToken" target="_blank" rel="noopener noreferrer"/);
-  assert.match(html, /data-accent="ok"/);
+  assert.match(html, /data-accent="ok"><svg class="lark-doc-icon" data-doc-icon="sheet"/);
   assert.match(html, /纸飞机展览筹备表/);
   assert.match(html, /电子表格.*示例甲.*更新于/);
   assert.doesNotMatch(html, /href="javascript:|<img src=x/);

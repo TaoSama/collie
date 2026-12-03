@@ -53,6 +53,7 @@ LARK_PATH_INFO = {
     "file": ("file", "云文件", "云文件", True),
     "minutes": ("minutes", "飞书妙记", "妙记", False),
     "board": ("board", "画板", "画板", False),
+    "pages": ("pages", "飞书文档", "文档", True),
 }
 
 MEEGO_TITLE_PREFIX = re.compile(r"^\s*\[(?:Issues?|Features?|Stories?|Story|View|Subtasks?|Tasks?|缺陷|需求|视图)\]\s*", re.IGNORECASE)
@@ -329,7 +330,9 @@ def _parse_doc_entry(doc_obj, base_info):
     dtype = doc_obj.get("docType")
     if dtype in DOC_TYPE_INFO:
         dk, dl, ds = DOC_TYPE_INFO[dtype]
-        if info["kind"] == "wiki" and dk not in ("wiki", "docx", "doc"):
+        if info["kind"] == "wiki" and dk in ("doc", "docx"):
+            info["icon_kind"] = dk
+        elif info["kind"] == "wiki" and dk != "wiki":
             info["kind"] = dk
             info["label"] = f"知识库 · {dl}"
             info["short_label"] = ds
@@ -537,7 +540,7 @@ def _link_card_node(url, info):
         "kind": "link-card",
         "url": url,
         "text": info.get("title") or info["label"],
-        "tone": info["kind"],
+        "tone": info.get("icon_kind", info["kind"]),
         "name": info["label"],
     }
     meta = _meta_text(info)
@@ -592,7 +595,7 @@ def _enrich_nodes(nodes, resolved_map, card_mode):
                 info = resolved_map.get(u)
                 if info:
                     new_n = dict(n)
-                    new_n["tone"] = info["kind"]
+                    new_n["tone"] = info.get("icon_kind", info["kind"])
                     new_n["name"] = info["short_label"]
                     raw_text = n.get("text") or ""
                     has_children = bool(n.get("children"))

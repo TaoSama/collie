@@ -114,14 +114,8 @@ func (s *Server) inboxLarkDocDetail(w http.ResponseWriter, r *http.Request, c In
 				s.cacheLarkDocSearch(c, result.Comments)
 			}
 		}
-	} else {
-		// Older connectors embedded their source link in the notification.
-		line, _, _ := strings.Cut(c.Preview, "\n")
-		if idx := strings.Index(line, "https://"); idx >= 0 {
-			if raw, _, ok := strings.Cut(line[idx:], "）"); ok {
-				detail["url"] = larkDocURL(raw)
-			}
-		}
+	} else if source := legacyLarkDocURL(c.Preview); source != "" {
+		detail["url"] = source
 	}
 	detail["result"] = result
 	out["doc"] = detail

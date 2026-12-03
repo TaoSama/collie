@@ -145,7 +145,7 @@
     return `<article class="card conv-card doc-card" data-doc-card="${esc(c.id)}">
       <div class="card-h conv-head">
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表">${ico("chevron-left")}</button>
-        <div class="conv-title"><span class="inbox-ava">${ico("file-text")}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
+        <div class="conv-title"><span class="inbox-ava">${window.collieLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">飞书 · 文档评论</div></div></div>
         ${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}
       </div>

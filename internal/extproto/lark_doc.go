@@ -63,6 +63,7 @@ type LarkDocComment struct {
 }
 
 type LarkDocResult struct {
+	TargetType    string           `json:"target_type,omitempty"`
 	Comments      []LarkDocComment `json:"comments,omitempty"`
 	Replies       []LarkDocReply   `json:"replies,omitempty"`
 	Next          string           `json:"next,omitempty"`

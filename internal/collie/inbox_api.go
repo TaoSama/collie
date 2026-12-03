@@ -12,7 +12,8 @@ import (
 
 type convView struct {
 	InboxConv
-	Label string `json:"label"`
+	Label   string `json:"label"`
+	DocType string `json:"doc_type,omitempty"`
 	// The last send's state, when it isn't plainly sent.
 	Out *OutboxItem `json:"out,omitempty"`
 	// Hidden: left out of the list (folded in the chat app, or a rule of 接入).
@@ -257,6 +258,9 @@ func (s *Server) inboxSetConv(w http.ResponseWriter, r *http.Request) {
 func (s *Server) convView(c InboxConv) convView {
 	sendAs, sendMedia, noFooter := s.ext.convSendCaps(c)
 	v := convView{InboxConv: s.ext.displayConversation(c), Label: c.Ext, Avatar: s.ext.convAvatarPath(c), SendAs: sendAs, SendMedia: sendMedia, NoFooter: noFooter, PersonalSend: s.ext.personalRoute(c) != nil}
+	if c.Ext == larkxID && c.Kind == "doc" {
+		v.DocType = larkDocIconType(c)
+	}
 	v.Doc = nil // source token and account stay on the hub and connector
 	if c.Ext == larkBotID {
 		v.BotAgent = s.ext.larkBotRoute(c, s.ext.setting(larkBotID)).profile.Enabled

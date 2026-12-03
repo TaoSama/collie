@@ -2,6 +2,8 @@
    Icons are quiet (--t-icon) and sized to the text next to them; logos keep
    their colors on the --logo-bg backing, as extension tiles do. */
 
+svg.lark-doc-icon { stroke: none; }
+
 /* A card's title with its icon. */
 .h-t { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
 .h-t > svg { width: 15px; height: 15px; color: var(--t-icon); }

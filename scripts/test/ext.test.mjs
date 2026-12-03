@@ -16,6 +16,7 @@ vm.runInNewContext(readFileSync(new URL("../../web/machines.js", import.meta.url
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-group-receipts.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/inbox-lark.js", import.meta.url), "utf8"), ctx);
 ctx.collieInboxLark = ctx.window.collieInboxLark;
+vm.runInNewContext(readFileSync(new URL("../../web/lark-doc-icons.js", import.meta.url), "utf8"), ctx);
 vm.runInNewContext(readFileSync(new URL("../../web/ext.js", import.meta.url), "utf8"), ctx);
 const ext = ctx.window.collieExt;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

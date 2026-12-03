@@ -1007,7 +1007,7 @@ class MessageViewTest(unittest.TestCase):
         self.assertEqual(cards1[0]["tone"], "sheet")
         self.assertEqual(cards1[0]["meta"], "示例甲")
         self.assertTrue(cards1[0]["updated_at"].endswith("Z"))
-        self.assertEqual(cards1[1]["tone"], "wiki")
+        self.assertEqual((cards1[1]["tone"], cards1[1]["name"]), ("docx", "知识库"))
 
         # m2: standalone Meego view promoted to single link-card
         self.assertEqual(len(rows[2]["view"]["nodes"]), 1)

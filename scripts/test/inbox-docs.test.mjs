@@ -9,7 +9,7 @@ function loadDocs(globals) {
   const context = vm.createContext({
     setTimeout: (fn, delay) => setTimeout(fn, delay).unref(), clearTimeout, ...globals,
   });
-  for (const file of ["inbox-docs.js", "inbox-history.js"]) vm.runInContext(source(file), context);
+  for (const file of ["lark-doc-icons.js", "inbox-docs.js", "inbox-history.js"]) vm.runInContext(source(file), context);
   return context;
 }
 

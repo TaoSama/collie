@@ -396,7 +396,7 @@
   // in the corner.
   // WeChat's pictures are rounded squares, as WeChat draws them; others round.
   const SQUARE = new Set(["wechat"]);
-  const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
+  const avatar = (c, title = "") => `<span class="inbox-ava${SQUARE.has(c.ext) ? " sq" : ""}"${title ? ` title="${esc(title)}"` : ""}>${c.ext === "larkx" && c.kind === "doc" ? window.collieLarkDocIcons.svg(c.doc_type) : ico(KIND_ICON[c.kind] || "message-circle")}${c.avatar ? `<img class="inbox-pic" src="${esc(c.avatar)}" alt="" loading="lazy" decoding="async">` : ""}${logo(c.ext)}</span>`;
   const firstLetter = (name) => Array.from(name.trim())[0] || "?";
   const workbenchAvatar = (c, title) => `<span class="inbox-ava wb-message-avatar${SQUARE.has(c.ext) ? " sq" : ""}" title="${esc(title)}" aria-hidden="true">${esc(firstLetter(c.name || c.chat || "?"))}<span class="wb-message-channel-mark">${esc(firstLetter(c.label || c.ext))}</span></span>`;
 

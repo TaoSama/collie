@@ -203,6 +203,7 @@ class WebCommentsTest(unittest.TestCase):
         ])
         self.assertEqual(req.call_args.kwargs["data"], {"obj_type": 22, "token": "doc_sample", "biz_type": 0})
         self.assertIn("obj_token=doc_sample", req.call_args_list[1].args[1])
+        self.assertEqual(docs.list("doc_sample", None, identity)["target_type"], "docx")
         result = docs.comment("doc_sample", "thread", identity)
         self.assertEqual((result["block"], result["quote"], result["whole"], result["solved"]),
                          ("block_sample", "原文", True, False))
@@ -240,7 +241,7 @@ class WebCommentsTest(unittest.TestCase):
                                 response({"code": 0, "data": {"comments": None}})])
         docs = WebDocs(legacy(), SOURCE, "", req)
         identity = docs.load()
-        self.assertEqual(docs.list("", None, identity), {"comments": [], "status": "ok", "next": ""})
+        self.assertEqual(docs.list("", None, identity), {"comments": [], "status": "ok", "next": "", "target_type": "sheets"})
 
     def test_write_forms_and_confirmed_refresh_failure(self):
         sheet = {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}
