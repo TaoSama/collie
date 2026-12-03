@@ -149,10 +149,19 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 		t.Fatal("tasks and topic history did not commit together")
 	}
 
+	h.mu.Lock()
+	sp.mu.Lock()
+	_, granted := sp.larkDeliveryLocked(ts[0])
+	sp.mu.Unlock()
+	h.mu.Unlock()
+	if !granted {
+		t.Fatal("followed document should be authorized for its owner")
+	}
+
 	run.mu.Lock()
 	run.status.AccountID = "feishu:2002"
 	run.mu.Unlock()
-	if _, ok := sp.larkDeliveryLocked(ts[0]); ok {
+	if _, ok, _, _ := sp.prepareDelivery("fixture-worker", "fixture-pane", ts[:1]); ok {
 		t.Fatal("old account could still deliver a request")
 	}
 }

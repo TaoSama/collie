@@ -105,7 +105,7 @@ func (sp *Super) larkDeliveryLocked(t *Trigger) (larkDelivery, bool) {
 	}
 	if req.Doc != nil {
 		_, id, _ := channelOf(t.Thread)
-		return larkDelivery{actor: larkOwner, mode: larkOwner}, req.Actor == larkOwner && sp.s != nil && sp.s.ext != nil && sp.s.ext.docAICurrent(id, req.Doc)
+		return larkDelivery{actor: larkOwner, mode: larkOwner}, req.Actor == larkOwner && sp.s != nil && sp.s.ext != nil && sp.s.ext.store.docAIGranted(id, req.Doc)
 	}
 	if req.Actor == larkOwner {
 		return larkDelivery{actor: larkOwner, mode: larkOwner}, true

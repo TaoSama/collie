@@ -140,6 +140,12 @@ func (sp *Super) tick(parent context.Context) {
 	}
 
 	deliveries := map[string][]*Trigger{}
+	// Extension settings can take the scheduler lock to resolve their machine.
+	// Read the signed-in account before taking that lock.
+	var docAccount string
+	if sp.s.ext != nil {
+		docAccount = sp.s.ext.docAIAccount()
+	}
 
 	sp.mu.Lock()
 	if len(sp.lastTrust) != 0 {
@@ -209,8 +215,14 @@ func (sp *Super) tick(parent context.Context) {
 		if t.Source == larkBotSource && sp.s.ext != nil && sp.s.ext.larkBindingForThread(t.Thread) != nil {
 			sp.syncLarkBotRouteLocked(t)
 		}
-		if t.LarkRequest != nil && t.LarkRequest.Doc != nil && sp.s.ext != nil && sp.s.ext.docAIAccount() == "" {
-			continue
+		if req := t.LarkRequest; req != nil && req.Doc != nil {
+			if docAccount == "" {
+				continue
+			}
+			if docAccount != req.Doc.Source.Account {
+				sp.cancelLarkDeliveryLocked(t)
+				continue
+			}
 		}
 		if _, ok := sp.larkDeliveryLocked(t); !ok {
 			sp.cancelLarkDeliveryLocked(t)
