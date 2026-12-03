@@ -24,26 +24,30 @@ const (
 	stopHandOff agentStop = iota // a login, a key, credits: someone has to act
 	stopQuota                    // a usage limit: passes when it resets
 	stopBlip                     // the connection or the API: passes in a moment
+	stopPayload                  // an oversized request: needs a fresh session
 )
 
 const (
 	handOffPat = `please run /login|not logged in|log ?in again|invalid api key|unauthori[sz]ed|authentication|\b40[13]\b|forbidden|token (has )?expired|credit balance|out of credits`
+	payloadPat = `\b(?:(?:http(?:/\d(?:\.\d)?)?|status(?: code)?|api error)[: ]+413\b|(?:payload|request entity|request body|413 content) too large\b|request body .*exceeds?.*limit\b)`
 	quotaPat   = `usage limit|limit reached|hit your( \w+)? limit|reached your( \w+)? limit|quota exceeded|exceeded your( current)? quota|resource.?exhausted|daily limit|rate.?limit(ed)?\b|\b429\b|too many requests|try again (at|in) `
 	blipPat    = `api error|overloaded|unexpected status \d{3}|econnreset|econnrefused|etimedout|socket hang up|connection (dropped|reset|refused|closed|error)|stream (error|disconnected)|fetch failed|internal server error|bad gateway|service unavailable|gateway timeout`
 )
 
 var (
 	agentHandOffRe = regexp.MustCompile(`(?i)(` + handOffPat + `)`)
+	agentPayloadRe = regexp.MustCompile(`(?i)(` + payloadPat + `)`)
 	agentQuotaRe   = regexp.MustCompile(`(?i)(` + quotaPat + `)`)
 	// The Router shares these provider patterns and also recognizes its
 	// CLI's generic error prefixes. A worker's "error:" can be task output.
-	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + blipPat + `)`)
+	workerStopRe = regexp.MustCompile(`(?i)(` + handOffPat + `|` + quotaPat + `|` + payloadPat + `|` + blipPat + `)`)
 )
 
-// classifyStop sorts the line an agent stopped on. "API Error: 401" is a
-// login and "API Error: 429" a limit, so those are looked for first.
+// classifyStop sorts specific provider failures before generic API errors.
 func classifyStop(line string) agentStop {
 	switch {
+	case agentPayloadRe.MatchString(line):
+		return stopPayload
 	case agentHandOffRe.MatchString(line):
 		return stopHandOff
 	case agentQuotaRe.MatchString(line):
@@ -51,6 +55,12 @@ func classifyStop(line string) agentStop {
 	}
 	return stopBlip
 }
+
+func (kind agentStop) retryable() bool {
+	return kind == stopQuota || kind == stopBlip
+}
+
+const payloadStopNotice = "请求体超限（413）。继续重试会增大请求体。请停掉旧会话，新开会话带上摘要继续。如需看图，先缩小图片体积。"
 
 // workerResumeMark starts the message that tells a worker to carry on. The
 // error scan reads the screen from the last one: the error above it is the
@@ -71,7 +81,7 @@ const (
 // to the Router as before.
 func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Time) {
 	kind, n := classifyStop(msg), w.Resumed
-	if kind != stopHandOff && n < len(routerRetryWait) {
+	if kind.retryable() && n < len(routerRetryWait) {
 		at, quota := now.Add(routerRetryWait[n]), false
 		if kind == stopQuota {
 			if t, ok := resetTime(msg, now); ok && t.Sub(now) < maxQuotaWait {
@@ -99,9 +109,14 @@ func (sp *Super) workerStoppedLocked(w *Worker, msg, summary string, now time.Ti
 	}
 	w.clearResume()
 	w.RuntimeError = true
+	advice := "If this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on."
+	if kind == stopPayload {
+		advice = fmt.Sprintf("Request body too large (413). Retrying adds to the request body. Run `collie stop %s` and continue in a fresh session with a summary of the task and progress. Use smaller images if needed.", w.Name)
+		sp.addEntryLocked("event", w.Thread, w.Name+" "+payloadStopNotice, w.Name, "error")
+	}
 	sp.ingestLocked("worker", w.Thread, w.Name,
-		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\nIf this is a usage limit, a login or an outage, it won't get better by itself soon: hand the job to another kind of agent (spawn a fresh one with the brief and what this one got done; --resume only works with the same agent), then tell the human in one line what happened and who carries on.",
-			w.Name, msg, again, summary), "", "", w.Name)
+		fmt.Sprintf("worker %s stopped on an error from its agent, not because it was done:\n%s\n%sLast message before it:\n%s\n%s",
+			w.Name, msg, again, summary, advice), "", "", w.Name)
 	log.Printf("worker %s stopped on an agent error: %s", w.Name, msg)
 }
 

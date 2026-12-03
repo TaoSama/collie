@@ -205,10 +205,14 @@ func (sp *Super) routerDeliveryReadyLocked(pane string, t *Trigger) bool {
 
 const routerHandoffRef = "router-turn-handoff"
 
+const routerPayloadStopNotice = payloadStopNotice + "可点「换 Agent 重试」开启新会话。"
+
 func (turn *routerTurn) problem() string {
 	switch {
 	case turn.HandoffUnconfirmed:
 		return "无法确认新会话收到了交接清单。可以换 Agent 重试。"
+	case turn.Alerted && classifyStop(turn.FailReason) == stopPayload:
+		return routerPayloadStopNotice
 	case turn.Alerted:
 		return "Agent 的请求失败。可以检查登录、额度和网络，或换 Agent 重试。"
 	default:
