@@ -9,7 +9,7 @@ import peer
 SITE_DOMAINS = {"feishu.cn": ("feishu.cn", "larkoffice.com"), "larksuite.com": ("larksuite.com",)}
 DOMAINS = tuple(domain for region in SITE_DOMAINS.values() for domain in region)
 HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*")
-CSRF = "csrf_token"
+CSRF_NAMES = ("_csrf_token", "csrf_token")
 RETRY_DELAYS = (0.25, 0.5)
 
 
@@ -27,7 +27,7 @@ def document_url(value):
 
 
 class WebSession:
-    def __init__(self, auth, source, request=None, sleep=time.sleep, user_agent=""):
+    def __init__(self, auth, source, request=None, sleep=time.sleep, user_agent="", csrf_for_host=None):
         import requests
 
         self.source = source
@@ -36,18 +36,18 @@ class WebSession:
         self.sleep = sleep
         self.domains = SITE_DOMAINS.get(getattr(getattr(auth, "region", None), "domain", ""), ())
         self.cookies = getattr(auth, "cookies", {}) or {}
-        self.csrf = requests.cookies.RequestsCookieJar()
+        jars = {}
+        self.csrf_for_host = csrf_for_host or (lambda host: jars.setdefault(host, requests.cookies.RequestsCookieJar()))
         if isinstance(self.cookies, dict) and domain_matches(source.hostname, self.domains):
             # Older sign-ins retain a flat cookie map. Scope document CSRF to the original host.
-            if self.cookies.get(CSRF):
-                cookie = requests.cookies.create_cookie(CSRF, self.cookies[CSRF], domain=source.hostname,
-                                                        path="/", secure=True)
-                cookie.domain_specified = False
-                self.csrf.set_cookie(cookie)
+            for name in CSRF_NAMES:
+                if self.cookies.get(name):
+                    cookie = requests.cookies.create_cookie(name, self.cookies[name], domain=source.hostname,
+                                                            path="/", secure=True)
+                    cookie.domain_specified = False
+                    self.csrf_for_host(source.hostname).set_cookie(cookie)
 
     def _cookies_for(self, url):
-        import requests
-
         if not domain_matches(url.hostname, self.domains):
             raise peer.Error("web_unavailable", "当前扫码会话无法访问这个文档站点")
         if isinstance(self.cookies, dict):
@@ -55,16 +55,15 @@ class WebSession:
             values = {key: self.cookies[key] for key in ("session",) if self.cookies.get(key)}
         else:
             values = self._matching(self.cookies, url)
-        values.update(self._matching(self.csrf, url))
         if not values:
             raise peer.Error("web_unavailable", "当前扫码会话没有这个文档站点的登录信息")
+        values.update(self._matching(self.csrf_for_host(url.hostname), url))
         return values
 
     @staticmethod
     def _matching(jar, url):
         from requests import Request
         from requests.cookies import get_cookie_header
-        from http.cookies import SimpleCookie
 
         # CookieJar's liberal policy also matches subdomains for host-only cookies.
         scoped = jar.copy()
@@ -73,12 +72,20 @@ class WebSession:
             if not domain or (not cookie.domain_specified and domain != url.hostname):
                 scoped.clear(cookie.domain, cookie.path, cookie.name)
         header = get_cookie_header(scoped, Request("GET", url.geturl()).prepare()) or ""
-        parsed = SimpleCookie(header)
-        return {name: value.value for name, value in parsed.items()}
+        matched = {}
+        for segment in header.split("; "):
+            name, separator, value = segment.partition("=")
+            if separator:
+                matched.setdefault(name, value)
+        return matched
+
+    @staticmethod
+    def _csrf_value(cookies):
+        return next((cookies[name] for name in CSRF_NAMES if cookies.get(name)), "")
 
     def can_write(self, path):
         url = self.source._replace(path="/space/api/" + path, query="", fragment="")
-        return bool(self._cookies_for(url).get(CSRF))
+        return bool(self._csrf_value(self._cookies_for(url)))
 
     def _send(self, url, form, writing):
         cookies = self._cookies_for(url)
@@ -89,8 +96,9 @@ class WebSession:
             headers["User-Agent"] = self.user_agent
         if form is not None:
             headers.update({"Origin": origin, "Content-Type": "application/x-www-form-urlencoded"})
-            if cookies.get(CSRF):
-                headers["x-csrftoken"] = cookies[CSRF]
+            csrf = self._csrf_value(cookies)
+            if csrf:
+                headers["x-csrftoken"] = csrf
             elif writing:
                 raise peer.Error("web_unavailable", "当前扫码会话暂时无法写入文档评论")
         try:
@@ -99,8 +107,10 @@ class WebSession:
         except OSError as exc:
             raise self._failure(writing) from exc
         for cookie in getattr(response, "cookies", ()):
-            if cookie.name == CSRF and domain_matches(url.hostname, (cookie.domain.lstrip("."),)):
-                self.csrf.set_cookie(cookie)
+            cd = cookie.domain.lstrip(".").lower()
+            if (cookie.name in CSRF_NAMES and domain_matches(url.hostname, (cd,))
+                    and domain_matches(cd, self.domains)):
+                self.csrf_for_host(url.hostname).set_cookie(cookie)
         return response
 
     @staticmethod

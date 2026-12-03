@@ -1,5 +1,6 @@
 """Document web requests and inbox routing with fictional records."""
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import sys
 import unittest
 from types import SimpleNamespace
@@ -112,6 +113,27 @@ class TransportTest(unittest.TestCase):
         session.api("comment/update/", form={"finish": 1}, writing=True)
         self.assertEqual(req.call_args.kwargs["headers"]["x-csrftoken"], "fresh")
 
+    def test_json_cookie_does_not_hide_following_session_and_csrf(self):
+        auth = legacy()
+        auth.cookies = RequestsCookieJar()
+        for name, value in (("profile", '{"key":"value"}'), ("session", "fixture"), ("_csrf_token", "fixture_csrf")):
+            auth.cookies.set(name, value, domain=".team.feishu.cn", path="/")
+        req = Mock(return_value=response({"code": 0}))
+        WebSession(auth, self.url, req).api("comment/update/", form={"finish": 0}, writing=True)
+        self.assertEqual(req.call_args.kwargs["cookies"]["session"], "fixture")
+        self.assertEqual(req.call_args.kwargs["cookies"]["_csrf_token"], "fixture_csrf")
+        self.assertEqual(req.call_args.kwargs["headers"]["x-csrftoken"], "fixture_csrf")
+
+    def test_response_cookies_require_a_domain_inside_the_region(self):
+        initial = response({"code": 0, "data": {}})
+        initial.cookies = RequestsCookieJar()
+        for domain in (".cn", ".other.feishu.cn", ".outside.test"):
+            initial.cookies.set("_csrf_token", "fixture", domain=domain, path="/")
+        session = WebSession(legacy(), self.url, Mock(return_value=initial))
+        session.api("broadcast/get_init_data/")
+        self.assertFalse(session.can_write("comment/update/"))
+        self.assertFalse(list(session.csrf_for_host(self.url.hostname)))
+
     def test_redirect_only_changes_host_and_rechecks_cookies(self):
         target = "https://unit.feishu.cn/space/api/comment/all/?x=1"
         req = Mock(side_effect=[response(status=302, location=target), response({"code": 0, "data": {}})])
@@ -167,6 +189,32 @@ class WebCommentsTest(unittest.TestCase):
         self.assertIn("普通文字", first["text"])
         self.assertEqual([part for part in first["parts"] if "url" in part], [{"text": "示例 & 标题", "url": LINK}])
 
+    def test_empty_fields_do_not_overwrite_details_but_zero_flags_do(self):
+        public = broadcast(row("root", TEXT))
+        public.json()["data"]["data"]["comments"]["thread"]["finish"] = 1
+        private = thread({**row("root"), "content": "", "user_id": None, "create_timestamp": ""},
+                         position=None, **{"finish": 0, "is_whole": 0})
+        private["quote"] = ""
+        req = Mock(side_effect=[response({"code": 0, "data": DOC}), public,
+                                response({"code": 0, "data": {"thread": private}})])
+        docs = WebDocs(legacy(), SOURCE, "", req)
+        identity = docs.load()
+        item = docs.comment("doc_sample", "thread", identity)
+        self.assertEqual((item["quote"], item["block"]), ("原文", "block_sample"))
+        self.assertFalse(item["solved"])
+        self.assertFalse(item["whole"])
+        reply = item["replies"][0]
+        self.assertEqual(reply["at"], 1712345678)
+        self.assertTrue(reply["mine"])
+        self.assertIn("示例 & 标题", reply["text"])
+
+    def test_wiki_ignores_null_wrapper_and_null_comments_are_empty(self):
+        req = Mock(side_effect=[response({"code": 0, "data": {**DOC, "obj_type": 3, "node": None}}),
+                                response({"code": 0, "data": {"comments": None}})])
+        docs = WebDocs(legacy(), SOURCE, "", req)
+        identity = docs.load()
+        self.assertEqual(docs.list("", None, identity), {"comments": [], "status": "ok", "next": ""})
+
     def test_write_forms_and_confirmed_refresh_failure(self):
         sheet = {**SOURCE, "url": "https://team.feishu.cn/sheets/sheet_sample"}
         req = Mock(side_effect=[broadcast(row("root")), response({"code": 0, "data": {"reply_id": "new"}}),
@@ -199,8 +247,10 @@ class WebCommentsTest(unittest.TestCase):
 class InboxRoutingTest(unittest.TestCase):
     def setUp(self):
         self.backend = SimpleNamespace(personal_account=lambda: SOURCE["account"], client=SimpleNamespace(auth=legacy()))
-        self.inbox = object.__new__(doc_inbox.DocumentInbox)
-        self.inbox.ext = SimpleNamespace(region="feishu", account="示例账号")
+        data = TemporaryDirectory()
+        self.addCleanup(data.cleanup)
+        ext = SimpleNamespace(region="feishu", account="示例账号", data=data.name)
+        self.inbox = doc_inbox.DocumentInbox(ext, {})
         self.inbox.drafts = Mock()
         self.inbox.oauth = Mock(configured=False)
         self.request = {"action": "list", "source": SOURCE}
@@ -211,6 +261,29 @@ class InboxRoutingTest(unittest.TestCase):
             result = self.inbox.action(self.backend, self.request)
         self.assertEqual(result["comments"][0]["id"], "thread")
         self.inbox.oauth.use.assert_not_called()
+
+    def test_broadcast_cookie_is_reused_only_for_the_current_client_and_host(self):
+        source = {**SOURCE, "url": "https://team.feishu.cn/sheets/example"}
+        signed = broadcast(row("root"))
+        signed.cookies = RequestsCookieJar()
+        signed.cookies.set("_csrf_token", "fixture_csrf", domain=".feishu.cn", path="/")
+        plain = broadcast(row("root"))
+        with patch("requests.request", side_effect=[signed, plain, plain, plain, signed, plain, plain]) as req:
+            def listing(target=source):
+                return self.inbox.action(self.backend, {"action": "list", "source": target})
+
+            self.assertTrue(listing()["can_reply_whole"])
+            self.assertTrue(listing()["can_resolve"])
+            self.assertEqual(req.call_args.kwargs["cookies"]["_csrf_token"], "fixture_csrf")
+            self.assertFalse(listing({**source, "url": "https://other.feishu.cn/sheets/example"})["can_reply"])
+            self.assertNotIn("_csrf_token", req.call_args.kwargs["cookies"])
+            self.backend.client = SimpleNamespace(auth=legacy())
+            self.assertFalse(listing()["can_reply"])
+            self.assertTrue(listing()["can_reply"])
+            self.inbox.clear_web_session()
+            self.assertFalse(listing()["can_reply"])
+            self.backend.personal_account = lambda: "feishu:other"
+            self.assertFalse(listing({**source, "account": "feishu:other"})["can_reply"])
 
     def test_single_document_401_does_not_change_scan_session(self):
         client = self.backend.client

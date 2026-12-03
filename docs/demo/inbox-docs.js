@@ -10,14 +10,10 @@
   const statusText = {
     oauth_required: "请使用与当前扫码登录相同的飞书账号授权。",
     account_mismatch: "扫码账号已变更，请重新打开文档。",
-    permission: "当前账号无权读取完整评论",
-    missing: "文档或评论已不可用",
-    offline: "飞书暂未连接",
-    unavailable: "暂时无法读取完整评论",
-    timeout: "读取飞书评论超时", web_unavailable: "暂时无法读取完整评论",
+    permission: "当前账号无权读取完整评论", missing: "文档或评论已不可用", offline: "飞书暂未连接",
+    unavailable: "暂时无法读取完整评论", timeout: "读取飞书评论超时", web_unavailable: "暂时无法读取完整评论",
     invalid_document_url: "文档链接不可用", unsupported: "在飞书中查看完整评论", rate_limited: "评论加载过于频繁，请稍后重试",
-    notifications_only: "在飞书中查看完整评论",
-    partial: "部分评论暂未加载",
+    notifications_only: "在飞书中查看完整评论", partial: "部分评论暂未加载",
   };
   const esc = (text) => window.collieMarkdown.esc(text);
   const ico = (name) => window.collieIcons.svg(name);
@@ -42,11 +38,11 @@
       throw err;
     }
   }
-  function positionLink(source, block) {
-    if (!source || !/^[\w-]{1,128}$/.test(block || "")) return "";
+  function positionLink(source, thread) {
+    if (!source || !/^[\w-]{1,128}$/.test(thread?.id || "")) return "";
     const url = new URL(source);
-    if (!/^\/(docx|wiki)\//.test(url.pathname)) return "";
-    url.hash = block;
+    url.searchParams.set("preview_comment_id", thread.id);
+    url.hash = /^\/(docx|wiki)\//.test(url.pathname) && /^[\w-]{1,128}$/.test(thread.block || "") ? thread.block : "";
     return url.href;
   }
   const openLink = (url, label, className = "") => url
@@ -87,9 +83,7 @@
     }
     return state;
   }
-  function currentNotice(state) {
-    return state.notices.find((m) => m.id === state.notice);
-  }
+  const currentNotice = (state) => state.notices.find((m) => m.id === state.notice);
   function timeline(rows) {
     return `<ol class="doc-messages" aria-label="评论与回复">${rows.map((m, i) => {
       const author = m.mine ? "你" : m.author || m.sender_name || "文档成员";
@@ -104,10 +98,12 @@
           <span>${label}</span>${m.at_me ? "<strong>@你</strong>" : ""}</div><p>${body}</p></div></li>`;
     }).join("")}</ol>`;
   }
+  const canReplyTo = (state, thread, draft) => thread && !thread.solved &&
+    (!thread.whole || state.result.can_reply_whole) && state.result.can_reply && !draft.uncertain;
   function dock(state, thread) {
     const [mode, , , placeholder, hint] = modes.find(([id]) => id === state.mode);
     const draft = state.drafts.get(draftKey(state)) || {};
-    const canReply = !!(thread && !thread.solved && (!thread.whole || state.result.can_reply_whole) && state.result.can_reply && !draft.uncertain);
+    const canReply = canReplyTo(state, thread, draft);
     const canDraft = !!(thread && !thread.solved && state.result.can_draft);
     const canAct = mode === "collie" || (mode === "direct" ? canReply : canDraft);
     const waiting = !!draft.waiting;
@@ -138,11 +134,13 @@
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
-    const source = webLink(doc.url), anchor = positionLink(source, t?.block);
+    const source = webLink(doc.url), anchor = positionLink(source, t);
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const status = !doc.can_authorize && state.result.status === "oauth_required" ? "unavailable" : state.result.status;
     const empty = state.linkError || statusText[status] || (!notice && (state.filter === "open" ? "没有未解决的评论" : "没有可读取的评论"));
-    const needsAuth = doc.can_authorize && ["oauth_required", "account_mismatch"].includes(state.result.status);
+    const needsAuth = doc.can_authorize && status !== "account_mismatch" && state.authError !== "account_mismatch" &&
+      (status === "oauth_required" || state.authError === "oauth_required" ||
+        (["ok", "partial"].includes(status) && !(state.result.can_reply && state.result.can_resolve && state.result.can_context)));
     const choose = (kind, id, title, text, active) =>
       `<button type="button" class="doc-choice${press(active)}" aria-pressed="${active}" data-doc-${kind}="${esc(id)}"><b>${esc(title)}</b><span>${esc(text)}</span></button>`;
     const sourceTitle = openLink(source, esc(c.name), "doc-source-title") || esc(c.name);
@@ -162,24 +160,23 @@
           }).join("")}
           ${state.notices.length ? choose("notice", notice?.id || state.notices[0].id, `${state.notices.length} 条通知`, "评论、回复和提及", !!notice) : ""}
         </div>
-        ${state.threads.size ? `<select class="doc-thread-filter" aria-label="筛选评论" data-native data-doc-filter>
-          <option value="all">全部</option><option value="open"${state.filter === "open" ? " selected" : ""}>未解决</option></select>` : ""}
+        <select class="doc-thread-filter" aria-label="筛选评论" data-native data-doc-filter>
+          <option value="all">全部</option><option value="open"${state.filter === "open" ? " selected" : ""}>未解决</option></select>
       </div>` : ""}
       <div class="doc-scroll">
         ${t && state.result.status === "partial" ? '<p class="doc-status" role="status">部分评论暂未加载</p>' : ""}
         ${state.error ? `<p class="doc-status" role="status">${esc(state.error)}</p>` : ""}
+        ${needsAuth ? `<section class="doc-auth">${button("authorize", "连接飞书文档授权", !!state.busy)}</section>` : ""}
         ${t ? `<div class="doc-title"><h2>${esc(t.title || "文档评论")}</h2><span class="pill ${t.solved ? "ok" : "attn"}">${t.solved ? "已解决" : "待处理"}</span>
           ${state.result.can_resolve ? button(t.solved ? "reopen" : "resolve", t.solved ? "重开" : "解决", !!state.busy, "btn ghost small doc-resolve") : ""}</div>
           <section class="doc-quote" aria-label="被批注原文"><div class="doc-quote-meta">${ico("quote")}<b>${t.whole ? "全文评论" : t.quote ? "被批注原文" : "批注原文不可用"}</b>
-            ${anchor ? openLink(anchor, "定位到批注块") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
+            ${anchor ? openLink(anchor, "定位到评论") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
             ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
             ${t.context?.length ? `<div class="doc-excerpts"><b>附近段落</b>${t.context.map((text) => `<p>${esc(text)}</p>`).join("")}</div>`
               : state.result.can_context && t.block ? button("context", "读取附近段落", !!state.busy, "btn small ghost") : ""}
           </section>
           ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
-        : `${needsAuth ? `<section class="doc-auth"><p>${esc(empty)}</p>
-            ${button("authorize", "连接飞书文档授权", !!state.busy)}</section>` :
-            empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
+        : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
           ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
             choose("notice", m.id, [m.sender_name, labels[m.doc_notice?.kind]].filter(Boolean).join(" · ") || "飞书通知",
               summary(m.text) || "查看通知", m.id === notice.id)).join("")}</div>` : ""}
@@ -301,6 +298,7 @@
         }
       } catch (err) {
         draft.error = err.message;
+        if (["oauth_required", "account_mismatch"].includes(err.code)) state.authError = err.code;
         if (withContext && ["permission", "no_context", "missing"].includes(err.code)) draft.commentsOnly = true;
       } finally {
         draft.waiting = false;
@@ -406,8 +404,7 @@
       drafts.set(state.id, state.drafts);
       const preview = card.querySelector('[data-doc-action="review"]');
       const thread = state.threads.get(state.thread);
-      if (preview) preview.disabled = !thread || thread.solved || thread.whole ||
-        !state.result.can_reply || draft.uncertain || !draft.text.trim();
+      if (preview) preview.disabled = !canReplyTo(state, thread, draft) || !draft.text.trim();
     });
     document.addEventListener("change", (event) => {
       const control = event.target;
@@ -447,7 +444,10 @@
       state.busy = true;
       state.error = "";
       try { await act(state, docAction, thread, draft, key); }
-      catch (err) { state.error = err.message; }
+      catch (err) {
+        state.error = err.message;
+        if (["oauth_required", "account_mismatch"].includes(err.code)) state.authError = err.code;
+      }
       finally { state.busy = false; redraw(state); }
     });
 

@@ -150,7 +150,7 @@ test("document discussions render safe links, reply counts and authorization con
   const html = render({ conv, msgs, doc: { url, result: authorized } });
   assert.match(html, /示例文档 &lt;草稿&gt;/);
   assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full"/);
-  assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full#example_block"/);
+  assert.match(html, /href="https:\/\/example.test\/wiki\/file\?view=full&amp;preview_comment_id=thread#example_block"/);
   assert.match(html, /href="http:\/\/example.test\/docx\/reference"[^>]*>&lt;说明&gt;<\/a>/);
   assert.match(html, /请查阅\n/);
   assert.doesNotMatch(html, /href="(?:javascript:|\/\/|https:\/\/example.test\/raw)/);
@@ -353,4 +353,78 @@ test("an account switch observed on inbox refresh clears mounted and cached docu
   await preparing;
   assert.deepEqual(f.calls.slice(-2), [{ removed: id }, { dialog: "cancel" }]);
   assert.doesNotMatch(f.docs.render(f.detail("first")), /Loaded reply|Account draft/);
+});
+
+
+test("whole-comment reply input follows the current action capabilities", () => {
+  const handlers = new Map();
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const document = { addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL });
+  const docs = window.collieInboxDocs;
+  const result = { status: "ok", can_reply: true, can_reply_whole: true,
+    comments: [{ id: "whole", whole: true, replies: [] }] };
+  const conv = { id: "doc:whole", name: "示例文档" };
+  const preview = { disabled: true };
+  const card = { dataset: { docCard: conv.id }, querySelector: () => preview };
+  const input = (value) => handlers.get("input")({ target: { value, matches: () => true, closest: () => card } });
+  docs.bind(async () => {});
+  docs.render({ conv, doc: { result } });
+  input("全文评论回复");
+  assert.equal(preview.disabled, false);
+  input(" ");
+  assert.equal(preview.disabled, true);
+  docs.render({ conv, doc: { result: { ...result, can_reply_whole: false } } });
+  input("全文评论回复");
+  assert.equal(preview.disabled, true);
+});
+
+test("optional authorization is visible when needed and stays separate from account switches", async () => {
+  const handlers = new Map();
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "") }, collieIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.collieInboxDocs, authorize = /data-doc-action="authorize"/;
+  const conv = { id: "doc:optional-auth", name: "示例文档" };
+  const result = { status: "ok", can_reply: true, can_resolve: true, can_context: true,
+    comments: [{ id: "thread", block: "block", replies: [] }] };
+  const detail = { conv, doc: { result, can_authorize: true } };
+  for (const capability of ["can_reply", "can_resolve", "can_context"]) {
+    assert.match(docs.render({ conv, doc: { can_authorize: true, result: { ...result, [capability]: false } } }), authorize);
+  }
+  assert.doesNotMatch(docs.render(detail), authorize);
+  let errorCode = "oauth_required";
+  docs.bind(async () => { throw Object.assign(new Error("操作凭据不可用"), { code: errorCode }); });
+  const button = { dataset: { docAction: "context" }, closest: () => ({ dataset: { docCard: conv.id } }) };
+  const click = () => handlers.get("click")({ target: { closest: () => button } });
+  await click();
+  assert.match(docs.render(detail), authorize);
+  errorCode = "account_mismatch";
+  await click();
+  assert.doesNotMatch(docs.render(detail), authorize);
+  const switched = docs.render({ conv: { ...conv, id: "doc:switched" }, doc: { can_authorize: true, result: { status: "account_mismatch" } } });
+  assert.match(switched, /扫码账号已变更/);
+  assert.doesNotMatch(switched, authorize);
+});
+
+test("comment links replace old preview IDs and locate threads without blocks", async () => {
+  const handlers = new Map();
+  const window = { collieMarkdown: { esc: (text) => String(text ?? "").replaceAll("&", "&amp;") }, collieIcons: { svg: () => "" } };
+  const document = { querySelector: () => null, addEventListener: (type, handler) => handlers.set(type, handler) };
+  loadDocs({ window, document, URL, CSS: { escape: String } });
+  const docs = window.collieInboxDocs;
+  docs.bind(async () => {});
+  for (const route of ["docx", "wiki", "sheets", "base"]) {
+    const conv = { id: "doc:links-" + route, name: "示例文档" };
+    const url = "https://example.test/" + route + "/file?preview_comment_id=old&view=full#old_block";
+    const result = { status: "ok", comments: [{ id: "one", block: "new_block", replies: [] }, { id: "two", replies: [] }] };
+    const detail = { conv, doc: { result, url } };
+    const anchor = (html) => html.match(/href="([^"]+)"[^>]*>定位到评论<\/a>/)[1];
+    const first = anchor(docs.render(detail));
+    const base = "https://example.test/" + route + "/file?preview_comment_id=";
+    assert.equal(first, base + "one&amp;view=full" + (["docx", "wiki"].includes(route) ? "#new_block" : ""));
+    const button = { dataset: { docThread: "two" }, closest: () => ({ dataset: { docCard: conv.id } }) };
+    await handlers.get("click")({ target: { closest: () => button } });
+    assert.equal(anchor(docs.render(detail)), base + "two&amp;view=full");
+  }
 });

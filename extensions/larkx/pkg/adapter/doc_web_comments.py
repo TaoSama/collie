@@ -14,7 +14,7 @@ UPDATE_COMMENT = "comment/update/"
 
 
 class WebDocs:
-    def __init__(self, auth, source, name, request=None, user_agent=""):
+    def __init__(self, auth, source, name, request=None, user_agent="", csrf_for_host=None):
         url = document_url(source.get("url"))
         if url is None:
             raise peer.Error("invalid_document_url" if source.get("url") else "web_unavailable",
@@ -25,7 +25,7 @@ class WebDocs:
             raise peer.Error("unsupported", "此文档类型请在飞书中查看")
         self.kind, self.token = parts
         self.type = OBJECT_TYPES.get(self.kind)
-        self.session = WebSession(auth, url, request, user_agent=user_agent)
+        self.session = WebSession(auth, url, request, user_agent=user_agent, csrf_for_host=csrf_for_host)
         uid = str(getattr(auth, "user_id", "") or "")
         self.identity = {"name": name or "当前扫码账号", "ids": {uid} if uid else set(), "can_context": False}
         self.snapshot = None
@@ -33,7 +33,9 @@ class WebDocs:
     def load(self):
         if self.type is None:
             node = self.session.api("wiki/v2/tree/get_node/", params={"wiki_token": self.token})
-            node = node.get("node", node) if isinstance(node, dict) else {}
+            node = node if isinstance(node, dict) else {}
+            if isinstance(node.get("node"), dict):
+                node = node["node"]
             kind = str(node.get("obj_type") or "")
             self.token = str(node.get("obj_token") or "")
             if kind not in {str(value) for value in OBJECT_TYPES.values()} or not ID.fullmatch(self.token):
@@ -44,7 +46,8 @@ class WebDocs:
         })
         if isinstance(public, dict) and isinstance(public.get("data"), dict):
             public = public["data"]
-        if not isinstance(public, dict) or not isinstance(public.get("comments"), (dict, list)):
+        if not isinstance(public, dict) or "comments" not in public or (
+                public["comments"] is not None and not isinstance(public["comments"], (dict, list))):
             raise peer.Error("web_unavailable", "未收到可识别的文档评论")
         private, status = None, "ok"
         if self.type == DOCX:

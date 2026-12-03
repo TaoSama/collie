@@ -102,7 +102,7 @@ class DocOAuth:
     def bound_scopes(self, account):
         with self.mu:
             saved = self.inbox._read(FILE)
-        if (saved.get("account") != account or saved.get("app_id") != self.app_id or not saved.get("subject")
+        if (saved.get("account") != account or saved.get("app_id") != self.app_id or not saved.get("subject") or not saved.get("access_token")
                 or (saved.get("expires", 0) <= time.time() + 20 and not saved.get("refresh_token"))):
             return set()
         return set((saved.get("scope") or "").split())
@@ -121,6 +121,7 @@ class DocOAuth:
         return saved.get("access_token") or "", subject, set((saved.get("scope") or "").split())
 
     def clear(self):
+        self.inbox.clear_web_session()
         with self.mu:
             self.binding_generation += 1
             self.states.clear()

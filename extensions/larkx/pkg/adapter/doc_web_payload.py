@@ -104,6 +104,10 @@ def _reply(row, rid, ids, users):
             "at_me": at_me, "mine": uid in ids, "at": stamp // 1000 if stamp >= 10**12 else stamp}
 
 
+def _present(fields):
+    return {key: value for key, value in fields.items() if value is not None and value != ""}
+
+
 def threads(public, private, token, identity):
     aliases, names, merged = set(identity["ids"]), {}, {}
     user_table = {**_users(public), **_users(_mapping(private))}
@@ -121,8 +125,8 @@ def threads(public, private, token, identity):
             for rkey, row in _records(item.get("comment_list")):
                 rid = str(row.get("reply_id") or rkey)
                 if ID.fullmatch(rid):
-                    replies[rid] = {**replies.get(rid, {}), **row}
-            merged[cid] = ({**previous, **item}, replies)
+                    replies[rid] = {**replies.get(rid, {}), **_present(row)}
+            merged[cid] = ({**previous, **_present(item)}, replies)
     result = []
     for cid, (item, rows) in merged.items():
         replies = sorted((_reply(row, rid, aliases, names) for rid, row in rows.items()), key=lambda row: row["at"])

@@ -26,6 +26,7 @@ class DocumentInbox:
         self.oauth = doc_oauth.DocOAuth(self, config.get("doc_app_id"), config.get("doc_app_secret"))
         self.drafts = doc_draft.Drafts()
         self.mu = threading.Lock()
+        self._web_session = None
         self.claims = self._read("doc-actions.json")
         self.checkpoints = self._read("doc-checkpoints.json")
 
@@ -51,7 +52,37 @@ class DocumentInbox:
         with self.ext.write_mu:
             self.ext._write_json_locked(os.path.join(self.ext.data, name), data)
 
+    def clear_web_session(self):
+        with self.mu:
+            self._web_session = None
+
+    def _csrf_scope(self, backend, account, client):
+        from requests.cookies import RequestsCookieJar
+
+        with self.mu:
+            if client is not backend.client or account != backend.personal_account():
+                raise peer.Error("account_mismatch", "飞书扫码账号已变更")
+            current = self._web_session
+            if current is None or current[0] != account or current[1] is not client:
+                current = self._web_session = (account, client, {})
+            jars = current[2]
+
+        def csrf_for_host(host):
+            with self.mu:
+                key = account, host
+                if key not in jars:
+                    jars[key] = RequestsCookieJar()
+                return jars[key]
+
+        return csrf_for_host
+
     def reconcile(self, backend, stop):
+        try:
+            self._csrf_scope(backend, backend.personal_account(), backend.client)
+        except peer.Error:
+            # A newer sign-in owns the next reconciliation.
+            return
+
         def receive(event):
             if stop.is_set():
                 return False
@@ -122,7 +153,8 @@ class DocumentInbox:
             if auth is not None and hasattr(backend, "U"):
                 with backend.U.auth._qr_session(auth.region) as session:
                     user_agent = session.headers["User-Agent"]
-            docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent)
+            docs = doc_web_comments.WebDocs(auth, source, getattr(self.ext, "account", ""), user_agent=user_agent,
+                                           csrf_for_host=self._csrf_scope(backend, account, client))
             identity = docs.load()
             fallback = self.oauth.configured and source.get("type") == doc_feed.DOCX
             if action == "list" and fallback:
