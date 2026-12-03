@@ -6,7 +6,7 @@ from doc_web_payload import threads
 from doc_web_session import WebSession, document_url
 import peer
 
-OBJECT_TYPES = {"doc": 2, "sheets": 3, "base": 8, "docx": 22}
+OBJECT_TYPES = {"doc": 2, "docs": 2, "sheets": 3, "base": 8, "mindnotes": 11, "file": 12, "docx": 22}
 WIKI = "wiki"
 DOCX = OBJECT_TYPES["docx"]
 ADD_REPLY = "comment/reply/add/"

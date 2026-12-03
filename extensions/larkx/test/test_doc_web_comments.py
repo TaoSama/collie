@@ -5,7 +5,7 @@ import sys
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from requests.cookies import RequestsCookieJar, create_cookie
 
@@ -164,6 +164,33 @@ class TransportTest(unittest.TestCase):
 
 
 class WebCommentsTest(unittest.TestCase):
+    def test_web_paths_use_resolved_object_type_and_token(self):
+        for path, source_type, obj_type in (("docs", 1, 2), ("mindnotes", 4, 11), ("file", 5, 12)):
+            with self.subTest(path=path):
+                token = f"{path}_sample"
+                source = {"url": f"https://team.feishu.cn/{path}/{token}", "type": source_type}
+                self.assert_web_comments(source, obj_type, token, [])
+                node = {"obj_type": obj_type, "obj_token": token}
+                self.assert_web_comments(SOURCE, obj_type, token, [response({"code": 0, "data": {"node": node}})])
+
+    def assert_web_comments(self, source, obj_type, token, lookup):
+        req = Mock(side_effect=[*lookup, broadcast(row("first"), row("second", "回复"))])
+        docs = WebDocs(legacy(csrf_token="csrf_example"), source, "", req)
+        identity = docs.load()
+        result = docs.list("", None, identity)
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual([item["id"] for item in result["comments"]], ["thread"])
+        replies = result["comments"][0]["replies"]
+        self.assertEqual([(reply["id"], reply["text"]) for reply in replies],
+                         [("first", "示例"), ("second", "回复")])
+        self.assertTrue(identity["can_reply"])
+        self.assertTrue(identity["can_resolve"])
+        self.assertEqual([call.args[0] for call in req.call_args_list], ["GET"] * (1 + len(lookup)))
+        url = urlsplit(req.call_args.args[1])
+        self.assertEqual(url.path, "/space/api/broadcast/get_init_data/")
+        self.assertEqual(parse_qs(url.query),
+                         {"obj_type": [str(obj_type)], "obj_token": [token], "data_type": ["COMMENT"]})
+
     def test_wiki_and_full_reply_merge(self):
         private = thread(row("root", TEXT), row("later", "附加回复"))
         req = Mock(side_effect=[response({"code": 0, "data": DOC}), broadcast(row("root", TEXT)),
