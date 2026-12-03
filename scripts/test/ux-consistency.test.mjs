@@ -137,6 +137,7 @@ test("back and forward restore the scroll snapshot for the destination pane mode
   const ctx = paneContext({ paneModes: [["A", "screen"]] }, {
     current: "B", history, location, navCur: 0, navTrail: new Map(), normHash: (hash) => hash,
     collieShare: { request: () => false }, sharePicker: { sync: noop }, decidedAt: null, inboxLink: () => false,
+    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
     keepFeedbackFile: false, activeInboxLink: false, lastSideRow: "", workbenchInbox: () => false,
     taskDelivery: { reset: noop }, readPlacement: 0, readOpenPending: false, pendingOpen: false,
     document: { body: { classList: { toggle: noop } } }, renderSide: noop, narrow: () => true,

@@ -2,7 +2,15 @@
   "use strict";
   const svg = window.collieIcons.svg;
   let markdown;
-  const chatRoute = () => /^#\/collie(?:\?entry=e\d+)?$/.test(location.hash);
+  const deliveryLink = /^#\/collie\?delivery=/;
+  const chatRoute = () => /^#\/collie(?:\?entry=e\d+)?$/.test(location.hash) || deliveryLink.test(location.hash);
+  function deliveryPath(hash) {
+    const value = hash.slice("#/collie?delivery=".length);
+    if (value.includes("&")) return "";
+    let path;
+    try { path = decodeURIComponent(value); } catch { return ""; }
+    return path.startsWith("tasks/") && !/[\p{Cc}\\]/u.test(path) && !path.split("/").includes("..") ? path : "";
+  }
 
 
   function action() {
@@ -113,8 +121,9 @@
       </section>` : '<p class="task-delivery-artifacts task-delivery-empty">本轮暂无可打开的成果</p>');
     }
 
-    async function open(path, title) {
-      const entry = { path, abort: new AbortController() };
+    async function open(path, title, onClose) {
+      active?.abort.abort();
+      const entry = { path, onClose, abort: new AbortController() };
       active = entry;
       sheet.querySelector(".sheet-note").textContent = title;
       draw();
@@ -122,8 +131,12 @@
       try {
         const result = await api(endpoint(path), { hub: false, signal: entry.abort.signal });
         if (active === entry && sheet.open) draw(result);
-      } catch {
-        if (active === entry && sheet.open) draw({ status: "unknown" });
+      } catch (err) {
+        if (active !== entry || !sheet.open) return;
+        if (onClose) {
+          reset();
+          onClose(err);
+        } else draw({ status: "unknown" });
       }
     }
 
@@ -152,11 +165,12 @@
     sheet.addEventListener("keydown", (e) => { if (e.key === "Escape") e.stopPropagation(); });
     sheet.addEventListener("close", () => {
       if (!active || reading || sheet.open) return;
-      const { path } = active;
+      const { path, onClose } = active;
       reset();
       if (!chatRoute()) return;
       if (panel.hidden) reopenPanel();
       panel.querySelector(`[data-task="${CSS.escape(path)}"] [data-task-delivery]`)?.focus({ preventScroll: true });
+      onClose?.();
     });
 
     contents.addEventListener("click", (e) => {
@@ -239,5 +253,5 @@
       ${body ? `<hr><section class="description" aria-label="说明"><h2>说明</h2>${body}</section>` : ""}</body></html>`;
   }
 
-  window.collieTaskDelivery = { action, create, diffEndpoint, prHTML };
+  window.collieTaskDelivery = { action, create, deliveryLink, deliveryPath, diffEndpoint, prHTML };
 })();

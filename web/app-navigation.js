@@ -26,6 +26,7 @@ collieApp.register(function* (shared) {
     get layerStep() { return layerStep; },
     get goBack() { return goBack; },
     get collieEntryLink() { return collieEntryLink; },
+    get clearDeliveryLink() { return clearDeliveryLink; },
     get route() { return route; },
   };
 
@@ -251,6 +252,48 @@ collieApp.register(function* (shared) {
   });
 
   const collieEntryLink = /^#\/collie\?entry=(e\d+)$/;
+  const { deliveryLink, deliveryPath } = collieTaskDelivery;
+  let deliveryVisit = null;
+  function clearDeliveryLink(keepHash = false) {
+    const visit = deliveryVisit;
+    deliveryVisit = null;
+    if (!keepHash && visit?.hash === location.hash) replaceHash("#/collie");
+  }
+  async function syncDeliveryLink(hash) {
+    if (deliveryVisit?.hash === hash) return;
+    if (deliveryVisit) shared.taskDelivery.reset();
+    deliveryVisit = null;
+    if (!deliveryLink.test(hash) || !shared.taskAuthenticated) return;
+    const visit = deliveryVisit = { hash };
+    const current = () => deliveryVisit === visit && location.hash === hash && shared.taskAuthenticated;
+    const finish = (error) => {
+      if (!current()) return;
+      if (!error && prevHistoryHash() === "#/collie") {
+        history.back();
+        return;
+      }
+      clearDeliveryLink();
+      if (error) {
+        (0, shared.toggleTaskPanel)(true);
+        (0, shared.toast)(error, "attn");
+      }
+    };
+    const path = deliveryPath(hash);
+    const missing = "找不到这项交付。任务可能已归档、已删除或不可见。";
+    let title;
+    try {
+      title = await (path && (0, shared.findDeliveryTitle)(path));
+    } catch {
+      finish("暂时无法读取任务列表，请稍后重试。");
+      return;
+    }
+    if (!current()) return;
+    if (!path) finish("交付链接中的任务路径无效。");
+    else if (!title) finish(missing);
+    else void shared.taskDelivery.open(path, title, (err) => {
+      finish(err ? [403, 404].includes(err.status) ? missing : "暂时无法读取交付，请稍后重试。" : "");
+    });
+  }
   function route() {
     if ((0, shared.$)("#app").hidden) return;
     const prevView = shared.view, prevId = shared.view === "ext" ? shared.extCur : shared.current, prevIdx = navCur;
@@ -268,12 +311,14 @@ collieApp.register(function* (shared) {
     }
     let next = null, id = null;
     const entry = collieEntryLink.exec(h);
+    const delivery = deliveryLink.test(h);
+    void syncDeliveryLink(h);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/h/")) { next = "ext"; id = "h:" + decodeURIComponent(h.slice(4)); }
     else if (h === "#/file" || h.startsWith("#/file?")) { next = "file"; id = h.slice(6); }
-    else if (h === "#/collie" || entry) { next = "collie"; id = entry?.[1] || null; }
+    else if (h === "#/collie" || entry || delivery) { next = "collie"; id = entry?.[1] || null; }
     else if (h === "#/auto") next = "auto";
     else if ((0, shared.inboxLink)(h, { extension: true })) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
@@ -295,7 +340,7 @@ collieApp.register(function* (shared) {
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
-    if (!sharing && next && next !== "file") shared.store.set("last", entry ? "#/collie" : h);
+    if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? "#/collie" : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);
     if (shared.decidedAt && (shared.decidedAt.view !== next || shared.decidedAt.id !== id)) (0, shared.hideDecided)();
     if (next === shared.view && id === (next === "ext" ? shared.extCur : shared.current)) {

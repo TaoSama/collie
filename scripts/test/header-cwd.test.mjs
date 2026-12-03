@@ -45,6 +45,7 @@ function fixture({ routing = false } = {}) {
     addEventListener: window.addEventListener.bind(window),
     history: { state: { collieIdx: 0 } },
     collieShare: { request: () => false },
+    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/ },
     performance: { now: () => now },
     matchMedia(query) {
       assert.equal(query, "(hover: hover)");
