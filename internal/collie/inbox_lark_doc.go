@@ -181,10 +181,11 @@ func larkDocErrorCode(err error) string {
 
 func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ID         string   `json:"id"`
-		Proof      string   `json:"proof"`
-		Excerpts   []string `json:"excerpts"`
-		SourceLink bool     `json:"source_link"`
+		ID         string        `json:"id"`
+		Proof      string        `json:"proof"`
+		Excerpts   []string      `json:"excerpts"`
+		SourceLink bool          `json:"source_link"`
+		Settings   docAISettings `json:"settings"`
 		extproto.LarkDocRequest
 	}
 	if !decode(w, r, &body) {
@@ -215,9 +216,13 @@ func (s *Server) inboxLarkDoc(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch req.Action {
-	case "ai_enable", "ai_disable", "ai_status":
+	case "ai_enable", "ai_disable", "ai_status", "ai_settings":
 		if req.Action != "ai_status" {
-			if err := s.setDocAI(req.Action == "ai_enable", c, r); err != nil {
+			if req.Action != "ai_settings" {
+				on := req.Action == "ai_enable"
+				body.Settings = docAISettings{On: &on}
+			}
+			if err := s.setDocAI(body.Settings, c, r); err != nil {
 				s.writeLarkDocFailure(w, req.Action, err)
 				return
 			}

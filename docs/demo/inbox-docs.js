@@ -131,19 +131,10 @@
   }
 
   const hintForNotice = (state) => state.threads.size ? "选择一条评论开始处理" : "完整评论可在飞书查看";
-  function aiStatus(state) {
-    return (state.detail.doc?.ai?.threads?.[state.thread] || []).map(({ state: status, reason, text, message_id }) => {
-      const [tone, label] = status === "sent" ? ["ok", "AI 已回发"] : status === "uncertain" ? ["attn", "AI 回评待确认"]
-        : ["failed", "expired"].includes(status) ? ["bad", "AI 回评失败"] : ["info", "AI 回评进行中"];
-      const receipt = text && !state.threads.get(state.thread)?.replies?.some((reply) => reply.id === message_id);
-      return `<div class="doc-status"><span class="pill ${tone}">${label}</span>${reason ? ` <span>${esc(reason)}</span>` : ""}
-        ${receipt ? `<details class="doc-context"><summary>查看 AI 答复</summary><p>${esc(text)}</p></details>` : ""}</div>`;
-    }).join("");
-  }
   function render(detail) {
     const state = sync(detail), c = detail.conv, doc = detail.doc || {};
     const t = state.threads.get(state.thread), notice = currentNotice(state), n = notice?.doc_notice;
-    const source = webLink(doc.url), anchor = positionLink(source, t);
+    const source = webLink(doc.url), anchor = positionLink(source, t), ai = window.collieInboxHistory;
     const tabs = [...state.threads.values()].filter((thread) => state.filter === "all" || !thread.solved);
     const status = state.result.status;
     const statusMessage = statusText[status] || (status && status !== "ok" ? statusText.unavailable : "");
@@ -159,10 +150,9 @@
         <button type="button" class="icon-btn conv-back" data-conv-close aria-label="返回会话列表">${ico("chevron-left")}</button>
         <div class="conv-title"><span class="inbox-ava">${window.collieLarkDocIcons.svg(doc.result?.target_type || c.doc_type)}</span><div class="conv-title-meta"><div class="conv-title-name" title="${esc(c.name)}">${sourceTitle}</div>
         <div class="conv-title-sub">飞书 · 文档评论</div></div></div>
-        <div class="conv-head-acts">${doc.ai?.available ? `<div class="conv-ai-pill" title="本人以 ${esc(doc.ai.trigger)} 开头的评论会交给 AI">
-          <span class="conv-ai-lab">${esc(doc.ai.trigger || "/ai")}</span><button type="button" class="switch" role="switch" aria-checked="${!!doc.ai.enabled}" aria-label="自动回评文档评论" data-doc-action="ai-toggle"${disabled(!!state.busy)}></button>
-        </div>` : ""}${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}</div>
+        <div class="conv-head-acts">${ai.docAIHeader(state)}${openLink(source, ico("external-link") + "<span>打开文档</span>", "btn small ghost")}</div>
       </div>
+      <div data-doc-ai-settings>${ai.docAISettings(state)}</div>
       ${state.threads.size ? `<div class="doc-threadbar">
         <div class="doc-threads" role="group" aria-label="评论和通知">
           ${tabs.map((row) => {
@@ -185,7 +175,7 @@
             ${anchor ? openLink(anchor, "定位到评论") : t.whole ? "" : openLink(source, "位置不可用，打开文档") || "<span>位置不可用</span>"}</div>
             ${t.quote ? `<blockquote>${esc(t.quote)}</blockquote>` : ""}
           </section>
-          <div data-doc-ai-status aria-live="polite">${aiStatus(state)}</div>
+          <div data-doc-ai-status aria-live="polite">${ai.docAIStatus(state)}</div>
           ${timeline(t.replies || [])}${t.next ? button("replies", "加载更多回复", !!state.busy, "btn ghost") : ""}`
         : `${empty ? `<p class="doc-status" role="status">${esc(empty)}</p>` : ""}
           ${notice ? `${state.notices.length > 1 ? `<div class="doc-notices" role="group" aria-label="文档通知">${state.notices.map((m) =>
@@ -234,7 +224,7 @@
     const ask = (state, action, params = {}) => state.accountRevision === accountRevision
       ? request("/api/inbox/lark-doc", { body: { id: state.id, action, ...params } })
       : Promise.reject(new Error("飞书账号已切换"));
-    refreshAI = window.collieInboxHistory.refreshDocAI(ask, aiStatus);
+    refreshAI = window.collieInboxHistory.refreshDocAI(ask);
     const readThread = async (state, id) => {
       if (!state.threads.has(id)) mergeComments(state, (await ask(state, "comment", { comment: id })).comments);
       if (!state.threads.has(id)) throw new Error("这条评论暂无法定位");
@@ -300,13 +290,16 @@
       }
     }
 
-    async function act(state, action, thread, draft, key) {
+    async function act(state, action, thread, draft, key, button) {
       const review = (...args) => state.accountRevision === accountRevision && reviewDocument(...args);
       const c = state.detail.conv, comment = thread?.id || "";
       const notice = currentNotice(state)?.doc_notice;
       const title = [c.name, thread?.title].filter(Boolean).join(" · ");
       if (action === "ai-toggle") {
-        state.detail.doc.ai = await ask(state, state.detail.doc.ai.enabled ? "ai_disable" : "ai_enable");
+        const ai = state.detail.doc.ai, field = button.dataset.docSetting || "on";
+        const value = button.dataset.docValue;
+        const next = field === "on" ? !ai.enabled : value === undefined ? !ai[field] : value === "true" ? true : value === "false" ? false : value;
+        state.detail.doc.ai = await ask(state, "ai_settings", { settings: { [field]: next } });
       }
       if (action === "locate") await readThread(state, notice.comment_id);
       if (action === "list") {
@@ -394,6 +387,7 @@
       if (!button) return;
       const state = options(cardOf(button).dataset.docCard);
       const { docMode, docThread, docNotice, docAction } = button.dataset;
+      if (docAction === "ai-panel") { state.settingsOpen = !state.settingsOpen; redraw(state, '[data-doc-action="ai-panel"]'); return; }
       if (docMode) { state.mode = docMode; redraw(state, '[data-doc-mode][aria-pressed="true"]'); return; }
       if (docThread) { await readThread(state, docThread); redraw(state, '[data-doc-thread][aria-pressed="true"]'); return; }
       if (docNotice) { selectNotice(state, docNotice); redraw(state, `${button.closest(".doc-notices") ? ".doc-notices" : ".doc-threads"} [data-doc-notice="${CSS.escape(docNotice)}"]`); return; }
@@ -416,11 +410,11 @@
       state.busy = true;
       button.disabled = true;
       state.error = "";
-      try { await act(state, docAction, thread, draft, key); }
+      try { await act(state, docAction, thread, draft, key, button); }
       catch (err) {
         state.error = err.message;
       }
-      finally { state.busy = false; redraw(state, docAction === "ai-toggle" ? '[data-doc-action="ai-toggle"]' : ""); }
+      finally { state.busy = false; redraw(state, docAction === "ai-toggle" ? '[data-doc-action="ai-toggle"]' + (button.dataset.docSetting ? `[data-doc-setting="${button.dataset.docSetting}"]` : "") : ""); }
     });
 
     return async (detail, target) => {

@@ -310,14 +310,17 @@ class InboxRoutingTest(unittest.TestCase):
                     self.assertEqual((target["type"], target["token"]), (obj_type, "sample"))
                     self.assertEqual(snapshot["comments"][0]["replies"][0]["author_id"], "reader")
                     write = response({"code": 0, "data": {"reply_id": "posted"}})
-                    refresh = [broadcast(row("root"), row("posted"))]
+                    answer = "示例回评\n\n🤖 AI 代答"
+                    refresh = [broadcast(row("root"), row("posted", answer))]
                     if obj_type == 22:
                         refresh.append(response({"code": 0, "data": {}}))
                     with patch("requests.request", side_effect=[*read, write, *refresh]) as req:
                         result = self.inbox.action(self.backend, {"action": "auto_reply", "source": source,
-                            "target": target, "comment": "thread", "ref": "fixture-auto", "text": "示例回评"})
+                            "target": target, "comment": "thread", "ref": "fixture-auto", "text": answer})
                     self.assertEqual(result["reply"]["id"], "posted")
+                    self.assertEqual(result["reply"]["text"], answer)
                     form = req.call_args_list[len(read)].kwargs["data"]
+                    self.assertEqual(form["content"], answer)
                     self.assertEqual((form["token"], form["comment_id"], form["obj_type"]), ("sample", "thread", obj_type))
 
     def test_conflicting_webdocs_author_is_unknown(self):

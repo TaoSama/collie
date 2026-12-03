@@ -12,11 +12,18 @@ import (
 	"github.com/TaoSama/collie/internal/extproto"
 )
 
-const docReplyLimit = 4000
+const (
+	docReplyLimit = 4000
+	docEchoMarker = "🤖 AI 代答"
+)
 
 func (h *extHost) queueDocReply(c InboxConv, o *OutboxItem, route *larkDocReplyRoute, text, footer string) (*OutboxItem, error) {
 	o.DocReply, o.ReplyTo = route, route.Comment
 	o.Ref = "doc-" + o.Trigger
+	// Retain a recognizable marker even with a custom footer or uncertain receipt.
+	if !endsInFooter(footer, docEchoMarker) {
+		footer = strings.TrimSpace(footer + "\n" + docEchoMarker)
+	}
 	o.Footer = footer
 	scanErr := h.checkLarkSend(c, o, true, text, footer)
 	if scanErr != nil {
@@ -97,6 +104,14 @@ func (h *extHost) trySendDoc(r *extRun, c InboxConv, o *OutboxItem) bool {
 	}
 	if !h.docAICurrent(c.ID, route) || h.setting(larkxID).NoWrites {
 		return finish(extproto.DeliveryFailed, "文档评论 AI 已关闭或扫码授权已变更")
+	}
+	allowed, err := h.larkxReplyAllowed(o)
+	if err != nil {
+		log.Printf("larkx: check document reply %s: %v", o.Ref, err)
+		return false
+	}
+	if !allowed {
+		return finish(extproto.DeliveryFailed, "文档评论的处理权限已变更")
 	}
 	if err := h.checkPendingLarkSend(c, o); err != nil {
 		o.Text, o.Footer = "", ""

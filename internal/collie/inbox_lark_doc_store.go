@@ -78,7 +78,7 @@ func (st *extStore) fileLarkDoc(m extproto.Message, src *extproto.LarkDocSource,
 	if c.Name == "" {
 		c.Name = "云文档"
 	}
-	c.On, c.Owner, c.Anyone, c.AllowDangerous = false, false, false, false
+	c.On, c.Owner = false, false
 	tx, err := st.db.Begin()
 	if err != nil {
 		return err

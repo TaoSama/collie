@@ -36,6 +36,7 @@ type InboxConv struct {
 	Doc        *extproto.LarkDocSource `json:"doc_source,omitempty"`
 	DocReadAt  time.Time               `json:"doc_read_at,omitzero"`
 	DocAIEpoch uint64                  `json:"doc_ai_epoch,omitempty"`
+	DocAIAll   bool                    `json:"doc_ai_all,omitempty"`
 	DocAI      *larkDocWatch           `json:"doc_ai,omitempty"`
 	DocAlias   string                  `json:"doc_alias,omitempty"`
 	Pinned     bool                    `json:"pinned,omitempty"`

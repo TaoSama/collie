@@ -3,6 +3,7 @@ package collie
 import (
 	"database/sql"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -11,6 +12,10 @@ import (
 // fileDocSnapshot establishes the baseline or commits new floors and their
 // triggers together. A failed snapshot leaves the previously observed IDs intact.
 func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool) error {
+	return h.fileDocSnapshotWithSettings(c, result, started, hint, baseline, nil)
+}
+
+func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkDocResult, started time.Time, hint string, baseline bool, settings *docAISettings) error {
 	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
 		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
 	}
@@ -42,15 +47,26 @@ func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, st
 		return extproto.Errorf("conflict", "文档评论 AI 设置已变更，请重试")
 	}
 	if baseline && current.DocAI != nil {
-		return nil
+		if settings == nil {
+			return nil
+		}
+		target := current.DocAI.Target
+		if target.Type != result.Target.Type || target.Token != result.Target.Token {
+			return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
+		}
 	}
-	if !baseline && (current.DocAI == nil || !current.DocAI.matches(*c.DocAI)) {
+	if !baseline && (current.DocAIEpoch != c.DocAIEpoch || current.DocAI == nil || !current.DocAI.matches(*c.DocAI)) {
 		return nil
 	}
 	c = *current
 	if baseline {
 		c.DocAI = &larkDocWatch{Target: *result.Target, Since: time.Now()}
-		c.Handler = handlerAgent
+		if settings == nil {
+			c.Handler = handlerAgent
+		} else if err := settings.apply(&c, *current); err != nil {
+			return err
+		}
+		c.DocAIEpoch++
 	}
 	key := c.DocAI.key(c.Doc.Account)
 	if baseline {
@@ -79,10 +95,22 @@ func (h *extHost) fileDocSnapshot(c InboxConv, result extproto.LarkDocResult, st
 		if !added {
 			continue
 		}
-		t, th := sp.prepareTriggerLocked(larkSource, c.threadOf(comment), "you", x.prompt, "", "", reply)
-		t.LarkRequest = &larkRequest{Actor: larkOwner, Doc: &larkDocReplyRoute{Source: *c.Doc, Watch: *c.DocAI, Comment: comment, Reply: reply}}
+		from := strings.TrimSpace(x.reply.Author)
+		if x.owner {
+			from = "you"
+		} else if from == "" || from == "you" {
+			from = "文档成员"
+		}
+		dedicated := c.Handler == handlerAgent
+		target := routerName
+		if dedicated {
+			target = ""
+		}
+		t, th := sp.prepareTriggerLocked(larkSource, c.threadOf(comment), from, x.prompt, "", target, reply)
+		t.LarkRequest = newLarkRequest(c, incomingMsg{Sender: x.reply.AuthorID, Owner: x.owner})
+		t.LarkRequest.Doc = &larkDocReplyRoute{Source: *c.Doc, Watch: *c.DocAI, Comment: comment, Reply: reply}
 		t.LarkText, t.Alias = x.request, x.alias
-		h.prepareConvDeliveryLocked(c, comment, t, true)
+		h.prepareConvDeliveryLocked(c, comment, t, dedicated)
 		// The most recent staged thread also includes earlier floors in this batch.
 		for i := len(tasks) - 1; i >= 0; i-- {
 			if tasks[i].th.ID == th.ID {
@@ -144,23 +172,74 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (s *Server) setDocAI(watch bool, c InboxConv, r *http.Request) error {
+type docAISettings struct {
+	On             *bool   `json:"on,omitempty"`
+	All            *bool   `json:"all,omitempty"`
+	Anyone         *bool   `json:"anyone,omitempty"`
+	AllowDangerous *bool   `json:"allow_dangerous,omitempty"`
+	Handler        *string `json:"handler,omitempty"`
+}
+
+func docAIHandler(c InboxConv) string {
+	if c.DocAI == nil && c.DocAIEpoch == 0 || c.Handler == "" {
+		return handlerAgent
+	}
+	return c.Handler
+}
+
+func (settings docAISettings) apply(c *InboxConv, previous InboxConv) error {
+	c.Handler = docAIHandler(previous)
+	if settings.Handler != nil {
+		if *settings.Handler != handlerAgent && *settings.Handler != handlerCollie {
+			return extproto.Errorf("invalid_params", "文档评论处理方式无效")
+		}
+		c.Handler = *settings.Handler
+	}
+	if settings.All != nil {
+		c.DocAIAll = *settings.All
+	}
+	if settings.Anyone != nil {
+		c.Anyone = *settings.Anyone
+	}
+	if err := c.setLarkAccess(previous, settings.AllowDangerous); err != nil {
+		return extproto.Errorf("invalid_params", "%s", err)
+	}
+	return nil
+}
+
+func (s *Server) setDocAI(settings docAISettings, c InboxConv, r *http.Request) error {
 	if c.Doc == nil {
 		return extproto.Errorf("unsupported", "当前文档无法开启评论 AI")
 	}
-	if !watch {
-		_, _, err := s.ext.store.changeConv(c.ID, func(c *InboxConv) error { c.DocAI = nil; c.DocAIEpoch++; return nil })
-		return err
+	on := c.DocAI != nil
+	if settings.On != nil {
+		on = *settings.On
 	}
-	if c.DocAI != nil {
+	needsBaseline := on && (c.DocAI == nil || !c.Anyone && settings.Anyone != nil && *settings.Anyone ||
+		!c.DocAIAll && settings.All != nil && *settings.All)
+	if needsBaseline {
+		if s.ext.docAIAccount() != c.Doc.Account {
+			return extproto.Errorf("offline", "飞书评论 AI 暂不可用，请检查扩展版本和登录状态")
+		}
+		snapshot, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "snapshot"})
+		if err != nil {
+			return err
+		}
+		return s.ext.fileDocSnapshotWithSettings(c, snapshot, time.Time{}, "", true, &settings)
+	}
+	_, _, err := s.ext.store.changeConv(c.ID, func(current *InboxConv) error {
+		if current.DocAIEpoch != c.DocAIEpoch {
+			return extproto.Errorf("conflict", "文档评论 AI 设置已变更，请重试")
+		}
+		previous := *current
+		if !on {
+			current.DocAI = nil
+		}
+		if err := settings.apply(current, previous); err != nil {
+			return err
+		}
+		current.DocAIEpoch++
 		return nil
-	}
-	if s.ext.docAIAccount() != c.Doc.Account {
-		return extproto.Errorf("offline", "飞书评论 AI 暂不可用，请检查扩展版本和登录状态")
-	}
-	snapshot, err := s.callLarkDoc(r.Context(), c, extproto.LarkDocRequest{Action: "snapshot"})
-	if err != nil {
-		return err
-	}
-	return s.ext.fileDocSnapshot(c, snapshot, time.Time{}, "", true)
+	})
+	return err
 }
