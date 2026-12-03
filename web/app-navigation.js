@@ -268,15 +268,12 @@ collieApp.register(function* (shared) {
     const current = () => deliveryVisit === visit && location.hash === hash && shared.taskAuthenticated;
     const finish = (error) => {
       if (!current()) return;
-      if (!error && prevHistoryHash() === "#/collie") {
-        history.back();
-        return;
-      }
-      clearDeliveryLink();
       if (error) {
         (0, shared.toggleTaskPanel)(true);
         (0, shared.toast)(error, "attn");
       }
+      if (prevHistoryHash() === "#/collie") history.back();
+      else clearDeliveryLink();
     };
     const path = deliveryPath(hash);
     const missing = "找不到这项交付。任务可能已归档、已删除或不可见。";
