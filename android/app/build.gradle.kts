@@ -3,26 +3,70 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// vivo SuperX activation is an explicit, machine-local profile: the vendor package ids never
+// enter the source tree. The real values live in android/vivo-local.properties (git-ignored)
+// and are applied only when the build is invoked with -Pcollie.vivo.local. Ordinary dev/prod,
+// Xiaomi and CI builds keep the official Collie application ids and an empty allow-list, so the
+// SuperX adapter stays dormant. Command-line -Pcollie.vivo.applicationId /
+// -Pcollie.vivo.superxWhitelist override the local file.
+val vivoLocalProfileEnabled = providers.gradleProperty("collie.vivo.local").isPresent
+
+// Machine-local profile values from the git-ignored vivo-local.properties (simple key=value).
+// The file sits at the Gradle root (android/), next to local.properties, so resolve via
+// rootProject: this script belongs to the :app module.
+val vivoLocalValues: Map<String, String> = rootProject.file("vivo-local.properties")
+    .takeIf { it.exists() }
+    ?.readLines()
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() && !it.startsWith("#") }
+    ?.mapNotNull { line ->
+        val separator = line.indexOf('=')
+        if (separator <= 0) {
+            null
+        } else {
+            line.substring(0, separator).trim() to line.substring(separator + 1).trim()
+        }
+    }
+    ?.toMap()
+    .orEmpty()
+
+fun vivoLocalConfig(key: String): String? {
+    val commandLineValue = providers.gradleProperty(key).orNull
+    if (!commandLineValue.isNullOrBlank()) return commandLineValue
+    if (vivoLocalProfileEnabled) {
+        return vivoLocalValues[key]?.takeIf { it.isNotBlank() }
+    }
+    return null
+}
+
+val vivoSuperxApplicationId: String? = vivoLocalConfig("collie.vivo.applicationId")
+val vivoSuperxAllowedPackages: String =
+    vivoLocalConfig("collie.vivo.superxWhitelist")?.trim().orEmpty()
+
 android {
     namespace = "io.github.taosama.collie"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "io.github.taosama.collie"
+        applicationId = vivoSuperxApplicationId ?: "io.github.taosama.collie"
         minSdk = 36
         targetSdk = 36
         versionCode = providers.environmentVariable("ANDROID_VERSION_CODE").orNull?.toInt() ?: 1
         versionName = providers.environmentVariable("ANDROID_VERSION_NAME").getOrElse("0.1.0")
         resValue("string", "app_name", "Collie")
+        // Build-injected SuperX package allow-list (comma-separated); empty for stock builds.
+        resValue("string", "vivo_superx_allowed_packages", vivoSuperxAllowedPackages)
     }
 
     flavorDimensions += "environment"
     productFlavors {
         create("dev") {
             dimension = "environment"
-            applicationIdSuffix = ".dev"
+            // A whitelisted override must stay exact: the .dev suffix would leave the whitelist.
+            if (vivoSuperxApplicationId == null) applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
-            resValue("string", "app_name", "Collie Dev")
+            // The overridden identity is a real device build, not the .dev test package.
+            resValue("string", "app_name", if (vivoSuperxApplicationId == null) "Collie Dev" else "Collie")
         }
         create("prod") {
             dimension = "environment"

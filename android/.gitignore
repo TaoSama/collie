@@ -2,6 +2,7 @@
 .kotlin/
 **/build/
 local.properties
+vivo-local.properties
 captures/
 *.jks
 *.keystore

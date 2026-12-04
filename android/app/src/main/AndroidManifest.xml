@@ -48,5 +48,8 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <receiver android:name=".notification.DismissedNotificationReceiver" android:exported="false" />
+        <receiver
+            android:name=".notification.vivo.SuperXDecisionReceiver"
+            android:exported="false" />
     </application>
 </manifest>

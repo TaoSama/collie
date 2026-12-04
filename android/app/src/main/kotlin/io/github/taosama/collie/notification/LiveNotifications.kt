@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.util.Log
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import io.github.taosama.collie.ui.Routes
 import java.time.Duration
 import java.time.Instant
@@ -59,6 +60,7 @@ class LiveNotifications(context: Context) {
     private val preferences = NotificationPreferences(app)
     private val lastPublished = mutableMapOf<String, Publication>()
     private val freshnessWork = NotificationFreshnessWork(app)
+    private val superxIsland = VivoSuperXNotifier(app)
 
     val settings = preferences.settings
 
@@ -115,16 +117,39 @@ class LiveNotifications(context: Context) {
         }
         for (tag in (active + lastPublished.keys) - desired.keys) {
             manager.cancel(tag, NOTICE_ID)
+            superxIsland.cancel(tag)
             lastPublished.remove(tag)
         }
         for ((tag, publication) in desired) {
             val previous = lastPublished[tag]
-            if (tag in active && previous != null && publication.matchesRecentlyPublished(previous)) continue
+            if (previous != null && publication.matchesRecentlyPublished(previous) &&
+                (tag in active || superxIsland.isMirroring(tag))
+            ) {
+                continue
+            }
             val timeout = publication.expiry?.let { Duration.between(Instant.now(), it).toMillis() }
             if (timeout != null && timeout <= 0) continue
+            // On vivo OriginOS 6 with a whitelisted applicationId the primary live card is
+            // mirrored to the SuperX island and the ordinary live notification is withdrawn to
+            // avoid a duplicate. The adapter returns false on any unsupported device/state and
+            // the standard notification path below runs unchanged.
+            if (publication.live && !publication.stale &&
+                superxIsland.publishLive(tag, publication.notice, scope)
+            ) {
+                manager.cancel(tag, NOTICE_ID)
+                lastPublished[tag] = publication
+                continue
+            }
             if (publish(tag, buildNotification(publication, scope, timeout))) {
                 lastPublished[tag] = publication
             }
+        }
+        // The SuperX carrier is posted under its own tag/id and is invisible to activeTags().
+        // Withdraw the island whenever this render no longer mirrors a fresh primary card: the
+        // primary turned stale (the ordinary "待同步" card takes over), the plan emptied, or a
+        // card survived process death and the fresh snapshot no longer has a primary.
+        if (desired.none { (_, publication) -> publication.live && !publication.stale }) {
+            superxIsland.clear()
         }
         freshnessWork.schedule(scope, plan.nextChangeAt, now)
         return plan.nextChangeAt
@@ -135,6 +160,7 @@ class LiveNotifications(context: Context) {
         for (tag in activeTags() + lastPublished.keys) manager.cancel(tag, NOTICE_ID)
         lastPublished.clear()
         freshnessWork.clear()
+        superxIsland.clear()
     }
 
     @Synchronized

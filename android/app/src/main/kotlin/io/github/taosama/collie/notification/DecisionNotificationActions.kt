@@ -43,14 +43,22 @@ internal fun addDecisionNotificationActions(
     scope: String,
     decision: PendingDecision,
 ) {
-    if (Routes.decision(decision.id) == null) return
-    if (decision.canAcknowledge) {
-        builder.addAction(decisionAction(context, scope, DecisionAction(decision.id)))
-    } else {
-        decision.nativeChoices.forEach {
-            builder.addAction(decisionAction(context, scope, DecisionAction(decision.id, it)))
-        }
+    decision.notificationActions().forEach { action ->
+        builder.addAction(decisionAction(context, scope, action))
     }
+}
+
+/**
+ * The decision actions a notification should offer for [this] pending decision.
+ * A check-only decision yields one acknowledge action; a choice decision yields one action per
+ * native option (1..3 validated by [nativeChoices]). A malformed decision id yields no actions
+ * so no dead deep link is ever attached. The ordinary notification builder and the vivo
+ * SuperX mirror both derive their buttons from this single policy.
+ */
+internal fun PendingDecision.notificationActions(): List<DecisionAction> = when {
+    Routes.decision(id) == null -> emptyList()
+    canAcknowledge -> listOf(DecisionAction(id))
+    else -> nativeChoices.map { choice -> DecisionAction(id, choice) }
 }
 
 private fun decisionAction(context: Context, scope: String, action: DecisionAction): Notification.Action {

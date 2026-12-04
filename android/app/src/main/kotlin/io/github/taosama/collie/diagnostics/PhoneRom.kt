@@ -16,6 +16,8 @@ private const val MANUFACTURER = "ro.product.manufacturer"
 private const val ORIGIN_OS_VERSION = "ro.build.version.originos"
 private const val VIVO_OS_NAME = "ro.vivo.os.name"
 private const val VIVO_OS_DISPLAY = "ro.vivo.os.build.display.id"
+// Numeric OriginOS generation: OriginOS 6 reports "16" (the SuperX button template needs >= 16).
+internal const val VIVO_OS_VERSION = "ro.vivo.os.version"
 private const val MAGIC_OS_VERSION = "ro.build.version.magicos"
 private const val MAGIC_VERSION = "ro.build.version.magic"
 private const val MAGIC_UI_VERSION = "ro.build.version.magicui"
@@ -23,8 +25,8 @@ private const val EMUI_VERSION = "ro.build.version.emui"
 
 private val romProperties = setOf(
     HYPER_OS_VERSION, MIUI_VERSION, COLOR_OS_VERSION, OPLUS_VERSION, MANUFACTURER,
-    ORIGIN_OS_VERSION, VIVO_OS_NAME, VIVO_OS_DISPLAY, MAGIC_OS_VERSION, MAGIC_VERSION,
-    MAGIC_UI_VERSION, EMUI_VERSION,
+    ORIGIN_OS_VERSION, VIVO_OS_NAME, VIVO_OS_DISPLAY, VIVO_OS_VERSION,
+    MAGIC_OS_VERSION, MAGIC_VERSION, MAGIC_UI_VERSION, EMUI_VERSION,
 )
 private val propertyLine = Regex("""^\[([^]]+)]\s*:\s*\[(.*)]$""")
 private val romsByFingerprint = mutableMapOf<String, PhoneRom>()
@@ -49,7 +51,7 @@ internal fun identifyRom(properties: Map<String, String>): PhoneRom {
     }
 }
 
-private fun readRomProperties(): Map<String, String> = try {
+internal fun readRomProperties(): Map<String, String> = try {
     val process = ProcessBuilder("/system/bin/getprop").redirectErrorStream(true).start()
     try {
         val properties = process.inputStream.bufferedReader().useLines { lines ->

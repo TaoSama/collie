@@ -46,6 +46,23 @@ class DecisionNotificationActionsTest {
         assertTrue(PendingDecision("e12").nativeChoices.isEmpty())
     }
 
+    @Test fun notificationActionsShareTheOrdinaryButtonPolicy() {
+        // Check-only decision -> a single acknowledge action bound to the same id.
+        val ack = PendingDecision("e12", check = true)
+        assertEquals(listOf(DecisionAction("e12")), ack.notificationActions())
+
+        // Choice decision -> one action per native option, in order.
+        val choices = listOf("同意", "稍后", "拒绝")
+        val options = PendingDecision("e13", options = choices)
+        assertEquals(choices.map { DecisionAction("e13", it) }, options.notificationActions())
+
+        // Malformed route id, over-long/duplicate option lists and bare decisions yield no actions.
+        assertTrue(PendingDecision("bad-id", check = true).notificationActions().isEmpty())
+        assertTrue(PendingDecision("e14", options = choices + "第四个").notificationActions().isEmpty())
+        assertTrue(PendingDecision("e14", options = listOf("批准", "批准")).notificationActions().isEmpty())
+        assertTrue(PendingDecision("e15").notificationActions().isEmpty())
+    }
+
     @Test fun failuresOpenTheWebAndConfirmedOrInFlightWritesDoNot() {
         assertFalse(DecisionResult.ACKNOWLEDGED.shouldOpenWeb)
         assertFalse(DecisionResult.CHOSEN.shouldOpenWeb)

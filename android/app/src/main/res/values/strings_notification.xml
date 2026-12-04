@@ -5,6 +5,8 @@
     <string name="notification_live_description">自动展示待你确认、会话确认和正在运行的任务</string>
     <string name="notification_reminder_channel">Collie 待确认提醒</string>
     <string name="notification_reminder_description">需要查看或确认的独立通知</string>
+    <string name="notification_superx_channel">Collie 原子岛</string>
+    <string name="notification_superx_description">在 vivo 原子岛/超级岛展示 Collie 的待决策事项与运行状态</string>
     <string name="notification_short_attention">%1$d待确认</string>
     <string name="notification_short_many_attention">99+待确认</string>
     <string name="notification_short_session">会话确认</string>
