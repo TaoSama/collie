@@ -109,7 +109,7 @@ collieApp.register(function* (shared) {
     }
     if (html === runSig && !o.focus && !o.bottom) return;
     const atBottom = runBody.scrollHeight - runBody.scrollTop - runBody.clientHeight <= shared.AT_BOTTOM_PX;
-    if (html !== runSig) runBox.innerHTML = runSig = html;
+    if (html !== runSig) window.collieRichText.replaceThread(runBox, runSig = html);
     (0, shared.$)("#run-title").textContent = (t.root.stub ? (0, shared.plainLine)(t.root.text) : (0, shared.clientPinSummary)(t.root)) || runWho(t.root);
     const hit = o.focus && runBox.querySelector(`.msg[data-id="${CSS.escape(o.focus)}"]`);
     if (hit) {

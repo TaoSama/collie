@@ -7,7 +7,7 @@ import vm from "node:vm";
 import { appStyles } from "./app-assets.mjs";
 
 const read = (path) => readFileSync(new URL("../../" + path, import.meta.url), "utf8");
-const context = vm.createContext({ window: {} });
+const context = vm.createContext({ window: {}, URL });
 for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js"]) {
   vm.runInContext(read("web/" + file), context);
 }
@@ -58,8 +58,11 @@ test("renders a callout only once after collecting continuation lines", () => {
   let renders = 0;
   rich.callout = (...args) => { renders++; return render(...args); };
   try {
-    const html = md("> [!TIP] First line\n> Second line", { rich: true });
-    assert.match(html, /First line<br>Second line/);
+    const html = md(["> [!TIP] *Before shipping*", "> - First line", "> + [x] Ready", ">",
+      "> | Check | Count |", "> | --- | --- |", "> | Linux | 12 |"].join("\n"), { rich: true });
+    assert.match(html, /<span><em>Before shipping<\/em><\/span><\/strong>/);
+    assert.match(html, /<li>First line<\/li>.*checkbox" disabled checked/);
+    assert.match(html, /<table>.*Linux.*text-align:right">12<\/td>/);
     assert.equal(renders, 1);
   } finally {
     rich.callout = render;
@@ -111,6 +114,50 @@ test("details render a native disclosure and keep normal Markdown in its body", 
   assert.match(html, /<pre><code data-lang="go">/);
   assert.equal(html.match(/<\/details>/g).length, 2);
   assert.doesNotMatch(md(source), /<details/);
+});
+
+test("details accept empty or styled summaries and inline bodies", () => {
+  const html = md([
+    "<details>", "", "<summary>*Diagonal* ==focus==</summary>", "First body", "</details>",
+    "<details open><summary>Inline</summary>Next body</details>",
+    "<details>", "<summary>Next line</summary>Same line body</details>",
+    "<details>", "", "- Default summary body", "</details>",
+  ].join("\n"), { rich: true });
+  assert.match(html, /<em>Diagonal<\/em> <mark class="rich-mark">focus<\/mark>/);
+  assert.match(html, /rich-details" open>.*<span>Inline<\/span>.*<p>Next body<\/p>/);
+  assert.match(html, /<span>Next line<\/span>.*<p>Same line body<\/p>/);
+  assert.match(html, /<span>详情<\/span>.*<li>Default summary body<\/li>/);
+  assert.equal(html.match(/<\/details>/g).length, 4);
+});
+
+test("links format labels while preserving URL punctuation", () => {
+  const text = "[*斜体* ==重点== ~~旧值~~](https://example.test/one_two?a=Code==)";
+  const html = md(text, { rich: true });
+  assert.match(html, /href="https:\/\/example.test\/one_two\?a=Code=="/);
+  assert.match(html, /<em>斜体<\/em> <mark class="rich-mark">重点<\/mark> <del>旧值<\/del><\/a>/);
+});
+
+test("formats safe line breaks and deletion in cells and indents nested tasks", () => {
+  const text = [
+    "~~previous~~<br />Next <br onclick=bad>", "",
+    "| A | B |", "| --- | --- |", "| ~~old~~ | a<BR>b |", "",
+    "+ [ ] Parent", "  - [x] Child", "    * [ ] Grandchild",
+  ].join("\n");
+  const html = md(text, { rich: true });
+  assert.match(html, /<p><del>previous<\/del><br>Next &lt;br onclick=bad&gt;<\/p>/);
+  assert.match(html, /<td><del>old<\/del><\/td><td>a<br>b<\/td>/);
+  assert.match(html, /class="rich-task" style="--task-depth:1".*Child/);
+  assert.match(html, /class="rich-task" style="--task-depth:2".*Grandchild/);
+  assert.match(md("`~~code~~<br>` \\~~literal~~ \\<br>", { rich: true }),
+    /<code[^>]*>~~code~~&lt;br&gt;<\/code> ~~literal~~ &lt;br&gt;/);
+});
+
+test("rich fences accept case, language prefix and HTML aliases", () => {
+  for (const info of ["LANGUAGE-HTML-CARD Review", "html Preview Review", "language-Html Card Review"]) {
+    assert.match(md("```" + info + "\n<p>Card</p>\n```", { rich: true }), /data-rich-card="html"[^]*<figcaption>Review/);
+  }
+  assert.match(md("```language-MERMAID\ngraph TD; A-->B\n```", { rich: true }), /data-rich-card="mermaid"/);
+  assert.match(md("```LANGUAGE-Go\npackage main\n```"), /data-lang="go"/);
 });
 
 test("details escape HTML and ignore malformed structures and code", () => {
@@ -299,6 +346,17 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     document.documentElement.dataset.theme = "dark";
   }));
   assert.notEqual(await html.locator("body").evaluate((el) => getComputedStyle(el).color), light);
+  // The disclosure must survive redraws on its own, including changes to message controls.
+  const isolatedDetails = await page.evaluate(() => {
+    const thread = document.querySelector("#thread");
+    const message = `<div class="say"><article class="msg assistant" data-id="standalone"><details class="rich-details"><summary>Details</summary>Body</details>`;
+    const render = (controls) => window.collieRichText.replaceThread(thread, message + controls + "</article></div>");
+    render("");
+    thread.querySelector("details").open = true;
+    render("<button>1 reply</button>");
+    return thread.querySelector("details").open;
+  });
+  assert.equal(isolatedDetails, true);
   assert.deepEqual(external, []);
   assert.deepEqual(errors, []);
   assert.equal(requests.filter((path) => path === "/vendor/mermaid/mermaid.tiny.js").length, 1);

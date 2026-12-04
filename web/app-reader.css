@@ -48,6 +48,7 @@ body.dragging .app { transition: none; }
 .fv-back { display: none; }
 #fv-path { margin: 0; padding: 0 20px 10px; font: var(--fs-tiny)/calc(var(--lh-code) - 0.05) var(--mono); overflow-wrap: anywhere; border-bottom: var(--bw) solid var(--line); }
 .fv-body { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 24px; scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; }
+.fv-body [data-located-line] { background: color-mix(in srgb, var(--info) 15%, transparent); }
 .fv-body.is-code { padding: 0; background: var(--code-bg); }
 .fv-md { max-width: none; background: none; padding: 0; }
 .fv-pre { margin: 14px 0 0; font: calc(var(--fs-small) + 0.5px)/calc(var(--lh-code) + 0.05) var(--mono); tab-size: 4; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--code-fg); }

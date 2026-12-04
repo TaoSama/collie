@@ -101,13 +101,13 @@ func TestReplyLengthWarningIsForPlainUpdates(t *testing.T) {
 	sp := newRouterTestSuper(t, newFakeHerdr(t))
 	sp.st.Settings.ReplyChars = 5
 	long := "one two three four five six seven"
-	if _, warn := sp.reply("", long, "", nil, false, nil, nil, ""); !strings.Contains(warn, "reply is 7 characters") {
+	if _, warn := sp.reply("", long, "", nil, false, nil, nil, "", ""); !strings.Contains(warn, "reply is 7 characters") {
 		t.Fatalf("plain update: warning = %q", warn)
 	}
-	if _, warn := sp.reply("", long, "", []string{"Ship it", "Hold"}, false, nil, nil, ""); warn != "" {
+	if _, warn := sp.reply("", long, "", []string{"Ship it", "Hold"}, false, nil, nil, "", ""); warn != "" {
 		t.Fatalf("decision message: warning = %q", warn)
 	}
-	if _, warn := sp.reply("", long, "", nil, false, nil, []replyFile{{}}, ""); warn != "" {
+	if _, warn := sp.reply("", long, "", nil, false, nil, []replyFile{{}}, "", ""); warn != "" {
 		t.Fatalf("reply with a report attached: warning = %q", warn)
 	}
 }

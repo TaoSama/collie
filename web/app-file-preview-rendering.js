@@ -258,7 +258,36 @@ collieApp.register(function* (shared) {
       if (seq === fileSeq) body.innerHTML = `<p class="fv-note">${(0, shared.esc)(err.message)}</p>`;
     }
   }
-  async function openFile(path, fromHistory = false, { machine, fallback = false, origin, relative = false, inPane = false, scrollTop = 0, imageURL = "", alt = "" } = {}) {
+  function locateFileLine(body, line) {
+    const mapped = body.querySelector(".fv-ln")?.children[line - 1] ||
+      [...body.querySelectorAll("[data-source-line]")].find((el) => +(el.dataset.sourceEnd || el.dataset.sourceLine) >= line);
+    let top;
+    if (mapped) {
+      mapped.setAttribute("data-located-line", "");
+      top = mapped.getBoundingClientRect().top;
+    } else {
+      // Plain text and larger previews have no gutter. Use the rendered text
+      // position so wrapped lines still land where the file displays them.
+      const pre = body.querySelector(".fv-pre");
+      if (!pre) return;
+      const nodes = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+      for (let node; (node = nodes.nextNode()) && top === undefined;) {
+        const text = node.textContent;
+        let start = 0;
+        while (line > 1 && start >= 0) {
+          start = text.indexOf("\n", start);
+          if (start >= 0) { start++; line--; }
+        }
+        if (line !== 1 || start < 0 || start === text.length) continue;
+        const range = document.createRange();
+        range.setStart(node, start);
+        range.setEnd(node, start + 1);
+        top = range.getBoundingClientRect().top;
+      }
+    }
+    if (top !== undefined) body.scrollTop += top - body.getBoundingClientRect().top - body.clientHeight / 3;
+  }
+  async function openFile(path, fromHistory = false, { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0 } = {}) {
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
@@ -276,7 +305,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#fv-name").textContent = alt || baseFileName(path);
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt });
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line });
     if (imageURL) {
       syncFileBar("fv", {});
       (0, shared.showFileImage)(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
@@ -285,7 +314,7 @@ collieApp.register(function* (shared) {
     const tries = fallback ? (0, shared.fileTries)(initMachine) : sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0 });
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
@@ -305,7 +334,7 @@ collieApp.register(function* (shared) {
       body.innerHTML = '<p class="fv-note">HTML 文件超过 5 MB，无法预览。</p>';
       return;
     }
-    if (isHTML) {
+    if (isHTML && !line) {
       const cur = fvCur, { text, version } = await (0, shared.readQuoteFile)(f);
       if (seq !== fileSeq) return;
       (0, shared.initQuoteFile)(cur, f, body, text, version, "fv");
@@ -320,7 +349,7 @@ collieApp.register(function* (shared) {
       (0, shared.showFileImage)(fileUrl, baseFileName(path), (0, shared.imgMime)(path) === "image/svg+xml");
       return;
     }
-    if (f.kind !== "text") {
+    if (f.kind !== "text" && !(line && f.kind === "html")) {
       syncFileBar("fv", { downloadable: canDl });
       body.innerHTML = `<p class="fv-note">这个文件不是文本${f.size > 20 << 20 ? "，也太大了" : ""}，没法在这里预览${canDl ? "（可点右上角下载原件）" : ""}。</p>`;
       return;
@@ -340,7 +369,8 @@ collieApp.register(function* (shared) {
       syncFileBar("fv", { langLabel: lang ? lang.label : "", copyable: true, copyTitle: "复制全文", downloadable: canDl, wideHref: wHref });
     }
     (0, shared.bindQuoteRoot)(cur, "fv");
-    body.scrollTop = scrollTop;
+    body.scrollTop = scrollTop ?? 0;
     body.scrollLeft = 0;
+    if (line && scrollTop === undefined) locateFileLine(body, line);
   }
 });

@@ -24,9 +24,12 @@ collieApp.register(function* (shared) {
   const isOpenTask = (f) => /^tasks\/[^/]+\.md$/.test(f.name); // tasks/done/ holds finished ones
   // A task names the workers on it (a name can be reused: the newest one).
   function taskWorkers(text) {
+    const names = new Set(text?.match(/[\w-]+/g));
     const latest = new Map();
-    for (const w of shared.sup.workers) if (!latest.has(w.name) || new Date(w.created_at) > new Date(latest.get(w.name).created_at)) latest.set(w.name, w);
-    return [...latest.values()].filter((w) => new RegExp(`(^|[^\\w-])${(0, shared.reEsc)(w.name)}(?![\\w-])`).test(text));
+    for (const w of shared.sup.workers) {
+      if (names.has(w.name) && (!latest.has(w.name) || new Date(w.created_at) > new Date(latest.get(w.name).created_at))) latest.set(w.name, w);
+    }
+    return [...latest.values()];
   }
   // A worker's session: live, or the one it ended with.
   function workerHref(w, pane = !w.ended && (0, shared.paneOf)(w.name)) {

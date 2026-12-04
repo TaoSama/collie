@@ -22,6 +22,7 @@ type Entry struct {
 	Check         bool           `json:"check,omitempty"`
 	InboxReminder *inboxReminder `json:"inbox_reminder,omitempty"`
 	Machine       string         `json:"machine,omitempty"` // originating node for file links
+	Cwd           string         `json:"cwd,omitempty"`     // working directory on the originating machine
 	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
 	Ask       *DialogAsk       `json:"ask,omitempty"`

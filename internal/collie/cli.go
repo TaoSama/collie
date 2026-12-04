@@ -255,6 +255,12 @@ func cliReply(args []string) error {
 	if err != nil {
 		return err
 	}
+	if body["to"] == nil && isReplyFileThread(body["thread"].(string)) {
+		// A reply remains deliverable if its original working directory was removed.
+		if cwd, err := os.Getwd(); err == nil {
+			body["cwd"] = cwd
+		}
+	}
 	if files, ok := body["files"].([]map[string]string); ok {
 		if err := uploadReplyFiles(files); err != nil {
 			return err

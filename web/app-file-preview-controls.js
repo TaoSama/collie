@@ -27,6 +27,18 @@ collieApp.register(function* (shared) {
       });
       return;
     }
+    const tableCopy = e.target.closest(".md-table-copy");
+    if (tableCopy) {
+      const region = tableCopy.closest(".rich-table");
+      const markdown = tableCopy.dataset.tableFormat === "MD";
+      const text = markdown ? region.dataset.tableSource : [...region.querySelector("table").rows].map((row) =>
+        [...row.cells].map((cell) => {
+          const text = cell.innerText.trim();
+          return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+        }).join("\t")).join("\n");
+      (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? "已复制表格" : "复制失败", ok ? "" : "attn"));
+      return;
+    }
     const t = e.target.closest(".thumb[data-img]");
     if (t) {
       e.preventDefault();
@@ -52,6 +64,14 @@ collieApp.register(function* (shared) {
     const a = e.target.closest("a.fpath");
     if (a) {
       e.preventDefault();
+      const line = Number(a.dataset.fileLine) || 0;
+      const origin = a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined;
+      if (a.dataset.chatFile) {
+        const { fileCwd, fileOrigin = "" } = a.closest(".msg").dataset;
+        const path = (0, shared.relativeFilePath)(fileCwd + "/", a.dataset.chatFile);
+        (0, shared.openFile)(path, false, { machine: fileOrigin, origin, line });
+        return;
+      }
       if (a.dataset.relativeFile) {
         const wide = !!a.closest("#rv-body"), source = wide ? shared.rvCur : shared.fvCur;
         if (!source) return;
@@ -76,7 +96,7 @@ collieApp.register(function* (shared) {
         location.hash = (0, shared.wideFileHash)(path, machine ?? shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null, machine !== undefined, fallback);
         return;
       }
-      (0, shared.openFile)(path, false, { machine, fallback, origin: a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined });
+      (0, shared.openFile)(path, false, { machine, fallback, origin, line });
       return;
     }
     const wideImg = e.target.closest(".rv-img img[data-wide-img]");
@@ -107,13 +127,13 @@ collieApp.register(function* (shared) {
   const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line } = {}) {
     clearTimeout(paneTimer);
     const previous = (0, shared.$)("#app").classList.contains("has-file") && history.state?.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, start };
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else (0, shared.layerStep)({ file: fileEntry });
@@ -177,7 +197,7 @@ collieApp.register(function* (shared) {
     if (!f) { if (open && shared.navCur < fileIdx) closeFilePane(); return; }
     const stepped = shared.navCur !== fileIdx && (f.scrollTop != null || shared.fileHistory.has(shared.navCur));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
-        fileEntry.fallback !== f.fallback || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
+        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
       fileIdx = shared.navCur;
       if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
       else if (f.deliveryTask) (0, shared.openDeliveryPR)(f.deliveryTask, null, true);
