@@ -24,13 +24,14 @@
 .md-table tbody tr:last-child td { border-bottom: 0; }
 .md-table code[data-chip] { white-space: nowrap; }
 .session-markdown .md-table {
+  --table-sticky-bg: var(--bg);
   margin: .6em 0 .75em;
   border: var(--bw) solid var(--line);
   border-radius: calc(8px * var(--round));
   background: var(--bg);
 }
 .session-markdown .md-table :is(th, td) { padding: 6px 12px; }
-.session-markdown .md-table th { background: var(--bg-2); border-bottom-color: var(--line); }
+.session-markdown .md-table th { --table-sticky-bg: var(--bg-2); background: var(--table-sticky-bg); border-bottom-color: var(--line); }
 .session-markdown .md-table .md-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 /* Table actions stay compact and the scrolling region keeps keyboard focus. */
@@ -54,8 +55,9 @@
   .md-table-wide table { border-collapse: separate; border-spacing: 0; }
   .md-table-wide :is(th, td):first-child {
     position: sticky; inset-inline-start: 0; z-index: 1; padding-inline-end: 8px;
-    background: var(--bg); border-inline-end: var(--bw) solid var(--line);
+    background: var(--table-sticky-bg, var(--bg)); border-inline-end: var(--bw) solid var(--line);
   }
+  .md-table-wide :is(th, td):nth-child(2) { padding-inline-start: 10px; }
   .md-table-wide[data-scrollable] + .md-table-scroll-hint {
     display: block; margin-block-start: 4px; color: var(--t-meta); font-size: var(--fs-meta);
   }

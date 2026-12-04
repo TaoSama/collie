@@ -68,7 +68,7 @@ collieApp.register(function* (shared) {
       const origin = a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined;
       if (a.dataset.chatFile) {
         const { fileCwd, fileOrigin = "" } = a.closest(".msg").dataset;
-        const path = (0, shared.relativeFilePath)(fileCwd + "/", a.dataset.chatFile);
+        const path = (0, shared.relativeFilePath)(fileCwd === "/" ? "/" : fileCwd + "/", a.dataset.chatFile);
         (0, shared.openFile)(path, false, { machine: fileOrigin, origin, line });
         return;
       }

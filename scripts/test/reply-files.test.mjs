@@ -133,7 +133,7 @@ test("Markdown image links only use their own machine-scoped target", () => {
   assert.equal(html, '<span class="thumbs">/reports/bare.png</span>');
 });
 
-function codeCopyFixture() {
+function codeCopyFixture(overrides = {}) {
   const listeners = new Map(), timers = new Map();
   const copiedText = [], toasts = [], attributes = new Set();
   const source = "first\n  <&>\n";
@@ -151,6 +151,7 @@ function codeCopyFixture() {
     dragGrip() {},
     async copyText(text) { copiedText.push(text); return ok; },
     toast: (...args) => toasts.push(args),
+    ...overrides,
   };
   const context = vm.createContext({
     collieApp: { register(fn) {
@@ -166,12 +167,20 @@ function codeCopyFixture() {
   });
   vm.runInContext(readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"), context);
 
+  async function dispatch(match, element) {
+    let prevented = false;
+    listeners.get("click")({
+      target: { closest: (selector) => selector === match ? element : null },
+      preventDefault() { prevented = true; },
+    });
+    await Promise.resolve();
+    return prevented;
+  }
   async function click(result) {
     ok = result;
-    listeners.get("click")({ target: { closest: (selector) => selector === ".md-code-copy" ? button : null } });
-    await Promise.resolve();
+    await dispatch(".md-code-copy", button);
   }
-  return { click, timers, label, attributes, copiedText, source, toasts };
+  return { click, dispatch, timers, label, attributes, copiedText, source, toasts };
 }
 
 test("code copy shows success and resets after 1500 ms", async () => {
@@ -201,4 +210,73 @@ test("failed code copy clears a previous success and shows the failure toast", a
   assert.equal(attributes.has("data-copied"), false);
   assert.equal(timers.size, 0);
   assert.deepEqual(toasts.at(-1), ["复制失败", "attn"]);
+});
+
+
+test("table buttons copy the original Markdown and quote multiline TSV cells", async () => {
+  const copied = [], toasts = [];
+  const { dispatch } = codeCopyFixture({
+    async copyText(text) { copied.push(text); return copied.length === 1; },
+    toast: (...args) => toasts.push(args),
+  });
+  const markdown = '| Name | Value |\n| --- | --- |\n| A | One<br>Two |';
+  const table = { rows: [["Name", "Value"], ["A", 'One\n"Two"']].map((row) => ({
+    cells: row.map((innerText) => ({ innerText })),
+  })) };
+  const region = {
+    dataset: { tableSource: markdown },
+    querySelector: (selector) => selector === "table" ? table : null,
+  };
+  for (const tableFormat of ["MD", "TSV"]) {
+    await dispatch(".md-table-copy", {
+      dataset: { tableFormat },
+      closest: (selector) => selector === ".rich-table" ? region : null,
+    });
+  }
+  assert.deepEqual(copied, [markdown, 'Name\tValue\nA\t"One\n""Two"""']);
+  assert.deepEqual(toasts, [["已复制表格", ""], ["复制失败", "attn"]]);
+});
+
+test("relative chat file clicks forward the machine, drawer origin and line from a root cwd", async () => {
+  const opens = [];
+  const { dispatch } = codeCopyFixture({
+    runOpen: { root: "root-message" },
+    relativeFilePath(source, path) {
+      assert.equal(source, "/");
+      return source + path;
+    },
+    openFile: (...args) => opens.push(args),
+  });
+  const prevented = await dispatch("a.fpath", {
+    dataset: { chatFile: "etc/config.txt", fileLine: "42" },
+    closest(selector) {
+      if (selector === ".msg") return { dataset: { fileCwd: "/", fileOrigin: "test-node" } };
+      return selector === "#run-thread" ? {} : null;
+    },
+  });
+  const [[path, history, { machine, origin, line }]] = opens;
+  assert.equal(prevented, true);
+  assert.deepEqual([path, history, machine, origin, line], ["/etc/config.txt", false, "test-node", "run:root-message", 42]);
+});
+
+test("reader reveals the line selected in a relative file reference", () => {
+  const app = readAppSource();
+  const start = app.indexOf("  function locateFileLine"), end = app.indexOf("  async function openFile", start);
+  assert.ok(start >= 0 && end > start);
+  const locate = vm.runInNewContext(app.slice(start, end) + "\nlocateFileLine");
+  const highlighted = [];
+  const line = {
+    setAttribute: (name) => highlighted.push(name),
+    getBoundingClientRect: () => ({ top: 540 }),
+  };
+  const gutter = { children: [null, line] };
+  const body = {
+    querySelector: (selector) => selector === ".fv-ln" ? gutter : null,
+    scrollTop: 0,
+    clientHeight: 300,
+    getBoundingClientRect: () => ({ top: 40 }),
+  };
+  locate(body, 2);
+  assert.deepEqual(highlighted, ["data-located-line"]);
+  assert.equal(body.scrollTop, 400);
 });

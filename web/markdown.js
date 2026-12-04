@@ -368,7 +368,8 @@
           })
           .replace(/\[([^\]\n]+)\]\((https?:\/\/(?:[^()\s"\u0001]|\([^()\s"\u0001]*\))+)\)/g, (_, l, u) => {
             const label = linkLabel(l);
-            return keep(references?.url(unesc(u), label) || `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+            const expanded = label.replace(/\u0001(\d+)\u0001/g, (_, index) => stash[+index]);
+            return keep(references?.url(unesc(u), label, expanded) || `<a href="${u}" target="_blank" rel="noopener noreferrer">${label}</a>`);
           })
           .replace(/(?<!!)\[([^\]\n]+)\]\((#\/inbox\/[^()\s\u0001]+)\)/g, (match, label, href) =>
             !externalContent && inboxLink(href) ? keep(`<a href="${href}">${linkLabel(label)}</a>`) : match)

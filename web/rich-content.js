@@ -85,19 +85,27 @@
 
   function fileLineReference(target) {
     const suffix = /(?:#L([1-9]\d*)(?:-L?\d+)?|:([1-9]\d*)(?:[-:]\d+)?)$/i.exec(target);
+    const path = suffix ? target.slice(0, suffix.index) : target;
+    if (suffix?.[2] && !/[./]/.test(path)) return { path: target, line: 0 };
     const number = suffix ? Number(suffix[1] || suffix[2]) : 0;
-    return { path: suffix ? target.slice(0, suffix.index) : target, line: Number.isSafeInteger(number) ? number : 0 };
+    return { path, line: Number.isSafeInteger(number) ? number : 0 };
   }
 
   function references({ cwd, workers, fileLinkAttrs }) {
     const { unesc } = window.collieMarkdown;
     const workerLinks = new Map(workers);
     const relativePath = /^(?:(?:[\p{L}\p{N}_.@%+~-]+\/)+[\p{L}\p{N}_.@%+~-]+|[\p{L}\p{N}_.@%+~-]+\.[a-z][a-z0-9]{0,9})$/iu;
+    const fileExtension = /\.[a-z][a-z0-9]{0,9}$/i;
+    const isRelativeReference = (path, line) => relativePath.test(path) &&
+      (fileExtension.test(path) ? Boolean(line || path.includes("/")) : Boolean(line && /^\.{1,2}\//.test(path)));
     const barePath = /(?<![\p{L}\p{N}_.@%+~:/-])(?:~?\/)?(?:[\p{L}\p{N}_.@%+~-]+\/)*[\p{L}\p{N}_.@%+~-]+(?:#L[1-9]\d*(?:-L?\d+)?|:[1-9]\d*(?:[-:]\d+)?)?(?![\w/#:-])/giu;
     const workerToken = /\u0001\d+\u0001|(?<![\w-])[\w-]+(?![\w-])/g;
-    const url = (href, label) => {
+    const url = (href, label, expandedLabel = label) => {
       const ref = forgeReference(href);
-      return ref ? `<a class="url chat-ref" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(href)}">${label ? ref.type + " " + label : esc(ref.label)}</a>` : "";
+      if (!ref) return "";
+      const hasType = /^(?:PR|MR|Issue|Release)\b/i.test(expandedLabel?.replace(/<[^>]*>/g, "").trimStart());
+      const prefix = label && !hasType ? ref.type + " " : "";
+      return `<a class="url chat-ref" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(href)}">${prefix}${label || esc(ref.label)}</a>`;
     };
     const file = (attrs, label, line, scope = "") => {
       const styled = attrs.replace('class="fpath', 'class="fpath chat-ref');
@@ -110,7 +118,7 @@
       code(raw, absolute, label) {
         const { path, line } = fileLineReference(raw);
         if (absolute && line) return file(fileLinkAttrs(path, esc(path), esc(raw)), label, line);
-        if (cwd && relativePath.test(path)) return relative(path, label, line);
+        if (cwd && isRelativeReference(path, line)) return relative(path, label, line);
         return workerLinks.get(raw) || (/^https?:\/\//i.test(raw) && url(raw)) || "";
       },
       paths(text, keep) {
@@ -122,7 +130,7 @@
               ? keep(file(fileLinkAttrs(path, esc(path), token), token, line)) : token;
           }
           const relativePathText = path.replace(/\.+$/, "");
-          if (!cwd || (!line && !relativePathText.includes("/")) || !relativePath.test(relativePathText)) return token;
+          if (!cwd || !isRelativeReference(relativePathText, line)) return token;
           return keep(relative(relativePathText, line ? token : esc(relativePathText), line)) + (line ? "" : esc(raw.slice(relativePathText.length)));
         });
       },

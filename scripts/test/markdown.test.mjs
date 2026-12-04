@@ -97,6 +97,36 @@ test("rich chat links decorate forge objects and keep custom inline labels", () 
   assert.match(html, /class="url" href="https:\/\/github.com.evil.test/);
 });
 
+test("forge link labels keep an author-supplied type, including formatted types", () => {
+  const html = md([
+    "[PR #42](https://github.com/org/repo/pull/42)",
+    "[**Issue** #9](https://github.com/org/repo/issues/9)",
+    "[==release== v2](https://github.com/org/repo/releases/tag/v2)",
+    "[`MR` !4](https://gitlab.com/group/project/-/merge_requests/4)",
+  ].join("\n"), { rich: true });
+  assert.match(html, />PR #42<\/a>/);
+  assert.match(html, /><strong>Issue<\/strong> #9<\/a>/);
+  assert.match(html, /><mark class="rich-mark">release<\/mark> v2<\/a>/);
+  assert.match(html, /><code data-chip>MR<\/code> !4<\/a>/);
+});
+
+test("prose slashes, ordinary inline code and URI schemes remain outside the file reader", () => {
+  const prose = "通过/不通过、14/14、1280/390、TSV/MD、P0/P1/P2、origin/main、feat/chat-update、GitHub/GitLab、PR/Issue/Release、2026/12/05";
+  const code = ["e.text", "console.log", "os.Getwd", "window.location", "s.sup", "a.b", "origin/main", "12/12"];
+  const src = [prose, code.map((word) => "`" + word + "`").join(" "),
+    "[call](tel:12345) [port](localhost:8080) [mail](mailto:test@example.test)"].join("\n");
+  const options = { rich: true, cwd: "/project" };
+  const html = md(src, options);
+  assert.doesNotMatch(html, /data-chat-file|chat-ref/);
+  assert.ok(html.includes(prose));
+  for (const word of code) assert.ok(html.includes(`<code data-chip>${word}</code>`));
+  const files = md("`src/main.go` src/说明.md `README.md:12` [build](Makefile#L8)", options);
+  assert.match(files, /data-chat-file="src\/main.go"/);
+  assert.match(files, /data-chat-file="src\/说明.md"/);
+  assert.match(files, /data-chat-file="README.md"[^>]*data-file-line="12"/);
+  assert.match(files, /data-chat-file="Makefile"[^>]*data-file-line="8"/);
+});
+
 test("rich chat resolves only file references with an originating directory", () => {
   const text = "`src/check.go:42` · [note](README.md#L9-L10) · [log](log.txt:12) · src/tally.go · src/lib.go#L5.";
   assert.doesNotMatch(md(text, { rich: true }), /data-chat-file/);
