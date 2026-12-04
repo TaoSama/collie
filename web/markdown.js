@@ -148,6 +148,27 @@
       }
       return result + text.slice(cursor);
     }
+    const foldedCodeLines = 12;
+    const codePreviewLines = 8;
+    function diffCounts(lines) {
+      let added = 0, removed = 0, before = 0, after = 0;
+      for (const [index, line] of lines.entries()) {
+        const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+        if (header) {
+          before = Number(header[1] ?? 1);
+          after = Number(header[2] ?? 1);
+          continue;
+        }
+        if (line.startsWith("diff ")) before = after = 0;
+        if (before <= 0 && after <= 0 && ((line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ")) ||
+          (line.startsWith("+++ ") && lines[index - 1]?.startsWith("--- ")))) continue;
+        if (line.startsWith("+")) { added++; after--; }
+        if (line.startsWith("-")) { removed++; before--; }
+        if (line.startsWith(" ")) { before--; after--; }
+      }
+      return `<span class="md-diff-counts"><span aria-label="新增 ${added} 行">+${added}</span><span aria-label="删除 ${removed} 行">−${removed}</span></span>`;
+    }
+
     function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, quoteDepth = 0, cwd = "", workers = [] }) {
       const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose } = window.collieMarkdownMath;
       const blocks = [];
@@ -159,11 +180,18 @@
         const block = rich?.fence(info, raw);
         if (block) return `\u0000${blocks.push(block) - 1}\u0000`;
         const lang = detectCodeLang(info, false);
-        const pre = `<pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(raw, lang.id) : esc(raw)}</code></pre>`;
+        const renderCode = (text) => `<code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(text, lang.id) : esc(text)}</code>`;
+        const codeHTML = renderCode(raw);
+        const pre = `<pre>${codeHTML}</pre>`;
         if (copyCode) {
           const label = lang?.label || info.trim().split(/\s+/, 1)[0] || "纯文本";
           const icon = window.collieIcons?.svg("copy") || "";
-          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span><button type="button" class="md-code-copy" aria-label="复制代码">${icon}<span>复制</span></button></div>${pre}</div>`);
+          const lines = rich ? raw.split("\n") : [];
+          const stats = rich && lang?.id === "diff" ? diffCounts(lines) : "";
+          const body = lines.length > foldedCodeLines
+            ? `<pre data-code-full hidden="until-found">${codeHTML}</pre><pre data-code-preview aria-hidden="true">${renderCode(lines.slice(0, codePreviewLines).join("\n"))}</pre><button type="button" class="md-code-fold" aria-expanded="false" data-lines="${lines.length}">展开代码（${lines.length} 行）</button>`
+            : pre;
+          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span>${stats}<button type="button" class="md-code-copy" aria-label="复制代码">${icon}<span>复制</span></button></div>${body}</div>`);
         } else blocks.push(pre);
         return `\u0000${blocks.length - 1}\u0000`;
       };

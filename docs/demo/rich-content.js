@@ -20,8 +20,11 @@
     if (kind === "mermaid" || kind === "svg" || kind === "html-card") {
       const card = kind === "html-card" ? "html" : kind;
       const heading = title || { mermaid: "图表", svg: "矢量图", html: "HTML 卡片" }[card];
+      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="源码" title="源码" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
+      const expandLabel = card === "mermaid" ? "放大图表" : "放大矢量图";
+      const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" title="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
-        <figcaption>${esc(heading)}${kind === "mermaid" ? `<button type="button" data-rich-expand aria-label="放大图表" title="放大图表">${icon("maximize-2")}</button>` : ""}</figcaption>
+        <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${expandButton}</span></figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
       </figure>`;
     }

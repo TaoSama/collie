@@ -7,9 +7,11 @@ Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示�
 - 实体胶囊用 `[[发布计划|观测窗口结束后再继续]]`。点击胶囊可看竖线后的说明。
 - `kpi` 代码块的每行是「名称 | 值 | 可选说明」。
 - `timeline` 代码块的每行是「状态 | 说明」。状态支持 `done`、`running`、`failed`、`pending`。
-- `mermaid` 代码块支持流程图（`flowchart`、`graph`）、时序图（`sequenceDiagram`）、状态图（`stateDiagram`、`stateDiagram-v2`）、ER 图（`erDiagram`）、类图（`classDiagram`、`classDiagram-v2`）、甘特图（`gantt`）和饼图（`pie`）。窄屏下，太宽的横向流程图会转为纵向布局，仍放不下时可横向滑动。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可展开源码。
-- `svg` 代码块接受图形、路径、文字、渐变、裁剪和箭头等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变、裁剪和箭头引用。普通黑线图在深色主题下使用浅色画布。
-- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片按内容调整高度，切换深浅主题时保留勾选和展开状态。
+- `mermaid` 代码块支持流程图（`flowchart`、`graph`）、时序图（`sequenceDiagram`）、状态图（`stateDiagram`、`stateDiagram-v2`）、ER 图（`erDiagram`）、类图（`classDiagram`、`classDiagram-v2`）、甘特图（`gantt`）和饼图（`pie`）。窄屏下，太宽的横向流程图会转为纵向布局，仍放不下时可横向滑动。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可缩放、拖动、查看源码或下载 SVG。
+- `svg` 代码块接受图形、路径、文字、渐变、裁剪和箭头等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变、裁剪和箭头引用。普通黑线图在深色主题下使用浅色画布。卡头可切换源码和预览，也可打开全屏查看器并下载 SVG。
+- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片按内容调整高度，切换深浅主题或切看源码时保留勾选和展开状态。
+
+消息里超过 12 行的代码默认折叠，打开浏览器页内搜索时可以自动展开。Diff 默认换行，代码块标题栏显示增删行数。
 
 正文折叠块用 `<details>` 和 `</details>` 包裹，可写在一行或分行。`<summary>标题</summary>` 支持行内 Markdown，省略时使用「详情」。用 `<details open>` 默认展开。多行正文支持列表、表格和嵌套折叠块。
 

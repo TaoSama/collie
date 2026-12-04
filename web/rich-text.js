@@ -249,6 +249,8 @@
     else if (Number.isFinite(event.data.height)) {
       const maxHeight = narrowDiagram.matches ? 1200 : 390;
       frame.style.height = `${Math.min(maxHeight, Math.max(24, event.data.height))}px`;
+      const expand = frame.closest(".rich-card")?.querySelector("[data-rich-expand]");
+      if (expand) expand.disabled = false;
     }
   });
 
@@ -277,6 +279,7 @@
     if (!svg.hasAttribute("aria-label")) svg.setAttribute("aria-label", title);
     svg.classList.toggle("rich-svg-light", svgNeedsLightBackground(svg));
     canvas.append(svg);
+    canvas.closest(".rich-card").querySelector("[data-rich-expand]").disabled = false;
     if (!svg.querySelector("[data-note]")) return;
     const note = document.createElement("p");
     note.className = "rich-visual-note";
@@ -299,7 +302,7 @@
 
   function mount(figure) {
     const { richCard } = figure.dataset;
-    const title = figure.querySelector("figcaption").textContent.trim();
+    const title = figure.querySelector("figcaption > span").textContent.trim();
     const source = figure.querySelector(".rich-source").textContent;
     const canvas = figure.querySelector(".rich-canvas");
     if (source.length > limit) {
@@ -308,12 +311,14 @@
     }
     if (richCard === "html") mountHTML(canvas, title, source);
     if (richCard === "svg") mountSVG(canvas, title, source);
+    const toggle = figure.querySelector("[data-rich-source]");
+    if (toggle && canvas.firstElementChild) toggle.disabled = false;
     if (richCard === "mermaid") void mountDiagram(canvas, title, source);
   }
 
   const threadMarkup = new WeakMap();
   function replaceThread(thread, html) {
-    if (!html.includes('data-rich-card="') && !html.includes('class="rich-details"')) {
+    if (!html.includes('data-rich-card="') && !html.includes('class="rich-details"') && !html.includes('class="md-code-fold"')) {
       thread.innerHTML = html;
       return;
     }
@@ -332,7 +337,7 @@
     const kept = new Set();
     const nodes = [...template.content.childNodes].map((row) => {
       if (row.nodeType !== Node.ELEMENT_NODE || !row.matches(".say")) return row;
-      const msg = row.querySelector(".msg[data-id]:has([data-rich-card], .rich-details)");
+      const msg = row.querySelector(".msg[data-id]:has([data-rich-card], .rich-details, .md-code-fold)");
       const id = msg?.dataset.id;
       if (!id) return row;
       const markup = row.outerHTML;
@@ -409,31 +414,59 @@
     document.querySelectorAll(".rich-diagram").forEach(syncDiagram);
   }).observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme", "data-skin"] });
 
+  function setCodeOpen(block, open) {
+    const button = block.querySelector(".md-code-fold");
+    const code = block.querySelector("[data-code-full]");
+    if (open) code.removeAttribute("hidden");
+    else code.setAttribute("hidden", "until-found");
+    block.querySelector("[data-code-preview]").hidden = open;
+    button.setAttribute("aria-expanded", String(open));
+    button.textContent = open ? "收起代码" : `展开代码（${button.dataset.lines} 行）`;
+  }
+
+  document.addEventListener("beforematch", (event) => {
+    if (event.target.matches("[data-code-full]")) setCodeOpen(event.target.closest(".md-code"), true);
+  });
+  document.addEventListener("keydown", (event) => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
+    for (const button of document.querySelectorAll('.md-code-fold[aria-expanded="false"]')) {
+      if (button.getClientRects().length) setCodeOpen(button.closest(".md-code"), true);
+    }
+  }, true);
+
   document.addEventListener("click", (event) => {
-    const button = event.target.closest("[data-rich-entity], [data-rich-expand]");
-    if (!button) return;
+    const button = event.target.closest("[data-rich-entity], [data-rich-expand], [data-rich-source], .md-code-fold");
+    if (!button || button.disabled) return;
+    if (button.matches(".md-code-fold")) {
+      setCodeOpen(button.closest(".md-code"), button.getAttribute("aria-expanded") === "false");
+      return;
+    }
     const figure = button.closest("[data-rich-card]");
-    const title = (figure?.querySelector("figcaption") || button).textContent.trim();
+    if (figure) {
+      const source = figure.querySelector(".rich-source");
+      const canvas = figure.querySelector(".rich-canvas");
+      if (button.matches("[data-rich-source]")) {
+        const showSource = source.hidden;
+        source.hidden = !showSource;
+        canvas.hidden = showSource;
+        window.collieRichViewer.updateSourceButton(button, showSource);
+      } else {
+        const title = figure.querySelector("figcaption > span").textContent;
+        window.collieRichViewer.open({ title, source: source.textContent, canvas, palette: palette() });
+      }
+      return;
+    }
+    const title = button.textContent.trim();
     const dialog = document.createElement("dialog");
     dialog.className = "rich-dialog";
     dialog.setAttribute("aria-label", title);
     dialog.innerHTML = `<header class="rich-dialog-head"><strong>${esc(title)}</strong><button type="button" aria-label="关闭">${icon("x")}</button></header>`;
     dialog.querySelector("button").addEventListener("click", () => dialog.close());
     dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    const detail = document.createElement("p");
+    detail.textContent = button.dataset.richEntity;
+    dialog.append(detail);
     document.body.append(dialog);
     dialog.showModal();
-    if (figure) {
-      const source = figure.querySelector(".rich-source").textContent;
-      const canvas = document.createElement("div");
-      canvas.className = "rich-canvas";
-      const details = document.createElement("details");
-      details.innerHTML = `<summary>图表源码</summary><pre>${esc(source)}</pre>`;
-      dialog.append(canvas, details);
-      void mountDiagram(canvas, title, source);
-    } else {
-      const detail = document.createElement("p");
-      detail.textContent = button.dataset.richEntity;
-      dialog.append(detail);
-    }
   });
 })();

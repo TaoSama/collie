@@ -30,6 +30,43 @@
     svg.style.minWidth = `${Math.ceil(viewBox().width * textScale(svg))}px`;
   }
 
+  const exportStyles = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+    "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+    "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor",
+    "dominant-baseline", "alignment-baseline", "stop-color", "stop-opacity", "paint-order", "filter",
+    "flood-color", "flood-opacity"];
+  const localReference = /^(?:#[\w:.-]+|url\(["']?#[\w:.-]+["']?\))$/i;
+  const excluded = "script, style, foreignObject, image, animate, animateMotion, animateTransform, set";
+  function exportDiagram() {
+    const svg = host.querySelector("svg");
+    if (!svg) return "";
+    const clone = svg.cloneNode(true);
+    const originals = [svg, ...svg.querySelectorAll("*")];
+    const copies = [clone, ...clone.querySelectorAll("*")];
+    originals.forEach((node, index) => {
+      const copy = copies[index];
+      if (node.closest(excluded)) {
+        copy.remove();
+        return;
+      }
+      for (const attr of [...copy.attributes]) {
+        if (/^on/i.test(attr.name) || attr.name === "style" || attr.name === "xml:base" ||
+          ((attr.localName === "href" || /url\s*\(/i.test(attr.value)) && !localReference.test(attr.value))) {
+          copy.removeAttributeNode(attr);
+        }
+      }
+      const computed = getComputedStyle(node);
+      const properties = node.matches("text,tspan,textPath") ? exportStyles : exportStyles.filter((key) => !/^(?:font|text|letter|dominant|alignment)/.test(key));
+      for (const property of properties) {
+        const value = computed.getPropertyValue(property);
+        if (value && (!/url\s*\(/i.test(value) || localReference.test(value))) copy.style.setProperty(property, value);
+      }
+    });
+    clone.setAttribute("width", svg.viewBox.baseVal.width);
+    clone.setAttribute("height", svg.viewBox.baseVal.height);
+    return new XMLSerializer().serializeToString(clone);
+  }
+
   function resize() {
     parent.postMessage({ type: "collie-diagram-size", height: Math.ceil(document.body.getBoundingClientRect().height) }, "*");
   }
@@ -42,7 +79,12 @@
   }
 
   window.addEventListener("message", async (event) => {
-    if (event.source !== parent || event.data?.type !== "collie-diagram-render") return;
+    if (event.source !== parent) return;
+    if (event.data?.type === "collie-diagram-export") {
+      parent.postMessage({ type: "collie-diagram-svg", svg: exportDiagram() }, "*");
+      return;
+    }
+    if (event.data?.type !== "collie-diagram-render") return;
     for (const [name, value] of Object.entries(event.data.palette)) document.documentElement.style.setProperty(name, value);
     if (requested) return;
     requested = true;

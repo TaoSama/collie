@@ -1,0 +1,147 @@
+(() => {
+  "use strict";
+
+  const { svg: icon } = window.collieIcons;
+  const { esc } = window.collieMarkdown;
+  const zoomStep = 1.35;
+  const narrow = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
+
+  function updateSourceButton(button, showSource) {
+    const label = showSource ? "预览" : "源码";
+    button.setAttribute("aria-pressed", String(showSource));
+    button.setAttribute("aria-label", label);
+    button.title = label;
+    button.innerHTML = icon(showSource ? "image" : "file-code");
+  }
+
+  function frameSVG(frame, signal) {
+    return new Promise((resolve, reject) => {
+      signal.throwIfAborted();
+      const content = frame.contentWindow;
+      function receive(event) {
+        if (event.source !== content || event.origin !== "null" || event.data?.type !== "collie-diagram-svg") return;
+        window.removeEventListener("message", receive);
+        if (typeof event.data.svg === "string" && event.data.svg) resolve(event.data.svg);
+        else reject(new Error("无法渲染图表"));
+      }
+      window.addEventListener("message", receive, { signal });
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      content.postMessage({ type: "collie-diagram-export" }, "*");
+    });
+  }
+
+  function staticSVG(svg, palette, lightCanvas) {
+    const copy = svg.cloneNode(true);
+    for (const [name, value] of Object.entries(palette)) copy.style.setProperty(name, value);
+    copy.style.color = getComputedStyle(svg).color;
+    if (lightCanvas) copy.style.backgroundColor = getComputedStyle(svg).backgroundColor;
+    const box = svg.viewBox.baseVal;
+    if (box.width && box.height) {
+      copy.setAttribute("width", box.width);
+      copy.setAttribute("height", box.height);
+    }
+    return new XMLSerializer().serializeToString(copy);
+  }
+
+  function open({ title, source, canvas, palette }) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "rich-dialog rich-viewer";
+    dialog.setAttribute("aria-label", title);
+    dialog.innerHTML = `
+      <header class="rich-dialog-head"><strong title="${esc(title)}">${esc(title)}</strong>
+        <span class="rich-actions">
+          <button type="button" data-zoom-out aria-label="缩小" title="缩小" disabled>−</button>
+          <output aria-label="缩放倍率">100%</output>
+          <button type="button" data-zoom-in aria-label="放大" title="放大" disabled>+</button>
+          <a data-download aria-label="下载 SVG" title="下载 SVG">${icon("arrow-down")}</a>
+          <button type="button" data-viewer-source aria-label="源码" title="源码" aria-pressed="false">${icon("file-code")}</button>
+          <button type="button" data-close aria-label="关闭" title="关闭" autofocus>${icon("x")}</button>
+        </span>
+      </header>
+      <div class="rich-viewer-stage"><img class="is-svg" draggable="false" alt="${esc(title)}" hidden></div>
+      <pre hidden></pre>`;
+
+    const stage = dialog.querySelector(".rich-viewer-stage");
+    const img = stage.querySelector("img");
+    const pre = dialog.querySelector("pre");
+    pre.textContent = source;
+    const out = dialog.querySelector("[data-zoom-out]");
+    const plus = dialog.querySelector("[data-zoom-in]");
+    const download = dialog.querySelector("[data-download]");
+    const sourceButton = dialog.querySelector("[data-viewer-source]");
+    const controller = new AbortController();
+    let url, ready = false;
+    const inlineSVG = canvas.querySelector(":scope > svg");
+    const zoom = window.collieImageZoom.create({
+      root: dialog, stage, image: img, percent: dialog.querySelector("output"),
+      scaleLabel: (scale) => `${Math.round(scale * 100)}%`,
+      narrow: () => narrow.matches,
+    });
+
+    function fit() {
+      if (!ready || stage.hidden) return;
+      const available = stage.getBoundingClientRect();
+      const maxWidth = inlineSVG ? Math.min(available.width - 32, 720) : available.width - 32;
+      const scale = Math.min(maxWidth / img.naturalWidth, (available.height - 32) / img.naturalHeight);
+      img.style.width = `${Math.max(0, img.naturalWidth * scale)}px`;
+      img.style.height = `${Math.max(0, img.naturalHeight * scale)}px`;
+      zoom.render(true);
+    }
+    const resize = new ResizeObserver(fit);
+    resize.observe(stage);
+
+    function showSource(show) {
+      pre.hidden = !show;
+      stage.hidden = show;
+      out.disabled = plus.disabled = show || !ready;
+      updateSourceButton(sourceButton, show);
+      if (!show) fit();
+    }
+    sourceButton.addEventListener("click", () => showSource(pre.hidden));
+    out.addEventListener("click", () => zoom.zoomTo(zoom.scale / zoomStep));
+    plus.addEventListener("click", () => zoom.zoomTo(zoom.scale * zoomStep));
+    dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
+    stage.addEventListener("wheel", (event) => {
+      if (!ready) return;
+      event.preventDefault();
+      zoom.wheel(event, event.deltaY);
+    }, { passive: false });
+    dialog.addEventListener("keydown", (event) => {
+      if (!stage.hidden && ready) zoom.key(event);
+    });
+    dialog.addEventListener("close", () => {
+      controller.abort();
+      resize.disconnect();
+      if (url) URL.revokeObjectURL(url);
+      dialog.remove();
+    }, { once: true });
+    document.body.append(dialog);
+    dialog.showModal();
+
+    async function load() {
+      const lightCanvas = inlineSVG?.classList.contains("rich-svg-light") && document.documentElement.dataset.theme === "dark";
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+      try {
+        const markup = inlineSVG ? staticSVG(inlineSVG, palette, lightCanvas) : await frameSVG(canvas.querySelector("iframe"), signal);
+        if (controller.signal.aborted) return;
+        url = URL.createObjectURL(new Blob([markup], { type: "image/svg+xml" }));
+        img.src = url;
+        await img.decode();
+        if (controller.signal.aborted) return;
+        ready = true;
+        img.hidden = false;
+        fit();
+        download.href = url;
+        download.download = `${title}.svg`;
+        out.disabled = plus.disabled = stage.hidden;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.warn("SVG viewer:", error);
+        showSource(true);
+      }
+    }
+    void load();
+  }
+
+  window.collieRichViewer = { open, updateSourceButton };
+})();
