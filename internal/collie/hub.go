@@ -10,6 +10,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/base32"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -684,8 +685,20 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]any{"error": "unauthorized"})
 		return
 	}
-	if !strings.EqualFold(r.Header.Get("Upgrade"), nodeUpgradeProtocol) {
-		writeJSON(w, 400, map[string]any{"error": "upgrade required"})
+	upgrade := strings.ToLower(r.Header.Get("Upgrade"))
+	var acceptHeader string
+	switch upgrade {
+	case nodeUpgradeProtocol:
+	case nodeWebSocketUpgrade:
+		key := r.Header.Get("Sec-WebSocket-Key")
+		nonce, err := base64.StdEncoding.DecodeString(key)
+		if err != nil || len(nonce) != 16 || r.Header.Get("Sec-WebSocket-Version") != "13" || !hasConnectionUpgrade(r.Header) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid WebSocket handshake"})
+			return
+		}
+		acceptHeader = "Sec-WebSocket-Accept: " + nodeWebSocketAccept(key) + "\r\n"
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": nodeUpgradeRequired})
 		return
 	}
 	hj, ok := w.(http.Hijacker)
@@ -697,11 +710,16 @@ func (s *Server) nodeConnect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	buf.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: " + nodeUpgradeProtocol + "\r\nConnection: Upgrade\r\n\r\n")
+	if _, err := fmt.Fprintf(buf, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: %s\r\nConnection: Upgrade\r\n%s\r\n", upgrade, acceptHeader); err != nil {
+		conn.Close()
+		return
+	}
 	if err := buf.Flush(); err != nil {
 		conn.Close()
 		return
 	}
+	// The HTTP upgrade switches the proxy to byte forwarding. The peers
+	// continue speaking yamux directly over the upgraded connection.
 	sess, err := yamux.Client(&bufConn{Conn: conn, r: buf.Reader}, nodeTunnelConfig())
 	if err != nil {
 		conn.Close()
