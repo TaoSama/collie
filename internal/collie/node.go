@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
@@ -241,37 +242,12 @@ func dialHub(ctx context.Context, d *net.Dialer, hub *url.URL, addr string) (net
 }
 
 func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock string, api http.Handler) error {
-	u, err := url.Parse(cfg.Hub)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	if err != nil {
 		return err
 	}
-	addr := u.Host
-	if u.Port() == "" {
-		addr = net.JoinHostPort(u.Hostname(), map[string]string{"https": "443"}[u.Scheme])
-		if u.Scheme != "https" {
-			addr = net.JoinHostPort(u.Hostname(), "80")
-		}
-	}
-	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-	conn, err := dialHub(ctx, &d, u, addr)
-	if err != nil {
-		return err
-	}
-	if u.Scheme == "https" {
-		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname()})
-		hctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err = tc.HandshakeContext(hctx)
-		cancel()
-		if err != nil {
-			conn.Close()
-			return err
-		}
-		conn = tc
-	}
-	req, _ := http.NewRequest("GET", strings.TrimRight(cfg.Hub, "/")+nodeConnectPath, nil)
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("Connection", "Upgrade")
-	req.Header.Set("Upgrade", nodeUpgradeProtocol)
 	req.Header.Set("X-Collie-Name", name)
 	req.Header.Set("X-Collie-Home", home)
 	req.Header.Set("X-Collie-OS", runtime.GOOS+"/"+runtime.GOARCH)
@@ -286,28 +262,14 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 	if nodeUI != "" {
 		req.Header.Set("X-Collie-UI", nodeUI)
 	}
-	conn.SetDeadline(time.Now().Add(15 * time.Second))
-	if err := req.Write(conn); err != nil {
-		conn.Close()
-		return err
+	conn, err := openNodeTunnel(req, nodeWebSocketUpgrade)
+	if errors.Is(err, errNodeUpgradeRequired) {
+		conn, err = openNodeTunnel(req, nodeUpgradeProtocol)
 	}
-	br := bufio.NewReader(conn)
-	resp, err := http.ReadResponse(br, req)
 	if err != nil {
-		conn.Close()
 		return err
 	}
-	if resp.StatusCode == 401 {
-		conn.Close()
-		return errRevoked
-	}
-	if resp.StatusCode != http.StatusSwitchingProtocols {
-		conn.Close()
-		return fmt.Errorf("hub answered %s", resp.Status)
-	}
-	conn.SetDeadline(time.Time{})
-
-	sess, err := yamux.Server(&bufConn{Conn: conn, r: br}, nodeTunnelConfig())
+	sess, err := yamux.Server(conn, nodeTunnelConfig())
 	if err != nil {
 		conn.Close()
 		return err
@@ -358,6 +320,81 @@ func nodeSession(ctx context.Context, cfg nodeConfig, name, home, bin, sock stri
 			}
 		}(st)
 	}
+}
+
+var errNodeUpgradeRequired = errors.New(nodeUpgradeRequired)
+
+func openNodeTunnel(req *http.Request, upgrade string) (*bufConn, error) {
+	req.Header.Set("Upgrade", upgrade)
+	req.Header.Del("Sec-WebSocket-Key")
+	req.Header.Del("Sec-WebSocket-Version")
+	var key string
+	if upgrade == nodeWebSocketUpgrade {
+		var nonce [16]byte
+		rand.Read(nonce[:])
+		key = base64.StdEncoding.EncodeToString(nonce[:])
+		req.Header.Set("Sec-WebSocket-Key", key)
+		req.Header.Set("Sec-WebSocket-Version", "13")
+	}
+
+	u := req.URL
+	addr := u.Host
+	if u.Port() == "" {
+		addr = net.JoinHostPort(u.Hostname(), map[string]string{"https": "443"}[u.Scheme])
+		if u.Scheme != "https" {
+			addr = net.JoinHostPort(u.Hostname(), "80")
+		}
+	}
+	d := net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	conn, err := dialHub(req.Context(), &d, u, addr)
+	if err != nil {
+		return nil, err
+	}
+	if u.Scheme == "https" {
+		tc := tls.Client(conn, &tls.Config{ServerName: u.Hostname()})
+		hctx, cancel := context.WithTimeout(req.Context(), 15*time.Second)
+		err = tc.HandshakeContext(hctx)
+		cancel()
+		if err != nil {
+			conn.Close()
+			return nil, err
+		}
+		conn = tc
+	}
+	conn.SetDeadline(time.Now().Add(15 * time.Second))
+	if err := req.Write(conn); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, req)
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusSwitchingProtocols {
+		defer conn.Close()
+		if resp.StatusCode == http.StatusUnauthorized {
+			return nil, errRevoked
+		}
+		// Older hubs explicitly reject unknown upgrade types. Retry once
+		// with the old protocol when the hub sends that response.
+		if upgrade == nodeWebSocketUpgrade && resp.StatusCode == http.StatusBadRequest {
+			var body struct{ Error string }
+			if json.NewDecoder(resp.Body).Decode(&body) == nil && body.Error == nodeUpgradeRequired {
+				return nil, errNodeUpgradeRequired
+			}
+		}
+		return nil, fmt.Errorf("hub answered %s", resp.Status)
+	}
+	if upgrade == nodeWebSocketUpgrade &&
+		(!strings.EqualFold(resp.Header.Get("Upgrade"), upgrade) || !hasConnectionUpgrade(resp.Header) ||
+			resp.Header.Get("Sec-WebSocket-Accept") != nodeWebSocketAccept(key)) {
+		conn.Close()
+		return nil, errors.New("invalid hub WebSocket handshake")
+	}
+	conn.SetDeadline(time.Time{})
+	return &bufConn{Conn: conn, r: br}, nil
 }
 
 // readLine reads one "\n"-terminated header without buffering past it.
