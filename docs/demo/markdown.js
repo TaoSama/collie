@@ -88,14 +88,15 @@
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
-    function md(src, { session = false, rich = false, sourceLines = false, relativeFiles = false, fileImage = null } = {}) {
+    function md(src, { session = false, rich = false, copyCode = session, sourceLines = false, relativeFiles = false, fileImage = null } = {}) {
       rich = rich && !externalContent ? window.collieRichContent : null;
-      if ((sourceLines || fileImage) && !session) return mdRender(String(src || ""), false, rich, relativeFiles, sourceLines, fileImage);
+      const text = String(src || "");
+      if ((sourceLines || fileImage) && !session) return mdRender(text, { rich, relativeFiles, sourceLines, fileImage, copyCode });
       const mdCache = relativeFiles ? fileCache : (session ? sessionCaches : previewCaches)[rich ? 1 : 0];
-      const key = String(src || "");
+      const key = (copyCode ? "1" : "0") + text;
       let out = mdCache.get(key);
       if (out === undefined) {
-        out = mdRender(key, session, rich, relativeFiles);
+        out = mdRender(text, { session, rich, relativeFiles, copyCode });
         if (mdCache.size > 8000) mdCache.delete(mdCache.keys().next().value);
         mdCache.set(key, out);
       }
@@ -147,7 +148,7 @@
       }
       return result + text.slice(cursor);
     }
-    function mdRender(src, session, rich, relativeFiles, sourceLines = false, fileImage = null) {
+    function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode }) {
       const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose } = window.collieMarkdownMath;
       const blocks = [];
       const spans = sourceLines ? new Map() : null;
@@ -159,8 +160,11 @@
         if (block) return `\u0000${blocks.push(block) - 1}\u0000`;
         const lang = detectCodeLang(info, false);
         const pre = `<pre><code${lang ? ` data-lang="${lang.id}"` : ""}>${lang ? highlightCode(raw, lang.id) : esc(raw)}</code></pre>`;
-        const label = lang?.label || info.trim().split(/\s+/, 1)[0] || "纯文本";
-        blocks.push(session ? `<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span><button type="button" class="md-code-copy" aria-label="复制代码">复制</button></div>${pre}</div>` : pre);
+        if (copyCode) {
+          const label = lang?.label || info.trim().split(/\s+/, 1)[0] || "纯文本";
+          const icon = window.collieIcons?.svg("copy") || "";
+          blocks.push(`<div class="md-code"><div class="md-code-bar"><span>${esc(label)}</span><button type="button" class="md-code-copy" aria-label="复制代码">${icon}<span>复制</span></button></div>${pre}</div>`);
+        } else blocks.push(pre);
         return `\u0000${blocks.length - 1}\u0000`;
       };
       let text = src.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");

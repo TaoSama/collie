@@ -9,11 +9,22 @@ collieApp.register(function* (shared) {
     get showFileImage() { return showFileImage; },
   };
 
+  const codeCopyTimers = new WeakMap();
   document.addEventListener("click", (e) => {
     const copy = e.target.closest(".md-code-copy");
     if (copy) {
       const code = copy.closest(".md-code").querySelector("pre > code");
-      (0, shared.copyText)(code.textContent).then((ok) => (0, shared.toast)(ok ? "已复制代码" : "复制失败", ok ? "" : "attn"));
+      (0, shared.copyText)(code.textContent).then((ok) => {
+        const label = copy.querySelector("span");
+        clearTimeout(codeCopyTimers.get(copy));
+        copy.toggleAttribute("data-copied", ok);
+        label.textContent = ok ? "已复制" : "复制";
+        if (ok) codeCopyTimers.set(copy, setTimeout(() => {
+          copy.removeAttribute("data-copied");
+          label.textContent = "复制";
+        }, 1500));
+        (0, shared.toast)(ok ? "已复制代码" : "复制失败", ok ? "" : "attn");
+      });
       return;
     }
     const t = e.target.closest(".thumb[data-img]");
