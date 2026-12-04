@@ -159,7 +159,7 @@ collieApp.register(function* (shared) {
       ${row("Collie", `<span class="mc-tags">${(0, shared.verTag)(m.version, latest, cmd)}</span>`)}
       ${row("目录", m.home ? `<span class="mono">${(0, shared.esc)((0, shared.tilde)(m.home))}</span>` : "")}
       ${(0, shared.updateRow)(m.version, latest, cmd, m.hub ? "装 hub 时加过 --url 等参数的话照样带上" : "", m.id, m.name)}
-      ${m.hub ? "" : `<div class="mc-acts"><button class="btn ghost small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">移除这台电脑</button></div>`}
+      ${m.hub ? "" : `<div class="mc-acts"><button class="btn small danger" data-del-dev="${(0, shared.esc)(m.id)}" data-name="${(0, shared.esc)(m.name)}">移除这台电脑</button></div>`}
     </div>`;
   }
 
@@ -303,7 +303,7 @@ collieApp.register(function* (shared) {
         ${browsers.length ? browsers.map((d) => `<li class="row dev-row">
           <span class="dev-ico">${(0, shared.ico)(/iphone|ipad|android|手机|mobile/i.test(d.name) ? "smartphone" : "monitor")}</span>
           <div><div class="meta"><b>${(0, shared.esc)(d.name)}</b>${d.current ? '<span class="tag">当前</span>' : ""}<span>最近 ${(0, shared.when)(d.last_seen)}</span></div></div>
-          <button class="btn ghost small danger" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">移除</button></li>`).join("")
+          <button class="btn small danger" data-del-dev="${(0, shared.esc)(d.id)}" data-name="${(0, shared.esc)(d.name)}">移除</button></li>`).join("")
         : `<li class="empty-row with-ico">${(0, shared.ico)("smartphone")}<div>还没有配对过的手机。用访问令牌登录的浏览器不在这里列出。</div></li>`}
       </ul></div>`;
   }
@@ -312,7 +312,7 @@ collieApp.register(function* (shared) {
         <ul class="rows">${shared.hubs.map((h) => { const on = shared.remote.get(h.key)?.online; return `<li class="row dev-row">
           <span class="dot ${on ? "online" : "offline"}"></span>
           <div><div class="meta"><b>${(0, shared.esc)(h.name)}</b><span>${on ? "在线" : "连不上"}</span></div><div class="text mono">${(0, shared.esc)(h.url)}</div></div>
-          <button class="btn ghost small danger" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">移除</button></li>`; }).join("")}
+          <button class="btn small danger" data-del-hub="${(0, shared.esc)(h.key)}" data-name="${(0, shared.esc)(h.name)}">移除</button></li>`; }).join("")}
         </ul>
         <form id="add-hub" class="hub-add">
           <input name="link" required autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="粘贴那个 hub「设备 → 连接」里手机的链接">
