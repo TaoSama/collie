@@ -220,7 +220,8 @@ collieApp.register(function* (shared) {
         shared.inboxLoading = null;
       }
       const label = conv?.label || "原会话";
-      if (res.state === "deferred" || res.state === "uncertain" || (personal && res.state === "pending")) (0, shared.toast)(res.reason || "已提交，稍后送达", "attn");
+      const pending = res.state === "pending" && (personal || (conv?.send_media === "images" && sendFiles.length));
+      if (res.state === "deferred" || res.state === "uncertain" || pending) (0, shared.toast)(res.reason || "已提交，稍后送达", "attn");
       else if (!personal && (conv?.send_as === "bot" || conv?.owner)) (0, shared.toast)(`已以机器人身份发送到${label}`);
       else (0, shared.toast)(confirmDraft ? `已发送到${label}` : `已以你本人身份发送到${label}`);
       await Promise.all([id === shared.inboxCur && (0, shared.loadConv)(), (0, shared.fetchAuto)("inbox")]);

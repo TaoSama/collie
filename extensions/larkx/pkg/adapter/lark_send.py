@@ -1,14 +1,14 @@
 """Build and submit a Feishu chat post, including its optional images."""
 import richtext
 from lark_conversations import DOC_CHAT, NotSent
-from lark_images import decode_images, upload
+from lark_images import upload_images
 
 CMD_PUT_MESSAGE = 5
 
 
 class FeishuSending:
     def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=()):
-        """Sends a post; its message id. Raises NotSent or Unsure."""
+        """Sends a post with previously decoded images. Returns the message id."""
         client = self.client
         if client is None:
             raise NotSent("没有登录")
@@ -37,7 +37,7 @@ class FeishuSending:
                         req.isReplyInThread = not client.is_thread_chat(chat)
             except Exception as e:
                 raise NotSent(str(e)) from e
-        uploaded = [upload(client.auth, image) for image in decode_images(images)]
+        uploaded = upload_images(client.auth, images) if images else ()
         if self.client is not client:
             raise NotSent("飞书登录会话已变更")
         req.content.richText.CopyFrom(richtext.build(U.L, markdown, footer, emojis=self.emojis, images=uploaded))

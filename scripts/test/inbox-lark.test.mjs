@@ -336,3 +336,53 @@ test("topic previews and quoted messages render catalog labels without turning c
   const quote = f.lark.messageQuote({ sender_name: "同事", message_id: "m", summary: msg.text }, new Map(), null, lark);
   assert.match(quote, /alt="\[爱心\]"/);
 });
+
+test("Feishu image-only conversations use the same attachment rules for direct replies and AI drafts", async () => {
+  const app = readAppSource();
+  const composer = app.slice(app.indexOf("  function inboxImageError("), app.indexOf("  function bindInboxComposer("));
+  const send = app.slice(app.indexOf("  const inboxReplies = new Set();"), app.indexOf("  const inboxCardActions = new Set();"));
+  const format = "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片";
+  const other = "飞书扩展目前支持文字和图片，暂不支持发送其他文件";
+  const cases = [
+    ["screen.png", "image/png"], ["photo.jpg", "image/jpeg"],
+    ["clip.gif", "image/gif"], ["screen.webp", "image/webp"],
+    ["screen.PNG", ""], ["photo.jpg", "application/octet-stream"],
+    ["vector.svg", "image/svg+xml", format], ["old.bmp", "image/bmp", format],
+    ["report.pdf", "application/pdf", other], ["note.txt", "text/plain", other],
+    ["pretend.png", "application/pdf", other],
+  ];
+  for (const confirm of [false, true]) {
+    for (const [name, type, error] of cases) {
+      const path = "/uploads/" + name;
+      const fileDraft = { files: [{ file: { type }, name, path }] };
+      const warn = {};
+      const box = { dataset: { sendMedia: "images" }, querySelector: () => warn };
+      const conv = { label: "飞书", send_media: "images" };
+      const caption = confirm ? "草稿" : "";
+      const calls = [], toasts = [];
+      const ctx = {
+        inboxCur: "larkx:g", inboxDetail: { conv }, inboxDraft: { text: caption },
+        inboxInput: caption, inboxDraftSeq: 0, inboxTopicContext: "", inboxMode: confirm ? "ai" : "reply",
+        inboxLark: { sendOpts: () => ({}), sent() {} }, inboxDetails: new Map(), activeInboxLink: null,
+        $: (sel) => sel.endsWith(".conv-cbox") ? box : { value: caption, checked: true },
+        selectInboxFiles: () => fileDraft, inboxFileBox: { ready: async () => {}, release() {} },
+        inboxReferenceOnly: () => false, busy() {}, toast: (...args) => toasts.push(args),
+        api: async (_, { body }) => {
+          calls.push({ ...body, files: Array.from(body.files, (item) => ({ ...item })) });
+          return { state: "pending" };
+        },
+        loadConv() {}, fetchAuto() {}, inboxOpen: () => false,
+      };
+      await vm.runInNewContext(composer + send + `\nsyncInboxMediaWarn(); sendInboxReply({ hasAttribute: () => false }, ${confirm});`, ctx);
+      assert.equal(warn.hidden, !error, name);
+      assert.equal(warn.textContent, error || "", name);
+      if (error) {
+        assert.deepEqual(calls, []);
+        assert.deepEqual(toasts, [[error, "attn"]]);
+      } else {
+        assert.deepEqual(calls, [{ id: "larkx:g", text: caption, ai_footer: confirm, files: [{ path, name, mime: type }] }]);
+        assert.deepEqual(toasts, [["已提交，稍后送达", "attn"]]);
+      }
+    }
+  }
+});

@@ -231,16 +231,23 @@ class Extension(PendingMessages):
             raise peer.Error("not_ready", "飞书正在启动连接")
         if backend is None or not account:
             raise peer.Error("not_signed_in", "飞书没有登录")
+        expected = p.get("expected_account") or ""
+        lark = self.lark
+        if images and not expected:
+            from lark_images import decode_images
+
+            try:
+                images = decode_images(images)
+            except lark.NotSent as e:
+                raise peer.Error("cannot_send", str(e)) from e
         done = self._claim_send(ref)
         if done and done.get("id"):
             return {"message_id": done["id"]}
         if done:
             raise peer.Error("uncertain", "这条上次发到一半，可能已经发出，不再重发")
         text, footer = p.get("text") or "", (p.get("footer") or "").strip()
-        expected = p.get("expected_account") or ""
         if footer and text.rstrip().endswith(footer):
             text = text.rstrip()[:-len(footer)].rstrip()
-        lark = self.lark
         try:
             if expected:
                 if images or footer or p.get("reply_to") or p.get("reply_mode"):

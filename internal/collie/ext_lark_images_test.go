@@ -25,7 +25,7 @@ func TestLarkxImageSendFromInboxAndReply(t *testing.T) {
 	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, capSendImages, capLarkInbox)
 	left, right := net.Pipe()
 	t.Cleanup(func() { left.Close(); right.Close() })
-	requests := make(chan extproto.Send, 3)
+	requests := make(chan extproto.Send, 4)
 	host := extproto.NewPeer(left, left, "h", nil, nil)
 	adapter := extproto.NewPeer(right, right, "p", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		switch method {
@@ -119,11 +119,27 @@ func TestLarkxImageSendFromInboxAndReply(t *testing.T) {
 			t.Fatal(err)
 		}
 		send := received()
-		if !strings.HasPrefix(send.Text, text) || (text == "" && (send.Text != "" || send.Footer != "")) {
+		if send.Footer == "" || (text != "" && send.Text != text+"\n\n"+send.Footer) || (text == "" && send.Text != send.Footer) {
 			t.Fatalf("cli reply with caption %q: %+v", text, send)
 		}
 	}
+	if err := cliReply([]string{"--progress", "--thread", c.thread(), "--file", imagePath, ""}); err != nil {
+		t.Fatal(err)
+	}
+	if send := received(); send.Text != "" || send.Footer != "" {
+		t.Fatalf("image progress got a footer: %+v", send)
+	}
 	if err := cliReply([]string{"--thread", c.thread(), "--file", otherPath, "附件"}); err == nil || !strings.Contains(err.Error(), errLarkOtherFiles.Error()) {
 		t.Fatalf("non-image cli error = %v", err)
+	}
+}
+
+func TestLarkxImageSendWait(t *testing.T) {
+	image := extproto.Send{Images: []extproto.Blob{{Mime: "image/png"}}}
+	if wait := extSendWait(larkxID, image); wait != 2*time.Minute {
+		t.Fatalf("larkx image wait = %s", wait)
+	}
+	if extSendWait(larkxID, extproto.Send{}) != extCallWait || extSendWait("wechat", image) != extCallWait {
+		t.Fatal("image wait changed another send path")
 	}
 }

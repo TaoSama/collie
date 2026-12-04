@@ -1197,7 +1197,8 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       if (!text && !files.length) return json({ error: "回复内容和附件不能都为空" }, 400);
       if (body.personal && (c !== demoBotDM || !canDemoPersonalSend() || files.length)) return json({ error: "本人发送仅支持已绑定机器人私聊的文字" }, 409);
       if (c.ext === "larkx" && files.some(({mime, name}) =>
-        !/^image\/(png|jpeg|gif|webp)$/i.test(mime || "") && !/\.(png|jpe?g|gif|webp)$/i.test(name || ""))) {
+        !/^image\/(png|jpeg|gif|webp)$/i.test(mime || "") &&
+        !(/\.(png|jpe?g|gif|webp)$/i.test(name || "") && (!mime || mime === "application/octet-stream")))) {
         return json({ error: "飞书扩展目前支持文字和图片，暂不支持发送其他文件" }, 400);
       }
       const at = new Date().toISOString();

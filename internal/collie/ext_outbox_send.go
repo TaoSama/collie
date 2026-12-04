@@ -11,6 +11,16 @@ import (
 	"time"
 )
 
+// Allow the adapter's 60-second image upload batch plus request preparation and PutMessage.
+const larkImageSendWait = 2 * time.Minute
+
+func extSendWait(id string, send extproto.Send) time.Duration {
+	if id == larkxID && len(send.Images) > 0 {
+		return larkImageSendWait
+	}
+	return extCallWait
+}
+
 // trySend makes one attempt; false when the extension could not be reached
 // or is still starting (the send stays pending). One
 // ref is tried by one goroutine at a time, and a result only lands while
@@ -125,7 +135,9 @@ func (h *extHost) trySend(r *extRun, o *OutboxItem) bool {
 		if len(links) > 0 && o.Kind == extproto.KindResult {
 			send.Link = strings.Join(links, "\n")
 		}
-		err = r.call(ctx, extproto.MChannelSend, send, &res)
+		sendCtx, cancel := context.WithTimeout(ctx, extSendWait(r.man.ID, send))
+		err = r.call(sendCtx, extproto.MChannelSend, send, &res)
+		cancel()
 	} else {
 		var out extproto.ActionResult
 		args := map[string]any{"chat": conv.Chat, "text": o.Text}

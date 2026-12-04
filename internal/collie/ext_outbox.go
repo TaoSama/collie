@@ -201,7 +201,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	o := &OutboxItem{Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now()}
 	footer := ""
-	if withFooter && !imageOnly {
+	if withFooter {
 		footer = renderFooter(h.footer(), vars)
 	}
 	if conv.Kind == "doc" {
@@ -259,7 +259,10 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	full := text
 	if footer != "" {
-		full += "\n\n" + footer
+		if full != "" {
+			full += "\n\n"
+		}
+		full += footer
 	}
 	o.Text, o.Footer = full, footer
 	if kind == extproto.KindAnswer || kind == extproto.KindProgress {
@@ -278,14 +281,15 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	display := full
 	if imageOnly {
-		display = inboxFilesSummary(files)
+		text = inboxFilesSummary(files)
+		display = text
+		if footer != "" {
+			display += "\n\n" + footer
+		}
 	}
 	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: display, Ref: o.Ref})
 	// The chat's last line is now Collie's answer: the app keeps the echo of
 	// our own send from Collie, so nothing else would move the preview on.
-	if imageOnly {
-		text = display
-	}
 	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)

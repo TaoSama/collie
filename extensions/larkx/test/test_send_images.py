@@ -2,6 +2,7 @@ import base64
 import io
 import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -72,10 +73,10 @@ class ImagePost(unittest.TestCase):
                 }
                 f.chats_now = lambda ids: {ids[0]: {"chatMode": lark.CHAT_TOPICS}}
                 anchor = "21" if reply_mode and reply_mode != "publish" else ""
-                footer = "AI 尾标" if text else ""
+                footer = "AI 尾标" if reply_mode != "publish" else ""
                 replies = [upload_reply(i) for i in range(1, count + 1)]
                 with patch.object(lark_images.requests, "post", side_effect=replies) as post:
-                    self.assertEqual(f.post("41", text, footer, anchor, reply_mode, images=[blob()] * count), "123")
+                    self.assertEqual(f.post("41", text, footer, anchor, reply_mode, images=lark_images.decode_images([blob()] * count)), "123")
                 packet, = f.client.sent
                 req = U.L.messages.PutMessageRequest.FromString(packet.payload)
                 self.assertEqual((packet.cmd, req.type, req.chatId), (5, 2, "41"))
@@ -92,21 +93,6 @@ class ImagePost(unittest.TestCase):
                     self.assertEqual((img.originKey, img.token), (f"img_example_{i}",) * 2)
                     self.assertEqual((img.originWidth, img.originHeight), (12, 8))
 
-    def test_invalid_image_prevents_every_upload(self):
-        for invalid, error in [
-            ({"data": "!!!"}, "图片内容无法读取"),
-            ({"data": "dGV4dA=="}, "飞书仅支持"),
-            ({"data": "iVBORw0KGgo="}, "图片内容已损坏"),
-            ({"data": "A" * (4 * ((lark_images.IMAGE_MOST + 2) // 3) + 4)}, "单张飞书图片不能超过"),
-        ]:
-            with self.subTest(error=error):
-                f = backend()
-                with patch.object(lark_images.requests, "post") as post:
-                    with self.assertRaisesRegex(lark.NotSent, error):
-                        f.post("41", "", images=[blob(), invalid])
-                post.assert_not_called()
-                self.assertFalse(f.client.sent)
-
     def test_upload_requires_an_accepted_image_key(self):
         for status, body in [(302, ""), (403, ""), (200, "1"), (200, "0img_example")]:
             with self.subTest(status=status, body=body):
@@ -114,7 +100,7 @@ class ImagePost(unittest.TestCase):
                 reply = SimpleNamespace(status_code=status, text=body)
                 with patch.object(lark_images.requests, "post", return_value=reply):
                     with self.assertRaisesRegex(lark.NotSent, "图片"):
-                        f.post("41", "", images=[blob()])
+                        f.post("41", "", images=lark_images.decode_images([blob()]))
                 self.assertFalse(f.client.sent)
 
 
@@ -123,6 +109,47 @@ class ImageDelivery(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.data = directory.name
+
+    def test_invalid_images_do_not_claim_ref_or_upload(self):
+        png = bytearray(base64.b64decode(blob()["data"]))
+        idat = png.index(b"IDAT")
+        length = int.from_bytes(png[idat - 4:idat], "big")
+        png[idat + 4 + length] ^= 1  # corrupt the IDAT CRC, keeping the PNG header valid
+        bad_crc = base64.b64encode(png).decode()
+        f = backend()
+        ext = extension(self.data, f)
+        for invalid, error in [
+            ({"data": bad_crc}, "图片内容已损坏"),
+            ({"data": None}, "图片内容无法读取"),
+            ({"data": 5}, "图片内容无法读取"),
+            (None, "图片内容无法读取"),
+            ({"data": "!!!"}, "图片内容无法读取"),
+            ({"data": "dGV4dA=="}, "飞书仅支持"),
+            ({"data": "iVBORw0KGgo="}, "图片内容已损坏"),
+            ({"data": "A" * (4 * ((lark_images.IMAGE_MOST + 2) // 3) + 4)}, "单张飞书图片不能超过"),
+        ]:
+            with self.subTest(error=error), patch.object(lark_images.requests, "post") as post:
+                with self.assertRaisesRegex(Error, error) as err:
+                    ext.send({"ref": "out", "chat": "41", "images": [blob(), invalid]})
+                self.assertEqual(err.exception.code, "cannot_send")
+                post.assert_not_called()
+                self.assertFalse(Path(ext._sent_file()).exists())
+        self.assertFalse(f.client.sent)
+        with patch.object(lark_images.requests, "post", return_value=upload_reply()):
+            self.assertEqual(ext.send({"ref": "out", "chat": "41", "images": [blob()]}), {"message_id": "123"})
+
+    def test_batch_upload_deadline_does_not_submit_a_message(self):
+        f = backend()
+        ext = extension(self.data, f)
+        request = {"ref": "out", "chat": "41", "images": [blob(), blob(), blob()]}
+        with patch.object(lark_images.time, "monotonic", side_effect=[0, 1, 57, 60]), \
+                patch.object(lark_images.requests, "post", return_value=upload_reply()) as post:
+            with self.assertRaisesRegex(Error, "上传飞书图片超时") as err:
+                ext.send(request)
+            self.assertEqual(err.exception.code, "cannot_send")
+            self.assertEqual([call.kwargs["timeout"] for call in post.call_args_list], [15, 3])
+        self.assertFalse(f.client.sent)
+        self.assertFalse(ext._read_sent())
 
     def test_upload_timeout_sends_no_message_and_leaves_ref_retryable(self):
         f = backend()

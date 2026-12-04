@@ -2,6 +2,7 @@
 import base64
 import binascii
 import io
+import time
 from dataclasses import dataclass
 
 import requests
@@ -12,6 +13,7 @@ from lark_conversations import NotSent
 IMAGE_MOST = 10 << 20
 BATCH_MOST = 20 << 20
 UPLOAD_TIMEOUT = 15
+BATCH_UPLOAD_TIMEOUT = 60
 UPLOAD_OK = "1"
 FORMATS = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
 
@@ -31,17 +33,23 @@ def decode_image(content, name):
     try:
         with PILImage.open(io.BytesIO(content), formats=list(FORMATS)) as decoded:
             width, height = decoded.size
+            if width <= 0 or height <= 0:
+                raise ValueError("invalid image dimensions")
             mime = FORMATS[decoded.format]
             decoded.verify()
-    except (OSError, ValueError, PILImage.DecompressionBombError) as e:
+    except (OSError, ValueError, SyntaxError, EOFError, PILImage.DecompressionBombError) as e:
         raise NotSent("飞书仅支持 PNG、JPEG、GIF 和 WebP 图片，或图片内容已损坏") from e
     return Image(content, mime, name, width, height)
 
 
 def decode_images(blobs):
+    if not isinstance(blobs, list):
+        raise NotSent("图片内容无法读取")
     images, total = [], 0
     for blob in blobs:
-        encoded = blob.get("data", "")
+        if not isinstance(blob, dict) or not isinstance(blob.get("data"), str):
+            raise NotSent("图片内容无法读取")
+        encoded = blob["data"]
         if len(encoded) > 4 * ((IMAGE_MOST + 2) // 3):
             raise NotSent("单张飞书图片不能超过 10 MiB")
         try:
@@ -57,14 +65,14 @@ def decode_images(blobs):
     return images
 
 
-def upload(auth, image):
+def upload(auth, image, timeout=UPLOAD_TIMEOUT):
     """The file service stores the image and returns its key as plain text."""
     origin = auth.region.web_origin
     headers = {"Origin": origin, "Referer": origin + "/", "X-CSRF-Token": auth.csrf_token or ""}
     try:
         res = requests.post(
             auth.region.file_host + "/api/image", headers=headers, cookies=auth.cookies,
-            files={"image": (image.name, image.content, image.mime)}, timeout=UPLOAD_TIMEOUT,
+            files={"image": (image.name, image.content, image.mime)}, timeout=timeout,
             allow_redirects=False,
         )
     except requests.RequestException as e:
@@ -76,3 +84,17 @@ def upload(auth, image):
     if not body.startswith(UPLOAD_OK) or not key.startswith("img_") or not media_key(key):
         raise NotSent("飞书没有返回图片键，消息尚未发送")
     return key, image.width, image.height
+
+
+def upload_images(auth, images):
+    """Finish the batch before PutMessage, within the host's image send budget."""
+    deadline = time.monotonic() + BATCH_UPLOAD_TIMEOUT
+    uploaded = []
+    for image in images:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise NotSent("上传飞书图片超时，消息尚未发送")
+        uploaded.append(upload(auth, image, min(UPLOAD_TIMEOUT, remaining)))
+    if time.monotonic() >= deadline:
+        raise NotSent("上传飞书图片超时，消息尚未发送")
+    return uploaded
