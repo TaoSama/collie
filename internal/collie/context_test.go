@@ -69,15 +69,21 @@ func TestReplyLen(t *testing.T) {
 
 func TestReplyLenRichContent(t *testing.T) {
 	body := strings.Repeat("long detail ", 110)
-	for _, fence := range []string{"kpi", "timeline", "mermaid Rollout", "svg", "html-card"} {
-		t.Run(fence, func(t *testing.T) {
-			if got := replyLen("已通过\n```" + fence + "\n" + body + "\n```\nNext step"); got != 5 {
+	for _, block := range []struct{ info, source string }{
+		{"kpi", "Path \\| branch | 12/12 | " + body + "\n\n|"},
+		{"timeline", "done | " + body + "\\| logs\n\nrun\x00ning | Verify\nfailed | Retry\npending | Rollout"},
+		{"mermaid Rollout", "%% @note A Start here\nflowchart TD\nA[" + body + "] --> B"},
+		{"svg", "<svg><text>" + body + "</text></svg>"},
+		{"html-card", "<p>" + body + "</p>"},
+	} {
+		t.Run(block.info, func(t *testing.T) {
+			if got := replyLen("已通过\n```" + block.info + "\n" + block.source + "\n```\nNext step"); got != 5 {
 				t.Fatalf("replyLen = %d, want 5", got)
 			}
 		})
 	}
 	for _, tc := range []struct{ name, input, visible string }{
-		{"long tilde fence", "Before\r\n~~~~svg Title\r\n~~~\r\n~~~~ ~\r\nhidden\r\n~~~~~\r\nAfter", "Before After"},
+		{"long tilde fence", "Before\r\n~~~~html-card Title\r\n~~~\r\n~~~~ ~\r\nhidden\r\n~~~~~\r\nAfter", "Before After"},
 		{"nested fold", "Before\n<details>\n<summary>Outer title</summary>\n<details><summary>Hidden title</summary>\n" + body + "\n</details>\nMore detail\n</details>\nAfter", "Before Outer title After"},
 		{"open fold", "<details open>\n<summary>Visible title</summary>\nVisible body\n</details>", "Visible title Visible body"},
 		{"ordinary fence", "````markdown\n```svg\n<details>\n<summary>Literal syntax</summary>\nShow this\n</details>\n```\n````", "````markdown ```svg <details> <summary>Literal syntax</summary> Show this </details> ``` ````"},
@@ -85,6 +91,30 @@ func TestReplyLenRichContent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, want := replyLen(tc.input), len(strings.Fields(tc.visible)); got != want {
+				t.Fatalf("replyLen = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+func TestReplyLenCountsRichFenceFallback(t *testing.T) {
+	body := strings.Repeat("long detail ", 110)
+	for _, tc := range []struct{ name, input string }{
+		{"unclosed KPI", "```kpi\nP95 | " + body},
+		{"unclosed SVG", "~~~svg\n<svg>" + body + "</svg>"},
+		{"KPI with outer pipes", "```kpi\nP95 | 14ms\n| P95 | 14ms | " + body + " |\n```"},
+		{"KPI with no separator", "```kpi\nP95 \\| " + body + "\n```"},
+		{"timeline with third field", "```timeline\ndone | Verify | " + body + "\n```"},
+		{"timeline with uppercase status", "```timeline\nDone | " + body + "\n```"},
+		{"timeline with missing step", "```timeline\ndone | " + body + "\nrunning | \n```"},
+		{"empty rich body", "```html-card\n\t\uFEFF\n```"},
+		{"invalid SVG", "```svg\n<svg><text>" + body + "</svg>\n```"},
+		{"invalid Mermaid", "```mermaid\n" + body + "\n```"},
+		{"Mermaid config directive", "```mermaid\nflowchart TD\n%%{init: {}}%%\nA[" + body + "] --> B\n```"},
+		{"oversize visual source", "```html-card\n" + strings.Repeat("word ", 20001) + "\n```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := replyLen(tc.input), len(strings.Fields(tc.input)); got != want {
 				t.Fatalf("replyLen = %d, want %d", got, want)
 			}
 		})

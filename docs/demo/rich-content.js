@@ -43,7 +43,7 @@
   }
 
   function highlight(text, keep) {
-    return text.replace(/(?<![\p{L}\p{N}_=])==(?=[^=\s\u0001])([^=\u0001\n]*?[^=\s\u0001])==(?![\p{L}\p{N}_=])/gu,
+    return text.replace(/(?<![A-Za-z0-9_=])==(?=[^=\s\u0001])([^=\u0001\n]*?[^=\s\u0001])==(?![A-Za-z0-9_=])/gu,
       (_, value) => keep(`<mark class="rich-mark">${value}</mark>`));
   }
 

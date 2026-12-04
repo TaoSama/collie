@@ -2,11 +2,14 @@ package collie
 
 import (
 	"database/sql"
+	"encoding/xml"
 	"github.com/TaoSama/collie/internal/extproto"
 	"net/http"
 	"regexp"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf16"
 )
 
 // ---------------------------------------------------------------- conversation
@@ -302,16 +305,20 @@ func replyLen(s string) int {
 }
 
 var (
-	replyFenceLine      = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
+	replyMarkdownInput  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "", "\x01", "")
+	replyFenceLine      = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})(.*)$")
 	replyDetailsOpen    = regexp.MustCompile(`^ {0,3}<details( open)?>[ \t]*(.*?)\s*$`)
 	replyDetailsSummary = regexp.MustCompile(`^ {0,3}<summary>(.*?)</summary>\s*$`)
 	replyDetailsClose   = regexp.MustCompile(`^ {0,3}</details>\s*$`)
+	replyMermaidNote    = regexp.MustCompile(`(?m)^\s*%%\s+@note\s+[-\pL\pM\pN_]+[ \t]+[^\n]+$`)
+	replyMermaidConfig  = regexp.MustCompile(`%%\s*\{`)
+	replySVGDoctype     = regexp.MustCompile(`(?i)<!DOCTYPE`)
 )
 
 // Exclude rich fences and collapsed details from the length warning. Ordinary
 // code fences are opaque so examples of rich markup inside them still count.
 func stripRichReplyBlocks(s string) string {
-	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n"), "\n")
+	lines := strings.Split(replyMarkdownInput.Replace(s), "\n")
 	type fold struct {
 		start, body, end int
 		title            string
@@ -321,13 +328,10 @@ func stripRichReplyBlocks(s string) string {
 	closed := make(map[int]fold)
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
-		if m := replyFenceLine.FindStringSubmatch(line); m != nil && (m[1][0] != '`' || !strings.Contains(m[2], "`")) {
-			end := replyFenceEnd(lines, i, m[1])
-			if info := strings.Fields(m[2]); len(info) > 0 {
-				switch info[0] {
-				case "kpi", "timeline", "mermaid", "svg", "html-card":
-					clear(lines[i : end+1])
-				}
+		if m := replyFenceLine.FindStringSubmatch(line); m != nil && (m[2][0] != '`' || !strings.Contains(m[3], "`")) {
+			end, hasClose := replyFenceEnd(lines, i, m[2])
+			if hasClose && replyFenceRendersRich(m[3], len(m[1]), lines[i+1:end]) {
+				clear(lines[i : end+1])
 			}
 			i = end
 			continue
@@ -371,12 +375,110 @@ func stripRichReplyBlocks(s string) string {
 	return visible.String()
 }
 
-func replyFenceEnd(lines []string, start int, fence string) int {
+func replyFenceEnd(lines []string, start int, fence string) (int, bool) {
 	for i := start + 1; i < len(lines); i++ {
 		line := strings.TrimLeft(lines[i], " ")
 		if len(lines[i])-len(line) <= 3 && strings.HasPrefix(line, fence) && strings.Trim(strings.TrimRight(line, " \t"), string(fence[0])) == "" {
-			return i
+			return i, true
 		}
 	}
-	return len(lines) - 1
+	return len(lines) - 1, false
+}
+
+// Markdown trims ECMAScript whitespace, which differs from Unicode White_Space.
+func replyMarkdownSpace(r rune) bool {
+	return r == '\uFEFF' || (r != '\u0085' && unicode.IsSpace(r))
+}
+
+func replyFenceRendersRich(info string, indent int, lines []string) bool {
+	fields := strings.FieldsFunc(info, replyMarkdownSpace)
+	if len(fields) == 0 {
+		return false
+	}
+	switch fields[0] {
+	case "kpi", "timeline":
+		return replyRichRowsValid(fields[0], lines)
+	case "mermaid", "svg", "html-card":
+	default:
+		return false
+	}
+
+	var body strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			body.WriteByte('\n')
+		}
+		spaces := len(line) - len(strings.TrimLeft(line, " "))
+		body.WriteString(line[min(indent, spaces):])
+	}
+	source := body.String()
+	if strings.TrimFunc(source, replyMarkdownSpace) == "" {
+		return false
+	}
+	const visualSourceLimit = 100000
+	size := 0
+	for _, r := range source {
+		size += utf16.RuneLen(r)
+		if size > visualSourceLimit {
+			return false
+		}
+	}
+	switch fields[0] {
+	case "svg":
+		var svg struct{ XMLName xml.Name }
+		return !replySVGDoctype.MatchString(source) && xml.Unmarshal([]byte(source), &svg) == nil &&
+			svg.XMLName.Local == "svg" && (svg.XMLName.Space == "" || svg.XMLName.Space == "http://www.w3.org/2000/svg")
+	case "mermaid":
+		// The browser resolves the diagram itself. Check its known header and directive restrictions here.
+		diagram := replyMermaidNote.ReplaceAllString(source, "")
+		kind := strings.FieldsFunc(diagram, replyMarkdownSpace)
+		if len(kind) == 0 || replyMermaidConfig.MatchString(diagram) {
+			return false
+		}
+		switch kind[0] {
+		case "flowchart", "graph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2":
+			return true
+		default:
+			return false
+		}
+	default:
+		return true // html-card renders a sanitized fragment
+	}
+}
+
+func replyRichRowsValid(kind string, lines []string) bool {
+	seen := false
+	for _, line := range lines {
+		line = strings.TrimFunc(line, replyMarkdownSpace)
+		if line == "" {
+			continue
+		}
+		seen = true
+		start, columns := 0, 1
+		state := ""
+		for i := 0; i < len(line); i++ {
+			if line[i] == '|' && (i == 0 || line[i-1] != '\\') {
+				if columns == 1 {
+					state = strings.TrimFunc(line[:i], replyMarkdownSpace)
+				}
+				columns++
+				start = i + 1
+			}
+		}
+		if kind == "kpi" {
+			if columns < 2 || columns > 3 {
+				return false
+			}
+			continue
+		}
+		if columns != 2 || strings.TrimFunc(line[start:], replyMarkdownSpace) == "" {
+			return false
+		}
+		switch state {
+		case "done", "running", "failed", "pending":
+		default:
+			return false
+		}
+	}
+	return seen
 }
