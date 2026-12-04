@@ -326,7 +326,7 @@ func TestAwaitReceiptBacksOffWhenLogIsMissing(t *testing.T) {
 	if len(calls) != 2 || calls[0].Sub(start) < promptMissingLogPoll || calls[1].Sub(calls[0]) < promptMissingLogPoll || r.Confirmed == nil {
 		t.Fatalf("log retry did not back off and confirm: %v, %+v", calls, r)
 	}
-	if f.count("pane.read") < 3 {
-		t.Fatal("screen polling stopped while waiting for the log")
+	if f.count("agent.get") != 0 || f.count("pane.read") != 0 {
+		t.Fatal("receipt polling read the terminal without a baseline")
 	}
 }

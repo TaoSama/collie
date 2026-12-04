@@ -426,7 +426,7 @@ func TestReceiptWithoutScreenBaselineIgnoresOldEchoAndRejection(t *testing.T) {
 		{"rejection", "agy", sendFailure + "\n❯"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, sp, p := simAgent(t)
+			f, sp, p := simAgent(t)
 			p.kind, p.sim, p.screen = tc.kind, false, tc.screen
 			var receipt deliveryReceipt
 			h := sp.s.herdr
@@ -435,10 +435,14 @@ func TestReceiptWithoutScreenBaselineIgnoresOldEchoAndRejection(t *testing.T) {
 				(tc.name == "rejection" && !look.rejectedAfter(promptLook{})) {
 				t.Fatalf("fixture did not expose an old signal: %+v", look)
 			}
+			agentReads, paneReads := f.count("agent.get"), f.count("pane.read")
 			err := h.awaitReceipt(t.Context(), "wA:p1", probe, promptLook{}, promptMark{}, false, &receipt)
 			var he *HerdrError
-			if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || receipt.Confirmed != nil {
+			if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || he.Message != promptUnknown.why() || receipt.Confirmed != nil {
 				t.Fatalf("receipt=%+v, error=%v", receipt, err)
+			}
+			if f.count("agent.get") != agentReads || f.count("pane.read") != paneReads {
+				t.Fatal("receipt polling read the terminal without a baseline")
 			}
 		})
 	}

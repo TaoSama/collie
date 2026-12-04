@@ -96,18 +96,21 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 				nextLog = time.Now().Add(promptMissingLogPoll)
 			}
 		}
+		if !baseline {
+			continue
+		}
 		now, _, ok := h.lookPrompt(ctx, pane, probe)
 		if !ok {
 			continue
 		}
-		echo = baseline && now.typed == 0 && now.seen > before.seen
+		echo = now.typed == 0 && now.seen > before.seen
 		switch {
-		case baseline && now.rejectedAfter(before):
+		case now.rejectedAfter(before):
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case echo && !now.awaitingSendError():
 			r.Confirmed = receiptTime()
 			return nil
-		case baseline && now.typed > before.typed:
+		case now.typed > before.typed:
 			v = promptTyped
 			if enters < promptTries-1 && !time.Now().Before(nextEnter) && ctx.Err() == nil {
 				if err := h.SendKeys(ctx, pane, "enter"); err == nil && r.Submitted == nil {

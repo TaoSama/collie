@@ -30,7 +30,10 @@ function deliveryPanel(result, linked) {
     querySelector: selector => ({
       "[data-delivery-close]": close, ".task-delivery-body": contents, ".sheet-note": note,
     })[selector],
-    showModal() { this.open = true; },
+    showModal() {
+      if (this.open) throw new DOMException("Dialog is already open", "InvalidStateError");
+      this.open = true;
+    },
     close() { this.open = false; this.events.close?.(); },
     addEventListener(name, callback) { this.events[name] = callback; },
   };

@@ -131,7 +131,7 @@
       active = entry;
       sheet.querySelector(".sheet-note").textContent = title;
       draw();
-      sheet.showModal();
+      if (!sheet.open) sheet.showModal();
       try {
         const result = await api(endpoint(path), { hub: false, signal: entry.abort.signal });
         if (active === entry && sheet.open) draw(result);
