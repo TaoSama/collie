@@ -161,3 +161,26 @@ func TestLarkDocAITerminalUnreadableTriggerReleasesTurn(t *testing.T) {
 	}
 	f.assertContinues(t)
 }
+
+func TestLarkDocAIStoppedWorkerFailsActiveComment(t *testing.T) {
+	f := newDocTerminalFixture(t)
+	deliverDocTurn(t, f.sp, f.worker, f.first)
+	if err := f.sp.s.stopWorker(t.Context(), f.worker.Name); err != nil {
+		t.Fatal(err)
+	}
+	f.assertFailedReply(t)
+	if f.worker.ConvTrigger != "" {
+		t.Fatalf("stopped worker retained its anchor %s", f.worker.ConvTrigger)
+	}
+}
+
+func TestLarkDocAIFailsActiveCommentWhenAnswerCannotEnterOutbox(t *testing.T) {
+	f := newDocTerminalFixture(t)
+	deliverDocTurn(t, f.sp, f.worker, f.first)
+	if _, err := f.sp.db.Exec(`CREATE TRIGGER reject_pending_doc_answer BEFORE INSERT ON ext_outbox
+		WHEN NEW.state = 'pending' BEGIN SELECT RAISE(ABORT, 'simulated outbox failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	f.sp.workerSettled(t.Context(), f.worker, false)
+	f.assertFailedReply(t)
+}

@@ -296,6 +296,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		return err
 	}
 	old := *wk
+	sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
 	wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
 	wk.PaneID, wk.WorkspaceID = "", ""
 	wk.Background, wk.BotAgentRetiring = nil, false
