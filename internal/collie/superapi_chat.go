@@ -382,7 +382,7 @@ func replyFenceRendersRich(info string, indent int, lines []string) bool {
 			return false
 		}
 		switch kind[0] {
-		case "flowchart", "graph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2":
+		case "flowchart", "graph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "erDiagram", "classDiagram", "classDiagram-v2", "gantt", "pie":
 			return true
 		default:
 			return false

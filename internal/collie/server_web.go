@@ -26,7 +26,7 @@ var webBuildOnce struct {
 
 // These on-demand assets are kept alongside the page's linked startup files.
 var deferredShellFiles = []string{
-	"/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js",
+	"/rich-diagram.js", "/vendor/mermaid/mermaid.min.js",
 	"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES",
 }
 

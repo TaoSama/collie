@@ -4,7 +4,31 @@
   const host = document.querySelector("#diagram");
   const note = document.querySelector("#note");
   const notes = new Map();
+  const diagramKind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|erDiagram|classDiagram(?:-v2)?|gantt|pie)(?=\s|$)/;
+  const horizontalFlow = /^((?:flowchart|graph)[ \t]+)(?:LR|RL)(?=[;\s]|$)/;
+  const readableFont = 13;
   let requested = false;
+
+  function textScale(svg) {
+    const sizes = [...svg.querySelectorAll("text")].map((label) => parseFloat(getComputedStyle(label).fontSize));
+    return readableFont / Math.min(...sizes.filter((size) => size > 0));
+  }
+
+  async function draw(source, narrow) {
+    const render = async (text) => {
+      const { svg } = await mermaid.render("collie-diagram", text, host);
+      host.innerHTML = svg;
+      return host.querySelector("svg");
+    };
+    let svg = await render(source);
+    if (!narrow) return;
+    const viewBox = () => svg.viewBox.baseVal;
+    if (horizontalFlow.test(source) && viewBox().width * textScale(svg) > host.clientWidth && viewBox().width > viewBox().height) {
+      svg = await render(source.replace(horizontalFlow, "$1TD"));
+    }
+    host.classList.add("diagram-scroll");
+    svg.style.minWidth = `${Math.ceil(viewBox().width * textScale(svg))}px`;
+  }
 
   function resize() {
     parent.postMessage({ type: "collie-diagram-size", height: Math.ceil(document.body.getBoundingClientRect().height) }, "*");
@@ -27,15 +51,14 @@
       return "";
     }).trim();
     try {
-      const kind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?)(?=\s|$)/.exec(source)?.[1];
+      const kind = diagramKind.exec(source)?.[1];
       if (!kind || /%%\s*\{/.test(source)) throw new Error("Unsupported diagram or configuration directive");
       mermaid.initialize({
         startOnLoad: false, securityLevel: "strict", htmlLabels: false,
         maxTextSize: 12000, maxEdges: 200, theme: "neutral",
         flowchart: { htmlLabels: false, useMaxWidth: true },
       });
-      const { svg } = await mermaid.render("collie-diagram", source, host);
-      host.innerHTML = svg;
+      await draw(source, event.data.narrow);
       for (const link of host.querySelectorAll("a")) {
         link.replaceWith(...link.childNodes);
       }

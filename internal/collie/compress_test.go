@@ -285,7 +285,7 @@ func TestServiceWorkerStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	refs := regexp.MustCompile(`(?i)<(?:script|link)\b[^>]*\s(?:src|href)\s*=\s*["'](/[^/"'?#][^"'?#]*)(?:[?#][^"']*)?["']`)
-	linked := []string{"/", "/rich-diagram.js", "/vendor/mermaid/mermaid.tiny.js",
+	linked := []string{"/", "/rich-diagram.js", "/vendor/mermaid/mermaid.min.js",
 		"/vendor/mermaid/LICENSE", "/vendor/mermaid/THIRD_PARTY_NOTICES"}
 	for _, p := range linked {
 		if !slices.Contains(shell, p) {

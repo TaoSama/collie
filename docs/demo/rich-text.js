@@ -5,14 +5,18 @@
   const { svg: icon } = window.collieIcons;
   const SVG_NS = "http://www.w3.org/2000/svg";
   const htmlTags = new Set("article section header footer h1 h2 h3 h4 p div span small strong em b i code kbd mark pre dl dt dd ul ol li table thead tbody tr th td details summary label input hr br".split(" "));
-  const svgTags = new Set("svg g title desc line polyline polygon path rect circle ellipse text tspan defs linearGradient radialGradient stop clipPath".split(" "));
-  const svgGeometry = new Set("viewBox width height x y x1 y1 x2 y2 cx cy rx ry r fx fy fr dx dy offset stroke-width stroke-dasharray stroke-dashoffset stroke-miterlimit fill-opacity stroke-opacity stop-opacity opacity font-size".split(" "));
+  const svgTags = new Set("svg g title desc line polyline polygon path rect circle ellipse text tspan defs linearGradient radialGradient stop clipPath marker".split(" "));
+  const svgGeometry = new Set("viewBox width height x y x1 y1 x2 y2 cx cy rx ry r fx fy fr dx dy offset stroke-width stroke-dasharray stroke-dashoffset stroke-miterlimit fill-opacity stroke-opacity stop-opacity opacity font-size markerWidth markerHeight refX refY".split(" "));
+  const svgDefinitions = new Set(["linearGradient", "radialGradient", "clipPath", "marker"]);
+  const svgReferences = new Set(["clip-path", "marker-start", "marker-mid", "marker-end"]);
   const svgPaint = new Set("fill stroke stop-color".split(" "));
   const svgEnums = {
     "fill-rule": /^(evenodd|nonzero)$/, "clip-rule": /^(evenodd|nonzero)$/,
     "stroke-linejoin": /^(miter|round|bevel)$/, "stroke-linecap": /^(butt|round|square)$/,
     "font-weight": /^(normal|bold|[1-9]00)$/, "text-anchor": /^(start|middle|end)$/,
     "dominant-baseline": /^(auto|middle|central|hanging|alphabetic)$/,
+    markerUnits: /^(userSpaceOnUse|strokeWidth)$/,
+    orient: /^(?:auto(?:-start-reverse)?|[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:deg|grad|rad|turn)?)$/,
     "gradientUnits": /^(userSpaceOnUse|objectBoundingBox)$/,
     "preserveAspectRatio": /^(?:none|x(?:Min|Mid|Max)Y(?:Min|Mid|Max)(?: (?:meet|slice))?)$/,
   };
@@ -33,8 +37,8 @@
     if (root.localName !== "svg" || doc.querySelector("parsererror")) return null;
     const ids = new Map();
     const prefix = `rich-svg-${++svgSequence}-`;
-    root.querySelectorAll("linearGradient[id], radialGradient[id], clipPath[id]").forEach((el) => {
-      if (localId.test(el.id)) ids.set(el.id, prefix + el.id);
+    root.querySelectorAll("[id]").forEach((el) => {
+      if (svgDefinitions.has(el.localName) && localId.test(el.id)) ids.set(el.id, prefix + el.id);
     });
     function copy(node, depth = 0) {
       if (depth > 64) return null;
@@ -46,9 +50,9 @@
         if (namespaceURI) continue;
         const value = raw.trim();
         const ref = fragment.exec(value)?.[1];
-        if (key === "id" && ["linearGradient", "radialGradient", "clipPath"].includes(name) && ids.has(value)) {
+        if (key === "id" && svgDefinitions.has(name) && ids.has(value)) {
           el.id = ids.get(value);
-        } else if ((svgPaint.has(key) || key === "clip-path") && ids.has(ref)) {
+        } else if ((svgPaint.has(key) || svgReferences.has(key)) && ids.has(ref)) {
           el.setAttribute(key, `url(#${ids.get(ref)})`);
         } else if ((svgPaint.has(key) && validPaint.test(value))
           || (svgGeometry.has(key) && numbers.test(value))
@@ -108,14 +112,10 @@
     const computed = getComputedStyle(document.documentElement);
     return Object.fromEntries(paletteNames.map((name) => [`--${name}`, computed.getPropertyValue(`--${name}`).trim()]));
   }
-  function paletteCSS() {
-    return Object.entries(palette()).map(([key, value]) => `${key}:${value}`).join(";");
-  }
-
   const bareCSP = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
   const frameHead = (csp) => `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="${csp}">`;
   const cardStyle = `
-    body{margin:4px 0; color:var(--fg); font:var(--fs-body)/var(--lh-ui) var(--sans); overflow-wrap:anywhere}
+    body{display:flow-root;margin:4px 0; color:var(--fg); font:var(--fs-body)/var(--lh-ui) var(--sans); overflow-wrap:anywhere}
     :is(h1,h2,h3,h4,p,ul,ol,dl,pre){margin:0 0 .55em}
     :is(summary,label){cursor:pointer;color:var(--t-secondary)}
     details{margin-bottom:.55em}
@@ -126,22 +126,47 @@
     :is(td,th){padding:.25em .45em;text-align:start;border-bottom:1px solid var(--line-2)}
     :is(code,kbd,mark){color:inherit;background:var(--bg-3)}`;
 
+  // Only this app-owned script runs. The card markup is rebuilt from the semantic allowlist.
+  const cardScript = "data:text/javascript," + encodeURIComponent(`
+    const body = document.body;
+    function size() {
+      parent.postMessage({ type: "collie-html-card-size", height: Math.ceil(body.getBoundingClientRect().height) + 8 }, "*");
+    }
+    addEventListener("message", (event) => {
+      if (event.source !== parent || event.data?.type !== "collie-html-card-theme") return;
+      for (const [key, value] of Object.entries(event.data.palette)) {
+        document.documentElement.style.setProperty(key, value);
+      }
+      document.documentElement.style.colorScheme = event.data.theme;
+    });
+    new ResizeObserver(size).observe(body);
+    size();
+  `);
+
   function syncHTML(frame) {
-    const doc = frameHead(bareCSP) + `<style>:root{${paletteCSS()};color-scheme:${document.documentElement.dataset.theme === "dark" ? "dark" : "light"}}${cardStyle}</style></head><body>${frame.safeCard}</body></html>`;
-    if (frame.srcdoc !== doc) frame.srcdoc = doc;
+    frame.contentWindow?.postMessage({
+      type: "collie-html-card-theme", palette: palette(),
+      theme: document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+    }, "*");
   }
 
   function mountHTML(canvas, title, source) {
     const frame = document.createElement("iframe");
     frame.title = title;
-    frame.setAttribute("sandbox", "");
+    frame.setAttribute("sandbox", "allow-scripts");
     frame.className = "rich-html-card";
-    const height = /^<!--\s*height:\s*(\d{2,3})\s*-->/.exec(source)?.[1];
-    frame.height = Math.min(420, Math.max(80, Number(height) || 140));
-    frame.safeCard = safeHTML(source);
-    syncHTML(frame);
+    frame.height = 140;
+    frame.addEventListener("load", () => syncHTML(frame), { once: true });
+    frame.srcdoc = frameHead(bareCSP + "; script-src data:") +
+      `<style>${cardStyle}</style></head><body>${safeHTML(source)}<script src="${cardScript}"></script></body></html>`;
     canvas.append(frame);
   }
+
+  window.addEventListener("message", (event) => {
+    if (event.origin !== "null" || event.data?.type !== "collie-html-card-size" || !Number.isFinite(event.data.height)) return;
+    const frame = [...document.querySelectorAll(".rich-html-card")].find((element) => element.contentWindow === event.source);
+    if (frame) frame.height = Math.max(8, event.data.height);
+  });
 
   const base = new URL(".", document.currentScript.src);
   let diagramScripts;
@@ -149,6 +174,8 @@
     html{background:var(--bg-2);color-scheme:var(--diagram-scheme, light)}
     body{margin:0;color:var(--fg);font:var(--fs-small)/var(--lh-ui) var(--sans)}
     svg{display:block;width:100%;height:auto;max-height:350px;margin:auto}
+    .diagram-scroll{overflow:auto;overscroll-behavior-x:contain}
+    .diagram-scroll svg{max-height:none}
     svg .node :is(rect,polygon,path,circle,ellipse){fill:var(--bg)!important;stroke:var(--line-2)!important}
     svg .node :is(text,tspan){fill:var(--fg)!important}
     svg :is(rect.actor,.labelBox){fill:var(--bg)!important;stroke:var(--line-2)!important}
@@ -173,14 +200,15 @@
   }
 
   function offlineDiagramScripts() {
-    diagramScripts ||= Promise.all(["vendor/mermaid/mermaid.tiny.js", "rich-diagram.js"].map(cachedScript))
+    diagramScripts ||= Promise.all(["vendor/mermaid/mermaid.min.js", "rich-diagram.js"].map(cachedScript))
       .catch((error) => { diagramScripts = null; throw error; });
     return diagramScripts;
   }
 
+  const narrowDiagram = matchMedia("(max-width: 760px), (max-height: 500px) and (pointer: coarse)");
   function syncDiagram(frame) {
     const colors = { ...palette(), "--diagram-scheme": document.documentElement.dataset.theme === "dark" ? "dark" : "light" };
-    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors }, "*");
+    frame.contentWindow?.postMessage({ type: "collie-diagram-render", source: frame.diagramSource, palette: colors, narrow: narrowDiagram.matches }, "*");
   }
   function showDiagramError(canvas, source) {
     canvas.replaceChildren();
@@ -218,8 +246,27 @@
     const frame = [...document.querySelectorAll("iframe.rich-diagram")].find((element) => element.contentWindow === event.source);
     if (!frame) return;
     if (event.data.type === "collie-diagram-error") showDiagramError(frame.parentNode, frame.diagramSource);
-    else if (Number.isFinite(event.data.height)) frame.style.height = `${Math.min(390, Math.max(24, event.data.height))}px`;
+    else if (Number.isFinite(event.data.height)) {
+      const maxHeight = narrowDiagram.matches ? 1200 : 390;
+      frame.style.height = `${Math.min(maxHeight, Math.max(24, event.data.height))}px`;
+    }
   });
+
+  function svgNeedsLightBackground(svg) {
+    const paint = [svg, ...svg.querySelectorAll("[fill], [stroke], [stop-color]")].flatMap((element) =>
+      [...svgPaint].map((attribute) => element.getAttribute(attribute)).filter(Boolean),
+    );
+    if (paint.some((value) => /^(?:var\(|currentcolor$)/i.test(value))) return false;
+    const colors = paint.filter((value) => value !== "none" && !fragment.test(value));
+    if (!colors.length) return true; // SVG's default fill is black.
+    const context = document.createElement("canvas").getContext("2d");
+    return colors.some((value) => {
+      context.fillStyle = "#ffffff";
+      context.fillStyle = value;
+      return /^#[\da-f]{6}$/i.test(context.fillStyle) &&
+        [1, 3, 5].every((offset) => parseInt(context.fillStyle.slice(offset, offset + 2), 16) < 128);
+    });
+  }
 
   function mountSVG(canvas, title, source) {
     const svg = safeSVG(source);
@@ -228,6 +275,7 @@
       return;
     }
     if (!svg.hasAttribute("aria-label")) svg.setAttribute("aria-label", title);
+    svg.classList.toggle("rich-svg-light", svgNeedsLightBackground(svg));
     canvas.append(svg);
     if (!svg.querySelector("[data-note]")) return;
     const note = document.createElement("p");

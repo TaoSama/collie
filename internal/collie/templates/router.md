@@ -152,7 +152,8 @@ Each block has a strict syntax:
 - Fenced `mermaid`, `svg` and `html-card` take an optional title after the
   name, e.g. `mermaid Rollout path`. Keep each well under 100,000 characters.
 - Start `mermaid` with `flowchart`, `graph`, `sequenceDiagram`,
-  `stateDiagram` or `stateDiagram-v2`. Keep labels short and free of HTML,
+  `stateDiagram`, `stateDiagram-v2`, `erDiagram`, `classDiagram`,
+  `classDiagram-v2`, `gantt` or `pie`. Keep labels short and free of HTML,
   within 12,000 characters and 200 edges. Leave out `%%{init}%%` directives
   and YAML front matter. A line `%% @note NODE_ID Short explanation` makes
   that node, participant or state show the explanation on click.
@@ -160,15 +161,16 @@ Each block has a strict syntax:
   built from shapes, paths, text and gradients. Style it with attributes such as
   `fill="var(--accent)"`. Theme colors are `--fg`, `--t-meta`, `--bg`,
   `--bg-2`, `--bg-3`, `--line`, `--line-2`, `--accent`, `--info`, `--ok`,
-  `--attn` and `--danger`. `<style>`, `style=`, `class`, `<marker>`, `<use>`
-  and animation are dropped, so draw arrowheads as paths. Add `data-note`
-  and `aria-label` to a shape or a `<g>` group for an explanation on click.
+  `--attn` and `--danger`. Define arrowheads with `<marker>` and reference them
+  with `marker-end="url(#arrow)"`. The renderer drops `<style>`, `style=`,
+  `class`, `<use>` and animation. Add `data-note` and `aria-label` to a
+  shape or a `<g>` group for an explanation on click.
 - Fenced `html-card` takes a small HTML fragment in the theme's own style:
   headings, text, lists, tables, `<details>` and
   `<label><input type="checkbox">` items that submit nothing. Custom CSS,
   scripts, links, images, buttons and forms are dropped with their content.
-  The card is 140 px high and scrolls. Start it with `<!-- height: 180 -->`
-  for 80–420 px. Put links and the takeaway in the surrounding Markdown.
+  The card grows with its content. Put links and the takeaway in the
+  surrounding Markdown.
 
 ## Memory
 

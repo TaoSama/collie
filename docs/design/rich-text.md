@@ -7,9 +7,9 @@ Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示�
 - 实体胶囊用 `[[发布计划|观测窗口结束后再继续]]`。点击胶囊可看竖线后的说明。
 - `kpi` 代码块的每行是「名称 | 值 | 可选说明」。
 - `timeline` 代码块的每行是「状态 | 说明」。状态支持 `done`、`running`、`failed`、`pending`。
-- `mermaid` 代码块支持 `flowchart`、`graph`、`sequenceDiagram`、`stateDiagram` 和 `stateDiagram-v2`。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可展开源码。
-- `svg` 代码块接受图形、路径、文字、渐变和裁剪等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变与裁剪引用。
-- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片继承当前主题，正文可滚动。可用开头的 `<!-- height: 180 -->` 设置卡片高度（80 至 420 像素）。
+- `mermaid` 代码块支持流程图（`flowchart`、`graph`）、时序图（`sequenceDiagram`）、状态图（`stateDiagram`、`stateDiagram-v2`）、ER 图（`erDiagram`）、类图（`classDiagram`、`classDiagram-v2`）、甘特图（`gantt`）和饼图（`pie`）。窄屏下，太宽的横向流程图会转为纵向布局，仍放不下时可横向滑动。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可展开源码。
+- `svg` 代码块接受图形、路径、文字、渐变、裁剪和箭头等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变、裁剪和箭头引用。普通黑线图在深色主题下使用浅色画布。
+- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片按内容调整高度，切换深浅主题时保留勾选和展开状态。
 
 正文折叠块用 `<details>` 和 `</details>` 包裹，可写在一行或分行。`<summary>标题</summary>` 支持行内 Markdown，省略时使用「详情」。用 `<details open>` 默认展开。多行正文支持列表、表格和嵌套折叠块。
 
@@ -44,4 +44,4 @@ pending | 扩大灰度比例
 ```
 ~~~
 
-离线图表使用 `@mermaid-js/tiny@12.4.0` 发行包中的 `dist/mermaid.tiny.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。该包为 3,066,718 字节，包含上述图表的渲染器。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件的 SHA-256 为 `a8dfc9308a24d5615530800936a4837391746c9c0d9271a4f6e9fc6e45f7eb6f`。 [发行包](https://www.npmjs.com/package/@mermaid-js/tiny/v/12.4.0)
+离线图表使用 `mermaid@12.4.0` 发行包中的 `dist/mermaid.min.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件的 SHA-256 为 `c0891e4c0413d0710ad193b431d8cbbe9d031636e51c467d11daa4721ba22094`。 [发行包](https://www.npmjs.com/package/mermaid/v/12.4.0)
