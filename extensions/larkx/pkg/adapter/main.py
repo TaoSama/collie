@@ -55,6 +55,8 @@ class Extension(PendingMessages):
         self.loaded = threading.Event()
         self.sent = {}
         self.pending = {}
+        self.pending_mu = threading.Lock()
+        self.pending_db = None
         self.pending_wake = threading.Event()
         self.trigger = ""
         self.defer_group = False
@@ -202,6 +204,7 @@ class Extension(PendingMessages):
 
     def logout(self):
         self.stop.set()
+        self._clear_pending()
         if self.backend is not None:
             self.backend.logout()
         if self.documents is not None:
@@ -209,8 +212,6 @@ class Extension(PendingMessages):
         with self.mu:
             self.account, self.link, self.expired = "", "", ""
             self.starting, self.restoring = False, False
-            self.pending = {}
-        self._save_pending()
         self.changed()
         self.wake_outbox()
         self.peer.call("connector.secrets.delete", {"contribution": ID})
@@ -460,17 +461,15 @@ class Extension(PendingMessages):
     def _received(self, m, stop=None):
         if stop is not None and stop.is_set():
             return False
-        with self.mu:
-            queued = bool(self.pending)
-        if queued:
-            return self._queue_pending(m)
+        if self._has_pending():
+            return self._queue_pending(m, stop)
         try:
             self.peer.call("channel.receive", {"contribution": ID, "message": m})
             return True
         except peer.Error as e:
             if e.code in RETRYABLE_RECEIVE:
                 log.warning("handing over message %s: %s (queued for retry)", m.get("id"), e.message)
-                return self._queue_pending(m)
+                return self._queue_pending(m, stop)
             log.warning("handing over message %s: %s", m.get("id"), e.message)
             return False
 

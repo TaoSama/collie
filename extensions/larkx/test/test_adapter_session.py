@@ -11,6 +11,7 @@ import unittest
 
 from test_adapter import ADAPTER, FOOTER, U, UPSTREAM, lark
 import test_adapter_messages
+from test_pending_messages import read_pending
 
 
 class Session(unittest.TestCase):
@@ -271,24 +272,11 @@ class Protocol(unittest.TestCase):
 
     def test_pending_flush_after_hub_unavailable(self):
         """Messages that arrive while the hub returns hub_unavailable are persisted and flushed on reconnect."""
-        import time
-
         self.fail_receive = True
         saved = {"region": "feishu", "cookies": {"session": "example"}, "user_id": "u_me"}
         self.secret = base64.b64encode(json.dumps(saved).encode()).decode()
         self.call("initialize", {"protocol": 1, "extension": {"id": "larkx", "version": "0.4.22", "data_dir": self.data}, "config": {}})
-        pfile = os.path.join(self.data, "pending.json")
-        for _ in range(100):
-            if os.path.exists(pfile):
-                with open(pfile) as f:
-                    try:
-                        if {"m1", "m2", "m3"} <= set(json.load(f)):
-                            break
-                    except ValueError:
-                        pass
-            time.sleep(0.05)
-        else:
-            self.fail("pending.json did not record offline messages")
+        self.until("offline messages persisted", lambda: {"m1", "m2", "m3"} <= read_pending(self.data).keys())
         self.assertEqual(self.received, [])
 
         # Hub comes back and asks for status: the adapter wakes and replays all queued messages.
@@ -296,13 +284,7 @@ class Protocol(unittest.TestCase):
         self.status()
         self.until("replayed messages", lambda: {"m1", "m2", "m3"} <= {m["id"] for m in self.received})
         self.assertIn("/ai 今天有什么会", [m["text"] for m in self.received if m["id"] == "m3"])
-        for _ in range(40):
-            with open(pfile) as f:
-                if json.load(f) == {}:
-                    break
-            time.sleep(0.05)
-        with open(pfile) as f:
-            self.assertEqual(json.load(f), {})
+        self.until("durable queue drained", lambda: not read_pending(self.data))
 
     def test_send_not_ready_while_restoring_then_wakes_outbox(self):
         """A send arriving while larkx is restoring returns not_ready (not not_signed_in), then outbox wakes on sign-in."""
