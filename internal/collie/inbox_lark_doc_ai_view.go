@@ -27,6 +27,13 @@ type docAIView struct {
 	Threads        map[string][]docAIStatus `json:"threads,omitempty"`
 }
 
+const docAIStatusQuery = `SELECT json_extract(t.data,'$.ref'), json_extract(t.data,'$.status'),
+		json_extract(t.data,'$.lark_request.doc.comment'), COALESCE(o.data,'')
+		FROM triggers t LEFT JOIN ext_outbox o ON o.ref='doc-' || t.id
+		WHERE t.at>=? AND t.source=? AND (t.thread=? OR (t.thread>=? AND t.thread<?))
+		  AND json_type(t.data,'$.lark_request.doc')='object'
+		ORDER BY t.n`
+
 func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 	view := docAIView{Enabled: c.DocAI != nil, Trigger: h.trigger(), All: c.DocAIAll, Anyone: c.Anyone,
 		AllowDangerous: c.AllowDangerous, Handler: docAIHandler(c)}
@@ -39,11 +46,10 @@ func (h *extHost) docAIView(c InboxConv, supported bool) (docAIView, error) {
 		h.sp.mu.Unlock()
 	}
 	view.Threads = map[string][]docAIStatus{}
-	rows, err := h.store.db.Query(`SELECT json_extract(t.data,'$.ref'), json_extract(t.data,'$.status'),
-		json_extract(t.data,'$.lark_request.doc.comment'), COALESCE(o.data,'')
-		FROM triggers t LEFT JOIN ext_outbox o ON o.ref='doc-' || t.id
-		WHERE t.at>=? AND t.source=? AND (t.thread=? OR instr(t.thread,?)=1) AND json_type(t.data,'$.lark_request.doc')='object'
-		ORDER BY t.n`, time.Now().Add(-outboxKeep).Unix(), larkSource, c.thread(), c.thread()+extTopicSep)
+	thread := c.thread()
+	// The next byte after the topic separator ends the range in BINARY order.
+	rows, err := h.store.db.Query(docAIStatusQuery, time.Now().Add(-outboxKeep).Unix(), larkSource,
+		thread, thread+extTopicSep, thread+string(extTopicSep[0]+1))
 	if err != nil {
 		return view, err
 	}
