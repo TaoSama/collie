@@ -261,11 +261,13 @@ test("version polling uses a routed HEAD and reads no response body", async () =
   assert.equal(await ctx.fetchFile(path, "node!remote", { versionOnly: true }), null);
 });
 
-test("preferred HTML reads the origin once and only fans out after a 404", async () => {
+test("preferred HTML reads the origin once and only falls back when enabled", async () => {
   for (const [status, fallback, expected, winner] of [
     [200, true, ["origin"], "origin"],
     [404, true, ["origin", "", "other"], "other"],
-    [403, true, ["origin"], undefined],
+    [403, true, ["origin", "", "other"], "other"],
+    [502, true, ["origin", "", "other"], "other"],
+    [502, false, ["origin"], undefined],
     [404, false, ["origin"], undefined],
   ]) {
     const { ctx, requests } = viewer({
