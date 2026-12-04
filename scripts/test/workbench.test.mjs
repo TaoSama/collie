@@ -362,6 +362,7 @@ test("workbench separates domain overview from module settings and keeps all con
       return {
         inbox: { convs },
         entries: alerts,
+        router: { context: 42 },
         pending: [{ id: "decision", summary: "待核对事项", at: stamp }],
         activity: [{ title: "核对任务", detail: progress?.job?.last_report || "等待进展", href: "#/p/pane" }],
       };
@@ -375,6 +376,9 @@ test("workbench separates domain overview from module settings and keeps all con
   await wb.open("");
   await new Promise(setImmediate);
   const today = nodes["#wb-main"].innerHTML;
+  assert.equal(today.includes("<span>上下文</span>"), false, "Today glance omits the Router context");
+  assert.equal((today.match(/<span>待你确认<\/span>/g) || []).length, 2);
+  assert.equal((today.match(/<span>正在运行<\/span>/g) || []).length, 2);
   assert.match(today, /wb-agenda-head[\s\S]*wb-agenda-sub[\s\S]*wb-agenda-capture[\s\S]*wb-agenda-brief[\s\S]*wb-today-grid[\s\S]*wb-agenda-timeline/);
   assert.match(today, /wb-today-attention[\s\S]*wb-today-activity[\s\S]*wb-today-outcomes/);
   assert.doesNotMatch(today, /wb-today-modules/);

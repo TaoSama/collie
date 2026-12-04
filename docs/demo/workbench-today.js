@@ -101,9 +101,6 @@
         { title: "待你确认", value: `${pending} 项`, href: "#/collie" },
         { title: "正在运行", value: `${activeCount(state)} 项`, href: "#/collie" },
       ];
-      if (Number.isFinite(state.router?.context)) {
-        counts.push({ title: "上下文", value: `${state.router.context}%`, href: "#/collie" });
-      }
       const collie = domain.find((group) => group.title === "Collie");
       if (collie) {
         collie.rows.push(...counts.filter((count) => !collie.rows.some((reading) => reading.title === count.title)));
@@ -131,7 +128,7 @@
       const representatives = glance.filter((group) => group !== collie && group.rows.length).map((group) =>
         group.rows.find((row) => row.tone === "warn" || row.tone === "bad") || group.rows[0]
       ).slice(0, 3);
-      const collieRows = ["待你确认", "正在运行", "上下文"].map((title) =>
+      const collieRows = ["待你确认", "正在运行"].map((title) =>
         collie.rows.find((row) => row.title === title)
       ).filter(Boolean);
       const readings = [...representatives, ...collieRows].slice(0, 4);
