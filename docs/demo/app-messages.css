@@ -122,8 +122,9 @@
 .md-diff-counts > :first-child { color: var(--ok); }
 .md-diff-counts > :last-child { color: var(--danger); }
 .msg .md-code pre[data-code-full][hidden] { padding: 0; }
-.msg .md-code pre[data-code-preview]:has(> code[data-lang="diff"]) {
-  box-sizing: content-box;
+.msg .md-code pre[data-code-preview] > code[data-lang="diff"] {
+  display: block;
+  line-height: inherit;
   max-height: 8lh;
   overflow-y: hidden;
 }

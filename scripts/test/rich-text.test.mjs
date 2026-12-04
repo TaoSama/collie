@@ -154,7 +154,7 @@ test("formats safe line breaks and deletion in cells and indents nested tasks", 
 
 test("rich fences accept case, language prefix and HTML aliases", () => {
   for (const info of ["LANGUAGE-HTML-CARD Review", "html Preview Review", "language-Html Card Review"]) {
-    assert.match(md("```" + info + "\n<p>Card</p>\n```", { rich: true }), /data-rich-card="html"[^]*<figcaption>Review/);
+    assert.match(md("```" + info + "\n<p>Card</p>\n```", { rich: true }), /data-rich-card="html"[^]*<figcaption><span>Review<\/span>[^]*data-rich-source/);
   }
   assert.match(md("```language-MERMAID\ngraph TD; A-->B\n```", { rich: true }), /data-rich-card="mermaid"/);
   assert.match(md("```LANGUAGE-Go\npackage main\n```"), /data-lang="go"/);
@@ -243,7 +243,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const deferred = read("internal/collie/server_web.go").split("var deferredShellFiles = []string{")[1].split("}")[0];
   const assets = ["/", ...refs, ...[...deferred.matchAll(/"([^"]+)"/g)].map((m) => m[1])];
   const main = `<!doctype html><meta charset="utf-8"><link rel="icon" href="/icon.svg">${[...appStyles, "/rich-text.css"].map((path) => `<link rel="stylesheet" href="${path}">`).join("")}
-    <main id="thread"></main>
+    <main id="thread" style="height:100dvh;overflow-y:auto"></main>
     ${["icons", "markdown", "rich-content", "rich-text", "image-zoom", "rich-viewer"].map((name) => `<script src="/${name}.js"></script>`).join("")}`;
   const sw = read("web/sw.js").replace("__BUILD__", "rich-test").replace('["__SHELL__"]', JSON.stringify(assets));
   const requests = [];
@@ -321,7 +321,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     await card.scrollIntoViewIfNeeded();
     const frame = page.frameLocator(`iframe[title="${title}"]`);
     await frame.getByText(label, { exact: true }).first().waitFor();
-    await frame.getByRole("button", { name: node, exact: true }).first().click();
+    await frame.getByRole("button", { name: node, exact: true }).first().press("Enter");
     assert.equal(await frame.getByRole("status").textContent(), note);
   }
   await page.locator("figure:has-text('Legacy state')").scrollIntoViewIfNeeded();
@@ -334,11 +334,11 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   }
   const disclosure = page.locator(".rich-details");
   assert.equal(await disclosure.getByText("Visible after opening").isVisible(), false);
-  await disclosure.locator("summary").click();
+  await disclosure.locator("summary").press("Enter");
   await disclosure.getByText("Visible after opening").waitFor();
   assert.equal(await disclosure.locator(".rich-details-body > p:last-child")
     .evaluate((p) => getComputedStyle(p).marginBottom), "0px");
-  await diagram.getByRole("button", { name: "Start" }).click();
+  await diagram.getByRole("button", { name: "Start" }).press("Enter");
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
   assert.equal(await page.evaluate(() => {
     const frame = document.querySelector(".rich-diagram");
@@ -350,28 +350,28 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await page.locator('[data-id="t3"]').textContent(), "Another message");
   assert.equal(await diagram.getByRole("status").textContent(), "Check first");
   assert.equal(await page.locator(".rich-details").evaluate((el) => el.open), true);
-  await page.getByRole("button", { name: "放大图表" }).first().click();
+  await page.getByRole("button", { name: "放大图表" }).first().press("Enter");
   const viewer = page.locator(".rich-viewer");
   await viewer.getByRole("img").waitFor();
   assert.equal(await viewer.evaluate((el) => el.getBoundingClientRect().width === innerWidth), true);
-  await viewer.getByRole("button", { name: "放大", exact: true }).click();
+  await viewer.getByRole("button", { name: "放大", exact: true }).press("Enter");
   assert.equal(await viewer.locator("output").textContent(), "135%");
-  await viewer.getByRole("button", { name: "缩小", exact: true }).click();
+  await viewer.getByRole("button", { name: "缩小", exact: true }).press("Enter");
   assert.equal(await viewer.locator("output").textContent(), "100%");
   const diagramDownload = viewer.getByRole("link", { name: "下载 SVG" });
   const exported = await diagramDownload.evaluate((link) => fetch(link.href).then((response) => response.text()));
   assert.match(exported, /<svg[\s>]/);
   assert.match(exported, />Start</);
   assert.doesNotMatch(exported, /<script|https:\/\/outside.test/);
-  await viewer.getByRole("button", { name: "源码" }).click();
+  await viewer.getByRole("button", { name: "源码" }).press("Enter");
   assert.match(await viewer.locator("pre").textContent(), /flowchart LR/);
-  await viewer.getByRole("button", { name: "预览" }).click();
+  await viewer.getByRole("button", { name: "预览" }).press("Enter");
   await viewer.getByRole("img").waitFor();
   await page.keyboard.press("Escape");
   await viewer.waitFor({ state: "detached" });
 
   const svg = page.locator('[data-rich-card="svg"] .rich-canvas > svg');
-  await svg.getByRole("button", { name: "Sample" }).click();
+  await svg.getByRole("button", { name: "Sample" }).press("Enter");
   assert.equal(await page.locator('[data-rich-card="svg"] [role="status"]').textContent(), "Sample 32");
   assert.equal(await svg.locator("script, foreignObject, use, [onload], [style]").count(), 0);
   assert.match(await svg.locator("rect").first().getAttribute("fill"), /^url\(#rich-svg-\d+-r\)$/);
@@ -387,17 +387,17 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await svg.locator(":scope > path").last().getAttribute("marker-end"), null);
 
   const svgCard = page.locator('[data-rich-card="svg"]');
-  await svgCard.getByRole("button", { name: "源码" }).click();
+  await svgCard.getByRole("button", { name: "源码" }).press("Enter");
   assert.match(await svgCard.locator(".rich-source").textContent(), /<marker id="arrow"/);
   assert.equal(await svg.locator("path[marker-end]").isVisible(), false);
-  await svgCard.getByRole("button", { name: "放大矢量图" }).click();
+  await svgCard.getByRole("button", { name: "放大矢量图" }).press("Enter");
   await viewer.getByRole("img").waitFor();
   const svgDownload = viewer.getByRole("link", { name: "下载 SVG" });
   const svgExport = await svgDownload.evaluate((link) => fetch(link.href).then((response) => response.text()));
   assert.match(svgExport, /marker-end="url\(#rich-svg-/);
   assert.doesNotMatch(svgExport, /<script|https:\/\/outside.test/);
-  await viewer.getByRole("button", { name: "关闭" }).click();
-  await svgCard.getByRole("button", { name: "预览" }).click();
+  await viewer.getByRole("button", { name: "关闭" }).press("Enter");
+  await svgCard.getByRole("button", { name: "预览" }).press("Enter");
 
   const sandbox = page.locator("iframe.rich-html-card");
   assert.equal(await sandbox.getAttribute("sandbox"), "allow-scripts");
@@ -405,12 +405,14 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   const html = page.frameLocator("iframe.rich-html-card");
   await page.waitForFunction(() => document.querySelector("iframe.rich-html-card").height !== "140");
   const collapsedHeight = Number(await sandbox.getAttribute("height"));
-  await html.getByText("Options").click();
+  await html.getByText("Options").press("Enter");
   await html.getByText("Read me").waitFor();
-  await html.getByRole("checkbox", { name: "Confirm" }).check();
+  await page.waitForFunction((height) => Number(document.querySelector("iframe.rich-html-card").height) > height, collapsedHeight);
+  const checkbox = html.getByRole("checkbox", { name: "Confirm" });
+  await checkbox.press("Space");
+  assert.equal(await checkbox.isChecked(), true);
   assert.equal(await html.locator("script:not([src]), a, form, [onclick]").count(), 0);
   const light = await html.locator("body").evaluate((el) => getComputedStyle(el).color);
-  await page.waitForFunction((height) => Number(document.querySelector("iframe.rich-html-card").height) > height, collapsedHeight);
   await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
   await html.locator("body").evaluate((el, previous) => new Promise((resolve) => {
     const style = el.ownerDocument.documentElement;
@@ -438,7 +440,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     }), selectors);
     assert.ok(colors.labels.length > 2);
     assert.deepEqual([...new Set(colors.labels)], [colors.foreground]);
-    await figure.getByRole("button", { name: "放大图表" }).click();
+    await figure.getByRole("button", { name: "放大图表" }).press("Enter");
     await viewer.getByRole("img").waitFor();
     const exported = await viewer.getByRole("link", { name: "下载 SVG" }).evaluate(async (link, selectors) => {
       const source = await fetch(link.href).then((response) => response.text());
@@ -446,13 +448,13 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
       return { background: svg.style.backgroundColor, labels: [...svg.querySelectorAll(selectors)].map((label) => label.style.fill) };
     }, selectors);
     assert.deepEqual(exported, { background: colors.background, labels: colors.labels });
-    await viewer.getByRole("button", { name: "关闭" }).click();
+    await viewer.getByRole("button", { name: "关闭" }).press("Enter");
   }
 
   const htmlCard = page.locator('[data-rich-card="html"]');
-  await htmlCard.getByRole("button", { name: "源码" }).click();
+  await htmlCard.getByRole("button", { name: "源码" }).press("Enter");
   assert.equal(await htmlCard.locator(".rich-source").isVisible(), true);
-  await htmlCard.getByRole("button", { name: "预览" }).click();
+  await htmlCard.getByRole("button", { name: "预览" }).press("Enter");
   assert.equal(await html.getByRole("checkbox", { name: "Confirm" }).isChecked(), true);
   assert.equal(await html.getByText("Read me").isVisible(), true);
   await page.evaluate(() => {
@@ -468,12 +470,12 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await page.locator("[data-code-preview]").evaluate((pre) =>
     pre.clientHeight >= 8 * parseFloat(getComputedStyle(pre).lineHeight) +
       parseFloat(getComputedStyle(pre).paddingTop) + parseFloat(getComputedStyle(pre).paddingBottom) - 1), true);
-  await fold.click();
+  await fold.press("Enter");
   assert.equal(await fullCode.isVisible(), true);
-  await page.getByRole("button", { name: "收起代码" }).click();
+  await page.getByRole("button", { name: "收起代码" }).press("Enter");
   await fullCode.dispatchEvent("beforematch", { bubbles: true });
   assert.equal(await fullCode.isVisible(), true);
-  await page.getByRole("button", { name: "收起代码" }).click();
+  await page.getByRole("button", { name: "收起代码" }).press("Enter");
   await page.keyboard.press("Control+f");
   assert.equal(await fold.getAttribute("aria-expanded"), "false");
   await page.keyboard.press("Escape");
@@ -500,6 +502,28 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     stage.scrollLeft = 50;
     return stage.scrollLeft > 0 && fontSize >= 12.9;
   }), true);
+  await page.evaluate(() => {
+    const md = window.collieMarkdown.createRenderer({
+      detectCodeLang: () => ({ id: "diff", label: "Diff" }),
+      highlightCode: window.collieMarkdown.esc,
+    });
+    const fence = "```";
+    const lines = [...Array(4).fill("+" + "part ".repeat(14)), "+ninth visual line", ...Array(9).fill(" context")];
+    const block = md(`${fence}diff\n${lines.join("\n")}\n${fence}`, { rich: true, copyCode: true });
+    window.redraw(`<article class="msg assistant">${block}</article>`);
+  });
+  assert.equal(await page.locator("[data-code-preview] > code").evaluate((code) => {
+    const style = getComputedStyle(code);
+    const range = document.createRange();
+    const text = code.firstChild;
+    const ninth = text.textContent.indexOf("ninth visual line");
+    range.setStart(text, ninth);
+    range.setEnd(text, ninth + "ninth visual line".length);
+    const bounds = code.getBoundingClientRect();
+    return style.overflowY === "hidden" && Math.abs(bounds.height - 8 * parseFloat(style.lineHeight)) < 1 &&
+      range.getBoundingClientRect().bottom > bounds.bottom;
+  }), true);
+
   // The disclosure must survive redraws on its own, including changes to message controls.
   const isolatedDetails = await page.evaluate(() => {
     const thread = document.querySelector("#thread");

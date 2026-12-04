@@ -8,6 +8,37 @@
   };
   const STEPS = { done: ["已完成", "check"], failed: ["失败", "x"], running: ["进行中", ""], pending: ["待开始", ""] };
 
+  const foldedCodeLines = 12;
+  const codePreviewLines = 8;
+  function diffCounts(lines) {
+    let added = 0, removed = 0, before = 0, after = 0;
+    for (const [index, line] of lines.entries()) {
+      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (header) {
+        before = Number(header[1] ?? 1);
+        after = Number(header[2] ?? 1);
+        continue;
+      }
+      if (line.startsWith("diff ")) before = after = 0;
+      if (before <= 0 && after <= 0 && ((line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ")) ||
+        (line.startsWith("+++ ") && lines[index - 1]?.startsWith("--- ")))) continue;
+      if (line.startsWith("+")) { added++; after--; }
+      if (line.startsWith("-")) { removed++; before--; }
+      if (line.startsWith(" ")) { before--; after--; }
+    }
+    return `<span class="md-diff-counts"><span aria-label="新增 ${added} 行">+${added}</span><span aria-label="删除 ${removed} 行">−${removed}</span></span>`;
+  }
+
+  function codeBlock(raw, language, codePre) {
+    const lines = raw.split("\n");
+    const stats = language === "diff" ? diffCounts(lines) : "";
+    if (lines.length <= foldedCodeLines) return { stats, body: codePre(raw) };
+    const full = codePre(raw, ' data-code-full hidden="until-found"');
+    const preview = codePre(lines.slice(0, codePreviewLines).join("\n"), ' data-code-preview aria-hidden="true"');
+    const button = `<button type="button" class="md-code-fold" aria-expanded="false" data-lines="${lines.length}">展开代码（${lines.length} 行）</button>`;
+    return { stats, body: full + preview + button };
+  }
+
   function fence(info, source) {
     const [tag, ...label] = info.trim().split(/\s+/);
     let kind = tag.toLowerCase().replace(/^language-/, "");
@@ -388,5 +419,5 @@
     return -1;
   };
   window.collieMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose };
-  window.collieRichContent = { fence, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
+  window.collieRichContent = { fence, codeBlock, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
 })();
