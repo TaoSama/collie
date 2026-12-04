@@ -6,7 +6,7 @@ import { test } from "node:test";
 import vm from "node:vm";
 
 const context = vm.createContext({ window: {} });
-for (const file of ["markdown.js", "rich-content.js", "highlight.js"]) {
+for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 const { createRenderer, esc } = context.window.collieMarkdown;
@@ -58,12 +58,26 @@ test("right-aligns numeric columns and honors explicit table alignment", () => {
 test("adds a code toolbar and only closes fences on a matching standalone line", () => {
   const src = ["````text", "echo ```", "```", "```` trailing", "<tag>", "`````  ", "after"].join("\n");
   const html = reply(src);
-  assert.match(html, /class="md-code-bar"><span>text<\/span><button[^>]+>复制<\/button>/);
+  assert.match(html, /class="md-code-bar"><span>text<\/span><button[^>]+><svg[^]*?<span>复制<\/span><\/button>/);
   assert.match(html, /<pre><code>echo ```\n```\n```` trailing\n&lt;tag&gt;<\/code><\/pre><\/div><p>after<\/p>/);
   assert.match(reply("~~~go\r\npackage main\r\n~~~"), /<span>Go<\/span>.*data-lang="go"/);
   assert.match(reply("``` <unsafe>\n partial"), /<span>&lt;unsafe&gt;<\/span>.*<pre><code> partial<\/code><\/pre>/);
   assert.match(reply("```\n"), /<span>纯文本<\/span>/);
   assert.doesNotMatch(md("```go\npackage main\n```"), /md-code/);
+});
+
+test("main chat opts into code copy independently of rich Markdown formatting", () => {
+  const src = "# Heading\n\n```go\npackage main\n```\n\n```\n<&>\n```\n\n`inline`\n\n```mermaid\ngraph TD; A-->B\n```";
+  const plain = md(src, { rich: true });
+  const html = md(src, { rich: true, copyCode: true });
+  assert.match(html, /^<h2>Heading<\/h2>/);
+  assert.equal([...html.matchAll(/aria-label="复制代码"/g)].length, 2);
+  assert.match(html, /data-lang="go"><span class="hl-k">package<\/span> main/);
+  assert.match(html, /<pre><code>&lt;&amp;&gt;<\/code><\/pre>/);
+  assert.match(html, /data-rich-card="mermaid"/);
+  assert.doesNotMatch(plain, /md-code-copy/);
+  assert.equal(md(src, { rich: true }), plain);
+  assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true \}\)/);
 });
 
 test("file preview keeps source lines across tables, fences, math and CRLF", () => {
