@@ -12,6 +12,8 @@
 .rich-callout > strong { display: flex; align-items: center; gap: 6px; color: var(--callout-tone); font-size: var(--fs-meta); }
 .rich-callout > strong .ico { --icon: 15px; color: inherit; }
 .rich-callout > div { margin-inline-start: 21px; }
+.rich-callout > div > :first-child { margin-block-start: 0; }
+.rich-callout > div > :last-child { margin-block-end: 0; }
 
 .msg .rich-kpi {
   display: grid;
@@ -57,6 +59,16 @@
 [data-step="running"] .rich-step { color: var(--info); }
 [data-step="running"] .rich-step::before { content: ""; width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
 
+.msg a.chat-ref {
+  padding-inline: 6px; border: var(--bw) solid var(--line); border-radius: 999px;
+  font-size: var(--fs-meta); color: var(--accent); text-decoration: none;
+  box-decoration-break: clone; overflow-wrap: anywhere; word-break: normal;
+}
+.msg a.chat-ref:hover { background: var(--bg-2); }
+.msg a.chat-ref.url { display: inline-block; max-inline-size: 100%; }
+.msg a.chat-ref:has(.dot) { display: inline-flex; align-items: center; max-inline-size: 100%; }
+.chat-ref .dot { display: inline-block; margin-inline-end: 4px; vertical-align: .07em; }
+
 .rich-entity {
   display: inline-flex;
   align-items: center;
@@ -74,7 +86,7 @@
 }
 .rich-entity:hover { color: var(--fg); background: var(--bg-3); }
 .rich-entity .ico { --icon: 13px; flex: none; }
-.msg li.rich-task { display: flex; align-items: baseline; gap: 7px; list-style: none; }
+.msg li.rich-task { display: flex; align-items: baseline; gap: 7px; list-style: none; margin-inline-start: calc(var(--task-depth, 0) * .85em); }
 .rich-task > input { accent-color: var(--accent); margin: 0; align-self: start; margin-top: .35em; }
 .msg kbd { padding: 1px 5px; background: var(--bg-2); color: var(--fg); box-shadow: 0 1px var(--line-2); border-radius: calc(4px * var(--round)); font: var(--fs-meta) var(--mono); }
 .msg .rich-mark { background: color-mix(in srgb, var(--attn) var(--mark-mix), transparent); color: inherit; border-radius: calc(3px * var(--round)); }

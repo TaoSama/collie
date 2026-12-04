@@ -10,6 +10,7 @@ test("chat file cards escape metadata and use the existing preview click handler
     $: () => ({ addEventListener() {} }),
     md: () => "<p>Reply text</p>",
     imagesIn: () => "",
+    taskWorkers: () => [],
     inboxLink: () => null,
     machineName: (id) => id === "node-2" ? "Build node" : id,
     dragGrip: () => {},

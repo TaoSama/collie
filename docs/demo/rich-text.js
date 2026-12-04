@@ -265,7 +265,7 @@
 
   const threadMarkup = new WeakMap();
   function replaceThread(thread, html) {
-    if (!html.includes('data-rich-card="')) {
+    if (!html.includes('data-rich-card="') && !html.includes('class="rich-details"')) {
       thread.innerHTML = html;
       return;
     }
@@ -294,6 +294,14 @@
         kept.add(match.row);
         return match.row;
       }
+      if (match) {
+        const previous = match.row.querySelectorAll(".rich-details");
+        msg.querySelectorAll(".rich-details").forEach((detail, i) => {
+          if (previous[i]?.firstElementChild.innerHTML === detail.firstElementChild.innerHTML) {
+            detail.open = previous[i].open;
+          }
+        });
+      }
       threadMarkup.set(row, { id, markup });
       return row;
     });
@@ -320,18 +328,29 @@
       mount(target);
     }
   }, { rootMargin: "200px" });
-  function watch(root) {
+  const tableTarget = ".md-table-wide, .md-table-wide > table";
+  const tableSizes = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const region = target.closest(".md-table-wide");
+      if (region?.isConnected) region.toggleAttribute("data-scrollable", region.scrollWidth > region.clientWidth + 1);
+    }
+  });
+  function eachMatch(root, selector, callback) {
     if (root.nodeType !== Node.ELEMENT_NODE) return;
-    if (root.matches("[data-rich-card]")) pending.observe(root);
-    root.querySelectorAll("[data-rich-card]").forEach((figure) => pending.observe(figure));
+    if (root.matches(selector)) callback(root);
+    root.querySelectorAll(selector).forEach(callback);
+  }
+  function watch(root) {
+    eachMatch(root, "[data-rich-card]", (figure) => pending.observe(figure));
+    eachMatch(root, tableTarget, (el) => tableSizes.observe(el));
   }
   const cards = new MutationObserver((changes) => {
     for (const change of changes) {
       change.addedNodes.forEach(watch);
       for (const removed of change.removedNodes) {
-        if (removed.nodeType !== Node.ELEMENT_NODE || removed.isConnected) continue;
-        if (removed.matches("[data-rich-card]")) pending.unobserve(removed);
-        removed.querySelectorAll("[data-rich-card]").forEach((figure) => pending.unobserve(figure));
+        if (removed.isConnected) continue;
+        eachMatch(removed, "[data-rich-card]", (figure) => pending.unobserve(figure));
+        eachMatch(removed, tableTarget, (el) => tableSizes.unobserve(el));
       }
     }
   });

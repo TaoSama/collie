@@ -20,7 +20,7 @@ collieApp.register(function* (shared) {
   function drawWorkerPlan(el, reset = false) {
     const panel = (0, shared.$)(el.id === "thread" ? "#pane-plan" : "#x-plan");
     const worker = el.id === "thread" ? (0, shared.workerAtPane)(shared.current) : el._historyWorker;
-    const steps = worker && el._plan;
+    const steps = worker ? el._plan : null;
     panel.hidden = !steps?.length;
     const html = steps?.length ? planHTML(steps) : "";
     if (reset || (!panel._html && html)) panel.open = !!steps?.some((step) => step.status === "in_progress");
