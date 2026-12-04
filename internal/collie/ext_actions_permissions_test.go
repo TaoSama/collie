@@ -103,7 +103,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
 		name, pane, thread, request, wantError string
-		noWrites, machine                      bool
+		noWrites, machine, hideRouter          bool
 	}{
 		{name: "main chat Router", pane: router, thread: mainThread},
 		{name: "ordinary worker", pane: worker},
@@ -115,6 +115,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
+		{name: "Router absent from live list", pane: router, thread: outsideThread, wantError: "外部会话", hideRouter: true},
 		{name: "unknown pane", pane: "unknown:p1"},
 		{name: "writes turned off", pane: router, thread: mainThread, noWrites: true, wantError: "turned off"},
 	} {
@@ -146,6 +147,11 @@ func TestExtActionCallerPermissions(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if tc.hideRouter {
+				f.mu.Lock()
+				f.hidden = 1
+				f.mu.Unlock()
+			}
 			err := cliExt([]string{"do", featureUsage, "set_header_focus", "--arg", "focus=all"})
 			wantFocus := "all"
 			if tc.wantError != "" {

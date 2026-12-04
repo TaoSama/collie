@@ -440,15 +440,12 @@ func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (
 		pane = join(pane, d.ID)
 	}
 	sp := s.sup
-	if live, ok := sp.liveAgents(withCachedLists(r.Context())); ok {
-		if a, ok := live[routerName]; ok && a.Pane == pane {
-			sp.mu.Lock()
-			defer sp.mu.Unlock()
-			return routerName, sp.routerOnExternalLocked(extensionWrite)
-		}
-	}
+	live, _ := sp.liveAgents(withCachedLists(r.Context()))
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
+	if live[routerName].Pane == pane || (sp.routerTurn != nil && sp.routerTurn.Pane == pane) {
+		return routerName, sp.routerOnExternalLocked(extensionWrite)
+	}
 	name := sp.workerByPaneLocked(pane)
 	if name == "" {
 		return "", false

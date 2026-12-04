@@ -12,8 +12,12 @@ func TestFeishuCallerPermissions(t *testing.T) {
 	sp, h, f := newExtActionCLITest(t)
 	router := f.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(""))
 	conversation := InboxConv{ID: "larkx:group", Ext: larkxID, On: true, Anyone: true, AllowDangerous: true, LarkGrant: 2}
+	dm := InboxConv{ID: "lark-bot:dm", Ext: larkBotID, Kind: "dm", On: true}
+	group := InboxConv{ID: "lark-bot:group", Ext: larkBotID, Kind: chatGroup, On: true}
 	h.store.mu.Lock()
-	h.store.convs[conversation.ID] = &conversation
+	for _, conv := range []*InboxConv{&conversation, &dm, &group} {
+		h.store.convs[conv.ID] = conv
+	}
 	h.store.mu.Unlock()
 
 	catalog, err := extCatalog()
@@ -21,6 +25,7 @@ func TestFeishuCallerPermissions(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.mu.Lock()
+	h.sets[larkBotID] = ExtSetting{ID: larkBotID, Enabled: true}
 	for _, manifest := range catalog {
 		if manifest.ID == featureUsage {
 			h.cat[featureUsage] = manifest
@@ -31,12 +36,13 @@ func TestFeishuCallerPermissions(t *testing.T) {
 
 	const dispatched, dedicated = "dispatched:p1", "dedicated:p1"
 	const requestID, reportID = "t1", "t2"
-	thread := conversation.thread()
 	workbenchRequest := httptest.NewRequest(http.MethodGet, "/api/super/wb/read/shared", nil)
 	module := WBModule{Title: "Shared", Share: wbShareRead, Sensitive: true}
 	for _, tc := range []struct {
 		name, source string
 		request      *larkRequest
+		botConv      *InboxConv
+		botMode      string
 		external     bool
 	}{
 		{name: "owner", source: larkSource, request: &larkRequest{Actor: larkOwner}},
@@ -44,20 +50,40 @@ func TestFeishuCallerPermissions(t *testing.T) {
 		{name: "restricted member", source: larkSource, request: &larkRequest{Actor: larkMember}, external: true},
 		{name: "legacy request without identity", source: larkSource, external: true},
 		{name: "unrelated source with owner metadata", source: "webhook:example", request: &larkRequest{Actor: larkOwner}, external: true},
+		{name: "bot DM owner", source: larkBotSource, request: &larkRequest{Actor: larkOwner, Sender: "owner"}, botConv: &dm, botMode: larkOwner},
+		{name: "bot group restricted", source: larkBotSource, request: &larkRequest{Actor: larkOwner, Sender: "owner"}, botConv: &group, botMode: larkRestricted, external: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			now := time.Now()
+			conv := &conversation
+			if tc.botConv != nil {
+				conv = tc.botConv
+			}
+			thread, now := conv.thread(), time.Now()
+			request := &Trigger{ID: requestID, Source: tc.source, Thread: thread, LarkRequest: tc.request, Status: "delivered", At: now,
+				WaitForConvWorker: conv.Kind == chatGroup}
 			sp.mu.Lock()
+			if tc.botConv != nil {
+				delivery, ok := sp.larkDeliveryLocked(request)
+				if !ok || delivery.mode != tc.botMode {
+					sp.mu.Unlock()
+					t.Fatalf("bot delivery mode = %q, valid = %v, want %q", delivery.mode, ok, tc.botMode)
+				}
+			}
 			sp.st.Workers["dispatched"] = &Worker{Name: "dispatched", PaneID: dispatched, Thread: mainThread, LarkRequestTrigger: requestID}
-			sp.st.Workers["dedicated"] = &Worker{Name: "dedicated", PaneID: dedicated, Thread: thread, Conv: conversation.ID, ConvTrigger: requestID}
+			sp.st.Workers["dedicated"] = &Worker{Name: "dedicated", PaneID: dedicated, Thread: thread, Conv: conv.ID, ConvTrigger: requestID}
 			sp.st.Threads[thread] = &Thread{ID: thread, Subscribers: []string{"dedicated"}}
 			sp.st.Triggers = []*Trigger{
-				{ID: requestID, Source: tc.source, Thread: thread, LarkRequest: tc.request, Status: "delivered", At: now},
+				request,
 				{ID: reportID, Source: "worker", Thread: mainThread, LarkRequestTrigger: requestID, Status: "delivered", At: now},
 				{ID: "t3", Thread: "ext:example:public", Status: "delivered", At: now},
 			}
 			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now, Triggers: []string{requestID}}
 			sp.mu.Unlock()
+			t.Cleanup(func() {
+				sp.mu.Lock()
+				delete(sp.st.Threads, thread)
+				sp.mu.Unlock()
+			})
 
 			check := func(t *testing.T, pane string, refuseRead, refuseWrite bool) {
 				t.Helper()
