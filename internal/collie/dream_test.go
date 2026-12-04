@@ -357,6 +357,90 @@ func TestDreamFailedStartClosesWorkspace(t *testing.T) {
 	}
 }
 
+func TestDreamRetriesRejectedPrompt(t *testing.T) {
+	const backoff = 100 * time.Millisecond
+	oldWait := dreamPromptRetryWait
+	dreamPromptRetryWait = []time.Duration{backoff, backoff, backoff}
+	oldBin, hadBin := binCache.Swap("agy", "/usr/bin/true")
+	t.Cleanup(func() {
+		dreamPromptRetryWait = oldWait
+		if hadBin {
+			binCache.Store("agy", oldBin)
+		} else {
+			binCache.Delete("agy")
+		}
+	})
+
+	for _, tc := range []struct {
+		name, refusal string
+		attempts      int
+		succeeds      bool
+	}{
+		{"recovers", sendFailure, 2, true},
+		{"exhausted", sendFailure, 1 + len(dreamPromptRetryWait), false},
+		{"oversized", "⚠ Send Message Error\n  ⎿  Failed to start a conversation: HTTP 413 Payload Too Large", 1, false},
+		{"login required", "⚠ Send Message Error\n  ⎿  Failed to start a conversation: Not logged in, please run /login", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			sp.st.Settings.RouterKind = "agy"
+			var sent []string
+			var sentAt []time.Time
+			f.onCreate = func(pane *fakePane) {
+				pane.screen = "❯"
+				pane.onPrompt = func(prompt string) {
+					sent = append(sent, prompt)
+					sentAt = append(sentAt, time.Now())
+					if tc.succeeds && len(sent) == tc.attempts {
+						pane.screen += " " + prompt + "\n❯"
+						pane.status = "working"
+					} else {
+						pane.screen = strings.TrimSuffix(pane.screen, "❯") + tc.refusal + "\n❯"
+					}
+				}
+			}
+
+			if err := sp.StartDream(t.Context(), "test"); err != nil {
+				t.Fatal(err)
+			}
+			for until := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				sp.mu.Lock()
+				started := sp.dream != nil && sp.dream.started
+				failed := !sp.dreamFailAt.IsZero()
+				sp.mu.Unlock()
+				if started || failed {
+					if started != tc.succeeds || failed == tc.succeeds {
+						t.Errorf("dream started=%v, failure recorded=%v, want success=%v", started, failed, tc.succeeds)
+					}
+					break
+				}
+				if time.Now().After(until) {
+					t.Fatal("the dream neither started nor failed")
+				}
+			}
+
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.next != 1 || len(sent) != tc.attempts {
+				t.Errorf("created %d workspaces and sent %d prompts, want 1 workspace and %d prompts", f.next, len(sent), tc.attempts)
+			}
+			for i := 1; i < len(sent); i++ {
+				if sent[i] != sent[0] || sentAt[i].Sub(sentAt[i-1]) < promptPoll+backoff {
+					t.Errorf("attempt %d changed the prompt or skipped backoff", i+1)
+				}
+			}
+			closeAt := slices.Index(f.calls, "workspace.close")
+			switch {
+			case tc.succeeds && (closeAt >= 0 || len(f.ws) != 1):
+				t.Error("successful retry did not keep its workspace")
+			case !tc.succeeds && (closeAt < 0 || slices.Contains(f.calls[closeAt+1:], "agent.prompt") || len(f.ws) != 0):
+				t.Error("failed dream did not close its workspace after the last attempt")
+			}
+		})
+	}
+}
+
 func TestDreamPromptOfflineScopeAndWorkbenchSnapshots(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	at := time.Date(2026, 1, 2, 3, 4, 0, 0, time.Local)

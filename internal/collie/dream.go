@@ -23,8 +23,11 @@ const (
 	dreamLabel = "collie · dream"
 	// dreamRetryAfter keeps a dream that failed from being tried again on
 	// every tick of the night.
-	dreamRetryAfter = 30 * time.Minute
+	dreamRetryAfter   = 30 * time.Minute
+	dreamStartTimeout = 8 * time.Minute // includes all three prompt backoffs
 )
+
+var dreamPromptRetryWait = routerRetryWait
 
 type dreamRun struct {
 	at        time.Time
@@ -151,8 +154,9 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	entry := sp.addEntryLocked("event", mainThread, "Collie 睡一会儿，回顾最近的对话、整理记忆（做梦）", "", "info")
 	sp.mu.Unlock()
 
+	retryWait := dreamPromptRetryWait
 	go func() {
-		bg, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		bg, cancel := context.WithTimeout(context.Background(), dreamStartTimeout)
 		defer cancel()
 		fail := func(err error) {
 			log.Printf("dream: %v", err)
@@ -195,7 +199,8 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 		_, bin := sp.routerTarget(machine)
 		alias := sp.launchAlias(bg, machine, aliasName, kinds[kind], dreamName)
 		sp.noteAliasFallback(machine, aliasName, alias)
-		if _, ws, err := sp.s.startAgentAs(bg, machine, kinds[kind], dreamName, sp.routerCwd(machine), dreamLabel, alias, args); err != nil {
+		pane, ws, err := sp.s.startAgentAs(bg, machine, kinds[kind], dreamName, sp.routerCwd(machine), dreamLabel, alias, args)
+		if err != nil {
 			var he *HerdrError
 			if !(errors.As(err, &he) && he.Code == "agent_not_ready") {
 				if ws != "" { // not left behind holding a shell, or the agent it started
@@ -206,19 +211,10 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 			}
 		}
 		prompt := sp.renderDreamPrompt(at, bin)
-		deadline := time.Now().Add(90 * time.Second)
-		for {
-			err := sp.s.herdr.Prompt(bg, dreamName, prompt)
-			var he *HerdrError
-			if err == nil {
-				break
-			}
-			if !errors.As(err, &he) || (he.Code != "agent_not_ready" && he.Code != "agent_not_found") || time.Now().After(deadline) {
-				sp.closeWorkspaces(context.Background(), dreamLabel, machine)
-				fail(err)
-				return
-			}
-			time.Sleep(2 * time.Second)
+		if err := sp.promptDream(bg, pane, prompt, retryWait); err != nil {
+			sp.closeWorkspaces(context.WithoutCancel(bg), dreamLabel, machine)
+			fail(err)
+			return
 		}
 		sp.mu.Lock()
 		if sp.dream != nil {
@@ -229,12 +225,40 @@ func (sp *Super) StartDream(ctx context.Context, reason string) error {
 	return nil
 }
 
+func (sp *Super) promptDream(ctx context.Context, pane, prompt string, retryWait []time.Duration) error {
+	readyDeadline := time.Now().Add(90 * time.Second)
+	for retries := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := sp.s.herdr.Prompt(ctx, pane, prompt)
+		var he *HerdrError
+		if !errors.As(err, &he) {
+			return err
+		}
+		var wait time.Duration
+		switch {
+		case he.Code == promptRejectedCode && retries < len(retryWait) && classifyStop(he.Message).retryable():
+			wait = retryWait[retries]
+			retries++
+			readyDeadline = readyDeadline.Add(wait)
+		case (he.Code == "agent_not_ready" || he.Code == "agent_not_found") && time.Now().Before(readyDeadline):
+			wait = 2 * time.Second
+		default:
+			return err
+		}
+		if err := sleepCtx(ctx, wait); err != nil {
+			return err
+		}
+	}
+}
+
 func (sp *Super) driveDream(ctx context.Context, d *dreamRun, live map[string]liveAgent) {
 	sp.mu.Lock()
 	started := d.started
 	sp.mu.Unlock()
 	if !started {
-		if time.Since(d.at) > 5*time.Minute { // the launcher goroutine is stuck
+		if time.Since(d.at) > dreamStartTimeout+2*time.Minute { // the launcher goroutine is stuck
 			sp.finishDream(ctx, d, false)
 		}
 		return
