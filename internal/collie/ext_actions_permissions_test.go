@@ -127,8 +127,14 @@ func TestExtActionCallerPermissions(t *testing.T) {
 				}
 			}
 			sp.mu.Lock()
-			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now}
-			sp.st.Triggers = []*Trigger{{Thread: tc.thread, Status: "delivered", At: now, LarkRequestTrigger: tc.request}}
+			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now, Triggers: []string{"t3"}}
+			sp.st.Triggers = []*Trigger{
+				{ID: "t1", Thread: outsideThread, Status: "delivered", At: now.Add(-20 * time.Minute),
+					Deliveries: map[string]deliveryAttempt{"outside": {Pane: outside}}},
+				{ID: "t2", Thread: mainThread, LarkRequestTrigger: request, Status: "delivered", At: now.Add(-10 * time.Minute)},
+				{ID: "t3", Thread: tc.thread, Status: "delivered", At: now, LarkRequestTrigger: tc.request,
+					Deliveries: map[string]deliveryAttempt{routerName: {Pane: router}}},
+			}
 			sp.mu.Unlock()
 			h.mu.Lock()
 			delete(h.sets, featureUsage)

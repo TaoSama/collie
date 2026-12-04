@@ -16,7 +16,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"time"
 )
 
 // The workbench (工作台) is a page of modules the human pins: web pages
@@ -424,10 +423,6 @@ func (wb *workbench) token(id string) (string, error) {
 
 // ---------------------------------------------------------------- access
 
-// routerExternalWindow: how far before the router's turn began an event it
-// is handling may have arrived (it queued while the router was busy).
-const routerExternalWindow = 30 * time.Minute
-
 // wbCaller says who runs `collie wb` from a herdr pane: Collie itself or a
 // worker it started, and whether that agent is serving an outside
 // conversation. Any other agent is refused. pane "" is the human (or a
@@ -465,20 +460,18 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 	return name, false, nil
 }
 
-// routerOnExternalLocked: is the router's current turn about an outside
-// conversation? Unsure counts as yes: it only withholds sensitive modules.
+// routerOnExternalLocked checks only events delivered to the Router's active turn.
 func (sp *Super) routerOnExternalLocked() bool {
-	started := sp.routerStartedAtLocked()
-	if started.IsZero() {
+	if sp.routerStartedAtLocked().IsZero() {
 		return false
 	}
-	since := started.Add(-routerExternalWindow)
-	for i := len(sp.st.Triggers) - 1; i >= 0; i-- {
-		t := sp.st.Triggers[i]
-		if t.At.Before(since) {
-			break
+	for _, id := range sp.routerTurn.Triggers {
+		t, err := sp.deliveryTriggerLocked(id)
+		if err != nil {
+			log.Printf("check Router turn trigger %s: %v", id, err)
+			return true
 		}
-		if t.Status == "delivered" && (strings.HasPrefix(t.Thread, extThreadPrefix) || t.LarkRequestTrigger != "") {
+		if t != nil && (strings.HasPrefix(t.Thread, extThreadPrefix) || t.LarkRequestTrigger != "") {
 			return true
 		}
 	}

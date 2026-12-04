@@ -396,19 +396,20 @@ func TestRouterOnExternal(t *testing.T) {
 		t.Fatal("idle router counted as external")
 	}
 	now := time.Now()
-	sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: now}
-	sp.st.Triggers = []*Trigger{{ID: "t1", Thread: mainThread, Status: "delivered", At: now}}
-	if sp.routerOnExternalLocked() {
-		t.Fatal("chat:main counted as external")
+	sp.st.Triggers = []*Trigger{
+		{ID: "t1", Thread: "ext:larkx:example", Status: "delivered", At: now.Add(-time.Minute)},
+		{ID: "t2", Thread: mainThread, Status: "delivered", At: now},
+		{ID: "t3", Thread: mainThread, LarkRequestTrigger: "t1", Status: "delivered", At: now},
 	}
-	sp.st.Triggers = append(sp.st.Triggers, &Trigger{ID: "t2", Thread: "ext:larkx:oc_1", Status: "delivered", At: now.Add(-time.Minute)})
-	if !sp.routerOnExternalLocked() {
-		t.Fatal("a turn with a 飞书 event is external")
-	}
-	sp.st.Triggers[1].At = now.Add(-2 * routerExternalWindow)
-	sp.st.Triggers[0], sp.st.Triggers[1] = sp.st.Triggers[1], sp.st.Triggers[0]
+	sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: now, Triggers: []string{"t2"}}
 	if sp.routerOnExternalLocked() {
-		t.Fatal("an old outside event still counted")
+		t.Fatal("events outside this turn counted as external")
+	}
+	for _, id := range []string{"t1", "t3"} {
+		sp.routerTurn.Triggers = []string{"t2", id}
+		if !sp.routerOnExternalLocked() {
+			t.Errorf("turn with %s must count as external", id)
+		}
 	}
 }
 
