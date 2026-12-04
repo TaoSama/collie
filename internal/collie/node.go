@@ -149,10 +149,8 @@ func pairNode(hub, code, name string) (nodeConfig, error) {
 		hub = "http://" + hub
 	}
 	body, _ := json.Marshal(map[string]string{"code": code, "kind": "machine", "name": name, "os": runtime.GOOS + "/" + runtime.GOARCH})
-	// Dial the hub directly, as nodeSession does: a sandbox's http_proxy
-	// usually can't reach a hub on the private network and answers 502.
-	direct := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: nil}}
-	resp, err := direct.Post(hub+"/api/pair", "application/json", bytes.NewReader(body))
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{Proxy: hubProxy}}
+	resp, err := client.Post(hub+"/api/pair", "application/json", bytes.NewReader(body))
 	if err != nil {
 		return nodeConfig{}, fmt.Errorf("连不上 hub %s：%v", hub, err)
 	}
@@ -171,7 +169,7 @@ func pairNode(hub, code, name string) (nodeConfig, error) {
 			if sv := resp.Header.Get("Server"); sv != "" {
 				out.Error += "（Server: " + sv + "）"
 			}
-			out.Error += "。这台机器可能连不到 " + hub + "，试试 curl --noproxy '*' " + hub + "（能打开 hub 页面才对）"
+			out.Error += "。这台机器可能连不到 " + hub + "，试试 curl " + hub + "（能打开 hub 页面才对）"
 		}
 		return nodeConfig{}, errors.New(out.Error)
 	}
