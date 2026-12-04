@@ -108,6 +108,30 @@ class SnapshotPartsTest {
     }
 
     @Test
+    fun quietAsksStayWorkingAndOutOfTerminalBlockers() {
+        val state = json("""
+            {"ok":true,"agents":[
+              {"name":"reviewer","pane_id":"worker:1","status":"blocked","quiet_ask":true},
+              {"name":"ordinary","pane_id":"worker:2","status":"blocked"}
+            ]}
+        """)
+        val parts = SnapshotParts(
+            state = state,
+            memory = json("""{"files":[{"name":"tasks/check.md","text":"# Check reviewer"}]}"""),
+            superView = json("""{"workers":[
+                {"name":"reviewer","pane_id":"worker:1","status":"blocked","quiet_ask":true}
+            ]}"""),
+        )
+        val result = parts.project(now)
+        assertEquals(listOf("worker:2"), result.blocked.map { it.id })
+        assertEquals("work", result.tasks.single().status)
+        assertEquals("work", parts.copy(state = null).project(now).tasks.single().status)
+        val observed = observeStateDialogs(state, null, null, now).getJSONObject("observed_dialogs")
+        assertFalse(observed.has("worker:1"))
+        assertTrue(observed.has("worker:2"))
+    }
+
+    @Test
     fun tasksMatchCurrentWorkersByGenerationAndDeliveriesByExactPath() {
         val taskData = json("""
             {

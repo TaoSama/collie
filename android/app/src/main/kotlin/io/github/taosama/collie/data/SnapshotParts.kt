@@ -110,7 +110,7 @@ private fun blockedPanes(
     dialogActivity: JSONObject?,
     observedDialogs: JSONObject?,
 ): List<BlockedPane> = panes.filter {
-    it.string("status") == "blocked" && !it.optBoolean("archived")
+    it.string("status") == "blocked" && !it.optBoolean("archived") && !it.optBoolean("quiet_ask")
 }.map { pane ->
     val id = pane.string("pane_id")
     val dialog = dialogActivity?.optJSONObject(id)?.takeUnless { it.optBoolean("done") }
@@ -245,7 +245,7 @@ internal fun observeStateDialogs(
     val previous = previousState?.optJSONObject("observed_dialogs")
     val observed = JSONObject()
     for (pane in state.objects("agents")) {
-        if (pane.string("status") != "blocked" || pane.optBoolean("archived")) continue
+        if (pane.string("status") != "blocked" || pane.optBoolean("archived") || pane.optBoolean("quiet_ask")) continue
         val id = pane.string("pane_id")
         if (id.isBlank()) continue
         val prior = previous?.optJSONObject(id)

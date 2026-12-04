@@ -35,12 +35,14 @@ internal fun worker(
         else -> ""
     }
     val paneStatus = pane.string("status")
+    val status = paneStatus.ifBlank { payload.string("status") }
+    val quietAsk = (pane ?: payload).optBoolean("quiet_ask")
     return WorkerSnapshot(
         name = name,
         pane = pane.string("pane_id").ifBlank { id },
         createdAt = payload.instant("created_at"),
         machineId = machineId,
-        status = paneStatus.ifBlank { payload.string("status") },
+        status = if (status == "blocked" && quietAsk) "working" else status,
         ended = ended,
         statusFetchedAt = if (paneStatus.isNotBlank()) paneFetchedAt else workerFetchedAt,
     )
