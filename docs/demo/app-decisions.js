@@ -17,6 +17,7 @@ collieApp.register(function* (shared) {
   // in the address bar and opens after signing in.
   let focusAsk = null; // { pane, until }: the dialog to flash when its card shows
   let decidedAt = null; // where the "已处理" bar was shown: { view, id }
+  let decidedTimer = null;
   async function openDecision(spec) {
     const deep = location.hash, seq = ++decisionSeq;
     const byPane = spec.startsWith("pane/");
@@ -83,8 +84,10 @@ collieApp.register(function* (shared) {
     (0, shared.$)(".t", bar).textContent = (d.task ? d.task + " · " : "") + decidedText(d);
     bar.hidden = false;
     decidedAt = { view:shared.view, id: shared.view === "ext" ? shared.extCur : shared.current };
+    decidedTimer = setTimeout(hideDecided, 5000);
   }
   function hideDecided() {
+    clearTimeout(decidedTimer);
     (0, shared.$)("#decided").hidden = true;
     decidedAt = null;
   }
