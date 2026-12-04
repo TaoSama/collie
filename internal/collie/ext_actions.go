@@ -71,7 +71,7 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	_, external := s.paneCaller(r, r.URL.Query().Get("pane"))
+	_, external := s.paneCaller(r, r.URL.Query().Get("pane"), true)
 	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external)
 	if err != nil {
 		code := 502

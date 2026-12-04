@@ -6,13 +6,19 @@ import (
 	"strings"
 )
 
-func (sp *Super) workerOnExternalLocked(w *Worker) bool {
-	anchor := sp.callerTriggerLocked(w.LarkRequestTrigger)
-	if w.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(anchor) {
-		return true
+func (sp *Super) workerOnExternalLocked(w *Worker, extensionWrite bool) bool {
+	var anchor *Trigger
+	if extensionWrite && w.LarkRequestTrigger != "" {
+		anchor = sp.callerTriggerLocked(w.LarkRequestTrigger)
+		if !sp.ownerLarkRequestLocked(anchor) {
+			return true
+		}
 	}
 	ownThread := ""
 	if strings.HasPrefix(w.Thread, extThreadPrefix) {
+		if !extensionWrite {
+			return true
+		}
 		request := anchor
 		if w.ConvTrigger != "" {
 			request = sp.callerTriggerLocked(w.ConvTrigger)

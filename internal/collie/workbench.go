@@ -424,7 +424,7 @@ func (wb *workbench) token(id string) (string, error) {
 // ---------------------------------------------------------------- access
 
 func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bool, err error) {
-	who, external = s.paneCaller(r, pane)
+	who, external = s.paneCaller(r, pane, false)
 	if who == "" {
 		return "", false, errors.New("只有 Collie 和它派出的 worker 能读工作台")
 	}
@@ -432,7 +432,7 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 }
 
 // paneCaller identifies the human, Router, or a managed worker and its conversation.
-func (s *Server) paneCaller(r *http.Request, pane string) (who string, external bool) {
+func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external bool) {
 	if pane == "" {
 		return wbHuman, false
 	}
@@ -444,7 +444,7 @@ func (s *Server) paneCaller(r *http.Request, pane string) (who string, external 
 		if a, ok := live[routerName]; ok && a.Pane == pane {
 			sp.mu.Lock()
 			defer sp.mu.Unlock()
-			return routerName, sp.routerOnExternalLocked()
+			return routerName, sp.routerOnExternalLocked(extensionWrite)
 		}
 	}
 	sp.mu.Lock()
@@ -453,11 +453,11 @@ func (s *Server) paneCaller(r *http.Request, pane string) (who string, external 
 	if name == "" {
 		return "", false
 	}
-	return name, sp.workerOnExternalLocked(sp.st.Workers[name])
+	return name, sp.workerOnExternalLocked(sp.st.Workers[name], extensionWrite)
 }
 
 // routerOnExternalLocked checks only events delivered to the Router's active turn.
-func (sp *Super) routerOnExternalLocked() bool {
+func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 	if sp.routerStartedAtLocked().IsZero() {
 		return false
 	}
@@ -470,10 +470,10 @@ func (sp *Super) routerOnExternalLocked() bool {
 		if t == nil {
 			continue
 		}
-		if t.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(sp.callerTriggerLocked(t.LarkRequestTrigger)) {
+		if extensionWrite && t.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(sp.callerTriggerLocked(t.LarkRequestTrigger)) {
 			return true
 		}
-		if strings.HasPrefix(t.Thread, extThreadPrefix) && !sp.ownerLarkRequestLocked(t) {
+		if strings.HasPrefix(t.Thread, extThreadPrefix) && (!extensionWrite || !sp.ownerLarkRequestLocked(t)) {
 			return true
 		}
 	}

@@ -59,33 +59,33 @@ func TestFeishuCallerPermissions(t *testing.T) {
 			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now, Triggers: []string{requestID}}
 			sp.mu.Unlock()
 
-			check := func(t *testing.T, pane string, external bool) {
+			check := func(t *testing.T, pane string, refuseRead, refuseWrite bool) {
 				t.Helper()
 				_, outside, err := sp.s.wbCaller(workbenchRequest, pane)
-				if err != nil || outside != external {
-					t.Fatalf("workbench caller: external = %v, err = %v, want %v", outside, err, external)
+				if err != nil || outside != refuseRead {
+					t.Fatalf("workbench caller: external = %v, err = %v, want %v", outside, err, refuseRead)
 				}
-				if err := wbAllowed(module, false, outside); (err != nil) != external {
-					t.Fatalf("workbench sensitive read: %v, want refused = %v", err, external)
+				if err := wbAllowed(module, false, outside); (err != nil) != refuseRead {
+					t.Fatalf("workbench sensitive read: %v, want refused = %v", err, refuseRead)
 				}
 				t.Setenv("HERDR_PANE_ID", pane)
 				err = cliExt([]string{"do", featureUsage, "set_header_focus", "--arg", "focus=all"})
-				if external && (err == nil || !strings.Contains(err.Error(), "外部会话")) || !external && err != nil {
-					t.Fatalf("ext write: %v, want refused = %v", err, external)
+				if refuseWrite && (err == nil || !strings.Contains(err.Error(), "外部会话")) || !refuseWrite && err != nil {
+					t.Fatalf("ext write: %v, want refused = %v", err, refuseWrite)
 				}
 			}
 
-			t.Run("dedicated worker", func(t *testing.T) { check(t, dedicated, tc.external) })
-			t.Run("dispatched worker", func(t *testing.T) { check(t, dispatched, tc.external) })
-			t.Run("Router request", func(t *testing.T) { check(t, router, tc.external) })
+			t.Run("dedicated worker", func(t *testing.T) { check(t, dedicated, true, tc.external) })
+			t.Run("dispatched worker", func(t *testing.T) { check(t, dispatched, false, tc.external) })
+			t.Run("Router request", func(t *testing.T) { check(t, router, true, tc.external) })
 			sp.mu.Lock()
 			sp.routerTurn.Triggers = []string{reportID}
 			sp.mu.Unlock()
-			t.Run("Router report", func(t *testing.T) { check(t, router, tc.external) })
+			t.Run("Router report", func(t *testing.T) { check(t, router, false, tc.external) })
 			sp.mu.Lock()
 			sp.routerTurn.Triggers = []string{reportID, "t3"}
 			sp.mu.Unlock()
-			t.Run("Router mixed turn", func(t *testing.T) { check(t, router, true) })
+			t.Run("Router mixed turn", func(t *testing.T) { check(t, router, true, true) })
 			if !tc.external {
 				t.Run("worker with other outside subscription", func(t *testing.T) {
 					sp.mu.Lock()
@@ -96,7 +96,7 @@ func TestFeishuCallerPermissions(t *testing.T) {
 						delete(sp.st.Threads, "ext:example:public")
 						sp.mu.Unlock()
 					})
-					check(t, dedicated, true)
+					check(t, dedicated, true, true)
 				})
 			}
 		})

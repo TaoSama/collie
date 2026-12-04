@@ -392,7 +392,7 @@ func TestWorkbenchSnapshot(t *testing.T) {
 
 func TestRouterOnExternal(t *testing.T) {
 	sp := &Super{st: defaultState()}
-	if sp.routerOnExternalLocked() {
+	if sp.routerOnExternalLocked(true) {
 		t.Fatal("idle router counted as external")
 	}
 	now := time.Now()
@@ -402,12 +402,12 @@ func TestRouterOnExternal(t *testing.T) {
 		{ID: "t3", Thread: mainThread, LarkRequestTrigger: "t1", Status: "delivered", At: now},
 	}
 	sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: now, Triggers: []string{"t2"}}
-	if sp.routerOnExternalLocked() {
+	if sp.routerOnExternalLocked(true) {
 		t.Fatal("events outside this turn counted as external")
 	}
 	for _, id := range []string{"t1", "t3"} {
 		sp.routerTurn.Triggers = []string{"t2", id}
-		if !sp.routerOnExternalLocked() {
+		if !sp.routerOnExternalLocked(true) {
 			t.Errorf("turn with %s must count as external", id)
 		}
 	}
