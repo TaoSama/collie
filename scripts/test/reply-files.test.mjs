@@ -131,3 +131,73 @@ test("Markdown image links only use their own machine-scoped target", () => {
   const html = imagesIn("[Locked](node-1:/reports/chart.png) [Preferred](/reports/plot.png) /reports/bare.png");
   assert.equal(html, '<span class="thumbs">/reports/bare.png</span>');
 });
+
+function codeCopyFixture() {
+  const listeners = new Map(), timers = new Map();
+  const copiedText = [], toasts = [], attributes = new Set();
+  const source = "first\n  <&>\n";
+  const block = { querySelector: (selector) => selector === "pre > code" ? { textContent: source } : null };
+  const label = { textContent: "复制" };
+  const button = {
+    closest: (selector) => selector === ".md-code" ? block : null,
+    querySelector: (selector) => selector === "span" ? label : null,
+    removeAttribute: (name) => attributes.delete(name),
+    toggleAttribute: (name, force) => force ? attributes.add(name) : attributes.delete(name),
+  };
+  let ok, timerId = 0;
+  const shared = {
+    $: () => ({ addEventListener() {} }),
+    dragGrip() {},
+    async copyText(text) { copiedText.push(text); return ok; },
+    toast: (...args) => toasts.push(args),
+  };
+  const context = vm.createContext({
+    collieApp: { register(fn) {
+      const module = fn(shared);
+      module.next();
+      module.next();
+    } },
+    document: { addEventListener: (event, handler) => listeners.set(event, handler) },
+    addEventListener() {},
+    collieHTMLSelection: { bindSwipe() {} },
+    setTimeout(callback, delay) { timers.set(++timerId, { callback, delay }); return timerId; },
+    clearTimeout: (id) => timers.delete(id),
+  });
+  vm.runInContext(readFileSync(new URL("../../web/app-file-preview-controls.js", import.meta.url), "utf8"), context);
+
+  async function click(result) {
+    ok = result;
+    listeners.get("click")({ target: { closest: (selector) => selector === ".md-code-copy" ? button : null } });
+    await Promise.resolve();
+  }
+  return { click, timers, label, attributes, copiedText, source, toasts };
+}
+
+test("code copy shows success and resets after 1500 ms", async () => {
+  const { click, timers, label, attributes, copiedText, source, toasts } = codeCopyFixture();
+  await click(true);
+  assert.deepEqual(copiedText, [source]);
+  assert.equal(label.textContent, "已复制");
+  assert.ok(attributes.has("data-copied"));
+  assert.deepEqual(toasts, [["已复制代码", ""]]);
+  const [firstTimer] = timers.keys();
+  await click(true);
+  assert.equal(timers.size, 1);
+  assert.equal(timers.has(firstTimer), false);
+  const [{ callback, delay }] = timers.values();
+  assert.equal(delay, 1500);
+  callback();
+  assert.equal(label.textContent, "复制");
+  assert.equal(attributes.has("data-copied"), false);
+});
+
+test("failed code copy clears a previous success and shows the failure toast", async () => {
+  const { click, timers, label, attributes, toasts } = codeCopyFixture();
+  await click(true);
+  assert.ok(attributes.has("data-copied"));
+  await click(false);
+  assert.equal(label.textContent, "复制");
+  assert.equal(attributes.has("data-copied"), false);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(toasts.at(-1), ["复制失败", "attn"]);
+});
