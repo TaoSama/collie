@@ -28,6 +28,11 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 				"checks this computer first, then other online computers if the file is missing.",
 				"Use `machine:/absolute/path` in either format to lock it to one computer.",
 				"in one reply", "--opt \"已办好，继续\"",
+				"### Follow-up offers in chat:main",
+				"`--opt` offer to check back. Omit the offer for routine one-off answers",
+				"Schedule checks only after the human agrees to that follow-up.",
+				"`collie timer add` to schedule one-shot checks up front within at most seven",
+				"days of approval.", "with the source and date", "`collie timer rm ID`",
 				"Continue without trusting", "Review hooks", "`esc`",
 				"`sequenceDiagram`", "`stateDiagram-v2`", "<summary>Title</summary>",
 			} {
