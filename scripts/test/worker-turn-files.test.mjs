@@ -137,6 +137,15 @@ test("ordinary pane and read-only external conversations render the legacy block
   }
 });
 
+test("opening an ordinary external transcript clears the worker plan and shows messages", () => {
+  const el = threadRenderer("x-thread");
+  el.panel.open = true;
+  el.openCached(el, "x:external", [user, answer], [{ text: "Hidden", status: "in_progress" }]);
+  assert.equal(el.panel.hidden, true);
+  assert.equal(el.panel.open, false);
+  assert.match(el.innerHTML, /msg assistant.*Done/);
+});
+
 test("first running tool keeps its explanation and restores the cached tail on redraw", () => {
   const el = threadRenderer("thread", true);
   el._workerStatus = "working";

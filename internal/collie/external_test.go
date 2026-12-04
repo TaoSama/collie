@@ -34,6 +34,30 @@ func TestProgName(t *testing.T) {
 	}
 }
 
+func TestExternalTranscriptReportsReadFailure(t *testing.T) {
+	const id = "cc-missing"
+	e := &External{ID: id, desktop: true, format: "claude", path: filepath.Join(t.TempDir(), "missing.jsonl")}
+	externalCache.Lock()
+	oldList, oldAt := externalCache.list, externalCache.at
+	externalCache.list, externalCache.at = []*External{e}, time.Now()
+	externalCache.Unlock()
+	t.Cleanup(func() {
+		externalCache.Lock()
+		externalCache.list, externalCache.at = oldList, oldAt
+		externalCache.Unlock()
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	req := httptest.NewRequest("GET", "/api/external/"+id+"/chat", nil).WithContext(ctx)
+	req.SetPathValue("id", id)
+	w := httptest.NewRecorder()
+	(&Server{}).streamExternal(w, req)
+	if body := w.Body.String(); !strings.Contains(body, "event: load-error\ndata: {\"error\":\"读取会话失败\"}") || strings.Contains(body, "event: patch") {
+		t.Fatalf("external transcript events = %q, want load-error and no patch", body)
+	}
+}
+
 // COLLIE_EXTERNAL=1 go test -run TestExternalLive -v prints what this machine finds.
 func TestExternalLive(t *testing.T) {
 	if os.Getenv("COLLIE_EXTERNAL") == "" {

@@ -644,8 +644,12 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 		tr = newTranscript(transcriptPath(e.path, e.format), e.format)
 		tr.ordinary = s.ordinaryExternalTranscript(e)
 		tr.setTurnCwd(s.expand(e.Cwd))
-		if err := tr.load(r.Context(), sse.replayProgress, true); err != nil && compressedCodex(tr.path, tr.format) {
-			send("load-error", map[string]string{"error": "读取 Codex 会话失败"})
+		if err := tr.load(r.Context(), sse.replayProgress, true); err != nil {
+			message := "读取会话失败"
+			if compressedCodex(tr.path, tr.format) {
+				message = "读取 Codex 会话失败"
+			}
+			send("load-error", map[string]string{"error": message})
 			return
 		}
 	}
