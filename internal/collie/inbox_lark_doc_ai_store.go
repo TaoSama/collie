@@ -20,13 +20,17 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 	if result.Status != "ok" || result.Next != "" || result.Target == nil || !larkInboxID.MatchString(result.Target.Token) {
 		return extproto.Errorf("partial", "尚未读取完整评论，请稍后再试")
 	}
+	if !baseline && (result.Target.Type != c.DocAI.Target.Type || result.Target.Token != c.DocAI.Target.Token) {
+		return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
+	}
+	key := (larkDocWatch{Target: *result.Target}).key(c.Doc.Account)
+	unseen, err := h.store.unseenDocFloors(key, result.Comments)
+	if err != nil {
+		return err
+	}
 	var candidates []docCandidate
-	if !baseline {
-		if result.Target.Type != c.DocAI.Target.Type || result.Target.Token != c.DocAI.Target.Token {
-			return extproto.Errorf("invalid_params", "文档目标已变更，请重新开启评论 AI")
-		}
-		var err error
-		candidates, err = h.docCandidates(c, result, maxTime(started, c.DocAI.Since), hint)
+	if !baseline && len(unseen) != 0 {
+		candidates, err = h.docCandidates(c, result, unseen, maxTime(started, c.DocAI.Since), hint)
 		if err != nil {
 			return err
 		}
@@ -69,13 +73,15 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		}
 		c.DocAIEpoch++
 	}
-	key := c.DocAI.key(c.Doc.Account)
 	if baseline {
 		for id, other := range st.convs {
 			if id != c.ID && other.DocAI != nil && other.DocAI.key(other.Doc.Account) == key {
 				return extproto.Errorf("conflict", "同一文档已在另一个收件箱入口开启评论 AI")
 			}
 		}
+	}
+	if !baseline && len(unseen) == 0 {
+		return nil
 	}
 	tx, err := st.db.Begin()
 	if err != nil {
@@ -89,6 +95,11 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 	var tasks []queued
 	for _, x := range candidates {
 		comment, reply := x.comment.ID, x.reply.ID
+		floor := docFloorKey{comment, reply}
+		if _, pending := unseen[floor]; !pending {
+			continue
+		}
+		delete(unseen, floor)
 		added, err := rememberDocFloor(tx, key, comment, reply)
 		if err != nil {
 			return err
@@ -124,17 +135,9 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		}
 		tasks = append(tasks, queued{t, th})
 	}
-	for _, comment := range result.Comments {
-		if !larkInboxID.MatchString(comment.ID) {
-			continue
-		}
-		for _, reply := range comment.Replies {
-			if !larkInboxID.MatchString(reply.ID) {
-				continue
-			}
-			if _, err := rememberDocFloor(tx, key, comment.ID, reply.ID); err != nil {
-				return err
-			}
+	for floor := range unseen {
+		if _, err := rememberDocFloor(tx, key, floor.comment, floor.reply); err != nil {
+			return err
 		}
 	}
 	if baseline {
@@ -152,6 +155,38 @@ func (h *extHost) fileDocSnapshotWithSettings(c InboxConv, result extproto.LarkD
 		sp.publishTriggerLocked(task.t, task.th)
 	}
 	return nil
+}
+
+type docFloorKey struct{ comment, reply string }
+
+func (st *extStore) unseenDocFloors(key string, comments []extproto.LarkDocComment) (map[docFloorKey]struct{}, error) {
+	unseen := make(map[docFloorKey]struct{})
+	for _, comment := range comments {
+		if !larkInboxID.MatchString(comment.ID) {
+			continue
+		}
+		for _, reply := range comment.Replies {
+			if larkInboxID.MatchString(reply.ID) {
+				unseen[docFloorKey{comment.ID, reply.ID}] = struct{}{}
+			}
+		}
+	}
+	if len(unseen) == 0 {
+		return unseen, nil
+	}
+	rows, err := st.db.Query(`SELECT comment, reply FROM lark_doc_floors WHERE doc=?`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for len(unseen) != 0 && rows.Next() {
+		var floor docFloorKey
+		if err := rows.Scan(&floor.comment, &floor.reply); err != nil {
+			return nil, err
+		}
+		delete(unseen, floor)
+	}
+	return unseen, rows.Err()
 }
 
 func rememberDocFloor(tx *sql.Tx, key, comment, reply string) (bool, error) {

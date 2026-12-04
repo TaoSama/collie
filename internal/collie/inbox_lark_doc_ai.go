@@ -190,23 +190,21 @@ type docCandidate struct {
 	owner                  bool
 }
 
-func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cutoff time.Time, hint string) ([]docCandidate, error) {
+func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, unseen map[docFloorKey]struct{}, cutoff time.Time, hint string) ([]docCandidate, error) {
 	_, account, _ := strings.Cut(c.Doc.Account, ":")
 	word, footer := h.trigger(), h.footer()
-	key := c.DocAI.key(c.Doc.Account)
 	sends, err := h.store.recentOuts(c.ID, time.Now().Add(-outboxKeep))
 	if err != nil {
 		return nil, err
 	}
 	var candidates []docCandidate
 	for _, comment := range result.Comments {
-		if !larkInboxID.MatchString(comment.ID) {
-			continue
-		}
 		for _, reply := range comment.Replies {
+			if _, fresh := unseen[docFloorKey{comment.ID, reply.ID}]; !fresh {
+				continue
+			}
 			owner := account != "" && reply.AuthorID == account
-			if (!owner && !c.Anyone) || reply.At <= cutoff.Unix() ||
-				!larkInboxID.MatchString(reply.ID) || docAIEcho(comment.ID, reply, sends, footer) {
+			if (!owner && !c.Anyone) || reply.At <= cutoff.Unix() || docAIEcho(comment.ID, reply, sends, footer) {
 				continue
 			}
 			request, triggered := afterTrigger(reply.Text, word)
@@ -215,15 +213,6 @@ func (h *extHost) docCandidates(c InboxConv, result extproto.LarkDocResult, cuto
 				if !c.DocAIAll || request == "" {
 					continue
 				}
-			}
-			// Resolve a machine alias only for floors we have yet to commit.
-			var known int
-			if err := h.store.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM lark_doc_floors WHERE doc=? AND comment=? AND reply=?)`,
-				key, comment.ID, reply.ID).Scan(&known); err != nil {
-				return nil, err
-			}
-			if known != 0 {
-				continue
 			}
 			var alias string
 			if triggered && c.Handler == handlerAgent && (owner || c.AllowDangerous && reply.AuthorID != "") {

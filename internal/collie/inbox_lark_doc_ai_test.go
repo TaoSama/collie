@@ -167,6 +167,60 @@ func TestLarkDocAIBaselineReplayAndThreadRouting(t *testing.T) {
 	}
 }
 
+func TestLarkDocAISnapshotOnlyInsertsNewFloors(t *testing.T) {
+	sp, h, _, c := docAIHub(t, nil)
+	db := h.store.db
+	snapshot := fixtureSnapshot()
+	snapshot.Comments = []extproto.LarkDocComment{{ID: "thread"}}
+	comment := &snapshot.Comments[0]
+	at := time.Now().Add(time.Minute)
+	for i := range 100 {
+		comment.Replies = append(comment.Replies, docFloor(fmt.Sprintf("known-%d", i), "1001", "/ai known", at))
+	}
+	if err := h.fileDocSnapshot(c, snapshot, time.Time{}, "", true); err != nil {
+		t.Fatal(err)
+	}
+	c, _ = h.store.conv(c.ID)
+	// A BEFORE INSERT trigger also catches attempts that ON CONFLICT would ignore.
+	if _, err := db.Exec(`CREATE TRIGGER require_new_floor BEFORE INSERT ON lark_doc_floors
+		WHEN EXISTS (SELECT 1 FROM lark_doc_floors WHERE doc=new.doc AND comment=new.comment AND reply=new.reply)
+		BEGIN SELECT RAISE(ABORT, 'duplicate floor insert'); END;
+		CREATE TRIGGER reject_task BEFORE INSERT ON triggers BEGIN SELECT RAISE(ABORT, 'test rollback'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.fileDocSnapshot(c, snapshot, time.Time{}, "", false); err != nil {
+		t.Fatalf("known floors should not reach INSERT: %v", err)
+	}
+	request := docFloor("request", "1001", "/ai new request", at)
+	plain := docFloor("plain", "1001", "new plain floor", at)
+	comment.Replies = append(comment.Replies, request, plain, request, plain)
+	snapshot.Comments = append(snapshot.Comments, extproto.LarkDocComment{ID: "other-thread", Replies: []extproto.LarkDocReply{request}})
+	if err := h.fileDocSnapshot(c, snapshot, time.Time{}, "", false); err == nil || !strings.Contains(err.Error(), "test rollback") {
+		t.Fatalf("expected task write failure, got %v", err)
+	}
+	check := func(floors, tasks int) {
+		t.Helper()
+		var count, withTask int
+		if err := db.QueryRow(`SELECT count(*), count(*) FILTER (WHERE trigger!='') FROM lark_doc_floors WHERE doc=?`,
+			c.DocAI.key(c.Doc.Account)).Scan(&count, &withTask); err != nil {
+			t.Fatal(err)
+		}
+		if count != floors || withTask != tasks || len(sp.st.Triggers) != tasks {
+			t.Fatalf("floors=%d, linked tasks=%d, published tasks=%d", count, withTask, len(sp.st.Triggers))
+		}
+	}
+	check(100, 0)
+	if _, err := db.Exec("DROP TRIGGER reject_task"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := h.fileDocSnapshot(c, snapshot, time.Time{}, "", false); err != nil {
+			t.Fatal(err)
+		}
+		check(103, 2)
+	}
+}
+
 func TestLarkDocAIOutboxSendsOncePerFloor(t *testing.T) {
 	received := make(chan extproto.LarkDocRequest, 8)
 	sp, h, r, c := docAIHub(t, func(req extproto.LarkDocRequest) (any, error) {
