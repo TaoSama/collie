@@ -111,7 +111,13 @@ xml() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/
 # after every login (macOS) or boot (Linux, with linger).
 service() {
   name=$1; shift
-  path="$BIN_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  path=$PATH
+  for dir in "$BIN_DIR" /opt/homebrew/bin /usr/local/bin /usr/bin /bin /usr/sbin /sbin; do
+    case ":$path:" in
+      *":$dir:"*) ;;
+      *) path=${path:+$path:}$dir ;;
+    esac
+  done
   if [ "$os" = darwin ]; then
     label=com.collie.$name
     plist=$HOME/Library/LaunchAgents/$label.plist
@@ -151,6 +157,7 @@ $args
     file=$unitdir/collie-$name.service
     quoted=""
     for a in "$@"; do quoted="$quoted \"$a\""; done
+    unit_path=$(printf '%s' "$path" | sed -e 's/[\\"]/\\&/g' -e 's/%/%%/g')
     unit="[Unit]
 Description=Collie $name
 After=network-online.target
@@ -158,7 +165,7 @@ After=network-online.target
 [Service]
 ExecStart=\"$BIN\"$quoted
 WorkingDirectory=%h
-Environment=PATH=$path
+Environment=\"PATH=$unit_path\"
 Restart=always
 RestartSec=5
 
