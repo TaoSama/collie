@@ -164,7 +164,8 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if withFooter && resolveRun != nil && !workerRequest && anchorErr == nil {
 		ri = resolveRun()
 	}
-	if text = strings.TrimSpace(text); text == "" {
+	imageOnly := conv.Ext == larkxID && len(files) > 0 && strings.TrimSpace(text) == ""
+	if text = strings.TrimSpace(text); text == "" && !imageOnly {
 		text = "（这一轮没有文字回复）"
 	}
 	vars := map[string]string{
@@ -200,7 +201,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	}
 	o := &OutboxItem{Ref: ref, Conv: convID, Kind: kind, Trigger: trig, State: outPending, At: time.Now()}
 	footer := ""
-	if withFooter {
+	if withFooter && !imageOnly {
 		footer = renderFooter(h.footer(), vars)
 	}
 	if conv.Kind == "doc" {
@@ -227,8 +228,16 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		if conv.Ext == larkBotID && conv.Kind == chatGroup {
 			return nil, fmt.Errorf("飞书机器人群聊只允许发送文字")
 		}
-		if m := h.manifest(conv.Ext); m == nil || !m.has(capSend) {
+		if m == nil || !m.has(capSend) {
 			return nil, fmt.Errorf("%s 只能发文字", conv.Ext)
+		}
+		if conv.Ext == larkxID {
+			if !m.has(capSendImages) {
+				return nil, fmt.Errorf("当前飞书扩展版本只支持文字，请更新后发送图片")
+			}
+			if err := h.validateLarkImages(files); err != nil {
+				return nil, err
+			}
 		}
 		var links []string
 		for i, f := range files {
@@ -267,9 +276,16 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	if err := h.store.putOut(o); err != nil {
 		return nil, err
 	}
-	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: full, Ref: o.Ref})
+	display := full
+	if imageOnly {
+		display = inboxFilesSummary(files)
+	}
+	h.store.addMsg(InboxMsg{ID: "out:" + o.Ref, Conv: convID, At: o.At, Mine: true, Text: display, Ref: o.Ref})
 	// The chat's last line is now Collie's answer: the app keeps the echo of
 	// our own send from Collie, so nothing else would move the preview on.
+	if imageOnly {
+		text = display
+	}
 	h.store.noteLatest(convID, o.At, inboxPreview(text, aiSender, false))
 	if r := h.run(conv.Ext); r != nil {
 		go h.trySend(r, o)

@@ -16,7 +16,7 @@ import (
 
 // convSendCaps reports how Collie can send into c:
 //   - sendAs: "self" (signed-in human, e.g. Feishu), "bot" (bound bot, e.g. WeChat), or "none"
-//   - sendMedia: "all" (images & files supported over channel.send) or "none" (text only, e.g. larkx)
+//   - sendMedia: "all" (images and files), "images", or "none" (text only)
 //   - noFooter: true when the extension suppresses the AI footer (e.g. WeChat)
 func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter bool) {
 	if c.Kind == "doc" {
@@ -30,6 +30,9 @@ func (h *extHost) convSendCaps(c InboxConv) (sendAs, sendMedia string, noFooter 
 	sendMedia = "none"
 	if m.has(capSend) && c.Ext != larkxID && (c.Ext != larkBotID || c.Kind != chatGroup) {
 		sendMedia = "all"
+	}
+	if c.Ext == larkxID && m.has(capSend) && m.has(capSendImages) {
+		sendMedia = "images"
 	}
 	if c.sendsAsBot() {
 		return "bot", sendMedia, noFooter
@@ -283,6 +286,12 @@ func (s *Server) inboxReply(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, 400, map[string]any{"error": err.Error()})
 		return
+	}
+	if sendMedia == "images" {
+		if err := s.ext.validateLarkImages(files); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
 	}
 	var personal *larkBotPersonalRoute
 	if body.Personal {

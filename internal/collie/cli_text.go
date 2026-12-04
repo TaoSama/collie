@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -29,6 +30,8 @@ var shellDiagnostic = regexp.MustCompile(`未找到命令：[ \t]*` + shellComma
 	`|` + shellCommand + `: ` + shellMissing + `\b)` +
 	`|\b(?:sh|dash): (?:[0-9]+: )?` + shellCommand + `: not found\b`)
 
+var errTextRequired = errors.New("text is required")
+
 // textArg joins body words or reads stdin when given "-" or no body on a pipe.
 func textArg(args []string, in io.Reader, tty, checkArg bool) (string, error) {
 	t := strings.Join(args, " ")
@@ -44,7 +47,7 @@ func textArg(args []string, in io.Reader, tty, checkArg bool) (string, error) {
 		t = string(b)
 	}
 	if strings.TrimSpace(t) == "" {
-		return "", fmt.Errorf("text is required")
+		return "", errTextRequired
 	}
 	if checkArg && !fromStdin && shellDiagnostic.MatchString(t) {
 		return "", fmt.Errorf("text contains a shell diagnostic, possibly from command substitution before Collie started. Resend the original via <<'EOF' or use --force if the text is intentional")

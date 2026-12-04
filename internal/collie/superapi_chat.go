@@ -147,7 +147,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	if strings.TrimSpace(body.Text) == "" {
+	if strings.TrimSpace(body.Text) == "" && !larkImageReply(body.Thread, body.To, len(body.Files)) {
 		writeJSON(w, 400, map[string]any{"error": "empty reply"})
 		return
 	}

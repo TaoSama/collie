@@ -653,10 +653,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
 `;
 
   // ───────────────────────────── extensions (接入, 收件箱)
-  const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.4.49", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
+  const larkx = { manifest_version: 1, id: "larkx", name: "飞书（以你本人身份）", version: "0.4.69", icon_url: "ext-icons/larkx.png", engines: { collie_protocol: 1 }, runtime: { command: "bin/larkx" },
     description: "用你自己的飞书账号和 agent 对话：扫码登录后，飞书会话出现在收件箱。你在任意会话里发一条以触发词开头的消息，Collie 先给它点个「在做了」，做完以你的名义回复，格式照常显示，末尾带一段尾标。",
     warning: "用的是飞书网页版接口，飞书升级后可能失效；登录状态只存在运行它的那台电脑上；用公司账号前先确认公司规定。",
-    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text"] }, channel: { format: "markdown" } },
+    contributes: { connector: { id: "larkx", capabilities: ["status", "login", "archive", "actions", "bot_dm_text", "send_images"] }, channel: { format: "markdown" } },
     configuration: { type: "object", properties: { region: { type: "string", title: "站点", default: "feishu", enum: ["feishu", "lark"], "x-labels": ["飞书", "Lark（国际版）"] },
       self_mention: { type: "boolean", title: "@自己唤起", description: "你在消息里 @ 自己，也算唤起 agent。", default: true },
       group_topics: { type: "boolean", title: "群话题各开对话", description: "群里每个话题各用一段对话。", default: true },
@@ -763,7 +763,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { id: "lark-bot:demo-default/oc_1", ext: "lark-bot", chat: "demo-default/oc_1", label: "飞书机器人", name: "飞书私聊", kind: "dm", last_at: ago(4), preview: "今天有什么要处理？", on: true, owner: true, send_as: "bot", send_media: "all", handler: "collie" },
     ...["团队助理", "开发协作", "日常同步"].map((name, i) => ({ id: "lark-bot:demo-team/oc_" + i, ext: "lark-bot", chat: "demo-team/oc_" + i, label: "飞书机器人", name, kind: i ? "group" : "dm", last_at: ago(16 + i), send_as: "bot", send_media: i ? "none" : "all", handler: "collie" })),
     { id: "wechat:demo00123456789abcdefghijklm@im.wechat", ext: "wechat", chat: "demo00123456789abcdefghijklm@im.wechat", label: "微信", name: "微信ClawBot", kind: "dm", last_at: ago(6), preview: "你: 好的，谢谢", on: true, owner: true, send_as: "bot", send_media: "all", no_footer: true, handler: "collie" },
-    { id: "larkx:oc_5", ext: "larkx", chat: "oc_5", label: "飞书", name: "发布值班群", kind: "group", last_at: ago(2), preview: "陈敏: 好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。", unread: 11, at_me: true, on: false, send_as: "self", send_media: "none", handler: "agent" },
+    { id: "larkx:oc_5", ext: "larkx", chat: "oc_5", label: "飞书", name: "发布值班群", kind: "group", last_at: ago(2), preview: "陈敏: 好的，我先切 10% 流量看看报错率，大家准备好了群里吱一声。", unread: 11, at_me: true, on: false, send_as: "self", handler: "agent" },
     { id: "larkx:oc_1", ext: "larkx", chat: "oc_1", label: "飞书", name: "产品周会", kind: "group", last_at: ago(3), preview: "张三: /ai 帮我总结今天的讨论", on: true, handler: "agent", worker: "lark-产品周会" },
     { id: "larkx:oc_7", ext: "larkx", chat: "oc_7", label: "飞书", name: "数据库值班群", kind: "group", tags: ["alert"], last_at: ago(5), preview: "值班助手: [告警] 只读副本延迟升至 2.1 秒", unread: 3, on: false, handler: "agent" },
     { id: "larkx:oc_2", ext: "larkx", chat: "oc_2", label: "飞书", name: "李四", kind: "dm", last_at: ago(1), preview: "李四: 明天的评审改到下午了吗", unread: 1, on: false, handler: "agent" },
@@ -785,7 +785,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const canDemoPersonalSend = () => botExt.setting.enabled && botPersonal.get("default")?.enabled
     && extData.extensions.find((v) => v.manifest.id === "larkx").setting.enabled;
   const demoConv = (c) => c && ({
-    send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : "none",
+    send_as: c.owner ? "bot" : "self", send_media: c.ext === "wechat" ? "all" : c.ext === "larkx" && c.kind !== "doc" ? "images" : "none",
     personal_send: c === demoBotDM && !!canDemoPersonalSend(), ...c,
   });
   const inboxMsgs = { [demoBotDM.id]: [
@@ -1196,7 +1196,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       const files = Array.isArray(body.files) ? body.files : [];
       if (!text && !files.length) return json({ error: "回复内容和附件不能都为空" }, 400);
       if (body.personal && (c !== demoBotDM || !canDemoPersonalSend() || files.length)) return json({ error: "本人发送仅支持已绑定机器人私聊的文字" }, 409);
-      if (files.length && c.ext === "larkx") return json({ error: "飞书扩展目前只发文字，暂不支持直接发送图片或文件" }, 400);
+      if (c.ext === "larkx" && files.some(({mime, name}) =>
+        !/^image\/(png|jpeg|gif|webp)$/i.test(mime || "") && !/\.(png|jpe?g|gif|webp)$/i.test(name || ""))) {
+        return json({ error: "飞书扩展目前支持文字和图片，暂不支持发送其他文件" }, 400);
+      }
       const at = new Date().toISOString();
       const withFooter = !!body.ai_footer && !c.no_footer && !c.owner && !!text;
       const fileSummary = files.map((f) => (String(f.mime || "").startsWith("image/") ? "[图片]" : `[文件] ${f.name || "附件"}`)).join(" ");

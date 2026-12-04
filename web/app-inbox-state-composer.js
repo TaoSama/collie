@@ -70,6 +70,7 @@ collieApp.register(function* (shared) {
     get inboxFileBox() { return inboxFileBox; }, set inboxFileBox(value) { inboxFileBox = value; },
     get inboxLark() { return inboxLark; },
     get inboxReferenceOnly() { return inboxReferenceOnly; },
+    get inboxImageError() { return inboxImageError; },
     get selectInboxFiles() { return selectInboxFiles; },
     get bindInboxComposer() { return bindInboxComposer; },
     get syncInboxChrome() { return syncInboxChrome; },
@@ -283,6 +284,16 @@ collieApp.register(function* (shared) {
     }
     return d;
   }
+  function inboxImageError(files) {
+    const image = /^(image\/(png|jpeg|gif|webp))$/i;
+    const extension = /\.(png|jpe?g|gif|webp)$/i;
+    const unsupported = files.find(({file, name}) =>
+      !image.test(file?.type || "") && !(extension.test(name) && (!file?.type || file.type === "application/octet-stream")));
+    if (!unsupported) return "";
+    return unsupported.file?.type?.startsWith("image/")
+      ? "飞书仅支持 PNG、JPEG、GIF 和 WebP 图片"
+      : "飞书扩展目前支持文字和图片，暂不支持发送其他文件";
+  }
   function syncInboxMediaWarn() {
     const box = (0, shared.$)("#inbox-detail .conv-cbox");
     const warn = box?.querySelector("[data-conv-media-warn]");
@@ -290,14 +301,15 @@ collieApp.register(function* (shared) {
     const files = inboxCur ? selectInboxFiles().files : [];
     const unsupported = files.length > 0 && box.dataset.sendMedia === "none";
     const reference = files.length > 0 && inboxReferenceOnly();
-    warn.hidden = !unsupported && !reference;
+    const imageError = box.dataset.sendMedia === "images" ? inboxImageError(files) : "";
+    warn.hidden = !unsupported && !reference && !imageError;
     if (reference) {
       warn.textContent = "附件仅供 AI 起草参考，确认时只发送文字";
     } else if (unsupported) {
       const ch = inboxDetail?.conv?.label || "该扩展";
       warn.textContent = `${ch}扩展目前只发文字，图片或文件暂不能直接发回${ch}（可切到「发给 Collie」携带附件分析）`;
     } else {
-      warn.textContent = "";
+      warn.textContent = imageError;
     }
   }
   function bindInboxComposer() {

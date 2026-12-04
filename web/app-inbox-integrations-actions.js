@@ -176,6 +176,11 @@ collieApp.register(function* (shared) {
       return;
     }
     let sendFiles = confirmDraft && (0, shared.inboxReferenceOnly)() ? [] : files;
+    const imageError = conv?.send_media === "images" && (0, shared.inboxImageError)(sendFiles);
+    if (imageError) {
+      (0, shared.toast)(imageError, "attn");
+      return;
+    }
     if (!text && !sendFiles.length) {
       (0, shared.toast)(confirmDraft ? "回复内容不能为空" : "先输入回复内容或添加附件", "attn");
       if (!confirmDraft) ta?.focus();

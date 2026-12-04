@@ -769,7 +769,7 @@
           ? (c.ext === "lark-bot"
             ? `以机器人「${esc(c.name || chName)}」身份发送到飞书${sendMedia === "all" ? "，支持文字、图片和文件" : "，支持文字"}`
             : `${esc(chName)}仅支持以机器人「${esc(c.name || chName)}」身份发到你的${esc(chName)}（不能以你本人身份发送，支持文字/图片/文件）`)
-          : `以你本人身份直接发送到${esc(chName)}，不带 AI 尾标`;
+          : `以你本人身份直接发送到${esc(chName)}${sendMedia === "images" ? "，支持文字和图片" : ""}，不带 AI 尾标`;
       const topicCancel = topicFeed && larkPublish ? '<button type="button" class="btn small ghost" data-lark-cancel-reply>取消</button>' : "";
       const shortenSend = workbench && !topicRoot && !topicFeed && larkReply?.mode !== "create_topic";
       const sendReply = `<button type="button" class="btn ${personalSend ? "" : "primary "}small conv-act-btn" data-conv-send-reply${shortenSend ? ` title="${esc(sendBtnLabel)}"` : ""}>${ico("send")}<span>${shortenSend && !personalSend ? "发送" : esc(sendBtnLabel)}</span></button>`;

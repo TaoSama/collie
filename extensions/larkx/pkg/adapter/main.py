@@ -221,8 +221,9 @@ class Extension(PendingMessages):
         ref, chat = p.get("ref") or "", p.get("chat") or ""
         if not ref or not chat:
             raise peer.Error("invalid_params", "a send needs ref and chat")
-        if p.get("images") or p.get("files"):
-            raise peer.Error("cannot_send", "飞书扩展目前只发文字")
+        images = p.get("images") or []
+        if p.get("files"):
+            raise peer.Error("cannot_send", "飞书扩展目前支持文字和图片，暂不支持发送其他文件")
         with self.mu:
             starting = self.starting or self.restoring
             backend, account = self.backend, self.account
@@ -242,9 +243,11 @@ class Extension(PendingMessages):
         lark = self.lark
         try:
             if expected:
-                if footer or p.get("reply_to") or p.get("reply_mode"):
+                if images or footer or p.get("reply_to") or p.get("reply_mode"):
                     raise lark.NotSent("以本人身份只支持直接发送文字")
                 mid = backend.post_bot_dm_text(expected, chat, text)
+            elif images:
+                mid = backend.post(chat, text, footer, p.get("reply_to") or "", p.get("reply_mode") or "", images=images)
             else:
                 args = (chat, text, footer, p.get("reply_to") or "")
                 mid = backend.post(*args, p["reply_mode"]) if p.get("reply_mode") else backend.post(*args)

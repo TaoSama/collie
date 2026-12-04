@@ -12,6 +12,7 @@ import inbox_example
 import lark
 import peer
 import richtext
+from lark_images import decode_images
 
 ME = "u_me"
 ACCOUNT = "示例账号"
@@ -251,12 +252,14 @@ class Fake:
             raise lark.NotSent("飞书本人账号已变更")
         return self.post(chat, text)
 
-    def post(self, chat, markdown, footer="", reply_to="", reply_mode=""):
+    def post(self, chat, markdown, footer="", reply_to="", reply_mode="", *, images=()):
         if chat == "c_refuse":
             raise lark.NotSent("飞书拒收（status 1）")
         if chat == "c_unsure":
             raise lark.Unsure("没收到飞书的答复，可能已经发出")
-        rt = richtext.build(self.U.L, markdown, footer)
+        uploaded = [(f"img_example_{i}", image.width, image.height)
+                    for i, image in enumerate(decode_images(images), 1)]
+        rt = richtext.build(self.U.L, markdown, footer, images=uploaded)
         with self.lock:
             target = self._find(chat, reply_to) if reply_mode and reply_to else None
             if reply_mode == "publish" and chat != TOPICS:

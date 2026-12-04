@@ -4,3 +4,4 @@ websockets==15.0.1
 protobuf==5.29.3
 protobuf3-to-dict==0.1.5
 python-dotenv==1.1.0
+Pillow==11.3.0

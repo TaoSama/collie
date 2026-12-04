@@ -203,7 +203,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 		return nil, err
 	}
 	t, err := textArg(fs.Args(), in, tty, !*force)
-	if err != nil {
+	if err != nil && !(err == errTextRequired && larkImageReply(*thread, *to, len(files))) {
 		return nil, err
 	}
 	body := map[string]any{"text": t, "thread": *thread, "re": *re}

@@ -15,6 +15,7 @@ from pathlib import Path
 import actions
 import history
 import lark_inbox
+from lark_send import FeishuSending
 import message_view
 import richtext
 from lark_conversations import (
@@ -155,7 +156,7 @@ class _Names:
         return hit[0] if hit and time.time() - hit[1] < NAME_TTL else None
 
 
-class Feishu(FeishuConversations):
+class Feishu(FeishuConversations, FeishuSending):
     def __init__(self, U, region, on_save):
         self.U = U
         self.region = region

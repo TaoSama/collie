@@ -135,6 +135,8 @@ def inner_text(bl):
             lines.append(pieces_text(b[1]))
         elif b[0] == "quote":
             lines.extend(pieces_text(p) for p in b[1])
+        elif b[0] == "images":
+            lines.extend("[图片]" for _ in b[1])
         else:
             lines.extend(b[2])
     return "\n".join(lines)
@@ -143,7 +145,7 @@ def inner_text(bl):
 EMOJI_TOKEN = re.compile(r"\[([^\[\]\r\n]+)\]")
 
 
-def build(L, markdown, footer="", emojis=None):
+def build(L, markdown, footer="", emojis=None, images=()):
     """A lark.entities.RichText for the post, from lark_all_pb2 (L)."""
     E = L.entities.RichTextElement
     rt = L.entities.RichText()
@@ -193,9 +195,18 @@ def build(L, markdown, footer="", emojis=None):
                 add(c.childIds, TAG_TEXT, E.TextProperty(content=rest[0]))
 
     bl = blocks(markdown, footer)
+    if images:
+        bl.insert(len(bl) - bool(footer.strip()), ("images", images))
     for b in bl:
         if b[0] == "p":
             paragraph(rt.elementIds, b[1])
+        elif b[0] == "images":
+            for key, width, height in b[1]:
+                p = add(rt.elementIds, TAG_P, E.ParagraphProperty())
+                add(p.childIds, TAG_IMG, E.ImageProperty(token=key, originKey=key, originWidth=width,
+                                                         originHeight=height, isOriginSource=True,
+                                                         imgCanPreview=True))
+                rt.imageIds.append(p.childIds[-1])
         elif b[0] == "quote":
             q = add(rt.elementIds, TAG_QUOTE, E.QuoteProperty())
             for pieces in b[1]:

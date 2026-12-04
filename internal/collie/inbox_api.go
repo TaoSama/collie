@@ -23,7 +23,7 @@ type convView struct {
 	// SendAs: "self" (sends as the signed-in human, e.g. Feishu), "bot" (sends
 	// only as the bound bot, e.g. WeChat), or "none" when sending is unsupported.
 	SendAs       string `json:"send_as,omitempty"`
-	SendMedia    string `json:"send_media,omitempty"` // "all" | "none"
+	SendMedia    string `json:"send_media,omitempty"` // "all" | "images" | "none"
 	NoFooter     bool   `json:"no_footer,omitempty"`
 	PersonalSend bool   `json:"personal_send,omitempty"`
 	BotAgent     bool   `json:"bot_agent,omitempty"`
