@@ -10,7 +10,6 @@ import (
 )
 
 func TestPairNodeProxy(t *testing.T) {
-	const hubHost = "127.0.0.1"
 	newEndpoint := func(token string, proxy bool) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Method != http.MethodPost || r.URL.Path != "/api/pair" || r.URL.IsAbs() != proxy {
@@ -23,6 +22,10 @@ func TestPairNodeProxy(t *testing.T) {
 	}
 	hub := newEndpoint("direct", false)
 	defer hub.Close()
+	hubURL, err := url.Parse(hub.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
 	proxy := newEndpoint("proxied", true)
 	defer proxy.Close()
 	t.Setenv("HTTP_PROXY", proxy.URL)
@@ -40,7 +43,7 @@ func TestPairNodeProxy(t *testing.T) {
 
 	for _, tc := range []struct{ name, noProxy, token string }{
 		{"HTTP_PROXY", "", "proxied"},
-		{"NO_PROXY", hubHost, "direct"},
+		{"NO_PROXY", hubURL.Hostname(), "direct"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("COLLIE_HOME", t.TempDir())
