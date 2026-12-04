@@ -42,7 +42,7 @@ func TestRouterDocPermissionModeAndRichReply(t *testing.T) {
 				"closed, canceled, or expired checks.", "with the source and date",
 				"verified unchanged, source unavailable, or confirmed change.",
 				"update the note with new findings.", "Stay quiet\n  for unchanged results",
-				"at the next scheduled\n  check.",
+				"recheck a temporary failure at the next scheduled\n  check.",
 				"If the source stays unavailable, say so once in the original chat",
 				"and record that reply in the note.",
 				"result is settled, mark the note closed.", "If the human says stop, mark it\n  canceled.",
