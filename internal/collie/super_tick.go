@@ -6,6 +6,7 @@ import (
 	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -248,6 +249,12 @@ func (sp *Super) tick(parent context.Context) {
 		if len(t.Targets) == 0 {
 			if t.Source != "worker" && t.Source != "chat" {
 				if th := sp.st.Threads[t.Thread]; th != nil {
+					if slices.ContainsFunc(th.Subscribers, func(sub string) bool {
+						w := sp.st.Workers[sub]
+						return sub != t.From && w != nil && !w.Ended && w.stopping
+					}) {
+						continue // wait before assigning any of this event's subscribers
+					}
 					for _, sub := range th.Subscribers {
 						if w := sp.st.Workers[sub]; w != nil && !w.Ended && sub != t.From {
 							t.Targets = append(t.Targets, sub)

@@ -486,7 +486,10 @@ func (h *extHost) housekeep() {
 			idle := w != nil && !w.Ended && (w.Status == "idle" || w.Status == "done") && time.Since(a.AskAt) > convWorkerIdle
 			h.sp.mu.Unlock()
 			if idle {
-				if err := h.s.stopWorker(context.Background(), w.Name); err != nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				err := h.s.stopWorker(ctx, w.Name)
+				cancel()
+				if err != nil {
 					log.Printf("ext: stop idle %s: %v", w.Name, err)
 				}
 			}

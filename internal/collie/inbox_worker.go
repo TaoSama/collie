@@ -157,6 +157,9 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 		return false
 	}
 	w := sp.convWorkerLocked(c, topic)
+	if w != nil && w.stopping {
+		return false // wait for the stop result before choosing a destination
+	}
 	var botRoute larkBotRoute
 	canUseWorker := true
 	var restricted bool

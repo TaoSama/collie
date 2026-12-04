@@ -304,7 +304,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		return errWorkerStopping
 	}
 	if !wk.Stopped {
-		if wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
+		for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
 			// Pause scheduling while the stop is in flight. Keep the worker and
 			// its pane address intact until the node confirms the close.
 			wk.stopping = true
@@ -312,15 +312,20 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 			sp.mu.Unlock()
 			session, err := s.stopWorkerSession(ctx, old)
 			sp.mu.Lock()
-			wk.stopping = false
 			if err != nil {
+				wk.stopping = false
 				sp.mu.Unlock()
 				return err
 			}
 			if wk.Session == "" && session != "" {
 				wk.setSession(session)
 			}
+			// A resumed worker can publish its pane while its daemon is interrupted.
+			if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {
+				break
+			}
 		}
+		wk.stopping = false
 		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
 		wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
 		wk.PaneID, wk.WorkspaceID = "", ""

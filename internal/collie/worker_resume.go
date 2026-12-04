@@ -221,7 +221,7 @@ func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	}
 	log.Printf("worker %s: carry on: %v", w.Name, err)
 	switch {
-	case !w.ResumeAt.IsZero() || w.Ended:
+	case !w.ResumeAt.IsZero() || w.Ended || w.stopping:
 	case w.Resumed < len(routerRetryWait):
 		w.Resumed++
 		w.ResumeAt = time.Now().Add(routerRetryWait[0])

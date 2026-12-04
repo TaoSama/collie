@@ -247,6 +247,9 @@ func (n *fakeAliasNode) lastTyped() string {
 
 func TestConvAliasSwitchAndReuse(t *testing.T) {
 	const session = "sess-codex-1"
+	interrupting, confirmStop := make(chan struct{}), make(chan struct{})
+	releaseStop := sync.OnceFunc(func() { close(confirmStop) })
+	defer releaseStop()
 	sp, h, dir := newExtTestHub(t)
 	node := &fakeAliasNode{
 		panes:   map[string]*fakeAliasPane{},
@@ -266,7 +269,13 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		close(interrupting)
+		select {
+		case <-confirmStop:
+			w.WriteHeader(http.StatusOK)
+		case <-r.Context().Done():
+			t.Error(r.Context().Err())
+		}
 	})
 	sp.s.herdr.mu.Lock()
 	sp.s.herdr.remote["devbox"] = &Machine{
@@ -395,7 +404,29 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	}); !ok {
 		t.Fatal("could not age the last request")
 	}
-	h.housekeep()
+	housekeepingDone := make(chan struct{})
+	go func() {
+		defer close(housekeepingDone)
+		h.housekeep()
+	}()
+	select {
+	case <-interrupting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("idle worker never entered the stop request")
+	}
+	t6 := send("m6", "/ai 问题6")
+	if route(t6) || len(t6.Targets) != 0 {
+		t.Errorf("message was assigned during stop: %v", t6.Targets)
+	}
+	releaseStop()
+	select {
+	case <-housekeepingDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("housekeeping stop did not finish")
+	}
+	if t6.Status != "queued" {
+		t.Errorf("message arriving during stop has status %q, want queued", t6.Status)
+	}
 	if !w2.Stopped || !w2.Ended || w2.PaneID != "" || w2.WorkspaceID != "" {
 		t.Fatalf("housekeeping did not stop the idle worker: %+v", w2)
 	}
@@ -407,7 +438,6 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	h.mu.Lock()
 	h.sets["fake"] = ExtSetting{ID: "fake", Machine: "other-node"}
 	h.mu.Unlock()
-	t6 := send("m6", "/ai 问题6")
 	if route(t6) {
 		t.Fatal("reclaimed worker should resume first")
 	}

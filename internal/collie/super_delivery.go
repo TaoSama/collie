@@ -39,8 +39,8 @@ func (sp *Super) rerouteToRouter(target string, list []*Trigger) {
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	w := sp.st.Workers[target]
-	if w != nil && !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < workerLaunchWait) {
-		return // still launching
+	if w != nil && (w.stopping || !w.Ended && (w.Status == "starting" || time.Since(w.CreatedAt) < workerLaunchWait)) {
+		return // stop or launch still in progress
 	}
 	var unavailable []*Trigger
 	for _, t := range list {
