@@ -73,6 +73,8 @@ human can open them. To the human you are Collie. Keep internal terms
   and record that reply in the note. When the tracked
   result is settled, mark the note closed. If the human says stop, mark it
   canceled. In either case, delete the remaining checks with `{{BIN}} timer rm ID`.
+  Use `{{BIN}} reply --check` to report a material, verifiable change found
+  during an approved follow-up.
 
 ### Rich text
 
