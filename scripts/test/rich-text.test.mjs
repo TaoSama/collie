@@ -280,6 +280,10 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await svg.locator("script, foreignObject, use, [onload], [style]").count(), 0);
   assert.match(await svg.locator("rect").first().getAttribute("fill"), /^url\(#rich-svg-\d+-r\)$/);
   assert.equal(await svg.locator("rect").last().getAttribute("fill"), null);
+  assert.deepEqual(await svg.locator("rect").last().evaluate((el) => {
+    const style = getComputedStyle(el);
+    return [style.stroke, style.fill];
+  }), ["none", "rgb(0, 0, 0)"]);
 
   const sandbox = page.locator("iframe.rich-html-card");
   assert.equal(await sandbox.getAttribute("sandbox"), "");
