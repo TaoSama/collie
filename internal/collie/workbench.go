@@ -454,7 +454,7 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 		return "", false, errors.New("只有 Collie 和它派出的 worker 能读工作台")
 	}
 	w := sp.st.Workers[name]
-	if strings.HasPrefix(w.Thread, extThreadPrefix) {
+	if strings.HasPrefix(w.Thread, extThreadPrefix) || w.LarkRequestTrigger != "" {
 		return name, true, nil
 	}
 	for id, th := range sp.st.Threads {
@@ -478,7 +478,7 @@ func (sp *Super) routerOnExternalLocked() bool {
 		if t.At.Before(since) {
 			break
 		}
-		if t.Status == "delivered" && strings.HasPrefix(t.Thread, extThreadPrefix) {
+		if t.Status == "delivered" && (strings.HasPrefix(t.Thread, extThreadPrefix) || t.LarkRequestTrigger != "") {
 			return true
 		}
 	}

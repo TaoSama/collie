@@ -71,11 +71,8 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	ctx := r.Context()
-	if _, external, err := s.wbCaller(r, r.URL.Query().Get("pane")); external || err != nil {
-		ctx = context.WithValue(ctx, extReadOnlyCallerKey{}, true)
-	}
-	res, err := s.ext.do(ctx, r.PathValue("id"), body.Action, body.Args)
+	_, external, callerErr := s.wbCaller(r, r.URL.Query().Get("pane"))
+	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external || callerErr != nil)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -89,8 +86,6 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 
 const errRefused = "refused"
 
-type extReadOnlyCallerKey struct{}
-
 // actionOut is what `collie ext do` prints: the result, and whether it is
 // someone else's content.
 type actionOut struct {
@@ -98,7 +93,7 @@ type actionOut struct {
 	Untrusted bool `json:"untrusted,omitempty"`
 }
 
-func (h *extHost) do(ctx context.Context, id, name string, args map[string]any) (*actionOut, error) {
+func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any, readOnlyCaller bool) (*actionOut, error) {
 	h.mu.Lock()
 	m, set, r := h.cat[id], h.settingLocked(id), h.runs[id]
 	h.mu.Unlock()
@@ -111,7 +106,7 @@ func (h *extHost) do(ctx context.Context, id, name string, args map[string]any) 
 		return nil, extproto.Errorf(errRefused, "%s has no action %q (collie ext list)", id, name)
 	case !set.Enabled || (r == nil && m.Runtime.Feature == ""):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
-	case !a.Readonly && ctx.Value(extReadOnlyCallerKey{}) == true:
+	case !a.Readonly && readOnlyCaller:
 		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话或无法识别的调用方不能执行，请本人在 Collie 主聊里发起", id, name)
 	case !a.Readonly && set.NoWrites:
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)

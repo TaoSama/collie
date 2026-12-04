@@ -2,6 +2,8 @@ package collie
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +15,11 @@ import (
 	"github.com/TaoSama/collie/web"
 )
 
+// do executes an action from a test fixture without an HTTP caller.
+func (h *extHost) do(ctx context.Context, id, name string, args map[string]any) (*actionOut, error) {
+	return h.doAs(ctx, id, name, args, false)
+}
+
 func newExtActionCLITest(t *testing.T) (*Super, *extHost, *fakeHerdr) {
 	t.Helper()
 	dir := t.TempDir()
@@ -20,6 +27,7 @@ func newExtActionCLITest(t *testing.T) (*Super, *extHost, *fakeHerdr) {
 	s := &Server{web: web.FS, token: "test-token", herdr: newHerdr("", "test", dir)}
 	s.herdr.local.conn.dial = f.dial
 	sp, h, home := newExtTestHubOn(t, s)
+	s.auths = newAuth(sp.db, s.token)
 	mux := http.NewServeMux()
 	s.extRoutes(mux)
 	httpd := httptest.NewServer(mux)
@@ -37,9 +45,11 @@ func TestExtActionCallerPermissions(t *testing.T) {
 	router := f.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(""))
 	const outsideThread = "ext:example:public"
 	const worker, outside, subscribed = "worker:p1", "outside:p1", "subscribed:p1"
+	const dispatched, request = "dispatched:p1", "t1"
 	sp.st.Workers["worker"] = &Worker{Name: "worker", PaneID: worker, Thread: mainThread}
 	sp.st.Workers["outside"] = &Worker{Name: "outside", PaneID: outside, Thread: outsideThread}
 	sp.st.Workers["subscribed"] = &Worker{Name: "subscribed", PaneID: subscribed, Thread: mainThread}
+	sp.st.Workers["dispatched"] = &Worker{Name: "dispatched", PaneID: dispatched, Thread: mainThread, LarkRequestTrigger: request}
 	sp.st.Threads[outsideThread] = &Thread{ID: outsideThread, Subscribers: []string{"subscribed"}}
 
 	cat, err := extCatalog()
@@ -73,25 +83,52 @@ func TestExtActionCallerPermissions(t *testing.T) {
 			t.Fatalf("saved focus = %q, want codex", got)
 		}
 	})
+	base, _, err := cliTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _ := sp.s.auths.newCode("machine")
+	device, token, err := sp.s.auths.redeem(code, "machine", "runner", "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	node, err := json.Marshal(nodeConfig{Hub: base, ID: device.ID, Token: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const remoteOwner, remoteDispatched = "remote-owner:p1", "remote-dispatched:p1"
+	sp.st.Workers["remote-owner"] = &Worker{Name: "remote-owner", PaneID: join(remoteOwner, device.ID), Thread: mainThread}
+	sp.st.Workers["remote-dispatched"] = &Worker{Name: "remote-dispatched", PaneID: join(remoteDispatched, device.ID), Thread: mainThread, LarkRequestTrigger: request}
+
 	now := time.Now()
 	for _, tc := range []struct {
-		name, pane, thread, wantError string
-		noWrites                      bool
+		name, pane, thread, request, wantError string
+		noWrites, machine                      bool
 	}{
 		{name: "main chat Router", pane: router, thread: mainThread},
 		{name: "ordinary worker", pane: worker},
 		{name: "local shell"},
 		{name: "external worker", pane: outside, wantError: "外部会话"},
 		{name: "subscribed worker", pane: subscribed, wantError: "外部会话"},
+		{name: "Feishu-dispatched worker", pane: dispatched, wantError: "外部会话"},
+		{name: "Router receiving a Feishu worker report", pane: router, thread: mainThread, request: request, wantError: "外部会话"},
+		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
+		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
 		{name: "unknown pane", pane: "unknown:p1", wantError: "无法识别"},
 		{name: "writes turned off", pane: router, thread: mainThread, noWrites: true, wantError: "turned off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HERDR_PANE_ID", tc.pane)
+			if tc.machine {
+				t.Setenv("COLLIE_HOME", t.TempDir())
+				if err := os.WriteFile(nodeConfigPath(), node, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			sp.mu.Lock()
 			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now}
-			sp.st.Triggers = []*Trigger{{Thread: tc.thread, Status: "delivered", At: now}}
+			sp.st.Triggers = []*Trigger{{Thread: tc.thread, Status: "delivered", At: now, LarkRequestTrigger: tc.request}}
 			sp.mu.Unlock()
 			h.mu.Lock()
 			delete(h.sets, featureUsage)
@@ -165,6 +202,10 @@ func TestExtActionHintsThroughCLI(t *testing.T) {
 	}
 	if err := cliExt([]string{"do", m.ID, "write"}); err == nil || !strings.Contains(err.Error(), "外部会话") {
 		t.Fatalf("external write: %v", err)
+	}
+	t.Setenv("HERDR_PANE_ID", "unknown:p1")
+	if err := cliExt([]string{"do", m.ID, "echo", "--arg", "text=hello"}); err != nil {
+		t.Fatalf("unknown pane read: %v", err)
 	}
 	t.Setenv("HERDR_PANE_ID", "")
 	if err := cliExt([]string{"do", m.ID, "write"}); err != nil {
