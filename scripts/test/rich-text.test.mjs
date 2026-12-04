@@ -33,6 +33,7 @@ test("only highlights bounded prose after code and URLs are protected", () => {
   const source = [
     "a == 1 && b == 2",
     "a==1&&b==2",
+    "word==red==word",
     "===red===",
     "https://example.test/?a=YQ==&b=Yg==",
     "[下载](https://example.test/?a=YQ==&b=Yg==)",
@@ -40,6 +41,7 @@ test("only highlights bounded prose after code and URLs are protected", () => {
   ].join("\n");
   assert.equal(md(source, { rich: true }), md(source));
   assert.match(md("重点是 ==测试通过==，继续", { rich: true }), /<mark class="rich-mark">测试通过<\/mark>/);
+  assert.match(md("重点是==测试通过==然后继续", { rich: true }), /重点是<mark class="rich-mark">测试通过<\/mark>然后继续/);
   assert.match(md("==好==", { rich: true }), /<mark class="rich-mark">好<\/mark>/);
 });
 

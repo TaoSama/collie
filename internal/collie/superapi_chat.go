@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"github.com/TaoSama/collie/internal/extproto"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -285,7 +286,7 @@ func (s *Server) superPin(w http.ResponseWriter, r *http.Request) {
 // character counts one, and so does each run of Latin text (a word).
 func replyLen(s string) int {
 	n, cjk := 0, 0
-	for _, f := range strings.Fields(s) {
+	for _, f := range strings.Fields(stripRichReplyBlocks(s)) {
 		ascii := true
 		for _, r := range f {
 			if r > 0x2E80 {
@@ -298,4 +299,84 @@ func replyLen(s string) int {
 		}
 	}
 	return n + cjk
+}
+
+var (
+	replyFenceLine      = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})(.*)$")
+	replyDetailsOpen    = regexp.MustCompile(`^ {0,3}<details( open)?>[ \t]*(.*?)\s*$`)
+	replyDetailsSummary = regexp.MustCompile(`^ {0,3}<summary>(.*?)</summary>\s*$`)
+	replyDetailsClose   = regexp.MustCompile(`^ {0,3}</details>\s*$`)
+)
+
+// Exclude rich fences and collapsed details from the length warning. Ordinary
+// code fences are opaque so examples of rich markup inside them still count.
+func stripRichReplyBlocks(s string) string {
+	lines := strings.Split(strings.ReplaceAll(strings.ReplaceAll(s, "\r\n", "\n"), "\r", "\n"), "\n")
+	type fold struct {
+		start, body, end int
+		title            string
+		open             bool
+	}
+	var stack []fold
+	closed := make(map[int]fold)
+	for i := 0; i < len(lines); i++ {
+		line := lines[i]
+		if m := replyFenceLine.FindStringSubmatch(line); m != nil && (m[1][0] != '`' || !strings.Contains(m[2], "`")) {
+			end := replyFenceEnd(lines, i, m[1])
+			if info := strings.Fields(m[2]); len(info) > 0 {
+				switch info[0] {
+				case "kpi", "timeline", "mermaid", "svg", "html-card":
+					clear(lines[i : end+1])
+				}
+			}
+			i = end
+			continue
+		}
+		if m := replyDetailsOpen.FindStringSubmatch(line); m != nil {
+			f := fold{start: i, body: i + 1, open: m[1] != ""}
+			summary := m[2]
+			if summary == "" && f.body < len(lines) {
+				summary = lines[f.body]
+				f.body++
+			}
+			if title := replyDetailsSummary.FindStringSubmatch(summary); title != nil {
+				f.title = strings.TrimSpace(title[1])
+			}
+			stack = append(stack, f)
+		} else if len(stack) > 0 && replyDetailsClose.MatchString(line) {
+			f := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if f.title != "" {
+				f.end = i
+				closed[f.start] = f
+			}
+		}
+	}
+
+	var visible strings.Builder
+	for i := 0; i < len(lines); i++ {
+		if f, ok := closed[i]; ok && (len(stack) == 0 || i < stack[0].start) {
+			visible.WriteString(f.title)
+			if f.open {
+				lines[f.end] = ""
+				i = f.body - 1
+			} else {
+				i = f.end
+			}
+		} else {
+			visible.WriteString(lines[i])
+		}
+		visible.WriteByte('\n')
+	}
+	return visible.String()
+}
+
+func replyFenceEnd(lines []string, start int, fence string) int {
+	for i := start + 1; i < len(lines); i++ {
+		line := strings.TrimLeft(lines[i], " ")
+		if len(lines[i])-len(line) <= 3 && strings.HasPrefix(line, fence) && strings.Trim(strings.TrimRight(line, " \t"), string(fence[0])) == "" {
+			return i
+		}
+	}
+	return len(lines) - 1
 }

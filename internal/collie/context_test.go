@@ -67,6 +67,30 @@ func TestReplyLen(t *testing.T) {
 	}
 }
 
+func TestReplyLenRichContent(t *testing.T) {
+	body := strings.Repeat("long detail ", 110)
+	for _, fence := range []string{"kpi", "timeline", "mermaid Rollout", "svg", "html-card"} {
+		t.Run(fence, func(t *testing.T) {
+			if got := replyLen("已通过\n```" + fence + "\n" + body + "\n```\nNext step"); got != 5 {
+				t.Fatalf("replyLen = %d, want 5", got)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, input, visible string }{
+		{"long tilde fence", "Before\r\n~~~~svg Title\r\n~~~\r\n~~~~ ~\r\nhidden\r\n~~~~~\r\nAfter", "Before After"},
+		{"nested fold", "Before\n<details>\n<summary>Outer title</summary>\n<details><summary>Hidden title</summary>\n" + body + "\n</details>\nMore detail\n</details>\nAfter", "Before Outer title After"},
+		{"open fold", "<details open>\n<summary>Visible title</summary>\nVisible body\n</details>", "Visible title Visible body"},
+		{"ordinary fence", "````markdown\n```svg\n<details>\n<summary>Literal syntax</summary>\nShow this\n</details>\n```\n````", "````markdown ```svg <details> <summary>Literal syntax</summary> Show this </details> ``` ````"},
+		{"unclosed fold", "<details>\n<summary>Title</summary>\nVisible body", "<details> <summary>Title</summary> Visible body"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, want := replyLen(tc.input), len(strings.Fields(tc.visible)); got != want {
+				t.Fatalf("replyLen = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
 func TestWithBypass(t *testing.T) {
 	cases := []struct {
 		kind string
