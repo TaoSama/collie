@@ -54,12 +54,12 @@ collieApp.register(function* (shared) {
     const paneSessions = new Set();
     for (const pane of shared.state.agents) {
       if (pane.session) paneSessions.add((0, shared.markKey)(pane.machine, pane.kind, pane.session));
-      if (workerPanes.has(pane.pane_id) || !(0, shared.workingStatus)(pane.status)) continue;
+      if (workerPanes.has(pane.pane_id) || (0, shared.isLocalRouter)(pane) || !(0, shared.workingStatus)(pane.status)) continue;
       const presentation = (0, shared.panePresentation)(pane);
       rows.push({
-        title: presentation.name, detail: (0, shared.isLocalRouter)(pane) ? "" : presentation.sub,
+        title: presentation.name, detail: presentation.sub,
         status: pane.status, statusLabel: shared.STATUS_LABEL[pane.status],
-        href: (0, shared.isLocalRouter)(pane) ? "#/collie" : "#/p/" + encodeURIComponent(pane.pane_id),
+        href: "#/p/" + encodeURIComponent(pane.pane_id),
       });
     }
     for (const session of shared.ext) {

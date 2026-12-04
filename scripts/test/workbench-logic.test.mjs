@@ -133,6 +133,24 @@ test("Today uses persisted progress outside chat history and prefers a newer rep
   assert.equal(row.detail, "会话");
 });
 
+test("Today activity hides the local Router and keeps workers and other sessions", () => {
+  const activity = loadWorkbenchActivity({
+    sup: { workers: [{ name: "check", status: "working" }], entries: [] },
+    state: { agents: [
+      { pane_id: "router", is_router: true, status: "working", kind: "codex", session: "router-session" },
+      { pane_id: "other-pane", status: "working" },
+    ] },
+    ext: [{ id: "router-record", kind: "codex", session: "router-session", status: "working", live: true }],
+    STATUS_LABEL: { working: "工作中" },
+    liveWorkerPane: () => ({ pane_id: "worker-pane" }), workerStatus: (w) => w.status,
+    workerLabel: (w) => w.name, workerHref: (_, pane) => "#/p/" + pane,
+    workingStatus: (status) => status === "working", isLocalRouter: (pane) => pane.is_router,
+    panePresentation: (pane) => ({ name: pane.pane_id, sub: "会话" }),
+    readOnlyHidden: () => false, markKey: (machine, kind, id) => `${machine || ""}|${kind}|${id}`,
+  });
+  assert.deepEqual(Array.from(activity(), (row) => row.href), ["#/p/worker-pane", "#/p/other-pane"]);
+});
+
 test("Today keeps running sessions with the same ID from different agent kinds", () => {
   const activity = loadWorkbenchActivity({
     sup: { workers: [{ name: "check", kind: "codex", session: "shared", status: "idle" }], entries: [] },
