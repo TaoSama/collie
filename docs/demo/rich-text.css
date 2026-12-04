@@ -1,9 +1,10 @@
 .msg .rich-callout {
   --callout-tone: var(--pin);
+  --table-sticky-bg: color-mix(in srgb, var(--callout-tone) 8%, var(--bg));
   margin: 10px 0;
   padding: 8px 12px;
   border-radius: calc(9px * var(--round));
-  background: color-mix(in srgb, var(--callout-tone) 8%, var(--bg));
+  background: var(--table-sticky-bg);
 }
 .msg .rich-callout[data-tone="tip"] { --callout-tone: var(--ok); }
 .msg .rich-callout[data-tone="important"] { --callout-tone: var(--hl-fn); }
@@ -67,7 +68,7 @@
 .msg a.chat-ref:hover { background: var(--bg-2); }
 .msg a.chat-ref.url { display: inline-block; max-inline-size: 100%; }
 .msg a.chat-ref:has(.dot) { display: inline-flex; align-items: center; max-inline-size: 100%; }
-.chat-ref .dot { display: inline-block; margin-inline-end: 4px; vertical-align: .07em; }
+.chat-ref .dot { display: inline-block; margin-inline: 1px 6px; vertical-align: .07em; }
 
 .rich-entity {
   display: inline-flex;

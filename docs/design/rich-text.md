@@ -25,7 +25,7 @@ Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示�
 
 表格右上角的 `TSV` 和 `MD` 分别复制可粘进电子表格的内容和 Markdown 原文。手机端小表的单元格会换行，宽表左右滑动时会保留首列。
 
-GitHub 和 GitLab 的 PR、Issue、Release 地址会显示为链接胶囊。用 `collie reply` 发送的消息可引用相对文件路径及行号，例如 `src/main.go:42`，以发送时的工作目录定位。能找到会话的 Worker 名也可以点击。
+GitHub 和 GitLab 的 PR、Issue、Release 地址会显示为链接胶囊。用 `collie reply` 发送的消息可引用相对文件路径及行号，例如 `src/main.go:42`，以发送时的工作目录定位。无扩展名的文件可写成显式 Markdown 链接，例如 `[构建配置](Makefile#L8)`。能找到会话的 Worker 名也可以点击。
 
 在主聊重复传入 `collie reply --file /absolute/path` 可附上多张文件卡。另一台电脑的文件用 `machine:/absolute/path`，文件仍由原机器的阅读器提供。远端文件在打开时读取。
 
