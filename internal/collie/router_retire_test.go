@@ -135,3 +135,38 @@ func TestRetiredRouterPreservesUnconfirmedRetirement(t *testing.T) {
 		t.Fatal("cleanup failed to discover the directory and close the retired Router")
 	}
 }
+func TestRetiredRouterWaitsForDirectoryAndClosesWithoutSchedulerLock(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	dir := t.TempDir()
+	name, kind := "old-router", "claude"
+	pane := f.add("old", routerLabel, name, kind, dir)
+	discovered := ""
+	h, m := remoteNode(t, f, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"dir": discovered})
+	}), true)
+	sp.s.herdr = h
+	var unlocked bool
+	m.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		unlocked = sp.mu.TryLock()
+		if unlocked {
+			sp.mu.Unlock()
+		}
+		return f.dial(ctx)
+	}
+	agents := []Agent{{Name: &name, Cwd: &dir, Agent: &kind, PaneID: pane + "@" + m.ID, WorkspaceID: "old@" + m.ID}}
+	answered := map[string]bool{m.ID: true}
+	pending := map[string]*retiredRouter{m.ID: {Name: name}}
+	sp.st.retiredRouters = map[string]*retiredRouter{m.ID: pending[m.ID]}
+
+	sp.closeRetiredRouters(t.Context(), pending, agents, answered)
+	if _, ok := sp.st.retiredRouters[m.ID]; !ok || f.count("workspace.close") != 0 {
+		t.Fatal("missing directory should leave the cleanup record and the workspace intact")
+	}
+
+	discovered = dir
+	sp.closeRetiredRouters(t.Context(), pending, agents, answered)
+	if _, ok := sp.st.retiredRouters[m.ID]; ok || f.count("workspace.close") != 1 || !unlocked {
+		t.Fatalf("expected cleanup without the scheduler lock, unlocked=%v", unlocked)
+	}
+}
