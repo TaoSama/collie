@@ -443,14 +443,19 @@ func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (
 	live, _ := sp.liveAgents(withCachedLists(r.Context()))
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if live[routerName].Pane == pane || (sp.routerTurn != nil && sp.routerTurn.Pane == pane) {
+	if name := sp.workerByPaneLocked(pane); name != "" {
+		return name, sp.workerOnExternalLocked(sp.st.Workers[name], extensionWrite)
+	}
+	if live[routerName].Pane == pane {
 		return routerName, sp.routerOnExternalLocked(extensionWrite)
 	}
-	name := sp.workerByPaneLocked(pane)
-	if name == "" {
-		return "", false
+	if sp.endedExternalWorkerOnPaneLocked(pane) {
+		return "", true
 	}
-	return name, sp.workerOnExternalLocked(sp.st.Workers[name], extensionWrite)
+	if sp.routerTurn != nil && sp.routerTurn.Pane == pane {
+		return routerName, sp.routerOnExternalLocked(extensionWrite)
+	}
+	return "", false
 }
 
 // routerOnExternalLocked checks only events delivered to the Router's active turn.

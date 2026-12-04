@@ -46,11 +46,14 @@ func TestExtActionCallerPermissions(t *testing.T) {
 	const outsideThread = "ext:example:public"
 	const worker, outside, subscribed = "worker:p1", "outside:p1", "subscribed:p1"
 	const dispatched, request = "dispatched:p1", "t1"
+	const endedOutside, endedSubscribed = "ended-outside:p1", "ended-subscribed:p1"
 	sp.st.Workers["worker"] = &Worker{Name: "worker", PaneID: worker, Thread: mainThread}
 	sp.st.Workers["outside"] = &Worker{Name: "outside", PaneID: outside, Thread: outsideThread}
 	sp.st.Workers["subscribed"] = &Worker{Name: "subscribed", PaneID: subscribed, Thread: mainThread}
 	sp.st.Workers["dispatched"] = &Worker{Name: "dispatched", PaneID: dispatched, Thread: mainThread, LarkRequestTrigger: request}
-	sp.st.Threads[outsideThread] = &Thread{ID: outsideThread, Subscribers: []string{"subscribed"}}
+	sp.st.Workers["ended-outside"] = &Worker{Name: "ended-outside", PaneID: endedOutside, Thread: outsideThread, Ended: true}
+	sp.st.Workers["ended-subscribed"] = &Worker{Name: "ended-subscribed", PaneID: endedSubscribed, Thread: mainThread, Ended: true}
+	sp.st.Threads[outsideThread] = &Thread{ID: outsideThread, Subscribers: []string{"subscribed", "ended-subscribed"}}
 
 	cat, err := extCatalog()
 	if err != nil {
@@ -102,8 +105,8 @@ func TestExtActionCallerPermissions(t *testing.T) {
 
 	now := time.Now()
 	for _, tc := range []struct {
-		name, pane, thread, request, wantError string
-		noWrites, machine, hideRouter          bool
+		name, pane, thread, request, wantError     string
+		noWrites, machine, hideRouter, staleRouter bool
 	}{
 		{name: "main chat Router", pane: router, thread: mainThread},
 		{name: "ordinary worker", pane: worker},
@@ -116,6 +119,9 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
 		{name: "Router absent from live list", pane: router, thread: outsideThread, wantError: "外部会话", hideRouter: true},
+		{name: "outside worker reuses old Router pane", pane: outside, staleRouter: true, wantError: "外部会话"},
+		{name: "ended outside worker retains pane", pane: endedOutside, staleRouter: true, wantError: "外部会话"},
+		{name: "ended subscribed worker retains pane", pane: endedSubscribed, wantError: "外部会话"},
 		{name: "unknown pane", pane: "unknown:p1"},
 		{name: "writes turned off", pane: router, thread: mainThread, noWrites: true, wantError: "turned off"},
 	} {
@@ -129,6 +135,9 @@ func TestExtActionCallerPermissions(t *testing.T) {
 			}
 			sp.mu.Lock()
 			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now, Triggers: []string{"t3"}}
+			if tc.staleRouter {
+				sp.routerTurn.Pane, sp.routerTurn.Failed = tc.pane, true
+			}
 			sp.st.Triggers = []*Trigger{
 				{ID: "t1", Thread: outsideThread, Status: "delivered", At: now.Add(-20 * time.Minute),
 					Deliveries: map[string]deliveryAttempt{"outside": {Pane: outside}}},
@@ -156,14 +165,31 @@ func TestExtActionCallerPermissions(t *testing.T) {
 			wantFocus := "all"
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("error = %v, want %q", err, tc.wantError)
+					t.Errorf("error = %v, want %q", err, tc.wantError)
 				}
 				wantFocus = "auto"
 			} else if err != nil {
 				t.Fatal(err)
 			}
 			if got := h.store.kv(usageFocusKVKey); got != wantFocus {
-				t.Fatalf("saved focus = %q, want %q", got, wantFocus)
+				t.Errorf("saved focus = %q, want %q", got, wantFocus)
+			}
+			if tc.staleRouter {
+				req := httptest.NewRequest(http.MethodGet, "/api/super/wb/read/shared", nil)
+				who, external, err := sp.s.wbCaller(req, tc.pane)
+				if tc.pane == endedOutside {
+					if err == nil {
+						t.Fatalf("ended worker must be refused workbench reads, caller = %q", who)
+					}
+				} else {
+					if err != nil || who != "outside" {
+						t.Fatalf("workbench caller = %q, err = %v, want outside worker", who, err)
+					}
+					module := WBModule{Title: "Shared", Share: wbShareRead, Sensitive: true}
+					if err := wbAllowed(module, false, external); err == nil {
+						t.Fatal("outside worker must be refused sensitive workbench reads")
+					}
+				}
 			}
 		})
 	}
