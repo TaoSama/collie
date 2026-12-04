@@ -18,9 +18,8 @@ import (
 
 // transcript incrementally parses an agent's JSONL session log.
 type transcript struct {
-	generation     string
-	plan           []planStep
-	planBoundary   bool // the user boundary of the latest plan was parsed
+	generation string
+	transcriptPlanState
 	turnScope      turnFileScope
 	turnStep       int
 	turnTools      []*Message
@@ -39,9 +38,6 @@ type transcript struct {
 	turnReply      *Message   // last assistant message for replyTrigger, independent of the page
 	asked          time.Time  // agy: when the turn being read began
 	limit          int64      // stop reading here (0: at the end)
-	wbTurn         bool       // a private Workbench turn or leading rows without a user boundary
-	wbBoundary     bool       // the start of the current turn was parsed
-	wbSeen         bool       // this log has included a private Workbench turn
 	ordinary       bool       // trusted pane, history or external session metadata excludes the Router
 	visibleOlder   []*Message // a private turn can push public messages out of the raw view
 	visibleDropped int        // public messages trimmed from visibleOlder
@@ -445,7 +441,11 @@ func (t *transcript) load(ctx context.Context, progress func(transcriptProgress)
 	if tail {
 		t.openTailFile(f, fi.Size())
 		if t.began > 0 && !t.planBoundary {
-			if err := t.recoverPlan(ctx, f); err != nil {
+			planGeneration := generation
+			if compressed {
+				planGeneration = transcriptGeneration(f.Name(), f, fi)
+			}
+			if err := t.recoverPlan(ctx, f, fi, planGeneration); err != nil {
 				return err
 			}
 		}

@@ -3,11 +3,13 @@ package collie
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTranscriptPlanAcrossFormats(t *testing.T) {
@@ -139,5 +141,141 @@ func TestTranscriptPlanRecoveryPreservesTailBoundary(t *testing.T) {
 				t.Fatal("the Router's partial turn became visible before a user boundary")
 			}
 		})
+	}
+}
+
+const (
+	planScanTestUser = "{\"type\":\"user\",\"message\":{\"content\":%q}}\n"
+	planScanTestTool = "{\"type\":\"assistant\",\"message\":{\"content\":[{\"type\":\"tool_use\",\"name\":\"TodoWrite\",\"input\":{\"todos\":[{\"content\":%q}]}}]}}\n"
+)
+
+type planScanReadCounter struct {
+	io.ReaderAt
+	bytes int64
+}
+
+func (r *planScanReadCounter) ReadAt(p []byte, off int64) (int, error) {
+	n, err := r.ReaderAt.ReadAt(p, off)
+	r.bytes += int64(n)
+	return n, err
+}
+
+func TestTranscriptPlanScanReusesCompleteLines(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "turn.jsonl")
+	private := "[collie] 1 new event\n\n#t24 · " + wbAskSource + " · question\n" +
+		wbAskPromptIntro + wbAskTestRef + "\x60 and its text on stdin."
+	filler := longPlanTestTail(55)
+	log := fmt.Sprintf(planScanTestUser, private) + filler
+	must(t, os.WriteFile(path, []byte(log), 0600))
+
+	read := func(complete int64) (*transcript, int64) {
+		t.Helper()
+		f, err := os.Open(path)
+		must(t, err)
+		defer closeCodexFile(f)
+		fi, err := f.Stat()
+		must(t, err)
+		tr := newTranscript(path, "claude")
+		tr.offset = complete
+		r := &planScanReadCounter{ReaderAt: f}
+		must(t, tr.recoverPlan(t.Context(), r, fi, transcriptGeneration(path, f, fi)))
+		return tr, r.bytes
+	}
+
+	cold := newTranscript(path, "claude")
+	must(t, cold.load(t.Context(), nil, true))
+	if cold.began == 0 || cold.plan != nil {
+		t.Fatalf("cold tail at %d, plan %+v", cold.began, cold.plan)
+	}
+	tr, warmBytes := read(cold.offset)
+	if warmBytes != 0 || tr.plan != nil {
+		t.Fatalf("warm scan read %d bytes, plan %+v", warmBytes, tr.plan)
+	}
+
+	appendLog := func(text string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+		must(t, err)
+		_, err = f.WriteString(text)
+		closeErr := f.Close()
+		must(t, err)
+		must(t, closeErr)
+	}
+	privatePlan := fmt.Sprintf(planScanTestTool, "Private plan")
+	appendLog(privatePlan)
+	complete := cold.offset + int64(len(privatePlan))
+	tr, appendedBytes := read(complete)
+	if appendedBytes > int64(len(privatePlan)+4*planScanAnchorSize) || tr.plan != nil {
+		t.Fatalf("private append read %d bytes, plan %+v", appendedBytes, tr.plan)
+	}
+	t.Logf("log: %d bytes, warm recovery: %d bytes, recovery after %d-byte append: %d bytes", cold.offset, warmBytes, len(privatePlan), appendedBytes)
+
+	publicTurn := fmt.Sprintf(planScanTestUser, "Public prompt") + fmt.Sprintf(planScanTestTool, "Public plan")
+	appendLog(publicTurn[:len(publicTurn)-1])
+	// The next plan remains fragmentary until its final newline arrives.
+	boundary := complete + int64(len(fmt.Sprintf(planScanTestUser, "Public prompt")))
+	if tr, bytes := read(boundary); bytes > boundary-complete+4*planScanAnchorSize || tr.plan != nil {
+		t.Fatalf("partial append read %d bytes, plan %+v", bytes, tr.plan)
+	}
+	appendLog("\n")
+	if tr, bytes := read(complete + int64(len(publicTurn))); bytes > int64(len(publicTurn)+4*planScanAnchorSize) ||
+		!slices.Equal(tr.plan, []planStep{{Text: "Public plan", Status: "pending"}}) {
+		t.Fatalf("complete append read %d bytes, plan %+v", bytes, tr.plan)
+	}
+}
+
+func longPlanTestTail(n int) string {
+	text := strings.Repeat("x", 32<<10)
+	var log strings.Builder
+	for i := range n {
+		fmt.Fprintf(&log, "{\"type\":\"assistant\",\"message\":{\"id\":\"m%d\",\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", i, text)
+	}
+	return log.String()
+}
+
+func TestTranscriptPlanScanInvalidatesOnReplacement(t *testing.T) {
+	const header = "{\"type\":\"user\",\"message\":{\"content\":\"Start\"}}\n"
+	path := filepath.Join(t.TempDir(), "turn.jsonl")
+	read := func(want string) *transcript {
+		t.Helper()
+		tr := newTranscript(path, "claude")
+		must(t, tr.load(t.Context(), nil, true))
+		if tr.began == 0 || !slices.Equal(tr.plan, []planStep{{Text: want, Status: "pending"}}) {
+			t.Fatalf("tail at %d, plan %+v, want %q", tr.began, tr.plan, want)
+		}
+		return tr
+	}
+
+	must(t, os.WriteFile(path, []byte(header+fmt.Sprintf(planScanTestTool, "Before")+longPlanTestTail(55)), 0600))
+	before := read("Before")
+	// Preserve the first record and inode so only the smaller file invalidates the scan.
+	must(t, os.WriteFile(path, []byte(header+fmt.Sprintf(planScanTestTool, "Shrink")+longPlanTestTail(40)), 0600))
+	shrink := read("Shrink")
+	if shrink.generation != before.generation || shrink.offset >= before.offset {
+		t.Fatalf("expected an in-place truncation: %s / %s, %d / %d", before.generation, shrink.generation, before.offset, shrink.offset)
+	}
+
+	// Truncate and regrow between views, leaving the old scan boundary intact.
+	must(t, os.WriteFile(path, []byte(header+fmt.Sprintf(planScanTestTool, "Regrow")+longPlanTestTail(55)), 0600))
+	regrow := read("Regrow")
+	if regrow.generation != shrink.generation || regrow.offset <= shrink.offset {
+		t.Fatalf("expected in-place growth after truncation: %s / %s, %d / %d", shrink.generation, regrow.generation, shrink.offset, regrow.offset)
+	}
+
+	// A same-size rewrite must invalidate even when its trailing bytes match.
+	info, err := os.Stat(path)
+	must(t, err)
+	must(t, os.WriteFile(path, []byte(header+fmt.Sprintf(planScanTestTool, "Revise")+longPlanTestTail(55)), 0600))
+	mtime := info.ModTime().Add(time.Second)
+	must(t, os.Chtimes(path, mtime, mtime))
+	rewrite := read("Revise")
+	if rewrite.generation != regrow.generation || rewrite.offset != regrow.offset {
+		t.Fatalf("expected a same-size rewrite: %s / %s, %d / %d", regrow.generation, rewrite.generation, regrow.offset, rewrite.offset)
+	}
+
+	must(t, os.Rename(path, path+".old"))
+	must(t, os.WriteFile(path, []byte(header+fmt.Sprintf(planScanTestTool, "Rotate")+longPlanTestTail(55)), 0600))
+	if rotated := read("Rotate"); rotated.generation == rewrite.generation {
+		t.Fatal("rotated inode kept the prior generation")
 	}
 }

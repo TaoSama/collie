@@ -7,12 +7,25 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 type planStep struct {
 	Text   string `json:"text"`
 	Status string `json:"status"`
+}
+
+// A plan scan resumes with the privacy state of the last complete record.
+type transcriptPlanState struct {
+	plan         []planStep
+	planBoundary bool // the user boundary of the latest plan was parsed
+	wbTurn       bool // a private Workbench turn or leading rows without a user boundary
+	wbBoundary   bool // the start of the current turn was parsed
+	wbSeen       bool // this log has included a private Workbench turn
 }
 
 func (t *transcript) recordPlan(name string, raw json.RawMessage) {
@@ -64,14 +77,119 @@ func unwrapPlanJSON(raw []byte) []byte {
 	return raw
 }
 
-// The cold tail may start after the last plan, or inside its turn. Read only
-// plan and user records from the full log so the normal parser still enforces
-// private turn and compaction boundaries.
-func (t *transcript) recoverPlan(ctx context.Context, f io.ReaderAt) error {
+const (
+	maxPlanScans       = 64
+	maxCachedPlanSteps = 256
+	planScanAnchorSize = 256
+)
+
+type planScanKey struct {
+	generation string
+	format     string
+	ordinary   bool
+}
+
+type planScanCheckpoint struct {
+	key    planScanKey
+	state  transcriptPlanState
+	offset int64
+	size   int64
+	mtime  time.Time
+	anchor [2 * planScanAnchorSize]byte
+}
+
+var transcriptPlanScans struct {
+	sync.Mutex
+	entries []planScanCheckpoint
+}
+
+func cachedPlanScan(key planScanKey) planScanCheckpoint {
+	transcriptPlanScans.Lock()
+	defer transcriptPlanScans.Unlock()
+	for _, checkpoint := range transcriptPlanScans.entries {
+		if checkpoint.key == key {
+			return checkpoint
+		}
+	}
+	return planScanCheckpoint{}
+}
+
+func cachePlanScan(checkpoint planScanCheckpoint) {
+	if checkpoint.key.generation == "" || len(checkpoint.state.plan) > maxCachedPlanSteps {
+		return
+	}
+	// Own just the clipped text and results, without retaining parser buffers.
+	checkpoint.state.plan = slices.Clone(checkpoint.state.plan)
+	for i := range checkpoint.state.plan {
+		step := &checkpoint.state.plan[i]
+		step.Text = strings.Clone(step.Text)
+	}
+	transcriptPlanScans.Lock()
+	defer transcriptPlanScans.Unlock()
+	entries := transcriptPlanScans.entries
+	for i := range entries {
+		if entries[i].key == checkpoint.key {
+			entries[i] = checkpoint
+			return
+		}
+	}
+	if len(entries) == maxPlanScans {
+		copy(entries, entries[1:])
+		entries = entries[:len(entries)-1]
+	}
+	transcriptPlanScans.entries = append(entries, checkpoint)
+}
+
+func readPlanScanAnchor(f io.ReaderAt, offset int64) ([2 * planScanAnchorSize]byte, error) {
+	var anchor [2 * planScanAnchorSize]byte
+	if offset <= int64(len(anchor)) {
+		_, err := f.ReadAt(anchor[:offset], 0)
+		return anchor, err
+	}
+	if _, err := f.ReadAt(anchor[:planScanAnchorSize], 0); err != nil {
+		return anchor, err
+	}
+	_, err := f.ReadAt(anchor[planScanAnchorSize:], offset-planScanAnchorSize)
+	return anchor, err
+}
+
+func (c planScanCheckpoint) matches(f io.ReaderAt, size int64, mtime time.Time) bool {
+	if size <= c.size {
+		return size == c.size && mtime.Equal(c.mtime)
+	}
+	// A growing log should retain the leading bytes and the old scan boundary.
+	anchor, err := readPlanScanAnchor(f, c.offset)
+	return err == nil && anchor == c.anchor
+}
+
+// The cold tail may start after the last plan, or inside its turn. Scan
+// plan and user records so the normal parser enforces turn privacy. Resume
+// from the last complete line when another viewer opens the same log.
+func (t *transcript) recoverPlan(ctx context.Context, f io.ReaderAt, fi os.FileInfo, generation string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	key := planScanKey{generation: generation, format: t.format, ordinary: t.ordinary}
+	mtime := fi.ModTime()
+	if compressedCodex(t.path, t.format) {
+		// Opening an immutable replay touches its modification time.
+		mtime = time.Time{}
+	}
+	cached := cachedPlanScan(key)
+	if cached.offset == 0 || cached.offset > t.offset || !cached.matches(f, fi.Size(), mtime) {
+		cached = planScanCheckpoint{}
+	}
+	if cached.offset == t.offset {
+		t.plan, t.planBoundary = cached.state.plan, cached.state.planBoundary
+		return nil
+	}
+
 	scan := newTranscript(t.path, t.format)
 	scan.ordinary = t.ordinary
-	r := bufio.NewReaderSize(io.NewSectionReader(f, 0, t.offset), 1<<20)
-	for {
+	scan.transcriptPlanState = cached.state
+	offset := cached.offset
+	r := bufio.NewReaderSize(io.NewSectionReader(f, offset, t.offset-offset), 1<<20)
+	for offset < t.offset {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -87,6 +205,7 @@ func (t *transcript) recoverPlan(ctx context.Context, f io.ReaderAt) error {
 		if err != nil {
 			return err
 		}
+		offset += int64(len(line))
 		if !mayAffectPlan(line) {
 			continue
 		}
@@ -94,6 +213,13 @@ func (t *transcript) recoverPlan(ctx context.Context, f io.ReaderAt) error {
 		scan.msgs, scan.pending = nil, nil
 		scan.clearTurnTools()
 		clear(scan.tools)
+	}
+	if offset == t.offset {
+		if anchor, err := readPlanScanAnchor(f, offset); err == nil {
+			cachePlanScan(planScanCheckpoint{
+				key: key, state: scan.transcriptPlanState, offset: offset, size: fi.Size(), mtime: mtime, anchor: anchor,
+			})
+		}
 	}
 	t.plan, t.planBoundary = scan.plan, scan.planBoundary
 	return nil
