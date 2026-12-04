@@ -18,6 +18,13 @@ LABELS = {POST: "富文本", FILE: "文件", IMAGE: "图片", SYSTEM: "系统消
           CALENDAR: "日历", SHARED_EVENT: "日历", GENERAL_EVENT: "日历"}
 
 
+def resource_key(media, kind, data):
+    key = media_key(media.extract_resource_key(kind, data))
+    if not key and kind == IMAGE:
+        return media_key(obj(data.get("image")).get("key"))
+    return key
+
+
 def words(nodes):
     """The first readable paragraph, excluding decorative controls."""
     for n in nodes:
@@ -415,7 +422,7 @@ def describe(U, msg, emojis=None, me="", force_post=False, locale="zh_CN"):
         key = media_key(U.media.extract_resource_key(kind, data))
         return dict(kind="media", nodes=[node("image", "表情包", key=key, tone="sticker")]), "[表情包]"
     if kind in (IMAGE, FILE):
-        key = media_key(U.media.extract_resource_key(kind, data))
+        key = resource_key(U.media, kind, data)
         name = content(data.get("name"))
         size = data.get("size")
         return dict(kind="media", nodes=[node("image" if kind == IMAGE else "file", name, key=key,

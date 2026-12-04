@@ -328,7 +328,7 @@ class Feishu(FeishuConversations):
             blob = self._download(msg)
             if blob:
                 out["images" if mtype == MSG_IMAGE else "files"] = [blob]
-            else:
+            elif data:
                 out["unsupported"] = ["图片（没能下载）" if mtype == MSG_IMAGE else "文件 %s（没能下载）" % data.get("name", "")]
         else:
             text = preview

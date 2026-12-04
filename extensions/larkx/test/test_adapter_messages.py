@@ -3,6 +3,7 @@ import tempfile
 import threading
 import types
 import unittest
+from unittest.mock import patch
 
 from test_adapter import FakeClient, U, answer, at_rich, lark, protobuf_to_dict, richtext
 from test_pending_messages import read_pending
@@ -41,6 +42,30 @@ class Names(unittest.TestCase):
         self.assertEqual((m["chat_kind"], m["chat_tags"]), ("dm", ["bot"]))
         m = self.feishu({"u_me": {"name": "示例甲", "type": 1}, "u_b": {"name": "乙", "type": 1}}).normalize(self.msg("6", "u_b", "d6"))
         self.assertEqual(m["chat_tags"], [])
+
+
+    def test_nested_image_key_and_empty_update(self):
+        f = self.feishu({})
+        f.client.auth = types.SimpleNamespace(region=types.SimpleNamespace(file_host="https://files.example.test"))
+        msg = {"msg_id": "1", "chat_id": "2", "from_id": "3", "msg_type": 5, "chat_type": 1}
+        with patch.object(U.media, "download", return_value=(b"picture", "image/png")) as download:
+            received = f.normalize({**msg, "content_data": {"image": {"key": "img_nested"}}})
+            self.assertEqual(received["images"][0]["data"], "cGljdHVyZQ==")
+            self.assertIn("/keys/img_nested?chat_id=2", download.call_args.args[1])
+            update = f.normalize({**msg, "content_data": {}})
+            self.assertTrue(update["updated"])
+            self.assertNotIn("unsupported", update)
+            self.assertNotIn("images", update)
+            f.normalize({**msg, "content_data": {"image": {"key": "invalid/key"}}})
+            self.assertEqual(download.call_count, 1)
+
+    def test_real_download_failure_keeps_unsupported_message(self):
+        f = self.feishu({})
+        f.client.auth = types.SimpleNamespace(region=types.SimpleNamespace(file_host="https://files.example.test"))
+        msg = {"msg_id": "1", "chat_id": "2", "from_id": "3", "msg_type": 5, "chat_type": 1,
+               "content_data": {"imageV2": {"imageKey": "img_valid"}}}
+        with patch.object(U.media, "download", side_effect=OSError("offline")):
+            self.assertEqual(f.normalize(msg)["unsupported"], ["图片（没能下载）"])
 
 
 class Mentions(unittest.TestCase):

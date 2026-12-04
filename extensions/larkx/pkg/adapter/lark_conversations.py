@@ -256,11 +256,12 @@ class FeishuConversations:
         return self.names.get("user:" + uid, lambda: self.client.get_user_name(uid, chat or self.self_chat or "0"))
 
     def _download(self, msg):
-        """The message's picture or file, up to MEDIA_MOST, as a blob; None when it can't be had."""
         M, data, auth = self.U.media, msg.get("content_data") or {}, self.client.auth
+        key = message_view.resource_key(M, msg.get("msg_type", 0), data)
+        if not key:
+            return None
         try:
-            url = M.message_resource_url(msg["msg_id"], M.extract_resource_key(msg.get("msg_type", 0), data),
-                                         msg["chat_id"], host=auth.region.file_host)
+            url = M.message_resource_url(msg["msg_id"], key, msg["chat_id"], host=auth.region.file_host)
             buf, mime = M.download(auth, url, max_bytes=MEDIA_MOST)
         except Exception as e:
             log.warning("download %s: %s", msg.get("msg_id"), e)
