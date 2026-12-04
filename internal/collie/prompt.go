@@ -48,6 +48,9 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 	if receipt != nil {
 		return h.awaitReceipt(ctx, pane, probe, before, mark, seen, receipt)
 	}
+	if !seen {
+		return &HerdrError{Code: "prompt_unconfirmed", Message: promptUnknown.why()}
+	}
 	// A transport error may still have typed the text. Read back before retrying.
 	resent := !allowResend
 	for tries := 1; ; tries++ {
@@ -97,9 +100,9 @@ func (h *Herdr) awaitReceipt(ctx context.Context, pane, probe string, before pro
 		if !ok {
 			continue
 		}
-		echo = now.typed == 0 && now.seen > before.seen
+		echo = baseline && now.typed == 0 && now.seen > before.seen
 		switch {
-		case now.rejectedAfter(before):
+		case baseline && now.rejectedAfter(before):
 			return &HerdrError{Code: promptRejectedCode, Message: now.sendError}
 		case echo && !now.awaitingSendError():
 			r.Confirmed = receiptTime()

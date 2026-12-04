@@ -132,7 +132,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		return
 	}
 
-	if kind != stopPayload && !turn.RetryAt.IsZero() {
+	if kind.retryable() && !turn.RetryAt.IsZero() {
 		if !time.Now().Before(turn.RetryAt) {
 			sp.retryRouterLocked(ctx, turn)
 		}

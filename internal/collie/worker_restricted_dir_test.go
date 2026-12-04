@@ -3,6 +3,8 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -140,4 +142,36 @@ func (c startCapture) Write(data []byte) (int, error) {
 		c.commands <- req.Params.Args
 	}
 	return c.Conn.Write(data)
+}
+
+func TestRestrictedWorkerDirectoryDistinguishesDisconnectFromConfigurationError(t *testing.T) {
+	for _, mode := range []string{"retry", "machine_offline", "configuration"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			h, m := remoteNode(t, f, http.NewServeMux(), true)
+			sp.s.herdr = h
+			m.client = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if mode == "machine_offline" {
+					h.detach(m.ID, nil)
+				}
+				if mode == "configuration" {
+					return &http.Response{StatusCode: 400, Body: io.NopCloser(strings.NewReader("invalid worker directory"))}, nil
+				}
+				return nil, io.EOF
+			})}
+			_, _, err := sp.Spawn(SpawnSpec{Conv: "doc", Restricted: true, Machine: m.ID, Kind: "claude"})
+			if mode == "machine_offline" {
+				var he *HerdrError
+				if !errors.As(err, &he) || he.Code != mode {
+					t.Fatalf("expected machine_offline, got %v", err)
+				}
+				return
+			}
+			var failure *workerLaunchError
+			if !errors.As(err, &failure) || failure.Category != mode {
+				t.Fatalf("expected %s, got %v", mode, err)
+			}
+		})
+	}
 }

@@ -69,6 +69,12 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if spec.Restricted {
 		dir, err = sp.s.restrictedWorkerDir(m, spec.Conv)
 		if err != nil {
+			if _, offline := sp.s.herdr.machine(machine); offline != nil {
+				return nil, nil, offline
+			}
+			if failure := classifyLaunch(err, "", ""); failure.Category == "retry" {
+				return nil, nil, failure
+			}
 			return nil, nil, launchError("configuration", fmt.Errorf("prepare restricted worker directory: %w", err))
 		}
 	} else if spec.BotAgentLaunch != "" {

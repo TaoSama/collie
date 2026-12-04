@@ -396,3 +396,50 @@ func TestTickDeliversPastAHangingComputer(t *testing.T) {
 		t.Errorf("far worker ended=%v, its message %s → %v", far.Ended, toFar.Status, toFar.Targets)
 	}
 }
+
+func TestPromptRetryWithoutScreenBaselineIsUnconfirmed(t *testing.T) {
+	f, sp, p := simAgent(t)
+	p.seq, p.dropPrompts = 7, 1
+	dials := 0
+	sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+		dials++
+		if dials <= 2 {
+			return nil, errors.New("temporarily disconnected")
+		}
+		return f.dial(ctx)
+	}
+	h := sp.s.herdr
+	err := h.promptReadBack(t.Context(), "wA:p1", brief, "", nil, false)
+	var he *HerdrError
+	if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || len(p.said) != 0 {
+		t.Fatalf("retry error=%v, submitted=%q", err, p.said)
+	}
+	if _, _, ok := h.lookPrompt(t.Context(), "wA:p1", ""); !ok {
+		t.Fatal("expected the pane to respond after the disconnect")
+	}
+}
+
+func TestReceiptWithoutScreenBaselineIgnoresOldEchoAndRejection(t *testing.T) {
+	probe := receiptProbe("t7")
+	for _, tc := range []struct{ name, kind, screen string }{
+		{"echo", "claude", "❯ request\n" + probe + "chat:main\nWorking\n❯"},
+		{"rejection", "agy", sendFailure + "\n❯"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, sp, p := simAgent(t)
+			p.kind, p.sim, p.screen = tc.kind, false, tc.screen
+			var receipt deliveryReceipt
+			h := sp.s.herdr
+			look, _, ok := h.lookPrompt(t.Context(), "wA:p1", probe)
+			if !ok || (tc.name == "echo" && look.seen == 0) ||
+				(tc.name == "rejection" && !look.rejectedAfter(promptLook{})) {
+				t.Fatalf("fixture did not expose an old signal: %+v", look)
+			}
+			err := h.awaitReceipt(t.Context(), "wA:p1", probe, promptLook{}, promptMark{}, false, &receipt)
+			var he *HerdrError
+			if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" || receipt.Confirmed != nil {
+				t.Fatalf("receipt=%+v, error=%v", receipt, err)
+			}
+		})
+	}
+}
