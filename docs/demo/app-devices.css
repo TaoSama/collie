@@ -69,7 +69,6 @@
   .mc-ver { order: 1; flex-basis: 100%; }
 }
 .mc-tags .tag { text-transform: none; letter-spacing: 0; font-size: var(--fs-tiny); }
-.mc-acts .btn.ghost { margin-left: -10px; }
 .mc-tg { display: inline-flex; align-items: center; gap: 1px; flex: none; margin-left: auto; border: 0; background: none; padding: 0; color: var(--t-secondary); font-size: calc(var(--fs-small) + 0.5px); cursor: pointer; }
 .mc-tg:hover { color: var(--fg); }
 .mc-tg svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: calc(1.8 * var(--stroke)); transition: transform .15s; }

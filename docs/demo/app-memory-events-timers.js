@@ -272,7 +272,7 @@ collieApp.register(function* (shared) {
         <span class="badge ${t.enabled ? "queued" : "ignored"}">${t.enabled ? "启用" : "已结束"}</span>
         <div><div class="meta"><b title="${(0, shared.esc)(t.spec)}">${(0, shared.esc)(describeSpec(t.spec))}</b><span>→ ${(0, shared.esc)(t.target || "Collie")}</span>${t.thread?.startsWith("ext:") ? `<span data-timer-thread="${(0, shared.esc)(t.thread)}">发到 ${(0, shared.esc)((0, shared.convName)(t.thread))}</span>` : ""}${t.enabled ? `<span>下次 ${(0, shared.sepTime)(t.next_run)}</span>` : t.last_run ? `<span>上次 ${(0, shared.sepTime)(t.last_run)}</span>` : ""}${t.owner ? `<span>${t.owner === "you" ? "你设的" : (0, shared.esc)(t.owner) + " 设的"}</span>` : ""}</div>
         <div class="text">${(0, shared.esc)(t.text)}</div></div>
-        <button class="btn ghost small danger" data-del-timer="${(0, shared.esc)(t.id)}">删除</button></li>`;
+        <button class="btn small danger" data-del-timer="${(0, shared.esc)(t.id)}">删除</button></li>`;
     return `<p class="panel-intro">到点会给 Collie（或某个 agent）发一条消息：每天的例行检查、过一会儿的跟进提醒。Collie 自己也会设定时来跟进。</p>
       <div class="card"><div class="card-h">${(0, shared.cardTitle)("alarm-clock", "新建定时")}</div>
         <form class="form tm-form" id="timer-form" data-mode="weekdays">
