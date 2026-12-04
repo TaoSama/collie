@@ -111,7 +111,7 @@
   background: transparent;
 }
 .rich-card [data-rich-expand]:hover, .rich-dialog-head button:hover { background: var(--bg-3); }
-.rich-canvas > svg { display: block; width: 100%; height: auto; max-height: min(48dvh, 360px); }
+.rich-canvas > svg { display: block; width: 100%; height: auto; max-height: min(48dvh, 360px); fill: initial; stroke: none; stroke-width: initial; stroke-linecap: initial; stroke-linejoin: initial; }
 .rich-canvas > iframe { display: block; width: 100%; border: 0; }
 .rich-diagram { height: 112px; }
 .rich-canvas [data-note] { cursor: pointer; }
