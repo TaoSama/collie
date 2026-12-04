@@ -168,7 +168,7 @@
         return `\u0000${blocks.length - 1}\u0000`;
       };
       let text = src.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
-      text = session || rich ? extractFences(text, storeCode, spans, blocks)
+      text = session || rich || copyCode ? extractFences(text, storeCode, spans, blocks)
         : text.replace(/```([^\n`]*)\n([\s\S]*?)(```|$)/g, (match, info, code) => {
           spans?.set(blocks.length, match.split("\n").length - 1);
           return storeCode(info, code);

@@ -77,6 +77,8 @@ test("main chat opts into code copy independently of rich Markdown formatting", 
   assert.match(html, /data-rich-card="mermaid"/);
   assert.doesNotMatch(plain, /md-code-copy/);
   assert.equal(md(src, { rich: true }), plain);
+  assert.match(md("~~~~text\nfirst\n~~~\nlast\n~~~~", { copyCode: true }),
+    /md-code-copy[^]*<pre><code>first\n~~~\nlast<\/code><\/pre>/);
   assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true \}\)/);
 });
 
