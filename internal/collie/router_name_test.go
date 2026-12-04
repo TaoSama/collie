@@ -24,6 +24,7 @@ type fakeHerdr struct {
 	paneGetError *HerdrError
 	promptError  *HerdrError
 	createError  *HerdrError
+	closeError   *HerdrError
 	calls        []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
@@ -203,6 +204,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{"workspace": map[string]any{"workspace_id": ws}, "root_pane": map[string]any{"pane_id": pane}}, nil
 	case "workspace.close":
+		if f.closeError != nil {
+			return nil, f.closeError
+		}
 		ws := str("workspace_id")
 		delete(f.ws, ws)
 		for id, p := range f.panes {

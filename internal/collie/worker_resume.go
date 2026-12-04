@@ -197,7 +197,7 @@ func (sp *Super) resumeDueLocked(w *Worker, status string, now time.Time) bool {
 // is tried again in a moment.
 func (sp *Super) resumeWorker(ctx context.Context, w *Worker) {
 	sp.mu.Lock()
-	if w.Ended { // stopped since the tick looked
+	if w.Ended || w.stopping { // stopped since the tick looked
 		w.resumeSending = false
 		sp.mu.Unlock()
 		return

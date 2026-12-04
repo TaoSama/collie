@@ -269,17 +269,26 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.stopWorker(r.Context(), body.Worker); err != nil {
-		if errors.Is(err, errUnknownWorker) {
+		switch {
+		case errors.Is(err, errUnknownWorker):
 			writeJSON(w, 404, map[string]any{"error": err.Error()})
-		} else {
+		case errors.Is(err, errWorkerStopping):
+			writeJSON(w, 409, map[string]any{"error": err.Error()})
+		case errors.Is(err, errSaveWorkerStop):
 			queuedWriteError(w, err)
+		default:
+			fail(w, err)
 		}
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-var errUnknownWorker = errors.New("unknown worker")
+var (
+	errUnknownWorker  = errors.New("unknown worker")
+	errWorkerStopping = errors.New("worker stop already in progress")
+	errSaveWorkerStop = errors.New("save worker stop")
+)
 
 // stopWorker ends a worker's turn and closes its pane.
 func (s *Server) stopWorker(ctx context.Context, name string) error {
@@ -290,63 +299,87 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		sp.mu.Unlock()
 		return errUnknownWorker
 	}
-	if wk.Stopped {
-		err := sp.flushLocked()
+	if wk.stopping {
 		sp.mu.Unlock()
-		return err
+		return errWorkerStopping
 	}
-	old := *wk
-	sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
-	wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
-	wk.PaneID, wk.WorkspaceID = "", ""
-	wk.Background, wk.BotAgentRetiring = nil, false
-	wk.clearResume()
-	wk.resumeSending = false
-	delete(sp.noAgent, name)
-	for _, th := range sp.st.Threads {
-		th.Subscribers = remove(th.Subscribers, name)
-	}
-	for _, t := range sp.st.Triggers {
-		if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
-			t.cancelWorkerDelivery(name)
-		}
-	}
-	sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
-	saveErr := sp.flushLocked()
-	sp.mu.Unlock()
-
-	if old.Session == "" && old.PaneID != "" {
-		// herdr does not always know (Antigravity): ask the pane's machine.
-		local, m := split(old.PaneID)
-		if ps := s.titlesFor(m, ctx)[local]; ps.Session != "" {
-			old.Session = ps.Session
-			sp.mu.Lock()
-			wk.setSession(old.Session)
-			sp.changed()
-			err := sp.flushLocked()
-			saveErr = errors.Join(saveErr, err)
+	if !wk.Stopped {
+		if wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
+			// Pause scheduling while the stop is in flight. Keep the worker and
+			// its pane address intact until the node confirms the close.
+			wk.stopping = true
+			old := *wk
 			sp.mu.Unlock()
+			session, err := s.stopWorkerSession(ctx, old)
+			sp.mu.Lock()
+			wk.stopping = false
+			if err != nil {
+				sp.mu.Unlock()
+				return err
+			}
+			if wk.Session == "" && session != "" {
+				wk.setSession(session)
+			}
+		}
+		sp.failWorkerDocTurnLocked(wk, "专属助手已停止，请在 Collie 查看会话")
+		wk.Stopped, wk.Ended, wk.Status = true, true, "gone"
+		wk.PaneID, wk.WorkspaceID = "", ""
+		wk.Background, wk.BotAgentRetiring = nil, false
+		wk.clearResume()
+		wk.resumeSending = false
+		delete(sp.noAgent, name)
+		for _, th := range sp.st.Threads {
+			th.Subscribers = remove(th.Subscribers, name)
+		}
+		for _, t := range sp.st.Triggers {
+			if t.Status == "queued" && slices.Contains(t.Targets, name) && t.Deliveries[name].Pane == "" {
+				t.cancelWorkerDelivery(name)
+			}
+		}
+		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
+	}
+	err := sp.flushLocked()
+	sp.mu.Unlock()
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSaveWorkerStop, err)
+	}
+	return nil
+}
+
+func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error) {
+	if w.Session == "" && w.PaneID != "" {
+		// herdr does not always know (Antigravity): ask the pane's machine.
+		local, m := split(w.PaneID)
+		w.Session = s.titlesFor(m, ctx)[local].Session
+	}
+	if w.PaneID != "" {
+		// Esc stops the turn it is on, the way you would before closing it.
+		if err := s.herdr.SendKeys(ctx, w.PaneID, "esc"); err != nil {
+			log.Printf("stop %s: interrupt its pane: %v", w.Name, err)
+		} else {
+			time.Sleep(700 * time.Millisecond)
 		}
 	}
-	if old.PaneID != "" {
-		// Esc stops the turn it is on, the way you would before closing it:
-		// Codex's turn lives in a shared daemon and would carry on without
-		// its window.
-		if err := s.herdr.SendKeys(ctx, old.PaneID, "esc"); err != nil {
-			log.Printf("stop %s: interrupt its pane: %v", name, err)
-		}
-		time.Sleep(700 * time.Millisecond)
-	}
-	if kinds[old.Kind] == "codex" && old.Session != "" {
+	if kinds[w.Kind] == "codex" && w.Session != "" {
 		// Its turn runs in Codex's shared daemon and outlives the terminal.
-		if err := s.stopCodexTurn(ctx, old.Machine, old.Session); err != nil {
-			log.Printf("stop %s: interrupt its codex turn: %v", name, err)
+		if err := s.stopCodexTurn(ctx, w.Machine, w.Session); err != nil {
+			return "", fmt.Errorf("interrupt worker %s: %w", w.Name, err)
 		}
 	}
-	if old.WorkspaceID != "" && sp.closeWorkspace(ctx, old.WorkspaceID) {
-		s.herdr.forgetLiveName(old.PaneID, name)
+	switch {
+	case w.WorkspaceID != "":
+		if err := s.herdr.closeWorkspace(ctx, w.WorkspaceID); err != nil {
+			return "", fmt.Errorf("close workspace %s: %w", w.WorkspaceID, err)
+		}
+	case w.PaneID != "":
+		if err := s.herdr.Call(ctx, "pane.close", map[string]any{"pane_id": w.PaneID}, nil); err != nil && !notFound(err) {
+			return "", fmt.Errorf("close pane %s: %w", w.PaneID, err)
+		}
 	}
-	return saveErr
+	if w.PaneID != "" {
+		s.herdr.forgetLiveName(w.PaneID, w.Name)
+	}
+	return w.Session, nil
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {

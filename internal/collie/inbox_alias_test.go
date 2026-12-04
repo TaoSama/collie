@@ -246,6 +246,7 @@ func (n *fakeAliasNode) lastTyped() string {
 }
 
 func TestConvAliasSwitchAndReuse(t *testing.T) {
+	const session = "sess-codex-1"
 	sp, h, dir := newExtTestHub(t)
 	node := &fakeAliasNode{
 		panes:   map[string]*fakeAliasPane{},
@@ -253,6 +254,20 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	}
 	nodeAPI := http.NewServeMux()
 	nodeAPI.HandleFunc("GET /api/dirs", (&Server{home: dir}).listDirs)
+	nodeAPI.HandleFunc("POST /api/codex/interrupt", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Thread string `json:"thread"`
+		}
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Thread != session {
+			t.Errorf("interrupted %q, want %q", body.Thread, session)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	sp.s.herdr.mu.Lock()
 	sp.s.herdr.remote["devbox"] = &Machine{
 		ID: "devbox", Name: "devbox", Home: dir, Online: true,
@@ -372,7 +387,6 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	}
 
 	// 6. The next request resumes the session after idle housekeeping closes its pane.
-	const session = "sess-codex-1"
 	sp.mu.Lock()
 	w2.Session = session
 	sp.mu.Unlock()

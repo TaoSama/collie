@@ -32,7 +32,7 @@ func (sp *Super) resumeFrom(name string) (*Worker, error) {
 	switch {
 	case w == nil:
 		return nil, launchError("configuration", fmt.Errorf("no worker named %s", name))
-	case !w.Ended:
+	case !w.Ended || w.stopping:
 		return nil, launchError("configuration", fmt.Errorf("%s is still running: `send` it instead", name))
 	case w.Session == "":
 		return nil, launchError("configuration", fmt.Errorf("%s left no conversation to resume; spawn a fresh worker", name))
@@ -118,7 +118,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	// spare name. Called with sp.mu held.
 	takenLocked := func(n string) bool {
 		w := sp.st.Workers[n]
-		return (w != nil && (!w.Ended || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+		return (w != nil && (!w.Ended || w.stopping || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
 	}
 	if kind == "" {
 		kind = sp.st.Settings.WorkerKind

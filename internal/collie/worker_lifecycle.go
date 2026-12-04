@@ -22,13 +22,20 @@ func (sp *Super) paneTail(ctx context.Context, pane string) string {
 
 // closeWorkspace closes a herdr workspace, logging a failure.
 func (sp *Super) closeWorkspace(ctx context.Context, ws string) bool {
-	err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
-	var he *HerdrError
-	if err == nil || (errors.As(err, &he) && he.Code == "workspace_not_found") {
-		return true
+	if err := sp.s.herdr.closeWorkspace(ctx, ws); err != nil {
+		log.Printf("close workspace %s: %v", ws, err)
+		return false
 	}
-	log.Printf("close workspace %s: %v", ws, err)
-	return false
+	return true
+}
+
+func (h *Herdr) closeWorkspace(ctx context.Context, ws string) error {
+	err := h.Call(ctx, "workspace.close", map[string]any{"workspace_id": ws}, nil)
+	var he *HerdrError
+	if errors.As(err, &he) && he.Code == "workspace_not_found" {
+		return nil
+	}
+	return err
 }
 
 func (sp *Super) retireBotAgentLocked(w *Worker) {
@@ -76,7 +83,7 @@ func (sp *Super) workerDead(ctx context.Context, w *Worker) {
 	tail := sp.paneTail(ctx, pane)
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
-	if w.Stopped {
+	if w.Stopped || w.stopping {
 		return
 	}
 	sp.failWorkerDocTurnLocked(w, docWorkerExited)

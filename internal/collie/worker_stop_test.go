@@ -2,13 +2,140 @@ package collie
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		status     int
+	}{
+		{"offline", "claude", http.StatusConflict},
+		{"close rejected", "claude", http.StatusConflict},
+		{"codex interrupt rejected", "codex", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			remote := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, newFakeHerdr(t))
+			var interruptStatus atomic.Int32
+			interruptStatus.Store(http.StatusBadGateway)
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "POST" || r.URL.Path != "/api/codex/interrupt" {
+					t.Errorf("unexpected node request: %s %s", r.Method, r.URL.Path)
+				}
+				w.WriteHeader(int(interruptStatus.Load()))
+			}))
+			defer api.Close()
+			node := &Machine{ID: "test-node", Online: tc.name != "offline", conn: &herdrConn{dial: remote.dial},
+				client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(api.URL, "http://")}}}
+			sp.s.herdr.attach(node)
+			if tc.name == "close rejected" {
+				remote.closeError = &HerdrError{Code: "close_failed", Message: "fixture close rejected"}
+			}
+			localPane := remote.add("test-workspace", "fixture", "w1", tc.kind, sp.s.home)
+			pane, workspace := join(localPane, node.ID), join("test-workspace", node.ID)
+			worker := &Worker{Name: "w1", Kind: tc.kind, Thread: mainThread, Machine: node.ID, Status: "idle",
+				Session: "fixture-session", PaneID: pane, WorkspaceID: workspace}
+			sp.st.Workers[worker.Name] = worker
+			th := sp.threadLocked(mainThread)
+			th.Subscribers = []string{worker.Name}
+			sp.changed()
+			sp.flush()
+
+			stop := func() *httptest.ResponseRecorder {
+				req := httptest.NewRequest("POST", "/api/super/stop", strings.NewReader(`{"worker":"w1"}`))
+				rec := httptest.NewRecorder()
+				sp.s.superStop(rec, req)
+				return rec
+			}
+			if got := stop(); got.Code != tc.status {
+				t.Errorf("stop status = %d, want %d: %s", got.Code, tc.status, got.Body)
+			}
+			saved, err := loadState(sp.db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, w := range []*Worker{worker, saved.Workers[worker.Name]} {
+				if w.Stopped || w.Ended || w.Status != "idle" || w.PaneID != pane || w.WorkspaceID != workspace {
+					t.Errorf("unconfirmed stop changed the worker: %+v", w)
+				}
+			}
+			remote.mu.Lock()
+			alive := remote.panes[localPane] != nil
+			remote.closeError = nil
+			remote.mu.Unlock()
+			if !alive || !slices.Contains(th.Subscribers, worker.Name) || strings.Contains(chatEvents(sp), "w1 已停止") {
+				t.Fatal("unconfirmed stop closed the pane, removed the subscription, or announced success")
+			}
+
+			sp.s.herdr.mu.Lock()
+			node.Online = true
+			sp.s.herdr.mu.Unlock()
+			interruptStatus.Store(http.StatusOK)
+			if got := stop(); got.Code != http.StatusOK {
+				t.Fatalf("retry status = %d: %s", got.Code, got.Body)
+			}
+			remote.mu.Lock()
+			alive = remote.panes[localPane] != nil
+			remote.mu.Unlock()
+			if alive || !worker.Stopped || !worker.Ended || worker.WorkspaceID != "" || worker.PaneID != "" ||
+				slices.Contains(th.Subscribers, worker.Name) || strings.Count(chatEvents(sp), "w1 已停止") != 1 {
+				t.Fatalf("confirmed retry did not finish the stop: %+v", worker)
+			}
+		})
+	}
+}
+
+func TestWorkerStopInFlightPausesDelivery(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle",
+		WorkspaceID: "test-workspace", Session: "fixture-session"}
+	w.PaneID = f.add(w.WorkspaceID, "fixture", w.Name, w.Kind, sp.s.home)
+	sp.st.Workers[w.Name] = w
+	entered, release := make(chan struct{}), make(chan struct{})
+	releasePane := sync.OnceFunc(func() { close(release) })
+	defer releasePane()
+	f.panes[w.PaneID].onKeys = func([]string) {
+		close(entered)
+		<-release
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- sp.s.stopWorker(t.Context(), w.Name) }()
+	defer func() {
+		releasePane()
+		if err := <-stopped; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("stop did not reach the fixture pane")
+	}
+
+	sp.mu.Lock()
+	reportedStopped := w.Stopped || w.Ended || w.WorkspaceID == ""
+	tr := sp.ingestLocked("system", mainThread, routerName, "queued during stop", "", w.Name, "")
+	began := sp.beginDeliveryLocked(w.Name, w.PaneID, []*Trigger{tr}, false)
+	sp.mu.Unlock()
+	if reportedStopped || began {
+		t.Errorf("pending stop published final status or allowed delivery: stopped=%t, delivered=%t", reportedStopped, began)
+	}
+	req := httptest.NewRequest("POST", "/api/super/stop", strings.NewReader(`{"worker":"w1"}`))
+	rec := httptest.NewRecorder()
+	sp.s.superStop(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Errorf("overlapping stop = %d, want 409: %s", rec.Code, rec.Body)
+	}
+}
 
 func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	f := newFakeHerdr(t)

@@ -19,7 +19,7 @@ func (sp *Super) beginDeliveryLocked(target, pane string, list []*Trigger, sessi
 	if sp.deliveryAwaitingReadBackLocked(target, pane) {
 		return false
 	}
-	if w := sp.st.Workers[target]; w != nil && w.Stopped {
+	if w := sp.st.Workers[target]; w != nil && (w.Stopped || w.stopping) {
 		return false
 	}
 	for _, t := range list {
