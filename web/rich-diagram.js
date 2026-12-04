@@ -7,6 +7,7 @@
   const diagramKind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|erDiagram|classDiagram(?:-v2)?|gantt|pie)(?=\s|$)/;
   const horizontalFlow = /^((?:flowchart|graph)[ \t]+)(?:LR|RL)(?=[;\s]|$)/;
   const readableFont = 13;
+  const narrowGanttWidth = 720;
   let requested = false;
 
   function textScale(svg) {
@@ -62,6 +63,9 @@
         if (value && (!/url\s*\(/i.test(value) || localReference.test(value))) copy.style.setProperty(property, value);
       }
     });
+    if (svg.matches('[aria-roledescription="gantt"], [aria-roledescription="pie"]')) {
+      clone.style.backgroundColor = getComputedStyle(document.documentElement).backgroundColor;
+    }
     clone.setAttribute("width", svg.viewBox.baseVal.width);
     clone.setAttribute("height", svg.viewBox.baseVal.height);
     return new XMLSerializer().serializeToString(clone);
@@ -99,6 +103,7 @@
         startOnLoad: false, securityLevel: "strict", htmlLabels: false,
         maxTextSize: 12000, maxEdges: 200, theme: "neutral",
         flowchart: { htmlLabels: false, useMaxWidth: true },
+        ...(kind === "gantt" && event.data.narrow ? { gantt: { useWidth: narrowGanttWidth } } : {}),
       });
       await draw(source, event.data.narrow);
       for (const link of host.querySelectorAll("a")) {

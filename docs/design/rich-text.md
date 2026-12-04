@@ -46,4 +46,4 @@ pending | 扩大灰度比例
 ```
 ~~~
 
-离线图表使用 `mermaid@12.4.0` 发行包中的 `dist/mermaid.min.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件的 SHA-256 为 `c0891e4c0413d0710ad193b431d8cbbe9d031636e51c467d11daa4721ba22094`。 [发行包](https://www.npmjs.com/package/mermaid/v/12.4.0)
+离线图表使用 `mermaid@12.4.0` 发行包中的 `dist/mermaid.min.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件为 5,756,654 字节，SHA-256 为 `c0891e4c0413d0710ad193b431d8cbbe9d031636e51c467d11daa4721ba22094`。 [发行包](https://www.npmjs.com/package/mermaid/v/12.4.0)

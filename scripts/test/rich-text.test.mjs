@@ -286,8 +286,8 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     "```mermaid Legacy state", "stateDiagram", "[*] --> Ready", "Ready --> Done", "```", "",
     "```mermaid Database model", "erDiagram", "HUB ||--o{ NODE : connects", "```", "",
     "```mermaid Service classes", "classDiagram", "class Hub", "class Node", "Hub --> Node", "```", "",
-    "```mermaid Publish plan", "gantt", "dateFormat YYYY-MM-DD", "section Hub", "Release : 2026-11-01, 1d", "```", "",
-    "```mermaid Traffic", "pie", ' "Hub" : 70', ' "Node" : 30', "```", "",
+    "```mermaid Publish plan", "gantt", "title Rollout", "dateFormat YYYY-MM-DD", "section Hub", "Release : 2026-11-01, 1d", "```", "",
+    "```mermaid Traffic", "pie", "title Traffic split", ' "Hub" : 70', ' "Node" : 30', "```", "",
     "<details><summary>Markdown disclosure</summary>", "- **Visible after opening**", "", "Final paragraph.", "</details>", "",
     "```svg Safe chart", '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 30" onload="window.test = false">',
     '<defs><linearGradient id="r"><stop offset="1" stop-color="red"/></linearGradient><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z"/></marker></defs>',
@@ -423,6 +423,32 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   }), light);
   assert.equal(await html.getByRole("checkbox", { name: "Confirm" }).isChecked(), true);
   assert.equal(await html.getByText("Read me").isVisible(), true);
+  for (const [title, selectors] of [
+    ["Publish plan", ".titleText, .sectionTitle, .tick text, .taskText, .taskTextOutsideRight"],
+    ["Traffic", ".pieTitleText, .legend text, .slice"],
+  ]) {
+    const figure = page.locator("figure").filter({ hasText: title });
+    await figure.scrollIntoViewIfNeeded();
+    const chart = figure.frameLocator("iframe").locator("svg");
+    await figure.frameLocator("iframe").locator('html[style*="--diagram-scheme: dark"]').waitFor();
+    const colors = await chart.evaluate((svg, selectors) => ({
+      foreground: getComputedStyle(svg.ownerDocument.body).color,
+      background: getComputedStyle(svg.ownerDocument.documentElement).backgroundColor,
+      labels: [...svg.querySelectorAll(selectors)].map((label) => getComputedStyle(label).fill),
+    }), selectors);
+    assert.ok(colors.labels.length > 2);
+    assert.deepEqual([...new Set(colors.labels)], [colors.foreground]);
+    await figure.getByRole("button", { name: "放大图表" }).click();
+    await viewer.getByRole("img").waitFor();
+    const exported = await viewer.getByRole("link", { name: "下载 SVG" }).evaluate(async (link, selectors) => {
+      const source = await fetch(link.href).then((response) => response.text());
+      const svg = new DOMParser().parseFromString(source, "image/svg+xml").documentElement;
+      return { background: svg.style.backgroundColor, labels: [...svg.querySelectorAll(selectors)].map((label) => label.style.fill) };
+    }, selectors);
+    assert.deepEqual(exported, { background: colors.background, labels: colors.labels });
+    await viewer.getByRole("button", { name: "关闭" }).click();
+  }
+
   const htmlCard = page.locator('[data-rich-card="html"]');
   await htmlCard.getByRole("button", { name: "源码" }).click();
   assert.equal(await htmlCard.locator(".rich-source").isVisible(), true);
@@ -438,6 +464,10 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   });
   const fold = page.getByRole("button", { name: /展开代码/ });
   const fullCode = page.locator("[data-code-full]");
+  assert.equal(await fullCode.evaluate((pre) => getComputedStyle(pre).display), "block");
+  assert.equal(await page.locator("[data-code-preview]").evaluate((pre) =>
+    pre.clientHeight >= 8 * parseFloat(getComputedStyle(pre).lineHeight) +
+      parseFloat(getComputedStyle(pre).paddingTop) + parseFloat(getComputedStyle(pre).paddingBottom) - 1), true);
   await fold.click();
   assert.equal(await fullCode.isVisible(), true);
   await page.getByRole("button", { name: "收起代码" }).click();
@@ -445,7 +475,7 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   assert.equal(await fullCode.isVisible(), true);
   await page.getByRole("button", { name: "收起代码" }).click();
   await page.keyboard.press("Control+f");
-  assert.equal(await fullCode.isVisible(), true);
+  assert.equal(await fold.getAttribute("aria-expanded"), "false");
   await page.keyboard.press("Escape");
 
   await page.setViewportSize({ width: 390, height: 844 });

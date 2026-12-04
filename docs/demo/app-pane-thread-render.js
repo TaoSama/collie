@@ -199,7 +199,7 @@ collieApp.register(function* (shared) {
         }
         html += m.kind === "user"
           ? `<div class="msg user${m.sending ? " sending" : ""}">${(0, shared.userText)(m.text)}</div>`
-          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true, copyCode: top || Boolean(worker) })}</div>`;
+          : `<div class="msg assistant${top ? " session-markdown" : ""}${top && worker && (m.turn_ms || m.turn_done || plan.receipts.has(i)) ? " worker-turn-answer" : ""}">${(0, shared.md)(m.text, { session: top, rich: true })}</div>`;
         cut();
         appendReceipt(i);
         i++;

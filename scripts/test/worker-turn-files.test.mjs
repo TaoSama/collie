@@ -91,12 +91,12 @@ test("paged turns use the summary until their beginning is loaded", () => {
 });
 
 function threadRenderer(id, worker = false) {
-  const el = { id, children: [], markdownCalls: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
+  const el = { id, children: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
   const registration = { addEventListener() {} };
   const shared = {
     $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
-    userText: (text) => text, md: (text, options) => { el.markdownCalls.push({ text, options }); return text; }, esc: (text) => text,
+    userText: (text) => text, md: (text) => text, esc: (text) => text,
     prefs: { fold: () => true }, took: () => "1s",
   };
   const renderContext = vm.createContext({
@@ -169,11 +169,6 @@ test("a completed turn renders one closed process row and preserves a manually o
   assert.equal(el._blocks.length, 4);
   assert.match(el._blocks[1], /^<details class="turn worker-turn" data-i="turn5" ><summary>.*2 个步骤.*<\/summary>/);
   assert.match(el._blocks[1], /Checking\..*工具 Diff.*Running tests\./s);
-  for (const text of ["Checking.", "Running tests."]) {
-    const step = el.markdownCalls.find((call) => call.text === text);
-    assert.equal(step.options.session, false);
-    assert.equal(step.options.copyCode, true);
-  }
   assert.match(el._blocks[2], /worker-turn-answer.*Done/);
   assert.match(el._blocks[3], /本轮改动.*2 个文件/s);
   el.openDetails = [{ dataset: { i: "turn5" } }];

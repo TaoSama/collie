@@ -122,7 +122,11 @@
 .md-diff-counts > :first-child { color: var(--ok); }
 .md-diff-counts > :last-child { color: var(--danger); }
 .msg .md-code pre[data-code-full][hidden] { padding: 0; }
-.msg .md-code pre[data-code-preview] { max-height: 8lh; overflow-y: hidden; }
+.msg .md-code pre[data-code-preview]:has(> code[data-lang="diff"]) {
+  box-sizing: content-box;
+  max-height: 8lh;
+  overflow-y: hidden;
+}
 .md-code-fold {
   display: block;
   width: 100%;

@@ -187,6 +187,15 @@
     svg .edgeLabel :is(rect,.labelBkg){fill:var(--bg-2)!important}
     svg .edgeLabel text{fill:var(--t-meta)!important}
     svg .node :is(.state-start,.state-end){fill:var(--t-meta)!important}
+    svg#collie-diagram[aria-roledescription="gantt"] :is(.titleText,.sectionTitle,.tick text,.taskTextOutsideLeft,.taskTextOutsideRight),
+    svg#collie-diagram[aria-roledescription="pie"] :is(.pieTitleText,.legend text){fill:var(--fg)!important}
+    svg#collie-diagram[aria-roledescription="gantt"] :is(.grid .tick line,.grid .domain){stroke:var(--line-2)!important}
+    svg#collie-diagram[aria-roledescription="gantt"] :is(.section0,.section2){fill:var(--bg)!important}
+    svg#collie-diagram[aria-roledescription="gantt"] :is(.section1,.section3){fill:var(--bg-3)!important}
+    svg#collie-diagram[aria-roledescription="gantt"] .taskText, svg#collie-diagram[aria-roledescription="pie"] .slice{
+      fill:var(--fg)!important;stroke:var(--bg)!important;stroke-width:3px!important;
+      paint-order:stroke fill!important;stroke-linejoin:round!important
+    }
     [role=button]{cursor:pointer}
     svg [role=button]:is(:focus-visible,[aria-pressed=true]) :is(rect,polygon,path,circle,ellipse){stroke:var(--info)!important}
     #note:not(:empty){margin-top:5px;color:var(--t-meta)}`;
@@ -429,6 +438,7 @@
   });
   document.addEventListener("keydown", (event) => {
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "f") return;
+    if ("onbeforematch" in HTMLElement.prototype || document.querySelector("dialog[open]")) return;
     for (const button of document.querySelectorAll('.md-code-fold[aria-expanded="false"]')) {
       if (button.getClientRects().length) setCodeOpen(button.closest(".md-code"), true);
     }
