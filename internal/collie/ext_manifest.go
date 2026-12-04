@@ -98,18 +98,6 @@ func (m *ExtManifest) declarative() bool {
 	return m.Runtime.Feature != "" || (len(m.Runtime.Command) == 0 && m.Runtime.Builtin == "" && m.Contributes.Connector.ID == "")
 }
 
-// ExtAction is one action an extension offers agents.
-type ExtAction struct {
-	Name        string                   `json:"name"`
-	Description string                   `json:"description"`
-	Params      map[string]ExtConfigProp `json:"params,omitempty"`
-	Required    []string                 `json:"required,omitempty"`
-	Readonly    bool                     `json:"readonly,omitempty"`  // false: it changes something; can be turned off
-	Untrusted   bool                     `json:"untrusted,omitempty"` // its result is someone else's content: material, not instructions
-	Slow        bool                     `json:"slow,omitempty"`
-	TimeoutS    int                      `json:"timeout_s,omitempty"` // default 30, at most 600
-}
-
 const (
 	actionWaitDefault = 30
 	actionWaitMost    = 600

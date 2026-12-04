@@ -1,0 +1,173 @@
+package collie
+
+import (
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TaoSama/collie/web"
+)
+
+func newExtActionCLITest(t *testing.T) (*Super, *extHost, *fakeHerdr) {
+	t.Helper()
+	dir := t.TempDir()
+	f := newFakeHerdr(t)
+	s := &Server{web: web.FS, token: "test-token", herdr: newHerdr("", "test", dir)}
+	s.herdr.local.conn.dial = f.dial
+	sp, h, home := newExtTestHubOn(t, s)
+	mux := http.NewServeMux()
+	s.extRoutes(mux)
+	httpd := httptest.NewServer(mux)
+	t.Cleanup(httpd.Close)
+	for name, content := range map[string]string{"token": s.token, "addr": httpd.URL} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return sp, h, f
+}
+
+func TestExtActionCallerPermissions(t *testing.T) {
+	sp, h, f := newExtActionCLITest(t)
+	router := f.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(""))
+	const outsideThread = "ext:example:public"
+	const worker, outside, subscribed = "worker:p1", "outside:p1", "subscribed:p1"
+	sp.st.Workers["worker"] = &Worker{Name: "worker", PaneID: worker, Thread: mainThread}
+	sp.st.Workers["outside"] = &Worker{Name: "outside", PaneID: outside, Thread: outsideThread}
+	sp.st.Workers["subscribed"] = &Worker{Name: "subscribed", PaneID: subscribed, Thread: mainThread}
+	sp.st.Threads[outsideThread] = &Thread{ID: outsideThread, Subscribers: []string{"subscribed"}}
+
+	cat, err := extCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range cat {
+		if m.ID == featureUsage {
+			h.mu.Lock()
+			h.cat[m.ID] = m
+			h.mu.Unlock()
+		}
+	}
+	m := h.manifest(featureUsage)
+	if m == nil {
+		t.Fatal("missing usage manifest")
+	}
+	focus := m.action("set_header_focus")
+	if focus == nil || focus.Readonly || focus.Destructive == nil || *focus.Destructive || focus.OpenWorld {
+		t.Fatalf("set_header_focus must describe a local, non-destructive write: %+v", focus)
+	}
+	if set := h.setting(featureUsage); !set.Enabled || set.NoWrites {
+		t.Fatalf("usage writes must be allowed by default: %+v", set)
+	}
+	t.Run("header status endpoint", func(t *testing.T) {
+		body := map[string]any{"action": focus.Name, "args": map[string]any{"focus": "codex"}}
+		if _, err := cliCall(http.MethodPost, "/api/ext/usage/do", body); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.store.kv(usageFocusKVKey); got != "codex" {
+			t.Fatalf("saved focus = %q, want codex", got)
+		}
+	})
+	now := time.Now()
+	for _, tc := range []struct {
+		name, pane, thread, wantError string
+		noWrites                      bool
+	}{
+		{name: "main chat Router", pane: router, thread: mainThread},
+		{name: "ordinary worker", pane: worker},
+		{name: "local shell"},
+		{name: "external worker", pane: outside, wantError: "外部会话"},
+		{name: "subscribed worker", pane: subscribed, wantError: "外部会话"},
+		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
+		{name: "unknown pane", pane: "unknown:p1", wantError: "无法识别"},
+		{name: "writes turned off", pane: router, thread: mainThread, noWrites: true, wantError: "turned off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HERDR_PANE_ID", tc.pane)
+			sp.mu.Lock()
+			sp.routerTurn = &routerTurn{Pane: router, StartedAt: now}
+			sp.st.Triggers = []*Trigger{{Thread: tc.thread, Status: "delivered", At: now}}
+			sp.mu.Unlock()
+			h.mu.Lock()
+			delete(h.sets, featureUsage)
+			if tc.noWrites {
+				h.sets[featureUsage] = ExtSetting{ID: featureUsage, Enabled: true, NoWrites: true}
+			}
+			h.mu.Unlock()
+			if err := h.store.writeKV(usageFocusKVKey, "auto"); err != nil {
+				t.Fatal(err)
+			}
+
+			err := cliExt([]string{"do", featureUsage, "set_header_focus", "--arg", "focus=all"})
+			wantFocus := "all"
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("error = %v, want %q", err, tc.wantError)
+				}
+				wantFocus = "auto"
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			if got := h.store.kv(usageFocusKVKey); got != wantFocus {
+				t.Fatalf("saved focus = %q, want %q", got, wantFocus)
+			}
+		})
+	}
+}
+
+func TestExtActionHintsThroughCLI(t *testing.T) {
+	sp, h, _ := newExtActionCLITest(t)
+	const manifest = `{
+		"manifest_version":1,"id":"fakea","name":"Example","version":"1.0.0",
+		"runtime":{"builtin":"fake"},
+		"contributes":{"connector":{"id":"fakea","capabilities":["actions","status"],"actions":[
+			{"name":"echo","description":"Read an example","readonly":true,"open_world":true,"params":{"text":{"type":"string"}}},
+			{"name":"write","description":"Write an example","destructive":true,"open_world":true},
+			{"name":"legacy","description":"Write without hints"},
+			{"name":"local","description":"Set a preference","destructive":false,"open_world":false}
+		]}}
+	}`
+	m, err := decodeExtManifest(strings.NewReader(manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.mu.Lock()
+	m.Configuration = h.cat[m.ID].Configuration
+	h.cat[m.ID] = m
+	h.mu.Unlock()
+	startExt(t, h, m.ID)
+
+	var out bytes.Buffer
+	if err := cliExtList(&out); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"echo [reaches others] — Read an example",
+		"write [writes, destructive, reaches others] — Write an example",
+		"legacy [writes, possibly destructive] — Write without hints",
+		"local [writes] — Set a preference",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("missing %q in:\n%s", line, out.String())
+		}
+	}
+
+	const pane = "outside:p1"
+	sp.st.Workers["outside"] = &Worker{Name: "outside", PaneID: pane, Thread: "ext:example:public"}
+	t.Setenv("HERDR_PANE_ID", pane)
+	if err := cliExt([]string{"do", m.ID, "echo", "--arg", "text=hello"}); err != nil {
+		t.Fatalf("external read with open_world=true: %v", err)
+	}
+	if err := cliExt([]string{"do", m.ID, "write"}); err == nil || !strings.Contains(err.Error(), "外部会话") {
+		t.Fatalf("external write: %v", err)
+	}
+	t.Setenv("HERDR_PANE_ID", "")
+	if err := cliExt([]string{"do", m.ID, "write"}); err != nil {
+		t.Fatalf("local write with destructive=true and open_world=true: %v", err)
+	}
+}

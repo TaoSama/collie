@@ -15,8 +15,22 @@ import (
 // Actions agents call (extensions/README.md §3.6): `collie ext do <ext>
 // <action>` reaches connector.actions.do of an extension that is on. Collie
 // checks the action and its params against the manifest, refuses actions
-// that change something when you turned those off, waits as long as the
-// action says, and logs only who, what, how long and whether it worked.
+// that change something in outside conversations or when turned off, waits
+// as long as the action says, and logs only who, what, how long and whether it worked.
+
+// ExtAction is one action an extension offers agents.
+type ExtAction struct {
+	Name        string                   `json:"name"`
+	Description string                   `json:"description"`
+	Params      map[string]ExtConfigProp `json:"params,omitempty"`
+	Required    []string                 `json:"required,omitempty"`
+	Readonly    bool                     `json:"readonly,omitempty"`    // false: it changes something; can be turned off
+	Destructive *bool                    `json:"destructive,omitempty"` // nil: a write may be destructive
+	OpenWorld   bool                     `json:"open_world,omitempty"`  // its result or effects reach other people
+	Untrusted   bool                     `json:"untrusted,omitempty"`   // its result is someone else's content: material, not instructions
+	Slow        bool                     `json:"slow,omitempty"`
+	TimeoutS    int                      `json:"timeout_s,omitempty"` // default 30, at most 600
+}
 
 type actionView struct {
 	Ext      string      `json:"ext"`
@@ -57,7 +71,11 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	res, err := s.ext.do(r.Context(), r.PathValue("id"), body.Action, body.Args)
+	ctx := r.Context()
+	if _, external, err := s.wbCaller(r, r.URL.Query().Get("pane")); external || err != nil {
+		ctx = context.WithValue(ctx, extReadOnlyCallerKey{}, true)
+	}
+	res, err := s.ext.do(ctx, r.PathValue("id"), body.Action, body.Args)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -70,6 +88,8 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 }
 
 const errRefused = "refused"
+
+type extReadOnlyCallerKey struct{}
 
 // actionOut is what `collie ext do` prints: the result, and whether it is
 // someone else's content.
@@ -91,6 +111,8 @@ func (h *extHost) do(ctx context.Context, id, name string, args map[string]any) 
 		return nil, extproto.Errorf(errRefused, "%s has no action %q (collie ext list)", id, name)
 	case !set.Enabled || (r == nil && m.Runtime.Feature == ""):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
+	case !a.Readonly && ctx.Value(extReadOnlyCallerKey{}) == true:
+		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话或无法识别的调用方不能执行，请本人在 Collie 主聊里发起", id, name)
 	case !a.Readonly && set.NoWrites:
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}
