@@ -119,8 +119,10 @@ collieApp.register(function* (shared) {
       ["archive", archived ? "取消归档" : "归档", !row.key || (!!row.lifecycle?.native_at && !row.lifecycle.archived_at)],
     ];
     if ((0, shared.isArchivedHistory)(row.lifecycle)) items.push(["delete", "删除", false]);
-    ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) =>
-      `<button type="button" class="po${act === "close" || act === "delete" ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`).join("");
+    ctxPop.innerHTML = `<div class="ph">${(0, shared.esc)(row.term || row.name)}</div>` + items.map(([act, label, off]) => {
+      const danger = act === "close" || act === "delete" || (act === "archive" && !archived && archiveClosesPane(row));
+      return `<button type="button" class="po${danger ? " danger" : ""}" role="menuitem" data-ctx="${act}" ${off ? "disabled" : ""}><span class="pi">${CTX_ICONS[act]}</span><span class="pl"><span>${label}</span></span></button>`;
+    }).join("");
     // A phone or a touch screen (an unfolded phone is wider than narrow())
     // gets it in the middle, as the app's confirm; a mouse, at the pointer.
     const center = (0, shared.narrow)() || shared.touchMQ.matches;
@@ -256,9 +258,10 @@ collieApp.register(function* (shared) {
     }
   }
   const changingArchive = new Set();
+  const archiveClosesPane = (r) => r.kind === "codex" && r.src === "pane";
   async function archiveRow(r, archived) {
     if (changingArchive.has(r.key)) return;
-    const closePane = archived && r.kind === "codex" && r.src === "pane";
+    const closePane = archived && archiveClosesPane(r);
     const busy = r.status === "working" || r.status === "blocked";
     if (archived && !await ask({
       title: `归档「${r.name}」？`,

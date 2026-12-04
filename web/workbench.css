@@ -216,6 +216,7 @@ a.wb-crumb:hover { color: var(--fg); text-decoration: underline; }
 .wb-icon-f { width: 84px; }
 .wb-two input { width: 100%; }
 .field > label.wb-check, .wb-check { display: flex; align-items: center; gap: 8px; margin: 8px 0 0; font-size: var(--fs-meta); font-weight: var(--fw-normal); color: var(--fg); }
+#wb-edit .field > label.btn.danger { display: inline-flex; margin: 8px 0 0; font-weight: var(--btn-fw); cursor: pointer; }
 #wb-keep-every { margin-top: 12px; }
 #wb-keep-every label { display: block; margin-bottom: 6px; font-size: var(--fs-small); color: var(--t-secondary); }
 #wb-edit-error { flex: none; padding: 10px 20px; border-top: var(--bw) solid var(--line); background: var(--attn-soft); color: var(--fg); min-height: 0; }

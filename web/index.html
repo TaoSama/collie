@@ -684,7 +684,7 @@
       <div class="field wb-web" id="wb-hub-f">
         <label class="wb-check"><input type="checkbox" name="hub-login"> 由 hub 保管登录：经 hub 打开，在任一设备登录一次，所有设备共用</label>
         <small class="muted">网站的 cookie 存在 hub 上，Agent 拿不到。登录态存在浏览器本地、或要跳到第三方账号登录的网站用不了</small>
-        <label class="wb-check" id="wb-logout-row"><input type="checkbox" name="logout"> 清除 hub 保管的登录态（<span id="wb-cookies"></span> 个 cookie）</label>
+        <label class="btn small danger" id="wb-logout-row"><input type="checkbox" name="logout"><span>清除 hub 保管的登录态（<span id="wb-cookies"></span> 个 cookie）</span></label>
       </div>
       <div class="field wb-two">
         <div><label for="wb-title">名字</label><input id="wb-title" name="title" maxlength="40" autocomplete="off"></div>
@@ -706,7 +706,7 @@
       <div class="field wb-web">
         <label for="wb-token">只读 token <span class="muted">只存在 hub 上，Agent 看不到</span></label>
         <input id="wb-token" name="token" type="password" autocomplete="new-password">
-        <label class="wb-check" id="wb-clear-row"><input type="checkbox" name="clear-token"> 清除已保存的 token</label>
+        <label class="btn small danger" id="wb-clear-row"><input type="checkbox" name="clear-token"><span>清除已保存的 token</span></label>
       </div>
       <div class="field wb-sharing">
         <label class="wb-check"><input type="checkbox" name="sensitive"> 敏感数据：不在和外部的会话里读取</label>
