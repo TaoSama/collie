@@ -51,8 +51,9 @@ function deliveryPanel(result, linked) {
   const delivery = context.window.collieTaskDelivery.create(taskPanel, {
     api: async (path, options) => {
       requests.push({ path, body: options.body });
-      if (result instanceof Error) throw result;
-      return options.body ? linked : result;
+      const response = typeof result === "function" ? result() : result;
+      if (response instanceof Error) throw response;
+      return options.body ? linked : response;
     },
     busy() {}, esc: String, openPR() {},
     reopenPanel(state) { restoredPanel = state; taskPanel.hidden = false; },
@@ -74,6 +75,9 @@ function deliveryPanel(result, linked) {
       await contents.events.submit({ preventDefault() {}, target: { querySelector: selector =>
         ({ button, ".form-error": error, input: { value: linked.pr.url } })[selector] } });
       assert.equal(error.hidden, true);
+    },
+    retry() {
+      return contents.events.click({ target: { closest: (key) => key === "[data-delivery-retry]" } });
     },
     click(selector, index) {
       const row = { dataset: { deliveryFile: index }, focus: () => { focused = row; } };
@@ -229,4 +233,21 @@ test("live diff resets the prior image controller and escapes patch text", async
   assert.match(node("#fv-body").innerHTML, /fv-diff-add">\+&lt;script&gt;/);
   assert.match(node("#fv-body").innerHTML, /仅显示前 1 MB/);
   assert.equal(node("#fv-path").textContent, "1234567 → 7654321");
+});
+
+test("task delivery shows a retry for a failed read and reloads the same task", async () => {
+  let failed = true;
+  const panel = deliveryPanel(() => failed ? new Error("Request failed") : { status: "none" });
+  await panel.start("tasks/build.md", { filter: "work" });
+  assert.match(panel.html, /role="alert"[^>]*>无法读取交付/);
+  assert.match(panel.html, /data-delivery-retry>重试/);
+  assert.doesNotMatch(panel.html, /暂无|手动绑定/);
+  failed = false;
+  await panel.retry();
+  assert.match(panel.html, /本轮暂无可打开的成果/);
+  assert.doesNotMatch(panel.html, /data-delivery-retry/);
+  assert.deepEqual(panel.requests, Array(2).fill({
+    path: "/api/super/task/delivery?path=tasks%2Fbuild.md", body: undefined,
+  }));
+  assert.equal(panel.sheet.open, true);
 });

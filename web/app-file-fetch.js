@@ -163,15 +163,20 @@ collieApp.register(function* (shared) {
     return f;
   };
   async function findFile(path, tries = fileTries(), { preferFirst = false, ...opts } = {}) {
-    if (preferFirst) {
+    let err = null;
+    if (preferFirst && tries.length) {
       const [first, ...rest] = tries;
-      const file = await fetchFile(path, first, opts);
-      if (file) return found(file);
+      try {
+        const file = await fetchFile(path, first, opts);
+        if (file) return found(file);
+      } catch (e) {
+        if (opts.signal?.aborted) throw e;
+        err = e;
+      }
       tries = rest;
     }
     const ctl = new AbortController();
     const asks = tries.map((m) => fetchFile(path, m, { ...opts, signal: ctl.signal }).catch((err) => ({ err })));
-    let err = null;
     try {
       if (shared.IMG_FIXED.test(path)) {
         const f = await Promise.any(asks.map((a) => a.then((f) => (f && !f.err ? f : Promise.reject())))).catch(() => null);

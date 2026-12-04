@@ -362,7 +362,7 @@
         const confirmed = await review("确认交办给 Collie", title, text, "确认交办", parts);
         if (confirmed) {
           const excerpts = parts.filter(([id]) => id !== "link" && !confirmed.omit.includes(id)).map(([, , text]) => text);
-          const result = await ask(state, "handoff", { comment, notice: comment ? "" : mid, text, excerpts,
+          const result = await ask(state, "handoff", { comment, notice: comment ? "" : notice?.id || "", text, excerpts,
             source_link: parts.some(([id]) => id === "link") && !confirmed.omit.includes("link") });
           discardDraft(state, key);
           const href = result.href || "";

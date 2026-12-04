@@ -74,6 +74,10 @@
         contents.innerHTML = '<p class="task-delivery-state muted" role="status">正在读取交付…</p>';
         return;
       }
+      if (result.status === "error") {
+        contents.innerHTML = '<p class="task-delivery-state" role="alert">无法读取交付，请重试。</p><button type="button" class="btn small" data-delivery-retry>重试</button>';
+        return;
+      }
       const { pr, branch, change, artifacts = [] } = result;
       let summary = "";
       if (pr) {
@@ -123,7 +127,7 @@
 
     async function open(path, title, panelState, onClose) {
       active?.abort.abort();
-      const entry = { path, panelState, onClose, abort: new AbortController() };
+      const entry = { path, title, panelState, onClose, abort: new AbortController() };
       active = entry;
       sheet.querySelector(".sheet-note").textContent = title;
       draw();
@@ -136,7 +140,7 @@
         if (onClose && !panelState) {
           reset();
           onClose(err);
-        } else draw({ status: "unknown" });
+        } else draw({ status: "error" });
       }
     }
 
@@ -174,6 +178,10 @@
     });
 
     contents.addEventListener("click", (e) => {
+      if (active && e.target.closest("[data-delivery-retry]")) {
+        const { path, title, panelState, onClose } = active;
+        return open(path, title, panelState, onClose);
+      }
       const link = e.target.closest("[data-delivery-link]");
       if (link) {
         const form = contents.querySelector("form");
