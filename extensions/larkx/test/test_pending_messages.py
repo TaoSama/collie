@@ -10,7 +10,7 @@ import tempfile
 import threading
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "pkg" / "adapter"))
 
@@ -171,3 +171,23 @@ class PendingQueue(unittest.TestCase):
                 finish.set()
             self.assertFalse(in_flight.result(timeout=3))
         self.assertEqual(read_pending(self.data), {})
+
+    def test_logout_deletes_credentials_when_pending_db_is_read_only(self):
+        ext = self.extension()
+        self.assertTrue(ext._queue_pending({"id": "queued"}))
+        ext.pending_db.execute("PRAGMA query_only = ON")
+        ext.account, ext.link, ext.expired = "account", "up", "expired"
+        ext.starting = ext.restoring = True
+        ext.backend, ext.documents = Mock(), Mock()
+        ext.peer.call, ext.peer.notify = Mock(), Mock()
+
+        with self.assertLogs("larkx", level="ERROR"):
+            self.assertEqual(ext.logout(), {})
+
+        self.assertTrue(ext.stop.is_set())
+        self.assertEqual(ext.pending, {})
+        self.assertEqual((ext.account, ext.link, ext.expired), ("", "", ""))
+        self.assertFalse(ext.starting or ext.restoring)
+        ext.backend.logout.assert_called_once_with()
+        ext.documents.clear_web_session.assert_called_once_with()
+        ext.peer.call.assert_called_once_with("connector.secrets.delete", {"contribution": ext.contribution})

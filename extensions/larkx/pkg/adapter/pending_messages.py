@@ -90,9 +90,14 @@ class PendingMessages:
 
     def _clear_pending(self):
         with self.pending_mu:
-            with self._pending_db_locked() as db:
-                db.execute("DELETE FROM pending")
             self.pending.clear()
+            if not self.data:
+                return
+            try:
+                with self._pending_db_locked() as db:
+                    db.execute("DELETE FROM pending")
+            except (OSError, sqlite3.Error) as e:
+                log.error("clearing pending messages: %s", e)
 
     def _queue_pending(self, m, stop=None):
         mid = m.get("id") or ""
