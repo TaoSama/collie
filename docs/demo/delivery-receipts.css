@@ -13,7 +13,9 @@
 }
 .delivery-receipt button:hover { background: color-mix(in srgb, var(--info) 9%, var(--bg)); }
 .delivery-receipt button.receipt-time { color: var(--t-meta); font-variant-numeric: tabular-nums; }
-.delivery-receipt [data-receipt-action="delete"], .delivery-receipt [data-receipt-action="cancel"] { color: var(--t-secondary); }
+.delivery-receipt [data-receipt-action="cancel"] { color: var(--t-secondary); }
+.delivery-receipt [data-receipt-action="delete"] { color: var(--danger); }
+.delivery-receipt [data-receipt-action="delete"]:hover { background: color-mix(in srgb, var(--danger) 8%, var(--bg)); }
 .receipt-reason::before { content: "："; margin-left: -5px; }
 .receipt-reason { overflow-wrap: anywhere; min-width: 0; }
 .delivery-receipt.run .receipt-label {

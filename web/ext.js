@@ -118,7 +118,7 @@
       <span class="inbox-ava sq">${ico("user")}${pic}${logo(v.manifest.id)}</span>
       <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden data-ext-avatar-input>
       <button type="button" class="btn small" data-ext-avatar-pick>${v.avatar_url ? "更换" : "上传"}</button>
-      ${v.avatar_url ? `<button type="button" class="btn small ghost" data-ext-avatar-clear>恢复默认</button>` : ""}
+      ${v.avatar_url ? `<button type="button" class="btn small ghost danger" data-ext-avatar-clear>恢复默认</button>` : ""}
     </div><small>显示在 Collie 的微信会话中。</small></div>`;
   }
   function signupAvatarField(link, { preview, scanning }) {
