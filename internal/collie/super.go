@@ -53,6 +53,9 @@ type Super struct {
 	routerFailTold   bool      // the human heard about this run of failures
 	dreamFailAt      time.Time // the last dream that failed; the next waits a while
 	routerUsage      ctxUsage
+
+	closingRetiredRouters map[string]*retiredRouter
+
 	// The model and effort the running router was launched with (unknown after a hub restart).
 	routerRun      *[2]string
 	routerLaunched *routerLaunch        // where and how the running router was started

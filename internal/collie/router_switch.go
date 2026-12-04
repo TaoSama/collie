@@ -109,6 +109,9 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	case sp.routerBusySendingLocked() || sp.routerSwitch != nil || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
 		return
+	case sp.closingRetiredRouters[target.Machine] != nil:
+		fail(http.StatusConflict, "Collie 正在清理目标电脑上的原会话，请稍后再试")
+		return
 	case !sp.routerSwitchSourceLocked(target):
 		fail(http.StatusConflict, "启动设置已变更，请重试")
 		return

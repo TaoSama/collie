@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"log"
+	"maps"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -96,6 +97,8 @@ func (sp *Super) tick(parent context.Context) {
 	// it isn't gone, and its brief must not go to the Router instead. Only
 	// the workers already up before the list can be missing from it.
 	sp.mu.Lock()
+	// Retirements recorded after this snapshot need their own agent list.
+	retired := maps.Clone(sp.st.retiredRouters)
 	settled := map[string]*Worker{}
 	for name, w := range sp.st.Workers {
 		if w.Status != "starting" {
@@ -123,7 +126,7 @@ func (sp *Super) tick(parent context.Context) {
 	}
 	sp.push.watch(list)
 	sp.finishLaunchCleanup(ctx, answered)
-	sp.closeRetiredRouters(ctx, list, answered)
+	sp.closeRetiredRouters(ctx, retired, list, answered)
 	live := sp.byName(list)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)

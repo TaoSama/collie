@@ -26,7 +26,8 @@ func (sp *Super) ensureRouter(ctx context.Context) {
 }
 
 func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
-	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second {
+	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || time.Since(sp.routerLaunchAt) < 45*time.Second ||
+		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		return
 	}
 	sp.routerLaunching, sp.routerLaunchAt = true, time.Now()
@@ -141,7 +142,8 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 
 func (sp *Super) RestartRouter(ctx context.Context) error {
 	sp.mu.Lock()
-	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil {
+	if sp.routerSwitch != nil || sp.routerRestarting || sp.routerLaunching || sp.routerBusySendingLocked() || sp.dream != nil ||
+		sp.closingRetiredRouters[sp.routerMachineLocked()] != nil {
 		sp.mu.Unlock()
 		return errors.New("Collie 正在交接或重启，请稍后再试")
 	}

@@ -220,7 +220,7 @@ type State struct {
 	Policies   []Policy  `json:"policies"`
 	Settings   Settings  `json:"settings"`
 
-	retiredRouters map[string]retiredRouter
+	retiredRouters map[string]*retiredRouter
 }
 
 func defaultState() *State {
