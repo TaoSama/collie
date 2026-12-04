@@ -71,8 +71,8 @@ func (s *Server) extDo(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &body) {
 		return
 	}
-	_, external, callerErr := s.wbCaller(r, r.URL.Query().Get("pane"))
-	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external || callerErr != nil)
+	_, external := s.paneCaller(r, r.URL.Query().Get("pane"))
+	res, err := s.ext.doAs(r.Context(), r.PathValue("id"), body.Action, body.Args, external)
 	if err != nil {
 		code := 502
 		if e, ok := err.(*extproto.Error); ok && (e.Code == extproto.ErrInvalidParams || e.Code == errRefused) {
@@ -107,7 +107,7 @@ func (h *extHost) doAs(ctx context.Context, id, name string, args map[string]any
 	case !set.Enabled || (r == nil && m.Runtime.Feature == ""):
 		return nil, extproto.Errorf(errRefused, "%s is off: turn it on in 自动化 → 接入", id)
 	case !a.Readonly && readOnlyCaller:
-		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话或无法识别的调用方不能执行，请本人在 Collie 主聊里发起", id, name)
+		return nil, extproto.Errorf(errRefused, "%s.%s 会改动东西，外部会话不能执行，请本人在 Collie 主聊里发起", id, name)
 	case !a.Readonly && set.NoWrites:
 		return nil, extproto.Errorf(errRefused, "%s's actions that change something are turned off in 接入", id)
 	}

@@ -115,7 +115,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
-		{name: "unknown pane", pane: "unknown:p1", wantError: "无法识别"},
+		{name: "unknown pane", pane: "unknown:p1"},
 		{name: "writes turned off", pane: router, thread: mainThread, noWrites: true, wantError: "turned off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

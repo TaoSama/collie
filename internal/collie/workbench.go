@@ -423,13 +423,18 @@ func (wb *workbench) token(id string) (string, error) {
 
 // ---------------------------------------------------------------- access
 
-// wbCaller says who runs `collie wb` from a herdr pane: Collie itself or a
-// worker it started, and whether that agent is serving an outside
-// conversation. Any other agent is refused. pane "" is the human (or a
-// script) holding the token.
 func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bool, err error) {
+	who, external = s.paneCaller(r, pane)
+	if who == "" {
+		return "", false, errors.New("只有 Collie 和它派出的 worker 能读工作台")
+	}
+	return who, external, nil
+}
+
+// paneCaller identifies the human, Router, or a managed worker and its conversation.
+func (s *Server) paneCaller(r *http.Request, pane string) (who string, external bool) {
 	if pane == "" {
-		return wbHuman, false, nil
+		return wbHuman, false
 	}
 	if _, d := s.identity(r); d != nil && d.Kind == "machine" {
 		pane = join(pane, d.ID)
@@ -439,25 +444,16 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 		if a, ok := live[routerName]; ok && a.Pane == pane {
 			sp.mu.Lock()
 			defer sp.mu.Unlock()
-			return routerName, sp.routerOnExternalLocked(), nil
+			return routerName, sp.routerOnExternalLocked()
 		}
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	name := sp.workerByPaneLocked(pane)
 	if name == "" {
-		return "", false, errors.New("只有 Collie 和它派出的 worker 能读工作台")
+		return "", false
 	}
-	w := sp.st.Workers[name]
-	if strings.HasPrefix(w.Thread, extThreadPrefix) || w.LarkRequestTrigger != "" {
-		return name, true, nil
-	}
-	for id, th := range sp.st.Threads {
-		if strings.HasPrefix(id, extThreadPrefix) && slices.Contains(th.Subscribers, name) {
-			return name, true, nil
-		}
-	}
-	return name, false, nil
+	return name, sp.workerOnExternalLocked(sp.st.Workers[name])
 }
 
 // routerOnExternalLocked checks only events delivered to the Router's active turn.
@@ -471,7 +467,13 @@ func (sp *Super) routerOnExternalLocked() bool {
 			log.Printf("check Router turn trigger %s: %v", id, err)
 			return true
 		}
-		if t != nil && (strings.HasPrefix(t.Thread, extThreadPrefix) || t.LarkRequestTrigger != "") {
+		if t == nil {
+			continue
+		}
+		if t.LarkRequestTrigger != "" && !sp.ownerLarkRequestLocked(sp.callerTriggerLocked(t.LarkRequestTrigger)) {
+			return true
+		}
+		if strings.HasPrefix(t.Thread, extThreadPrefix) && !sp.ownerLarkRequestLocked(t) {
 			return true
 		}
 	}
