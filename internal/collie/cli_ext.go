@@ -39,7 +39,7 @@ func cliExt(args []string) error {
 }
 
 func cliExtList() error {
-	b, err := cliCall("GET", "/api/ext-actions", nil)
+	b, err := cliCall("GET", "/api/super/ext-actions", nil)
 	if err != nil {
 		return err
 	}
@@ -116,7 +116,7 @@ func cliExtDo(args []string) error {
 		}
 		params[k] = v // a string: the hub turns it into the param's type
 	}
-	b, err := cliCall("POST", "/api/ext/"+url.PathEscape(pos[0])+"/do", map[string]any{"action": pos[1], "args": params})
+	b, err := cliCall("POST", "/api/super/ext/"+url.PathEscape(pos[0])+"/do", map[string]any{"action": pos[1], "args": params})
 	if err != nil {
 		return err
 	}

@@ -12,6 +12,11 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
+const (
+	extActionsLegacy = "GET /api/ext-actions"
+	extDoLegacy      = "POST /api/ext/{id}/do"
+)
+
 // Extension and inbox API routes and extension settings handlers.
 
 func (s *Server) extRoutes(mux *http.ServeMux) {
@@ -44,7 +49,8 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("GET /api/ext/{id}/avatar", s.extAvatar)
 	api("POST /api/ext/{id}/avatar", s.extSetAvatar)
 	api("DELETE /api/ext/{id}/avatar", s.extClearAvatar)
-	api("GET /api/ext-actions", s.extActions)
+	api(extActionsLegacy, s.extActions)
+	api("GET /api/super/ext-actions", s.extActions)
 	api("GET /api/ext-markets", s.extMarkets)
 	api("POST /api/ext-markets", s.extAddMarket)
 	api("POST /api/ext-markets/remove", s.extRemoveMarket)
@@ -53,7 +59,8 @@ func (s *Server) extRoutes(mux *http.ServeMux) {
 	api("POST /api/ext/{id}/uninstall", s.extUninstall)
 	// Under /api/super/ so a node's own device token may fetch packages.
 	api("GET /api/super/ext-pkg/{id}/{version}/{path...}", s.extPackageFile)
-	api("POST /api/ext/{id}/do", s.extDo)
+	api(extDoLegacy, s.extDo)
+	api("POST /api/super/ext/{id}/do", s.extDo)
 	api("GET /api/inbox", s.inboxList)
 	api("POST /api/inbox/channel/{ext}/{op}", s.inboxItemChannel)
 	api("GET /api/inbox/search", s.inboxSearch)
