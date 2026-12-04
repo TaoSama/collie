@@ -342,7 +342,7 @@ func (h *extHost) saveConvBrief(c InboxConv, t *Trigger) (string, error) {
 	if isLarkExtension(c.Ext) {
 		return brief, nil // each delivery supplies the current authorization and request
 	}
-	prefix := brief + "\n\n请求：\n"
+	prefix := brief + convRequestSep
 	sp := h.sp
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

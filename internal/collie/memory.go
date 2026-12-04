@@ -118,24 +118,9 @@ func (sp *Super) legacyMemory() bool {
 	return isFile(filepath.Join(sp.routerDir(), "memory.md"))
 }
 
-const migrateNote = "memory.md (and memory-archive.md, if present) are the old single-file memory. Move their contents into memory/ as laid out in ROUTER.md (instructions, notes with an index, one file per open task, finished work to tasks/done/), then delete those two files."
-
 // sessionStart is the preamble of a fresh session's first prompt.
 func (sp *Super) sessionStart() string {
-	var b strings.Builder
-	b.WriteString("[collie] Session start. If this session already has the generated Collie Router instructions from CLAUDE.md, AGENTS.md or GEMINI.md in context, use them. Otherwise read ROUTER.md now. Then read memory/instructions.md, memory/notes/index.md, memory/messages.md")
-	if t := sp.openTasks(); len(t) > 0 {
-		fmt.Fprintf(&b, " and the open tasks in memory/tasks/ (%s)", strings.Join(t, ", "))
-	} else {
-		b.WriteString(" (memory/tasks/ is empty: no open work)")
-	}
-	b.WriteString(". Then handle the events below.\n")
-	if sp.legacyMemory() {
-		b.WriteString("Also read memory.md. " + migrateNote + " Do that once these events are handled.\n")
-	} else if n := sp.upFrontSize(); n > upFrontBudget*2 {
-		fmt.Fprintf(&b, "The up-front files (instructions, notes/index.md, open tasks) are %d KB, a lot for every session: once these events are handled, bring them to ~%d KB (detail into notes/, finished work into tasks/done/).\n", n/1024, upFrontBudget/1024)
-	}
-	return b.String()
+	return sessionStartText(sp.openTasks(), sp.legacyMemory(), sp.upFrontSize())
 }
 
 // memFiles lists the memory directory for the web UI (relative paths).

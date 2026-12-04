@@ -353,22 +353,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	return w, started, nil
 }
 
-const workerBriefFooter = "\n\nHow this works:\n"
-
-func workerBriefHeader(name, thread string) string {
-	return fmt.Sprintf("You are worker %q, managed by Collie (thread %s). Your task:", name, thread)
-}
-
-func workerBrief(bin string, w *Worker) string {
-	return workerBriefHeader(w.Name, w.Thread) + "\n\n" + strings.TrimSpace(w.Task) + workerBriefFooter + fmt.Sprintf(`Report to Collie on stdin with a single-quoted heredoc:
-%s report <<'EOF'
-Your report
-EOF
-- Report verified milestones with evidence, the next step and its expected checkpoint. If a run records its own progress, leave it running for inspection.
-- At completion, report the outcome, acceptance evidence and where to find the details. For a specific event, pass --re ID. Follow-ups arrive as [collie] events.
-- Report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>" when only the human can unblock you or repeated attempts fail.`, shellQuote(bin))
-}
-
 func (sp *Super) Report(ctx context.Context, name, text string) error {
 	return sp.report(ctx, name, text, "")
 }

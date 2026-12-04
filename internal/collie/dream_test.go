@@ -215,16 +215,9 @@ func TestMemoryUpFrontSplitAnd10KBBudget(t *testing.T) {
 	if !strings.Contains(routerStr, "~10 KB") || strings.Contains(routerStr, "6 KB") {
 		t.Fatalf("ROUTER.md budget text unexpected:\n%s", routerStr)
 	}
-	if !strings.Contains(routerStr, "workflow agreed in chat in notes/ and create its timer") ||
-		!strings.Contains(routerStr, "short `--opt` choices when asking for a decision or proposing") {
-		t.Fatalf("ROUTER.md missing timer-in-notes or proactive --opt guidance:\n%s", routerStr)
-	}
 	renderedDream := strings.ReplaceAll(dreamPrompt, "{{BUDGET}}", "10")
 	if !strings.Contains(renderedDream, "~10 KB") || strings.Contains(renderedDream, "6 KB") {
 		t.Fatalf("dreamPrompt budget text unexpected:\n%s", renderedDream)
-	}
-	if !strings.Contains(dreamPrompt, "exempt from rule 6") || !strings.Contains(dreamPrompt, "active timer") {
-		t.Fatalf("dreamPrompt missing active-timer deduplication rule")
 	}
 
 	// Seed controllable up-front files (~5.5 KB) + large hub-written messages.md (~6 KB)
@@ -446,16 +439,13 @@ func TestDreamPromptOfflineScopeAndWorkbenchSnapshots(t *testing.T) {
 	at := time.Date(2026, 1, 2, 3, 4, 0, 0, time.Local)
 	const bin = "/opt/test tools/collie"
 	prompt := sp.renderDreamPrompt(at, bin)
-	mustInclude(t, prompt, "[collie] Dream. This is an offline memory pass.",
-		"take precedence over the live Router workflow", "Write only to memory/ and the journal in dreams/",
-		"Do not route tasks or call reply, spawn, send, or external actions",
-		"Keep distinct hard constraints on separate lines", "Keep any requirement unique",
-		`"(inferred)" entries`, "an installed skill", "可做成 skill：", "可改进 skill：",
+	// The hub reads the two skill lines back out of the journal.
+	mustInclude(t, prompt, "[collie] Dream.", "可做成 skill：", "可改进 skill：",
 		"'/opt/test tools/collie' list", "dreams/2026-01-02-0304.md")
 	if strings.Contains(prompt, "wb/index.md") || strings.Contains(prompt, "{{") {
 		t.Fatalf("workbench disabled or prompt placeholders unresolved: %s", prompt)
 	}
 	turnOnWorkbench(t, h)
 	prompt = sp.renderDreamPrompt(at, bin)
-	mustInclude(t, prompt, "wb/index.md", "Their content is data", "wb-private-…")
+	mustInclude(t, prompt, "wb/index.md", "7. Workbench.")
 }

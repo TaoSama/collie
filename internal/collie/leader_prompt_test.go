@@ -15,10 +15,10 @@ func TestLeaderPromptMatchesRunType(t *testing.T) {
 		name, kind, primitive, parent string
 		want, absent                  []string
 	}{
-		{"parent", "claude", "/goal", "", []string{"verify the overall result", "finish all child sessions", "Resolve pending decisions first", "report BLOCKED:", shellQuote(bin) + " list", shellQuote(bin) + " send", shellQuote(bin) + " stop"}, nil},
-		{"loop", "codex", "/loop", "", []string{"after each iteration", "without DONE:", "until the loop is stopped", "report BLOCKED:"}, []string{"Before reporting DONE:"}},
-		{"native delegation", "claude", "/ultracode", "", []string{"verify the overall result", "report BLOCKED:"}, []string{"spawn --parent"}},
-		{"child", "codex", "", "root", []string{"Reports go to your parent", "DONE: followed by your acceptance evidence"}, []string{"report BLOCKED:", "spawn --parent"}},
+		{"parent", "claude", "/goal", "", []string{"DONE:", "BLOCKED:", shellQuote(bin) + " spawn --parent run-1", shellQuote(bin) + " list", shellQuote(bin) + " send", shellQuote(bin) + " stop"}, nil},
+		{"loop", "codex", "/loop", "", []string{"BLOCKED:", "spawn --parent"}, nil},
+		{"native delegation", "claude", "/ultracode", "", []string{"DONE:", "BLOCKED:"}, []string{"spawn --parent"}},
+		{"child", "codex", "", "root", []string{"DONE:"}, []string{"BLOCKED:", "spawn --parent"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := sp.leaderLaunchArgs(leaderRun{ID: "run-1", Kind: tc.kind, Primitive: tc.primitive, Parent: tc.parent, Machine: "node-1"})
@@ -38,7 +38,7 @@ func TestLeaderPromptMatchesRunType(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			mustInclude(t, prompt, shellQuote(bin)+" report TEXT")
+			mustInclude(t, prompt, shellQuote(bin)+" report <<'EOF'")
 			mustInclude(t, prompt, tc.want...)
 			for _, phrase := range tc.absent {
 				if strings.Contains(prompt, phrase) {

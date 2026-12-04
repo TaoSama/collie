@@ -254,7 +254,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	if strings.TrimSpace(reID) != "" && re == nil {
 		warn = "--re " + reID + " is not an event or message I know; the reply went out without it"
 	}
-	if n := replyLen(text); limit > 0 && n > limit {
+	if n := replyLen(text); limit > 0 && n > limit && len(opts) == 0 && len(files) == 0 {
 		warn = fmt.Sprintf("reply is %d characters; chat replies are usually ≤%d. Fine if the human asked for detail or the result needs a list; otherwise keep the next one shorter", n, limit)
 	}
 	return e, warn

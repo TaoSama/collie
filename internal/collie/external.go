@@ -808,7 +808,7 @@ func lastActive(e *External) time.Time {
 // message (a worker's brief, or the event batches Collie delivers).
 func collieSession(title string) bool {
 	t := strings.TrimSpace(title)
-	return strings.HasPrefix(t, "[collie]") || strings.HasPrefix(t, "You are worker ")
+	return strings.HasPrefix(t, "[collie]") || strings.HasPrefix(t, workerBriefStart)
 }
 
 // revealExternal brings the session up in the app it runs in, on this

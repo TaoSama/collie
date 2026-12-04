@@ -1,0 +1,14 @@
+<!-- prompt -->
+[collie] Handover. {{WHY}} in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
+- instructions.md: every standing instruction or preference the human gave; merge duplicates.
+- tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
+- notes/: what you learned that will matter later; keep notes/index.md in step.
+Leave private Workbench questions, source data, and answers out of all memory files.
+Keep the up-front files (instructions, notes/index.md, open tasks) under ~{{BUDGET}} KB together.{{MIGRATE}}
+This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.
+<!-- context-full -->
+Your context window is {{PCT}}% full, so Collie will restart you
+<!-- settings-changed -->
+The human changed the agent launch settings. Collie will start a new session
+<!-- restart-requested -->
+The human requested a fresh session. Collie will restart you

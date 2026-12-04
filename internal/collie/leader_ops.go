@@ -30,21 +30,7 @@ func (sp *Super) leaderLaunchArgs(run leaderRun) []string {
 	}
 	bin := sp.machineBin(m)
 	cmd := shellQuote(bin)
-	brief := fmt.Sprintf("This is a Collie-managed task. Use %s report TEXT to report progress.", cmd)
-	switch {
-	case run.Parent != "":
-		brief += " Reports go to your parent. Report only for your own work. When your assigned work is complete, report DONE: followed by your acceptance evidence for the parent to verify."
-	case run.Primitive == "/loop":
-		brief += " Report the result and next checkpoint after each iteration. Use ordinary progress text for iterations, without DONE:. The workflow stays active until the loop is stopped."
-	default:
-		brief += " Before reporting DONE: with acceptance evidence, verify the overall result and close or finish all child sessions. Resolve pending decisions first. Child reports are input to your acceptance check."
-	}
-	if run.Parent == "" {
-		brief += " For decisions that need the human, report BLOCKED: followed by the action, its impact, and the reason, then wait for a decision."
-		if run.Primitive != "/ultracode" {
-			brief += fmt.Sprintf(" Delegate only when useful with %s spawn --parent %s --machine COMPUTER --name NAME TASK. Use %s list, %s send and %s stop to manage your children.", cmd, run.ID, cmd, cmd, cmd)
-		}
-	}
+	brief := leaderBrief(cmd, run.ID, run.Parent != "", run.Primitive == "/loop", run.Primitive != "/ultracode")
 	switch run.Kind {
 	case "claude":
 		return append(args, "--append-system-prompt", brief, "--allowedTools", strings.Join(collieAllow(bin), ","))
