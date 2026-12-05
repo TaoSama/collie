@@ -1,10 +1,15 @@
 package collie
 
 import (
+	"context"
+	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
 )
@@ -41,6 +46,9 @@ func TestInboxItemsChannelRequiresInstalledExtension(t *testing.T) {
 	h.mu.Unlock()
 	if got := call("github", "comment"); got != http.StatusForbidden {
 		t.Fatalf("writes disabled: got %d", got)
+	}
+	if got := call("github", "read"); got != http.StatusNotFound {
+		t.Fatalf("old extension accepted read: got %d", got)
 	}
 	if got := call("github", "initialize"); got != http.StatusNotFound {
 		t.Fatalf("unexpected operation reached extension: got %d", got)
@@ -85,5 +93,105 @@ func TestGitHubInboxPatchPreservesExtensionSettings(t *testing.T) {
 	}
 	if config["assign"] != true {
 		t.Fatal("configuration patch mutated the previous settings")
+	}
+}
+
+func TestInboxItemsReadAndReadBack(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest("github", "archive")
+	m.Contributes.Connector.Capabilities = []string{capInboxItems, extproto.CapInboxItemsRead}
+	m.Configuration.Properties["read_back"] = ExtConfigProp{Type: "boolean", Default: false, ReadBack: true}
+	client, adapter := net.Pipe()
+	t.Cleanup(func() {
+		if err := client.Close(); err != nil {
+			t.Error(err)
+		}
+		if err := adapter.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	r := &extRun{h: h, man: m, proc: extProcState{State: extRunning}}
+	r.peer = extproto.NewPeer(client, client, "hub", nil, nil)
+	h.mu.Lock()
+	h.cat[m.ID], h.runs[m.ID] = m, r
+	h.mu.Unlock()
+
+	var read atomic.Bool
+	writes := make(chan extproto.InboxItemsRead, 1)
+	remote := extproto.NewPeer(adapter, adapter, "ext", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		switch method {
+		case extproto.MInboxItems:
+			return map[string]bool{"unread": !read.Load()}, nil
+		case extproto.MInboxItemsRead:
+			var body extproto.InboxItemsRead
+			if err := json.Unmarshal(raw, &body); err != nil {
+				return nil, err
+			}
+			if body.Items[0].NoticeAt != nil {
+				t.Error("browser-supplied notification time reached extension")
+			}
+			read.Store(true)
+			at := time.Now()
+			body.Items[0].NoticeAt = &at
+			return extproto.InboxItemsReadResult{Read: 1, ReadBack: body.Items}, nil
+		case extproto.MReadMark:
+			var body extproto.InboxItemsRead
+			if err := json.Unmarshal(raw, &body); err != nil {
+				return nil, err
+			}
+			writes <- body
+			return extproto.ReadMarked{Marked: []string{"item"}}, nil
+		default:
+			t.Errorf("unexpected request %q", method)
+			return nil, nil
+		}
+	}, nil)
+	go r.peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+
+	for _, tt := range []struct {
+		name     string
+		on       bool
+		noWrites bool
+	}{
+		{name: "default off"},
+		{name: "writes disabled", on: true, noWrites: true},
+		{name: "on", on: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			read.Store(false)
+			h.mu.Lock()
+			set := ExtSetting{ID: m.ID, Enabled: true, NoWrites: tt.noWrites}
+			if tt.on {
+				set.Config = map[string]any{"read_back": true}
+			}
+			h.sets[m.ID] = set
+			h.mu.Unlock()
+			wantBack := tt.on && !tt.noWrites
+			if got := h.inboxItemChannels(t.Context())[m.ID]; !got.CanRead || got.ReadBack != wantBack {
+				t.Fatalf("channel options: %+v", got)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{"login":"owner","items":[{"id":"item","version":"v1","notice_at":"2026-01-01T00:00:00Z"}]}`))
+			req.SetPathValue("ext", m.ID)
+			req.SetPathValue("op", "read")
+			rec := httptest.NewRecorder()
+			sp.s.inboxItemChannel(rec, req)
+			if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "notice_at") {
+				t.Fatalf("read response: %d %s", rec.Code, rec.Body.String())
+			}
+			if got := h.inboxItemChannels(t.Context())[m.ID]; !strings.Contains(string(got.View), `"unread":false`) {
+				t.Fatalf("second client did not see read state: %s", got.View)
+			}
+			select {
+			case got := <-writes:
+				if !wantBack || got.Login != "owner" || got.Items[0].Version != "v1" || got.Items[0].NoticeAt == nil {
+					t.Fatalf("unexpected read back: %+v", got)
+				}
+			case <-time.After(50 * time.Millisecond):
+				if wantBack {
+					t.Fatal("read-back missing")
+				}
+			}
+		})
 	}
 }

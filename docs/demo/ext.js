@@ -574,7 +574,7 @@
   const inboxIntro = (r) => `打开的扩展收到的会话都在这里。你本人发的、以触发词 <b>${esc(r?.trigger || "/ai")}</b> 开头的消息，在任何会话都会交给 Collie 或专属 agent，回复带尾标发回原会话；会话开关只管别人的消息。<br>交给专属 agent 时，/ai 后可加 alias 指定 agent，如 /ai agyn …；不写用默认`;
   const inboxHelp = (r) => `<div class="inbox-help-bar"><p>${inboxIntro(r)}</p><button type="button" class="icon-btn" data-inbox-help aria-label="收起说明">${ico("x")}</button></div>`;
 
-  const inboxReadAllHTML = (unreadHere) => `<button type="button" class="btn small ghost inbox-read-all" data-inbox-read-all aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的会话都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
+  const inboxReadAllHTML = (unreadHere, items = false) => `<button type="button" class="btn small ghost inbox-read-all" ${items ? 'data-gh="read-all"' : "data-inbox-read-all"} aria-label="全部已读" ${unreadHere ? "" : "disabled"} title="把这个列表里的${items ? "事项" : "会话"}都标为已读">${ico("check-check")}<span>全部已读</span></button>`;
   const inboxSearchHTML = (query, count) => `<div class="inbox-search">
         ${ico("search")}
         <input type="search" value="${esc(query)}" placeholder="搜索会话或消息…" aria-label="搜索会话" title="搜索会话名称、预览和 Collie 保留的消息正文" data-inbox-search autocomplete="off" spellcheck="false">

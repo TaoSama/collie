@@ -222,6 +222,13 @@ collieApp.register(function* (shared) {
     api:shared.api, esc:shared.esc, shortTime: collieExt.shortTime, toast:shared.toast, busy:shared.busy, ask:shared.ask, active: showGitHubInbox,
     redraw: () => { if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox); },
     refresh: async () => { await (0, shared.loadAuto)(); },
+    refreshRead: async () => {
+      if (shared.autoInflight.inbox) {
+        try { await shared.autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
+      }
+      const updated = await (0, shared.fetchAuto)("inbox");
+      if (showGitHubInbox()) (0, shared.drawAuto)(updated);
+    },
     leaveLink: shared.leaveInboxLink,
     useDraft: shared.markInboxReminderUsed,
   });

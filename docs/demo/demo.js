@@ -704,7 +704,12 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const ghManifest = { manifest_version: 1, id: "github", name: "GitHub", version: "0.1.0",
     icon_url: "ext-icons/github.svg", runtime: { command: "bin/github" },
     description: "在收件箱查看 GitHub 的 Review 请求、指派、CI 失败和其他动态。",
-    contributes: { connector: { id: "github", capabilities: ["status", "inbox_items"] } },
+    contributes: { connector: { id: "github", capabilities: ["status", "inbox_items", "inbox_items_read"] } },
+    configuration: { properties: {
+      read_back: { type: "boolean", title: "在 Collie 里读过的同步为 GitHub 已读",
+        description: "只同步有 GitHub 通知的事项。Hub 上的 gh 需要 notifications 权限。「已处理」只在 Collie 保留 30 天。",
+        default: false, "x-read-back": true },
+    } },
     market: { repo: "TaoSama/collie-extensions" } };
   const ghExt = { manifest: ghManifest, setting: { id: "github", enabled: true, machine: "" },
     proc: { state: "running" }, status: { state: "ok", account: "you" } };
@@ -719,7 +724,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
     id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
     url: `https://github.com/${repo}/${type === "PullRequest" ? "pull" : "issues"}/${number}`,
-    at: ago(mins), version: ago(mins), needs_me: ["review", "ci", "assign", "mention", "new_issue"].includes(kind), unread: mins < 70,
+    at: ago(mins), version: ago(mins), can_read_back: !["ci", "new_issue"].includes(kind), needs_me: ["review", "ci", "assign", "mention", "new_issue"].includes(kind), unread: mins < 70,
   });
   const ghItems = [
     ghItem("example/shop-api", 412, "orders: 用游标分页替换 offset", "alice", "review", "alice 请你 review · 你是 internal/orders 的 CODEOWNER", 30),
@@ -1103,7 +1108,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         for (const c of inboxConvs) if (c.ext === "wechat") c.name = name;
       }
       if (v?.manifest.id === "larkx" && body.config) Object.assign(v.setting.config, body.config);
-      if (v?.manifest.id === "github" && body.config) Object.assign(gh.settings, body.config);
+      if (v?.manifest.id === "github" && body.config) {
+        Object.assign(gh.settings, body.config);
+        v.setting.config = { ...v.setting.config, ...body.config };
+      }
       return json({ setting: v?.setting, view: v });
     }
     if (/^\/api\/ext\/[^/]+\/login$/.test(p)) return json({ step: { done: true } });
@@ -1122,10 +1130,20 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
         }));
       const convs = inboxConvs.map(demoConv).sort((a, b) => b.last_at.localeCompare(a.last_at) || a.id.localeCompare(b.id));
       return json({ convs, trigger: extData.trigger || "/ai", read_back: {}, doc_read_back: docReadBack(), channel_sync: channelSync,
-        channels: { github: { label: "GitHub", on: ghExt.setting.enabled, view: ghExt.setting.enabled ? ghView() : undefined } } });
+        channels: { github: { label: "GitHub", on: ghExt.setting.enabled, can_read: true, read_back: !!ghExt.setting.config?.read_back, view: ghExt.setting.enabled ? ghView() : undefined } } });
     }
     if (p.startsWith("/api/inbox/channel/github/")) {
       if (p.endsWith("/sync")) { gh.at = ago(0); return json(ghView()); }
+      if (p.endsWith("/read") && body.login === gh.login) {
+        const stale = [];
+        let read = 0;
+        for (const { id, version } of body.items) {
+          const item = ghItems.find((i) => i.id === id && !i.done_at && i.version === version);
+          if (!item) stale.push(id);
+          else if (item.unread) { item.unread = false; read++; }
+        }
+        return json({ read, stale });
+      }
       const it = ghItems.find((item) => item.id === body.id && body.login === gh.login);
       if (!it) return json({ error: "找不到这条 GitHub 事项" }, 404);
       if (p.endsWith("/detail")) return json(ghDetail(it));

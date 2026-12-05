@@ -29,14 +29,15 @@
     return `请看一下 ${target}，把处理建议发给我。`;
   };
 
-  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, ask, leaveLink, useDraft }) {
+  function bind(root, { api, esc, shortTime, toast, busy, active, redraw, refresh, refreshRead, ask, leaveLink, useDraft }) {
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
     let detailVersion = 0;
     const markdown = window.collieMarkdown.createRenderer({ externalContent: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
-    let linked = null;
+    let linked = null, preview = false, readOnLoad = "";
+    const reads = collieGitHubRead.bind(root, { data: () => data, api, ask, toast, busy, redraw, refresh: refreshRead });
 
     function openLink(target) {
       linked = { target, selected: false, missing: false, edited: false, draft: null, prefilled: "" };
@@ -82,7 +83,11 @@
       linked.draft = null;
     }
     const current = () => (data.items || []).find((it) => it.id === cur);
-    const circle = (it) => `<span class="inbox-ava gh-ava">${it.kind === "ci" ? ico("play") : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user")}${collieExt.logo("github")}</span>`;
+    const circle = (it) => {
+      const icon = it.kind === "ci" ? "play" : it.type === "PullRequest" ? "git-pull-request" : it.type === "Issue" ? "circle-dot" : "";
+      const avatar = icon ? ico(icon) : it.actor ? `<b>${esc(it.actor[0].toUpperCase())}</b>` : ico("user");
+      return `<span class="inbox-ava gh-ava">${avatar}${collieExt.logo("github")}</span>`;
+    };
     const kind = (it) => {
       const [label, tone] = Object.hasOwn(KIND, it.kind) ? KIND[it.kind] : KIND.comment;
       return `<span class="gh-kind ${tone}">${label}</span>`;
@@ -93,16 +98,20 @@
     const matches = () => rowsForRepo().filter((it) => section(it) === sec &&
       `${it.title} ${ref(it)} ${it.actor}`.toLowerCase().includes(query.trim().toLowerCase()));
 
+    const unreadHere = () => reads.visible(matches());
+
     function rowsHTML() {
       const rows = matches();
       const [, , icon, empty, hint] = FILTERS.find(([id]) => id === sec);
       if (!rows.length) return `<li class="empty-row with-ico">${ico(icon)}<div><b>${query.trim() ? "没有匹配的 GitHub 事项" : empty}</b>${query.trim() ? "" : `<br><span class="muted">${hint}</span>`}</div></li>`;
+      const unreadIDs = new Set(unreadHere().map((it) => it.id));
       return rows.map((it) => {
-        const unread = it.unread && !it.done_at && seen.get(it.id) !== it.version;
+        const unread = unreadIDs.has(it.id) && (data.canRead || seen.get(it.id) !== it.version);
+        const canAct = data.canRead && unread;
         const when = it.done_at || it.at;
-        return `<li class="inbox-item"><button type="button" class="row inbox-row gh-row${unread ? " unread" : ""}${it.id === cur ? " sel" : ""}" data-gh-item="${esc(it.id)}">${circle(it)}
-          <span class="inbox-main"><span class="inbox-l1"><span class="inbox-name">${esc(it.title)}</span><time class="inbox-time" datetime="${esc(when)}">${esc(shortTime(when))}</time></span>
-          <span class="inbox-l2">${kind(it)}<span class="inbox-prev">${esc(ref(it).split("/")[1])}${it.actor ? ` · ${esc(it.actor)}` : ""}</span></span></span></button></li>`;
+        return `<li class="inbox-item">${canAct ? reads.swipe : ""}<div class="row inbox-row gh-row${unread ? " unread" : ""}${it.id === cur ? " sel" : ""}" data-gh-item="${esc(it.id)}">${circle(it)}
+          <span class="inbox-main"><span class="inbox-l1"><button type="button" class="inbox-name inbox-open">${esc(it.title)}</button><time class="inbox-time" datetime="${esc(when)}">${esc(shortTime(when))}</time>${canAct ? reads.action : ""}</span>
+          <span class="inbox-l2">${kind(it)}<span class="inbox-prev">${esc(ref(it).split("/")[1])}${it.actor ? ` · ${esc(it.actor)}` : ""}</span>${canAct ? reads.badge : ""}</span></span></div></li>`;
       }).join("");
     }
 
@@ -123,7 +132,8 @@
       const syncLine = syncing || data.syncing ? "<span>正在同步…</span>" : data.error
         ? `<span>${data.attempted ? `${esc(shortTime(data.attempted))} ` : ""}同步失败（${esc(data.error)}）${data.at ? `，显示 ${esc(shortTime(data.at))} 的结果` : ""}</span>${button("sync", "重试", "refresh-cw", "btn small ghost")}`
         : `<span>${data.at ? `同步于 ${esc(shortTime(data.at))} · 每 5 分钟` : "等待首次同步"}</span>${button("sync", "立即同步", "refresh-cw", "icon-btn gh-mini", true)}`;
-      return `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="搜索标题、仓库、发起人…" aria-label="搜索 GitHub 事项" data-gh-search></div>
+      const search = `<div class="inbox-search">${ico("search")}<input type="search" value="${esc(query)}" placeholder="搜索标题、仓库、发起人…" aria-label="搜索 GitHub 事项" data-gh-search></div>`;
+      return `${data.canRead ? '<div class="inbox-search-actions">' + search + collieExt.inboxFilters.readAll(unreadHere().length, true) + '</div>' : search}
         <div class="inbox-head"><div class="inbox-chips" role="toolbar" aria-label="筛选 GitHub 事项">${chips}</div></div>
         <div class="gh-bar"><label class="gh-repo">${ico("folder")}<select aria-label="按仓库筛选" data-native data-gh-repo><option value="">全部仓库</option>${opts}</select></label>
         <div class="gh-sync${data.error && !syncing ? " bad" : ""}">${syncLine}${button("settings", "GitHub 设置", "sliders-horizontal", "icon-btn gh-mini", true)}</div></div>
@@ -179,7 +189,7 @@
     }
 
     function draw(next, channels, fromPoll) {
-      data = { ...next?.view, on: next?.on, starting: !next?.view && next?.error, settings: next?.view?.settings || next?.settings };
+      data = { ...next?.view, canRead: next?.can_read, readBack: next?.read_back, on: next?.on, starting: !next?.view && next?.error, settings: next?.view?.settings || next?.settings };
       if (shownAccount !== data.login) {
         shownAccount = data.login;
         seen.clear();
@@ -190,17 +200,25 @@
       if (repo && !repos.includes(repo)) repo = "";
       if (cur && (!data.on || !current() || section(current()) !== sec)) select("");
       syncLink();
+      if (detailKey && detailKey !== currentDetailKey()) {
+        detail = null;
+        detailError = "";
+      }
       if (!linked && picking && data.at && data.on) {
         picking = false;
-        if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id);
+        if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id, true);
       }
-      const drawKey = JSON.stringify([data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing]);
-      if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus"))) {
+      const drawKey = JSON.stringify([data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing, unreadHere().map((it) => it.id)]);
+      if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && (reads.tracking() || root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus")))) {
         return;
       }
       const stage = root.querySelector(".gh-stage");
       if (stage?.closest("[data-gh-current]")?.dataset.ghCurrent === cur) keepDetailTop = stage.scrollTop;
       const listTop = root.querySelector(".github-split .inbox-list")?.scrollTop || 0;
+      const restoreFocus = reads.rowFocus();
+      const input = root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus");
+      const inputSelector = input?.hasAttribute("data-gh-search") ? "[data-gh-search]"
+        : input?.closest("[data-gh-current]")?.dataset.ghCurrent === cur ? "[data-gh-input]" : "";
       sig = drawKey;
       root.innerHTML = `${channels.help}<div class="inbox-split github-split${current() ? " has-cur" : ""}">${channels.nav}<div class="inbox-col">${columnHTML()}</div>
         <div class="inbox-detail" id="inbox-detail">${detailHTML()}</div></div>`;
@@ -208,28 +226,49 @@
       if (list) list.scrollTop = listTop;
       const newStage = root.querySelector(".gh-stage");
       if (newStage) newStage.scrollTop = keepDetailTop;
+      const nextInput = inputSelector && root.querySelector(inputSelector);
+      if (nextInput) {
+        nextInput.focus({ preventScroll: true });
+        nextInput.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
+      } else restoreFocus();
       loadDetail();
     }
 
-    function select(id) {
-      if (id === cur) return;
+    function engagePreview() {
+      if (!data.canRead || !current()) return;
+      preview = false;
+      const key = currentDetailKey();
+      readOnLoad = detail && detailKey === key ? "" : key;
+      if (!readOnLoad) void reads.opened(current());
+    }
+
+    function select(id, asPreview = false) {
+      if (id === cur) {
+        if (!asPreview && id) engagePreview();
+        return;
+      }
+      preview = asPreview;
       detailRequest?.abort();
       cur = id;
+      readOnLoad = id && !asPreview ? currentDetailKey() : "";
       detail = null;
       detailError = detailKey = comment = "";
       keepDetailTop = 0;
       const it = current();
-      if (it) seen.set(id, it.version);
+      if (it && !data.canRead) seen.set(id, it.version);
       mode = it?.number ? "comment" : "collie";
       task = it ? defaultTask(it) : "";
     }
 
+    const currentDetailKey = () => JSON.stringify([data.login, cur, current()?.version]);
+
     async function loadDetail(force = false) {
       const it = current();
       if (!it || !active()) return;
-      const key = JSON.stringify([data.login, it.id, it.version]);
+      const key = currentDetailKey();
       if (detailKey === key && !force) return;
       detailKey = key;
+      detail = null;
       detailRequest?.abort();
       const request = detailRequest = new AbortController();
       try {
@@ -242,9 +281,13 @@
         if (request.signal.aborted) return;
         detailError = err.message;
       }
-      if (active() && current()?.id === it.id) {
+      if (active() && key === currentDetailKey()) {
         const stage = root.querySelector(".gh-stage");
         if (stage) stage.innerHTML = infoHTML(it);
+        if (detail && readOnLoad === key) {
+          readOnLoad = "";
+          void reads.opened(it);
+        }
       }
     }
 
@@ -363,6 +406,8 @@
       if (e.target.matches("[data-gh-search]")) {
         query = e.target.value;
         root.querySelector("[data-gh-rows]").innerHTML = rowsHTML();
+        const all = root.querySelector('[data-gh="read-all"]');
+        if (all) all.disabled = !unreadHere().length;
       }
       if (e.target.matches("[data-gh-input]")) {
         if (mode === "comment") {
@@ -380,18 +425,29 @@
         redraw();
       }
     });
+    for (const event of ["pointerdown", "focusin", "wheel"]) {
+      root.addEventListener(event, (e) => {
+        if (preview && e.target.closest("[data-gh-current]") && !e.target.closest("[data-gh=back]")) engagePreview();
+      }, { passive: true });
+    }
     root.addEventListener("click", async (e) => {
+      const row = e.target.closest("[data-gh-item]");
+      if (row) {
+        if (e.target.closest("[data-inbox-row-act]")) reads.read(row.dataset.ghItem);
+        else { leaveLink(); select(row.dataset.ghItem); redraw(); }
+        return;
+      }
       const b = e.target.closest("button");
       if (!b) return;
-      if (b.dataset.ghSec || b.dataset.ghItem || ["back", "done", "undone"].includes(b.dataset.gh)) leaveLink();
+      if (b.dataset.ghSec || ["back", "done", "undone"].includes(b.dataset.gh)) leaveLink();
       if (b.dataset.ghSec) { sec = b.dataset.ghSec; select(""); redraw(); return; }
-      if (b.dataset.ghItem) { select(b.dataset.ghItem); redraw(); return; }
       if (b.dataset.ghMode) { mode = b.dataset.ghMode; redraw(); root.querySelector("[data-gh-input]")?.focus(); return; }
       const action = b.dataset.gh;
       if (!action) return;
       const it = current();
       try {
-        if (action === "back") { select(""); redraw(); root.querySelector(`[data-gh-item="${CSS.escape(it.id)}"]`)?.focus(); }
+        if (action === "back") { select(""); redraw(); root.querySelector(`[data-gh-item="${CSS.escape(it.id)}"] .inbox-open`)?.focus(); }
+        if (action === "read-all") await reads.all(unreadHere(), b);
         if (action === "settings") showSettings();
         if (action === "sync") await sync();
         if (action === "connect") {

@@ -360,6 +360,7 @@ function loadApp(expose, extra = {}, local = {}) {
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-filters.js"), "utf8"), ctx, { filename: "web/inbox-filters.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-history.js"), "utf8"), ctx, { filename: "web/inbox-history.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-read-progress.js"), "utf8"), ctx, { filename: "web/inbox-read-progress.js" });
+  vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-github-read.js"), "utf8"), ctx, { filename: "web/inbox-github-read.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/inbox-github.js"), "utf8"), ctx, { filename: "web/inbox-github.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/wheel.js"), "utf8"), ctx, { filename: "web/wheel.js" });
   vm.runInContext(fs.readFileSync(path.join(root, "web/screencache.js"), "utf8"), ctx, { filename: "web/screencache.js" });
