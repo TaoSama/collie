@@ -61,7 +61,11 @@ test("unread jump goes to the divider, then to latest and back after marking rea
     matchMedia: () => ({ matches: true }),
     async loadSuperReadAnchor(id) { assert.equal(id, dividerTop === 402 ? "e15" : "e50"); },
     superMessage: (id) => id === "e15" || id === "e50",
-    async scrollToAsync(_, top) { positions.push(top); sc.scrollTop = top; },
+    async scrollToAsync(_, top) {
+      positions.push(top);
+      sc.scrollTop = top;
+      if (top === 471) movedBy += 20; // A redraw changes the anchor during the return scroll.
+    },
     markRead: () => positions.push("read"),
   });
   vm.runInContext(`
@@ -78,6 +82,7 @@ test("unread jump goes to the divider, then to latest and back after marking rea
   assert.deepEqual(positions, [436, 1600, "read"]);
   movedBy = 35;
   await click();
+  assert.equal(sc.scrollTop, 491);
   await click();
   assert.deepEqual(positions, [436, 1600, "read", 471, 1600, "read"]);
 
@@ -194,6 +199,34 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   await onReplyOpt({ target: { closest: (selector) => selector.startsWith(".reply-opt") ? button : null } });
   assert.equal(msg.getBoundingClientRect().top - before, 0);
   assert.deepEqual(posts, [["/api/super/say", "继续", "e8"]]);
+});
+
+test("a historical quoted reply saves the reading position before jumping to the latest message", async () => {
+  const sc = { scrollTop: 245, scrollHeight: 1700, clientHeight: 600, getBoundingClientRect: () => ({ top: 60 }) };
+  const msg = { dataset: { id: "e8" }, getBoundingClientRect: () => ({ top: 280 - sc.scrollTop, bottom: 400 - sc.scrollTop }) };
+  const ctx = context({
+    $: () => ({ querySelectorAll: () => [msg], querySelector: (sel) => sel === ".super-unread-separator" ? null : msg }),
+    CSS: { escape: String }, view: "collie", viewScroller: () => sc, superRead: { stage: () => "bottom" },
+    superJumpBack: null, activeCollieRestore: null, targetNow: () => ({}), modelNow: () => ({}), target: null,
+    pendingSays: [], renderSide() {}, markSuperRead() {},
+    renderSuper({ scrollBottom } = {}) { if (scrollBottom) sc.scrollTop = 1100; },
+    async api(path, { body }) {
+      assert.equal(path, "/api/super/say");
+      assert.equal(body.re, "e8");
+      return { entry: "e62" };
+    },
+  });
+  const { sendSuper, superJumpStage, superJumpBackTop } = vm.runInContext(`
+    ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
+    ${section("  function superAtBottom(", "  function markSuperRead(")}
+    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    ${section("  async function submitSuperSay(", "  async function onReplyOpt(")}
+    ({ sendSuper, superJumpStage, superJumpBackTop });
+  `, ctx);
+  await sendSuper("我再核对一下", { entry: "e8" });
+  assert.equal(sc.scrollTop, 1100);
+  assert.equal(superJumpStage(sc, superJumpBackTop(sc)), "return");
+  assert.equal(superJumpBackTop(sc), 245);
 });
 
 test("incoming SSE snapshots stay pinned and only changed read receipts redraw", async () => {

@@ -8,7 +8,7 @@
     canSwipe = () => false, canGo = () => false, onSwipe, onBackdrop }) {
     let scale = 1, x = 0, y = 0;
     const ptrs = new Map();
-    let gesture = null, lastTap = null;
+    let gesture = null, lastTap = null, backdropTap = false;
 
     function imageOrigin() {
       const r = stage.getBoundingClientRect();
@@ -78,6 +78,7 @@
     }
     function reset(immediate = false) {
       ptrs.clear(); gesture = null; lastTap = null;
+      backdropTap = false;
       root.classList.remove("is-dragging");
       zoomTo(1, undefined, undefined, immediate);
     }
@@ -107,6 +108,7 @@
       root.classList.add("is-dragging");
     };
     stage.addEventListener("pointerdown", (ev) => {
+      backdropTap = false;
       if (ev.button !== 0 && ev.pointerType === "mouse") return;
       ptrs.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (ptrs.size === 2) { startPinch(); return; }
@@ -205,7 +207,7 @@
             }
           } else if (g.target === stage && ev.target === stage) {
             lastTap = null;
-            onBackdrop?.();
+            backdropTap = true;
           }
         } else if (g.swiping) {
           const direction = swipeDirection(dx, dy);
@@ -215,6 +217,13 @@
       }
     };
     stage.addEventListener("pointerup", (ev) => endPtr(ev, false));
+    if (onBackdrop) stage.addEventListener("click", (ev) => {
+      if (!backdropTap || ev.target !== stage) return;
+      // Keep the modal in place until the touch's synthesized click arrives.
+      backdropTap = false;
+      ev.stopPropagation();
+      onBackdrop();
+    });
     stage.addEventListener("pointercancel", (ev) => endPtr(ev, true));
     stage.addEventListener("lostpointercapture", (ev) => {
       // A touch starts captured by the image. Ignore the loss when the stage takes over.

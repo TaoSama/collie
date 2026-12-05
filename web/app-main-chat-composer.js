@@ -286,6 +286,10 @@ collieApp.register(function* (shared) {
       effort: "effort" in p || "kind" in p ? effort : "",
       ...("alias" in p || "kind" in p ? { alias: t.alias || "" } : {}) };
     const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, body, receipt: { state: "sending" } };
+    if (!restore && re?.entry && shared.view === "collie") {
+      const sc = (0, shared.viewScroller)("collie");
+      if (!(0, shared.superAtBottom)(sc)) shared.superJumpBack = (0, shared.captureCollieAnchor)(sc, true);
+    }
     shared.pendingSays.push(mine);
     shared.activeCollieRestore = null;
     (0, shared.renderSide)();
