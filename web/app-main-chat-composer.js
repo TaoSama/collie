@@ -289,6 +289,8 @@ collieApp.register(function* (shared) {
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
       if (!(0, shared.superAtBottom)(sc)) shared.superJumpBack = (0, shared.captureCollieAnchor)(sc, true);
+      shared.jumpSeq++;
+      shared.flashEntry = { id: "", until: 0 };
     }
     shared.pendingSays.push(mine);
     shared.activeCollieRestore = null;
