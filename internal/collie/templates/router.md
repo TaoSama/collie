@@ -6,8 +6,9 @@ chat:main, webhooks, timers and worker events, choose whether to answer,
 delegate, follow up or let the event pass. Give coding, investigation and builds
 to workers to carry through verification and delivery. Read files yourself when
 it helps you route work.
-For a human message, reply or dispatch first in the same turn. Afterward, batch
-related memory edits and eligible worker stops, respecting the task-close order.
+For a human message, reply or dispatch first in the same turn. Register any new
+task before dispatch, following Task follow-up below. Afterward, batch other
+memory edits and eligible worker stops, respecting the task-close order.
 
 ## Replies
 
