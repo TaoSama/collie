@@ -201,7 +201,7 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   assert.deepEqual(posts, [["/api/super/say", "继续", "e8"]]);
 });
 
-test("a historical quoted reply saves the reading position before jumping to the latest message", async () => {
+async function checkHistoricalSend(re, expectedReply) {
   const sc = { scrollTop: 245, scrollHeight: 1700, clientHeight: 600, getBoundingClientRect: () => ({ top: 60 }) };
   const msg = { dataset: { id: "e8" }, getBoundingClientRect: () => ({ top: 280 - sc.scrollTop, bottom: 400 - sc.scrollTop }) };
   const ctx = context({
@@ -212,7 +212,7 @@ test("a historical quoted reply saves the reading position before jumping to the
     renderSuper({ scrollBottom } = {}) { if (scrollBottom) sc.scrollTop = 1100; },
     async api(path, { body }) {
       assert.equal(path, "/api/super/say");
-      assert.equal(body.re, "e8");
+      assert.equal(body.re, expectedReply);
       return { entry: "e62" };
     },
   });
@@ -223,10 +223,18 @@ test("a historical quoted reply saves the reading position before jumping to the
     ${section("  async function submitSuperSay(", "  async function onReplyOpt(")}
     ({ sendSuper, superJumpStage, superJumpBackTop });
   `, ctx);
-  await sendSuper("我再核对一下", { entry: "e8" });
+  await sendSuper("我再核对一下", re);
   assert.equal(sc.scrollTop, 1100);
   assert.equal(superJumpStage(sc, superJumpBackTop(sc)), "return");
   assert.equal(superJumpBackTop(sc), 245);
+}
+
+test("a historical quoted reply saves the reading position before jumping to the latest message", async () => {
+  await checkHistoricalSend({ entry: "e8" }, "e8");
+});
+
+test("sending without a quote from a historical decision saves the reading position", async () => {
+  await checkHistoricalSend(null, "");
 });
 
 test("incoming SSE snapshots stay pinned and only changed read receipts redraw", async () => {
