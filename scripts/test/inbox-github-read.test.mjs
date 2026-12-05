@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-const scripts = ["inbox-list", "inbox-github-read", "inbox-github"].map((name) =>
+const scripts = ["markdown", "rich-content", "inbox-list", "inbox-github-read", "inbox-github"].map((name) =>
   readFileSync(new URL(`../../web/${name}.js`, import.meta.url), "utf8"));
 const flush = () => new Promise(setImmediate);
 const item = (id, fields = {}) => ({
@@ -26,7 +26,7 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
   let nextTimer = 0;
   let active = true;
   const ctx = {
-    AbortController, CSS: { escape: (s) => s }, document: {}, innerWidth: mobile ? 390 : 1440,
+    AbortController, URL, CSS: { escape: (s) => s }, document: {}, innerWidth: mobile ? 390 : 1440,
     matchMedia: () => ({ matches: mobile }),
     console: { debug: (...args) => debug.push(args) },
     collieIcons: { svg: (icon) => `<svg data-icon="${icon}"></svg>` },
@@ -69,7 +69,7 @@ function fixture({ mobile = false, canRead = true, readBack = false, items = [it
   const rowClick = (id, action = false) => clicks.click({ target: {
     closest: (selector) => selector === "[data-gh-item]" ? { dataset: { ghItem: id } } : action,
   } });
-  const detail = (index = 0) => details[index].resolve({ state: "open", why: "reason" });
+  const detail = (index = 0, fields = {}) => details[index].resolve({ state: "open", why: "reason", ...fields });
   const search = (value) => clicks.input({ target: { value, matches: (selector) => selector === "[data-gh-search]" } });
   const repository = (value) => clicks.change({ target: { value, matches: (selector) => selector === "[data-gh-repo]" } });
   return {
@@ -90,7 +90,7 @@ for (const mobile of [false, true]) {
       await f.rowClick("pr");
       await f.rowClick("pr");
       assert.deepEqual(f.reads, []);
-      f.detail();
+      f.detail(0, { body: "**Reproduction**" });
     } else {
       f.detail();
       await flush();
@@ -101,6 +101,7 @@ for (const mobile of [false, true]) {
     assert.deepEqual(f.reads, [{ login: "alice", items: [{ id: "pr", version: "v1" }] }]);
     assert.equal(f.timers.size, 0);
     assert.equal(f.notices[0].closed, true);
+    if (mobile) assert.match(f.root.innerHTML, /<strong>Reproduction<\/strong>/);
     f.notices[0].undo.onClick();
     assert.doesNotMatch(f.root.innerHTML, /gh-row unread/);
   });
@@ -182,4 +183,23 @@ test("a GitHub redraw moves focus from a hidden read action back to the row titl
   } : lookup(selector);
   await f.rowClick("pr", true);
   assert.deepEqual(focus, [true]);
+});
+
+test("engaging a GitHub preview keeps keyboard focus in the Markdown body", async () => {
+  const f = fixture();
+  f.detail(0, { body: "**Reproduction**" });
+  await flush();
+  const focus = [], body = { focus: (opts) => focus.push(opts.preventScroll) };
+  const lookup = f.root.querySelector;
+  f.root.querySelector = (selector) => {
+    if (selector === ".gh-body .msg:focus") return body;
+    if (selector === ".gh-stage") {
+      return { closest: () => ({ dataset: { ghCurrent: "pr" } }), querySelector: () => body };
+    }
+    return lookup(selector);
+  };
+  f.clicks.focusin({ target: { closest: (selector) => selector === "[data-gh-current]" } });
+  await flush();
+  assert.equal(f.reads.length, 1);
+  assert.ok(focus.length && focus.every(Boolean));
 });

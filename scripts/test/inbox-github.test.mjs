@@ -3,14 +3,15 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const window = {};
 const context = vm.createContext({
-  window, AbortController, URL,
+  AbortController, URL, document: {},
   matchMedia: () => ({ matches: false }),
   collieIcons: { svg: () => "" },
   collieExt: { logo: () => "" },
 });
-for (const file of ["markdown.js", "rich-content.js", "inbox-github.js"]) {
+const window = context;
+context.window = window;
+for (const file of ["markdown.js", "rich-content.js", "inbox-list.js", "inbox-github-read.js", "inbox-github.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
 
