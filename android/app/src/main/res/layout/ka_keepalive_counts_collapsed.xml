@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Compact collapsed layout for the id=2 keep-alive foreground service bar (setCustomContentView).
+  HyperOS/OriginOS cap collapsed customContentView notifications at ~61-64dp (199px at 520dpi /
+  214px at 520dpi). Keeping this single-row layout deterministically 54dp tall preserves all four
+  counts, all four Chinese labels, the wolf mark, and the status capsule without clipping, while
+  ka_keepalive_counts.xml (98dp) renders the spacious expanded big-content view.
+-->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/ka_root"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_nc_black_card"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingHorizontal="14dp"
+    android:paddingVertical="7dp">
+
+    <ImageView
+        android:layout_width="24dp"
+        android:layout_height="24dp"
+        android:contentDescription="@string/notification_brand"
+        android:src="@mipmap/ic_collie" />
+
+    <LinearLayout
+        android:layout_width="0dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
+        android:layout_weight="1"
+        android:baselineAligned="false"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/ka_pending_count"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/nc_dark_pending"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/ka_pending_label"
+                android:layout_width="wrap_content"
+                android:layout_height="15dp"
+                android:layout_marginTop="1dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="@string/ka_cell_pending"
+                android:textColor="@color/nc_dark_label"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/ka_reply_count"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/nc_dark_reply"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/ka_reply_label"
+                android:layout_width="wrap_content"
+                android:layout_height="15dp"
+                android:layout_marginTop="1dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="@string/ka_cell_reply"
+                android:textColor="@color/nc_dark_label"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/ka_running_count"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/nc_dark_running"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/ka_running_label"
+                android:layout_width="wrap_content"
+                android:layout_height="15dp"
+                android:layout_marginTop="1dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="@string/ka_cell_running"
+                android:textColor="@color/nc_dark_label"
+                android:textSize="10sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/ka_done_count"
+                android:layout_width="wrap_content"
+                android:layout_height="22dp"
+                android:fontFeatureSettings="tnum"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:textColor="@color/nc_dark_ok"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/ka_done_label"
+                android:layout_width="wrap_content"
+                android:layout_height="15dp"
+                android:layout_marginTop="1dp"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:maxLines="1"
+                android:text="@string/ka_cell_done"
+                android:textColor="@color/nc_dark_label"
+                android:textSize="10sp" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/ka_capsule"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="6dp"
+        android:background="@drawable/bg_nc_capsule_blue"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="3dp"
+        android:text="@string/ka_capsule_idle"
+        android:textColor="@color/nc_dark_fg"
+        android:textSize="11sp"
+        android:textStyle="bold" />
+</LinearLayout>

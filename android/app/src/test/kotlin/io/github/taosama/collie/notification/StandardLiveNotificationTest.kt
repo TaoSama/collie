@@ -211,6 +211,7 @@ class StandardLiveNotificationTest {
     private companion object {
         val APP_CUSTOM_NOTIFICATION_LAYOUTS = setOf(
             R.layout.ka_keepalive_counts,
+            R.layout.ka_keepalive_counts_collapsed,
             R.layout.notification_decision,
         )
     }

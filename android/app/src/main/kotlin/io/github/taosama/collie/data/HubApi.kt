@@ -88,6 +88,10 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         return credentials
     }
 
+    internal fun evictIdleConnections() {
+        rest.connectionPool.evictAll()
+    }
+
     suspend fun verifySession(credentials: HubCredentials) {
         if (!get(credentials, "/api/session").optBoolean("ok")) {
             throw IOException("The Hub did not verify the paired session")

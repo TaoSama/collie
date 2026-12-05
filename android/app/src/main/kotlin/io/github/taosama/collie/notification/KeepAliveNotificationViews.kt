@@ -45,15 +45,8 @@ internal object KeepAliveNotificationViews {
         counts: CompanionStatusCounts,
         stale: Boolean = false,
     ): Notification {
-        val views = RemoteViews(context.packageName, R.layout.ka_keepalive_counts)
-        bindCount(context, views, R.id.ka_pending_count, counts.pendingConfirm, R.color.nc_dark_pending)
-        bindCount(context, views, R.id.ka_reply_count, counts.awaitingReply, R.color.nc_dark_reply)
-        bindCount(context, views, R.id.ka_running_count, counts.inProgress, R.color.nc_dark_running)
-        bindCount(context, views, R.id.ka_done_count, counts.completedToday, R.color.nc_dark_ok)
-
-        // The capsule is a fixed brand-blue pill with white text (see ka_keepalive_counts.xml);
-        // when offline or past the freshness window it degrades to "待同步" so cached counts
-        // cannot masquerade as a live snapshot.
+        // The capsule is a fixed brand-blue pill with white text; when offline or past the
+        // freshness window it degrades to "待同步" so cached counts cannot masquerade as live.
         val capsuleText = if (stale) {
             context.getString(R.string.notification_short_stale)
         } else {
@@ -64,17 +57,28 @@ internal object KeepAliveNotificationViews {
         } else {
             capsuleText
         }
-        views.setTextViewText(R.id.ka_capsule, capsuleText)
-
         val contentIntent = launchIntent(context)
-        views.setOnClickPendingIntent(R.id.ka_root, contentIntent)
+        val collapsed = bindCard(
+            context,
+            R.layout.ka_keepalive_counts_collapsed,
+            counts,
+            capsuleText,
+            contentIntent,
+        )
+        val expanded = bindCard(
+            context,
+            R.layout.ka_keepalive_counts,
+            counts,
+            capsuleText,
+            contentIntent,
+        )
 
         return Notification.Builder(context, KEEPALIVE_CHANNEL)
             .setSmallIcon(R.drawable.ic_collie_notification)
             .setContentTitle(context.getString(R.string.notification_brand))
             .setContentText(contentText)
-            .setCustomContentView(views)
-            .setCustomBigContentView(views)
+            .setCustomContentView(collapsed)
+            .setCustomBigContentView(expanded)
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -82,6 +86,21 @@ internal object KeepAliveNotificationViews {
             .setCategory(Notification.CATEGORY_SERVICE)
             .setLocalOnly(true)
             .build()
+    }
+
+    private fun bindCard(
+        context: Context,
+        layoutRes: Int,
+        counts: CompanionStatusCounts,
+        capsuleText: String,
+        contentIntent: PendingIntent,
+    ): RemoteViews = RemoteViews(context.packageName, layoutRes).apply {
+        bindCount(context, this, R.id.ka_pending_count, counts.pendingConfirm, R.color.nc_dark_pending)
+        bindCount(context, this, R.id.ka_reply_count, counts.awaitingReply, R.color.nc_dark_reply)
+        bindCount(context, this, R.id.ka_running_count, counts.inProgress, R.color.nc_dark_running)
+        bindCount(context, this, R.id.ka_done_count, counts.completedToday, R.color.nc_dark_ok)
+        setTextViewText(R.id.ka_capsule, capsuleText)
+        setOnClickPendingIntent(R.id.ka_root, contentIntent)
     }
 
     /** Launcher intent reused as the bar's tap target; request code stays stable for PI reuse. */

@@ -3,6 +3,7 @@ package io.github.taosama.collie.sync
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -20,6 +21,12 @@ import kotlin.time.TimeSource
 private const val AUTH_RECHECK_MILLIS = 5 * 60_000L
 private const val OVERVIEW_INTERVAL_MILLIS = 10_000L
 
+internal data class ActiveNetwork(
+    val network: Network,
+    val validated: Boolean,
+    val blocked: Boolean = false,
+)
+
 internal suspend fun CompanionRuntime.observeForeground(
     context: Context,
     visible: Flow<Boolean>,
@@ -29,29 +36,62 @@ internal suspend fun CompanionRuntime.observeForeground(
         session?.let { ForegroundConnection(it, foreground, network) }
     }.distinctUntilChanged().collectLatest { connection ->
         if (connection == null || !connection.visible) return@collectLatest
-        if (connection.network == null) {
+        if (connection.network == null || connection.network.blocked) {
+            api.evictIdleConnections()
             markOffline(connection.session)
         } else {
+            api.evictIdleConnections()
             stayConnected(connection.session)
         }
     }
 }
 
-private data class ForegroundConnection(val session: PairedSession, val visible: Boolean, val network: Network?)
+private data class ForegroundConnection(
+    val session: PairedSession,
+    val visible: Boolean,
+    val network: ActiveNetwork?,
+)
 
-private fun defaultNetwork(context: Context): Flow<Network?> = callbackFlow {
+private fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFlow {
     val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
+    var current: ActiveNetwork? = null
+
+    fun snapshot(network: Network?, blocked: Boolean = false): ActiveNetwork? {
+        if (network == null) return null
+        val caps = manager.getNetworkCapabilities(network)
+        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        return ActiveNetwork(network, validated, blocked)
+    }
+
+    fun emit(next: ActiveNetwork?) {
+        current = next
+        trySend(next)
+    }
+
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            trySend(network)
+            emit(snapshot(network))
+        }
+
+        override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+            val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            val blocked = current?.takeIf { it.network == network }?.blocked ?: false
+            emit(ActiveNetwork(network, validated, blocked))
+        }
+
+        override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+            val validated = current?.takeIf { it.network == network }?.validated
+                ?: (manager.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+            emit(ActiveNetwork(network, validated, blocked))
         }
 
         override fun onLost(network: Network) {
-            trySend(manager.activeNetwork?.takeUnless { it == network })
+            emit(snapshot(manager.activeNetwork?.takeUnless { it == network }))
         }
     }
     manager.registerDefaultNetworkCallback(callback)
-    trySend(manager.activeNetwork)
+    emit(snapshot(manager.activeNetwork))
     awaitClose { manager.unregisterNetworkCallback(callback) }
 }
 
