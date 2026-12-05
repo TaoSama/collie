@@ -160,6 +160,7 @@ class LiveNotifications internal constructor(
         if (currentlyPromoted) observedPromotedLive = true
 
         val canPromote = canPromoteProvider(manager)
+        val promoteLive = canPromote && romProvider() != PhoneRom.ORIGIN_OS
         val focusAllowed = focusAllowedProvider(app)
         val focusKeys = if (focusAllowed == true) focusKeysProvider(app) else null
         val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
@@ -186,7 +187,7 @@ class LiveNotifications internal constructor(
                 Publication(
                     notice = primary,
                     live = true,
-                    promoted = canPromote,
+                    promoted = promoteLive,
                     focusAllowed = focusAllowed,
                     stale = false,
                     capsule = capsule,
@@ -258,15 +259,19 @@ class LiveNotifications internal constructor(
                 }
                 SuperXPublishOutcome.UNSUPPORTED -> {
                     // OriginOS does not render standard Android 16 promoted id=1 as an island
-                    // (vivo only hosts islands via SuperX 4101). On standard non-whitelist vivo
-                    // builds, withdraw id=1 and upgrade id=2 to full native InboxStyle.
-                    if (canPromote && romProvider() != PhoneRom.ORIGIN_OS) {
-                        val lostObservedPromotion = liveTag in active &&
+                    // (vivo only hosts islands via SuperX 4101). When keep-alive id=2 is active,
+                    // withdraw id=1 so id=2 upgrades to full native InboxStyle without duplicates;
+                    // when keep-alive is off (no id=2), keep a non-promoted native BigTextStyle
+                    // id=1 so running tasks remain visible.
+                    if (promoteLive || !barActive) {
+                        val lostObservedPromotion = promoteLive &&
+                            liveTag in active &&
                             desiredLive.focusAllowed == true &&
                             observedPromotedLive &&
                             !currentlyPromoted
-                        val missingFromXiaomiFocus = inFocusList == false && !focusRecoveryAttempted
-                        val focusRecovered = desiredLive.focusAllowed == true &&
+                        val missingFromXiaomiFocus = promoteLive && inFocusList == false && !focusRecoveryAttempted
+                        val focusRecovered = promoteLive &&
+                            desiredLive.focusAllowed == true &&
                             liveTag in active &&
                             (previous?.focusAllowed == false || lostObservedPromotion || missingFromXiaomiFocus)
                         val unchanged = !focusRecovered &&
@@ -281,7 +286,7 @@ class LiveNotifications internal constructor(
                                 capsule = desiredLive.capsule,
                                 counts = counts,
                                 stale = false,
-                                promoted = true,
+                                promoted = promoteLive,
                                 silent = focusRecovered || previous?.promoted == false,
                             )
                             if (focusRecovered) {
@@ -294,7 +299,8 @@ class LiveNotifications internal constructor(
                                 lastPrimaryBoundaryKey = primary.key
                             }
                         }
-                        islandHostingActive = liveTag in active || lastPublished[liveTag] == desiredLive
+                        islandHostingActive = promoteLive &&
+                            (liveTag in active || lastPublished[liveTag] == desiredLive)
                     } else {
                         // Probe failed / promotion disabled: withdraw id=1 completely so id=2
                         // upgrades to the full native InboxStyle without leaving a duplicate id=1.

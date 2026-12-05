@@ -16,6 +16,7 @@ import io.github.taosama.collie.notification.vivo.SuperXThrottle
 import io.github.taosama.collie.notification.vivo.VivoSuperX
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -391,6 +392,23 @@ class LiveNotificationsTest {
         )
         assertEquals(R.mipmap.ic_collie, activeKeepAlive()?.getLargeIcon()?.resId)
         assertTrue("vivo standard APK without 4101 must not emit extra anomaly reminders", activeReminders().isEmpty())
+
+        // Turning keep-alive OFF withdraws id=2, so vivo standard APK falls back to a non-promoted
+        // native BigTextStyle id=1 to keep running tasks visible (ccx B-r2 P2).
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertNull(activeKeepAlive())
+        val fallbackLive = requireNotNull(activeLive())
+        assertFalse(fallbackLive.extras.getBoolean("android.requestPromotedOngoing", false))
+        assertTrue((fallbackLive.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertEquals("未识别项目 1", fallbackLive.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+
+        // Re-enabling keep-alive withdraws id=1 again and hands back to id=2 InboxStyle.
+        notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
+        assertNull(activeLive())
+        assertEquals(
+            listOf("打开 Collie", "看最新任务"),
+            activeKeepAlive()?.actions?.map { it.title.toString() },
+        )
     }
 
     @Test
