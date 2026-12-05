@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const code = readFileSync(new URL("../../web/inbox-list.js", import.meta.url), "utf8");
 
-function fixture({ sending, committing, drawing } = {}) {
+function fixture({ sending, committing, drawing, listOptions } = {}) {
   const timers = new Map(), notices = [], sent = [], listeners = new Map();
   const data = { convs: [{ id: "chat", ext: "wechat", last_at: "old", unread: 1, app_unread: 1 }] };
   let next = 0;
@@ -31,6 +31,7 @@ function fixture({ sending, committing, drawing } = {}) {
       notices.push(notice);
       return () => { notice.closed = true; };
     },
+    ...listOptions,
   });
   return { data, list, timers, notices, sent, listeners };
 }
@@ -169,4 +170,35 @@ test("swiping a document read uses the row snapshot and the document sync settin
   assert.equal(calls[0].path, "/api/inbox/read");
   assert.equal(calls[0].body.if_current.app_unread, 2);
   assert.equal(f.data.convs[0].unread, 0);
+});
+
+test("a read-only swipe uses its supplied save and read-back label", async () => {
+  const saved = [], shifts = [];
+  const f = fixture({ listOptions: {
+    canPin: false, row: ".gh-row", rowID: (row) => row.dataset.ghItem,
+    saveRead: async (item) => saved.push(item), readBackLabel: () => " GitHub",
+  } });
+  const row = {
+    dataset: { ghItem: "chat" }, offsetWidth: 360, setPointerCapture() {},
+    parentElement: { classList: { add() {}, remove() {} }, style: { setProperty: (_, value) => shifts.push(value), removeProperty() {} } },
+  };
+  const swipe = (clientX) => {
+    f.listeners.get("pointerdown")({
+      isPrimary: true, pointerType: "touch", pointerId: 1, clientX: 145, clientY: 100,
+      target: { closest: (selector) => selector === ".gh-row" ? row : null },
+    });
+    f.listeners.get("pointermove")({ pointerId: 1, clientX, clientY: 100 });
+    f.listeners.get("pointerup")({ type: "pointerup", pointerId: 1, clientX });
+  };
+  swipe(45);
+  assert.deepEqual(shifts, []);
+  assert.equal(f.timers.size, 0);
+  assert.equal(f.notices.length, 0);
+  swipe(245);
+  assert.deepEqual(shifts, ["96px"]);
+  assert.equal(f.notices[0].text, "已标为已读 · 将同步 GitHub");
+  assert.equal(saved.length, 0);
+  await [...f.timers.values()][0]();
+  assert.deepEqual(saved, [f.data.convs[0]]);
+  assert.deepEqual(f.sent, []);
 });

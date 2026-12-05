@@ -259,6 +259,13 @@ collieApp.register(function* (shared) {
 
   // drawAuto shows r in the open tab, keeping the scroll and which folds are
   // open. Tabs with forms are left alone when the answer hasn't changed.
+  function revealInboxChannel(body) {
+    for (const on of body.querySelectorAll(".inbox-chs .on")) {
+      const row = on.parentElement;
+      if (row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, on.offsetLeft - row.offsetLeft - 8);
+    }
+  }
+
   function drawAuto(r, restore = null, fromPoll = false, inboxDetailOnly = false, keepInboxAnchor = false) {
     const body = (0, shared.$)("#auto-body"), tab = (0, shared.shownAutoTab)();
     if (tab === "inbox" && !(0, shared.inboxOpen)()) return;
@@ -299,7 +306,8 @@ collieApp.register(function* (shared) {
       if ((0, shared.showGitHubInbox)() && r?.channels?.github) {
         body._sig = body._dsig = "";
         window.collieInboxDocs?.release(body.querySelector(".doc-card"));
-        shared.githubInbox.draw(r.channels.github, collieExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)()), fromPoll);
+        const channels = collieExt.githubChannels(r, shared.inboxHelpOpen, (0, shared.workbenchInbox)());
+        if (shared.githubInbox.draw(r.channels.github, channels, fromPoll)) revealInboxChannel(body);
         shared.inboxFilters.mount();
         (0, shared.syncInboxChrome)();
         return;
@@ -362,10 +370,7 @@ collieApp.register(function* (shared) {
             || (next && findRow(next.dataset.conv)?.querySelector(".inbox-open")) || body.querySelector(".inbox-chip.on, .inbox-ch.on");
           target?.focus({ preventScroll: true });
         }
-        for (const on of body.querySelectorAll(".inbox-chs .on")) {
-          const row = on.parentElement;
-          if (row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, on.offsetLeft - row.offsetLeft - 8);
-        }
+        revealInboxChannel(body);
       } else {
         // Selecting a row only changes the selection and detail. Keep the list
         // nodes so opening a conversation does not reparse every other row.

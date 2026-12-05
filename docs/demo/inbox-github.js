@@ -232,6 +232,7 @@
         nextInput.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
       } else restoreFocus();
       loadDetail();
+      return true;
     }
 
     function engagePreview() {
@@ -266,7 +267,10 @@
       const it = current();
       if (!it || !active()) return;
       const key = currentDetailKey();
-      if (detailKey === key && !force) return;
+      if (detailKey === key && !force) {
+        readLoadedDetail(it, key);
+        return;
+      }
       detailKey = key;
       detail = null;
       detailRequest?.abort();
@@ -284,10 +288,14 @@
       if (active() && key === currentDetailKey()) {
         const stage = root.querySelector(".gh-stage");
         if (stage) stage.innerHTML = infoHTML(it);
-        if (detail && readOnLoad === key) {
-          readOnLoad = "";
-          void reads.opened(it);
-        }
+        readLoadedDetail(it, key);
+      }
+    }
+
+    function readLoadedDetail(it, key) {
+      if (detail && readOnLoad === key) {
+        readOnLoad = "";
+        void reads.opened(it);
       }
     }
 
