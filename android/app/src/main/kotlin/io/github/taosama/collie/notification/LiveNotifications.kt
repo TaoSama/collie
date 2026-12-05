@@ -114,7 +114,19 @@ class LiveNotifications internal constructor(
     /** Last bar signature posted while FGS is running; skips no-op `notify` calls on unchanged renders. */
     private var lastBarSignature: BarSignature? = null
 
+    /**
+     * Set on foreground resume so an unchanged standard live carrier is silently cancelled and
+     * re-posted once, letting ROM focus plugins (such as HyperOS Focus Notifications, which do not
+     * flip `canPostPromotedNotifications`) re-ingest the active task after settings toggles.
+     */
+    private var forceRepostLiveCarrier: Boolean = false
+
     val settings = preferences.settings
+
+    @Synchronized
+    fun onAppForegrounded() {
+        forceRepostLiveCarrier = true
+    }
 
     fun setLiveEnabled(enabled: Boolean) = preferences.setLiveEnabled(enabled)
 
@@ -168,6 +180,7 @@ class LiveNotifications internal constructor(
 
         val active = activeTags()
         val liveTag = LIVE_PREFIX + scope
+        val repostLiveCarrier = forceRepostLiveCarrier.also { forceRepostLiveCarrier = false }
         val capsule = if (capsuleStale) {
             app.getString(R.string.notification_short_stale)
         } else {
@@ -208,7 +221,12 @@ class LiveNotifications internal constructor(
             } else {
                 tag in active || superxIsland.isMirroring(tag)
             }
-            if (previous != null && publication.matchesRecentlyPublished(previous) && activeMatch) {
+            val shouldForceRepost = repostLiveCarrier && publication.live && !superxIsland.isMirroring(tag)
+            if (!shouldForceRepost &&
+                previous != null &&
+                publication.matchesRecentlyPublished(previous) &&
+                activeMatch
+            ) {
                 continue
             }
             val timeout = publication.expiry?.let { Duration.between(now, it).toMillis() }
@@ -226,6 +244,9 @@ class LiveNotifications internal constructor(
                     continue
                 }
                 if (publication.stale) superxIsland.cancel(tag)
+                if (shouldForceRepost && tag in active) {
+                    manager.cancel(tag, NOTICE_ID)
+                }
                 val liveNotification = StandardLiveNotification.build(
                     app,
                     publication.notice,

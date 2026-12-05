@@ -164,6 +164,44 @@ class LiveNotificationsTest {
     }
 
     @Test
+    fun foregroundResumeRepostsUnchangedStandardLiveCarrierForFocusToggleRecovery() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val snapshot = Dashboard(
+            tasks = listOf(
+                TaskItem("tasks/a.md", title = "背景任务", summary = "执行检查", status = "work", updatedAt = start),
+            ),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val firstPosted = requireNotNull(activeLive())
+
+        // Without foreground resume, an identical render is a no-op (same Notification instance).
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue(activeLive() === firstPosted)
+
+        // Returning to foreground (e.g. after toggling HyperOS Focus Notifications off and on in
+        // system settings, where canPostPromotedNotifications never changes) cancels and re-posts
+        // id=1 so FocusPlugin re-ingests the live capsule.
+        notifications.onAppForegrounded()
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val reposted = requireNotNull(activeLive())
+        assertTrue("foreground resume must publish a fresh Notification instance", reposted !== firstPosted)
+        assertTrue(reposted.extras.getBoolean("android.requestPromotedOngoing", false))
+    }
+
+    @Test
     fun keepAliveBarIsOnlyPostedWhileForegroundServiceIsRunning() {
         val notifications = LiveNotifications(
             context = app,

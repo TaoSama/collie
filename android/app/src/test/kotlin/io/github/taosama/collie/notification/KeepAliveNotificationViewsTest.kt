@@ -49,41 +49,44 @@ class KeepAliveNotificationViewsTest {
         )
 
         val notification = KeepAliveNotificationViews.build(context, counts)
-        val views = requireNotNull(notification.contentView ?: notification.bigContentView) {
-            "keep-alive notification must carry the custom RemoteViews content view"
+        val collapsed = requireNotNull(notification.contentView) {
+            "keep-alive notification must carry the compact collapsed RemoteViews"
         }
-        assertEquals(R.layout.ka_keepalive_counts, views.layoutId)
+        val expanded = requireNotNull(notification.bigContentView) {
+            "keep-alive notification must carry the expanded RemoteViews"
+        }
+        assertEquals(R.layout.ka_keepalive_counts_collapsed, collapsed.layoutId)
+        assertEquals(R.layout.ka_keepalive_counts, expanded.layoutId)
 
-        // Real RemoteViews inflation + action replay. An allowlist violation throws here,
-        // matching the SystemUI inflation failure on device.
-        val root = views.apply(context, FrameLayout(context))
-
-        assertEquals(R.id.ka_root, root.id)
-        assertEquals("3", root.findViewById<TextView>(R.id.ka_pending_count).text)
-        assertEquals("2", root.findViewById<TextView>(R.id.ka_reply_count).text)
-        assertEquals("5", root.findViewById<TextView>(R.id.ka_running_count).text)
-        assertEquals("7", root.findViewById<TextView>(R.id.ka_done_count).text)
-
-        assertEquals(
-            context.getString(R.string.ka_capsule_pending, 3),
-            root.findViewById<TextView>(R.id.ka_capsule).text.toString(),
-        )
-        assertEquals(
-            context.getString(R.string.ka_cell_pending),
-            root.findViewById<TextView>(R.id.ka_pending_label).text,
-        )
-        assertEquals(
-            context.getString(R.string.ka_cell_reply),
-            root.findViewById<TextView>(R.id.ka_reply_label).text,
-        )
-        assertEquals(
-            context.getString(R.string.ka_cell_running),
-            root.findViewById<TextView>(R.id.ka_running_label).text,
-        )
-        assertEquals(
-            context.getString(R.string.ka_cell_done),
-            root.findViewById<TextView>(R.id.ka_done_label).text,
-        )
+        // Real RemoteViews inflation + action replay for both collapsed and expanded surfaces.
+        listOf(collapsed, expanded).forEach { views ->
+            val root = views.apply(context, FrameLayout(context))
+            assertEquals(R.id.ka_root, root.id)
+            assertEquals("3", root.findViewById<TextView>(R.id.ka_pending_count).text)
+            assertEquals("2", root.findViewById<TextView>(R.id.ka_reply_count).text)
+            assertEquals("5", root.findViewById<TextView>(R.id.ka_running_count).text)
+            assertEquals("7", root.findViewById<TextView>(R.id.ka_done_count).text)
+            assertEquals(
+                context.getString(R.string.ka_capsule_pending, 3),
+                root.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+            )
+            assertEquals(
+                context.getString(R.string.ka_cell_pending),
+                root.findViewById<TextView>(R.id.ka_pending_label).text,
+            )
+            assertEquals(
+                context.getString(R.string.ka_cell_reply),
+                root.findViewById<TextView>(R.id.ka_reply_label).text,
+            )
+            assertEquals(
+                context.getString(R.string.ka_cell_running),
+                root.findViewById<TextView>(R.id.ka_running_label).text,
+            )
+            assertEquals(
+                context.getString(R.string.ka_cell_done),
+                root.findViewById<TextView>(R.id.ka_done_label).text,
+            )
+        }
     }
 
     @Test
@@ -164,29 +167,41 @@ class KeepAliveNotificationViewsTest {
     fun laidOutCardGivesEveryLabelPositiveHeightBelowItsCount() {
         val counts = CompanionStatusCounts(3, 2, 5, 7, 7, 7)
         val notification = KeepAliveNotificationViews.build(context, counts)
-        val root = requireNotNull(notification.contentView ?: notification.bigContentView)
-            .apply(context, FrameLayout(context)) as LinearLayout
+        assertCardGeometry(
+            views = requireNotNull(notification.contentView),
+            maxHeightDp = 60f,
+            minLabelHeightDp = 15f,
+        )
+        assertCardGeometry(
+            views = requireNotNull(notification.bigContentView),
+            maxHeightDp = 106f,
+            minLabelHeightDp = 18f,
+        )
+    }
 
-        val maxCollapsedHeightPx = dpToPx(106f)
-        val minLabelHeightPx = dpToPx(18f)
+    private fun assertCardGeometry(
+        views: android.widget.RemoteViews,
+        maxHeightDp: Float,
+        minLabelHeightDp: Float,
+    ) {
+        val root = views.apply(context, FrameLayout(context)) as LinearLayout
+
+        val maxHeightPx = dpToPx(maxHeightDp)
+        val minLabelHeightPx = dpToPx(minLabelHeightDp)
         val widthSpec = View.MeasureSpec.makeMeasureSpec(
             context.resources.displayMetrics.widthPixels,
             View.MeasureSpec.EXACTLY,
         )
 
-        // First measure unconstrained to confirm the card's natural height fits inside the
-        // collapsed customContentView budget.
         val naturalHeightSpec = View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.AT_MOST)
         root.measure(widthSpec, naturalHeightSpec)
         assertTrue(
-            "card natural height ${root.measuredHeight}px must fit inside 106dp ($maxCollapsedHeightPx px)",
-            root.measuredHeight <= maxCollapsedHeightPx,
+            "card natural height ${root.measuredHeight}px must fit inside ${maxHeightDp}dp ($maxHeightPx px)",
+            root.measuredHeight <= maxHeightPx,
         )
 
-        // Then lay out under the SystemUI collapsed cap to ensure every label stays inside
-        // ka_root's content area in root coordinates.
         val cappedHeightSpec = View.MeasureSpec.makeMeasureSpec(
-            maxCollapsedHeightPx,
+            maxHeightPx,
             View.MeasureSpec.AT_MOST,
         )
         root.measure(widthSpec, cappedHeightSpec)

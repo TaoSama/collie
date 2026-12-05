@@ -83,6 +83,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     private val work = SyncWork(context)
     private val refreshLock = Mutex()
     private val directRefresh = Mutex()
+    @Volatile private var syncQueued = false
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
 
@@ -204,28 +205,31 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
 
     fun setForeground(isVisible: Boolean) {
         visible.value = isVisible
-        if (isVisible) refreshSurfaces()
+        if (isVisible) {
+            notifications.onAppForegrounded()
+            refreshSurfaces()
+        }
         if (isReady) updateKeepAliveService()
     }
 
     fun requestSync() {
+        syncQueued = true
         appScope.launch {
             awaitReady()
-            val session = paired.value ?: return@launch
             if (!directRefresh.tryLock()) return@launch
             try {
-                lock.withLock {
-                    if (paired.value !== session) return@launch
-                    mutableState.value = mutableState.value.copy(busy = true)
-                }
-                if (!refresh(session.scope) && paired.value === session) work.queue(session.scope)
-            } finally {
-                withContext(NonCancellable) {
-                    lock.withLock {
-                        if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false)
+                while (syncQueued) {
+                    syncQueued = false
+                    val session = paired.value ?: break
+                    lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = true) }
+                    if (!refresh(session.scope) && paired.value === session) work.queue(session.scope)
+                    withContext(NonCancellable) {
+                        lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false) }
                     }
-                    directRefresh.unlock()
                 }
+            } finally {
+                directRefresh.unlock()
+                if (syncQueued) requestSync()
             }
         }
     }
