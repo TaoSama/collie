@@ -67,6 +67,7 @@
   }
   .thread-row > .badge { align-self: start; }
   .thread-row > .thread-info { grid-column: 2 / 4; }
+  .thread-info > .meta { row-gap: 3px; }
   .thread-row > .right { grid-area: 2 / 2; align-self: start; }
   .thread-delete.icon-btn { grid-area: 1 / 4 / 3; }
   .lark-thread-toggle.icon-btn { grid-area: 1 / 3 / 3; }
