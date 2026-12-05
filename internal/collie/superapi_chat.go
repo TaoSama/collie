@@ -238,7 +238,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {
 		cwd = path.Clean(body.Cwd)
 	}
-	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd)
+	e, warn, err := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd)
+	if err != nil {
+		queuedWriteError(w, err)
+		return
+	}
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn

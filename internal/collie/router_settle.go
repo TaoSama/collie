@@ -139,7 +139,7 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 		}
 	}
 	if msg == "" {
-		if sp.saveRouterProgressLocked(nil, sp.routerFresh) {
+		if sp.finishRouterTurnLocked(turn) {
 			sp.routerProblem = ""
 		}
 		return

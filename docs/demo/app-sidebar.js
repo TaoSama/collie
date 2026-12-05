@@ -91,7 +91,7 @@ collieApp.register(function* (shared) {
 
     const r = shared.sup.router || {};
     const active = shared.sup.workers.filter((w) => !w.ended);
-    (0, shared.$)("#nav-collie-sub").textContent = [(0, shared.collieStatus)(r.status), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
+    (0, shared.$)("#nav-collie-sub").textContent = [(0, shared.collieStatus)(r.status, shared.quietRouterBackground(r)), (0, shared.activeWorkerSummary)(active)].filter(Boolean).join(" · ");
     // The next time Collie set itself to look again, under 自动化 where its
     // timers are: "明天 09:00 再看：复查 paper_df…".
     const f = shared.sup.follow;

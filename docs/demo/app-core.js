@@ -43,6 +43,7 @@ collieApp.register(function* (shared) {
     get fileQuotes() { return fileQuotes; },
     get sourceMark() { return sourceMark; },
     get collieStatus() { return collieStatus; },
+    get quietRouterBackground() { return quietRouterBackground; },
     get collieDot() { return collieDot; },
     get sessionGlyph() { return sessionGlyph; },
     get glyph() { return glyph; },
@@ -154,7 +155,9 @@ collieApp.register(function* (shared) {
   const fileQuotes = window.collieFileQuotes;
   // Where an event came from: an extension's logo, or a line icon (a webhook by default).
   const sourceMark = (s) => (s?.startsWith("ext:") && collieExt.logo(s.slice(4))) || ico(SOURCE_ICON[s] || "webhook");
-  const collieStatus = (s) => COLLIE_STATUS[s] || "空闲";
+  const quietRouterBackground = (r) => shared.sup.quiet_chat && !r.human_turn &&
+    (r.status === "working" || r.status === "compacting");
+  const collieStatus = (s, background = false) => background ? "后台处理中" : COLLIE_STATUS[s] || "空闲";
   const collieDot = (s) => (s === "done" || s === "unknown" ? "idle" : s === "dreaming" ? "starting" : s || "asleep");
   // A session's Claude, Codex or Antigravity mark carries a </> badge when it
   // runs on the command line, none in the desktop app or when its record

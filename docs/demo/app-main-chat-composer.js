@@ -181,25 +181,27 @@ collieApp.register(function* (shared) {
     const past = target === shared.ROUTER ? (0, shared.routerHist)(e.at) : (0, shared.workerHist)(target, e.at);
     return past ? "#/h/" + encodeURIComponent(past.id) : "";
   }
-  const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e));
+  const silentAck = (e) => !!(shared.sup.quiet_chat && e.silent_ack && e.receipt?.state === "delivered");
+  const receiptHTML = (e) => collieDeliveryReceipts.line(e, shared.esc, shared.hhmm, receiptSession(e), silentAck(e));
   const receiptDialog = (0, shared.$)("#receipt-dialog");
   const receiptDetailTime = (at) => new Date(at).toLocaleTimeString(undefined, {
     hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
   });
   const receiptActions = new Set();
-  function receiptDetailSignature(r) {
-    return `${r.state}:${!!r.submitted}:${!!r.confirmed}:${!!r.retry}`;
+  function receiptDetailSignature(entry) {
+    const r = entry.receipt;
+    return `${r.state}:${!!r.submitted}:${!!r.confirmed}:${!!r.retry}:${silentAck(entry)}`;
   }
   function showReceiptDetail(entry) {
     receiptDialog.dataset.entry = entry.id || entry.client_id;
-    receiptDialog.dataset.signature = receiptDetailSignature(entry.receipt);
-    collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry));
+    receiptDialog.dataset.signature = receiptDetailSignature(entry);
+    collieDeliveryReceipts.detail(receiptDialog, entry, shared.esc, receiptDetailTime, receiptSession(entry), silentAck(entry));
   }
   function refreshReceiptDetail(entries) {
     if (!receiptDialog.open) return;
     const id = receiptDialog.dataset.entry;
     const entry = entries.find((e) => e.id === id || e.client_id === id);
-    if (entry?.receipt && receiptDetailSignature(entry.receipt) !== receiptDialog.dataset.signature) showReceiptDetail(entry);
+    if (entry?.receipt && receiptDetailSignature(entry) !== receiptDialog.dataset.signature) showReceiptDetail(entry);
   }
   async function onReceiptAction(ev) {
     const b = ev.target.closest("[data-receipt-action]");

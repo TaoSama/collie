@@ -27,7 +27,8 @@ type routerView struct {
 	SwitchTo string `json:"switch_to,omitempty"`
 	Dreaming bool   `json:"dreaming,omitempty"`
 	// It has already replied this turn, and is only wrapping up (memory…).
-	Replied bool `json:"replied,omitempty"`
+	Replied   bool `json:"replied,omitempty"`
+	HumanTurn bool `json:"human_turn,omitempty"`
 	// The model and effort it runs with ("" = the agent's own default), and
 	// whether the settings have changed since it started.
 	Model   string `json:"model,omitempty"`
@@ -58,6 +59,7 @@ type superView struct {
 	Queued          int                         `json:"queued"`
 	// QueuedRouter: those waiting for Collie itself, not for a worker.
 	QueuedRouter int    `json:"queued_router"`
+	QuietChat    bool   `json:"quiet_chat,omitempty"`
 	Paused       bool   `json:"paused"`
 	WorkerTitle  string `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
@@ -134,6 +136,14 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 		}
 	} else if sp.routerLaunching {
 		v.Router.Status = "starting"
+	}
+	v.QuietChat = sp.st.Settings.QuietChat
+	if v.QuietChat && (v.Router.Status == "working" || v.Router.Status == compacting) {
+		if turn := sp.routerTurn; turn != nil && turn.Pane == v.Router.PaneID && !sp.routerStartedAtLocked().IsZero() {
+			human, unanswered := sp.quietChatTurnLocked(turn)
+			v.Router.HumanTurn = human
+			v.Router.Replied = human && len(unanswered) == 0
+		}
 	}
 	u := sp.routerUsage
 	v.Router.Context, v.Router.Used, v.Router.Window = u.Pct(), u.Used, u.Window
