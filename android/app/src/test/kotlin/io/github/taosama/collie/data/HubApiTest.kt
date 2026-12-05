@@ -211,6 +211,7 @@ class HubApiTest {
                 ": ping\r\n\r\n" +
                     "event: super\ndata: {\"pending\": []}\n\n" +
                     "event: session-lifecycle\ndata: 42\n\n" +
+                    "event: tasks-version\ndata: \"7:deadbeef\"\n\n" +
                     "event: state\ndata: {\ndata: \"ok\":false\ndata: }\n\n",
                 contentType = "text/event-stream; charset=utf-8",
             )
@@ -221,10 +222,11 @@ class HubApiTest {
         assertEquals("summary", request.url.queryParameter("workers"))
         assertEquals("text/event-stream", request.header("Accept"))
         assertEquals("Bearer ${credentials.token}", request.header("Authorization"))
-        assertEquals(listOf("ping", "super", "session-lifecycle", "state"), events.map(HubEvent::type))
+        assertEquals(listOf("ping", "super", "session-lifecycle", "tasks-version", "state"), events.map(HubEvent::type))
         assertEquals(0, events[1].data.getJSONArray("pending").length())
         assertEquals(42L, events[2].data.getLong("version"))
-        assertFalse(events[3].data.getBoolean("ok"))
+        assertEquals("7:deadbeef", events[3].data.getString("version"))
+        assertFalse(events[4].data.getBoolean("ok"))
     }
 
     @Test

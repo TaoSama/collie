@@ -1,8 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Brand-blue pill behind the shared count capsule text (e.g. "2进行中"); same blue as the
-     vivo SuperX right capsule background (VivoSuperX.CAPSULE_BACKGROUND). -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="@color/nc_brand" />
-    <corners android:radius="999dp" />
-</shape>

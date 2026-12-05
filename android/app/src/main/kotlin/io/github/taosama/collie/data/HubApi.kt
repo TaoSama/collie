@@ -257,7 +257,7 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
 
     private companion object {
         const val REST_TIMEOUT_SECONDS = 20L
-        const val STREAM_IDLE_TIMEOUT_SECONDS = 45L
+        const val STREAM_IDLE_TIMEOUT_SECONDS = 25L
         val DEVICE_ID = Regex("[a-z0-9-]+")
     }
 }
@@ -329,6 +329,15 @@ internal fun readHubEvents(source: BufferedSource, emit: (HubEvent) -> Boolean) 
                         val version = data.toString().trim().toLongOrNull()
                             ?: throw IOException("The Hub returned an invalid session version")
                         HubEvent(type, JSONObject().put("version", version))
+                    }
+                    type == "tasks-version" -> {
+                        val raw = data.toString().trim()
+                        val version = if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
+                            raw.substring(1, raw.length - 1)
+                        } else {
+                            raw
+                        }
+                        if (version.isEmpty()) null else HubEvent(type, JSONObject().put("version", version))
                     }
                     else -> null
                 }

@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Near-black rounded card surface shared by all custom Collie notifications, matching the
-     vivo SuperX island card. The system notification container clips to its own outline; the
-     radius here keeps the card language consistent on ROMs that do not clip custom roots. -->
-<shape xmlns:android="http://schemas.android.com/apk/res/android"
-    android:shape="rectangle">
-    <solid android:color="@color/nc_dark_bg" />
-    <corners android:radius="24dp" />
-</shape>

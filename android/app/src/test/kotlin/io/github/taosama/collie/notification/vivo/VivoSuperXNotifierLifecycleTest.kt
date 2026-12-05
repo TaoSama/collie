@@ -31,7 +31,7 @@ import java.time.Instant
  * [VivoSuperXNotifier] end to end against Robolectric's NotificationManager with the vendor-only
  * environment seams replaced by fakes. A recording poster captures every post — including the
  * operation=2 END card that [VivoSuperXNotifier.cancel] immediately removes together with the
- * carrier — so the full 2 待确认 -> 1 待确认 -> END sequence is asserted on the extras themselves.
+ * carrier — so the full 待确认 2 -> 待确认 1 -> END sequence is asserted on the extras themselves.
  */
 @RunWith(RobolectricTestRunner::class)
 // A plain Application keeps CollieApplication's runtime/WorkManager bootstrap out of this
@@ -43,6 +43,8 @@ class VivoSuperXNotifierLifecycleTest {
     private val scope = "a".repeat(64)
     private val tag = "collie-live/$scope"
 
+    private var clockNow = Instant.parse("2026-12-06T04:00:00Z")
+
     private fun recordingNotifier(posts: MutableList<Notification>): VivoSuperXNotifier =
         VivoSuperXNotifier(
             context,
@@ -52,6 +54,8 @@ class VivoSuperXNotifierLifecycleTest {
                 posts += notification
                 manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
             },
+            throttle = SuperXThrottle(context) { clockNow },
+            nowProvider = { clockNow },
         )
 
     @Test
@@ -60,12 +64,11 @@ class VivoSuperXNotifierLifecycleTest {
         val posts = mutableListOf<Notification>()
         val notifier = recordingNotifier(posts)
 
-        // Two pending decisions at the render layer: the primary Notice carries count = needs.size,
-        // and the capsule is the same compact count copy the keep-alive bar derives.
-        assertTrue(
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
-                context.getString(R.string.ka_capsule_pending, 2),
+                context.getString(R.string.ka_capsule_pending, "2"),
             ),
         )
         assertEquals(1, posts.size)
@@ -77,12 +80,13 @@ class VivoSuperXNotifierLifecycleTest {
             buttonLabels = listOf("同意", "稍后", "拒绝"),
         )
 
-        // One decision settled in the app / on another device: the same stable tag re-renders as
-        // UPDATE with the refreshed count copy and a strictly growing changedRecord.
-        assertTrue(
+        // Advance past the 10s SuperX throttle window so UPDATE posts immediately.
+        clockNow = clockNow.plusSeconds(11)
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
             notifier.publishLive(
                 tag, decisionNotice(count = 1), scope,
-                context.getString(R.string.ka_capsule_pending, 1),
+                context.getString(R.string.ka_capsule_pending, "1"),
             ),
         )
         assertEquals(2, posts.size)
@@ -130,10 +134,11 @@ class VivoSuperXNotifierLifecycleTest {
             cardPoster = { _, notification -> posts += notification },
         )
 
-        assertFalse(
+        assertEquals(
+            SuperXPublishOutcome.UNAVAILABLE,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
-                context.getString(R.string.ka_capsule_pending, 2),
+                context.getString(R.string.ka_capsule_pending, "2"),
             ),
         )
         assertTrue(posts.isEmpty())
@@ -151,25 +156,25 @@ class VivoSuperXNotifierLifecycleTest {
                 posts += notification
                 manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
             },
+            throttle = SuperXThrottle(context) { clockNow },
+            nowProvider = { clockNow },
         )
 
-        // A rejected hidden scene registration means the vendor entry would strip the card: the
-        // render loop skips the island surface for this render.
-        assertFalse(
+        assertEquals(
+            SuperXPublishOutcome.UNAVAILABLE,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
-                context.getString(R.string.ka_capsule_pending, 2),
+                context.getString(R.string.ka_capsule_pending, "2"),
             ),
         )
         assertTrue(posts.isEmpty())
 
-        // The failure reset the mirror state; once registration is accepted the first successful
-        // post on this instance is still CREATE with record 1 (the clock never advanced).
         scenesAccepted = true
-        assertTrue(
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
-                context.getString(R.string.ka_capsule_pending, 2),
+                context.getString(R.string.ka_capsule_pending, "2"),
             ),
         )
         assertEquals(1, posts.size)
@@ -197,7 +202,10 @@ class VivoSuperXNotifierLifecycleTest {
             ),
         )
 
-        assertTrue(notifier.publishLive(tag, ambiguous, scope, context.getString(R.string.ka_capsule_pending, 1)))
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(tag, ambiguous, scope, context.getString(R.string.ka_capsule_pending, "1")),
+        )
         assertEquals(1, posts.size)
         val extras = posts[0].extras
         assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
@@ -220,7 +228,8 @@ class VivoSuperXNotifierLifecycleTest {
             count = 1,
         )
 
-        assertTrue(
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
             notifier.publishLive(tag, running, scope, context.getString(R.string.ka_capsule_idle)),
         )
         assertEquals(1, posts.size)
@@ -251,9 +260,8 @@ class VivoSuperXNotifierLifecycleTest {
         assertTrue(extras.getBoolean(P + "showNotify"))
         assertEquals(VivoSuperX.SCENE_NAVIGATION, extras.getString(P + "scene"))
 
-        // The capsule/core status is the compact count copy selected from the four web-aligned
-        // counters: "%1$d待确认" in the shipped Chinese resources, passed in by the render loop.
-        val expectedStatus = context.getString(R.string.ka_capsule_pending, count)
+        // Label-first capsule format ("待确认 %1$s").
+        val expectedStatus = context.getString(R.string.ka_capsule_pending, count.toString())
         val capsule = requireNotNull(extras.getBundle(P + "capsule"))
         assertEquals(expectedStatus, capsule.getString(P + "capsule.content"))
         val shortInfos = requireNotNull(extras.getBundle(P + "shortInfos"))

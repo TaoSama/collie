@@ -1,6 +1,16 @@
 package io.github.taosama.collie.notification.vivo
 
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.util.Log
+import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.VIVO_OS_VERSION
+import io.github.taosama.collie.diagnostics.readRomProperties
+import io.github.taosama.collie.notification.actionKey
+import io.github.taosama.collie.sync.DecisionAction
+import java.lang.reflect.InvocationTargetException
 
 /**
  * vivo OriginOS SuperX (原子岛/超级岛) protocol constants and pure data mapping.
@@ -82,12 +92,15 @@ internal object VivoSuperX {
         "TIMER", "RIDE_GUIDE", "CRITICAL",
     )
 
-    /** Filled button colours, matched positionally to the (at most 3) button labels. */
-    val BUTTON_COLORS = intArrayOf(0xFF1D4ED8.toInt(), 0xFFF0A24A.toInt(), 0xFFE53935.toInt())
+    /** Filled button colours (WCAG AA >= 5.0:1 against white), matched positionally to <= 3 labels. */
+    val BUTTON_COLORS = intArrayOf(0xFF1D4ED8.toInt(), 0xFFB45309.toInt(), 0xFFB91C1C.toInt())
     const val BUTTON_TEXT_COLOR = 0xFFFFFFFF.toInt()
 
-    /** Right-island capsule background (Collie brand blue). */
+    /** Right-island capsule backgrounds by tone (all WCAG AA >= 5.0:1 against white). */
     const val CAPSULE_BACKGROUND = 0xFF1D4ED8.toInt()
+    const val CAPSULE_PENDING = 0xFFB45309.toInt()
+    const val CAPSULE_REPLY = 0xFF6D28D9.toInt()
+    const val CAPSULE_ANOMALY = 0xFFB91C1C.toInt()
 
     const val SCENE_NAVIGATION = "NAVIGATION"
 
@@ -208,8 +221,90 @@ internal class SuperXCardClock {
      * Token for one render of a logical tag: the first mirror of a tag is CREATE, every later
      * render of the same tag (pending count or card body changed) is UPDATE. The SuperX id is
      * fixed, but the caller's tag is the stable vendor-neutral live-notification tag for the
-     * scope, so a count change such as 2 待确认 -> 1 待确认 stays on the UPDATE path.
+     * scope, so a count change such as 待确认 2 -> 待确认 1 stays on the UPDATE path.
      */
     fun forTag(activeTag: String?, tag: String): SuperXCardLifecycle =
         if (activeTag == tag) update() else create()
+}
+
+/**
+ * Default capability probe for the SuperX mirror: whitelisted package id plus OriginOS
+ * generation >= 16. Non-whitelisted identities (the default Collie package and every CI/release
+ * build) short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
+ */
+internal fun defaultSuperXSupportProbe(app: Context): Boolean {
+    val pkg = app.packageName
+    val allowedPackages = VivoSuperX.parseAllowedPackages(
+        app.getString(R.string.vivo_superx_allowed_packages),
+    )
+    if (!VivoSuperX.isWhitelistedPackage(pkg, allowedPackages)) {
+        Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured allow-list; adapter dormant")
+        return false
+    }
+    val properties = readRomProperties()
+    val major = VivoSuperX.originOsMajorVersion(properties)
+    val ok = VivoSuperX.supportsSuperX(properties, pkg, allowedPackages)
+    Log.i(
+        VivoSuperX.LOG_TAG,
+        "SuperX support probe pkg=$pkg originOsGeneration=$major " +
+            "allowedCount=${allowedPackages.size} supported=$ok",
+    )
+    return ok
+}
+
+internal fun superXDecisionPendingIntent(
+    context: Context,
+    scope: String,
+    action: DecisionAction,
+    index: Int,
+): PendingIntent {
+    val intent = Intent(context, SuperXDecisionReceiver::class.java).apply {
+        setAction(SuperXDecisionReceiver.ACTION_SUPERX_DECISION)
+        putExtra(SuperXDecisionReceiver.EXTRA_SCOPE, scope)
+        putExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID, action.id)
+        putExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY, action.actionKey())
+        putExtra(SuperXDecisionReceiver.EXTRA_CHOICE, action.choice)
+    }
+    return PendingIntent.getBroadcast(
+        context,
+        VivoSuperX.BUTTON_REQUEST_BASE + index,
+        intent,
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+}
+
+internal fun registerSuperXScenes(manager: NotificationManager, packageName: String): Boolean = try {
+    val method = NotificationManager::class.java.getDeclaredMethod(
+        "setSuperXInfosSceneList",
+        List::class.java,
+        List::class.java,
+        List::class.java,
+        List::class.java,
+    )
+    method.isAccessible = true
+    val scenes = ArrayList(VivoSuperX.SCENES)
+    val enabled = ArrayList<String>()
+    val packages = ArrayList<String>()
+    val allowed = ArrayList<String>()
+    repeat(VivoSuperX.SCENES.size) {
+        enabled.add("true")
+        packages.add(packageName)
+        allowed.add("true")
+    }
+    val result = method.invoke(manager, scenes, enabled, packages, allowed)
+    if (result is Boolean && !result) {
+        Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList returned false pkg=$packageName")
+        return false
+    }
+    Log.i(
+        VivoSuperX.LOG_TAG,
+        "setSuperXInfosSceneList accepted result=$result pkg=$packageName scenes=${VivoSuperX.SCENES.size}",
+    )
+    true
+} catch (error: InvocationTargetException) {
+    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList rejected: ${error.cause}", error.cause)
+    false
+} catch (error: Exception) {
+    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList unavailable", error)
+    false
 }

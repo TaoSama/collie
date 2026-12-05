@@ -28,6 +28,12 @@ internal class HubSnapshotSync(private val api: HubApi) {
         }.awaitAll().filterNotNull().toMap()
     }
 
+    suspend fun readTasksAndCompleted(credentials: HubCredentials) = coroutineScope {
+        listOf(Feed.TASKS, Feed.COMPLETED).map { feed ->
+            async { readOptional { read(credentials, feed) }?.let { feed to it } }
+        }.awaitAll().filterNotNull().toMap()
+    }
+
     suspend fun readDetails(credentials: HubCredentials, dashboard: Dashboard) = coroutineScope {
         val asks = async {
             details(dashboard.activeBlocked.take(4).map { it.id }) { id ->

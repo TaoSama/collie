@@ -29,7 +29,7 @@
     <string name="home_all_tasks">全部任务</string>
     <string name="home_workflow">工作流</string>
     <string name="home_work_items">%1$d/%2$d 项</string>
-    <string name="home_child_sessions">%1$d/%2$d 个会话</string>
+    <string name="home_child_sessions">会话 %1$d/%2$d</string>
     <string name="home_working_summary">%1$s · %2$s</string>
     <string name="home_completed_count">已完成  %1$d</string>
     <string name="home_completed_empty">暂无已完成事项</string>
@@ -37,8 +37,8 @@
     <string name="home_collapse">收起</string>
     <string name="home_computers">电脑</string>
     <string name="home_timers">定时</string>
-    <string name="home_online">%1$d/%2$d 在线</string>
-    <string name="home_unread">%1$d 个未读会话</string>
+    <string name="home_online">在线 %1$d/%2$d</string>
+    <string name="home_unread">未读会话 %1$d</string>
     <string name="home_number">%1$d</string>
     <string name="home_count_unknown">–</string>
 </resources>

@@ -24,7 +24,7 @@ class LiveNoticePolicyTest {
     private val fresh = Dashboard(pendingFetchedAt = now, stateFetchedAt = now, tasksFetchedAt = now)
 
     @Test
-    fun `most recent decision or session takes precedence and both contribute to count`() {
+    fun `decision outranks session reply which outranks anomaly and running group summary`() {
         val snapshot = fresh.copy(
             pending = listOf(
                 PendingDecision("e42", summary = "核对结果", at = now.minusSeconds(30), check = true),
@@ -33,19 +33,17 @@ class LiveNoticePolicyTest {
             blocked = listOf(BlockedPane("pane@node", sig = "current", at = now)),
             leaders = listOf(workflow("flow", 3, 5)),
             tasks = listOf(TaskItem("tasks/current.md", status = "work", updatedAt = now)),
+            openTaskCount = 1,
         )
         val plan = noticePlan(snapshot, settings, now)
-        assertEquals("#/d/pane/pane%40node", plan.primary?.route)
-        assertEquals(3, plan.primary?.count)
+        assertEquals("decision:e42", plan.primary?.key)
+        assertEquals("e42", plan.primary?.pending?.id)
+        assertEquals(2, plan.primary?.count)
         assertEquals(listOf("#/d/pane/pane%40node", "#/d/e42", "#/d/e41"), plan.reminders.map { it.route })
-        assertEquals(
-            "decision:e42",
-            noticePlan(snapshot.copy(blocked = emptyList()), settings, now).primary?.key,
-        )
-        assertEquals(
-            "e42",
-            noticePlan(snapshot.copy(blocked = emptyList()), settings, now).primary?.pending?.id,
-        )
+
+        val noPending = noticePlan(snapshot.copy(pending = emptyList()), settings, now)
+        assertEquals("#/d/pane/pane%40node", noPending.primary?.route)
+        assertEquals(1, noPending.primary?.count)
     }
 
     @Test
@@ -57,33 +55,38 @@ class LiveNoticePolicyTest {
     }
 
     @Test
-    fun `newest measured workflow outranks long tasks then newest ordinary task takes over`() {
-        val olderFlow = workflow("older", 1, 3, now.minusSeconds(50))
-        val newestFlow = workflow("newest", 3, 5, now.minusSeconds(30))
-        val child = workflow("child", 3, 5).copy(parent = "newest")
-        val completed = workflow("complete", 5, 5).copy(state = "completed")
-        val oldLong = TaskItem("tasks/old-long.md", status = "work", long = true, updatedAt = now.minusSeconds(20))
-        val newLong = TaskItem("tasks/long.md", status = "work", long = true, updatedAt = now.minusSeconds(10))
-        val older = TaskItem("tasks/older.md", status = "work", updatedAt = now.minusSeconds(4))
-        val newer = TaskItem("tasks/latest.md", status = "work", updatedAt = now)
-        val waiting = TaskItem("tasks/wait.md", status = "wait", long = true, updatedAt = now)
-        val all = fresh.copy(
-            leaders = listOf(olderFlow, child, newestFlow, completed),
-            tasks = listOf(older, newLong, oldLong, newer, waiting),
-        )
-        val workflow = requireNotNull(noticePlan(all, settings, now).primary)
-        assertEquals("leader:newest", workflow.key)
-        assertEquals(NoticeKind.Workflow, workflow.kind)
-        val tasksOnly = all.copy(leaders = listOf(completed, child))
-        val long = requireNotNull(noticePlan(tasksOnly, settings, now).primary)
-        assertEquals("task:tasks/long.md", long.key)
-        assertEquals(NoticeKind.LongTask, long.kind)
-        val ordinary = tasksOnly.copy(tasks = listOf(older, newer, waiting))
-        val running = requireNotNull(noticePlan(ordinary, settings, now).primary)
-        assertEquals("task:tasks/latest.md", running.key)
+    fun `running open tasks aggregate into group summary and exclusive anomaly outranks running`() {
+        val older = TaskItem("tasks/older.md", title = "old", status = "work", updatedAt = now.minusSeconds(40))
+        val newer = TaskItem("tasks/latest.md", title = "latest", status = "work", updatedAt = now)
+        val stalled = TaskItem("tasks/lost.md", title = "devbox-workers-gone", status = "offline", updatedAt = now.minusSeconds(10))
+
+        val running = requireNotNull(noticePlan(fresh.copy(tasks = listOf(older, newer), openTaskCount = 2), settings, now).primary)
+        assertEquals("running:groups", running.key)
         assertEquals(NoticeKind.Running, running.kind)
+        assertEquals("latest", running.summary)
         assertEquals(2, running.count)
-        assertNull(noticePlan(ordinary.copy(tasks = listOf(waiting)), settings, now).primary)
+
+        // Exclusive anomaly within 15m outranks running group summary.
+        val withAnomaly = fresh.copy(tasks = listOf(older, newer, stalled), openTaskCount = 3)
+        val anomalyPlan = noticePlan(withAnomaly, settings, now, anomalyEnteredAt = mapOf("anomaly:task:tasks/lost.md" to now))
+        assertEquals("anomaly:task:tasks/lost.md", anomalyPlan.primary?.key)
+        assertEquals(NoticeKind.Anomaly, anomalyPlan.primary?.kind)
+        assertEquals(1, anomalyPlan.exclusiveAnomalies.size)
+        assertEquals(now.plus(Duration.ofMinutes(15)), anomalyPlan.nextChangeAt)
+
+        // Past 15m with newer task progress: anomaly demotes and running group summary returns.
+        val later = now.plus(Duration.ofMinutes(16))
+        val demotedSnapshot = fresh.copy(
+            pendingFetchedAt = later,
+            stateFetchedAt = later,
+            tasksFetchedAt = later,
+            tasks = listOf(older, newer.copy(updatedAt = later), stalled),
+            openTaskCount = 3,
+        )
+        val demotedPlan = noticePlan(demotedSnapshot, settings, later, anomalyEnteredAt = mapOf("anomaly:task:tasks/lost.md" to now))
+        assertEquals("running:groups", demotedPlan.primary?.key)
+        assertEquals(0, demotedPlan.exclusiveAnomalies.size)
+        assertEquals(1, demotedPlan.totalAnomalyCount)
     }
 
     @Test
@@ -101,10 +104,10 @@ class LiveNoticePolicyTest {
     @Test
     fun `latest snapshots renew the live activity and offline state remains past former hard expiry`() {
         val task = TaskItem("tasks/companion.md", status = "work", long = true, updatedAt = now)
-        val snapshot = fresh.copy(tasks = listOf(task))
+        val snapshot = fresh.copy(tasks = listOf(task), openTaskCount = 1)
         val later = now.plus(Duration.ofMinutes(46))
         val stale = noticePlan(snapshot, settings, later)
-        assertEquals("task:tasks/companion.md", stale.primary?.key)
+        assertEquals("running:groups", stale.primary?.key)
         assertEquals(true, stale.primary?.isStale(later))
         assertNull(stale.nextChangeAt)
 
@@ -113,7 +116,7 @@ class LiveNoticePolicyTest {
         assertEquals(stale.primary?.key, renewed.primary?.key)
         assertEquals(false, renewed.primary?.isStale(later))
         assertEquals(later.plus(noticeFreshness), renewed.nextChangeAt)
-        assertNull(noticePlan(renewedSnapshot.copy(tasks = emptyList()), settings, later).primary)
+        assertNull(noticePlan(renewedSnapshot.copy(tasks = emptyList(), openTaskCount = 0), settings, later).primary)
     }
 
     @Test
@@ -216,7 +219,7 @@ class LiveNoticePolicyTest {
         assertEquals(
             listOf(
                 NoticeText.Resource(R.string.notification_public_attention, listOf(1)),
-                NoticeText.Resource(R.string.notification_public_session),
+                NoticeText.Resource(R.string.notification_public_reply, listOf(1)),
                 NoticeText.Resource(R.string.notification_public_running),
             ),
             public.map { it.body },

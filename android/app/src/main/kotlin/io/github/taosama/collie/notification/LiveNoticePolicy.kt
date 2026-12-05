@@ -14,7 +14,7 @@ import java.time.Instant
 data class NotificationSettings(
     val liveEnabled: Boolean = true,
     val remindersEnabled: Boolean = true,
-    // Ongoing four-counter bar backed by a special-use foreground service that keeps the SSE connection alive.
+    // Ongoing status notification backed by a special-use foreground service that keeps SSE alive.
     val keepAliveEnabled: Boolean = true,
 )
 
@@ -22,9 +22,10 @@ internal val noticeFreshness = Duration.ofMinutes(20)
 private const val MAX_REMINDERS = 8
 
 private val terminalWorkflowStates = setOf("completed", "failed", "cancelled", "canceled")
+private val anomalyTaskStatuses = setOf("stalled", "offline")
 
 internal enum class NoticeKind {
-    Decision, Session, Workflow, LongTask, Running;
+    Decision, Session, Anomaly, Workflow, LongTask, Running;
 
     val requiresAttention: Boolean get() = this == Decision || this == Session
 }
@@ -59,6 +60,7 @@ internal data class Notice(
     val pending: PendingDecision? = null,
     val leaderState: String? = null,
     val count: Int = 1,
+    val anomalyReason: String? = null,
 ) {
     val freshUntil: Instant get() = fetchedAt.plus(noticeFreshness)
 
@@ -70,6 +72,9 @@ private val byUpdatedAt = compareBy(Notice::updatedAt)
 internal data class NoticePlan(
     val primary: Notice?,
     val reminders: List<Notice>,
+    val exclusiveAnomalies: List<Notice>,
+    val totalAnomalyCount: Int,
+    val groupSummary: TaskGroupSummary,
     val nextChangeAt: Instant?,
     val canWithdrawPrimary: Boolean,
 )
@@ -77,7 +82,6 @@ internal data class NoticePlan(
 internal fun measuredProgress(leader: LeaderItem): MeasuredProgress? {
     val progress = leader.progress
     if (progress != null && progress.state in setOf("", "observed")) {
-        // Multiple invocations can overlap. Use a single observed run with a known total.
         val current = progress.runs.singleOrNull()
             ?: progress.runs.filter { it.state !in terminalWorkflowStates }.singleOrNull()
         current?.measured()?.let { return it }
@@ -95,7 +99,6 @@ private fun WorkflowRun.measured(): MeasuredProgress? {
         completed !in 0..(started - failed)
     ) return null
 
-    // The started count is an observed boundary. The tracker counts successes.
     val segments = if (started in 1 until count) listOf(started, count - started) else listOf(count)
     return MeasuredProgress(completed, count, segments, failed, ProgressUnit.WorkItems)
 }
@@ -104,14 +107,31 @@ internal fun noticePlan(
     snapshot: Dashboard,
     settings: NotificationSettings,
     now: Instant,
+    anomalyEnteredAt: Map<String, Instant> = emptyMap(),
     isReminderDismissed: (String) -> Boolean = { false },
 ): NoticePlan {
-    val needs = (snapshot.decisions() + snapshot.sessions()).sortedWith(byUpdatedAt.reversed())
+    val decisions = snapshot.decisions()
+    val sessions = snapshot.sessions()
+    val needs = (decisions + sessions).sortedWith(byUpdatedAt.reversed())
+    val anomalies = snapshot.anomalies().sortedWith(byUpdatedAt.reversed())
+    val latestTaskUpdatedAt = snapshot.tasks.mapNotNull { it.updatedAt }.maxOrNull()
+    val exclusiveAnomalies = anomalies.filter { anomaly ->
+        val enteredAt = anomalyEnteredAt[anomaly.key] ?: now
+        StateEnteredStore.isExclusive(enteredAt, now, latestTaskUpdatedAt)
+    }
+    val groupSummary = summarizeTaskGroups(snapshot.tasks, snapshot.openTaskCount)
+
     val primary = if (settings.liveEnabled) {
-        needs.firstOrNull()?.copy(count = needs.size) ?: snapshot.runningNotice()
+        when {
+            decisions.isNotEmpty() -> decisions.maxWithOrNull(byUpdatedAt)?.copy(count = decisions.size)
+            sessions.isNotEmpty() -> sessions.maxWithOrNull(byUpdatedAt)?.copy(count = sessions.size)
+            exclusiveAnomalies.isNotEmpty() -> exclusiveAnomalies.first().copy(count = exclusiveAnomalies.size)
+            else -> snapshot.runningGroupNotice(groupSummary)
+        }
     } else {
         null
     }
+
     val reminders = if (settings.remindersEnabled) {
         needs.asSequence()
             .filter { !it.isStale(now) && !isReminderDismissed(it.key) }
@@ -120,13 +140,28 @@ internal fun noticePlan(
     } else {
         emptyList()
     }
-    val nextChange = (listOfNotNull(primary?.freshUntil) + reminders.map(Notice::freshUntil))
+
+    val anomalyTransitions = anomalies.mapNotNull { anomaly ->
+        val enteredAt = anomalyEnteredAt[anomaly.key] ?: now
+        StateEnteredStore.nextTransitionAt(enteredAt, now)
+    }
+    val nextChange = (listOfNotNull(primary?.freshUntil) + reminders.map(Notice::freshUntil) + anomalyTransitions)
         .filter { now.isBefore(it) }
         .minOrNull()
     val hasActivitySamples = snapshot.pendingFetchedAt != null && snapshot.stateFetchedAt != null &&
         snapshot.tasksFetchedAt != null
-    return NoticePlan(primary, reminders, nextChange, canWithdrawPrimary = !settings.liveEnabled || hasActivitySamples)
+    return NoticePlan(
+        primary = primary,
+        reminders = reminders,
+        exclusiveAnomalies = exclusiveAnomalies,
+        totalAnomalyCount = anomalies.size,
+        groupSummary = groupSummary,
+        nextChangeAt = nextChange,
+        canWithdrawPrimary = !settings.liveEnabled || hasActivitySamples,
+    )
 }
+
+internal fun Dashboard.anomalyKeys(): Set<String> = anomalies().mapTo(linkedSetOf(), Notice::key)
 
 private fun Dashboard.decisions(): List<Notice> {
     val fetched = pendingFetchedAt ?: return emptyList()
@@ -138,7 +173,6 @@ private fun Dashboard.decisions(): List<Notice> {
             route = route,
             fetchedAt = fetched,
             updatedAt = item.at,
-            // Crisp island-style headline from the summary lead, falling back to the task title.
             title = decisionHeadline(item.summary, item.taskTitle, item.task),
             summary = item.summary,
             pending = item,
@@ -162,27 +196,95 @@ private fun Dashboard.sessions(): List<Notice> {
     }
 }
 
-private fun Dashboard.runningNotice(): Notice? {
+private fun Dashboard.anomalies(): List<Notice> {
+    val out = mutableListOf<Notice>()
+    val seenTaskPaths = hashSetOf<String>()
+    tasksFetchedAt?.let { fetched ->
+        tasks.filter { it.followupStatus != "closed" && it.status in anomalyTaskStatuses }.forEach { task ->
+            seenTaskPaths.add(task.path)
+            out.add(
+                Notice(
+                    key = "anomaly:task:${task.path}",
+                    kind = NoticeKind.Anomaly,
+                    route = Routes.task(task.path) ?: Routes.pane(task.pane) ?: Routes.home(),
+                    fetchedAt = task.statusFetchedAt ?: fetched,
+                    updatedAt = task.updatedAt,
+                    title = task.title.ifBlank { task.path.substringAfterLast('/').removeSuffix(".md") },
+                    summary = task.summary,
+                    anomalyReason = task.status,
+                ),
+            )
+        }
+    }
+    pendingFetchedAt?.let { fetched ->
+        activeLeaders.filter { leader ->
+            leader.state == "uncertain" ||
+                leader.progress?.runs?.any { it.failed > 0 || it.state == "failed" } == true
+        }.forEach { leader ->
+            if (leader.taskPath.isNotEmpty() && leader.taskPath in seenTaskPaths) return@forEach
+            val reason = if (leader.state == "uncertain") "uncertain" else "failed"
+            out.add(
+                Notice(
+                    key = "anomaly:leader:${leader.id}",
+                    kind = NoticeKind.Anomaly,
+                    route = Routes.entry(leader.card) ?: Routes.pane(leader.pane) ?: Routes.home(),
+                    fetchedAt = fetched,
+                    updatedAt = leader.updatedAt ?: leader.progress?.observedAt,
+                    title = leader.title,
+                    summary = leader.note,
+                    progress = measuredProgress(leader),
+                    leaderState = leader.state,
+                    anomalyReason = reason,
+                ),
+            )
+        }
+    }
+    return out
+}
+
+/**
+ * Direction B running focus notice: aggregates open tasks by Web-aligned project groups
+ * (`collie 2 · 跨项目 7`) and surfaces the latest task progress, routing taps to the Home task
+ * overview. Falls back to an active leader when open tasks are empty.
+ */
+private fun Dashboard.runningGroupNotice(groupSummary: TaskGroupSummary): Notice? {
+    val tasksFetched = tasksFetchedAt
+    if (groupSummary.groups.isNotEmpty() && tasksFetched != null) {
+        val latest = groupSummary.latest
+        val latestAt = latest?.updatedAt ?: tasks.mapNotNull { it.updatedAt }.maxOrNull()
+        val fetchedAt = tasks.mapNotNull { it.statusFetchedAt }.minOrNull() ?: tasksFetched
+        val headline = groupSummary.formatHeadline(restLabel = { "其余 $it" })
+        return Notice(
+            key = "running:groups",
+            kind = NoticeKind.Running,
+            route = Routes.home(),
+            fetchedAt = fetchedAt,
+            updatedAt = latestAt,
+            title = headline,
+            summary = latest?.title.orEmpty(),
+            count = groupSummary.totalCount,
+        )
+    }
+
     val leaders = pendingFetchedAt?.let { fetched ->
         activeLeaders.filter { it.state != "waiting_human" }.map { leader ->
-            val progress = measuredProgress(leader)
-            leader.taskPath to Notice(
+            Notice(
                 key = "leader:${leader.id}",
-                kind = if (progress == null) NoticeKind.Running else NoticeKind.Workflow,
+                kind = NoticeKind.Running,
                 route = Routes.entry(leader.card) ?: Routes.pane(leader.pane) ?: Routes.home(),
                 fetchedAt = fetched,
                 updatedAt = leader.updatedAt ?: leader.progress?.observedAt,
                 title = leader.title,
                 summary = leader.note,
-                progress = progress,
                 leaderState = leader.state,
             )
         }
     }.orEmpty()
-    leaders.map { it.second }.filter { it.kind == NoticeKind.Workflow }
-        .maxWithOrNull(byUpdatedAt)?.let { return it }
+    if (leaders.isNotEmpty()) {
+        return leaders.maxWithOrNull(byUpdatedAt)?.copy(count = leaders.size)
+    }
 
-    val tasks = tasksFetchedAt?.let { fetched ->
+    val active = tasksFetched?.let { fetched ->
         activeTasks.map { task ->
             Notice(
                 key = "task:${task.path}",
@@ -195,9 +297,5 @@ private fun Dashboard.runningNotice(): Notice? {
             )
         }
     }.orEmpty()
-    tasks.filter { it.kind == NoticeKind.LongTask }.maxWithOrNull(byUpdatedAt)?.let { return it }
-
-    val activeTaskKeys = tasks.mapTo(hashSetOf(), Notice::key)
-    val running = tasks + leaders.filterNot { (path, _) -> "task:$path" in activeTaskKeys }.map { it.second }
-    return running.maxWithOrNull(byUpdatedAt)?.copy(count = running.size)
+    return active.maxWithOrNull(byUpdatedAt)?.copy(count = active.size)
 }

@@ -1,0 +1,15 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Debug-only receiver for rehearsing vivo SuperX 8-hour handoff via adb shell.
+             Requires android.permission.DUMP so shell (uid 2000) can trigger it while ordinary
+             third-party apps cannot. Absent from release builds. -->
+        <receiver
+            android:name=".notification.vivo.SuperXDebugExpireReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP">
+            <intent-filter>
+                <action android:name="io.github.taosama.collie.DEBUG_FORCE_SUPERX_EXPIRE" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

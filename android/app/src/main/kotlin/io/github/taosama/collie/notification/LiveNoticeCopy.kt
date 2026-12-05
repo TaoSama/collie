@@ -3,12 +3,13 @@ package io.github.taosama.collie.notification
 import android.content.Context
 import androidx.annotation.StringRes
 import io.github.taosama.collie.R
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private const val MAX_TITLE_LENGTH = 42
 private const val MAX_SUMMARY_LENGTH = 120
-// The expanded island carrier shows the subtitle on one second line; keep it to a compact
-// single-ish line so the system template never grows a multi-line description block.
 private const val MAX_SUBTITLE_LENGTH = 48
+private val noticeTimeFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
 internal sealed interface NoticeText {
     fun resolve(context: Context): String
@@ -26,12 +27,17 @@ internal data class NoticeCopy(val title: NoticeText, val body: NoticeText)
 
 private fun text(@StringRes id: Int, vararg args: Any) = NoticeText.Resource(id, args.toList())
 
+/**
+ * Redacted lock-screen copy (`VISIBILITY_PRIVATE` `publicVersion`) using strict label-first format:
+ * `待确认 N` / `待回复 N` / `异常 N` / `任务进行中` / `待同步`. Never leaks task titles or bodies.
+ */
 internal fun Notice.publicCopy(stale: Boolean) = NoticeCopy(
     title = text(R.string.notification_brand),
     body = when {
         stale -> text(R.string.notification_stale_short_description)
-        kind == NoticeKind.Session && count == 1 -> text(R.string.notification_public_session)
-        kind.requiresAttention -> text(R.string.notification_public_attention, count)
+        kind == NoticeKind.Decision -> text(R.string.notification_public_attention, count)
+        kind == NoticeKind.Session -> text(R.string.notification_public_reply, count)
+        kind == NoticeKind.Anomaly -> text(R.string.notification_public_anomaly, count)
         else -> text(R.string.notification_public_running)
     },
 )
@@ -41,9 +47,28 @@ internal fun Notice.visibleCopy(stale: Boolean): NoticeCopy {
         title = text(R.string.notification_stale_title),
         body = text(R.string.notification_stale_description),
     )
+    if (kind == NoticeKind.Anomaly) {
+        val rawTitle = title.replace(inlineWhitespace, " ").trim()
+        val displayTitle = if (rawTitle.isEmpty()) {
+            text(R.string.live_summary_anomaly)
+        } else {
+            text(R.string.live_anomaly_title, compactSingleLine(rawTitle, MAX_TITLE_LENGTH - 3))
+        }
+        val reasonFallback = when (anomalyReason) {
+            "offline" -> R.string.live_anomaly_worker_lost
+            "stalled" -> R.string.live_anomaly_stalled
+            "failed" -> R.string.live_anomaly_failed
+            else -> R.string.notification_session_uncertain
+        }
+        return NoticeCopy(
+            title = displayTitle,
+            body = progress?.description() ?: summary.oneLine(MAX_SUMMARY_LENGTH, reasonFallback),
+        )
+    }
     val fallbackTitle = when (kind) {
         NoticeKind.Decision -> R.string.notification_brand
         NoticeKind.Session -> R.string.home_session_source
+        NoticeKind.Anomaly -> R.string.live_summary_anomaly
         NoticeKind.Workflow -> R.string.notification_workflow
         NoticeKind.LongTask, NoticeKind.Running -> R.string.notification_running
     }
@@ -77,16 +102,20 @@ private fun String.oneLine(limit: Int, @StringRes fallback: Int): NoticeText {
 }
 
 /**
- * Second line of the expanded island carrier for a running task: the task's own subtitle
- * ([Notice.summary]) collapsed to one line and hard-truncated. The global four-counter capsule
- * stays on the collapsed island pill (`shortCriticalText`) and the lock-screen public version;
- * the expanded card must lead with the task subtitle instead of repeating "N 进行中".
- *
- * Notices without a usable summary fall back to the shared visible body (the measured progress
- * description for workflow cards, or the generic running/attention copy).
+ * Second line of the expanded island card: for the Direction B group-summary running notice,
+ * formats `最新：<title>（HH:mm）` (or `最新：<title>`); for all other notices, collapses the
+ * notice's subtitle to one line instead of repeating `进行中 N`.
  */
-internal fun Notice.islandSubtitle(): NoticeText {
+internal fun Notice.islandSubtitle(zone: ZoneId = ZoneId.systemDefault()): NoticeText {
     val subtitle = compactSingleLine(summary, MAX_SUBTITLE_LENGTH)
+    if (key == "running:groups" && subtitle.isNotEmpty()) {
+        val time = updatedAt?.atZone(zone)?.format(noticeTimeFormat)
+        return if (time != null) {
+            text(R.string.live_running_latest_time, subtitle, time)
+        } else {
+            text(R.string.live_running_latest, subtitle)
+        }
+    }
     if (subtitle.isNotEmpty()) return NoticeText.Literal(subtitle)
     return visibleCopy(stale = false).body
 }

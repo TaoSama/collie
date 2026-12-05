@@ -5,21 +5,27 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.util.Log
 import io.github.taosama.collie.R
-import io.github.taosama.collie.diagnostics.readRomProperties
 import io.github.taosama.collie.notification.Notice
-import io.github.taosama.collie.notification.actionKey
+import io.github.taosama.collie.notification.NoticeKind
 import io.github.taosama.collie.notification.distinctChoiceLabels
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationActions
 import io.github.taosama.collie.notification.visibleCopy
-import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.ui.Routes
-import java.lang.reflect.InvocationTargetException
+import java.time.Instant
+
+internal enum class SuperXPublishOutcome {
+    /** Card posted (CREATE/UPDATE) to SuperX 4101 and actively hosted on the island. */
+    POSTED,
+    /** 4101 is still actively hosted, but inside the 10s throttle window (deferred flush scheduled). */
+    THROTTLED,
+    /** Island unavailable (unsupported, scene rejected, notify failed, or 8h ceiling reached). */
+    UNAVAILABLE,
+}
 
 /**
  * Mirrors the primary Collie attention [Notice] onto a vivo SuperX island card.
@@ -43,6 +49,8 @@ internal class VivoSuperXNotifier(
     private val cardPoster: (NotificationManager, Notification) -> Unit = { manager, notification ->
         manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
     },
+    private val throttle: SuperXThrottle = SuperXThrottle(context.applicationContext),
+    private val nowProvider: () -> Instant = Instant::now,
 ) {
 
     private val app = context.applicationContext
@@ -72,25 +80,48 @@ internal class VivoSuperXNotifier(
         val spec: SuperXCardSpec,
         val cardClick: PendingIntent,
         val buttonIntents: List<PendingIntent>,
+        val capsuleBgColor: Int,
     )
 
     /**
      * Build and post the SuperX mirror for [notice] bound to [scope].
      *
-     * [capsule] is the compact island status text (e.g. `2待确认`) produced from the same four
-     * counters the home screen and the keep-alive bar use; it fills both the capsule and the
-     * focus card's right status. Decision button labels are shortened for the island slots while
-     * the full option text stays in the delivered PendingIntent extra.
-     *
-     * @return true if the island card was posted; false when the island cannot be hosted.
+     * [capsule] is the compact island status text (e.g. `待确认 2`) produced from the same
+     * web-aligned counters the home screen and keep-alive bar use. Respects the 10s throttle
+     * window and the 8h continuous-session ceiling via [SuperXThrottle].
      */
-    fun publishLive(tag: String, notice: Notice, scope: String, capsule: String): Boolean {
-        if (!supported) return false
+    fun publishLive(
+        tag: String,
+        notice: Notice,
+        scope: String,
+        capsule: String,
+        hint: String? = null,
+        isNewActivityBoundary: Boolean = false,
+        now: Instant = nowProvider(),
+    ): SuperXPublishOutcome {
+        if (!supported) return SuperXPublishOutcome.UNAVAILABLE
+        when (throttle.evaluate(scope, isNewActivityBoundary = isNewActivityBoundary, now = now)) {
+            SuperXThrottleDecision.HANDOFF_EXPIRED -> {
+                if (activeTag != null || lastCard != null) {
+                    endCard()
+                    activeTag = null
+                    lastCard = null
+                }
+                return SuperXPublishOutcome.UNAVAILABLE
+            }
+            SuperXThrottleDecision.THROTTLED -> {
+                if (activeTag == tag && lastCard != null) {
+                    return SuperXPublishOutcome.THROTTLED
+                }
+                // No active card on screen yet; proceed to post once rather than leaving blank.
+            }
+            SuperXThrottleDecision.POST_NOW -> Unit
+        }
         if (!sceneRegistrar(manager, app.packageName)) {
             endCard()
             activeTag = null
             lastCard = null
-            return false
+            return SuperXPublishOutcome.UNAVAILABLE
         }
         return try {
             val actions = notice.pending?.notificationActions().orEmpty()
@@ -101,34 +132,31 @@ internal class VivoSuperXNotifier(
             val copy = notice.visibleCopy(stale = false)
             val spec = buildSuperXCardSpec(
                 title = copy.title.resolve(app),
-                // Same second-line contract as the Xiaomi standard carrier: the task subtitle
-                // first, truncated to the SuperX body budget; the count capsule stays in the
-                // right/capsule fields and is not repeated in the body.
                 body = notice.islandSubtitle().resolve(app),
                 brand = app.getString(R.string.notification_brand),
                 status = capsule,
-                hint = app.getString(R.string.notification_look),
+                hint = hint ?: app.getString(R.string.notification_look),
                 buttons = buttonLabels,
             )
-            // Tapping the expanded card body opens the same Collie route as the ordinary
-            // notification content intent (decision page / session / task).
+            val capsuleBgColor = when (notice.kind) {
+                NoticeKind.Decision -> VivoSuperX.CAPSULE_PENDING
+                NoticeKind.Session -> VivoSuperX.CAPSULE_REPLY
+                NoticeKind.Anomaly -> VivoSuperX.CAPSULE_ANOMALY
+                else -> VivoSuperX.CAPSULE_BACKGROUND
+            }
             val cardClick = Routes.pendingIntent(app, notice.route, scope)
             val buttonIntents = if (buttonLabels.isEmpty()) emptyList() else actions.mapIndexed { index, action ->
                 superXDecisionPendingIntent(app, scope, action, index)
             }
-            // The SuperX service keeps one card per (tag, id) and drives it through the
-            // operation lifecycle: the first mirror is CREATE, every later render of the same
-            // logical tag (pending count changed, primary decision replaced) is UPDATE with a
-            // growing changedRecord. Re-posting CREATE with the same record can leave the hosted
-            // island showing the stale body after an in-app decision.
             val lifecycle = clock.forTag(activeTag, tag)
             ensureChannel()
             val notification = buildCardNotification(
-                spec, brandIcon, cardClick, buttonIntents, lifecycle,
+                spec, brandIcon, cardClick, buttonIntents, lifecycle, capsuleBgColor,
             )
             cardPoster(manager, notification)
             activeTag = tag
-            lastCard = LastCard(spec, cardClick, buttonIntents)
+            lastCard = LastCard(spec, cardClick, buttonIntents, capsuleBgColor)
+            throttle.recordPosted(scope, now)
             Log.i(
                 VivoSuperX.LOG_TAG,
                 "SuperX card posted tag=$tag pkg=${app.packageName} " +
@@ -136,22 +164,47 @@ internal class VivoSuperXNotifier(
                     "template=${if (spec.buttons.isNotEmpty()) VivoSuperX.TEMPLATE_BUTTONS else VivoSuperX.TEMPLATE_FOCUS} " +
                     "buttons=${spec.buttons.size} title=${spec.title}",
             )
-            true
+            SuperXPublishOutcome.POSTED
         } catch (error: SecurityException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX notify rejected by permission", error)
             endCard()
             activeTag = null
             lastCard = null
-            false
+            SuperXPublishOutcome.UNAVAILABLE
         } catch (error: RuntimeException) {
-            // Bundle parceling / system rejection surfaces as RuntimeException on the binder call.
             Log.w(VivoSuperX.LOG_TAG, "SuperX card build or post failed", error)
             endCard()
             activeTag = null
             lastCard = null
-            false
+            SuperXPublishOutcome.UNAVAILABLE
         }
     }
+
+    /** Withdraw the mirrored card on a transient boundary (offline/stale) without resetting 8h. */
+    fun withdrawTransient() {
+        throttle.onTransientWithdraw()
+        if (activeTag != null || lastCard != null) {
+            endCard()
+            activeTag = null
+            lastCard = null
+        }
+    }
+
+    /** Withdraw the mirrored card on a real idle boundary, allowing a fresh 8h session next time. */
+    fun onIdleBoundary() {
+        throttle.onIdleBoundary()
+        if (activeTag != null || lastCard != null) {
+            endCard()
+            activeTag = null
+            lastCard = null
+        }
+    }
+
+    fun nextScheduledAt(scope: String, now: Instant = nowProvider()): Instant? =
+        if (supported) throttle.nextScheduledAt(scope, now) else null
+
+    fun isSessionExpiredOrDue(scope: String, now: Instant = nowProvider()): Boolean =
+        supported && throttle.isExpiredOrDue(scope, now)
 
     /** Withdraw the mirrored card when its render tag leaves the desired set. */
     fun cancel(tag: String) {
@@ -162,11 +215,6 @@ internal class VivoSuperXNotifier(
         }
     }
 
-    /**
-     * Whether [tag]'s mirror is currently posted and still present in NotificationManager.
-     * Lets the render loop apply its unchanged-publication throttle to the SuperX card even
-     * though the ordinary `collie-live/<scope>` notification was withdrawn.
-     */
     fun isMirroring(tag: String): Boolean {
         if (activeTag != tag) return false
         return try {
@@ -181,6 +229,7 @@ internal class VivoSuperXNotifier(
 
     /** Withdraw the mirrored card unconditionally (unpair / permission loss / clear). */
     fun clear() {
+        throttle.clearAll()
         endCard()
         activeTag = null
         lastCard = null
@@ -211,6 +260,7 @@ internal class VivoSuperXNotifier(
         cardClick: PendingIntent,
         buttonIntents: List<PendingIntent>,
         lifecycle: SuperXCardLifecycle,
+        capsuleBgColor: Int,
     ): Notification = Notification.Builder(app, VivoSuperX.CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_collie_notification)
         .setContentTitle(spec.title)
@@ -218,17 +268,9 @@ internal class VivoSuperXNotifier(
         .setContentIntent(cardClick)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
-        .addExtras(buildExtras(spec, brandIcon, cardClick, buttonIntents, lifecycle))
+        .addExtras(buildExtras(spec, brandIcon, cardClick, buttonIntents, lifecycle, capsuleBgColor))
         .build()
 
-    /**
-     * Withdraw the mirrored card through the vendor lifecycle: re-post the last card body with
-     * operation=2 so the SuperX service tears down its hosted island state, then cancel the
-     * carrier record so the shade row cannot outlive the island. This END-then-cancel sequence
-     * is the one observed to unmount the card on OriginOS 6; a bare cancel only removes the NMS
-     * record and was observed to leave the system-hosted island on screen. When no recipe exists
-     * (process restarted) or the END post is rejected, the bare cancel is the fallback.
-     */
     private fun endCard() {
         val card = lastCard
         if (card != null) {
@@ -240,6 +282,7 @@ internal class VivoSuperXNotifier(
                     card.cardClick,
                     card.buttonIntents,
                     lifecycle,
+                    card.capsuleBgColor,
                 )
                 cardPoster(manager, notification)
                 Log.i(
@@ -275,6 +318,7 @@ internal class VivoSuperXNotifier(
         cardClick: PendingIntent,
         buttonIntents: List<PendingIntent>,
         lifecycle: SuperXCardLifecycle,
+        capsuleBgColor: Int,
     ): Bundle {
         val buttonCard = spec.buttons.isNotEmpty()
         val template = if (buttonCard) VivoSuperX.TEMPLATE_BUTTONS else VivoSuperX.TEMPLATE_FOCUS
@@ -341,7 +385,7 @@ internal class VivoSuperXNotifier(
         }
         val rightInfo = Bundle().apply {
             putCharSequence(islandPrefix + "rightInfo.capsuleContent", spec.right)
-            putInt(islandPrefix + "rightInfo.capsuleBgColor", VivoSuperX.CAPSULE_BACKGROUND)
+            putInt(islandPrefix + "rightInfo.capsuleBgColor", capsuleBgColor)
             putCharSequence(islandPrefix + "rightInfo.content", spec.right)
             putParcelable(islandPrefix + "rightInfo.icon", icon)
         }
@@ -394,105 +438,4 @@ internal class VivoSuperXNotifier(
         const val ISLAND_PRIORITY = 4
         const val ISLAND_TYPE = 2
     }
-}
-
-/**
- * Build the broadcast PendingIntent for one SuperX template-8 button.
- *
- * The request code is fixed per button slot ([VivoSuperX.BUTTON_REQUEST_BASE] + index) and
- * `Intent.filterEquals` compares action/component/data/categories but not extras, so the system
- * reuses one PendingIntent record per slot across successive decision cards.
- * `FLAG_UPDATE_CURRENT` is therefore required to refresh the identity extras (decision id,
- * action key, choice); without it the second card's buttons would deliver the previous decision.
- * Distinct request codes per slot keep the three button records from collapsing into one.
- */
-internal fun superXDecisionPendingIntent(
-    context: Context,
-    scope: String,
-    action: DecisionAction,
-    index: Int,
-): PendingIntent {
-    val intent = Intent(context, SuperXDecisionReceiver::class.java).apply {
-        setAction(SuperXDecisionReceiver.ACTION_SUPERX_DECISION)
-        putExtra(SuperXDecisionReceiver.EXTRA_SCOPE, scope)
-        putExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID, action.id)
-        putExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY, action.actionKey())
-        putExtra(SuperXDecisionReceiver.EXTRA_CHOICE, action.choice)
-    }
-    return PendingIntent.getBroadcast(
-        context,
-        VivoSuperX.BUTTON_REQUEST_BASE + index,
-        intent,
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-    )
-}
-
-/**
- * Default capability probe for the SuperX mirror: whitelisted package id plus OriginOS
- * generation >= 16. Non-whitelisted identities (the default Collie package and every CI/release
- * build) short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
- */
-internal fun defaultSuperXSupportProbe(app: Context): Boolean {
-    val pkg = app.packageName
-    val allowedPackages = VivoSuperX.parseAllowedPackages(
-        app.getString(R.string.vivo_superx_allowed_packages),
-    )
-    if (!VivoSuperX.isWhitelistedPackage(pkg, allowedPackages)) {
-        Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured allow-list; adapter dormant")
-        return false
-    }
-    val properties = readRomProperties()
-    val major = VivoSuperX.originOsMajorVersion(properties)
-    val ok = VivoSuperX.supportsSuperX(properties, pkg, allowedPackages)
-    Log.i(
-        VivoSuperX.LOG_TAG,
-        "SuperX support probe pkg=$pkg originOsGeneration=$major " +
-            "allowedCount=${allowedPackages.size} supported=$ok",
-    )
-    return ok
-}
-
-/**
- * Reflectively register [packageName] for every SuperX scene through the hidden
- * `setSuperXInfosSceneList` API. The hidden entry authorizes by applicationId and only accepts
- * whitelisted ids; a rejected invocation means the SuperX entry will strip the card, so the
- * render loop skips the island surface for this render.
- */
-internal fun registerSuperXScenes(manager: NotificationManager, packageName: String): Boolean = try {
-    val method = NotificationManager::class.java.getDeclaredMethod(
-        "setSuperXInfosSceneList",
-        List::class.java,
-        List::class.java,
-        List::class.java,
-        List::class.java,
-    )
-    method.isAccessible = true
-    val scenes = ArrayList(VivoSuperX.SCENES)
-    val enabled = ArrayList<String>()
-    val packages = ArrayList<String>()
-    val allowed = ArrayList<String>()
-    repeat(VivoSuperX.SCENES.size) {
-        enabled.add("true")
-        packages.add(packageName)
-        allowed.add("true")
-    }
-    val result = method.invoke(manager, scenes, enabled, packages, allowed)
-    // The hidden method is void on the verified ROM (invoke yields null); a Boolean false
-    // means registration was rejected, so the caller falls back to the ordinary card.
-    if (result is Boolean && !result) {
-        Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList returned false pkg=$packageName")
-        return false
-    }
-    Log.i(
-        VivoSuperX.LOG_TAG,
-        "setSuperXInfosSceneList accepted result=$result pkg=$packageName " +
-            "scenes=${VivoSuperX.SCENES.size}",
-    )
-    true
-} catch (error: InvocationTargetException) {
-    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList rejected: ${error.cause}", error.cause)
-    false
-} catch (error: Exception) {
-    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList unavailable", error)
-    false
 }

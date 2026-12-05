@@ -56,7 +56,7 @@ class VivoSuperXProtocolTest {
             title = "批准接入？",
             body = "Collie Hub 请求岛通道",
             brand = "Collie",
-            status = "1待确认",
+            status = "待确认 1",
             hint = "待你查看",
             buttons = listOf("同意", "稍后", "拒绝", "第四个"),
         )
@@ -65,12 +65,16 @@ class VivoSuperXProtocolTest {
         assertEquals("批准接入？", spec.title)
         assertEquals("Collie Hub 请求岛通道", spec.content)
         assertEquals("Collie", spec.left)
-        assertEquals("1待确认", spec.right)
+        assertEquals("待确认 1", spec.right)
         assertEquals("批准接入？", spec.highlight)
         // The summary is forced onto its own line in template 9's inline highlight+normal flow.
         assertEquals("\nCollie Hub 请求岛通道", spec.normal)
-        assertEquals("1待确认", spec.sub)
+        assertEquals("待确认 1", spec.sub)
         assertEquals("待你查看", spec.assist)
+        assertEquals(
+            listOf(0xFF1D4ED8.toInt(), 0xFFB45309.toInt(), 0xFFB91C1C.toInt()),
+            VivoSuperX.BUTTON_COLORS.toList(),
+        )
     }
 
     @Test
@@ -81,7 +85,7 @@ class VivoSuperXProtocolTest {
             title = "话题+类 OKR 目标",
             body = longBody,
             brand = "Collie",
-            status = "2进行中",
+            status = "进行中 2",
             hint = "待你查看",
             buttons = emptyList(),
         )
@@ -93,8 +97,8 @@ class VivoSuperXProtocolTest {
         assertTrue(spec.normal.endsWith("…"))
         // The uncapped copy remains available via content for the base bundle.
         assertEquals(longBody, spec.content)
-        assertEquals("2进行中", spec.sub)
-        assertEquals("2进行中", spec.right)
+        assertEquals("进行中 2", spec.sub)
+        assertEquals("进行中 2", spec.right)
     }
 
     @Test

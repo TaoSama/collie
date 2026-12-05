@@ -23,7 +23,6 @@ import kotlin.random.Random
 import kotlin.time.TimeSource
 
 private const val AUTH_RECHECK_MILLIS = 5 * 60_000L
-private const val OVERVIEW_INTERVAL_MILLIS = 10_000L
 
 internal data class ActiveNetwork(
     val network: Network,
@@ -131,22 +130,33 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
             withTimeoutOrNull(AUTH_RECHECK_MILLIS) {
                 coroutineScope {
                     var overviewJob: kotlinx.coroutines.Job? = null
-                    api.events(session.credentials).collect { event ->
-                        when (event.type) {
-                            "super", "state" -> {
-                                val feed = if (event.type == "super") Feed.SUPER else Feed.STATE
-                                val version = nextVersion(session)
-                                apply(session, version, mapOf(feed to projectPayload(feed, event.data)))
-                            }
-                        }
-                        if (event.type != "ping" && overviewJob?.isActive != true) {
-                            overviewJob = launch {
-                                delay(OVERVIEW_INTERVAL_MILLIS)
-                                requestSync()
-                            }
-                        }
+                    val taskVersions = TaskVersionDebouncer(this) {
+                        syncTasksAndCompleted(session)
                     }
-                    overviewJob?.cancel()
+                    try {
+                        api.events(session.credentials).collect { event ->
+                            when (event.type) {
+                                "super", "state" -> {
+                                    val feed = if (event.type == "super") Feed.SUPER else Feed.STATE
+                                    val version = nextVersion(session)
+                                    apply(session, version, mapOf(feed to projectPayload(feed, event.data)))
+                                }
+                                "tasks-version" -> {
+                                    taskVersions.onVersion(event.data.optString("version"))
+                                }
+                            }
+                            if (event.type != "ping" && event.type != "tasks-version" && overviewJob?.isActive != true) {
+                                val interval = taskVersions.overviewIntervalMillis()
+                                overviewJob = launch {
+                                    delay(interval)
+                                    requestSync()
+                                }
+                            }
+                        }
+                    } finally {
+                        taskVersions.cancel()
+                        overviewJob?.cancel()
+                    }
                 }
                 throw IOException("The Hub closed the event stream")
             }
