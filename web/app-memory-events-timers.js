@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get isOpenTask() { return isOpenTask; },
     get taskWorkers() { return taskWorkers; },
+    get chatWorkerLinks() { return chatWorkerLinks; },
     get workerHref() { return workerHref; },
     get workerLinkHTML() { return workerLinkHTML; },
     get memEditing() { return memEditing; }, set memEditing(value) { memEditing = value; },
@@ -37,9 +38,50 @@ collieApp.register(function* (shared) {
     return pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
   }
   // A worker as a link to its session, with its state.
-  function workerLinkHTML(w, { cls = "", name = (0, shared.workerLabel)(w), more = "" } = {}) {
-    const href = workerHref(w), st = (0, shared.workerStatus)(w);
+  function workerLinkHTML(w, { cls = "", name = (0, shared.workerLabel)(w), more = "", href = workerHref(w) } = {}) {
+    const st = (0, shared.workerStatus)(w);
     return `<a ${cls ? `class="${cls}"` : ""} ${href ? `href="${href}"` : ""} title="${(0, shared.esc)((0, shared.workerLabel)(w) + " · " + (shared.KIND_LABEL[w.kind] || w.kind) + " · " + (shared.STATUS_LABEL[st] || st))}"><span class="dot ${(0, shared.esc)(st)}"></span>${(0, shared.esc)(name)}${more ? `<span class="k">${(0, shared.esc)(more)}</span>` : ""}</a>`;
+  }
+  // Resolve mentions once per draw, shared by the chat and its reply run.
+  function chatWorkerLinks() {
+    const byName = new Map(), history = new Map(), resolved = new WeakMap();
+    const add = (w, start, end, href) => {
+      const rows = byName.get(w.name) || [];
+      const html = href && workerLinkHTML(w, { cls: "chat-ref", name: w.name, href });
+      rows.push({ start, end, href, html });
+      byName.set(w.name, rows);
+    };
+    for (const h of shared.hist) {
+      if (h.hub || !h.name || !h.session) continue;
+      const rows = history.get(h.name) || [];
+      rows.push(h);
+      history.set(h.name, rows);
+      if (h.worker_created_at) add({ ...h, ended: true, status: "done" }, Date.parse(h.worker_created_at), Date.parse(h.ended), `#/h/${encodeURIComponent(h.id)}`);
+    }
+    for (const w of shared.sup.workers) {
+      const pane = (0, shared.liveWorkerPane)(w)?.pane_id;
+      const past = !pane && w.session && (history.get(w.name) || []).filter((h) =>
+        h.session === w.session && Date.parse(h.ended) >= Date.parse(w.created_at) &&
+        (!h.worker_created_at || Date.parse(h.worker_created_at) === Date.parse(w.created_at)));
+      const href = pane ? `#/p/${encodeURIComponent(pane)}` : past?.length === 1 ? `#/h/${encodeURIComponent(past[0].id)}` : "";
+      add(w, Date.parse(w.created_at), Infinity, href);
+    }
+    return (entry) => {
+      if (resolved.has(entry)) return resolved.get(entry);
+      const links = [], at = Date.parse(entry.at);
+      for (const name of new Set(entry.text?.match(/[\w-]+/g))) {
+        let best = null, ambiguous = false;
+        for (const row of byName.get(name) || []) {
+          if (!(row.start <= at && at <= row.end)) continue;
+          if (!best || row.start > best.start) { best = row; ambiguous = false; }
+          else if (row.start === best.start && row.href !== best.href) ambiguous = true;
+          else if (row.start === best.start) best = row;
+        }
+        if (!ambiguous && best?.html) links.push([name, best.html]);
+      }
+      resolved.set(entry, links);
+      return links;
+    };
   }
   // The workers on a task, live, each opening its session.
   function taskCrewHTML(ws) {

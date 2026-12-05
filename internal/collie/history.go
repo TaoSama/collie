@@ -31,6 +31,8 @@ type Ended struct {
 	Pinned      bool      `json:"pinned,omitempty"`
 	WorkerOwned bool      `json:"-"`
 	StopReason  string    `json:"stop_reason,omitempty"`
+
+	WorkerCreatedAt time.Time `json:"worker_created_at,omitzero"`
 }
 
 const maxEnded = 40
@@ -196,17 +198,24 @@ func (s *Server) watchEndings(ctx context.Context) {
 				s.recordSessionRunning(kind, a.Machine, a.Session)
 			}
 			owned := false
+			var workerCreatedAt time.Time
 			reason := ""
 			if s.sup != nil {
 				s.sup.mu.Lock()
 				w := s.sup.st.Workers[a.Name]
 				owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
-				if owned && w.RuntimeError {
-					reason = "runtime_error"
+				if owned {
+					workerCreatedAt = w.CreatedAt
+					if w.RuntimeError {
+						reason = "runtime_error"
+					}
 				}
 				s.sup.mu.Unlock()
 			}
-			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerOwned: owned, StopReason: reason}}
+			if p := prev[a.PaneID]; workerCreatedAt.IsZero() && p != nil && p.Session == a.Session && p.Name == a.Name {
+				workerCreatedAt = p.WorkerCreatedAt
+			}
+			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}}
 			s.forgetSession(kind, a.Machine, a.Session)
 		}
 		for id, p := range prev {
