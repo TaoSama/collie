@@ -445,7 +445,7 @@ func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (
 		pane = join(pane, d.ID)
 	}
 	sp := s.sup
-	live, _ := sp.liveAgents(withCachedLists(r.Context()))
+	live, listed := sp.liveAgents(withCachedLists(r.Context()))
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	if name := sp.workerByPaneLocked(pane); name != "" {
@@ -454,13 +454,13 @@ func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (
 	if live[routerName].Pane == pane {
 		return routerName, sp.routerOnExternalLocked(extensionWrite)
 	}
-	if sp.endedExternalWorkerOnPaneLocked(pane) {
-		return "", true
+	if matched, external := sp.endedWorkerOnPaneLocked(pane, extensionWrite); matched {
+		return "", external
 	}
 	if sp.routerTurn != nil && sp.routerTurn.Pane == pane {
 		return routerName, sp.routerOnExternalLocked(extensionWrite)
 	}
-	return "", false
+	return "", extensionWrite && !listed && sp.routerOnExternalLocked(true)
 }
 
 // routerOnExternalLocked checks only events delivered to the Router's active turn.

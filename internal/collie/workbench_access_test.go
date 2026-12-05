@@ -3,6 +3,7 @@ package collie
 import (
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,27 @@ func TestFeishuCallerPermissions(t *testing.T) {
 
 			t.Run("dedicated worker", func(t *testing.T) { check(t, dedicated, true, tc.external) })
 			t.Run("dispatched worker", func(t *testing.T) { check(t, dispatched, false, tc.external) })
+			t.Run("ended workers", func(t *testing.T) {
+				sp.mu.Lock()
+				sp.st.Workers["dedicated"].Ended = true
+				sp.st.Workers["dispatched"].Ended = true
+				sp.routerTurn.Pane = dispatched
+				sp.mu.Unlock()
+				for _, pane := range []string{dedicated, dispatched} {
+					_, external := sp.s.paneCaller(workbenchRequest, pane, true)
+					if external != tc.external {
+						t.Errorf("ended %s external = %v, want %v", pane, external, tc.external)
+					}
+					if _, _, err := sp.s.wbCaller(workbenchRequest, pane); err == nil {
+						t.Errorf("workbench recognized ended worker %s", pane)
+					}
+				}
+				sp.mu.Lock()
+				sp.st.Workers["dedicated"].Ended = false
+				sp.st.Workers["dispatched"].Ended = false
+				sp.routerTurn.Pane = router
+				sp.mu.Unlock()
+			})
 			t.Run("Router request", func(t *testing.T) { check(t, router, true, tc.external) })
 			sp.mu.Lock()
 			sp.routerTurn.Triggers = []string{reportID}
@@ -129,5 +151,21 @@ func TestFeishuCallerPermissions(t *testing.T) {
 	}
 	if _, _, err := sp.s.wbCaller(workbenchRequest, "unknown:p1"); err == nil {
 		t.Fatal("workbench must still require a recognized caller")
+	}
+}
+
+func TestExtWriteDuringRouterListFailure(t *testing.T) {
+	sp, _, _ := newExtActionCLITest(t)
+	sp.s.herdr = newHerdr(filepath.Join(t.TempDir(), "missing.sock"), "test", t.TempDir())
+	const pane = "handoff:p1"
+	sp.routerTurn = &routerTurn{Pane: "router:p1", HandoffPane: pane, StartedAt: time.Now(), Triggers: []string{"t1"}}
+	sp.st.Triggers = []*Trigger{{ID: "t1", Thread: "ext:example:public", Status: "delivered"}}
+	r := httptest.NewRequest(http.MethodPost, "/api/ext/usage/do", nil)
+	if _, external := sp.s.paneCaller(r, pane, true); !external {
+		t.Fatal("extension write was permitted during an external Router turn with no live list")
+	}
+	sp.st.Triggers[0].Thread = mainThread
+	if _, external := sp.s.paneCaller(r, pane, true); external {
+		t.Fatal("ordinary Router turn was marked external")
 	}
 }
