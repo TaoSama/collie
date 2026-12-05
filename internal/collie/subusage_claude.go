@@ -110,6 +110,9 @@ func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Tim
 }
 
 func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) *subUsageInventoryItem {
+	if _, ok := c.claudeEndpoint(ctx); ok {
+		return &subUsageInventoryItem{Provider: "claude", TokenValid: true}
+	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
 	if !ok {
 		return nil
@@ -132,6 +135,11 @@ func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) 
 }
 
 func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
+	if ep, ok := c.claudeEndpoint(ctx); ok {
+		if res, ok := c.probeClaudeMe(ctx, ep); ok {
+			return res
+		}
+	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
 	if !ok {
 		return subUsageProbeResult{}

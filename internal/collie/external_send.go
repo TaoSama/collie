@@ -51,6 +51,7 @@ type claudeReg struct {
 	Name       string `json:"name"`
 	Socket     string `json:"messagingSocketPath"`
 	Protocol   int    `json:"peerProtocol"`
+	UpdatedAt  int64  `json:"updatedAt"`
 	dir        string
 }
 
