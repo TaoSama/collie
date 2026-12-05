@@ -61,6 +61,12 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	switch op {
 	case "sync":
 		method, wait = extproto.MInboxItemsSync, 125*time.Second
+	case "import-issue":
+		if id != managedGitHubID || !m.has(extproto.CapGitHubIssueImport) {
+			writeJSON(w, 404, map[string]string{"error": "这个扩展不支持导入 GitHub Issue"})
+			return
+		}
+		method = extproto.MGitHubIssueImport
 	case "detail":
 		method = extproto.MInboxItemsDetail
 	case "mark":

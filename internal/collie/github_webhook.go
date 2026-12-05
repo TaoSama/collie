@@ -1,12 +1,14 @@
 package collie
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 const githubDeliveryMax = 2 << 20
@@ -108,9 +112,23 @@ func (s *Server) managedGitHubWebhook(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 401, map[string]string{"error": "invalid webhook signature"})
 		return
 	}
+	manifest := s.ext.cat[managedGitHubID]
+	importIssue := kind == "issues" && manifest != nil && manifest.has(extproto.CapGitHubIssueImport)
 	t, err := sp.ingestDurableLocked("webhook:"+managedGitHubID, "github:"+ref, payload.Sender.Login, text, id, "", "")
 	s.ext.mu.Unlock()
 	sp.mu.Unlock()
+	// Router deduplicates by delivery ID. Always retry the inbox write on redelivery.
+	if err == nil && importIssue {
+		ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+		defer cancel()
+		if _, err := s.ext.Call(ctx, managedGitHubID, extproto.MGitHubIssueImport, extproto.GitHubIssueImport{
+			Repo: payload.Repository.FullName, Number: item.Number,
+		}); err != nil {
+			log.Printf("GitHub webhook inbox %s: %v", ref, err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "could not save GitHub inbox issue"})
+			return
+		}
+	}
 	writeWebhookReceipt(w, t, err)
 }
 
