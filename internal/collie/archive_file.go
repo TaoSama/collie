@@ -7,6 +7,10 @@ import (
 )
 
 func replaceArchiveFile(path string, contents []byte, mode os.FileMode) error {
+	return writeAtomicFile(path, contents, mode, os.Rename)
+}
+
+func writeAtomicFile(path string, contents []byte, mode os.FileMode, publish func(string, string) error) error {
 	f, err := os.CreateTemp(filepath.Dir(path), ".collie-archive-*")
 	if err != nil {
 		return err
@@ -20,8 +24,10 @@ func replaceArchiveFile(path string, contents []byte, mode os.FileMode) error {
 	if err := errors.Join(f.Sync(), f.Close()); err != nil {
 		return errors.Join(err, os.Remove(f.Name()))
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
-		return errors.Join(err, os.Remove(f.Name()))
+	publishErr := publish(f.Name(), path)
+	cleanupErr := os.Remove(f.Name())
+	if errors.Is(cleanupErr, os.ErrNotExist) {
+		cleanupErr = nil
 	}
-	return nil
+	return errors.Join(publishErr, cleanupErr)
 }

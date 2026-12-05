@@ -349,6 +349,10 @@ func (s *Server) getTranscript(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": "读取会话记录失败"})
 		return
 	}
+	if q.Get("activity") == "1" {
+		writeJSON(w, 200, tr.activity())
+		return
+	}
 	page, _ := tr.publicPage()
 	writeJSON(w, 200, page)
 }

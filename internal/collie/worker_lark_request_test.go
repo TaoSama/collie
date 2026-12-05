@@ -93,7 +93,7 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 			if err := cliSpawn([]string{"--resume", worker, "--name", resumedWorker, "carry on"}); err != nil {
 				t.Fatal(err)
 			}
-			if shown, ok := sp.Show(resumedWorker, 0); !ok || !strings.Contains(shown, "original Feishu request: #"+original.ID) {
+			if shown, ok := sp.Show(t.Context(), resumedWorker, 0); !ok || !strings.Contains(shown, "original Feishu request: #"+original.ID) {
 				t.Fatalf("missing request in worker recall: %s", shown)
 			}
 			w := sp.st.Workers[resumedWorker]
@@ -135,7 +135,7 @@ func TestResumedWorkerReportsQuoteOriginalFeishuRequest(t *testing.T) {
 				!strings.Contains(prompt, "reply --thread THREAD --re "+report.ID) {
 				t.Fatalf("missing anchor in Router delivery: %s", prompt)
 			}
-			if shown, ok := sp.Show(original.ID, 0); !ok || !strings.Contains(shown, "thread: "+original.Thread) {
+			if shown, ok := sp.Show(t.Context(), original.ID, 0); !ok || !strings.Contains(shown, "thread: "+original.Thread) {
 				t.Fatalf("missing reply thread in recall: %s", shown)
 			}
 

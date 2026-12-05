@@ -92,7 +92,7 @@ func TestRouterProviderErrorInterruptsDeliveredChat(t *testing.T) {
 	}
 
 	sp = reopenRouterHub(t, sp)
-	if out, _ := sp.Show(event.ID, 0); !strings.Contains(out, "status: interrupted") {
+	if out, _ := sp.Show(t.Context(), event.ID, 0); !strings.Contains(out, "status: interrupted") {
 		t.Fatalf("interruption did not survive reopening SQLite: %s", out)
 	}
 	if got := sp.st.Entries[len(sp.st.Entries)-1]; got.Text != last.Text || got.Tone != "error" {
@@ -101,7 +101,7 @@ func TestRouterProviderErrorInterruptsDeliveredChat(t *testing.T) {
 
 	agent.screen = "❯ " + routerRetryMark + "\n⏺ Finished the request.\n❯"
 	sp.routerSettled(t.Context(), pane)
-	if out, _ := sp.Show(event.ID, 0); !strings.Contains(out, "status: delivered") {
+	if out, _ := sp.Show(t.Context(), event.ID, 0); !strings.Contains(out, "status: delivered") {
 		t.Fatalf("successful recovery left event interrupted: %s", out)
 	}
 }

@@ -354,7 +354,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	s.sup.flush() // a thread's listing reads the DB
-	if out, ok := s.sup.Show(id, idNum(r.URL.Query().Get("before"))); ok {
+	if out, ok := s.sup.Show(r.Context(), id, idNum(r.URL.Query().Get("before"))); ok {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		io.WriteString(w, out)
 		return

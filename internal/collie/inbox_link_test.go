@@ -20,7 +20,7 @@ func TestShowInboxLink(t *testing.T) {
 	} {
 		tr := sp.Ingest(tc.source, tc.thread, "", "inbox item", "", "", "")
 		for _, id := range []string{tr.ID, tr.Thread} {
-			got, ok := sp.Show(id, 0)
+			got, ok := sp.Show(t.Context(), id, 0)
 			_, reported, hasLink := strings.Cut(got, "\ninbox: ")
 			if !ok || hasLink != (tc.href != "") || (hasLink && !strings.HasPrefix(reported, tc.href+"\n")) {
 				t.Errorf("show %s got %q, want inbox link %q", id, got, tc.href)

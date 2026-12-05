@@ -71,6 +71,7 @@ type Super struct {
 	unanswered     map[string]time.Time // machine → since when it hasn't answered the tick's list
 	pinnedCache    map[string]*Entry    // older pinned entries resolved from SQLite
 	heldCache      map[string]*Entry    // held pending entries, likewise
+	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice
 	notifyAt       time.Time
