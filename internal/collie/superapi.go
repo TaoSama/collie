@@ -109,42 +109,61 @@ func (s *Server) superSeen(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
-// superEarlier is Collie's chat before a given entry, a page at a time,
-// oldest first: what the page shows when you scroll back past what it has.
-// Optional `until=<entryID>` jumps straight down to a target message (plus a
-// small context cushion before it) in a single round-trip.
+// superEarlier pages through Collie's chat, oldest first. Around starts
+// a bounded window at a jump target; before and after extend either edge.
 func (s *Server) superEarlier(w http.ResponseWriter, r *http.Request) {
-	before := idNum(r.URL.Query().Get("before"))
-	if before <= 0 {
-		writeJSON(w, 400, map[string]any{"error": "before?"})
+	q := r.URL.Query()
+	before, after, around := idNum(q.Get("before")), idNum(q.Get("after")), idNum(q.Get("around"))
+	if before <= 0 && after <= 0 && around <= 0 {
+		writeJSON(w, 400, map[string]string{"error": "before, after or around required"})
 		return
 	}
 	sp := s.sup
 	sp.flush() // what memory has but the DB not yet
-	const page = 120
-	var es []*Entry
-	var more bool
-	if until := idNum(r.URL.Query().Get("until")); until > 0 && until < before {
-		es, more = entryHistoryUntil(sp.db, mainThread, before, until, 24, 10000)
-	} else {
-		es = entryHistory(sp.db, mainThread, before, page+1)
-		more = len(es) > page
+	const page, contextRows = 120, 24
+	read := func(cursor int64, newer, inclusive bool, limit int) ([]*Entry, bool, error) {
+		es, err := mainEntryPage(sp.db, cursor, newer, inclusive, limit+1)
+		more := len(es) > limit
 		if more {
-			es = es[:page]
+			es = es[:limit]
 		}
+		if !newer {
+			slices.Reverse(es)
+		}
+		return es, more, err
 	}
-	if es == nil {
-		es = []*Entry{}
+	var es []*Entry
+	var more, newer bool
+	var err error
+	switch {
+	case around > 0:
+		es, more, err = read(around, false, false, contextRows)
+		if err == nil {
+			var next []*Entry
+			next, newer, err = read(around, true, true, contextRows+1)
+			es = append(es, next...)
+		}
+	case after > 0:
+		es, newer, err = read(after, true, false, page)
+	default:
+		es, more, err = read(before, false, false, page)
 	}
-	for i, j := 0, len(es)-1; i < j; i, j = i+1, j-1 {
-		es[i], es[j] = es[j], es[i]
+	if err != nil {
+		log.Printf("collie: read chat history: %v", err)
+		writeJSON(w, 500, map[string]string{"error": "读取聊天记录失败"})
+		return
+	}
+	// Use the queried edges even if a private row is filtered out below.
+	var first, last string
+	if len(es) > 0 {
+		first, last = es[0].ID, es[len(es)-1].ID
 	}
 	machines := s.receiptMachines()
 	stored := sp.historicalReceiptTriggers(es)
 	sp.mu.Lock()
 	es = sp.receiptEntriesLocked(es, machines, stored)
 	sp.mu.Unlock()
-	writeJSON(w, 200, map[string]any{"entries": es, "more": more})
+	writeJSON(w, 200, map[string]any{"entries": es, "more": more, "newer": newer, "before": first, "after": last})
 }
 
 // superSearch searches conversation history and optionally matches main-chat workers.

@@ -5,12 +5,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -44,9 +42,11 @@ type transcript struct {
 }
 
 const (
-	maxMessages = 60 // what a viewer gets first; older ones load on demand
-	maxOutput   = 1600
-	maxInput    = 400
+	maxMessages         = 60 // what a viewer gets first; older ones load on demand
+	maxTailTurnMessages = 240
+	maxTailTurnBytes    = 4 << 20
+	maxOutput           = 1600
+	maxInput            = 400
 )
 
 // Resolve the file before opening it or comparing it with a cached transcript.
@@ -192,14 +192,14 @@ func (t *transcript) updateFile(f io.ReaderAt, size int64) bool {
 		t.offset += int64(len(line))
 		changed = t.line(line) || changed
 	}
-	if len(t.msgs) > maxMessages*2 && t.limit == 0 { // a bounded read keeps all it reads
-		n := len(t.msgs) - maxMessages
+	if len(t.msgs) > maxTailTurnMessages*2 && t.limit == 0 { // a bounded read keeps all it reads
+		n := len(t.msgs) - maxTailTurnMessages
 		for _, m := range t.msgs[:n] {
 			if !m.wbHidden {
 				t.visibleOlder = append(t.visibleOlder, m)
 			}
 		}
-		if extra := len(t.visibleOlder) - maxMessages; extra > 0 {
+		if extra := len(t.visibleOlder) - maxTailTurnMessages; extra > 0 {
 			t.visibleDropped += extra
 			t.visibleOlder = append([]*Message(nil), t.visibleOlder[extra:]...)
 		}
@@ -230,67 +230,10 @@ func (t *transcript) openTailFile(f *os.File, size int64) {
 		}
 		t.offset, t.partial = size-win, true
 		t.updateFile(f, size)
-		if len(t.msgs) >= maxMessages/2 {
+		if len(t.msgs) >= maxMessages/2 && (t.wbBoundary || len(t.msgs) >= maxTailTurnMessages || win >= maxTailTurnBytes) {
 			return
 		}
 	}
-}
-
-// msgSync sends a transcript to one viewer as patches: the first carries the
-// whole view, later ones only the messages from the first one that changed
-// (a tool call gets its output, a new message lands), so a long conversation
-// is not sent again on every line.
-type msgSync struct {
-	sent       map[int]string // position → the message as last sent
-	generation string
-	earlier    int64
-	plan       []planStep
-}
-
-type msgPatch struct {
-	Generation string     `json:"generation,omitempty"`
-	Base       int        `json:"base"` // position of the first message in the view
-	From       int        `json:"from"` // position of msgs[0]
-	Msgs       []*Message `json:"msgs"`
-	Earlier    int64      `json:"earlier,omitempty"` // cursor for older messages (see earlier)
-	Plan       []planStep `json:"plan"`
-}
-
-// patch: what changed since the last call, or nil.
-func (m *msgSync) patch(t *transcript) *msgPatch {
-	if m.generation != t.generation {
-		m.sent = nil
-		m.generation = t.generation
-	}
-	page, base := t.publicPage()
-	view := page.Messages
-	enc := make([]string, len(view))
-	for i, msg := range view {
-		b, _ := json.Marshal(msg)
-		enc[i] = string(b)
-	}
-	from := base + len(view)
-	if m.sent == nil {
-		from = base
-	} else {
-		for i, s := range enc {
-			if m.sent[base+i] != s {
-				from = base + i
-				break
-			}
-		}
-		if from == base+len(view) && len(m.sent) == len(view) && m.earlier == page.Earlier && slices.Equal(m.plan, page.Plan) {
-			if _, ok := m.sent[base]; ok || len(view) == 0 {
-				return nil
-			}
-		}
-	}
-	m.sent = make(map[int]string, len(enc))
-	for i, s := range enc {
-		m.sent[base+i] = s
-	}
-	m.earlier, m.plan = page.Earlier, page.Plan
-	return &msgPatch{Generation: t.generation, Base: base, From: from, Msgs: append([]*Message{}, view[from-base:]...), Earlier: page.Earlier, Plan: page.Plan}
 }
 
 func (t *transcript) add(m *Message) {
@@ -345,6 +288,15 @@ func (t *transcript) publicMessages() []*Message {
 func (t *transcript) publicPage() (transcriptPage, int) {
 	view := t.publicMessages()
 	skip := max(0, len(view)-maxMessages)
+	if skip > 0 && !t.wbTurn {
+		floor := max(0, len(view)-maxTailTurnMessages)
+		for i := len(view) - 1; i >= floor; i-- {
+			if view[i].Kind == "user" && !view[i].compact {
+				skip = min(skip, i)
+				break
+			}
+		}
+	}
 	base := t.visibleDropped + skip
 	view = view[skip:]
 	earlier := int64(0)

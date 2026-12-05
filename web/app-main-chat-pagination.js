@@ -12,12 +12,18 @@ collieApp.register(function* (shared) {
     get receiptAttemptIsNewer() { return receiptAttemptIsNewer; },
     get canLoadOlder() { return canLoadOlder; },
     get loadOlder() { return loadOlder; },
+    get loadAround() { return loadAround; },
+    get loadNewer() { return loadNewer; },
+    get readingHistory() { return !!historyWindow; },
+    get leaveHistory() { return leaveHistory; },
+    get updateHistoricalEntries() { return updateHistoricalEntries; },
     get centerTop() { return centerTop; },
     get chatEntrySelector() { return chatEntrySelector; },
     get jumpToEntry() { return jumpToEntry; },
   };
 
-  let older = [], olderMore = null, olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
+  let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
+  let historyWindow = null, newerBusy = false;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -51,14 +57,23 @@ collieApp.register(function* (shared) {
     return { prime, get, cancel };
   }
   const olderPrefetch = historyPrefetch(), inboxOlderPrefetch = historyPrefetch({ keepTimeout: true });
-  const olderPageURL = (before) => "/api/super/earlier?before=" + encodeURIComponent(before);
+  const historyURL = (edge, id) => "/api/super/earlier?" + edge + "=" + encodeURIComponent(id);
+  const olderCursor = () => historyWindow?.before || olderBefore || liveEntries()[0]?.id;
   function prefetchOlder() {
     if (shared.view !== "collie" || !canLoadOlder() || olderBusy || olderFailedBefore) return;
-    const before = chatEntries().find((e) => e.id)?.id;
-    if (before) olderPrefetch.prime(olderPageURL(before));
+    const before = olderCursor();
+    if (before) olderPrefetch.prime(historyURL("before", before));
   }
   function receiptAttemptIsNewer(receipt, entry) {
     return Number(receipt.trigger_id.slice(1)) > Number(entry.trigger_id?.slice(1) || 0);
+  }
+  function updateHistoricalEntries(update) {
+    older = older.map(update);
+    if (historyWindow) historyWindow.entries = historyWindow.entries.map(update);
+  }
+  function liveEntries() {
+    const have = new Set(shared.sup.entries.map((e) => e.id));
+    return [...older.filter((e) => !have.has(e.id)), ...shared.sup.entries];
   }
   function chatEntries() {
     const have = new Set(shared.sup.entries.map((e) => e.id));
@@ -68,8 +83,8 @@ collieApp.register(function* (shared) {
       if (have.has(mine.id) || clients.has(mine.client_id)) shared.pendingSays.splice(i, 1);
     }
     const late = shared.sup.late_receipts;
-    if (late && older.length) {
-      older = older.map((e) => {
+    if (late) {
+      updateHistoricalEntries((e) => {
         const receipt = late[e.id];
         if (!receipt?.trigger_id || receipt.entry_id !== e.id || receipt === e.receipt) return e;
         const state = e.receipt?.state;
@@ -78,46 +93,104 @@ collieApp.register(function* (shared) {
           ? { ...e, trigger_id: receipt.trigger_id, receipt } : e;
       });
     }
-    const old = older.length ? older.filter((e) => !have.has(e.id)) : [];
-    return old.length || shared.pendingSays.length ? [...old, ...shared.sup.entries, ...shared.pendingSays] : shared.sup.entries;
+    return historyWindow ? historyWindow.entries : [...liveEntries(), ...shared.pendingSays];
   }
-  // More before what is shown? Until asked, guess from a full page.
-  const canLoadOlder = () => !!olderFailedBefore || (olderMore ?? !!shared.sup.earlier);
-  async function loadOlder(keepPos = true, untilId = "") {
-    const before = olderFailedBefore || chatEntries().find((e) => e.id)?.id;
-    if (olderBusy || !before) return false;
+  const canLoadOlder = () => !!olderFailedBefore || (historyWindow?.more ?? olderMore ?? !!shared.sup.earlier);
+  function leaveHistory() {
+    if (!historyWindow) return;
+    historyWindow = null;
+    olderFailedBefore = "";
+    olderPrefetch.cancel();
+  }
+  function joinLive() {
+    const { entries, more, newer, before, after } = historyWindow;
+    const first = liveEntries()[0]?.id;
+    if (newer && (!first || !collieChatUnread.atOrAfter(after, first))) return;
+    const prefix = entries.filter((e) => !first || !collieChatUnread.atOrAfter(e.id, first));
+    if (prefix.length) {
+      older = [...prefix, ...older];
+      olderMore = more;
+      olderBefore = before;
+    }
+    leaveHistory();
+  }
+  async function loadAround(id, current, nearest = false) {
+    if (!id) return false;
+    if (liveEntries().some((e) => e.id === id)) {
+      leaveHistory();
+    } else {
+      let r;
+      try {
+        r = await (0, shared.api)(historyURL("around", id));
+      } catch (err) {
+        if (current()) (0, shared.toast)(err.message, "attn");
+        return false;
+      }
+      if (!current()) return false;
+      if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
+        if (!nearest) (0, shared.toast)("这条消息已经不在这里");
+        return false;
+      }
+      olderPrefetch.cancel();
+      olderFailedBefore = "";
+      historyWindow = r;
+      joinLive();
+    }
+    (0, shared.renderSuper)({ preserve: true });
+    return true;
+  }
+  async function loadOlder() {
+    const history = historyWindow;
+    const before = olderFailedBefore || olderCursor();
+    if (olderBusy || newerBusy || !before) return false;
     olderBusy = true;
-    (0, shared.renderSuper)();
+    (0, shared.renderSuper)({ preserve: true });
     const scroller = (0, shared.$)("#super-thread").parentElement;
-    let added = false;
+    let anchor;
     try {
-      const url = olderPageURL(before) + (untilId ? "&until=" + encodeURIComponent(untilId) : "");
+      const url = historyURL("before", before);
       const primed = olderPrefetch.get(url);
       const r = (primed && await primed) || await (0, shared.api)(url);
-      const batch = r.entries || [];
-      if (batch.length) {
-        const seen = new Set(older.map((x) => x?.id));
-        const fresh = batch.filter((x) => x?.id && !seen.has(x.id));
-        if (fresh.length) {
-          older = [...fresh, ...older];
-          added = true;
-        }
+      if (history !== historyWindow || before !== (olderFailedBefore || olderCursor())) return false;
+      anchor = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
+      if (history) {
+        history.entries = [...r.entries, ...history.entries];
+        history.before = r.before || before;
+        history.more = r.more;
+      } else {
+        older = [...r.entries, ...older];
+        olderBefore = r.before || before;
+        olderMore = r.more;
       }
-      olderMore = batch.length ? !!r.more : false;
       olderFailedBefore = "";
+      return r.entries.length > 0;
     } catch (err) {
-      olderFailedBefore = before;
-      if (untilId) (0, shared.toast)(err.message, "attn");
+      if (history === historyWindow) olderFailedBefore = before;
+      return false;
+    } finally {
+      olderBusy = false;
+      (0, shared.renderSuper)({ preserve: true, restore: anchor });
     }
-    const top = scroller.scrollTop, fromBottom = scroller.scrollHeight - top;
-    olderBusy = false;
-    (0, shared.renderSuper)();
-    if (keepPos) {
-      if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
-      (0, shared.markProgrammaticScroll)();
-      scroller.scrollTop = olderFailedBefore ? top : scroller.scrollHeight - fromBottom; // stay where you were reading
+  }
+  async function loadNewer() {
+    const history = historyWindow;
+    if (!history?.newer || olderBusy || newerBusy) return;
+    newerBusy = true;
+    try {
+      const r = await (0, shared.api)(historyURL("after", history.after));
+      if (history !== historyWindow) return;
+      const scroller = (0, shared.$)("#super-thread").parentElement;
+      const restore = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
+      history.entries = [...history.entries, ...r.entries];
+      history.after = r.after || history.after;
+      history.newer = r.newer;
+      joinLive();
+      (0, shared.renderSuper)({ preserve: true, restore });
+    } catch (err) {
+      if (history === historyWindow) (0, shared.toast)(err.message, "attn");
+    } finally {
+      newerBusy = false;
     }
-    return added;
   }
   // Where scroller sc puts element m in its middle.
   function centerTop(sc, m) {
@@ -136,21 +209,15 @@ collieApp.register(function* (shared) {
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
     if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
     let m = document.querySelector(sel);
-    let guards = 0;
-    while (!m && canLoadOlder() && guards++ < 40) {
-      while (olderBusy) await (0, shared.sleep)(35);
-      if (seq !== shared.jumpSeq) return;
-      m = document.querySelector(sel);
-      if (m) break;
-      const ok = await loadOlder(false, id);
-      if (seq !== shared.jumpSeq) return;
+    if (!m) {
+      const current = () => seq === shared.jumpSeq && shared.view === "collie";
+      if (!await loadAround(id, current) || !current()) return;
       if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
       m = document.querySelector(sel);
-      if (!ok) break;
-    }
-    if (!m) {
-      if (!olderFailedBefore) (0, shared.toast)("这条消息太早了，已经不在这里");
-      return;
+      if (!m) {
+        (0, shared.toast)("这条消息已经不在这里");
+        return;
+      }
     }
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
     const sc = (0, shared.$)("#super-thread").parentElement;

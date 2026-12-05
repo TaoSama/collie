@@ -34,7 +34,7 @@ func TestTranscriptPlanAcrossFormats(t *testing.T) {
 			var log strings.Builder
 			fmt.Fprintln(&log, tc.user)
 			fmt.Fprintf(&log, tc.call+"\n", tc.args)
-			text := strings.Repeat("x", 12<<10)
+			text := strings.Repeat("x", 36<<10)
 			for i := range maxMessages * 2 {
 				if tc.format == "claude" {
 					fmt.Fprintf(&log, tc.filler+"\n", i, text)
@@ -102,7 +102,7 @@ func TestTranscriptPlanRecoveryPreservesTailBoundary(t *testing.T) {
 	log.WriteString(user)
 	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","id":"plan","input":{"todos":[{"content":"Verify","status":"in_progress"}]}}]}}` + "\n")
 	fmt.Fprintf(&log, edit, "first", "early.txt", "first")
-	filler := strings.Repeat("x", 12<<10)
+	filler := strings.Repeat("x", 36<<10)
 	for i := range maxMessages * 2 {
 		fmt.Fprintf(&log, `{"type":"assistant","message":{"id":"m%d","content":[{"type":"text","text":%q}]}}`+"\n", i, filler)
 	}
@@ -225,7 +225,7 @@ func TestTranscriptPlanScanReusesCompleteLines(t *testing.T) {
 }
 
 func longPlanTestTail(n int) string {
-	text := strings.Repeat("x", 32<<10)
+	text := strings.Repeat("x", 120<<10)
 	var log strings.Builder
 	for i := range n {
 		fmt.Fprintf(&log, "{\"type\":\"assistant\",\"message\":{\"id\":\"m%d\",\"content\":[{\"type\":\"text\",\"text\":%q}]}}\n", i, text)

@@ -231,7 +231,7 @@ collieApp.register(function* (shared) {
         const ids = action === "cancel-all" ? shared.sup.offline_receipts.map((r) => r.entry_id) : [id];
         const res = await (0, shared.api)("/api/super/receipts", { body: { action: action === "cancel-all" ? "cancel" : action, ids } });
         const changed = new Map((res.receipts || []).map((r) => [r.entry_id, r]));
-        shared.older = shared.older.map((e) => {
+        (0, shared.updateHistoricalEntries)((e) => {
           const receipt = changed.get(e.id);
           if (!receipt) return e;
           if ((action === "retry" || action === "resend") && receipt.trigger_id &&
@@ -291,7 +291,7 @@ collieApp.register(function* (shared) {
     const mine = { id: "", role: "user", text, at: new Date().toISOString(), pending: true, re, body, receipt: { state: "sending" } };
     if (!restore && shared.view === "collie") {
       const sc = (0, shared.viewScroller)("collie");
-      if (!(0, shared.superAtBottom)(sc)) shared.superJumpBack = (0, shared.captureCollieAnchor)(sc, true);
+      if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
       shared.jumpSeq++;
       shared.flashEntry = { id: "", until: 0 };
     }

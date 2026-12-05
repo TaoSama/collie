@@ -19,7 +19,7 @@ var gzipPool = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
 // compressible selects text responses and streams with potentially large
 // frames. The writer flushes compressed streams at every frame boundary.
-func compressible(ct string, diskScan, paneChat bool) bool {
+func compressible(ct string, diskScan, eventStream bool) bool {
 	t, _, _ := mime.ParseMediaType(ct)
 	switch t {
 	case "application/json", "application/manifest+json", "image/svg+xml",
@@ -29,7 +29,7 @@ func compressible(ct string, diskScan, paneChat bool) bool {
 		// Disk scans flush each frame and can end with a large directory tree.
 		return diskScan
 	case "text/event-stream":
-		return paneChat
+		return eventStream
 	}
 	return false
 }
@@ -45,12 +45,11 @@ func compress(h http.Handler) http.Handler {
 			return
 		}
 		path := r.URL.Path
-		// The measured large-frame path is the managed pane conversation.
-		// External session streams keep their previous encoding.
 		g := &gzipWriter{
 			ResponseWriter: w,
 			diskScan:       path == diskScanPath || path == nodeDiskScanPath,
-			paneChat:       strings.HasPrefix(path, "/api/panes/") && strings.HasSuffix(path, "/chat"),
+			eventStream: path == "/api/events" ||
+				strings.HasPrefix(path, "/api/panes/") && strings.HasSuffix(path, "/chat"),
 		}
 		defer g.close()
 		h.ServeHTTP(g, r)
@@ -59,10 +58,10 @@ func compress(h http.Handler) http.Handler {
 
 type gzipWriter struct {
 	http.ResponseWriter
-	gz       *gzip.Writer
-	decided  bool
-	diskScan bool
-	paneChat bool
+	gz          *gzip.Writer
+	decided     bool
+	diskScan    bool
+	eventStream bool
 }
 
 func (g *gzipWriter) WriteHeader(code int) {
@@ -76,10 +75,10 @@ func (g *gzipWriter) WriteHeader(code int) {
 		fileKind := hd.Get("X-File-Kind")
 		textPreview := fileKind == "text" || fileKind == "html"
 		if code == http.StatusOK && !small && hd.Get("Content-Encoding") == "" &&
-			(textPreview || compressible(hd.Get("Content-Type"), g.diskScan, g.paneChat)) {
+			(textPreview || compressible(hd.Get("Content-Type"), g.diskScan, g.eventStream)) {
 			hd.Del("Content-Length")
 			hd.Set("Content-Encoding", "gzip")
-			if g.paneChat {
+			if g.eventStream {
 				hd.Set("Cache-Control", "no-cache, no-transform")
 			}
 			// A strong ETag names the plain bytes; the gzipped ones differ.

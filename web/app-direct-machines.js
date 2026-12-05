@@ -128,7 +128,7 @@ collieApp.register(function* (shared) {
       keepThread(key, msgs, th._plan);
       (0, shared.drawThread)(withSending(key, msgs), th, empty());
     };
-    const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat")) }), ({ listen, ready, retrying }) => {
+    const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat?patch=append")) }), ({ listen, ready, retrying }) => {
       let received = false, unstructured = false;
       const drawn = () => { received = true; ready(); };
       // The server starts each connection with a reset before the snapshot.
@@ -205,7 +205,12 @@ collieApp.register(function* (shared) {
       }
       list = []; base = p.from;
     }
-    list = list.slice(0, p.from - base).concat(p.msgs);
+    list = list.slice(0, p.from - base);
+    if (p.append_text && list.length) {
+      const tail = list.at(-1);
+      list[list.length - 1] = { ...tail, text: (tail.text || "") + p.append_text };
+    }
+    list = list.concat(p.msgs);
     if (p.base > base) {
       if (el._older) el._older = el._older.concat(list.slice(0, p.base - base));
       list = list.slice(p.base - base); base = p.base;
@@ -224,7 +229,12 @@ collieApp.register(function* (shared) {
     const key = (m) => m.kind === "tool" ? JSON.stringify([m.kind, m.name, m.input]) : JSON.stringify(m);
     const matchesAt = (start) => {
       const count = Math.min(before.length - start, after.length);
-      return count > 0 && before.slice(start, start + count).every((m, i) => key(m) === key(after[i]));
+      return count > 0 && before.slice(start, start + count).every((m, i) => {
+        const next = after[i];
+        if (key(m) === key(next)) return true;
+        return start + i === before.length - 1 && m.kind === "assistant" &&
+          next.text?.startsWith(m.text) && key(m) === key({ ...next, text: m.text });
+      });
     };
     if (newCursor === oldCursor) return matchesAt(0) ? 0 : -1;
     const matches = before.map((_, i) => i).slice(1).filter((i) => matchesAt(i));
@@ -322,7 +332,12 @@ collieApp.register(function* (shared) {
       }
     } catch (err) {
       if (matches()) {
-        earlier.failed = true; // scrolling up tries again; nothing loops on its own
+        if (err.code === "pane_agent_gone") {
+          earlier.url = null;
+          el._loadMore = null;
+        } else {
+          earlier.failed = true; // scrolling up tries again; nothing loops on its own
+        }
         (0, shared.toast)(err.message, "attn");
       }
     } finally {

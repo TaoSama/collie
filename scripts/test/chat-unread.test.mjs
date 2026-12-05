@@ -17,6 +17,7 @@ function section(first, last) {
 function context(values = {}) {
   const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, ...values });
   vm.runInContext(unread, ctx);
+  ctx.readingHistory = false;
   return ctx;
 }
 
@@ -72,7 +73,7 @@ test("unread jump goes to the divider, then to latest and back after marking rea
     const superRead = window.collieChatUnread.create();
     superRead.receive(snapshot);
     const markSuperRead = () => { if (superAtBottom()) { superRead.seeLatest(); markRead(); } };
-    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    ${section("  function rememberSuperJumpBack(", "  function updateSuperJump(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck")}
   `, ctx);
@@ -110,7 +111,7 @@ test("main chat rejects stale returns and keeps the arrow direction until the an
     superJumpBack: { anchorId: "e15", scrollTop: 200 }, superJumping: null,
   });
   const update = vm.runInContext(`
-    ${section("  function superJumpBackTop(", "  function markSuperRead(")}
+    ${section("  function rememberSuperJumpBack(", "  function markSuperRead(")}
     updateSuperJump;
   `, ctx);
 
@@ -226,7 +227,7 @@ async function checkHistoricalSend(re, expectedReply, highlighted = false) {
   const { sendSuper, superJumpStage, superJumpBackTop } = vm.runInContext(`
     ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
-    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    ${section("  function rememberSuperJumpBack(", "  function updateSuperJump(")}
     function renderSuper(opts) {
       const scroller = viewScroller(), holdRestore = null, emptyChat = false, olderBusy = false;
       const forceBottom = !!opts?.scrollBottom;

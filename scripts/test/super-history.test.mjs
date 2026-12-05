@@ -23,7 +23,7 @@ test("main conversation can retry the same history page after an error", async (
     {
       initial, pendingSays: [], $: () => ({ parentElement: scroller }),
       view: "pane", scrollByRoute: new Map(), pinnedLocal: new Map(),
-      renderSuper() {}, markProgrammaticScroll() {}, toast() {},
+      renderSuper() {}, captureCollieAnchor() {}, toast() {},
       api(path) {
         requests.push(path);
         if (requests.length === 1) throw new Error("503 Service Unavailable");
@@ -57,7 +57,7 @@ test("approaching older history reuses one request when the reader reaches the t
     view: "collie", pendingSays: [], AbortController,
     setTimeout(fn) { return timer = fn; },
     clearTimeout(id) { if (id === timer) timer = null; },
-    $: () => ({ parentElement: scroller }), renderSuper() {}, markProgrammaticScroll() {}, console,
+    $: () => ({ parentElement: scroller }), renderSuper() {}, captureCollieAnchor() {}, console,
     api(path) { requests.push(path); return response; },
   });
   run.prefetchOlder();

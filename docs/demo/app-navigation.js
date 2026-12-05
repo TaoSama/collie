@@ -125,7 +125,8 @@ collieApp.register(function* (shared) {
     const sc = viewScroller(v);
     if (!sc || sc.clientHeight <= 0) return null;
     const dist = sc.scrollHeight - sc.scrollTop - sc.clientHeight;
-    const atBottom = dist <= shared.AT_BOTTOM_PX;
+    const history = v === "collie" && shared.readingHistory;
+    const atBottom = !history && dist <= shared.AT_BOTTOM_PX;
     const routeKey = routeKeyFor(v, id);
     const snap = { routeKey, atBottom, scrollTop: sc.scrollTop, anchorId: "", anchorOffset: 0 };
     if (routeKey === "devices:machines" && shared.machineDetail) {
@@ -133,6 +134,7 @@ collieApp.register(function* (shared) {
       snap.scrollTop = shared.machineDetail.scrollTop;
     }
     if (v === "collie" && !atBottom) {
+      snap.history = history;
       snap.readId = shared.superRead.read?.id;
       snap.firstUnread = shared.superRead.read?.first_unread;
       const anc = captureCollieAnchor(sc);

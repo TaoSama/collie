@@ -436,8 +436,12 @@ func (s *Server) paneEarlier(w http.ResponseWriter, r *http.Request) {
 	var info struct {
 		Agent agentDetail `json:"agent"`
 	}
-	if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info); err != nil || info.Agent.Agent == nil {
-		writeJSON(w, 404, map[string]any{"error": "这个窗格里没有 agent"})
+	if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": id}, &info); err != nil && !notFound(err) {
+		writeJSON(w, 503, map[string]string{"error": "暂时无法读取这个窗格"})
+		return
+	}
+	if info.Agent.Agent == nil {
+		writeJSON(w, 404, map[string]string{"error": "这个窗格里没有 agent", "code": "pane_agent_gone"})
 		return
 	}
 	tr := s.transcriptFor(id, id, info.Agent, map[string]*transcript{})

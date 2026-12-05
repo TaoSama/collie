@@ -74,7 +74,7 @@ function fixture(ids = ["one", "two"]) {
     `const { collieInboxHistory } = window;
      const merge = collieInboxHistory.merge;
      collieInboxHistory.merge = (...args) => { onMerge(...args); return merge(...args); };`,
-    section("  const HISTORY_PREFETCH_MS", "  const olderPageURL"),
+    section("  const HISTORY_PREFETCH_MS", "  const historyURL"),
     section("  let inboxCur =", "  function switchInboxTopic"),
     "let inboxDraftSeq = 0;",
     section("  function switchInboxTopic(", "  // 收件箱's channel"),

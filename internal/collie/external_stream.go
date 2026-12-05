@@ -31,7 +31,7 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var tr *transcript
-	var ms msgSync
+	ms := msgSync{tailDelta: r.URL.Query().Get("patch") == "append"}
 	var errCh chan headlessErr
 	var unsub func()
 	defer func() {

@@ -1093,7 +1093,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 					send("load-error", map[string]string{"error": "读取 Codex 会话失败"})
 					return
 				}
-				ms = msgSync{}
+				ms = msgSync{tailDelta: r.URL.Query().Get("patch") == "append"}
 			}
 			if lastLog == "" || tr.update() {
 				lastLog = "-"
