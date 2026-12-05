@@ -13,6 +13,7 @@ assert.ok(thumbKeySource, "thumbnail cache key");
 const zoomSource = readFileSync(new URL("../../web/image-zoom.js", import.meta.url), "utf8")
   .replace("}, reset, render, key, wheel", "}, get x() { return x; }, get y() { return y; }, zoomTo, reset, render, key, wheel");
 const fileSource = app.slice(app.indexOf("  const IMG_EXT ="), app.indexOf("\n  }\n", app.indexOf("    } finally { ctl.abort(); }")) + 5);
+const relativePathSource = app.slice(app.indexOf("  function relativeFilePath("), app.indexOf("  function renderFileMarkdown("));
 const source = thumbKeySource[0] + "\n" + app.slice(start, end);
 
 function el(props = {}) {
@@ -84,6 +85,8 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
     requestAnimationFrame: (fn) => fn(),
     URL, AbortController, Blob, fetch, navigator: {}, CSS: { escape: String },
     state: { machines }, ext: [], IMG_FIXED: /$^/,
+    fvCur: { path: "/docs/side/readme.md", machine: "" },
+    rvCur: { path: "/docs/wide/readme.md", machine: "reader" },
     directOfMachine: () => false,
     hubOf: () => null,
     routeReq: (url) => ({ url }),
@@ -100,7 +103,7 @@ function makeLightbox({ stageW = 1280, stageH = 800, imgLeft = 171, imgTop = 66,
   vm.runInContext(zoomSource, ctx);
   ctx.collieImageZoom = ctx.window.collieImageZoom;
   vm.runInContext(
-    fileSource + source + "\nglobalThis.__lb = { collectGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
+    fileSource + relativePathSource + source + "\nglobalThis.__lb = { collectGallery, markdownGallery, openLightbox, zoomLbTo: lbZoom.zoomTo, get state() { return { scale: lbZoom.scale, x: lbZoom.x, y: lbZoom.y, idx: lbIdx }; } };",
     ctx,
   );
   const api = ctx.__lb;
@@ -298,6 +301,43 @@ test("file images with the same path on different machines keep separate slides"
   const { items, index } = lb.api.collectGallery(node, { path: "/docs/shot.png", machine: "devbox" });
   assert.deepEqual(Array.from(items, (item) => item.machine), ["", "devbox"]);
   assert.equal(index, 1);
+});
+
+test("Markdown readers collect embedded images and image links in document order", () => {
+  const { api } = makeLightbox({ machines: [{ id: "remote", name: "devbox" }] });
+  for (const [readerClass, dir, machine] of [["fv-md", "side", ""], ["rv-md", "wide", "reader"]]) {
+    const entries = [];
+    const scope = el({ querySelectorAll: () => entries, contains: (entry) => entries.includes(entry) });
+    scope.classList.add(readerClass);
+    const entry = (selector, props) => {
+      const node = el({
+        matches: (value) => value === selector,
+        closest: (value) => value === ".fv-md, .rv-md" ? scope : value.split(", ").includes(selector) ? node : null,
+        ...props,
+      });
+      entries.push(node);
+      return node;
+    };
+    const embedded = entry(".thumb[data-img]", { dataset: { img: "/docs/photo.png", imgMachine: machine } });
+    embedded.classList.add("thumb");
+    const remote = entry("a.fpath[data-path]", { dataset: { path: "/docs/photo.png", fileMachine: "devbox" } });
+    const ordinary = entry("a.fpath[data-relative-file]", { dataset: { relativeFile: "details.md" } });
+    const relative = entry("a.fpath[data-relative-file]", { dataset: { relativeFile: "images/diagram.svg" } });
+    const httpImage = entry('a[href^="http" i]', {
+      tagName: "A", protocol: "https:", pathname: "/chart.webp", href: "https://example.test/chart.webp?v=1#preview",
+    });
+    const child = { closest: (selector) => embedded.closest(selector) };
+    const expected = [
+      ["/docs/photo.png", machine], ["/docs/photo.png", "remote"],
+      [`/docs/${dir}/images/diagram.svg`, machine], [httpImage.href, undefined],
+    ];
+    for (const [target, selected] of [[child, 0], [remote, 1], [relative, 2], [httpImage, 3]]) {
+      const { items, index } = api.markdownGallery(target, scope);
+      assert.deepEqual(Array.from(items, (item) => [item.path || item.url, item.machine]), expected);
+      assert.equal(index, selected);
+    }
+    assert.equal(api.markdownGallery(ordinary, scope), undefined);
+  }
 });
 
 test("first and last slides hold at the edge and a dragged image resists then snaps back", () => {

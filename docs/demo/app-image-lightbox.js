@@ -4,6 +4,7 @@ collieApp.register(function* (shared) {
     get lbImg() { return lbImg; },
     get thumbItem() { return thumbItem; },
     get collectGallery() { return collectGallery; },
+    get markdownGallery() { return markdownGallery; },
     get openLightbox() { return openLightbox; },
   };
 
@@ -88,29 +89,47 @@ collieApp.register(function* (shared) {
     }
   }
   const thumbItem = ({ dataset }) => ({ path: dataset.img, machine: dataset.imgMachine, alt: dataset.imgAlt || "" });
-  function collectGallery(triggerEl, fallbackItem) {
-    const message = triggerEl?.closest(".msg");
-    const thread = message?.closest("#super-thread, #run-thread, #thread, #x-thread");
-    const scope = thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
+  const galleryControls = ".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path]";
+  const markdownGalleryControls = galleryControls + ', a.fpath[data-relative-file], a[href^="http" i]';
+  function galleryItem(el, source) {
+    if (el.closest(".avatar, .re")) return;
+    if (el.classList.contains("thumb") && el.dataset.img) return thumbItem(el);
+    if (el.classList.contains("md-img-btn") && el.dataset.imgUrl) return { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
+    if (el.matches("a.fpath[data-path]") && shared.IMG_EXT.test(el.dataset.path)) {
+      const item = (0, shared.fileLinkTarget)(el);
+      if (source) item.machine ??= source.machine;
+      return item;
+    }
+    if (source && el.matches("a.fpath[data-relative-file]") && shared.IMG_EXT.test(el.dataset.relativeFile)) {
+      return { path: (0, shared.relativeFilePath)(source.path, el.dataset.relativeFile), machine: source.machine };
+    }
+    if (source && el.tagName === "A" && /^https?:$/.test(el.protocol) && shared.IMG_EXT.test(el.pathname)) {
+      return { url: el.href };
+    }
+    if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
+      const url = el.currentSrc || el.getAttribute("src");
+      if (url) return { url, alt: el.getAttribute("alt") || "" };
+    }
+  }
+  function markdownGallery(target, scope) {
+    const source = scope.classList.contains("fv-md") ? shared.fvCur : shared.rvCur;
+    const trigger = target.closest(markdownGalleryControls) || target.closest("img");
+    const item = source && trigger && scope.contains(trigger) && galleryItem(trigger, source);
+    if (item) return collectGallery(trigger, item, scope, source);
+  }
+  function collectGallery(triggerEl, fallbackItem, markdownScope, source) {
+    const message = markdownScope || triggerEl?.closest(".msg");
+    const thread = !markdownScope && message?.closest("#super-thread, #run-thread, #thread, #x-thread");
+    const scope = markdownScope || thread || triggerEl?.closest(".rv-md, .fv-md, .mem-body") || message || triggerEl?.closest(".thumbs");
     if (!scope) return { items: [fallbackItem], index: 0 };
     const keyOf = (it) => it.path ? (it.fallback ? "f:" : "p:") + (0, shared.thumbKey)(it.path, it.machine) : "u:" + it.url;
     const want = keyOf(fallbackItem), seen = new Map(), items = [];
     let index = -1;
-    for (const el of scope.querySelectorAll(".thumb[data-img], .md-img-btn[data-img-url], a.fpath[data-path], img")) {
+    const controls = source ? markdownGalleryControls : galleryControls;
+    for (const el of scope.querySelectorAll(controls + ", img")) {
       const owner = thread ? el.closest(".msg") : scope;
-      if (!owner || el.closest(".avatar, .re")) continue;
-      let item;
-      if (el.classList.contains("thumb") && el.dataset.img) {
-        item = thumbItem(el);
-      } else if (el.classList.contains("md-img-btn") && el.dataset.imgUrl) {
-        item = { url: el.dataset.imgUrl, alt: el.dataset.imgAlt || "" };
-      } else if (el.matches("a.fpath[data-path]")) {
-        const p = el.dataset.path || "";
-        if (shared.IMG_EXT.test(p)) item = (0, shared.fileLinkTarget)(el);
-      } else if (el.tagName === "IMG" && !el.closest(".thumb, .md-img-btn, a[href]")) {
-        const u = el.currentSrc || el.getAttribute("src") || "";
-        if (u) item = { url: u, alt: el.getAttribute("alt") || "" };
-      }
+      if (!owner) continue;
+      const item = galleryItem(el, source);
       if (!item) continue;
       if (!seen.has(owner)) seen.set(owner, new Map());
       const indexes = seen.get(owner), key = keyOf(item);

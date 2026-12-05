@@ -43,6 +43,13 @@ collieApp.register(function* (shared) {
       (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? "已复制表格" : "复制失败", ok ? "" : "attn"));
       return;
     }
+    const markdown = e.target.closest(".fv-md, .rv-md");
+    const gallery = markdown && (0, shared.markdownGallery)(e.target, markdown);
+    if (gallery) {
+      e.preventDefault();
+      (0, shared.openLightbox)(gallery.items, gallery.index);
+      return;
+    }
     const t = e.target.closest(".thumb[data-img]");
     if (t) {
       e.preventDefault();
