@@ -19,6 +19,7 @@ type liveAgent struct {
 	LaunchPending bool
 	Kind          string
 	Session       string
+	TitleSession  string
 	CompletionSeq uint64
 }
 
@@ -132,6 +133,7 @@ func (sp *Super) tick(parent context.Context) {
 	live := sp.byName(list)
 	unconfirmed := sp.findAbandonedLaunchPanes(ctx, settled, live, answered)
 	sp.markCompacting(ctx, live)
+	sp.resolveWorkerSessions(ctx, live)
 	now := time.Now()
 	away := sp.awayMachines(answered, now)
 	sp.recoverDeliveries(ctx, away, live)

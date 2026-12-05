@@ -185,6 +185,7 @@ func (s *Server) NodeRoutes() http.Handler {
 	mux.Handle("GET "+nodePreviewPath+"/{ticket}", compress(http.HandlerFunc(s.nodePreviewBytes)))
 	mux.HandleFunc("POST /api/panes/{id}/decide", s.paneDecide)
 	mux.HandleFunc("GET /api/watch", s.watchLists)
+	mux.HandleFunc("GET "+nodeCodexSessionsPath, s.nodeCodexSessions)
 	mux.HandleFunc("GET "+nativeArchivePath, s.nodeNativeArchives)
 	mux.HandleFunc("POST "+autoArchiveCheckPath, s.nodeSessionAutoArchiveCheck)
 	mux.HandleFunc("POST "+nodeArchiveSizePath, s.nodeArchiveSize)

@@ -83,6 +83,48 @@ func TestCodexFoldedReceiptAllowsMidTurnDelivery(t *testing.T) {
 	}
 }
 
+func TestCodexReadBackUsesTruncatedTitleAfterScroll(t *testing.T) {
+	f, sp, pane := simAgent(t)
+	const paneID, worker = "wA:p1", "worker-1"
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	first := queueBatchReceipt(t, sp, paneID)
+	prefix := "[collie] 1 new event #" + first.ID + " · chat:main · sy"
+	pane.kind, pane.title, pane.cwd = "codex", prefix+"...", cwd
+	pane.status, pane.sim, pane.screen = "working", false, "Working through the task\n\n›"
+	batch := []*Trigger{first}
+	if !sp.beginDeliveryLocked(worker, paneID, batch, false) ||
+		!sp.deferDeliveryReadBackLocked(worker, batch, promptMissing.why(), receiptTime()) {
+		t.Fatal("could not defer delivery for read-back")
+	}
+	live := map[string]liveAgent{worker: {Pane: paneID, Kind: "codex", Status: "working"}}
+	sp.reconcilePendingReceipts(t.Context(), time.Now(), live, nil)
+	if first.Status != "queued" {
+		t.Fatalf("receipt without screen or rollout evidence = %s", first.Status)
+	}
+
+	path := writeCodexTitleFixture(t, home, cwd, "first-session", prefix+"stem · from co…")
+	log, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	must(t, err)
+	item := map[string]any{"type": "response_item", "payload": map[string]any{
+		"type": "message", "role": "user", "content": "[collie] 1 new event\n\n" + receiptProbe(first.ID) + "chat:main",
+	}}
+	must(t, json.NewEncoder(log).Encode(item))
+	must(t, log.Close())
+	sp.reconcilePendingReceipts(t.Context(), time.Now(), live, nil)
+	assertReconciledReceipt(t, sp, first, "in_session")
+
+	second := queueBatchReceipt(t, sp, paneID)
+	f.mu.Lock()
+	pane.onPrompt = func(text string) { pane.screen = "› " + text + "\n›" }
+	f.mu.Unlock()
+	sp.tick(t.Context())
+	assertReconciledReceipt(t, sp, second, "in_session")
+	if got := f.count("agent.prompt"); got != 1 {
+		t.Fatalf("agent prompts = %d, want only the second event", got)
+	}
+}
+
 func TestPendingReceiptWaitsForWorkingPane(t *testing.T) {
 	f, sp, pane := simAgent(t)
 	const paneID, worker = "wA:p1", "worker-1"
