@@ -85,9 +85,9 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		return
 	}
 	listCtx, cancel := context.WithTimeout(ctx, tickListWait)
-	list, answered, ok := sp.agentsListed(listCtx)
+	list, answered, err := s.herdr.AgentsListed(listCtx, target.source.Machine, target.Machine)
 	cancel()
-	if !ok || !answered[target.Machine] {
+	if err != nil || !answered[target.Machine] {
 		fail(http.StatusServiceUnavailable, "目标电脑未响应，请检查设备连接")
 		return
 	}
