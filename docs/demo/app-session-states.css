@@ -70,6 +70,9 @@
 /* Older messages come in by themselves when you scroll to the top; this is
    the quiet line while they load. */
 .thread > .earlier-row { text-align: center; margin: 0 0 4px; padding: 6px 0; font-size: var(--fs-small); color: var(--t-meta); }
+/* Leave room for the floating jump button below the forward pager. */
+#super-thread > .newer-row { padding-bottom: 48px; }
+@media (pointer: coarse) { #super-thread > .newer-row { padding-bottom: 56px; } }
 
 /* "在这台电脑的 Collie app 里打开": above the sidebar footer */
 .local-app { display: flex; align-items: center; gap: 4px; margin: 0 10px 6px; padding: 4px 4px 4px 10px; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); background: var(--bg-2); }

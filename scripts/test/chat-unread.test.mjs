@@ -17,6 +17,8 @@ function section(first, last) {
 function context(values = {}) {
   const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, ...values });
   vm.runInContext(unread, ctx);
+  ctx.readingHistory ??= false;
+  ctx.entryScrolling ??= false;
   return ctx;
 }
 
@@ -72,7 +74,7 @@ test("unread jump goes to the divider, then to latest and back after marking rea
     const superRead = window.collieChatUnread.create();
     superRead.receive(snapshot);
     const markSuperRead = () => { if (superAtBottom()) { superRead.seeLatest(); markRead(); } };
-    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    ${section("  function rememberSuperJumpBack(", "  function updateSuperJump(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck")}
   `, ctx);
@@ -110,7 +112,7 @@ test("main chat rejects stale returns and keeps the arrow direction until the an
     superJumpBack: { anchorId: "e15", scrollTop: 200 }, superJumping: null,
   });
   const update = vm.runInContext(`
-    ${section("  function superJumpBackTop(", "  function markSuperRead(")}
+    ${section("  function rememberSuperJumpBack(", "  function markSuperRead(")}
     updateSuperJump;
   `, ctx);
 
@@ -226,7 +228,7 @@ async function checkHistoricalSend(re, expectedReply, highlighted = false) {
   const { sendSuper, superJumpStage, superJumpBackTop } = vm.runInContext(`
     ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
-    ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    ${section("  function rememberSuperJumpBack(", "  function updateSuperJump(")}
     function renderSuper(opts) {
       const scroller = viewScroller(), holdRestore = null, emptyChat = false, olderBusy = false;
       const forceBottom = !!opts?.scrollBottom;
@@ -334,10 +336,13 @@ test("incoming SSE snapshots stay pinned and only changed read receipts redraw",
 
 test("reopening chat without unread uses the saved historical anchor", async () => {
   const draws = [];
-  const saved = { atBottom: false, anchorId: "e8", anchorOffset: -19, scrollTop: 453 };
+  const saved = { atBottom: false, history: true, anchorId: "e8", anchorOffset: -19, scrollTop: 453 };
   const ctx = context({
     view: "collie", jumpSeq: 0, readPlacement: 0, readOpenPending: false, activeCollieRestore: null,
-    scrollByRoute: new Map([["collie", saved]]), renderSuper: (options) => draws.push(options),
+    readingHistory: true, collieAnchorElement: () => true,
+    leaveHistory() { ctx.readingHistory = false; },
+    scrollByRoute: new Map([["collie", saved]]),
+    renderSuper: (options) => draws.push({ ...options, readingHistory: ctx.readingHistory }),
   });
   const open = vm.runInContext(`
     const superRead = window.collieChatUnread.create();
@@ -345,9 +350,73 @@ test("reopening chat without unread uses the saved historical anchor", async () 
     ${section("  async function openSuperRead(", "  function optimisticallyResolved(")}
     openSuperRead;
   `, ctx);
+  const live = { atBottom: false, history: false, anchorId: "e40", anchorOffset: 12 };
   await open();
+  await open(live);
   await open({ atBottom: true });
   assert.equal(draws[0].restore, saved);
-  assert.equal(draws[0].scrollBottom, undefined);
-  assert.equal(draws[1].scrollBottom, true);
+  assert.equal(draws[0].readingHistory, true);
+  assert.equal(draws[1].restore, live);
+  assert.equal(draws[1].readingHistory, false);
+  assert.equal(draws[2].scrollBottom, true);
+});
+
+test("return to an archive anchor clamps to the window bottom and clears a missing bookmark", async () => {
+  const moved = [], bookmark = { history: true, anchorId: "e20" };
+  const sc = { scrollTop: 0, scrollHeight: 650, clientHeight: 500 };
+  const ctx = context({
+    superJumpBack: bookmark, markProgrammaticScroll() {},
+    collieAnchorElement: () => ctx.readingHistory,
+    collieAnchorTop: () => 168,
+    scrollToAsync: async (_, top) => moved.push(top),
+    loadAround: async () => { ctx.readingHistory = true; return true; },
+  });
+  const back = vm.runInContext(section("  function superJumpBackTop(", "  function superJumpStage(") +
+    "returnToSuperRead", ctx);
+  await back(sc, null, () => true, false);
+  assert.deepEqual(moved, [150]);
+  assert.equal(sc.scrollTop, 150);
+
+  ctx.readingHistory = false;
+  ctx.loadAround = async () => false; // A transient failure keeps the bookmark retryable.
+  await back(sc, null, () => true, false);
+  assert.equal(ctx.superJumpBack, bookmark);
+  ctx.loadAround = async () => null; // A missing anchor is terminal.
+  await back(sc, null, () => true, false);
+  assert.equal(ctx.superJumpBack, null);
+
+  ctx.superJumpBack = bookmark;
+  ctx.loadAround = async () => true; // The row exists but is filtered from the rendered thread.
+  ctx.toast = () => {};
+  ctx.renderSuper = (opts) => { assert.equal(opts.scrollBottom, true); moved.push("live"); };
+  await back(sc, null, () => true, false);
+  assert.equal(ctx.superJumpBack, null);
+  assert.equal(moved.at(-1), "live");
+});
+
+test("history can load newer after the manual scroll window has expired", () => {
+  const events = {}, calls = [];
+  const sc = { scrollTop: 700, clientHeight: 300, scrollHeight: 1000, addEventListener: (kind, fn) => { events[kind] = fn; } };
+  const ctx = context({
+    $: (id) => id === "#super-thread" ? { parentElement: sc } : null,
+    readingHistory: true, superJumping: null, programmaticScrollUntil: 0, performance: { now: () => 2000 },
+    updateSuperJump() {}, chatSelectionActive: () => false, addEventListener() {},
+    loadNewer: () => calls.push("newer"),
+    markSuperRead: () => calls.push("read"),
+  });
+  vm.runInContext(section('  $("#super-thread")._loadMore =', "  // The dialogs agents are stuck"), ctx);
+  events.scroll();
+  assert.deepEqual(calls, ["newer"]);
+  ctx.programmaticScrollUntil = 2010;
+  events.scroll();
+  ctx.programmaticScrollUntil = 0;
+  ctx.superJumping = { stage: "return" };
+  events.scroll();
+  ctx.superJumping = null;
+  ctx.entryScrolling = true;
+  events.scroll();
+  assert.deepEqual(calls, ["newer"]);
+  ctx.entryScrolling = false;
+  events.scroll();
+  assert.deepEqual(calls, ["newer", "newer"]);
 });

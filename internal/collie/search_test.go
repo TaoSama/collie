@@ -10,8 +10,8 @@ import (
 	"time"
 )
 
-func TestSuperSearchFullHistoryAndEarlierUntil(t *testing.T) {
-	sp, db, call := newPendingTestEnv(t)
+func TestSuperSearchFullHistoryAndEarlierWindow(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
 
 	base := time.Date(2026, 11, 20, 9, 0, 0, 0, time.Local)
 	addAt := func(role, thread, text string, offsetMin int, opts ...string) *Entry {
@@ -47,7 +47,6 @@ func TestSuperSearchFullHistoryAndEarlierUntil(t *testing.T) {
 
 	// 2. Push 1,600 filler entries so eVeryOldUser / eVeryOldCollie are >1,500 entries back
 	// and trimmed completely out of in-memory sp.st.Entries (which keeps 600).
-	var fillerIDs []string
 	for i := 0; i < 1600; i++ {
 		role := "event"
 		text := fmt.Sprintf("worker-%d 完成了一轮", i)
@@ -55,8 +54,7 @@ func TestSuperSearchFullHistoryAndEarlierUntil(t *testing.T) {
 			role = "collie"
 			text = fmt.Sprintf("例行批量回归批次 batch-item-%04d 通过（含预印本抽样）", i)
 		}
-		e := addAt(role, mainThread, text, 10+i)
-		fillerIDs = append(fillerIDs, e.ID)
+		addAt(role, mainThread, text, 10+i)
 	}
 	sp.flush() // persists all 1,604 entries to SQLite herd.db and trims st.Entries to 600
 
@@ -162,63 +160,26 @@ func TestSuperSearchFullHistoryAndEarlierUntil(t *testing.T) {
 		t.Fatalf("custom limit=7 search: total=%d hasMore=%v len=%d, want 64/true/7", smallRes.Total, smallRes.HasMore, len(smallRes.Results))
 	}
 
-	// 4. Verify /api/super/earlier?before=<snapFirst>&until=<veryOldID> loads 1,400+ entries
-	// in ONE single request, oldest-first, including eVeryOldCollie & eVeryOldUser!
+	// 4. An old search hit opens a small window even beyond the live snapshot.
 	snapRec := call("GET", "/api/super", nil)
 	var snap superView
-	if err := json.Unmarshal(snapRec.Body.Bytes(), &snap); err != nil {
-		t.Fatal(err)
-	}
+	must(t, json.Unmarshal(snapRec.Body.Bytes(), &snap))
 	if !snap.Earlier || len(snap.Entries) != 200 {
-		t.Fatalf("expected 200-entry window with Earlier=true, got len=%d earlier=%v", len(snap.Entries), snap.Earlier)
+		t.Fatalf("expected 200-entry live window, got len=%d earlier=%v", len(snap.Entries), snap.Earlier)
 	}
-	firstInWindow := snap.Entries[0].ID
-
-	// Add 30 even older entries before eVeryOldUser to verify context cushion (24) + more=true.
-	for i := 0; i < 30; i++ {
-		id := fmt.Sprintf("e0")
-		_ = id
+	jump := call("GET", "/api/super/earlier?around="+eVeryOldCollie.ID, nil)
+	if jump.Code != 200 {
+		t.Fatalf("history window: %d %s", jump.Code, jump.Body)
 	}
-	_, err := db.Exec(`INSERT INTO entries(id,n,at,thread,data) VALUES('e0', 0, ?, ?, ?)`,
-		base.Add(-time.Hour).Unix(), mainThread, `{"id":"e0","role":"user","thread":"chat:main","text":"genesis"}`)
-	if err != nil {
-		t.Fatal(err)
+	var out struct {
+		Entries []*Entry
+		More    bool
+		Newer   bool
 	}
-
-	jumpRec := call("GET", fmt.Sprintf("/api/super/earlier?before=%s&until=%s", firstInWindow, eVeryOldCollie.ID), nil)
-	if jumpRec.Code != 200 {
-		t.Fatalf("earlier with until = %d: %s", jumpRec.Code, jumpRec.Body.String())
-	}
-	var jumpOut struct {
-		Entries []*Entry `json:"entries"`
-		More    bool     `json:"more"`
-	}
-	if err := json.Unmarshal(jumpRec.Body.Bytes(), &jumpOut); err != nil {
-		t.Fatal(err)
-	}
-	if len(jumpOut.Entries) < 1400 {
-		t.Fatalf("expected single jump to fetch >1400 entries, got %d", len(jumpOut.Entries))
-	}
-	// Verify oldest-first ordering and inclusion of eVeryOldCollie, eVeryOldUser, and e0 cushion!
-	foundTarget := false
-	for i, e := range jumpOut.Entries {
-		if i > 0 && idNum(jumpOut.Entries[i-1].ID) >= idNum(e.ID) {
-			t.Fatalf("entries not strictly oldest-first at %d: %s >= %s", i, jumpOut.Entries[i-1].ID, e.ID)
-		}
-		if e.ID == eVeryOldCollie.ID {
-			foundTarget = true
-		}
-	}
-	if !foundTarget {
-		t.Fatalf("target %s missing from single-jump response", eVeryOldCollie.ID)
-	}
-	if jumpOut.Entries[len(jumpOut.Entries)-1].ID != fillerIDs[len(fillerIDs)-199] {
-		// snap.Entries has [filler[1402..1599], eRecentUser, eRecentCollie] = 200 items,
-		// so the item right before snap.Entries[0] (filler[1402]) is filler[1401]!
-		wantLast := fillerIDs[len(fillerIDs)-199]
-		t.Fatalf("last entry before window = %s, want %s", jumpOut.Entries[len(jumpOut.Entries)-1].ID, wantLast)
-	}
-	if jumpOut.More {
-		t.Fatalf("expected more=false when cushion reached e0, got true")
+	must(t, json.Unmarshal(jump.Body.Bytes(), &out))
+	if len(out.Entries) != 26 || out.Entries[0].ID != eVeryOldUser.ID || out.Entries[1].ID != eVeryOldCollie.ID ||
+		out.More || !out.Newer {
+		t.Fatalf("expected the search hit near the start of history, got %d entries, older=%v newer=%v",
+			len(out.Entries), out.More, out.Newer)
 	}
 }

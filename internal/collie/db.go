@@ -285,34 +285,22 @@ func threadHistory(db *sql.DB, thread string, before int64, limit int) ([]*Trigg
 	return out, err
 }
 
-// entryHistory reads a thread's chat from before entry number `before`,
-// newest first, straight from the DB (memory keeps only the recent ones).
-func entryHistory(db *sql.DB, thread string, before int64, limit int) []*Entry {
-	var out []*Entry
-	loadRows(db, `SELECT data FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { out = append(out, e) }, thread, thread, before, limit)
-	return out
-}
-
-// entryHistoryUntil reads a thread's chat from before `before` down to `until`
-// (inclusive) plus up to `pad` older context entries, newest first, capped at maxRows.
-func entryHistoryUntil(db *sql.DB, thread string, before, until int64, pad, maxRows int) ([]*Entry, bool) {
-	var out []*Entry
-	loadRows(db, `SELECT data FROM entries WHERE (thread = ? OR (? = 'chat:main' AND thread = '')) AND n < ? AND n >= ? ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) { out = append(out, e) }, thread, thread, before, until, maxRows+1)
-	if len(out) > maxRows {
-		return out[:maxRows], true
+// mainEntryPage seeks directly into each main-chat index range. The empty
+// thread is the legacy representation of chat:main.
+func mainEntryPage(db *sql.DB, cursor int64, newer, inclusive bool, limit int) ([]*Entry, error) {
+	direction := "DESC"
+	op := "<"
+	if newer {
+		direction, op = "ASC", ">"
+		if inclusive {
+			op = ">="
+		}
 	}
-	if pad < 0 {
-		pad = 0
-	}
-	tail := entryHistory(db, thread, until, pad+1)
-	more := len(tail) > pad
-	if more {
-		tail = tail[:pad]
-	}
-	out = append(out, tail...)
-	return out, more
+	seek := "SELECT data, n FROM entries WHERE thread = ? AND n " + op + " ? ORDER BY n " + direction + " LIMIT ?"
+	query := "SELECT data FROM (SELECT * FROM (" + seek + ") UNION ALL SELECT * FROM (" + seek + ")) ORDER BY n " + direction + " LIMIT ?"
+	entries := make([]*Entry, 0, limit)
+	err := loadRows(db, query, func(e *Entry) { entries = append(entries, e) }, mainThread, cursor, limit, "", cursor, limit, limit)
+	return entries, err
 }
 
 // threadEntries reads all stored entries of a thread from SQLite, newest first.

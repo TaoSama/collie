@@ -63,6 +63,7 @@ collieApp.register(function* (shared) {
     if (shared.holdChatQuoteRender(opts)) return;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
+    if (forceBottom) (0, shared.leaveHistory)();
     const restore = opts?.restore || null;
     const box = (0, shared.$)("#super-thread"), wk = (0, shared.$)("#super-working"), crew = crewStrip;
     const scroller = box.parentElement;
@@ -70,7 +71,7 @@ collieApp.register(function* (shared) {
     const distBefore = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
     const unread = shared.superRead.unread;
     const atBottom = forceBottom || (holdRestore ? !!holdRestore.atBottom :
-      !opts?.preserve && !unread && distBefore <= shared.AT_BOTTOM_PX);
+      !opts?.preserve && !shared.readingHistory && !unread && distBefore <= shared.AT_BOTTOM_PX);
     const jumping = shared.flashEntry.until > Date.now();
     const liveAnchor = !atBottom && !holdRestore && !jumping && !shared.olderBusy ? (0, shared.captureCollieAnchor)(scroller, opts?.preserve) : null;
     const prevScrollTop = scroller.scrollTop;
@@ -269,8 +270,7 @@ collieApp.register(function* (shared) {
       if (items) html += `<div class="needs">${items}</div>`;
     }
     (0, shared.renderPendingBar)();
-    if (shared.olderBusy) html = `<div class="earlier-row" role="status">加载中…</div>` + html;
-    else if (shared.olderFailedBefore) html = `<div class="earlier-row"><button type="button" class="btn" data-retry-older>加载历史失败，重试</button></div>` + html;
+    html = (0, shared.historyPagingHTML)(html);
     const busyChanged = (busy || "") !== prevBusy, crewChanged = crewHTML !== prevCrew;
     if (html !== shared.superSig || force) {
       shared.superSig = html;
@@ -328,12 +328,13 @@ collieApp.register(function* (shared) {
     }
     (0, shared.updateSuperJump)();
   }
-  (0, shared.$)("#super-thread")._loadMore = () => !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
+  (0, shared.$)("#super-thread")._loadMore = () => !shared.entryScrolling && !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
   {
     const sc = (0, shared.$)("#super-thread")?.parentElement;
     let userScrollUntil = 0;
     const manualScroll = () => {
       if (shared.chatSelectionActive()) return;
+      shared.programmaticScrollUntil = 0;
       shared.activeCollieRestore = null;
       shared.readPlacement++;
       userScrollUntil = performance.now() + 1200;
@@ -342,7 +343,9 @@ collieApp.register(function* (shared) {
       (0, shared.updateSuperJump)();
       if (shared.chatSelectionActive()) return;
       const now = performance.now();
-      if (now < shared.programmaticScrollUntil || now >= userScrollUntil) return;
+      if (shared.entryScrolling || now < shared.programmaticScrollUntil) return;
+      if (!shared.superJumping && shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
+      if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
       (0, shared.markSuperRead)();
     }, { passive: true });
@@ -381,17 +384,10 @@ collieApp.register(function* (shared) {
             if (current() && latestDivider) (0, shared.replayClass)(latestDivider, "pulse");
           }
         } else if (stage === "return") {
-          (0, shared.markProgrammaticScroll)();
-          await (0, shared.scrollToAsync)(sc, backTop, smooth ? "smooth" : "auto");
-          if (current()) {
-            const top = (0, shared.superJumpBackTop)(sc);
-            if (top !== null) {
-              (0, shared.markProgrammaticScroll)();
-              sc.scrollTop = top;
-            }
-          }
+          await (0, shared.returnToSuperRead)(sc, backTop, current, smooth);
         } else {
-          if (!(0, shared.superAtBottom)(sc)) shared.superJumpBack = (0, shared.captureCollieAnchor)(sc, true);
+          if (!(0, shared.superAtBottom)(sc)) (0, shared.rememberSuperJumpBack)(sc);
+          if (shared.readingHistory) (0, shared.renderSuper)({ scrollBottom: true });
           if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
             sc.scrollTop = sc.scrollHeight - sc.clientHeight * 1.8;
           }
@@ -461,10 +457,8 @@ collieApp.register(function* (shared) {
 
   (0, shared.$)("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
   (0, shared.$)("#super-thread").addEventListener("click", async (e) => {
-    if (e.target.closest("[data-retry-older]")) {
-      await (0, shared.loadOlder)();
-      return;
-    }
+    if (e.target.closest("[data-load-older]")) return (0, shared.loadOlder)();
+    if (e.target.closest("[data-load-newer]")) return (0, shared.loadNewer)(true);
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     // Answering a stuck agent from here.

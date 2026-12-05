@@ -164,14 +164,20 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 	log.WriteString(`{"type":"user","message":{"content":"set a plan"}}` + "\n")
 	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"TodoWrite","input":{"todos":[{"content":"Edit the workspace","status":"in_progress"}]},"id":"plan"}]}}` + "\n")
 	log.WriteString(`{"type":"user","message":{"content":"edit twice"}}` + "\n")
-	for i := 1; i <= maxMessages+3; i++ {
+	const toolCalls = maxMessages + 3
+	for i := 1; i <= toolCalls; i++ {
 		name, input := "Read", `{"file_path":"workspace.txt"}`
-		if i == 1 || i == maxMessages+3 {
+		if i == 1 || i == toolCalls {
 			name = "Edit"
 			input = `{"file_path":"workspace.txt","old_string":"old","new_string":"new"}`
 		}
 		fmt.Fprintf(&log, `{"type":"assistant","message":{"content":[{"type":"tool_use","name":%q,"input":%s,"id":"call-%d"}]}}`+"\n", name, input, i)
 		fmt.Fprintf(&log, `{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call-%d","content":"ok"}]}}`+"\n", i)
+		if i == 1 {
+			for j := range maxTailTurnMessages {
+				fmt.Fprintf(&log, `{"type":"assistant","message":{"id":"progress-%d","content":[{"type":"text","text":"Working."}]}}`+"\n", j)
+			}
+		}
 	}
 	log.WriteString(`{"type":"assistant","message":{"content":[{"type":"text","text":"Updated."}]}}` + "\n")
 	log.WriteString(`{"type":"system","subtype":"turn_duration","durationMs":5000}` + "\n")
@@ -200,7 +206,7 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 		}
 	}
 	must(t, scanner.Err())
-	if len(patch.Msgs) != maxMessages || patch.Earlier == 0 || patch.Msgs[0].ToolStep <= 1 {
+	if len(patch.Msgs) != maxMessages || patch.Earlier == 0 || slices.ContainsFunc(patch.Msgs, func(m *Message) bool { return m.ToolStep == 1 }) {
 		t.Fatalf("expected a paged turn, got %d messages at %d", len(patch.Msgs), patch.Earlier)
 	}
 	if want := []planStep{{Text: "Edit the workspace", Status: "in_progress"}}; !slices.Equal(patch.Plan, want) {
@@ -212,7 +218,7 @@ func TestWorkerTurnCompletedFilesInPaneStream(t *testing.T) {
 	}
 	file := final.TurnFiles.Files[0]
 	if file.Path != "workspace.txt" || file.Added != 2 || file.Removed != 2 || len(file.Parts) != 2 ||
-		file.Parts[0].Step != 1 || file.Parts[1].Step != maxMessages+3 {
+		file.Parts[0].Step != 1 || file.Parts[1].Step != toolCalls {
 		t.Fatalf("expected both recorded tools in the receipt: %+v", file)
 	}
 }

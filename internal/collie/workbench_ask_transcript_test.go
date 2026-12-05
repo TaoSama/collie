@@ -175,7 +175,7 @@ func TestWorkbenchAskLongTranscriptBoundsTailRead(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "one-long-turn.jsonl")
 	var lines strings.Builder
 	lines.WriteString(`{"type":"user","message":{"content":"initial prompt"}}` + "\n")
-	for i := range 75 {
+	for i := range 160 {
 		fmt.Fprintf(&lines, `{"type":"assistant","message":{"id":"m%d","content":[{"type":"text","text":%q}]}}`+"\n", i, strings.Repeat("x", 28<<10))
 	}
 	if err := os.WriteFile(path, []byte(lines.String()), 0o600); err != nil {

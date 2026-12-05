@@ -24,7 +24,7 @@ collieApp.register(function* (shared) {
     // try again in a moment, keeping what is on screen.
     let tries = 0;
     const connect = () => {
-      const es = shared.extStream = (0, shared.openES)(`/api/external/${encodeURIComponent(id)}/chat`);
+      const es = shared.extStream = (0, shared.openES)(`/api/external/${encodeURIComponent(id)}/chat?patch=append`);
       const active = () => shared.extStream === es && mine();
       let reconnecting = !!el._msgs, missing = false;
       es.addEventListener("meta", (ev) => {

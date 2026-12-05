@@ -22,6 +22,8 @@ collieApp.register(function* (shared) {
     get superJumpBack() { return superJumpBack; }, set superJumpBack(value) { superJumpBack = value; },
     get superJumping() { return superJumping; }, set superJumping(value) { superJumping = value; },
     get scrollToAsync() { return scrollToAsync; },
+    get rememberSuperJumpBack() { return rememberSuperJumpBack; },
+    get returnToSuperRead() { return returnToSuperRead; },
     get superJumpBackTop() { return superJumpBackTop; },
     get superJumpStage() { return superJumpStage; },
     get superJumpPointsUp() { return superJumpPointsUp; },
@@ -134,19 +136,53 @@ collieApp.register(function* (shared) {
       tid = setTimeout(done, 120);
     });
   }
+  function rememberSuperJumpBack(sc) {
+    const anchor = (0, shared.captureCollieAnchor)(sc, true);
+    superJumpBack = anchor && { ...anchor, history: shared.readingHistory };
+  }
   function superJumpBackTop(sc) {
     if (!superJumpBack) return null;
     const anchor = (0, shared.collieAnchorElement)(superJumpBack);
     if (!anchor) {
+      if (superJumpBack.history) return null;
       superJumpBack = null;
       return null;
     }
     const top = Math.max(0, (0, shared.collieAnchorTop)(sc, superJumpBack, anchor));
-    return top < sc.scrollHeight - sc.clientHeight - 4 ? top : null;
+    const bottom = sc.scrollHeight - sc.clientHeight;
+    if (shared.readingHistory) return Math.min(top, Math.max(0, bottom));
+    return top < bottom - 4 ? top : null;
+  }
+  async function returnToSuperRead(sc, backTop, current, smooth) {
+    if (backTop === null) {
+      const bookmark = superJumpBack;
+      const found = await (0, shared.loadAround)(bookmark.anchorId, current);
+      if (!current() || superJumpBack !== bookmark) return;
+      if (found === null || (found && !(0, shared.collieAnchorElement)(bookmark))) {
+        superJumpBack = null;
+        if (found) {
+          (0, shared.toast)("这条消息已经不在这里");
+          (0, shared.renderSuper)({ scrollBottom: true });
+        }
+        return;
+      }
+      if (!found) return;
+    }
+    const target = backTop ?? superJumpBackTop(sc);
+    if (!current() || target === null) return;
+    (0, shared.markProgrammaticScroll)();
+    await (0, shared.scrollToAsync)(sc, target, smooth ? "smooth" : "auto");
+    if (current()) {
+      const top = superJumpBackTop(sc);
+      if (top !== null) {
+        (0, shared.markProgrammaticScroll)();
+        sc.scrollTop = top;
+      }
+    }
   }
   function superJumpStage(sc, backTop) {
     if (shared.superRead.stage() === "unread") return "unread";
-    if (backTop !== null && superAtBottom(sc) && backTop < sc.scrollTop - 4) return "return";
+    if (superAtBottom(sc) && (superJumpBack?.history || backTop !== null && backTop < sc.scrollTop - 4)) return "return";
     return "bottom";
   }
   function superJumpPointsUp(sc, stage) {
@@ -171,7 +207,7 @@ collieApp.register(function* (shared) {
     badge.hidden = !unread;
     badge.textContent = unread > 99 ? "99+" : String(unread);
     const show = shared.view === "collie" && !pendingOpen &&
-      (superJumping || unread > 0 || stage === "return" || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
+      (superJumping || unread > 0 || stage === "return" || shared.readingHistory || dist > (backTop !== null ? 4 : SUPER_JUMP_DIST));
     if (btn.hidden === !show) return;
     const hadFocus = !show && document.activeElement === btn;
     btn.hidden = !show;
@@ -179,7 +215,7 @@ collieApp.register(function* (shared) {
   }
 
   function superAtBottom(sc = (0, shared.viewScroller)("collie")) {
-    return !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
+    return !shared.readingHistory && !!sc?.clientHeight && sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 4;
   }
   function markSuperRead() {
     const latest = shared.superRead.read?.latest;
@@ -216,15 +252,11 @@ collieApp.register(function* (shared) {
     return rows.find((row) => collieChatUnread.atOrAfter(row.dataset.id, id)) || rows.at(-1);
   }
   async function loadSuperReadAnchor(id, current) {
-    while (id && !superMessage(id) && !runs.folded.has(id) && (0, shared.canLoadOlder)()) {
-      const first = (0, shared.chatEntries)().find((e) => e.id)?.id;
-      if (!first || collieChatUnread.atOrAfter(id, first)) break;
-      while (shared.olderBusy && current()) await (0, shared.sleep)(35);
-      if (!current()) return;
-      if ((0, shared.chatEntries)().find((e) => e.id)?.id !== first) continue;
-      if (!await (0, shared.loadOlder)(true, id)) break;
+    if (id && !superMessage(id) && !runs.folded.has(id)) {
+      await (0, shared.loadAround)(id, current, true);
     }
   }
+
   async function openSuperRead(saved = shared.scrollByRoute.get("collie")) {
     const read = shared.superRead.read;
     if (!read) return;
@@ -232,9 +264,13 @@ collieApp.register(function* (shared) {
     const seq = ++shared.readPlacement, jump = jumpSeq;
     const current = () => shared.view === "collie" && seq === shared.readPlacement && jump === jumpSeq;
     shared.activeCollieRestore = null;
+    if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
-      (0, shared.renderSuper)({ force: true, restore: saved });
+      if (saved.history && saved.anchorId && !(0, shared.collieAnchorElement)(saved)) {
+        await (0, shared.loadAround)(saved.anchorId, current, true);
+      }
+      if (current()) (0, shared.renderSuper)({ force: true, restore: saved });
       return;
     }
     if (!shared.superRead.unread) {

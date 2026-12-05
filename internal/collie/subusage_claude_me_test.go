@@ -162,6 +162,7 @@ func TestSubUsageClaudeMeUsage(t *testing.T) {
 func TestReadClaudeEnvShellAndSettings(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("ZDOTDIR", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	t.Setenv("ANTHROPIC_BASE_URL", "https://env.test")
 	t.Setenv("ANTHROPIC_AUTH_TOKEN", "env-tok")

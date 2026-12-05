@@ -279,3 +279,29 @@ test("paging uses distance from the bottom only when the worker redraw found no 
     assert.equal(thread.scrollTop, anchored ? 70 : 120);
   }
 });
+
+test("text append and reconnect keep the paged prefix, including an initially empty tail", async () => {
+  const f = fixture();
+  const first = f.sources[0];
+  first.emit("patch", { base: 0, from: 0, earlier: 100, generation: "one", msgs: [{ kind: "assistant" }] });
+  await f.runtime.load();
+  first.emit("error");
+  f.runTimer();
+  const fresh = f.sources[1];
+  fresh.emit("reset");
+  fresh.emit("patch", { base: 0, from: 0, earlier: 100, generation: "one", msgs: [msg("新")] });
+  assert.deepEqual(f.shown.at(-1), ["older", "新"]);
+  fresh.emit("patch", { base: 0, from: 1, earlier: 100, generation: "one", append_text: "文字", msgs: [msg("next")] });
+  assert.deepEqual(f.shown.at(-1), ["older", "新文字", "next"]);
+});
+
+test("a gone pane agent stops earlier requests until the conversation is reset", async () => {
+  let calls = 0;
+  const f = fixture({ loadPage() { calls++; throw Object.assign(new Error("Agent gone"), { code: "pane_agent_gone" }); } });
+  f.sources[0].emit("patch", { base: 0, from: 0, earlier: 100, generation: "one", msgs: [msg("visible")] });
+  await f.runtime.load();
+  await f.runtime.load();
+  assert.equal(calls, 1);
+  assert.equal(f.nodes["#thread"]._loadMore, null);
+  assert.deepEqual(f.shown.at(-1), ["visible"]);
+});

@@ -956,22 +956,17 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       }
       return json(readPosition());
     }
-    if (p === "/api/super/earlier") { // earlier history pages + direct `until` jump
-      const idN = (id) => parseInt(String(id || "").replace(/^[a-z]+/i, ""), 10) || 0;
-      const beforeN = idN(q.get("before")), untilN = idN(q.get("until"));
-      const pool = earlierEntries.filter((e) => idN(e.id) < beforeN);
-      if (!pool.length) return json({ more: false, entries: [] });
+    if (p === "/api/super/earlier") {
+      const idN = (id) => Number(id?.slice(1)) || 0;
+      const before = idN(q.get("before")), after = idN(q.get("after")), around = idN(q.get("around"));
+      const all = [...earlierEntries, ...entries].filter((e) => e.id);
       const pageSize = 4;
-      let slice;
-      if (untilN > 0 && untilN < beforeN) {
-        const idx = pool.findIndex((e) => idN(e.id) >= untilN);
-        const start = idx < 0 ? 0 : Math.max(0, idx - 2);
-        slice = pool.slice(start);
-        return json({ more: start > 0, entries: slice });
-      }
-      const start = Math.max(0, pool.length - pageSize);
-      slice = pool.slice(start);
-      return json({ more: start > 0, entries: slice });
+      const older = before || around ? all.filter((e) => idN(e.id) < (before || around)) : [];
+      const newer = after || around ? all.filter((e) => around ? idN(e.id) >= around : idN(e.id) > after) : [];
+      const olderLimit = around ? 2 : pageSize, newerLimit = around ? 3 : pageSize;
+      const page = [...older.slice(-olderLimit), ...newer.slice(0, newerLimit)];
+      return json({ entries: page, more: older.length > olderLimit, newer: newer.length > newerLimit,
+        before: page[0]?.id, after: page.at(-1)?.id });
     }
     if (p === "/api/super/search") {
       const rawQ = (q.get("q") || "").trim();
