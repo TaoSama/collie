@@ -395,7 +395,7 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 					continue
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
-				if acct, ok := resolved[k]; ok {
+				if acct, ok := resolved[k]; ok && acct.Provider != "" {
 					cp := cloneSubAccount(acct)
 					if cp.Email == "" && it.Email != "" {
 						cp.Email = it.Email
@@ -531,6 +531,14 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		if err != nil {
 			lastErr = "节点采集超时"
 			continue
+		}
+		if res.Skip {
+			// Nothing to show for this account this round, as on a machine without it.
+			u.mu.Lock()
+			st.acct = subUsageAccount{}
+			st.fetchedAt = now
+			u.mu.Unlock()
+			return subUsageAccount{}
 		}
 		if res.AuthFailed {
 			u.mu.Lock()

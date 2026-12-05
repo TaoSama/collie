@@ -42,37 +42,50 @@ type claudeMeUsageResp struct {
 }
 
 // claudeEndpoint reports the endpoint Claude Code uses on this machine, when
-// it sets both values and its /me/usage hasn't answered 404.
-func (c *subUsageCollector) claudeEndpoint(ctx context.Context) (claudeEndpoint, bool) {
+// it sets both values and its /me/usage hasn't answered 404. Reading them
+// runs the login shell, so that happens in the background: until the first
+// read lands the official reading stands, and a failed read is retried.
+func (c *subUsageCollector) claudeEndpoint() (claudeEndpoint, bool) {
 	if c.claudeEnvFn == nil {
 		return claudeEndpoint{}, false
 	}
 	c.mu.Lock()
-	ep, at, gone := c.claudeEP, c.claudeEPAt, c.claudeMeGone
-	c.mu.Unlock()
-	if at.IsZero() || c.now().Sub(at) >= claudeEndpointTTL {
-		env := c.claudeEnvFn(ctx)
-		ep = claudeEndpoint{
+	defer c.mu.Unlock()
+	if !c.claudeEPRead && (c.claudeEPAt.IsZero() || c.now().Sub(c.claudeEPAt) >= claudeEndpointTTL) {
+		c.claudeEPRead = true
+		go c.readClaudeEndpoint()
+	}
+	ep := c.claudeEP
+	return ep, ep.baseURL != "" && ep.token != "" && ep.baseURL != c.claudeMeGone
+}
+
+func (c *subUsageCollector) readClaudeEndpoint() {
+	env, ok := c.claudeEnvFn(context.Background())
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.claudeEPRead = false
+	if ok {
+		c.claudeEP = claudeEndpoint{
 			baseURL: strings.TrimRight(strings.TrimSpace(env["ANTHROPIC_BASE_URL"]), "/"),
 			token:   strings.TrimSpace(env["ANTHROPIC_AUTH_TOKEN"]),
 		}
-		c.mu.Lock()
-		c.claudeEP, c.claudeEPAt = ep, c.now()
-		c.mu.Unlock()
+		c.claudeEPAt = c.now()
 	}
-	return ep, ep.baseURL != "" && ep.token != "" && ep.baseURL != gone
+}
+
+// claudeEndpointLive: the endpoint is set and a live session can be asked about.
+func (c *subUsageCollector) claudeEndpointLive() (claudeEndpoint, string, bool) {
+	ep, ok := c.claudeEndpoint()
+	if !ok || c.claudeSessionFn == nil {
+		return claudeEndpoint{}, "", false
+	}
+	session := c.claudeSessionFn()
+	return ep, session, session != ""
 }
 
 // probeClaudeMe reads the current account's windows from /me/usage; false
 // leaves the official reading to run.
-func (c *subUsageCollector) probeClaudeMe(ctx context.Context, ep claudeEndpoint) (subUsageProbeResult, bool) {
-	session := ""
-	if c.claudeSessionFn != nil {
-		session = c.claudeSessionFn()
-	}
-	if session == "" {
-		return subUsageProbeResult{}, false
-	}
+func (c *subUsageCollector) probeClaudeMe(ctx context.Context, ep claudeEndpoint, session string) (subUsageProbeResult, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.baseURL+"/me/usage", nil)
 	if err != nil {
 		return subUsageProbeResult{}, false
@@ -139,19 +152,25 @@ func (c *subUsageCollector) probeClaudeMe(ctx context.Context, ep claudeEndpoint
 	return subUsageProbeResult{}, false
 }
 
-// readClaudeEnv is the environment Claude Code starts with here: the login
-// shell's, with the settings file's env on top.
-func readClaudeEnv(ctx context.Context, home string) map[string]string {
-	env := map[string]string{}
+// readClaudeEnv is the environment Claude Code starts with here: this
+// process's, as the login shell's rc file leaves it, with the settings
+// file's env on top. False when the shell couldn't be read.
+func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
+	env := map[string]string{
+		"ANTHROPIC_BASE_URL":   os.Getenv("ANTHROPIC_BASE_URL"),
+		"ANTHROPIC_AUTH_TOKEN": os.Getenv("ANTHROPIC_AUTH_TOKEN"),
+	}
 	// The rc file the aliases live in exports them too; without one there is nothing to read.
 	if name, bin, _ := aliasShell(home, loginShell()); isFile(filepath.Join(home, "."+name+"rc")) {
 		script := `printf '\002collie-aliases\002%s\037%s' "$ANTHROPIC_BASE_URL" "$ANTHROPIC_AUTH_TOKEN"; printf '\003collie-aliases\003'`
-		if out, err := runShell(ctx, home, bin, script); err == nil {
-			s := string(out)
-			if i, j := strings.Index(s, aliasBegin), strings.LastIndex(s, aliasEnd); i >= 0 && j > i {
-				if base, token, ok := strings.Cut(s[i+len(aliasBegin):j], aliasField); ok {
-					env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = base, token
-				}
+		out, err := runShell(ctx, home, bin, script)
+		if err != nil {
+			return nil, false
+		}
+		s := string(out)
+		if i, j := strings.Index(s, aliasBegin), strings.LastIndex(s, aliasEnd); i >= 0 && j > i {
+			if base, token, ok := strings.Cut(s[i+len(aliasBegin):j], aliasField); ok {
+				env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = base, token
 			}
 		}
 	}
@@ -165,14 +184,16 @@ func readClaudeEnv(ctx context.Context, home string) map[string]string {
 			}
 		}
 	}
-	return env
+	return env, true
 }
 
-// latestClaudeSession is the session ID of the most recently active live Claude Code.
+// latestClaudeSession is the session ID of the most recently active live
+// Claude Code using the default config directory, the one whose settings
+// readClaudeEnv reads.
 func (s *Server) latestClaudeSession() string {
 	var best *claudeReg
-	for _, r := range s.claudeRegs() {
-		if best == nil || r.UpdatedAt > best.UpdatedAt {
+	for _, r := range s.claudeRegsIn(claudeRoot(s.home)) {
+		if best == nil || r.UpdatedAt > best.UpdatedAt || (r.UpdatedAt == best.UpdatedAt && r.PID > best.PID) {
 			best = r
 		}
 	}
