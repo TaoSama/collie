@@ -1,7 +1,7 @@
 package collie
 
 import (
-	"database/sql"
+	"context"
 	"errors"
 	"fmt"
 	"log"
@@ -15,7 +15,8 @@ import (
 const threadDeletePath = "/api/super/threads/delete"
 
 type threadDeleteRequest struct {
-	IDs []string `json:"ids"`
+	IDs  []string `json:"ids"`
+	Pane string   `json:"pane,omitempty"`
 }
 
 type threadDeleteResult struct {
@@ -47,7 +48,15 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	result, err := s.sup.deleteThreads(ids)
+	if body.Pane != "" {
+		who, external := s.paneCaller(r, body.Pane, true)
+		if who != routerName || external {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the Router or a person can delete event threads"})
+			return
+		}
+	}
+
+	result, err := s.sup.deleteThreads(r.Context(), ids)
 	switch {
 	case errors.Is(err, errThreadInUse):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
@@ -59,10 +68,21 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (sp *Super) deleteThreads(ids []string) (threadDeleteResult, error) {
+func (sp *Super) deleteThreads(ctx context.Context, ids []string) (threadDeleteResult, error) {
+	requested := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		requested[id] = true
+	}
+	closed := sp.closedThreadPanes(ctx, requested)
+
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	result := threadDeleteResult{Deleted: []string{}, Missing: []string{}}
+	for _, p := range sp.retainedThreadPanesLocked(requested) {
+		if !closed[p.pane] {
+			return result, fmt.Errorf("%w: cannot confirm that external worker %s's pane is closed", errThreadInUse, p.worker)
+		}
+	}
 	if err := sp.flushLocked(); err != nil {
 		return result, err
 	}
@@ -97,15 +117,9 @@ func (sp *Super) deleteThreads(ids []string) (threadDeleteResult, error) {
 		return result, nil
 	}
 
-	workers := map[string]bool{}
-	for name, worker := range sp.st.Workers {
-		if !threads[worker.Thread] {
-			continue
-		}
-		if !worker.Ended || worker.launching || worker.stopping || worker.resumeSending || worker.BotAgentRetiring {
-			return result, fmt.Errorf("%w: %s has worker %s; stop it first", errThreadInUse, worker.Thread, name)
-		}
-		workers[name] = true
+	workers, err := sp.threadDeleteWorkersLocked(tx, result.Deleted, threads)
+	if err != nil {
+		return result, err
 	}
 	for _, task := range sp.st.TaskFollowups {
 		if task.ClosedAt.IsZero() && workers[task.Worker] {
@@ -126,18 +140,6 @@ func (sp *Super) deleteThreads(ids []string) (threadDeleteResult, error) {
 		}
 		if trigger.Status == "queued" && len(trigger.Deliveries) > 0 {
 			return result, fmt.Errorf("%w: %s has event %s being delivered", errThreadInUse, trigger.Thread, trigger.ID)
-		}
-	}
-	if turn := sp.routerTurn; turn != nil {
-		for _, id := range slices.Concat(turn.Triggers, turn.Rejected) {
-			var thread string
-			err := tx.QueryRow("SELECT thread FROM triggers WHERE id = ?", id).Scan(&thread)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return result, err
-			}
-			if threads[thread] {
-				return result, fmt.Errorf("%w: %s has an unfinished Router turn", errThreadInUse, thread)
-			}
 		}
 	}
 

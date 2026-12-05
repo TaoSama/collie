@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/collie/internal/extproto"
 )
 
 func TestDeleteThreadsThroughCLI(t *testing.T) {
@@ -64,6 +67,7 @@ func TestDeleteThreadsThroughCLI(t *testing.T) {
 	defer hub.Close()
 	dir := t.TempDir()
 	t.Setenv("COLLIE_HOME", dir)
+	t.Setenv("HERDR_PANE_ID", "")
 	for name, value := range map[string]string{"addr": hub.URL, "token": sp.s.token} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
 			t.Fatal(err)
@@ -159,5 +163,115 @@ func TestDeleteThreadsRejectsWholeBatch(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, threadDeletePath, strings.NewReader(`{"ids":["test:first"]}`)))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated delete = %d", rec.Code)
+	}
+}
+
+func TestDeleteThreadsBlocksRetainedExternalPane(t *testing.T) {
+	for _, subscribed := range []bool{false, true} {
+		name := "worker on thread"
+		if subscribed {
+			name = "worker subscribed from main"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			f := newFakeHerdr(t)
+			sp.s.herdr = newHerdr("", "test", t.TempDir())
+			sp.s.herdr.local.conn.dial = f.dial
+			const thread = "ext:example:public"
+			sp.Ingest("system", thread, "", "event", "", "", "")
+			pane := f.add("worker", "Worker", "worker", "", "")
+			worker := &Worker{Name: "worker", Thread: thread, Ended: true, PaneID: pane}
+			sp.st.Workers[worker.Name] = worker
+			if subscribed {
+				worker.Thread = mainThread
+				sp.st.Threads[thread].Subscribers = []string{worker.Name}
+			}
+			request := threadDeleteRequest{IDs: []string{thread}}
+			if rec := call(http.MethodPost, threadDeletePath, request); rec.Code != http.StatusConflict {
+				t.Fatalf("open worker pane = %d %s", rec.Code, rec.Body)
+			}
+			f.mu.Lock()
+			delete(f.panes, pane)
+			f.paneGetError = &HerdrError{Code: "machine_offline"}
+			f.mu.Unlock()
+			if rec := call(http.MethodPost, threadDeletePath, request); rec.Code != http.StatusConflict {
+				t.Fatalf("unconfirmed pane closure = %d %s", rec.Code, rec.Body)
+			}
+			f.mu.Lock()
+			f.paneGetError = nil
+			f.mu.Unlock()
+			if rec := call(http.MethodPost, threadDeletePath, request); rec.Code != http.StatusOK {
+				t.Fatalf("closed worker pane = %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
+func TestDeleteThreadsIdentifiesCLIPane(t *testing.T) {
+	sp, _, call := newPendingTestEnv(t)
+	f := newFakeHerdr(t)
+	sp.s.herdr = newHerdr("", "test", t.TempDir())
+	sp.s.herdr.local.conn.dial = f.dial
+	const thread = "test:remove"
+	sp.Ingest("system", thread, "", "event", "", "", "")
+	worker := f.add("worker", "Worker", "worker", "codex", "")
+	sp.st.Workers["worker"] = &Worker{Name: "worker", Thread: mainThread, PaneID: worker}
+	router := f.add("router", "Collie", routerName, "codex", sp.routerDir())
+
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+	hub := httptest.NewServer(mux)
+	defer hub.Close()
+	dir := t.TempDir()
+	t.Setenv("COLLIE_HOME", dir)
+	for name, value := range map[string]string{"addr": hub.URL, "token": sp.s.token} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("HERDR_PANE_ID", worker)
+	if err := cliThread([]string{"rm", thread}); err == nil || !strings.Contains(err.Error(), "only the Router") {
+		t.Fatalf("worker CLI result = %v", err)
+	}
+	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: "unknown:p1"}); rec.Code != http.StatusForbidden {
+		t.Fatalf("unknown pane = %d %s", rec.Code, rec.Body)
+	}
+	external := sp.Ingest("system", "ext:example:public", "", "external event", "", "", "")
+	sp.routerTurn = &routerTurn{Pane: router, StartedAt: time.Now(), Triggers: []string{external.ID}}
+	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: router}); rec.Code != http.StatusForbidden {
+		t.Fatalf("external Router turn = %d %s", rec.Code, rec.Body)
+	}
+	sp.routerTurn = nil
+	t.Setenv("HERDR_PANE_ID", router)
+	if err := cliThread([]string{"rm", thread}); err != nil {
+		t.Fatalf("Router CLI result = %v", err)
+	}
+}
+
+func TestThreadDeleteDropsStaleReplyAttachments(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	const thread = "ext:fakew:chat"
+	conv := &InboxConv{ID: "fakew:chat", Ext: "fakew", Chat: "chat", Kind: "dm", On: true}
+	h.store.mu.Lock()
+	h.store.convs[conv.ID] = conv
+	h.store.mu.Unlock()
+	trigger := sp.Ingest("ext:fakew", thread, "", "original request", "", "", "")
+	var deleteErr error
+	var deleted threadDeleteResult
+	out, err := h.sendOutMessage(thread, "answer", extproto.KindAnswer, runInfo{}, trigger.ID,
+		[]sendFile{{Name: "sample.txt", Mime: "text/plain", Data: "aGk="}}, func() runInfo {
+			// Delete after the first anchor lookup, before the outbox saves the reply.
+			deleted, deleteErr = sp.deleteThreads(context.Background(), []string{thread})
+			return runInfo{}
+		})
+	if deleteErr != nil || !slices.Equal(deleted.Deleted, []string{thread}) {
+		t.Fatalf("delete = %+v, %v", deleted, deleteErr)
+	}
+	if out != nil || err == nil || !strings.Contains(err.Error(), "outside this conversation") {
+		t.Fatalf("stale reply = %+v, %v", out, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(h.home, "ext-outbox"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("unsent attachment directory = %v, %v", entries, err)
 	}
 }

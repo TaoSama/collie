@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 )
 
 const threadUsage = "usage: collie thread rm ID [ID...]"
@@ -23,5 +24,5 @@ func cliThread(args []string) error {
 	if fs.NArg() < 2 || fs.Arg(0) != "rm" {
 		return errors.New(threadUsage)
 	}
-	return cliPostResult(threadDeletePath, threadDeleteRequest{IDs: fs.Args()[1:]})
+	return cliPostResult(threadDeletePath, threadDeleteRequest{IDs: fs.Args()[1:], Pane: os.Getenv("HERDR_PANE_ID")})
 }

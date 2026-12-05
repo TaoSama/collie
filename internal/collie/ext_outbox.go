@@ -244,9 +244,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		for i, f := range files {
 			of, err := h.keepFile(o, i, f)
 			if err != nil {
-				if rerr := os.RemoveAll(filepath.Join(h.home, "ext-outbox", ref)); rerr != nil {
-					log.Printf("ext: drop the files of an unsent %s: %v", ref, rerr)
-				}
+				h.dropUnsentOutboxFiles(ref)
 				return nil, fmt.Errorf("file %d: %v", i+1, err)
 			}
 			if of.Link != "" {
@@ -278,6 +276,9 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		}
 	}
 	if err := h.saveThreadReply(o, thread, anchored); err != nil {
+		if len(o.Files) > 0 {
+			h.dropUnsentOutboxFiles(ref)
+		}
 		return nil, err
 	}
 	display := full
@@ -296,6 +297,12 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 		go h.trySend(r, o)
 	}
 	return o, nil
+}
+
+func (h *extHost) dropUnsentOutboxFiles(ref string) {
+	if err := os.RemoveAll(filepath.Join(h.home, "ext-outbox", ref)); err != nil {
+		log.Printf("ext: drop the files of an unsent %s: %v", ref, err)
+	}
 }
 
 // keepFile puts file i of send o into the send's folder on the hub, and
