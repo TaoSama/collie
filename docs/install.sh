@@ -166,6 +166,7 @@ After=network-online.target
 ExecStart=\"$BIN\"$quoted
 WorkingDirectory=%h
 Environment=\"PATH=$unit_path\"
+KillMode=process
 Restart=always
 RestartSec=5
 
@@ -190,6 +191,8 @@ WantedBy=default.target"
     fi
     mkdir -p "$unitdir"
     printf '%s\n' "$unit" > "$file"
+    # Apply KillMode before stopping a service installed by an older version.
+    systemctl --user daemon-reload
     # The README's earlier one-off unit (systemd-run) has the same name.
     systemctl --user stop "collie-$name" 2>/dev/null || true
     systemctl --user reset-failed "collie-$name" 2>/dev/null || true
