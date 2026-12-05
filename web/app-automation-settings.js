@@ -113,7 +113,7 @@ collieApp.register(function* (shared) {
       router_model: f.router_model.value === "__custom" ? "" : f.router_model.value, router_effort: f.router_effort.value,
       router_alias: f.router_alias.value,
       ...workerAgentValues(f, cur),
-      reply_chars: +f.reply_chars.value, stall_minutes: +f.stall_minutes.value,
+      reply_chars: +f.reply_chars.value, quiet_chat: f.quiet_chat.checked, stall_minutes: +f.stall_minutes.value,
       rotate_pct: +f.rotate_pct.value, dream_at: f.dream_at.value,
       notify_webhook: f.notify_webhook.value.trim(), notify_lark: f.notify_lark.checked, notify_level: f.notify_level.value, paused: f.paused.checked,
       ask_permissions: !f.bypass.checked, worker_title: f.worker_title.value,
@@ -328,6 +328,7 @@ collieApp.register(function* (shared) {
         </div>
         <label class="check"><input type="checkbox" name="auto_archive" ${s.auto_archive ? "checked" : ""}> 自动归档已停止的会话</label>
         <label class="check"><input type="checkbox" name="bypass" ${s.ask_permissions ? "" : "checked"}> 跳过权限确认：Collie 和它派出的 agent 直接跑命令、改文件，不停下来问你（重启 Collie、新派的 agent 生效）</label>
+        <label class="check"><input type="checkbox" name="quiet_chat" ${s.quiet_chat ? "checked" : ""}> 安静回执：显示「已记下」，减少聊天里的后台状态和回报</label>
         <label class="check"><input type="checkbox" name="paused" ${s.paused ? "checked" : ""}> 暂停投递：事件照收，先不交给 agent</label>
       </section>
 

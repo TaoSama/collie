@@ -78,6 +78,10 @@ collieApp.register(function* (shared) {
           ? { ...e, trigger_id: receipt.trigger_id, receipt } : e;
       });
     }
+    if (older.some((e) => e.silent_ack)) {
+      const answered = new Set(shared.sup.entries.map((e) => e.cleared_ack).filter(Boolean));
+      older = older.map((e) => e.silent_ack && answered.has(e.id) ? { ...e, silent_ack: false } : e);
+    }
     const old = older.length ? older.filter((e) => !have.has(e.id)) : [];
     return old.length || shared.pendingSays.length ? [...old, ...shared.sup.entries, ...shared.pendingSays] : shared.sup.entries;
   }
@@ -135,6 +139,10 @@ collieApp.register(function* (shared) {
     // Folded into a run, or in the run open beside: show it there.
     const inRun = () => shared.runs.folded.has(id) || (!!shared.runOpen && shared.runs.member.get(id) === shared.runOpen.root);
     if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
+    if (shared.sup.quiet_chat && shared.quietChatReveal !== id) {
+      shared.quietChatReveal = id;
+      (0, shared.renderSuper)();
+    }
     let m = document.querySelector(sel);
     let guards = 0;
     while (!m && canLoadOlder() && guards++ < 40) {

@@ -336,6 +336,7 @@ collieApp.register(function* (shared) {
     const delivery = deliveryLink.test(h);
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
+    if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }

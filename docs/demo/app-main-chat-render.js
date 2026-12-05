@@ -88,11 +88,12 @@ collieApp.register(function* (shared) {
       where.title = whereText ? `Collie 自己${[on && "跑在 " + on + " 上", r.alias && "用 alias " + r.alias + " 启动"].filter(Boolean).join("，")}（自动化 → 设置 → Collie 自己）` : "";
     }
     const st = (0, shared.$)("#router-status");
+    const background = shared.quietRouterBackground(r);
     st.className = "status " + (0, shared.collieDot)(r.status);
-    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.collieDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? "等待交接" : r.replied ? "在收尾" : (0, shared.collieStatus)(r.status))}`;
+    st.innerHTML = `<span class="dot ${(0, shared.esc)((0, shared.collieDot)(r.status))}"></span>${(0, shared.esc)(r.switch_to ? "等待交接" : r.replied && !background ? "在收尾" : (0, shared.collieStatus)(r.status, background))}`;
     // While Collie is busy, say so where the answer will appear, as the
     // other agents' sessions do; the header keeps the resting states.
-    const busy = r.replied ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
+    const busy = r.replied || background || (shared.sup.quiet_chat && r.status === "dreaming") ? null : { working: "Collie 在想…", compacting: "Collie 正在压缩上下文…", starting: "Collie 正在醒来…", blocked: "Collie 在等你在电脑上确认", dreaming: "Collie 在做梦，整理完记忆会自己醒来" }[r.status];
     st.hidden = !!busy;
     if (busy) {
       // In Collie's own column, where its next message will appear.
@@ -176,6 +177,7 @@ collieApp.register(function* (shared) {
         if (e.removed || e.receipt?.state === "removed") continue;
         if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
         if (e.role === "event" && (0, shared.workerChatter)(e)) continue;
+        if (shared.sup.quiet_chat && e.id !== shared.quietChatReveal && shared.quietChatEvent(e)) continue;
         if (shared.runs.folded.has((0, shared.talkKey)(e))) continue;
         // A quiet line with the time when the talk picks up again after a
         // while (or on a new day); hovering a message shows its exact time.

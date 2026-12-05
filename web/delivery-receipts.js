@@ -15,10 +15,10 @@
     return `<button type="button" data-receipt-action="${action}" data-receipt-id="${esc(id)}" ${attrs}>${label}</button>`;
   }
 
-  function line(e, esc, time, href) {
+  function line(e, esc, time, href, silentAck) {
     const r = e.receipt;
     if (!r || !states[r.state]) return "";
-    const [tone, icon, label] = states[r.state];
+    const [tone, icon, label] = silentAck ? ["silent-ack", "check", "已记下"] : states[r.state];
     const id = e.id || e.client_id;
     const act = (action, text, attrs) => button(esc, action, text, id, attrs);
     const at = r.finished || r.started || r.received || e.at;
@@ -41,7 +41,7 @@
     return `${svg("clock")}<span><b>${items.length} 条消息等 ${esc(who)} 上线后发送</b> · 上线后按顺序送进原会话，你可以先取消</span>${button(esc, "cancel-all", "全部取消", "", 'class="btn small ghost"')}`;
   }
 
-  function detail(dialog, e, esc, time, href) {
+  function detail(dialog, e, esc, time, href, silentAck) {
     const r = e.receipt, id = e.id || e.client_id;
     const unknown = r.state === "unknown", failed = r.state === "failed";
     const step = (label, at) => [at ? "ok" : "skip", label, at];
@@ -66,6 +66,7 @@
     dialog.querySelector("h3").innerHTML = `${svg(unknown ? "circle-alert" : "check")} ${unknown ? "不确定送进去没有" : "送达回执"}`;
     dialog.querySelector(".sheet-body").innerHTML = `<div class="receipt-quote">${esc(e.text)}</div>
       <ol class="receipt-steps">${steps.map(([tone, text, at]) => `<li class="${tone}">${svg(stepIcons[tone])}<span>${esc(text)}</span><time>${at ? esc(time(at)) : "—"}</time></li>`).join("")}</ol>
+      ${silentAck ? '<p class="receipt-note">Collie 已记下这条消息。</p>' : ""}
       <p class="receipt-note">${unknown ? "可能已经送进去了，只是确认没回来。Collie <b>不会自动重发</b>。请先去会话里核对，确实没有再重发。" : "回执只说明消息到了哪一步，任务进展请看会话和任务卡。"}</p>`;
     dialog.querySelector(".sheet-foot").innerHTML = unknown
       ? (href ? button(esc, "check", svg("terminal") + "打开会话核对", id, 'class="btn"') : "") +

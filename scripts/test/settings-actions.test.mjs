@@ -24,7 +24,7 @@ function fixture({ confirm = true, fail = false, beforeSave, initial = {} } = {}
     rotate_pct: 60, dream_at: "04:00", notify_webhook: "", notify_level: "quiet", worker_title: "topic",
     auto_archive_hours: 24,
   })) form[field] = { value: String(value) };
-  for (const field of ["notify_lark", "bypass", "paused", "auto_archive"]) {
+  for (const field of ["notify_lark", "bypass", "paused", "auto_archive", "quiet_chat"]) {
     form[field] = { checked: field === "bypass", addEventListener() {} };
   }
   actions[0].addEventListener = (event, fn) => { handlers[event] = fn; };
@@ -211,4 +211,17 @@ test("model lists preserve both saved effort values on refresh and clear incompa
     model.onchange();
     assert.equal(effort.value, "");
   }
+});
+
+
+test("quiet chat defaults off and can be saved both ways without restarting", async () => {
+  const f = fixture();
+  assert.equal(f.form.quiet_chat.checked, false);
+  for (const checked of [true, false]) {
+    f.form.quiet_chat.checked = checked;
+    await f.submit();
+    assert.equal(f.saved.quiet_chat, checked);
+    assert.deepEqual(f.labels(), ordinary);
+  }
+  assert.deepEqual(f.calls, ["save", "save"]);
 });

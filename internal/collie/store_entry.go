@@ -25,9 +25,11 @@ type Entry struct {
 	Cwd           string         `json:"cwd,omitempty"`     // working directory on the originating machine
 	Files         []replyFile    `json:"files,omitempty"`
 	// The dialog a "等你确认" event is about (decisions.go).
-	Ask       *DialogAsk       `json:"ask,omitempty"`
-	TriggerID string           `json:"trigger_id,omitempty"`
-	ClientID  string           `json:"client_id,omitempty"`
-	Removed   bool             `json:"removed,omitempty"`
-	Receipt   *deliveryReceipt `json:"receipt,omitempty"` // populated only in the chat view
+	Ask        *DialogAsk       `json:"ask,omitempty"`
+	TriggerID  string           `json:"trigger_id,omitempty"`
+	ClientID   string           `json:"client_id,omitempty"`
+	SilentAck  bool             `json:"silent_ack,omitempty"`
+	ClearedAck string           `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
+	Removed    bool             `json:"removed,omitempty"`
+	Receipt    *deliveryReceipt `json:"receipt,omitempty"` // populated only in the chat view
 }

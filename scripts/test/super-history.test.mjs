@@ -96,6 +96,21 @@ test("cached receipt follows a retry and rejects a superseded attempt", () => {
   assert.equal(run.chatEntries()[0].receipt, confirmed);
 });
 
+test("a late reply clears the cached marker even without a visible quote", () => {
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [] };
+    older = [{ id: "e1", silent_ack: true, receipt: { state: "delivered" } }];
+    ({ chatEntries, receive: (entries) => { sup.entries = entries; } });
+  `, { pendingSays: [] });
+  run.receive([{ id: "e4", re: { entry: "e1" } }]);
+  assert.equal(run.chatEntries()[0].silent_ack, true);
+  run.receive([{ id: "e5", cleared_ack: "e1" }]);
+  assert.equal(run.chatEntries()[0].silent_ack, false);
+  run.receive([]);
+  assert.equal(run.chatEntries()[0].silent_ack, false);
+  assert.equal(run.chatEntries()[0].receipt.state, "delivered");
+});
+
 test("open receipt detail follows a client ID and refreshes milestones in the same state", () => {
   const begin = app.indexOf("  function receiptDetailSignature(");
   const end = app.indexOf("  async function onReceiptAction(", begin);
@@ -104,6 +119,7 @@ test("open receipt detail follows a client ID and refreshes milestones in the sa
   const receiptDialog = { open: true, dataset: {} };
   const run = vm.runInNewContext(app.slice(begin, end) + "({ showReceiptDetail, refreshReceiptDetail });", {
     receiptDialog, receiptSession() {}, receiptDetailTime() {}, esc() {},
+    silentAck: (e) => e.silent_ack && e.receipt.state === "delivered",
     collieDeliveryReceipts: { detail(_dialog, entry) { draws.push(entry); } },
   });
   const optimistic = { client_id: "local", receipt: { state: "sending" } };
@@ -115,7 +131,12 @@ test("open receipt detail follows a client ID and refreshes milestones in the sa
   const retryable = { ...failed, receipt: { ...failed.receipt, retry: true } };
   run.refreshReceiptDetail([failed]);
   run.refreshReceiptDetail([retryable]);
-  assert.deepEqual(draws, [optimistic, accepted, failed, retryable]);
+  const delivered = { ...accepted, receipt: { state: "delivered" } };
+  const noted = { ...delivered, silent_ack: true };
+  run.refreshReceiptDetail([delivered]);
+  run.refreshReceiptDetail([noted]);
+  run.refreshReceiptDetail([delivered]);
+  assert.deepEqual(draws, [optimistic, accepted, failed, retryable, delivered, noted, delivered]);
   assert.equal(receiptDialog.dataset.entry, "e1");
 });
 

@@ -3,6 +3,7 @@
   max-width: 100%; margin-top: 5px; color: var(--t-meta); font-size: var(--fs-small); line-height: 18px;
 }
 .delivery-receipt svg { width: 13px; height: 13px; flex: none; }
+.delivery-receipt.silent-ack svg { color: var(--t-icon); }
 .delivery-receipt.ok svg, .receipt-steps .ok svg { color: var(--ok); }
 .delivery-receipt.warn, .receipt-steps .warn { color: var(--attn); }
 .delivery-receipt.bad, .receipt-steps .bad { color: var(--danger); }
