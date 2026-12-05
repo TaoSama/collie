@@ -322,21 +322,28 @@ test("Markdown readers collect embedded images and image links in document order
     embedded.classList.add("thumb");
     const remote = entry("a.fpath[data-path]", { dataset: { path: "/docs/photo.png", fileMachine: "devbox" } });
     const ordinary = entry("a.fpath[data-relative-file]", { dataset: { relativeFile: "details.md" } });
+    const absoluteNonImage = entry("a.fpath[data-path]", { dataset: { path: "/docs/details.md" } });
     const relative = entry("a.fpath[data-relative-file]", { dataset: { relativeFile: "images/diagram.svg" } });
+    const absoluteImage = entry("a.fpath[data-path]", { dataset: { path: "/docs/screenshot.jpg" } });
+    const httpNonImage = entry('a[href^="http" i]', {
+      tagName: "A", protocol: "https:", pathname: "/redirect", href: "https://example.test/redirect?next=a.png",
+    });
     const httpImage = entry('a[href^="http" i]', {
       tagName: "A", protocol: "https:", pathname: "/chart.webp", href: "https://example.test/chart.webp?v=1#preview",
     });
     const child = { closest: (selector) => embedded.closest(selector) };
     const expected = [
       ["/docs/photo.png", machine], ["/docs/photo.png", "remote"],
-      [`/docs/${dir}/images/diagram.svg`, machine], [httpImage.href, undefined],
+      [`/docs/${dir}/images/diagram.svg`, machine], ["/docs/screenshot.jpg", machine], [httpImage.href, undefined],
     ];
-    for (const [target, selected] of [[child, 0], [remote, 1], [relative, 2], [httpImage, 3]]) {
+    for (const [target, selected] of [[child, 0], [remote, 1], [relative, 2], [absoluteImage, 3], [httpImage, 4]]) {
       const { items, index } = api.markdownGallery(target, scope);
       assert.deepEqual(Array.from(items, (item) => [item.path || item.url, item.machine]), expected);
       assert.equal(index, selected);
     }
     assert.equal(api.markdownGallery(ordinary, scope), undefined);
+    assert.equal(api.markdownGallery(absoluteNonImage, scope), undefined);
+    assert.equal(api.markdownGallery(httpNonImage, scope), undefined);
   }
 });
 

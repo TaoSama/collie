@@ -44,6 +44,8 @@ collieApp.register(function* (shared) {
       return;
     }
     const markdown = e.target.closest(".fv-md, .rv-md");
+    if (markdown && (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) &&
+        e.target.closest('a[href^="http" i]')) return;
     const gallery = markdown && (0, shared.markdownGallery)(e.target, markdown);
     if (gallery) {
       e.preventDefault();
