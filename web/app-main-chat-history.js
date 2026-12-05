@@ -185,7 +185,7 @@ collieApp.register(function* (shared) {
       const next = await (0, shared.api)("/api/super/read", { body: { id } });
       if (shared.superRead.receive(next) && shared.view === "collie") {
         const bottom = superAtBottom();
-        (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom });
+        (0, shared.renderSuper)({ scrollBottom: bottom, preserve: !bottom, background: true });
       }
     } catch (err) {
       console.warn("saving chat read position:", err);
