@@ -201,18 +201,25 @@ test("a historical quick option keeps the same reading anchor at exactly the sam
   assert.deepEqual(posts, [["/api/super/say", "继续", "e8"]]);
 });
 
-async function checkHistoricalSend(re, expectedReply) {
-  const sc = { scrollTop: 245, scrollHeight: 1700, clientHeight: 600, getBoundingClientRect: () => ({ top: 60 }) };
+async function checkHistoricalSend(re, expectedReply, highlighted = false) {
+  let top = 245, receiptArrived = false;
+  const sc = {
+    scrollHeight: 1700, clientHeight: 600, getBoundingClientRect: () => ({ top: 60 }),
+    get scrollTop() { return top; },
+    set scrollTop(value) { top = Math.min(value, this.scrollHeight - this.clientHeight); },
+  };
   const msg = { dataset: { id: "e8" }, getBoundingClientRect: () => ({ top: 280 - sc.scrollTop, bottom: 400 - sc.scrollTop }) };
   const ctx = context({
     $: () => ({ querySelectorAll: () => [msg], querySelector: (sel) => sel === ".super-unread-separator" ? null : msg }),
-    CSS: { escape: String }, view: "collie", viewScroller: () => sc, superRead: { stage: () => "bottom" },
+    CSS: { escape: String }, view: "collie", viewScroller: () => sc, superRead: { unread: 0, stage: () => "bottom" },
+    AT_BOTTOM_PX: 36, jumpSeq: 4, flashEntry: { id: "e8", until: highlighted ? Date.now() + 1550 : 0 },
     superJumpBack: null, activeCollieRestore: null, targetNow: () => ({}), modelNow: () => ({}), target: null,
-    pendingSays: [], renderSide() {}, markSuperRead() {},
-    renderSuper({ scrollBottom } = {}) { if (scrollBottom) sc.scrollTop = 1100; },
+    pendingSays: [], renderSide() {}, markSuperRead() {}, markProgrammaticScroll() {}, updateSuperJump() {},
+    growForReceipt() { if (receiptArrived) sc.scrollHeight = 1740; },
     async api(path, { body }) {
       assert.equal(path, "/api/super/say");
       assert.equal(body.re, expectedReply);
+      receiptArrived = true;
       return { entry: "e62" };
     },
   });
@@ -220,13 +227,20 @@ async function checkHistoricalSend(re, expectedReply) {
     ${section("  function captureCollieAnchor(", "  function captureViewScroll(")}
     ${section("  function superAtBottom(", "  function markSuperRead(")}
     ${section("  function superJumpBackTop(", "  function updateSuperJump(")}
+    function renderSuper(opts) {
+      const scroller = viewScroller(), holdRestore = null, emptyChat = false, olderBusy = false;
+      const forceBottom = !!opts?.scrollBottom;
+      ${section("    const distBefore = scroller.scrollHeight", "    const wasWorking =")}
+      growForReceipt();
+      ${section("    if (!emptyChat && ((atBottom && !jumping) || forceBottom))", '  $("#super-thread")._loadMore =')}
     ${section("  async function submitSuperSay(", "  async function onReplyOpt(")}
     ({ sendSuper, superJumpStage, superJumpBackTop });
   `, ctx);
   await sendSuper("我再核对一下", re);
-  assert.equal(sc.scrollTop, 1100);
+  assert.equal(sc.scrollTop, 1140);
   assert.equal(superJumpStage(sc, superJumpBackTop(sc)), "return");
   assert.equal(superJumpBackTop(sc), 245);
+  if (highlighted) assert.equal(ctx.jumpSeq, 5);
 }
 
 test("a historical quoted reply saves the reading position before jumping to the latest message", async () => {
@@ -235,6 +249,10 @@ test("a historical quoted reply saves the reading position before jumping to the
 
 test("sending without a quote from a historical decision saves the reading position", async () => {
   await checkHistoricalSend(null, "");
+});
+
+test("sending during a decision highlight stays at the bottom when its receipt redraws the thread", async () => {
+  await checkHistoricalSend(null, "", true);
 });
 
 test("incoming SSE snapshots stay pinned and only changed read receipts redraw", async () => {
@@ -257,7 +275,7 @@ test("incoming SSE snapshots stay pinned and only changed read receipts redraw",
   };
   const ctx = context({
     EventSource, document: { hidden: false }, view: "collie", viewScroller: () => sc,
-    activeCollieRestore: null, liveEv: null, readOpenPending: false, readSending: false,
+    activeCollieRestore: null, liveEv: null, readOpenPending: false, readSending: false, jumpSeq: 0,
     rows, normSup: (data) => data, applyWorkbench() {}, notifyPending() {}, renderSide() {}, lifecycleChanged() {},
     pendingSays: [], targetNow: () => ({}), target: null, modelNow: () => ({}),
     toast: (msg) => assert.fail(msg),
