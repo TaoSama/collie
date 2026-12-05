@@ -35,6 +35,17 @@
 .gh-labels { display: flex; gap: 6px; flex-wrap: wrap; }
 .gh-sec h5 { margin: 0 0 8px; font-size: var(--fs-small); font-weight: var(--fw-strong); color: var(--t-secondary); display: flex; gap: 8px; align-items: baseline; }
 .gh-sec h5 .muted { font-weight: var(--fw-normal); color: var(--t-meta); }
+.gh-body .msg {
+  max-block-size: min(24rem, 45dvh); overflow: auto;
+  font-size: var(--fs-meta); line-height: calc(var(--lh-ui) + 0.2);
+}
+.gh-body .msg :is(h1, h2, h3, h4) { font-size: var(--fs-body); margin-block: .7em .35em; }
+.gh-body .msg :is(p, ul, ol, pre, .md-table) { margin-block: 0 .6em; }
+.gh-body .msg > :first-child { margin-block-start: 0; }
+.gh-body .msg > :last-child { margin-block-end: 0; }
+.gh-body .md-table :is(th, td) { font-size: var(--fs-meta); }
+.gh-body .msg a { color: var(--accent); text-decoration: underline; }
+.gh-body .gh-load { margin-block-start: 8px; }
 .gh-checks { list-style: none; margin: 0 0 8px; padding: 0; border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); }
 .gh-checks li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 8px 12px; font-size: var(--fs-meta); border-bottom: var(--bw) solid var(--line); }
 .gh-checks li:last-child { border-bottom: 0; }

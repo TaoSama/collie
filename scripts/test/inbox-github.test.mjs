@@ -35,8 +35,11 @@ async function renderDetail(detail) {
     esc: window.collieMarkdown.esc,
     shortTime: () => "",
   });
-  inbox.draw({ on: true, view: { at: "now", login: "owner", items: [item] } }, { help: "", nav: "" });
+  const channel = { on: true, view: { at: "now", login: "owner", items: [item] } };
+  const channels = { help: "", nav: "" };
+  inbox.draw(channel, channels);
   await new Promise(setImmediate);
+  inbox.draw(channel, channels, true);
   return stage.innerHTML;
 }
 
@@ -57,4 +60,49 @@ test("GitHub detail without a description omits the body section", async () => {
     assert.match(html, /开放中/);
     assert.doesNotMatch(html, /gh-body/);
   }
+});
+
+test("GitHub hides prose comments and preserves code with HTML comment delimiters", async () => {
+  const html = await renderDetail({ state: "open", body: [
+    "<!-- hidden template", "```example", "-->", "",
+    "  ````html", "  <!-- open", "  ````", "",
+    "The steps between fences stay visible.", "",
+    "~~~html", "close -->", "<!-- keep fenced -->", "~~~", "",
+    "Inline ``code with a ` and <!-- keep inline -->``.", "",
+    "```<!-- keep at line start -->```", "",
+    "Visible <!-- hidden inline --> paragraph.", "",
+    "<!-- unfinished", "Still visible.",
+  ].join("\n") });
+  assert.match(html, /<pre><code>&lt;!-- open<\/code><\/pre>/);
+  assert.match(html, /The steps between fences stay visible\./);
+  assert.match(html, /<pre><code>close --&gt;\n&lt;!-- keep fenced --&gt;<\/code><\/pre>/);
+  assert.match(html, /<code[^>]*>code with a ` and &lt;!-- keep inline --&gt;<\/code>/);
+  assert.match(html, /<code[^>]*>&lt;!-- keep at line start --&gt;<\/code>/);
+  assert.match(html, /Visible +paragraph\./);
+  assert.match(html, /&lt;!-- unfinished<br>Still visible\./);
+  assert.doesNotMatch(html, /hidden template|hidden inline/);
+});
+
+test("GitHub renders public links and image labels without internal or unsupported links", async () => {
+  const html = await renderDetail({ state: "open", body: [
+    "[Script URI](javascript:void(0)) [Data URI](data:text/plain,example)",
+    "[Inbox](#/inbox/github/example%237) [Local file](/example/file.md)",
+    "![Screenshot](https://example.com/screenshot.png)",
+    "[Reproduction](https://example.com/repro)",
+  ].join("\n\n") });
+  const links = html.match(/<a\b[^>]*>/g);
+  assert.deepEqual(links, ['<a href="https://example.com/repro" target="_blank" rel="noopener noreferrer">']);
+  assert.match(html, /<p>Screenshot<\/p>/);
+  assert.doesNotMatch(html, /<img\b|screenshot\.png/);
+});
+
+test("GitHub shows truncation while polling without serializing the detail", async () => {
+  const html = await renderDetail({
+    state: "open",
+    body: "Description preview.",
+    body_truncated: true,
+    toJSON() { assert.fail("polling serialized the detail"); },
+    activity: [{ actor: "alice", text: "Activity after the description" }],
+  });
+  assert.match(html, /Description preview\.[\s\S]*正文较长，其余内容请在 GitHub 查看。[\s\S]*Activity after the description/);
 });
