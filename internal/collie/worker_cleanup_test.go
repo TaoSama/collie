@@ -105,27 +105,46 @@ func workerIdleScreen(kind string) string {
 }
 
 func TestWorkerStopInterruptsTurn(t *testing.T) {
-	for _, status := range []string{"working", "blocked"} {
-		t.Run(status, func(t *testing.T) {
+	dialog := strings.Replace(agyTrust, "Accessing workspace:", "Workspace approval:", 1)
+	for _, tc := range []struct {
+		name, kind, status, screen          string
+		folderGate, remainsBlocked, protect bool
+	}{
+		{name: "working", kind: "claude", status: "working", screen: workerIdleScreen("claude")},
+		{name: "Claude suggestion", kind: "claude", status: "idle", screen: "────\n❯ \x1b[7mT\x1b[0m\x1b[2mry\x1b[0m\n────"},
+		{name: "Agy trust gate", kind: "agy", status: "blocked", screen: agyTrust, folderGate: true},
+		{name: "Agy option dismissed", kind: "agy", status: "blocked", screen: dialog},
+		{name: "Agy option still visible", kind: "agy", status: "blocked", screen: dialog, remainsBlocked: true},
+		{name: "Agy draft while marked blocked", kind: "agy", status: "blocked", screen: "> do not discard my draft", protect: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, f)
-			w := &Worker{Name: "job", Kind: "claude", Thread: mainThread, Status: status,
+			w := &Worker{Name: "job", Kind: tc.kind, Thread: mainThread, Status: tc.status,
 				WorkspaceID: "w-job", Session: "original-session"}
 			w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
 			p := f.panes[w.PaneID]
-			p.status, p.screen = status, workerIdleScreen(w.Kind)
+			p.status, p.screen = tc.status, tc.screen
 			p.onKeys = func(keys []string) {
-				if len(keys) == 1 && keys[0] == "esc" {
-					p.status = "idle"
+				if len(keys) == 1 && keys[0] == "esc" && !tc.remainsBlocked {
+					p.status, p.screen = "idle", workerIdleScreen(w.Kind)
 				}
 			}
 			sp.st.Workers[w.Name] = w
 
-			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			if tc.protect {
+				if err == nil || w.Stopped || len(p.sentKeys) != 0 || f.count("pane.close") != 0 {
+					t.Fatalf("draft did not protect the pane: error=%v worker=%+v keys=%v", err, w, p.sentKeys)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatal(err)
 			}
-			if !w.Stopped || f.count("pane.close") != 1 || len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
-				t.Fatalf("turn was not interrupted before pane close: %+v keys %v", w, p.sentKeys)
+			interrupted := len(p.sentKeys) == 1 && p.sentKeys[0] == "esc"
+			if !w.Stopped || f.count("pane.close") != 1 || interrupted == tc.folderGate {
+				t.Fatalf("unexpected close or interrupt: %+v keys %v", w, p.sentKeys)
 			}
 		})
 	}
@@ -145,6 +164,11 @@ func TestWorkerInputState(t *testing.T) {
 		{"agy", "> Plan mode: research & plan only (shift+tab to cycle)", true},
 		{"agy", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", true},
 		{"agy", "> Use plan mode (shift+tab to cycle)", false},
+		{"agy", "────\n> Plan mode: research & plan only\n  (shift+tab to cycle)\n────\n? for shortcuts", true},
+		{"agy", "────\n> Plan mode: research & plan only (shift+tab to cycle)\n  my draft\n────", false},
+		{"claude", "────\n❯ \x1b[7mT\x1b[0;38;5;8mry\x1b[0m\n────", true},
+		{"claude", "────\n❯ \x1b[7mT\x1b[0;90;22mry\x1b[0m\n────", true},
+		{"claude", "────\n❯ \x1b[7md\x1b[0mraft\n────", false},
 	} {
 		if got, found := workerInputState(tc.screen, tc.kind); !found || got != tc.empty {
 			t.Errorf("%s input %q: empty=%t found=%t", tc.kind, tc.screen, got, found)
@@ -205,5 +229,19 @@ func TestStoppedUnpublishedLaunchRetriesClose(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestUnpublishedLaunchCleanupKeepsDifferentUnnamedAgent(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "job", Kind: "claude", WorkspaceID: "w-job", Ended: true, Stopped: true}
+	pane := f.add(w.WorkspaceID, "replacement", "", "agy", sp.s.home)
+	sp.st.Workers[w.Name] = w
+
+	sp.finishLaunchCleanup(t.Context(), map[string]bool{"": true})
+
+	if !w.launchCleanupPending() || f.panes[pane] == nil || f.count("pane.close") != 0 {
+		t.Fatalf("retry closed a different unnamed agent or forgot the original address: %+v", w)
 	}
 }

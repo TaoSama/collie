@@ -51,10 +51,17 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	}
 	kind := kinds[w.Kind]
 	status := agent.AgentStatus
-	empty, composer := workerInputState(screen, kind)
-	if (composer && !empty) || w.Background != nil || hasBackground(plainClaudeEffort(screen)) ||
+	plain := plainClaudeEffort(screen)
+	if workerHasDraft(screen, kind, status) || w.Background != nil || hasBackground(plain) ||
 		(status != "idle" && status != "done" && status != "working" && status != "blocked") {
 		return session, workerPaneInUse(pane)
+	}
+	// The Agy folder gate precedes any turn. Esc exits to the shell, so
+	// close the confirmed worker pane while the gate still identifies it.
+	if kind == "agy" && status == "blocked" {
+		if approval, ok := visibleApproval(plain); ok && trustDialogDir(approval) != "" {
+			return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
+		}
 	}
 	if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
 		if notFound(err) {
@@ -89,11 +96,10 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 			return session, err
 		}
 	}
-	plain := plainClaudeEffort(screen)
-	empty, composer = workerInputState(screen, kind)
+	plain = plainClaudeEffort(screen)
 	settled := agent.AgentStatus == "idle" || agent.AgentStatus == "done"
 	waiting := status == "blocked" && agent.AgentStatus == "blocked"
-	if (!settled && !waiting) || (composer && !empty) || hasBackground(plain) ||
+	if (!settled && !waiting) || workerHasDraft(screen, kind, agent.AgentStatus) || hasBackground(plain) ||
 		screenCompacting(kind, plain) || (!waiting && screenAsks(plain)) {
 		return session, workerPaneInUse(pane)
 	}
@@ -152,11 +158,12 @@ func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error 
 	if err := h.Call(ctx, "agent.get", map[string]any{"target": pane}, &info); err != nil && !notFound(err) {
 		return fmt.Errorf("inspect unpublished pane %s: %w", pane, err)
 	}
-	// Startup can fail before the agent has a name. A different named agent
+	// Startup can fail before the agent has a name. A different agent
 	// or conversation is evidence that the original pane was taken over.
-	name := deref(info.Agent.Name)
+	name, kind := deref(info.Agent.Name), deref(info.Agent.Agent)
 	session := workerAgentSession(info.Agent)
-	if (name != "" && name != w.Name) || (session != "" && w.Session != "" && session != w.Session) {
+	if (name != "" && name != w.Name) || (kind != "" && kinds[w.Kind] != "" && kind != kinds[w.Kind]) ||
+		(session != "" && w.Session != "" && session != w.Session) {
 		return workerPaneInUse(pane)
 	}
 	return h.closeWorkerPane(ctx, pane, w.Name)
@@ -170,28 +177,21 @@ func (h *Herdr) closeWorkerPane(ctx context.Context, pane, name string) error {
 	return nil
 }
 
-// workerInputState inspects the composer for an unsent draft. Codex and
-// Antigravity render their placeholder as faded text and use a terminal cursor.
-func workerInputState(screen, kind string) (empty, found bool) {
-	lines := strings.Split(screen, "\n")
-	if kind == "claude" {
-		top, bottom, ok := claudePromptRules(strings.Split(plainClaudeEffort(screen), "\n"))
-		if !ok || bottom == top+1 {
-			return false, false
-		}
-		input := lines[top+1 : bottom]
-		if !strings.HasPrefix(strings.TrimSpace(plainClaudeEffort(input[0])), "❯") {
-			return false, false
-		}
-		cells := parseScreenLine(input[0])
-		for len(cells) > 0 && cells[0].space {
-			cells = cells[1:]
-		}
-		for _, line := range input[1:] {
-			cells = append(cells, parseScreenLine(line)...)
-		}
-		return emptyWorkerInputCells(cells[1:]), true
+func workerHasDraft(screen, kind, status string) bool {
+	if status == "blocked" && screenAsks(plainClaudeEffort(screen)) {
+		return false // the selected option is not the composer
 	}
+	empty, found := workerInputState(screen, kind)
+	return found && !empty
+}
+
+// workerInputState inspects the composer for an unsent draft.
+func workerInputState(screen, kind string) (empty, found bool) {
+	if kind == "claude" {
+		_, empty, found = claudeEffortPrompt(screen)
+		return empty, found
+	}
+	lines := strings.Split(screen, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		row := lines[i]
 		cells := parseScreenLine(row)
@@ -199,14 +199,8 @@ func workerInputState(screen, kind string) (empty, found bool) {
 		if !isPromptLine(strings.TrimRight(strings.TrimSpace(plain), "│┃|")) {
 			continue
 		}
-		if kind == "agy" {
-			switch strings.TrimSpace(strings.Trim(plain, " │┃|")) {
-			case "> Plan mode: research & plan only (shift+tab to cycle)",
-				"> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)",
-				"> Accept-edits mode: file edits auto-approved (shift+tab to cycle)",
-				"> Best-of-N mode: parallel arms, /model to pick models (shift+tab to cycle)":
-				return true, true
-			}
+		if kind == "agy" && agyModeHint(lines, i, plain) {
+			return true, true
 		}
 		for len(cells) > 0 && (cells[0].space || cells[0].border) {
 			cells = cells[1:]
@@ -224,6 +218,33 @@ func workerInputState(screen, kind string) (empty, found bool) {
 		return emptyWorkerInputCells(cells), true
 	}
 	return false, false
+}
+
+// Agy can render the mode hint without ANSI styling. Match its stable
+// mode label and shortcut, including when the composer wraps between rules.
+func agyModeHint(lines []string, prompt int, row string) bool {
+	const shortcut = " (shift+tab to cycle)"
+	input := strings.TrimSpace(strings.Trim(row, " │┃|"))
+	if !(strings.HasPrefix(input, "> Plan mode:") || strings.HasPrefix(input, "> Auto mode:") ||
+		strings.HasPrefix(input, "> Accept-edits mode:") || strings.HasPrefix(input, "> Best-of-N mode:")) {
+		return false
+	}
+	if prompt == 0 {
+		return strings.HasSuffix(input, shortcut)
+	}
+	top := strings.TrimSpace(plainClaudeEffort(lines[prompt-1]))
+	if top == "" || strings.Trim(top, "─╭╮") != "" {
+		return strings.HasSuffix(input, shortcut)
+	}
+	wrapped := input
+	for _, raw := range lines[prompt+1:] {
+		part := strings.TrimSpace(plainClaudeEffort(raw))
+		if part != "" && strings.Trim(part, "─╰╯") == "" {
+			return strings.HasSuffix(strings.Join(strings.Fields(wrapped), " "), shortcut)
+		}
+		wrapped += " " + strings.TrimSpace(strings.Trim(part, " │┃|"))
+	}
+	return false
 }
 
 func emptyWorkerInputCells(cells []screenRune) bool {
