@@ -54,3 +54,14 @@ test("an external transcript can recover from an empty state and still close on 
   f.emit("gone", {});
   assert.equal(f.shared.extStream, null);
 });
+
+test("a terminal read error closes the stream but preserves cached messages", async () => {
+  const f = await fixture(["cached"]);
+  f.emit("load-error", { error: "read failed", retrying: false });
+  assert.equal(f.shared.extStream, null);
+  assert.deepEqual(f.thread.messages, ["cached"]);
+  const empty = await fixture();
+  empty.emit("load-error", { error: "read failed", retrying: false });
+  assert.equal(empty.shared.extStream, null);
+  assert.equal(empty.thread.innerHTML, "read failed");
+});

@@ -7,7 +7,11 @@ import (
 )
 
 // Wait for both the external list and the desktop indexes to refresh.
-const externalTranscriptRetry = 5 * time.Second
+const (
+	externalTranscriptRetry     = 5 * time.Second
+	externalTranscriptMaxMisses = 2
+	externalTranscriptMaxErrors = 6
+)
 
 // streamExternal follows an external agent's conversation, read-only.
 func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +41,8 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 	}()
 	beat, checked := time.Now(), time.Now()
 	var retryAt time.Time
+	var misses, readErrors int
+	var readPath string
 	for r.Context().Err() == nil {
 		if time.Since(checked) >= time.Second {
 			checked = time.Now()
@@ -48,7 +54,14 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 		if tr == nil && !time.Now().Before(retryAt) {
 			if !retryAt.IsZero() {
 				next := s.externalByID(id)
-				if next != nil {
+				if next == nil {
+					misses++
+					if misses == externalTranscriptMaxMisses {
+						send("gone", map[string]any{})
+						return
+					}
+				} else {
+					misses = 0
 					if next.desktop != e.desktop || (!e.desktop && next.Started.Sub(e.Started).Abs() > 2*time.Second) ||
 						(e.Session != "" && next.Session != "" && next.Session != e.Session) {
 						send("gone", map[string]any{})
@@ -62,7 +75,10 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 			if errCh == nil && e.Session != "" {
 				errCh, unsub = s.headless.subscribeErr(e.Session)
 			}
-			if e.path != "" {
+			if readPath != e.path {
+				readPath, readErrors = e.path, 0
+			}
+			if misses == 0 && readPath != "" {
 				candidate := newTranscript(transcriptPath(e.path, e.format), e.format)
 				candidate.ordinary = s.ordinaryExternalTranscript(e)
 				candidate.setTurnCwd(s.expand(e.Cwd))
@@ -76,7 +92,9 @@ func (s *Server) streamExternal(w http.ResponseWriter, r *http.Request) {
 					if compressedCodex(candidate.path, candidate.format) {
 						message = "读取 Codex 会话失败"
 					}
-					if !send("load-error", map[string]any{"error": message, "retrying": true}) {
+					readErrors++
+					retrying := readErrors < externalTranscriptMaxErrors
+					if !send("load-error", map[string]any{"error": message, "retrying": retrying}) || !retrying {
 						return
 					}
 				}
