@@ -91,15 +91,9 @@ func TestShowCodexWorkerActivityWithoutSessionHook(t *testing.T) {
 	t.Setenv("CODEX_HOME", home)
 	const prefix = "[collie] 1 new event #t7 · chat:main · sy"
 	pane.kind, pane.title, pane.cwd = "codex", prefix+"...", cwd
-	path := writeCodexTitleFixture(t, home, cwd, "fresh-session", prefix+"stem · from co…")
 	node := nodeSuper.s
 	node.node = true
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/titles", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"sessions": node.localSessions(r.Context())})
-	})
-	mux.HandleFunc("/api/transcript", node.getTranscript)
-	ts := httptest.NewServer(mux)
+	ts := httptest.NewServer(node.NodeRoutes())
 	t.Cleanup(ts.Close)
 
 	sp, _, call := newPendingTestEnv(t)
@@ -112,9 +106,15 @@ func TestShowCodexWorkerActivityWithoutSessionHook(t *testing.T) {
 	sp.s.herdr = &Herdr{remote: map[string]*Machine{
 		machine: {Online: true, client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(ts.URL, "http://")}}},
 	}}
+	// Prime the hub cache before the new session is indexed, then make it stale.
+	sp.s.titlesFor(machine, t.Context())
+	titles.Lock()
+	titles.by[machine].at = time.Time{}
+	titles.Unlock()
+	path := writeCodexTitleFixture(t, home, cwd, "fresh-session", prefix+"stem · from co…")
 	now := time.Now().Truncate(time.Minute)
 	worker := &Worker{Name: "worker-1", Kind: "codex", Status: "working", CreatedAt: now.Add(-time.Hour),
-		Thread: mainThread, PaneID: paneID + "@" + machine, Cwd: cwd, Machine: machine}
+		Thread: mainThread, PaneID: paneID + "@" + machine, Cwd: cwd}
 	sp.st.Workers[worker.Name] = worker
 	for _, updated := range []time.Time{now.Add(-2 * time.Minute), now.Add(-time.Minute)} {
 		must(t, os.Chtimes(path, updated, updated))
@@ -122,5 +122,31 @@ func TestShowCodexWorkerActivityWithoutSessionHook(t *testing.T) {
 		if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), "last active: "+updated.Local().Format("01-02 15:04")) {
 			t.Errorf("expected worker activity at %v, got %s", updated, out.Body)
 		}
+	}
+
+	worker.Ended = true
+	out := call("GET", "/api/super/show/"+worker.Name, nil)
+	if out.Code != http.StatusOK || !strings.Contains(out.Body.String(), "last active: "+worker.CreatedAt.Local().Format("01-02 15:04")) {
+		t.Fatalf("ended worker used a live pane's activity: %s", out.Body)
+	}
+}
+
+func TestTickPersistsCodexWorkerSessionWithoutHook(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	const paneID, name, session = "wA:p1", "worker-1", "fresh-session"
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	const prefix = "[collie] 1 new event #t7 · chat:main · sy"
+	pane.kind, pane.title, pane.cwd, pane.status = "codex", prefix+"...", cwd, "working"
+	writeCodexTitleFixture(t, home, cwd, session, prefix+"stem · from co…")
+	sp.st.Workers[name] = &Worker{Name: name, Kind: "codex", Status: "working",
+		Thread: mainThread, PaneID: paneID, Cwd: cwd}
+	sp.tick(t.Context())
+	sp.flush()
+
+	saved, err := loadState(sp.db)
+	must(t, err)
+	if w := saved.Workers[name]; w == nil || w.Session != session || w.FirstSession != session {
+		t.Fatalf("worker session was not persisted: %+v", w)
 	}
 }

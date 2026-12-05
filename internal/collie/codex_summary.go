@@ -135,8 +135,28 @@ func scanCodexSummary(path string, checkTurn bool) (codexReplaySummary, error) {
 	return summary, nil
 }
 
+var coldCodexCwds sync.Map
+
 // codexRolloutCwd reads only the session metadata, including from cold rollouts.
 func codexRolloutCwd(path string) string {
+	if !compressedCodex(path, "codex") {
+		return readCodexRolloutCwd(path)
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	key := codexFingerprint(path, fi)
+	if cwd, ok := coldCodexCwds.Load(key); ok {
+		return cwd.(string)
+	}
+	cwd := readCodexRolloutCwd(path)
+	if cwd != "" {
+		coldCodexCwds.Store(key, cwd)
+	}
+	return cwd
+}
+func readCodexRolloutCwd(path string) string {
 	f, err := os.Open(path)
 	if err != nil {
 		return ""

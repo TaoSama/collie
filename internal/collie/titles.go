@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // Each agent names its own session: claude puts the topic in the terminal
@@ -26,6 +27,8 @@ var genericTitles = map[string]bool{"": true, "claude": true, "claude code": tru
 
 // titleRunes caps a title by characters, not bytes, so a Chinese one isn't cut at a third.
 const titleRunes = 60
+
+const codexTitlePrefixRunes = 16
 
 // spinnerGlyph is what an agent puts before the topic in its terminal title to
 // show it's busy or idle: braille spinner frames and claude's "✳"-style stars.
@@ -81,7 +84,7 @@ func (s *Server) codexIDByTitle(title, cwd string) string {
 	var truncated []string
 	if id == "" {
 		prefix := strings.TrimSuffix(strings.TrimSuffix(cleaned, "..."), "…")
-		if prefix != cleaned && prefix != "" {
+		if prefix != cleaned && utf8.RuneCountInString(strings.TrimRight(prefix, ".… ")) >= codexTitlePrefixRunes {
 			for candidate, name := range codexNames.m {
 				if strings.HasPrefix(name, prefix) {
 					truncated = append(truncated, candidate)
@@ -108,7 +111,7 @@ func (s *Server) codexIDByTitle(title, cwd string) string {
 }
 
 func (s *Server) codexTitleInDir(id, cwd string) bool {
-	path, _ := s.findTranscript("codex", "id", id, "", "")
+	path := s.sessionLog("codex", s.codexHome(), id)
 	root := codexRolloutCwd(path)
 	if root == "" {
 		return false
@@ -280,7 +283,7 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 			if kind == "codex" {
 				// codex titles its terminal "<thread name> | <user>"
 				if a.Session == nil || a.Session.Value == "" {
-					sess = s.codexIDByTitle(tt, deref(a.Cwd))
+					sess = s.codexPaneSession(a)
 				}
 				if i := strings.LastIndex(tt, " | "); i > 0 {
 					tt = tt[:i]

@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,15 +62,16 @@ func (sp *Super) workerShowTranscript(ctx context.Context, w Worker) transcriptA
 	if sp.s == nil || kind == "" {
 		return transcriptActivity{}
 	}
-	if w.Session == "" && kind == "codex" && w.PaneID != "" {
-		pane, _ := split(w.PaneID)
-		w.Session = sp.s.titlesFor(w.Machine, ctx)[pane].Session
+	pane, machine := split(w.PaneID)
+	machine = cmp.Or(machine, w.Machine)
+	if w.Session == "" && kind == "codex" && !w.Ended && !w.Stopped && pane != "" {
+		w.Session = sp.s.codexSessions(ctx, machine, []string{pane})[pane].forWorker(w.Name)
 	}
 	if w.Session == "" {
 		return transcriptActivity{}
 	}
-	if w.Machine != "" {
-		client, err := sp.s.herdr.Client(w.Machine)
+	if machine != "" {
+		client, err := sp.s.herdr.Client(machine)
 		if err != nil {
 			return transcriptActivity{} // disconnected computer
 		}

@@ -113,6 +113,9 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		if a.Session != "" && a.Session != w.Session {
 			w.setSession(a.Session)
 			sp.dirty = true
+		} else if w.Session == "" && kinds[w.Kind] == "codex" && a.Pane == w.PaneID && a.TitleSession != "" {
+			w.setSession(a.TitleSession)
+			sp.dirty = true
 		}
 		prev, prevComp := w.Status, w.CompletionSeq
 		if a.CompletionSeq > 0 && a.CompletionSeq != w.CompletionSeq {

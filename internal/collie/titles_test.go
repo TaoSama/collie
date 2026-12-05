@@ -64,3 +64,20 @@ func TestCodexIDByTruncatedTitle(t *testing.T) {
 		t.Errorf("ambiguous title matched %q", got)
 	}
 }
+
+func TestCodexIDByTitleRejectsShortTruncation(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	s := &Server{home: home}
+	const short = "继续查看故障详情"
+	writeCodexTitleFixture(t, home, cwd, "old", short+"和修复记录")
+	writeCodexTitleFixture(t, home, cwd, "exact", "Fix...")
+	for _, title := range []string{short + "...", short + "…"} {
+		if got := s.codexIDByTitle(title, cwd); got != "" {
+			t.Errorf("short title %q matched %q", title, got)
+		}
+	}
+	if got := s.codexIDByTitle("Fix...", cwd); got != "exact" {
+		t.Errorf("exact short title matched %q, want exact", got)
+	}
+}
