@@ -108,7 +108,7 @@ internal fun MailboxCard(
                         modifier = GlanceModifier.fillMaxSize().clickable(open),
                         contentAlignment = Alignment.CenterStart,
                     ) {
-                        MailText(status, color = R.color.mailbox_meta, lines = 2)
+                        MailText(status, color = R.color.mailbox_widget_fg3, lines = 2)
                     }
                 } else {
                     rows.selected.forEach { row ->
@@ -162,7 +162,7 @@ private fun Postmark(count: Int) {
         LocalContext.current.getString(R.string.mailbox_pending_count, number),
         modifier = GlanceModifier.background(ImageProvider(R.drawable.mailbox_postmark))
             .padding(horizontal = 3.dp, vertical = 1.dp),
-        size = 9, bold = true, color = R.color.mailbox_stamp, family = FontFamily.Monospace,
+        size = 9, bold = true, color = R.color.mailbox_widget_attn, family = FontFamily.Monospace,
     )
 }
 
@@ -186,7 +186,7 @@ private fun CategoryTabs(config: WidgetConfig, narrow: Boolean, fontScale: Float
                     .semantics { contentDescription = context.getString(category.label) },
                 size = if (narrow) 9 else 10,
                 bold = active,
-                color = if (active) R.color.mailbox_stamp else R.color.mailbox_meta,
+                color = if (active) R.color.mailbox_widget_attn else R.color.mailbox_widget_fg3,
             )
         }
     }
@@ -215,7 +215,7 @@ private fun MailboxItem(
                 } else row.title
                 MailText(title, size = if (size.isWide) 12 else 11, bold = true, lines = if (strip) 2 else 1)
                 if (!short && !strip && row.summary.isNotBlank() && (fontScale < 1.5f || size == WidgetSize.WIDE_TALL)) {
-                    MailText(row.summary, size = 10, color = R.color.mailbox_meta)
+                    MailText(row.summary, size = 10, color = R.color.mailbox_widget_fg3)
                 }
             }
         }
@@ -230,7 +230,7 @@ private fun MailboxItem(
                     context.getString(R.string.mailbox_acknowledge),
                     modifier = GlanceModifier.background(ImageProvider(R.drawable.mailbox_chip))
                         .padding(horizontal = 4.dp, vertical = 1.dp),
-                    size = if (size.isWide) 11 else 10, bold = true, color = R.color.mailbox_stamp,
+                    size = if (size.isWide) 11 else 10, bold = true, color = R.color.mailbox_widget_attn,
                 )
             }
         }
@@ -268,7 +268,7 @@ private fun MailboxFooter(context: Context, state: CompanionState, id: Int, size
                     contentDescription = if (state.scopeKey == null) context.getString(R.string.mailbox_open_pair)
                     else context.getString(R.string.mailbox_sync_description, status.replace('\n', ' '))
                 },
-            size = if (size.isWide) 10 else 9, color = R.color.mailbox_meta, family = FontFamily.Monospace,
+            size = if (size.isWide) 10 else 9, color = R.color.mailbox_widget_fg3, family = FontFamily.Monospace,
             lines = if (strip) 2 else 1,
         )
         Box(
@@ -286,7 +286,7 @@ private fun MailboxFooter(context: Context, state: CompanionState, id: Int, size
 
 @Composable
 private fun Rule() {
-    Spacer(GlanceModifier.fillMaxWidth().height(0.75.dp).background(R.color.mailbox_rule))
+    Spacer(GlanceModifier.fillMaxWidth().height(0.75.dp).background(R.color.mailbox_widget_line))
 }
 
 @Composable
@@ -294,7 +294,7 @@ private fun MailText(
     text: String,
     modifier: GlanceModifier = GlanceModifier,
     size: Int = 12,
-    @ColorRes color: Int = R.color.mailbox_ink,
+    @ColorRes color: Int = R.color.mailbox_widget_fg,
     bold: Boolean = false,
     family: FontFamily = FontFamily.SansSerif,
     lines: Int = 1,
@@ -315,7 +315,7 @@ private fun mailboxTextPalette(context: Context): Map<Int, ColorProvider> {
 
     val day = themed(Configuration.UI_MODE_NIGHT_NO)
     val night = themed(Configuration.UI_MODE_NIGHT_YES)
-    return listOf(R.color.mailbox_ink, R.color.mailbox_meta, R.color.mailbox_stamp).associateWith { color ->
+    return listOf(R.color.mailbox_widget_fg, R.color.mailbox_widget_fg3, R.color.mailbox_widget_attn).associateWith { color ->
         ColorProvider(day = Color(day.getColor(color)), night = Color(night.getColor(color)))
     }
 }
