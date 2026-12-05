@@ -132,7 +132,7 @@ func workerBriefHeader(name, thread string) string {
 func workerBrief(bin string, w *Worker) string {
 	_, tail, _ := strings.Cut(workerBriefDoc, workerBriefTask)
 	return workerBriefHeader(w.Name, w.Thread) + "\n\n" + strings.TrimSpace(w.Task) +
-		fillPrompt(strings.TrimRight(tail, "\n"), "{{BIN}}", shellQuote(bin))
+		fillPrompt(strings.TrimRight(tail, "\n"), "{{BIN}}", shellQuote(bin), "{{NAME}}", shellQuote(w.Name))
 }
 
 // leaderBrief is the standing instruction of a Leader session: cmd is the

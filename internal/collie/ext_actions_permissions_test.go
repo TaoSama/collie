@@ -115,6 +115,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "subscribed worker", pane: subscribed, wantError: "外部会话"},
 		{name: "Feishu-dispatched worker", pane: dispatched, wantError: "外部会话"},
 		{name: "Router receiving a Feishu worker report", pane: router, thread: mainThread, request: request, wantError: "外部会话"},
+		{name: "machine token without pane", machine: true, wantError: "外部会话"},
 		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},

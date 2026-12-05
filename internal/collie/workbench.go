@@ -433,10 +433,15 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 
 // paneCaller identifies the human, Router, or a managed worker and its conversation.
 func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external bool) {
+	_, d := s.identity(r)
+	machine := d != nil && d.Kind == "machine"
 	if pane == "" {
+		if machine {
+			return "", true
+		}
 		return wbHuman, false
 	}
-	if _, d := s.identity(r); d != nil && d.Kind == "machine" {
+	if machine {
 		pane = join(pane, d.ID)
 	}
 	sp := s.sup
