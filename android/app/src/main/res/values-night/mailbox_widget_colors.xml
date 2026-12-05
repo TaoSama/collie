@@ -1,0 +1,10 @@
+<resources>
+    <!-- Matches the corresponding CollieTokens.kt roles for the desktop widget. -->
+    <color name="mailbox_widget_bg">#0B0B0C</color>
+    <color name="mailbox_widget_bg2">#131315</color>
+    <color name="mailbox_widget_fg">#ECECEE</color>
+    <color name="mailbox_widget_fg3">#8E9299</color>
+    <color name="mailbox_widget_attn">#F0A24A</color>
+    <color name="mailbox_widget_line">#232326</color>
+    <color name="mailbox_widget_line2">#313135</color>
+</resources>
