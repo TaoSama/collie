@@ -249,7 +249,7 @@ collieApp.register(function* (shared) {
   const workerBusy = (w) => !w.ended && workingStatus(workerStatus(w));
   function activeWorkerSummary(active) {
     const running = active.filter(workerBusy).length;
-    return running ? `${running} 个任务在跑` : active.length ? `派出 ${active.length} 个` : "";
+    return running ? `${running} 个 Agent 在跑` : active.length ? `派出 ${active.length} 个 Agent` : "";
   }
   const find = (id) => shared.state.agents.find((a) => a.pane_id === id) || shared.state.shells.find((a) => a.pane_id === id);
   // What to call an agent: the session's own title; a handle like "agy-1" says
