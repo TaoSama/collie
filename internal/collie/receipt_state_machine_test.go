@@ -54,6 +54,35 @@ func TestAgyRouterQueuesChatUntilIdle(t *testing.T) {
 	}
 }
 
+func TestCodexFoldedReceiptAllowsMidTurnDelivery(t *testing.T) {
+	f, sp, pane := simAgent(t)
+	const paneID = "wA:p1"
+	pane.kind, pane.sim, pane.screen = "codex", false, "›"
+	t.Setenv("CODEX_HOME", t.TempDir())
+	first := queueBatchReceipt(t, sp, paneID)
+	first.Text = strings.Repeat("A long first task.\n", 40)
+	pane.onPrompt = func(text string) {
+		pane.status = "working"
+		pane.screen = "› " + strings.Join(strings.Fields(text), " ") + "\n    + Show details\n\n›"
+	}
+	sp.tick(t.Context())
+
+	second := queueBatchReceipt(t, sp, paneID)
+	f.mu.Lock()
+	pane.onPrompt = func(text string) {
+		pane.screen = "› " + text + "\n›"
+	}
+	f.mu.Unlock()
+	sp.tick(t.Context())
+
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if prompts := f.count("agent.prompt"); first.Status != "delivered" || second.Status != "delivered" ||
+		sp.st.Workers["worker-1"].Status != "working" || prompts != 2 {
+		t.Fatalf("first=%s, second=%s, worker=%s, prompts=%d", first.Status, second.Status, sp.st.Workers["worker-1"].Status, prompts)
+	}
+}
+
 func TestPendingReceiptWaitsForWorkingPane(t *testing.T) {
 	f, sp, pane := simAgent(t)
 	const paneID, worker = "wA:p1", "worker-1"

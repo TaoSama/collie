@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -25,5 +28,39 @@ func TestCleanTitle(t *testing.T) {
 		if got := cleanTitle(in); got != want {
 			t.Errorf("cleanTitle(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func writeCodexTitleFixture(t *testing.T, home, cwd, id, title string) string {
+	t.Helper()
+	dir := filepath.Join(home, "sessions", "2026", "12", "06")
+	must(t, os.MkdirAll(dir, 0o700))
+	path := filepath.Join(dir, "rollout-test-"+id+".jsonl")
+	meta, err := json.Marshal(map[string]any{"type": "session_meta", "payload": map[string]string{"cwd": cwd}})
+	must(t, err)
+	must(t, os.WriteFile(path, append(meta, '\n'), 0o600))
+	index, err := os.OpenFile(filepath.Join(home, "session_index.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	must(t, err)
+	must(t, json.NewEncoder(index).Encode(map[string]string{"id": id, "thread_name": title}))
+	must(t, index.Close())
+	return path
+}
+
+func TestCodexIDByTruncatedTitle(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("CODEX_HOME", home)
+	s := &Server{home: home}
+	const prefix = "[collie] 1 new event #t7 · chat:main · sy"
+	const full = prefix + "stem · from co…"
+	writeCodexTitleFixture(t, home, cwd, "first", full)
+	writeCodexTitleFixture(t, home, t.TempDir(), "other-dir", full)
+	for _, suffix := range []string{"...", "…"} {
+		if got := s.codexIDByTitle("⠸ "+prefix+suffix+" | Workspaces", cwd); got != "first" {
+			t.Errorf("truncated title with %q = %q, want first", suffix, got)
+		}
+	}
+	writeCodexTitleFixture(t, home, cwd, "second", prefix+"stem · from another…")
+	if got := s.codexIDByTitle(prefix+"...", cwd); got != "" {
+		t.Errorf("ambiguous title matched %q", got)
 	}
 }

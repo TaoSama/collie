@@ -58,7 +58,14 @@ type transcriptActivity struct {
 
 func (sp *Super) workerShowTranscript(ctx context.Context, w Worker) transcriptActivity {
 	kind := kinds[w.Kind]
-	if sp.s == nil || kind == "" || w.Session == "" {
+	if sp.s == nil || kind == "" {
+		return transcriptActivity{}
+	}
+	if w.Session == "" && kind == "codex" && w.PaneID != "" {
+		pane, _ := split(w.PaneID)
+		w.Session = sp.s.titlesFor(w.Machine, ctx)[pane].Session
+	}
+	if w.Session == "" {
 		return transcriptActivity{}
 	}
 	if w.Machine != "" {
