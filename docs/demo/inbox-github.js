@@ -4,16 +4,17 @@
   const KIND = {
     review: ["请你 review", "info"], ci: ["CI 失败", "bad"], assign: ["指派给你", "attn"],
     mention: ["@你", "attn"], team: ["@你的团队", "attn"], pr: ["PR 动态", ""],
-    release: ["Release", ""], merged: ["已合并", "ok"], comment: ["新动态", ""],
+    new_issue: ["新 Issue", "attn"], release: ["Release", ""], merged: ["已合并", "ok"], comment: ["新动态", ""],
   };
   const FILTERS = [
-    ["me", "需要我", "user", "需要你的都处理完了", "新的 Review 请求、指派和 CI 失败会出现在这里"],
+    ["me", "需要我", "user", "需要你的都处理完了", "新的 Issue、Review 请求、指派和 CI 失败会出现在这里"],
     ["fyi", "知道即可", "bell", "没有新动态", "关注的仓库有 PR 动态或 Release 时会出现在这里"],
     ["done", "已处理", "check", "还没有处理过的", "在 Collie 标为已处理的事项会留在这里 30 天"],
   ];
   const OPTIONS = [
     ["review", "请你 review 的 PR"], ["assign", "指派给你的 Issue / PR"],
     ["ci", "你开的 PR 的 CI 失败"], ["mention", "评论里 @你"], ["team", "@了你所在的团队"],
+    ["new_issues", "这些仓库的新 Issue"],
   ];
   const API = "/api/inbox/channel/github";
   const ref = (it) => it.number ? `${it.repo}#${it.number}` : it.repo;
@@ -245,6 +246,7 @@
       const dialog = document.querySelector("#github-settings");
       const { settings = {}, login, source } = data;
       const repos = (settings.repos || "").split(/[\s,]+/).filter(Boolean);
+      const initialRepos = repos.join(", ");
       const list = dialog.querySelector("[data-gh-repositories]");
       const renderRepos = () => {
         list.innerHTML = repos.map((r, i) => `<button type="button" class="gh-chip" data-remove="${i}" aria-label="移除 ${esc(r)}">${esc(r)} ${ico("x")}</button>`).join("");
@@ -273,12 +275,14 @@
         if (e.submitter?.value === "cancel") return;
         e.preventDefault();
         add();
-        const config = Object.fromEntries(OPTIONS.map(([k]) => [k, dialog.querySelector(`[name=${k}]`).checked]));
+        const config = Object.fromEntries(OPTIONS.map(([k]) => [k, dialog.querySelector(`[name=${k}]`).checked])
+          .filter(([k, checked]) => checked !== Boolean(settings[k])));
         if (repos.some((r) => !/^[\w.-]+\/(?:[\w.-]+|\*)$/.test(r))) { toast("仓库格式应为 owner/name 或 owner/*", "attn"); return; }
-        config.repos = repos.join(", ");
+        const repoConfig = repos.join(", ");
+        if (repoConfig !== initialRepos) config.repos = repoConfig;
         busy(e.submitter);
         try {
-          await api("/api/ext/github", { body: { config }, hub: false });
+          await api("/api/ext/github", { body: { config, merge_config: true }, hub: false });
           dialog.close();
           await refresh();
         } catch (err) { toast(err.message, "attn"); }

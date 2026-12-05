@@ -2,10 +2,12 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -106,6 +108,45 @@ func TestManagedGitHubWebhook(t *testing.T) {
 	}
 	if w := post("pull_request", "team-stale", strings.Replace(pull, `"requested_reviewer":{"login":"ME"}`, `"requested_team":{"id":123}`, 1), true); w.Code != 202 || !strings.Contains(w.Body.String(), `"ignored"`) {
 		t.Fatalf("stale team memberships must expire: %d %s", w.Code, w.Body.String())
+	}
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, extproto.CapGitHubIssueImport)
+	if w := post("issues", "import-retry", issue, true); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unavailable inbox importer: %d %s", w.Code, w.Body.String())
+	}
+	client, server := net.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close() })
+	r.peer = extproto.NewPeer(client, client, "hub", nil, nil)
+	imports := make(chan extproto.GitHubIssueImport, 2)
+	remote := extproto.NewPeer(server, server, "github", func(_ context.Context, method string, raw json.RawMessage) (any, error) {
+		var ref extproto.GitHubIssueImport
+		if err := json.Unmarshal(raw, &ref); err != nil {
+			return nil, err
+		}
+		if method != extproto.MGitHubIssueImport {
+			return nil, extproto.Errorf(extproto.ErrUnknownMethod, "unexpected method: %s", method)
+		}
+		imports <- ref
+		return map[string]bool{"ok": true}, nil
+	}, nil)
+	go r.peer.Serve(t.Context())
+	go remote.Serve(t.Context())
+	if w := post("issues", "import-retry", issue, true); w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"duplicate":true`) {
+		t.Fatalf("inbox retry repeated the Router trigger: %d %s", w.Code, w.Body.String())
+	}
+	if got := <-imports; got.Repo != "org/repo" || got.Number != 11 {
+		t.Fatalf("signed webhook did not forward the issue ref: %+v", got)
+	}
+	before := len(extTriggers(sp, "webhook:github"))
+	req := httptest.NewRequest(http.MethodPost, "/api/inbox/channel/github/import-issue", strings.NewReader(`{"repo":"org/repo","number":7}`))
+	req.Header.Set("Authorization", "Bearer "+s.token)
+	s.extRoutes(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("inbox import: %d %s", w.Code, w.Body.String())
+	}
+	if got := <-imports; got.Repo != "org/repo" || got.Number != 7 || len(extTriggers(sp, "webhook:github")) != before {
+		t.Fatalf("backfill did not isolate the inbox write: %+v", got)
 	}
 	// The process is disconnected, and the configured list omits an older hook.
 	delete(h.runs, m.ID)
