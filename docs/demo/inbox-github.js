@@ -33,6 +33,7 @@
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
+    const markdown = window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null;
 
@@ -138,6 +139,8 @@
       const status = state ? `<span class="pill ${state[1]}">${state[0]}</span>` : "";
       const meta = `<div class="gh-meta">${status}${branch ? `<span class="mono">${ico("git-branch")}${esc(branch)}</span><span class="muted">${esc(diff)}</span>` : ""}</div>`;
       const tags = labels?.length ? `<div class="gh-labels">${labels.map((label) => `<span class="tag">${esc(label)}</span>`).join("")}</div>` : "";
+      const body = detail.body?.replace(/<!--[\s\S]*?-->/g, "").trim();
+      const description = body ? `<section class="gh-sec gh-body"><h5>正文</h5><div class="msg assistant session-markdown">${markdown(body)}</div></section>` : "";
       const checked = checks?.length ? `<ul class="gh-checks">${checks.map((c) => {
         const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
         return `<li class="${esc(c.tone)}">${ico(c.tone === "ok" ? "check" : c.tone === "bad" ? "x" : "clock")}<span class="mono">${name}</span><span class="muted">${esc(c.text)}</span></li>`;
@@ -145,7 +148,7 @@
       const reviews = reviewers?.length ? `<div class="gh-revs">${reviewers.map((r) => `<span class="pill ${esc(r.tone)}">${esc(r.name)} · ${esc(r.state)}</span>`).join("")}</div>` : '<span class="muted">没有 Review 记录</span>';
       const timeline = activity?.length ? `<section class="gh-sec"><h5>最近动态</h5><ol class="gh-tl">${activity.map((a) => `<li><b>${esc(a.actor)}</b><span>${esc(a.text)}</span><time>${a.at?.startsWith("0001-") ? "" : esc(shortTime(a.at))}</time></li>`).join("")}</ol></section>` : "";
       const pr = it.type === "PullRequest" ? `<section class="gh-sec"><h5>检查${checks?.length ? `<span class="muted">${checks.filter((c) => c.tone === "ok").length}/${checks.length} 通过</span>` : ""}</h5>${checked}</section><section class="gh-sec"><h5>Review</h5>${reviews}</section>` : "";
-      return why + meta + tags + pr + timeline;
+      return why + meta + tags + description + pr + timeline;
     }
 
     function dockHTML(it) {

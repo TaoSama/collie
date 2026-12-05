@@ -733,8 +733,10 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   ];
   const ghDetail = (it) => {
     const pr = it.type === "PullRequest", ci = it.kind === "ci";
+    const body = it.kind === "new_issue" ? "**复现步骤**\n\n1. 在手机上打开购物车。\n2. 点击结算。\n\n订单摘要超出屏幕右边缘。" :
+      it.kind === "review" ? "订单列表改用游标分页。\n\n- 按创建时间和订单 ID 排序。\n- 补充相同时间戳的分页测试。" : "";
     return {
-      why: it.why, state: it.kind === "merged" ? "merged" : "open", url: it.url,
+      why: it.why, state: it.kind === "merged" ? "merged" : "open", url: it.url, body,
       ...(pr ? { branch: ci ? "release/v1.4 → main" : "alice/cursor-pagination → main", diff: ci ? "+64 −3 · 2 个文件" : "+142 −38 · 6 个文件",
         checks: [
           { name: "unit", tone: "ok", text: "通过" }, { name: "lint", tone: "ok", text: "通过" },
