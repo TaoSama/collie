@@ -222,9 +222,17 @@ collieApp.register(function* (shared) {
     api:shared.api, esc:shared.esc, shortTime: collieExt.shortTime, toast:shared.toast, busy:shared.busy, ask:shared.ask, active: showGitHubInbox,
     redraw: () => { if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox); },
     refresh: async () => { await (0, shared.loadAuto)(); },
-    refreshRead: async () => {
+    refreshRead: async (login, items) => {
       if (shared.autoInflight.inbox) {
         try { await shared.autoInflight.inbox; } catch (err) { console.debug("Inbox refresh:", err.message); }
+      }
+      const inbox = shared.autoData.inbox, github = inbox?.channels?.github;
+      if (items.length && github?.view?.login === login) {
+        const versions = new Map(items.map((it) => [it.id, it.version]));
+        const view = { ...github.view, items: github.view.items.map((it) =>
+          versions.get(it.id) === it.version ? { ...it, unread: false } : it) };
+        shared.autoData.inbox = { ...inbox, channels: { ...inbox.channels, github: { ...github, view } } };
+        if (showGitHubInbox()) (0, shared.drawAuto)(shared.autoData.inbox);
       }
       const updated = await (0, shared.fetchAuto)("inbox");
       if (showGitHubInbox()) (0, shared.drawAuto)(updated);

@@ -14,7 +14,9 @@
       const result = await api("/api/inbox/channel/github/read", {
         body: { login, items: items.map(({ id, version }) => ({ id, version })) }, hub: false,
       });
-      await refresh();
+      const stale = new Set(result.stale);
+      try { await refresh(login, items.filter((it) => !stale.has(it.id))); }
+      catch (err) { console.debug("GitHub inbox refresh:", err.message); }
       return result;
     }
 
@@ -32,7 +34,8 @@
 
     async function opened(it) {
       const { login, canRead } = data();
-      if (!it || !canRead || !visible([it]).length) return;
+      if (!it?.unread || it.done_at || !canRead) return;
+      list.cancelRead(it.id);
       const key = JSON.stringify([login, it.id, it.version]);
       if (pending.has(key)) return;
       pending.add(key);
