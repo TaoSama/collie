@@ -112,8 +112,10 @@ func (sp *Super) clearSilentAckLocked(reply *Entry, ref string) error {
 	cleared := *entry
 	cleared.SilentAck = false
 	reply.ClearedAck = entry.ID
-	if err := sp.saveDeliveryStateLocked(nil, reply, nil, &cleared); err != nil {
-		return fmt.Errorf("save quiet chat reply: %w", err)
+	if sp.db != nil {
+		if err := sp.saveDeliveryStateLocked(nil, reply, nil, &cleared); err != nil {
+			return fmt.Errorf("save quiet chat reply: %w", err)
+		}
 	}
 	if idx >= 0 {
 		sp.st.Entries[idx] = &cleared

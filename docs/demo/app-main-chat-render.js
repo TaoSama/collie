@@ -177,14 +177,18 @@ collieApp.register(function* (shared) {
         if (e.removed || e.receipt?.state === "removed") continue;
         if (e.ref === shared.ROUTER && e.tone === "info" && e.role !== "user" && e.role !== "collie") continue;
         if (e.role === "event" && (0, shared.workerChatter)(e)) continue;
-        if (shared.sup.quiet_chat && e.id !== shared.quietChatReveal && shared.quietChatEvent(e)) continue;
         if (shared.runs.folded.has((0, shared.talkKey)(e))) continue;
+        // Keep links to archived Router sessions, including older rows that
+        // use a timestamp instead of an explicit h:<id> reference.
+        const talk = e.role === "user" || e.role === "collie";
+        const hid = talk ? "" : e.ref?.startsWith("h:") ? e.ref.slice(2)
+          : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? (0, shared.routerHist)(e.at)?.id : "");
+        if (shared.sup.quiet_chat && !hid && e.id !== shared.quietChatReveal && shared.quietChatEvent(e)) continue;
         // A quiet line with the time when the talk picks up again after a
         // while (or on a new day); hovering a message shows its exact time.
         const at = +new Date(e.at) || 0;
         // A new day always gets its line, even before an event (whose own
         // time has no date); talk after a pause gets one too.
-        const talk = e.role === "user" || e.role === "collie";
         const newDay = at && lastAt && new Date(at).toDateString() !== new Date(lastAt).toDateString();
         if (at && (newDay || (talk && (!lastAt || at - lastAt > 10 * 60e3)))) {
           html += `<div class="time-sep">${(0, shared.esc)((0, shared.sepTime)(at))}</div>`;
@@ -213,11 +217,6 @@ collieApp.register(function* (shared) {
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";
-          // A handover/dream line opens the session Collie rotated out of
-          // (explicit h:<id>, or matched by time for older rows); a worker's
-          // line opens its ended record once gone, else its live pane.
-          const hid = e.ref?.startsWith("h:") ? e.ref.slice(2)
-            : (!e.ref && (e.text?.includes("换了一个新会话") || (e.text?.includes("睡一会儿") && e.text?.includes("做梦"))) ? (0, shared.routerHist)(e.at)?.id : "");
           const past = !hid && !e.pane_id && !e.launch_failure && e.ref && e.ref !== shared.ROUTER ? (0, shared.workerHist)(e.ref, e.at) : null;
           const pane = e.pane_id ? (0, shared.find)(e.pane_id)?.pane_id : !hid && !past && !e.launch_failure && e.ref ? (0, shared.paneOf)(e.ref) : null;
           const hTitle = e.text?.includes("做梦") ? "翻看做梦前的对话" : "翻看交接前的对话";
