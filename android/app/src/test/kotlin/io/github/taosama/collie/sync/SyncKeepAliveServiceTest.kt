@@ -109,8 +109,10 @@ class SyncKeepAliveServiceTest {
         val binding = FakeBinding(::barNotification)
         val controller = Robolectric.buildService(SyncKeepAliveService::class.java)
         val service = controller.get()
+        var retryScheduled = 0
         service.bindingOverride = binding
         service.restoreTimeoutMillis = 50L
+        service.onRestoreTimeout = { retryScheduled++ }
         controller.create()
         val shadow = Shadows.shadowOf(service)
 
@@ -126,6 +128,49 @@ class SyncKeepAliveServiceTest {
         }
         assertTrue("service must exit when restore hangs past timeout", shadow.isStoppedBySelf)
         assertFalse(binding.isForeground)
+        assertEquals("timeout must schedule WorkManager self-heal retry once", 1, retryScheduled)
+    }
+
+    @Test
+    fun keepAliveRetryWorkerCoversReadyDisabledSuccessAndBoundedBackoff() = kotlinx.coroutines.runBlocking {
+        // Still not ready -> retry until max attempts, then failure.
+        assertEquals(
+            androidx.work.ListenableWorker.Result.retry(),
+            runKeepAliveRetry(0, { false }, { true }, { true }, {}),
+        )
+        assertEquals(
+            androidx.work.ListenableWorker.Result.failure(),
+            runKeepAliveRetry(4, { false }, { true }, { true }, {}),
+        )
+
+        // User disabled keep-alive or unpaired before retry -> clean success without restarting.
+        var restartCalls = 0
+        assertEquals(
+            androidx.work.ListenableWorker.Result.success(),
+            runKeepAliveRetry(0, { true }, { false }, { restartCalls++; true }, {}),
+        )
+        assertEquals(0, restartCalls)
+
+        // Service restarts cleanly -> success, no fallback refresh needed.
+        var fallbackCalls = 0
+        assertEquals(
+            androidx.work.ListenableWorker.Result.success(),
+            runKeepAliveRetry(0, { true }, { true }, { restartCalls++; true }, { fallbackCalls++ }),
+        )
+        assertEquals(1, restartCalls)
+        assertEquals(0, fallbackCalls)
+
+        // Background FGS start rejected -> fallback refresh runs and retries up to cap.
+        assertEquals(
+            androidx.work.ListenableWorker.Result.retry(),
+            runKeepAliveRetry(0, { true }, { true }, { false }, { fallbackCalls++ }),
+        )
+        assertEquals(1, fallbackCalls)
+        assertEquals(
+            androidx.work.ListenableWorker.Result.failure(),
+            runKeepAliveRetry(4, { true }, { true }, { false }, { fallbackCalls++ }),
+        )
+        assertEquals(2, fallbackCalls)
     }
 
     @Test

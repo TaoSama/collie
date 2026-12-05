@@ -37,6 +37,7 @@ internal interface KeepAliveRuntimeBinding {
 class SyncKeepAliveService : Service() {
     internal var bindingOverride: KeepAliveRuntimeBinding? = null
     internal var restoreTimeoutMillis: Long = RESTORE_TIMEOUT_MILLIS
+    internal var onRestoreTimeout: () -> Unit = { SyncWork.scheduleKeepAliveRetry(this) }
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reconcileJob: Job? = null
 
@@ -73,7 +74,9 @@ class SyncKeepAliveService : Service() {
                         true
                     } ?: false
                     if (!ready) {
-                        Log.w(TAG, "Timed out waiting for CompanionRuntime restore; stopping keep-alive service")
+                        Log.w(TAG, "Timed out waiting for CompanionRuntime restore; scheduling WorkManager retry and stopping keep-alive service")
+                        runCatching { onRestoreTimeout() }
+                            .onFailure { Log.w(TAG, "Could not schedule keep-alive retry", it) }
                         stopSelfAndClear(runtime)
                     } else if (!runtime.shouldKeepAliveRunning()) {
                         stopSelfAndClear(runtime)

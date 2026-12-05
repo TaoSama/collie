@@ -115,6 +115,8 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     override fun onKeepAliveForegroundChanged(running: Boolean) =
         if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
 
+    internal fun retryKeepAlive(): Boolean = updateKeepAliveService()
+
     private fun updateKeepAliveService() =
         keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null)
 
