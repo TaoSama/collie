@@ -116,8 +116,9 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 	var anchorErr error
 	var docRoute *larkDocReplyRoute
 	workerRequest := false
-	if trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
-		(kind == extproto.KindResult && isLarkExtension(conv.Ext))) {
+	anchored := trig != "" && (kind == extproto.KindAnswer || kind == extproto.KindProgress ||
+		(kind == extproto.KindResult && isLarkExtension(conv.Ext)))
+	if anchored {
 		h.sp.mu.Lock()
 		t, err := h.sp.deliveryTriggerLocked(trig)
 		var report *Trigger
@@ -276,7 +277,7 @@ func (h *extHost) sendOutMessage(thread, text, kind string, ri runInfo, trig str
 			o.ReplyMode = "quote"
 		}
 	}
-	if err := h.store.putOut(o); err != nil {
+	if err := h.saveThreadReply(o, thread, anchored); err != nil {
 		return nil, err
 	}
 	display := full

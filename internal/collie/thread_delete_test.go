@@ -1,0 +1,163 @@
+package collie
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestDeleteThreadsThroughCLI(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	const thread = "github:org/repo#test"
+	const other = "chat:keep"
+	const second = "test:second"
+	first := sp.Ingest("system", thread, "", "old test event", "", "", "")
+	queued := sp.Ingest("system", thread, "", "queued test event", "", "", "")
+	alsoDeleted := sp.Ingest("system", second, "", "another test event", "", "", "")
+	keep := sp.Ingest("system", other, "", "keep event", "", "", "")
+	sp.st.Workers["retired"] = &Worker{Name: "retired", Thread: thread, Ended: true}
+	sp.st.Threads[thread].Subscribers = []string{"retired", "unrelated"}
+	sp.st.Threads[other].Subscribers = []string{"retired", "unrelated"}
+	entry := sp.addEntryLocked("event", thread, "test event entry", "retired", "")
+	keptEntry := sp.addEntryLocked("event", other, "keep event entry", "", "")
+	sp.st.Pinned = []string{entry.ID, keptEntry.ID}
+	sp.st.Dismissed[entry.ID] = true
+	sp.st.Timers = []*Timer{{ID: "m1", Thread: thread}, {ID: "m2", Thread: other}}
+
+	sp.flush()
+	sp.st.Triggers = slices.DeleteFunc(sp.st.Triggers, func(t *Trigger) bool { return t == first })
+	delete(sp.st.Threads, thread)
+	if _, err := db.Exec(`INSERT INTO wb_asks
+		(id, owner, client_id, trigger_id, reply_ref, question, module_title, summary)
+		VALUES ('ask', 'owner', 'client', ?, 'ref', '', '', '')`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO wb_ask_replies(ask_id, at, text) VALUES ('ask', 0, 'test reply')`); err != nil {
+		t.Fatal(err)
+	}
+	attachment := filepath.Join(t.TempDir(), "sent.txt")
+	if err := os.WriteFile(attachment, []byte("test attachment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := putOut(db, &OutboxItem{Ref: "test-ref", Conv: "other:chat", Trigger: first.ID, State: "sent",
+		Files: []OutFile{{Path: attachment}}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO lark_doc_floors(doc,comment,reply,trigger,outref) VALUES ('d','c','r',?,'test-ref')`, first.ID); err != nil {
+		t.Fatal(err)
+	}
+	sp.s.ext = &extHost{store: newExtStore(db)}
+	sp.s.ext.store.convs["other:chat"] = &InboxConv{ID: "other:chat", Worker: "retired", Name: "Keep inbox conversation"}
+	sp.s.ext.store.addMsg(InboxMsg{ID: "out:test-ref", Conv: "other:chat", Ref: "test-ref", At: time.Now()})
+	sp.s.ext.store.addMsg(InboxMsg{ID: "external-message", Conv: "other:chat", Text: "Independent message", At: time.Now()})
+
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+	hub := httptest.NewServer(mux)
+	defer hub.Close()
+	dir := t.TempDir()
+	t.Setenv("COLLIE_HOME", dir)
+	for name, value := range map[string]string{"addr": hub.URL, "token": sp.s.token} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := cliThread([]string{"rm", thread, second, thread}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(attachment); !os.IsNotExist(err) {
+		t.Fatalf("deleted reply attachment still exists: %v", err)
+	}
+	if queued.Status != "ignored" {
+		t.Fatal("a stale delivery batch still holds a queued event")
+	}
+	for _, id := range []string{thread, first.ID, queued.ID, second, alsoDeleted.ID, "retired"} {
+		if rec := call("GET", "/api/super/show/"+url.PathEscape(id), nil); rec.Code != http.StatusNotFound {
+			t.Fatalf("show %q = %d: %s", id, rec.Code, rec.Body)
+		}
+	}
+	if rec := call("GET", "/api/super/show/"+keep.ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("unrelated trigger disappeared: %s", rec.Body)
+	}
+	snapshot := call("GET", "/api/super/triggers", nil)
+	if snapshot.Code != http.StatusOK || strings.Contains(snapshot.Body.String(), thread) {
+		t.Fatalf("deleted thread still in list: %s", snapshot.Body)
+	}
+	if msgs := sp.s.ext.store.msgs("other:chat", time.Time{}); len(msgs) != 1 || msgs[0].ID != "external-message" {
+		t.Fatalf("unexpected inbox messages following deletion: %+v", msgs)
+	}
+	for _, table := range []string{"wb_asks", "wb_ask_replies", "ext_outbox", "lark_doc_floors"} {
+		var count int
+		if err := db.QueryRow("SELECT count(*) FROM " + table).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("%s count = %d, %v", table, count, err)
+		}
+	}
+	reloaded, err := loadState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Threads[thread] != nil || reloaded.trigger(first.ID) != nil || reloaded.Workers["retired"] != nil ||
+		len(reloaded.Timers) != 1 || reloaded.Timers[0].ID != "m2" || !slices.Equal(reloaded.Pinned, []string{keptEntry.ID}) ||
+		reloaded.Dismissed[entry.ID] || len(threadEntries(db, thread)) != 0 || len(threadEntries(db, other)) != 1 ||
+		!slices.Equal(reloaded.Threads[other].Subscribers, []string{"unrelated"}) {
+		t.Fatalf("persisted state after deletion is inconsistent: %+v", reloaded)
+	}
+	if conv, ok := newExtStore(db).conv("other:chat"); !ok || conv.Worker != "" || conv.Name != "Keep inbox conversation" {
+		t.Fatalf("inbox conversation changed unexpectedly: %+v", conv)
+	}
+
+	rec := call("POST", threadDeletePath, threadDeleteRequest{IDs: []string{thread}})
+	var result threadDeleteResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil || rec.Code != 200 ||
+		len(result.Deleted) != 0 || !slices.Equal(result.Missing, []string{thread}) {
+		t.Fatalf("retry result = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestDeleteThreadsRejectsWholeBatch(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	const first = "test:first"
+	const second = "test:second"
+	sp.Ingest("system", mainThread, "", "main", "", "", "")
+	sp.Ingest("system", first, "", "test", "", "", "")
+	active := sp.Ingest("system", second, "", "active", "", "", "")
+	sp.flush()
+	assertFailure := func(want int, ids ...string) {
+		t.Helper()
+		if rec := call("POST", threadDeletePath, threadDeleteRequest{IDs: ids}); rec.Code != want {
+			t.Fatalf("delete %v = %d, want %d: %s", ids, rec.Code, want, rec.Body)
+		}
+		counts, err := threadTriggerCounts(db, []string{first, second, mainThread})
+		if err != nil || counts[first] != 1 || counts[second] != 1 || counts[mainThread] != 1 {
+			t.Fatalf("batch partially deleted: %v, %v", counts, err)
+		}
+	}
+	assertFailure(http.StatusBadRequest, first, mainThread)
+	assertFailure(http.StatusBadRequest, first, "")
+	sp.st.Workers["active"] = &Worker{Name: "active", Thread: second, Status: "working"}
+	assertFailure(http.StatusConflict, first, second)
+	sp.st.Workers["active"].Ended = true
+	active.Deliveries = map[string]deliveryAttempt{"active": {Pane: "pane", At: time.Now()}}
+	assertFailure(http.StatusConflict, first, second)
+	active.Deliveries = nil
+	if err := putOut(db, &OutboxItem{Ref: "pending", Trigger: active.ID, State: outPending}); err != nil {
+		t.Fatal(err)
+	}
+	assertFailure(http.StatusConflict, first, second)
+
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, threadDeletePath, strings.NewReader(`{"ids":["test:first"]}`)))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated delete = %d", rec.Code)
+	}
+}

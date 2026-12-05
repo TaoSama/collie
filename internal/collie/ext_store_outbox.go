@@ -2,6 +2,7 @@ package collie
 
 import (
 	"encoding/json"
+	"fmt"
 	"log"
 	"os"
 	"strings"
@@ -63,6 +64,22 @@ func toAny(ss []string) []any {
 }
 
 func (st *extStore) putOut(o *OutboxItem) error { return putOut(st.db, o) }
+
+// Recheck the anchor under the scheduler lock before publishing a send.
+func (h *extHost) saveThreadReply(o *OutboxItem, thread string, anchored bool) error {
+	if anchored {
+		h.sp.mu.Lock()
+		defer h.sp.mu.Unlock()
+		t, err := h.sp.deliveryTriggerLocked(o.Trigger)
+		if err != nil {
+			return err
+		}
+		if t == nil || t.Thread != thread {
+			return fmt.Errorf("request %s is outside this conversation", o.Trigger)
+		}
+	}
+	return h.store.putOut(o)
+}
 
 func putOut(w inboxWriter, o *OutboxItem) error {
 	b, err := json.Marshal(o)
@@ -157,14 +174,18 @@ func (st *extStore) trimOutbox(now time.Time) {
 	// Attachment cleanup uses the full time, while row deletion uses seconds.
 	for _, o := range st.outs(`at <= ? AND state != ?`, before.Unix(), outPending) {
 		if o.At.Before(before) && o.State != outPending {
-			for _, f := range o.Files {
-				if err := os.Remove(f.Path); err != nil && !os.IsNotExist(err) {
-					log.Printf("ext: drop a sent file: %v", err)
-				}
-			}
+			dropOutboxFiles(o.Files)
 		}
 	}
 	if _, err := st.db.Exec(`DELETE FROM ext_outbox WHERE at < ? AND state != ?`, before.Unix(), outPending); err != nil {
 		log.Printf("ext: trim outbox: %v", err)
+	}
+}
+
+func dropOutboxFiles(files []OutFile) {
+	for _, file := range files {
+		if err := os.Remove(file.Path); err != nil && !os.IsNotExist(err) {
+			log.Printf("ext: drop a sent file: %v", err)
+		}
 	}
 }

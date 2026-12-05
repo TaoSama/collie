@@ -66,7 +66,7 @@ func (h *extHost) queueLarkDecision(thread, trigger, decision string) error {
 	if err := h.checkLarkSend(c, o, true, card.Options...); err != nil {
 		return err
 	}
-	if err := h.store.putOut(o); err != nil {
+	if err := h.saveThreadReply(o, thread, true); err != nil {
 		return err
 	}
 	go h.trySend(r, o)
