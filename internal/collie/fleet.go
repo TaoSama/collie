@@ -348,14 +348,20 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 	}
 	if method == "agent.get" || method == "pane.get" {
 		key := map[string]string{"agent.get": "agent", "pane.get": "pane"}[method]
-		var body map[string]map[string]any
-		if json.Unmarshal(raw, &body) == nil && body[key] != nil {
-			changed := h.fixStatus(ctx, body[key])
-			if pane, _ := body[key]["pane_id"].(string); body[key]["name"] == nil && h.namedFor(pane) != "" {
-				body[key]["name"], changed = h.namedFor(pane), true
+		var body map[string]json.RawMessage
+		var item map[string]any
+		if json.Unmarshal(raw, &body) == nil && json.Unmarshal(body[key], &item) == nil && item != nil {
+			changed := h.fixStatus(ctx, item)
+			pane, _ := item["pane_id"].(string)
+			if name := h.namedFor(pane); item["name"] == nil && name != "" {
+				item["name"], changed = name, true
 			}
 			if changed {
-				raw, _ = json.Marshal(body)
+				body[key], err = json.Marshal(item)
+				if err != nil {
+					return nil, err
+				}
+				return json.Marshal(body)
 			}
 		}
 	}

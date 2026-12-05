@@ -218,7 +218,7 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 		if p.name != "" {
 			v["name"] = p.name
 		}
-		return map[string]any{key: v}, nil
+		return map[string]any{"type": key + "_info", key: v}, nil
 	case "agent.rename":
 		if p := n.panes[str("target")]; p != nil {
 			p.name = str("name")

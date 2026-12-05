@@ -46,6 +46,8 @@ type fakePane struct {
 	detection     string
 	status        string // "" is idle
 	focused       bool
+	revision      uint64
+	scrollback    uint64
 	launchPending bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
@@ -252,7 +254,10 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
 		}
-		return map[string]any{"pane": agentView(str("pane_id"), p)}, nil
+		v := agentView(str("pane_id"), p)
+		v["revision"] = p.revision
+		v["scroll"] = map[string]any{"max_offset_from_bottom": p.scrollback}
+		return map[string]any{"type": "pane_info", "pane": v}, nil
 	case "agent.get":
 		if f.agentGetError != nil {
 			return nil, f.agentGetError
@@ -261,7 +266,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}
 		}
-		return map[string]any{"agent": agentView(str("target"), p)}, nil
+		return map[string]any{"type": "agent_info", "agent": agentView(str("target"), p)}, nil
 	case "pane.read":
 		p := f.panes[str("pane_id")]
 		if p == nil {
