@@ -431,39 +431,6 @@ func (s *Server) wbCaller(r *http.Request, pane string) (who string, external bo
 	return who, external, nil
 }
 
-// paneCaller identifies the human, Router, or a managed worker and its conversation.
-func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external bool) {
-	_, d := s.identity(r)
-	machine := d != nil && d.Kind == "machine"
-	if pane == "" {
-		if machine {
-			return "", true
-		}
-		return wbHuman, false
-	}
-	if machine {
-		pane = join(pane, d.ID)
-	}
-	sp := s.sup
-	agents, answered, listed := sp.agentsListed(withCachedLists(r.Context()))
-	live := sp.byName(agents)
-	sp.mu.Lock()
-	defer sp.mu.Unlock()
-	if name := sp.workerByPaneLocked(pane); name != "" {
-		return name, sp.workerOnExternalLocked(sp.st.Workers[name], extensionWrite)
-	}
-	if live[routerName].Pane == pane {
-		return routerName, sp.routerOnExternalLocked(extensionWrite)
-	}
-	if matched, external := sp.endedWorkerOnPaneLocked(pane, extensionWrite); matched {
-		return "", external
-	}
-	if sp.routerTurn != nil && (sp.routerTurn.Pane == pane || sp.routerTurn.HandoffPane == pane) {
-		return routerName, sp.routerOnExternalLocked(extensionWrite)
-	}
-	return "", extensionWrite && (!listed || !answered[sp.routerOnLocked()]) && sp.routerOnExternalLocked(true)
-}
-
 // routerOnExternalLocked checks only events delivered to the Router's active turn.
 func (sp *Super) routerOnExternalLocked(extensionWrite bool) bool {
 	if sp.routerStartedAtLocked().IsZero() {

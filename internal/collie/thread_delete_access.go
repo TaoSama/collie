@@ -126,7 +126,10 @@ func (sp *Super) closedThreadPanes(ctx context.Context, threads map[string]bool)
 		}
 		_, err := sp.s.herdr.Pane(ctx, p.pane)
 		var he *HerdrError
-		closed[p.pane] = errors.As(err, &he) && he.Code == "pane_not_found"
+		if !errors.As(err, &he) || he.Code != "pane_not_found" {
+			return closed
+		}
+		closed[p.pane] = true
 	}
 	return closed
 }

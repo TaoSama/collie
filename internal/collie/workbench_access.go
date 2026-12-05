@@ -2,9 +2,49 @@ package collie
 
 import (
 	"log"
+	"net/http"
 	"slices"
 	"strings"
 )
+
+// paneCaller identifies the human, Router, or a managed worker and its conversation.
+func (s *Server) paneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external bool) {
+	who, external, _ = s.classifyPaneCaller(r, pane, extensionWrite)
+	return who, external
+}
+
+// classifyPaneCaller also identifies panes still recorded for ended workers.
+func (s *Server) classifyPaneCaller(r *http.Request, pane string, extensionWrite bool) (who string, external, worker bool) {
+	_, d := s.identity(r)
+	machine := d != nil && d.Kind == "machine"
+	if pane == "" {
+		if machine {
+			return "", true, false
+		}
+		return wbHuman, false, false
+	}
+	if machine {
+		pane = join(pane, d.ID)
+	}
+	sp := s.sup
+	agents, answered, listed := sp.agentsListed(withCachedLists(r.Context()))
+	live := sp.byName(agents)
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if name := sp.workerByPaneLocked(pane); name != "" {
+		return name, sp.workerOnExternalLocked(sp.st.Workers[name], extensionWrite), true
+	}
+	if live[routerName].Pane == pane {
+		return routerName, sp.routerOnExternalLocked(extensionWrite), false
+	}
+	if matched, external := sp.endedWorkerOnPaneLocked(pane, extensionWrite); matched {
+		return "", external, true
+	}
+	if sp.routerTurn != nil && (sp.routerTurn.Pane == pane || sp.routerTurn.HandoffPane == pane) {
+		return routerName, sp.routerOnExternalLocked(extensionWrite), false
+	}
+	return "", extensionWrite && (!listed || !answered[sp.routerOnLocked()]) && sp.routerOnExternalLocked(true), false
+}
 
 func (sp *Super) workerOnExternalLocked(w *Worker, extensionWrite bool) bool {
 	var anchor *Trigger

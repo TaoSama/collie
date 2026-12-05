@@ -3,6 +3,8 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -217,6 +219,7 @@ func TestDeleteThreadsIdentifiesCLIPane(t *testing.T) {
 	worker := f.add("worker", "Worker", "worker", "codex", "")
 	sp.st.Workers["worker"] = &Worker{Name: "worker", Thread: mainThread, PaneID: worker}
 	router := f.add("router", "Collie", routerName, "codex", sp.routerDir())
+	shell := f.add("shell", "Shell", "", "", "")
 
 	mux := http.NewServeMux()
 	sp.s.superRoutes(mux)
@@ -233,18 +236,35 @@ func TestDeleteThreadsIdentifiesCLIPane(t *testing.T) {
 	if err := cliThread([]string{"rm", thread}); err == nil || !strings.Contains(err.Error(), "only the Router") {
 		t.Fatalf("worker CLI result = %v", err)
 	}
-	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: "unknown:p1"}); rec.Code != http.StatusForbidden {
-		t.Fatalf("unknown pane = %d %s", rec.Code, rec.Body)
+	sp.st.Workers["worker"].Ended = true
+	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: worker}); rec.Code != http.StatusForbidden {
+		t.Fatalf("ended worker pane = %d %s", rec.Code, rec.Body)
 	}
+
 	external := sp.Ingest("system", "ext:example:public", "", "external event", "", "", "")
 	sp.routerTurn = &routerTurn{Pane: router, StartedAt: time.Now(), Triggers: []string{external.ID}}
 	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: router}); rec.Code != http.StatusForbidden {
 		t.Fatalf("external Router turn = %d %s", rec.Code, rec.Body)
 	}
 	sp.routerTurn = nil
+	t.Setenv("HERDR_PANE_ID", shell)
+	if err := cliThread([]string{"rm", thread}); err != nil {
+		t.Fatalf("unmanaged shell CLI result = %v", err)
+	}
+
+	sp.s.herdr = newHerdr("", "test", t.TempDir())
+	sp.s.herdr.local.conn.dial = func(context.Context) (net.Conn, error) { return nil, errors.New("herdr unavailable") }
+	sp.Ingest("system", thread, "", "event", "", "", "")
+	sp.routerTurn = &routerTurn{Pane: router, StartedAt: time.Now(), Triggers: []string{external.ID}}
+	// A caller on a pane absent from the unavailable list still inherits the
+	// external Router turn's restriction.
+	if rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}, Pane: shell}); rec.Code != http.StatusForbidden {
+		t.Fatalf("caller during external turn and list failure = %d %s", rec.Code, rec.Body)
+	}
+	sp.routerTurn = nil
 	t.Setenv("HERDR_PANE_ID", router)
 	if err := cliThread([]string{"rm", thread}); err != nil {
-		t.Fatalf("Router CLI result = %v", err)
+		t.Fatalf("Router CLI result without a turn or agent list = %v", err)
 	}
 }
 
