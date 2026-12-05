@@ -94,7 +94,8 @@ func TestRouterSwitchSkipsUnrelatedComputer(t *testing.T) {
 			source.panes[pane].log = "old-session.jsonl"
 			h.Remember(pane, routerName)
 			h.attach(&Machine{ID: "target", Name: "target", Online: true, conn: &herdrConn{dial: destination.dial}})
-			worker := unrelated.add("worker", "", "worker", "claude", t.TempDir())
+			workerDir := t.TempDir()
+			worker := unrelated.add("worker", "", "worker", "claude", workerDir)
 			node := &Machine{ID: "unrelated", Name: "unrelated", Online: true, conn: &herdrConn{dial: unrelated.dial}}
 			h.attach(node)
 			if _, err := h.Agents(t.Context()); err != nil {
@@ -126,8 +127,12 @@ func TestRouterSwitchSkipsUnrelatedComputer(t *testing.T) {
 				sp.routerSwitch == nil || sp.routerSwitch.pane != pane || sp.routerSwitch.session != "old-session" {
 				t.Fatalf("switch should reserve handover of the source Router: %d %s", w.Code, w.Body)
 			}
-			if got := h.listedPaneOfName("worker"); got != join(worker, node.ID) {
-				t.Errorf("cached worker pane = %q, want %q", got, join(worker, node.ID))
+			wantWorker := join(worker, node.ID)
+			if got := h.listedPaneOfName("worker"); got != wantWorker {
+				t.Errorf("cached worker pane = %q, want %q", got, wantWorker)
+			}
+			if got := h.listedPaneAt(agentLocation{"worker", node.ID, workerDir}); got != wantWorker {
+				t.Errorf("cached worker pane at location = %q, want %q", got, wantWorker)
 			}
 		})
 	}
