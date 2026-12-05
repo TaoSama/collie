@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -107,12 +108,17 @@ internal fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFl
             trySend(NetworkEvent.Lost(network))
         }
     }
+    val initial = manager.activeNetwork
+    trySend(if (initial != null) NetworkEvent.Available(initial) else NetworkEvent.InitialOffline)
     manager.registerDefaultNetworkCallback(callback)
-    trySend(NetworkEvent.InitialOffline)
+    if (initial != null && manager.activeNetwork == null) {
+        trySend(NetworkEvent.Lost(initial))
+    }
     awaitClose { manager.unregisterNetworkCallback(callback) }
 }
     .buffer(Channel.UNLIMITED)
     .runningFold(null as ActiveNetwork?, ::reduceNetworkState)
+    .drop(1)
     .distinctUntilChanged()
 
 private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {

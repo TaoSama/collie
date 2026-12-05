@@ -4,7 +4,16 @@ import android.app.Application
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -67,6 +76,7 @@ class ForegroundSyncTest {
         val app = RuntimeEnvironment.getApplication()
         val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val shadowCm = Shadows.shadowOf(cm)
+        shadowCm.clearAllNetworks()
         val net1 = ShadowNetwork.newInstance(201)
         val validatedCaps = ShadowNetworkCapabilities.newInstance().also { caps ->
             Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
@@ -96,5 +106,102 @@ class ForegroundSyncTest {
             ),
             collected,
         )
+    }
+
+    @Test
+    fun defaultNetworkStartsWithActiveNetworkWithoutNullFlash() = runBlocking {
+        val app = RuntimeEnvironment.getApplication()
+        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val shadowCm = Shadows.shadowOf(cm)
+        val initial = requireNotNull(cm.activeNetwork)
+        val validatedCaps = ShadowNetworkCapabilities.newInstance().also { caps ->
+            Shadows.shadowOf(caps).addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }
+
+        val collected = mutableListOf<ActiveNetwork?>()
+        val job = launch(Dispatchers.Unconfined) {
+            defaultNetwork(app).toList(collected)
+        }
+
+        val callback = shadowCm.networkCallbacks.single()
+        callback.onAvailable(initial)
+        callback.onCapabilitiesChanged(initial, validatedCaps)
+        callback.onLost(initial)
+
+        job.cancel()
+        job.join()
+
+        assertEquals(
+            listOf(
+                ActiveNetwork(initial, validated = false, blocked = false),
+                ActiveNetwork(initial, validated = true, blocked = false),
+                null,
+            ),
+            collected,
+        )
+    }
+
+    @Test
+    fun readSyncQueueRecoversAfterCancelBeforeStartAndTracksSuccessorJob() {
+        // Part 1: exact cancel-before-dispatch race (ccx r4 P1-1).
+        val executor = Executors.newSingleThreadExecutor()
+        val dispatcher = executor.asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        try {
+            val dispatcherBusy = CountDownLatch(1)
+            val releaseDispatcher = CountDownLatch(1)
+            val secondRunDone = CountDownLatch(1)
+            val runs = AtomicInteger(0)
+
+            executor.execute {
+                dispatcherBusy.countDown()
+                releaseDispatcher.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(dispatcherBusy.await(5, TimeUnit.SECONDS))
+
+            val queue = ReadSyncQueue(scope) {
+                runs.incrementAndGet()
+                secondRunDone.countDown()
+            }
+            // Queue a sync while the dispatcher thread is blocked, then cancel before it starts.
+            queue.request()
+            queue.cancel()
+            releaseDispatcher.countDown()
+
+            // A subsequent request must NOT be deadlocked.
+            queue.request()
+            assertTrue("subsequent requestSync must execute after cancel-before-start", secondRunDone.await(5, TimeUnit.SECONDS))
+            assertEquals(1, runs.get())
+        } finally {
+            scope.cancel()
+            executor.shutdownNow()
+        }
+
+        // Part 2: eager completion re-requesting a successor job must remain cancellable.
+        val unconfinedScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val secondCancelled = CompletableDeferred<Unit>()
+            val secondStarted = CompletableDeferred<Unit>()
+            var call = 0
+            lateinit var queue: ReadSyncQueue
+            queue = ReadSyncQueue(unconfinedScope) {
+                if (++call == 1) {
+                    queue.request()
+                } else {
+                    secondStarted.complete(Unit)
+                    try {
+                        CompletableDeferred<Unit>().await()
+                    } finally {
+                        secondCancelled.complete(Unit)
+                    }
+                }
+            }
+            queue.request()
+            assertTrue(secondStarted.isCompleted)
+            queue.cancel()
+            assertTrue("cancel must reach the successor job", secondCancelled.isCompleted)
+        } finally {
+            unconfinedScope.cancel()
+        }
     }
 }

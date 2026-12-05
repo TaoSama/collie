@@ -87,16 +87,14 @@ internal object StandardLiveNotification {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOnlyAlertOnce(true)
-            .apply {
-                if (silent) {
-                    // Framework equivalent of NotificationCompat.Builder.setSilent(true): keeps
-                    // recovery re-posts silent even if the user enabled sound on LIVE_CHANNEL,
-                    // without marking this record as a group summary.
-                    setGroup("collie-live-silent:$scope")
-                    setGroupSummary(false)
-                    setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-                }
-            }
+            // Keep a stable non-summary group across all live posts so the record's group key
+            // never oscillates between custom and system auto-grouping, while toggling alert
+            // behavior to enforce explicit silence on promotion/focus recovery re-posts.
+            .setGroup("collie-live:$scope")
+            .setGroupSummary(false)
+            .setGroupAlertBehavior(
+                if (silent) Notification.GROUP_ALERT_SUMMARY else Notification.GROUP_ALERT_ALL,
+            )
             .setWhen((notice.updatedAt ?: notice.fetchedAt).toEpochMilli())
             .setOngoing(true)
             .setColorized(false)
