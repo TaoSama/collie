@@ -233,7 +233,7 @@ collieApp.register(function* (shared) {
         const next = after[i];
         if (key(m) === key(next)) return true;
         return start + i === before.length - 1 && m.kind === "assistant" &&
-          next.text?.startsWith(m.text) && key(m) === key({ ...next, text: m.text });
+          next.text?.startsWith(m.text || "") && key(m) === key({ ...next, text: m.text });
       });
     };
     if (newCursor === oldCursor) return matchesAt(0) ? 0 : -1;

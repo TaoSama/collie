@@ -138,10 +138,25 @@ collieApp.register(function* (shared) {
       return null;
     }
     const top = Math.max(0, (0, shared.collieAnchorTop)(sc, superJumpBack, anchor));
-    return top < sc.scrollHeight - sc.clientHeight - 4 ? top : null;
+    const bottom = sc.scrollHeight - sc.clientHeight;
+    if (shared.readingHistory) return Math.min(top, Math.max(0, bottom));
+    return top < bottom - 4 ? top : null;
   }
   async function returnToSuperRead(sc, backTop, current, smooth) {
-    if (backTop === null && !await (0, shared.loadAround)(shared.superJumpBack.anchorId, current)) return;
+    if (backTop === null) {
+      const bookmark = superJumpBack;
+      const found = await (0, shared.loadAround)(bookmark.anchorId, current);
+      if (!current() || superJumpBack !== bookmark) return;
+      if (found === null || (found && !(0, shared.collieAnchorElement)(bookmark))) {
+        superJumpBack = null;
+        if (found) {
+          (0, shared.toast)("这条消息已经不在这里");
+          (0, shared.renderSuper)({ scrollBottom: true });
+        }
+        return;
+      }
+      if (!found) return;
+    }
     const target = backTop ?? superJumpBackTop(sc);
     if (!current() || target === null) return;
     (0, shared.markProgrammaticScroll)();
@@ -238,6 +253,7 @@ collieApp.register(function* (shared) {
     const seq = ++shared.readPlacement, jump = jumpSeq;
     const current = () => shared.view === "collie" && seq === shared.readPlacement && jump === jumpSeq;
     shared.activeCollieRestore = null;
+    if (saved && !saved.history) (0, shared.leaveHistory)();
     const sameWaterline = saved?.readId === read.id && saved?.firstUnread === read.first_unread;
     if (saved && !saved.atBottom && (!shared.superRead.unread || sameWaterline)) {
       if (saved.history && saved.anchorId && !(0, shared.collieAnchorElement)(saved)) {

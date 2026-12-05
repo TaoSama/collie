@@ -14,6 +14,7 @@ collieApp.register(function* (shared) {
     get loadOlder() { return loadOlder; },
     get loadAround() { return loadAround; },
     get loadNewer() { return loadNewer; },
+    get historyPagingHTML() { return historyPagingHTML; },
     get readingHistory() { return !!historyWindow; },
     get leaveHistory() { return leaveHistory; },
     get updateHistoricalEntries() { return updateHistoricalEntries; },
@@ -23,7 +24,7 @@ collieApp.register(function* (shared) {
   };
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
-  let historyWindow = null, newerBusy = false;
+  let historyWindow = null;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -114,6 +115,7 @@ collieApp.register(function* (shared) {
     }
     leaveHistory();
   }
+  // A missing target returns null. A failed or superseded request returns false.
   async function loadAround(id, current, nearest = false) {
     if (!id) return false;
     if (liveEntries().some((e) => e.id === id)) {
@@ -129,20 +131,21 @@ collieApp.register(function* (shared) {
       if (!current()) return false;
       if (!r.entries.length || (!nearest && !r.entries.some((e) => e.id === id))) {
         if (!nearest) (0, shared.toast)("这条消息已经不在这里");
-        return false;
+        return null;
       }
       olderPrefetch.cancel();
       olderFailedBefore = "";
       historyWindow = r;
       joinLive();
     }
+    (0, shared.markProgrammaticScroll)();
     (0, shared.renderSuper)({ preserve: true });
     return true;
   }
   async function loadOlder() {
     const history = historyWindow;
     const before = olderFailedBefore || olderCursor();
-    if (olderBusy || newerBusy || !before) return false;
+    if (olderBusy || history?.newerBusy || !before) return false;
     olderBusy = true;
     (0, shared.renderSuper)({ preserve: true });
     const scroller = (0, shared.$)("#super-thread").parentElement;
@@ -172,25 +175,41 @@ collieApp.register(function* (shared) {
       (0, shared.renderSuper)({ preserve: true, restore: anchor });
     }
   }
-  async function loadNewer() {
+  async function loadNewer(retry = false) {
     const history = historyWindow;
-    if (!history?.newer || olderBusy || newerBusy) return;
-    newerBusy = true;
+    if (!history?.newer || olderBusy || history.newerBusy || (history.newerFailed && !retry)) return;
+    history.newerBusy = true;
+    (0, shared.renderSuper)({ preserve: true });
+    let restore;
     try {
       const r = await (0, shared.api)(historyURL("after", history.after));
       if (history !== historyWindow) return;
       const scroller = (0, shared.$)("#super-thread").parentElement;
-      const restore = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
+      restore = { ...(0, shared.captureCollieAnchor)(scroller, true), scrollTop: scroller.scrollTop };
       history.entries = [...history.entries, ...r.entries];
       history.after = r.after || history.after;
       history.newer = r.newer;
-      joinLive();
-      (0, shared.renderSuper)({ preserve: true, restore });
+      history.newerFailed = false;
     } catch (err) {
-      if (history === historyWindow) (0, shared.toast)(err.message, "attn");
+      if (history === historyWindow) history.newerFailed = true;
     } finally {
-      newerBusy = false;
+      history.newerBusy = false;
+      if (history === historyWindow) {
+        if (restore) joinLive();
+        (0, shared.renderSuper)({ preserve: true, restore });
+      }
     }
+  }
+  // An edge can be reached without any scroll event when most rows are folded.
+  function historyPagingHTML(html) {
+    const loading = '<div class="earlier-row" role="status">加载中…</div>';
+    const button = (direction, label) => `<div class="earlier-row"><button type="button" class="btn" data-load-${direction}>${label}</button></div>`;
+    if (olderBusy) html = loading + html;
+    else if (olderFailedBefore) html = button("older", "加载历史失败，重试") + html;
+    else if (historyWindow?.more) html = button("older", "加载更早消息") + html;
+    if (historyWindow?.newerBusy) return html + loading;
+    if (historyWindow?.newer) return html + button("newer", historyWindow.newerFailed ? "加载更新消息失败，重试" : "加载更新消息");
+    return html;
   }
   // Where scroller sc puts element m in its middle.
   function centerTop(sc, m) {
@@ -224,6 +243,7 @@ collieApp.register(function* (shared) {
     const want = centerTop(sc, m);
     const dist = want - sc.scrollTop;
     const smooth = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    (0, shared.markProgrammaticScroll)();
     if (smooth && Math.abs(dist) > sc.clientHeight * 2.2) {
       sc.scrollTop = want - Math.sign(dist) * sc.clientHeight * 0.9;
     }

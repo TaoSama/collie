@@ -269,8 +269,7 @@ collieApp.register(function* (shared) {
       if (items) html += `<div class="needs">${items}</div>`;
     }
     (0, shared.renderPendingBar)();
-    if (shared.olderBusy) html = `<div class="earlier-row" role="status">加载中…</div>` + html;
-    else if (shared.olderFailedBefore) html = `<div class="earlier-row"><button type="button" class="btn" data-retry-older>加载历史失败，重试</button></div>` + html;
+    html = (0, shared.historyPagingHTML)(html);
     const busyChanged = (busy || "") !== prevBusy, crewChanged = crewHTML !== prevCrew;
     if (html !== shared.superSig || force) {
       shared.superSig = html;
@@ -343,9 +342,10 @@ collieApp.register(function* (shared) {
       (0, shared.updateSuperJump)();
       if (shared.chatSelectionActive()) return;
       const now = performance.now();
-      if (now < shared.programmaticScrollUntil || now >= userScrollUntil) return;
+      if (now < shared.programmaticScrollUntil) return;
+      if (!shared.superJumping && shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
+      if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
-      if (shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
       (0, shared.markSuperRead)();
     }, { passive: true });
     sc?.addEventListener("wheel", manualScroll, { passive: true });
@@ -456,10 +456,8 @@ collieApp.register(function* (shared) {
 
   (0, shared.$)("#super-thread").addEventListener("mousedown", (e) => { if (e.target.closest(".ask button")) e.preventDefault(); });
   (0, shared.$)("#super-thread").addEventListener("click", async (e) => {
-    if (e.target.closest("[data-retry-older]")) {
-      await (0, shared.loadOlder)();
-      return;
-    }
+    if (e.target.closest("[data-load-older]")) return (0, shared.loadOlder)();
+    if (e.target.closest("[data-load-newer]")) return (0, shared.loadNewer)(true);
     const idea = e.target.closest("[data-idea]")?.dataset.idea;
     if (idea) { (0, shared.$)("#super-input").value = idea; (0, shared.$)("#super-composer")._saveDraft(); (0, shared.grow)((0, shared.$)("#super-input")); (0, shared.$)("#super-input").focus(); }
     // Answering a stuck agent from here.

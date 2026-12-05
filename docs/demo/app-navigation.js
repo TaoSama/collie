@@ -443,6 +443,7 @@ collieApp.register(function* (shared) {
       } else if (shared.superRead.read) (0, shared.openSuperRead)(saved);
       else {
         shared.readOpenPending = true;
+        if (saved && !saved.history) (0, shared.leaveHistory)();
         if (saved && !saved.atBottom) (0, shared.renderSuper)({ force: true, restore: saved });
         else (0, shared.renderSuper)({ force: true, scrollBottom: true });
       }

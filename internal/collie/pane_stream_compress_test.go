@@ -12,7 +12,15 @@ import (
 )
 
 func TestPaneChatGzipFlushesBeforeStreamCloses(t *testing.T) {
-	const paneChat = "/api/panes/w1:p1/chat"
+	assertGzipSSEFlush(t, "/api/panes/w1:p1/chat")
+}
+
+func TestStateGzipFlushesBeforeStreamCloses(t *testing.T) {
+	assertGzipSSEFlush(t, "/api/events")
+}
+
+func assertGzipSSEFlush(t *testing.T, path string) {
+	t.Helper()
 	payload := []byte(strings.Repeat("first message ", 10000))
 	release := make(chan struct{})
 	server := httptest.NewServer(compress(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -33,7 +41,7 @@ func TestPaneChatGzipFlushesBeforeStreamCloses(t *testing.T) {
 	defer server.Close()
 	defer close(release)
 
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+paneChat, nil)
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,10 +52,10 @@ func TestPaneChatGzipFlushesBeforeStreamCloses(t *testing.T) {
 	}
 	defer response.Body.Close()
 	if response.Header.Get("Content-Encoding") != "gzip" {
-		t.Fatalf("chat response did not negotiate gzip: %s", response.Header.Get("Content-Encoding"))
+		t.Fatalf("SSE response did not negotiate gzip: %s", response.Header.Get("Content-Encoding"))
 	}
 	if got := response.Header.Get("Cache-Control"); !strings.Contains(got, "no-transform") {
-		t.Fatalf("chat response permits proxy transformation: %s", got)
+		t.Fatalf("SSE response permits proxy transformation: %s", got)
 	}
 	compressed, err := gzip.NewReader(response.Body)
 	if err != nil {

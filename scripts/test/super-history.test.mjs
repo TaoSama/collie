@@ -152,3 +152,41 @@ test("the resend response updates the cached trigger and preserves a newer SSE a
   await send;
   assert.equal(onReceiptAction.cachedRows()[0], newer);
 });
+
+test("a short history window exposes both page controls and can retry a failed forward page in place", async () => {
+  const calls = [], renders = [];
+  let release;
+  const run = vm.runInNewContext(app.slice(start, end) + `
+    let sup = { entries: [{ id: "e100" }], earlier: true };
+    ({ loadAround, loadOlder, loadNewer, chatEntries, historyPagingHTML });
+  `, {
+    pendingSays: [], collieChatUnread: { atOrAfter: (a, b) => Number(a.slice(1)) >= Number(b.slice(1)) },
+    $: () => ({ parentElement: { scrollHeight: 200, clientHeight: 600, scrollTop: 0 } }),
+    renderSuper: (options) => renders.push(options), captureCollieAnchor: () => ({ anchorId: "e20" }), markProgrammaticScroll() {},
+    api(path) {
+      calls.push(path);
+      if (path.includes("around=")) return { entries: [{ id: "e20" }], before: "e10", after: "e30", more: true, newer: true };
+      if (path.includes("before=")) return { entries: [{ id: "e9" }], before: "e9", more: false };
+      return new Promise((resolve, reject) => { release = { resolve, reject }; });
+    },
+  });
+  const html = () => run.historyPagingHTML("one message");
+  await run.loadAround("e20", () => true);
+  assert.match(html(), /data-load-older.*one message.*data-load-newer/);
+  await run.loadOlder();
+  assert.doesNotMatch(html(), /data-load-older/);
+  const pending = run.loadNewer();
+  assert.match(html(), /role="status"/);
+  release.reject(new Error("503"));
+  await pending;
+  assert.match(html(), /加载更新消息失败，重试/);
+  await run.loadNewer();
+  assert.equal(calls.length, 3);
+  const retry = run.loadNewer(true);
+  release.resolve({ entries: [{ id: "e31" }, { id: "e100" }], after: "e100", newer: false });
+  await retry;
+  assert.deepEqual(calls.map((url) => url.split("?")[1]), ["around=e20", "before=e10", "after=e30", "after=e30"]);
+  assert.deepEqual(Array.from(run.chatEntries(), (e) => e.id), ["e9", "e20", "e31", "e100"]);
+  assert.doesNotMatch(html(), /data-load-newer/);
+  assert.equal(renders.at(-1).restore.anchorId, "e20");
+});
