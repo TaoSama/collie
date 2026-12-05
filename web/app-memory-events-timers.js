@@ -45,10 +45,10 @@ collieApp.register(function* (shared) {
   // Resolve mentions once per draw, shared by the chat and its reply run.
   function chatWorkerLinks() {
     const byName = new Map(), history = new Map(), resolved = new WeakMap();
-    const add = (w, start, end, href) => {
+    const add = (w, start, end, href, live = false) => {
       const rows = byName.get(w.name) || [];
       const html = href && workerLinkHTML(w, { cls: "chat-ref", name: w.name, href });
-      rows.push({ start, end, href, html });
+      rows.push({ start, end, href, html, live });
       byName.set(w.name, rows);
     };
     for (const h of shared.hist) {
@@ -60,11 +60,12 @@ collieApp.register(function* (shared) {
     }
     for (const w of shared.sup.workers) {
       const pane = (0, shared.liveWorkerPane)(w)?.pane_id;
-      const past = !pane && w.session && (history.get(w.name) || []).filter((h) =>
-        h.session === w.session && Date.parse(h.ended) >= Date.parse(w.created_at) &&
-        (!h.worker_created_at || Date.parse(h.worker_created_at) === Date.parse(w.created_at)));
+      const start = Date.parse(w.created_at);
+      const past = !pane && (history.get(w.name) || []).filter((h) =>
+        Date.parse(h.ended) >= start && (!w.session || h.session === w.session) &&
+        (h.worker_created_at ? Date.parse(h.worker_created_at) === start : !!w.session));
       const href = pane ? `#/p/${encodeURIComponent(pane)}` : past?.length === 1 ? `#/h/${encodeURIComponent(past[0].id)}` : "";
-      add(w, Date.parse(w.created_at), Infinity, href);
+      add(w, start, Infinity, href, !!pane);
     }
     return (entry) => {
       if (resolved.has(entry)) return resolved.get(entry);
@@ -73,9 +74,15 @@ collieApp.register(function* (shared) {
         let best = null, ambiguous = false;
         for (const row of byName.get(name) || []) {
           if (!(row.start <= at && at <= row.end)) continue;
-          if (!best || row.start > best.start) { best = row; ambiguous = false; }
-          else if (row.start === best.start && row.href !== best.href) ambiguous = true;
-          else if (row.start === best.start) best = row;
+          if (!best || row.start > best.start) {
+            best = row; ambiguous = false;
+          } else if (row.start === best.start && row.href) {
+            if (!best.href || (row.live && !best.live)) {
+              best = row; ambiguous = false;
+            } else if (row.live === best.live && row.href !== best.href) {
+              ambiguous = true;
+            }
+          }
         }
         if (!ambiguous && best?.html) links.push([name, best.html]);
       }

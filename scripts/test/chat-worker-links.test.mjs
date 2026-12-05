@@ -55,3 +55,13 @@ test("legacy and ambiguous historical mentions stay plain without a matching ins
   assert.match(fixture([{ ...worker, created_at: at(9), ended: true, session: past.session }], [legacy]).render(entry(10)), /href="#\/h\/old-history"/);
   assert.doesNotMatch(fixture([{ ...worker, ended: true, session: past.session }], [legacy]).render(entry(15)), /chat-ref/);
 });
+
+test("a Worker awaiting its session ID uses the recorded start, and a resumed pane wins over stale history", () => {
+  const waiting = { ...worker, created_at: past.worker_created_at, session: "", pane_id: "" };
+  assert.match(fixture([waiting], [past]).render(entry(13)), /href="#\/h\/old-history"/);
+  assert.doesNotMatch(fixture([waiting], [{ ...past, worker_created_at: undefined }]).render(entry(10)), /chat-ref/);
+  const resumed = { ...waiting, pane_id: worker.pane_id, session: worker.session };
+  const shown = fixture([resumed], [past]).render(entry(10));
+  assert.match(shown, /href="#\/p\/new-pane"/);
+  assert.doesNotMatch(shown, /href="#\/h\/old-history"/);
+});

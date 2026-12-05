@@ -155,6 +155,28 @@ func (s *Server) forgetSession(kind, machine, session string) {
 	}
 }
 
+func (s *Server) endedAgent(a AgentView, kind string, previous *Ended) Ended {
+	owned := false
+	var workerCreatedAt time.Time
+	reason := ""
+	if s.sup != nil {
+		s.sup.mu.Lock()
+		w := s.sup.st.Workers[a.Name]
+		owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
+		if owned {
+			workerCreatedAt = w.CreatedAt
+			if w.RuntimeError {
+				reason = "runtime_error"
+			}
+		}
+		s.sup.mu.Unlock()
+	}
+	if workerCreatedAt.IsZero() && previous != nil && previous.Name == a.Name {
+		workerCreatedAt = previous.WorkerCreatedAt
+	}
+	return Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}
+}
+
 // watchEndings polls the fleet and records agents that went away.
 func (s *Server) watchEndings(ctx context.Context) {
 	type seen struct {
@@ -194,28 +216,13 @@ func (s *Server) watchEndings(ctx context.Context) {
 			if kind == "antigravity" {
 				kind = "agy"
 			}
+			var previous *Ended
 			if p := prev[a.PaneID]; p == nil || p.Session != a.Session {
 				s.recordSessionRunning(kind, a.Machine, a.Session)
+			} else {
+				previous = &p.Ended
 			}
-			owned := false
-			var workerCreatedAt time.Time
-			reason := ""
-			if s.sup != nil {
-				s.sup.mu.Lock()
-				w := s.sup.st.Workers[a.Name]
-				owned = w != nil && w.PaneID == a.PaneID && w.Machine == a.Machine && (w.Session == "" || w.Session == a.Session)
-				if owned {
-					workerCreatedAt = w.CreatedAt
-					if w.RuntimeError {
-						reason = "runtime_error"
-					}
-				}
-				s.sup.mu.Unlock()
-			}
-			if p := prev[a.PaneID]; workerCreatedAt.IsZero() && p != nil && p.Session == a.Session && p.Name == a.Name {
-				workerCreatedAt = p.WorkerCreatedAt
-			}
-			prev[a.PaneID] = &seen{Ended: Ended{Kind: kind, Machine: a.Machine, Cwd: a.Cwd, Title: a.Topic, Name: a.Name, IsRouter: &a.IsRouter, Session: a.Session, HumanAt: a.HumanAt, WorkerCreatedAt: workerCreatedAt, WorkerOwned: owned, StopReason: reason}}
+			prev[a.PaneID] = &seen{Ended: s.endedAgent(a, kind, previous)}
 			s.forgetSession(kind, a.Machine, a.Session)
 		}
 		for id, p := range prev {

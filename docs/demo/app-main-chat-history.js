@@ -95,8 +95,8 @@ collieApp.register(function* (shared) {
   // The run open beside the chat: its first message, and the one it was
   // opened at, which finds the run again when an earlier first message loads.
   let runOpen = null;
-  // The messages, pins and quick replies the chat was last drawn from.
-  let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "" };
+  // The messages, pins, quick replies and worker links from the last draw.
+  let drawn = { allEntries: [], pinIds: new Set(), replyOpts: () => "", workerLinks: () => [] };
   // Items dismissed locally via × before the hub's next stream frame lands.
   const dismissedLocal = new Set();
   const ICON_X = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l10 10M17 7L7 17"/></svg>`;
