@@ -11,6 +11,8 @@ data class Dashboard(
     val pending: List<PendingDecision> = emptyList(),
     val blocked: List<BlockedPane> = emptyList(),
     val tasks: List<TaskItem> = emptyList(),
+    // Root task files (tasks/<name>.md) counted by the same path predicate as the web task panel.
+    val openTaskCount: Int = 0,
     val leaders: List<LeaderItem> = emptyList(),
     val inbox: List<InboxItem> = emptyList(),
     val completed: List<CompletedItem> = emptyList(),
@@ -79,7 +81,9 @@ internal val Dashboard.attentionItems: List<AttentionItem>
 internal val Dashboard.attentionCount: Int get() = pending.size + blocked.size
 internal val Dashboard.activeLeaders: List<LeaderItem> get() = leaders.filter { it.parent.isBlank() && it.active }
 internal val Dashboard.activeTasks: List<TaskItem> get() = tasks.filter { it.status == "work" }
-internal val Dashboard.unreadCount: Int get() = inbox.count { it.unread > 0 && !it.muted }
+// Home inbox cell aligns with the web workbench badge: unread non-muted IM conversations only;
+// synthetic GitHub market items are excluded (see InboxCounts).
+internal val Dashboard.unreadCount: Int get() = inbox.inboxCounts().unreadConversations
 internal val Dashboard.onlineComputerCount: Int get() = nodes.count { it.online }
 internal val Dashboard.enabledTimerCount: Int get() = timers.count { it.enabled }
 

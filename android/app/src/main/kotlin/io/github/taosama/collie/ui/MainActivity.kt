@@ -137,7 +137,10 @@ class MainActivity : ComponentActivity() {
                                         runtime::requestSync,
                                         openRoute,
                                         onSettings = { settingsOpen = true },
-                                        showDiagnostics = readiness?.hasIssues(notificationSettings.remindersEnabled) == true,
+                                        showDiagnostics = readiness?.hasIssues(
+                                            notificationSettings.remindersEnabled,
+                                            notificationSettings.keepAliveEnabled,
+                                        ) == true,
                                         onDiagnostics = {
                                             diagnosticsOpen = true
                                             settingsOpen = true

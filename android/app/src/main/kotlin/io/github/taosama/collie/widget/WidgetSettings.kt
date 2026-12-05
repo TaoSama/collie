@@ -60,6 +60,7 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.activeLeaders
 import io.github.taosama.collie.data.enabledTimerCount
+import io.github.taosama.collie.data.inboxCounts
 import io.github.taosama.collie.data.onlineComputerCount
 
 private val previewSizes = listOf(
@@ -265,7 +266,7 @@ private fun Dashboard.settingsSummary(module: WidgetModule): String = when (modu
         stringResource(R.string.mailbox_settings_workflows_summary, activeLeaders.size, topLevel)
     }
     WidgetModule.INBOX -> inboxFetchedAt?.let {
-        stringResource(R.string.mailbox_settings_inbox_summary, inbox.count { it.unread > 0 || it.atMe })
+        stringResource(R.string.mailbox_settings_inbox_summary, inbox.inboxCounts().attentionItems)
     }
     WidgetModule.COMPLETED -> completedFetchedAt?.let { stringResource(R.string.mailbox_settings_completed_summary, completed.size) }
     WidgetModule.NODES -> stateFetchedAt?.takeIf { nodes.isNotEmpty() || stateAvailable }

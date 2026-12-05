@@ -9,17 +9,13 @@ import io.github.taosama.collie.data.LeaderProgress
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
 import io.github.taosama.collie.data.WorkflowRun
-import java.io.File
 import java.time.Duration
 import java.time.Instant
-import java.util.Locale
-import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import org.w3c.dom.Element
 
 class LiveNoticePolicyTest {
     private val now = Instant.parse("2026-12-03T09:06:00Z")
@@ -201,9 +197,9 @@ class LiveNoticePolicyTest {
     }
 
     @Test
-    fun `private card uses task title and summary while lock screen copy stays generic`() {
+    fun `private card uses the crisp summary headline while lock screen copy stays generic`() {
         val pending = PendingDecision(
-            "e89", task = "worker", taskTitle = "页面构建", summary = "核对结果",
+            "e89", task = "worker", taskTitle = "页面构建", summary = "话题三选一，推荐 B",
         )
         val terminal = BlockedPane("root-pane", title = "Private terminal", summary = "Conversation body")
         val task = TaskItem("tasks/secret.md", title = "Private work", summary = "Internal instruction", status = "work")
@@ -213,8 +209,8 @@ class LiveNoticePolicyTest {
             fresh.copy(tasks = listOf(task)),
         ).map { requireNotNull(noticePlan(it, settings, now).primary) }
         val private = subjects.first().visibleCopy(false)
-        assertEquals(NoticeText.Literal("页面构建"), private.title)
-        assertEquals(NoticeText.Literal("核对结果"), private.body)
+        assertEquals(NoticeText.Literal("话题三选一"), private.title)
+        assertEquals(NoticeText.Literal("话题三选一，推荐 B"), private.body)
         val public = subjects.map { it.publicCopy(false) }
         assertEquals(
             listOf(
@@ -243,33 +239,6 @@ class LiveNoticePolicyTest {
         assertTrue(liveOnly.reminders.isEmpty())
     }
 
-    @Test
-    fun `short critical text is meaningful at single and multiple counts and fits seven characters`() {
-        val one = Notice("key", NoticeKind.Decision, "#/collie", now, now, "", "")
-        val session = one.copy(kind = NoticeKind.Session)
-        val running = one.copy(kind = NoticeKind.Running)
-        val measured = one.copy(kind = NoticeKind.Workflow, progress = measuredProgress(workflow("flow", 3, 5)))
-        val cases = listOf(
-            one.shortCriticalText(false) to "1待确认",
-            session.shortCriticalText(false) to "会话确认",
-            session.copy(count = 2).shortCriticalText(false) to "2待确认",
-            one.copy(count = 120).shortCriticalText(false) to "99+待确认",
-            running.shortCriticalText(false) to "运行中",
-            running.copy(count = 2).shortCriticalText(false) to "运行·2",
-            running.copy(count = 120).shortCriticalText(false) to "运行·99+",
-            one.copy(kind = NoticeKind.LongTask).shortCriticalText(false) to "运行中",
-            measured.shortCriticalText(false) to "3/5",
-            measured.copy(progress = measuredProgress(workflow("wide", 3000, 5000))).shortCriticalText(false) to "60%",
-            one.shortCriticalText(true) to "待同步",
-        )
-        for ((resource, expected) in cases) {
-            val actual = format(resource)
-            assertEquals(expected, actual)
-            assertFalse(actual.isBlank())
-            assertTrue(actual.length <= 7)
-        }
-    }
-
     private fun workflow(id: String, completed: Int, total: Int, updatedAt: Instant = now) = LeaderItem(
         id, state = "running", updatedAt = updatedAt,
         progress = LeaderProgress(
@@ -277,20 +246,4 @@ class LiveNoticePolicyTest {
             runs = listOf(WorkflowRun(id, started = completed, completed = completed, total = total)),
         ),
     )
-
-    private val strings by lazy {
-        val file = File("src/main/res/values/strings_notification.xml")
-        val xml = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
-        xml.getElementsByTagName("string").let { strings ->
-            (0 until strings.length).associate { index ->
-                val entry = strings.item(index) as Element
-                entry.getAttribute("name") to entry.textContent
-            }
-        }
-    }
-
-    private fun format(text: NoticeText.Resource): String {
-        val name = R.string::class.java.fields.single { it.getInt(null) == text.id }.name
-        return String.format(Locale.ROOT, strings.getValue(name), *text.args.toTypedArray())
-    }
 }

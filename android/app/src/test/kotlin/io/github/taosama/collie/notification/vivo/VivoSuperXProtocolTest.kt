@@ -67,9 +67,34 @@ class VivoSuperXProtocolTest {
         assertEquals("Collie", spec.left)
         assertEquals("1待确认", spec.right)
         assertEquals("批准接入？", spec.highlight)
-        assertEquals("Collie Hub 请求岛通道", spec.normal)
+        // The summary is forced onto its own line in template 9's inline highlight+normal flow.
+        assertEquals("\nCollie Hub 请求岛通道", spec.normal)
         assertEquals("1待确认", spec.sub)
         assertEquals("待你查看", spec.assist)
+    }
+
+    @Test
+    fun cardSpecBreaksSummaryOntoItsOwnLineAndCapsLongBody() {
+        val longBody = "标题链路已核：上游 Router 在 reply 阶段返回了超长的说明文本，" +
+            "需要在原子岛展开卡中独立成行展示而不是挤在大标题右侧造成折行灾难。"
+        val spec = buildSuperXCardSpec(
+            title = "话题+类 OKR 目标",
+            body = longBody,
+            brand = "Collie",
+            status = "2进行中",
+            hint = "待你查看",
+            buttons = emptyList(),
+        )
+
+        assertTrue(spec.normal.startsWith("\n"))
+        // Only the leading forced break is present; the capped summary itself stays one line.
+        assertFalse(spec.normal.drop(1).contains('\n'))
+        assertEquals(MAX_SUPERX_BODY_CHARS + 1, spec.normal.length)
+        assertTrue(spec.normal.endsWith("…"))
+        // The uncapped copy remains available via content for the base bundle.
+        assertEquals(longBody, spec.content)
+        assertEquals("2进行中", spec.sub)
+        assertEquals("2进行中", spec.right)
     }
 
     @Test

@@ -37,7 +37,9 @@ import io.github.taosama.collie.data.LeaderItem
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
 import io.github.taosama.collie.notification.ProgressUnit
+import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.notification.measuredProgress
+import io.github.taosama.collie.notification.shortChoiceLabel
 import io.github.taosama.collie.sync.DecisionPhase
 import io.github.taosama.collie.sync.nativeChoices
 import java.time.Instant
@@ -53,7 +55,8 @@ internal fun DecisionRow(
     onChoose: (String) -> Unit,
 ) {
     val route = Routes.decision(item.id)
-    val title = item.displayTitle.ifBlank { stringResource(R.string.home_decision_source) }
+    val title = decisionHeadline(item.summary, item.taskTitle, item.task)
+        .ifBlank { stringResource(R.string.home_decision_source) }
     val summary = item.summary.ifBlank { stringResource(R.string.companion_attention_fallback) }
     val options = item.nativeChoices
     val phaseLabel = when (phase) {
@@ -94,7 +97,11 @@ internal fun DecisionRow(
                     )
                 } else {
                     options.forEachIndexed { index, option ->
-                        CompanionButton(option, { onChoose(option) }, primary = index == 0)
+                        CompanionButton(
+                            shortChoiceLabel(option) ?: option,
+                            { onChoose(option) },
+                            primary = index == 0,
+                        )
                     }
                 }
             }

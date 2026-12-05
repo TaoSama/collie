@@ -63,6 +63,7 @@ data class SnapshotParts(
                 (lastGoodState ?: paneState)?.optJSONObject("observed_dialogs"),
             ),
             tasks = tasks,
+            openTaskCount = memory.objects("files").count { isTaskPath(it.string("name")) },
             leaders = leaders,
             inbox = inboxItems(inbox),
             completed = completedItems(completed, now, zone),
@@ -110,7 +111,8 @@ private fun blockedPanes(
     dialogActivity: JSONObject?,
     observedDialogs: JSONObject?,
 ): List<BlockedPane> = panes.filter {
-    it.string("status") == "blocked" && !it.optBoolean("archived") && !it.optBoolean("quiet_ask")
+    // Mirrors web panePrompts(): blocked agents that are not quiet asks; archived panes still count.
+    it.string("status") == "blocked" && !it.optBoolean("quiet_ask")
 }.map { pane ->
     val id = pane.string("pane_id")
     val dialog = dialogActivity?.optJSONObject(id)?.takeUnless { it.optBoolean("done") }

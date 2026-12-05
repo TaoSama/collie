@@ -5,7 +5,7 @@ import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
 import android.provider.Settings
-import io.github.taosama.collie.notification.LIVE_CHANNEL
+import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,7 +23,7 @@ class PhoneSettingsTest {
     fun channelsOpenTheCorrectSystemSettingsScreen() {
         val context = SettingsContext()
         val channels = mapOf(
-            PhoneSettingsPage.LIVE_CHANNEL to LIVE_CHANNEL,
+            PhoneSettingsPage.KEEPALIVE_CHANNEL to KEEPALIVE_CHANNEL,
             PhoneSettingsPage.REMINDER_CHANNEL to REMINDER_CHANNEL,
         )
         channels.forEach { (page, channel) ->

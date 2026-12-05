@@ -1,6 +1,5 @@
 package io.github.taosama.collie.notification
 
-import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -14,7 +13,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.github.taosama.collie.CollieApplication
-import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
@@ -37,23 +35,12 @@ private const val CHOICE = "choice"
 private const val TAG = "CollieNotificationAction"
 private val scopeHash = Regex("[a-f0-9]{64}")
 
-internal fun addDecisionNotificationActions(
-    context: Context,
-    builder: Notification.Builder,
-    scope: String,
-    decision: PendingDecision,
-) {
-    decision.notificationActions().forEach { action ->
-        builder.addAction(decisionAction(context, scope, action))
-    }
-}
-
 /**
  * The decision actions a notification should offer for [this] pending decision.
  * A check-only decision yields one acknowledge action; a choice decision yields one action per
  * native option (1..3 validated by [nativeChoices]). A malformed decision id yields no actions
- * so no dead deep link is ever attached. The ordinary notification builder and the vivo
- * SuperX mirror both derive their buttons from this single policy.
+ * so no dead deep link is ever attached. The custom RemoteViews card and the vivo SuperX mirror
+ * both derive their buttons from this single policy.
  */
 internal fun PendingDecision.notificationActions(): List<DecisionAction> = when {
     Routes.decision(id) == null -> emptyList()
@@ -61,21 +48,23 @@ internal fun PendingDecision.notificationActions(): List<DecisionAction> = when 
     else -> nativeChoices.map { choice -> DecisionAction(id, choice) }
 }
 
-private fun decisionAction(context: Context, scope: String, action: DecisionAction): Notification.Action {
+/**
+ * PendingIntent that delivers one decision action to the translucent decision activity. The full
+ * option text travels in the CHOICE extra so submission and the confirmation dialog keep the
+ * verbatim web option; notification and RemoteViews button labels are shaped separately by
+ * [shortChoiceLabel].
+ */
+internal fun decisionActionPendingIntent(
+    context: Context,
+    scope: String,
+    action: DecisionAction,
+): PendingIntent {
     val data = Uri.Builder().scheme(SCHEME).authority(AUTHORITY)
         .appendPath(scope).appendPath(action.id).appendPath(action.actionKey()).build()
     val intent = Intent(context, DecisionNotificationActivity::class.java).setAction(ACTION).setData(data)
         .putExtra(CHOICE, action.choice)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    val pending = PendingIntent.getActivity(
-        context, 0, intent, PendingIntent.FLAG_IMMUTABLE,
-    )
-    return Notification.Action.Builder(null, action.choice ?: context.getString(R.string.decision_acknowledged), pending)
-        .setAuthenticationRequired(true)
-        .apply {
-            if (action.choice == null) setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ)
-        }
-        .build()
+    return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
 }
 
 internal data class ScopedNotificationDecision(val scope: String, val action: DecisionAction) {

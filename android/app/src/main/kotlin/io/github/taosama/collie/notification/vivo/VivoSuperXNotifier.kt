@@ -13,22 +13,24 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.readRomProperties
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.actionKey
+import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationActions
-import io.github.taosama.collie.notification.shortCriticalText
+import io.github.taosama.collie.notification.shortChoiceLabel
 import io.github.taosama.collie.notification.visibleCopy
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.ui.Routes
 import java.lang.reflect.InvocationTargetException
 
 /**
- * Mirrors the primary live Collie [Notice] onto a vivo SuperX island card.
+ * Mirrors the primary Collie attention [Notice] onto a vivo SuperX island card.
  *
  * This is a thin vendor adapter over the existing notification content and decision actions:
  * it never fetches data or talks to the Hub itself. [publishLive] is invoked from
- * `LiveNotifications`' render loop; when SuperX is unavailable (non-whitelisted applicationId,
- * pre-OriginOS-6 ROM, or scene registration rejected) it returns false and the caller posts the
- * ordinary notification instead. Card updates and withdrawal are driven by the same render diff
- * that owns the standard notifications.
+ * `LiveNotifications`' render loop with the compact status capsule selected from the four web
+ * aligned counters. When SuperX is unavailable (non-whitelisted applicationId, pre-OriginOS-6 ROM,
+ * or scene registration rejected) it returns false and the render loop skips the island surface;
+ * the per-decision reminder cards and the four-counter keep-alive bar are published independently.
+ * Card updates and withdrawal are driven by the same render diff that owns those notifications.
  *
  * The capability probe, the hidden scene-registration call and the binder post are constructor
  * seams with production defaults; unit tests inject recording fakes because the vivo framework
@@ -75,10 +77,14 @@ internal class VivoSuperXNotifier(
     /**
      * Build and post the SuperX mirror for [notice] bound to [scope].
      *
-     * @return true if the SuperX path handled the publication; false when the caller must fall
-     * back to the standard notification.
+     * [capsule] is the compact island status text (e.g. `2待确认`) produced from the same four
+     * counters the home screen and the keep-alive bar use; it fills both the capsule and the
+     * focus card's right status. Decision button labels are shortened for the island slots while
+     * the full option text stays in the delivered PendingIntent extra.
+     *
+     * @return true if the island card was posted; false when the island cannot be hosted.
      */
-    fun publishLive(tag: String, notice: Notice, scope: String): Boolean {
+    fun publishLive(tag: String, notice: Notice, scope: String, capsule: String): Boolean {
         if (!supported) return false
         if (!sceneRegistrar(manager, app.packageName)) {
             endCard()
@@ -88,13 +94,18 @@ internal class VivoSuperXNotifier(
         }
         return try {
             val actions = notice.pending?.notificationActions().orEmpty()
-            val buttonLabels = actions.map { it.choice ?: app.getString(R.string.decision_acknowledged) }
+            val buttonLabels = actions.map {
+                shortChoiceLabel(it.choice) ?: app.getString(R.string.decision_acknowledged)
+            }
             val copy = notice.visibleCopy(stale = false)
             val spec = buildSuperXCardSpec(
                 title = copy.title.resolve(app),
-                body = copy.body.resolve(app),
+                // Same second-line contract as the Xiaomi standard carrier: the task subtitle
+                // first, truncated to the SuperX body budget; the count capsule stays in the
+                // right/capsule fields and is not repeated in the body.
+                body = notice.islandSubtitle().resolve(app),
                 brand = app.getString(R.string.notification_brand),
-                status = notice.shortCriticalText(stale = false).resolve(app),
+                status = capsule,
                 hint = app.getString(R.string.notification_look),
                 buttons = buttonLabels,
             )
@@ -444,7 +455,7 @@ internal fun defaultSuperXSupportProbe(app: Context): Boolean {
  * Reflectively register [packageName] for every SuperX scene through the hidden
  * `setSuperXInfosSceneList` API. The hidden entry authorizes by applicationId and only accepts
  * whitelisted ids; a rejected invocation means the SuperX entry will strip the card, so the
- * caller falls back to the standard notification.
+ * render loop skips the island surface for this render.
  */
 internal fun registerSuperXScenes(manager: NotificationManager, packageName: String): Boolean = try {
     val method = NotificationManager::class.java.getDeclaredMethod(

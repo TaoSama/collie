@@ -209,6 +209,23 @@ test("pinning old messages keeps the order in All, Unread, and Pinned", () => {
   assert.deepEqual(list("pinned"), ["recent", "old"]);
 });
 
+test("unread badge excludes muted chats while the unread filter still lists them", () => {
+  const data = { convs: [
+    { id: "larkx:1", ext: "larkx", kind: "dm", unread: 3 },
+    { id: "larkx:2", ext: "larkx", kind: "group", unread: 7, muted: true },
+    { id: "larkx:3", ext: "larkx", kind: "dm", unread: 0 },
+  ] };
+  // The channel badge counts active (non-muted) unread conversations — the same口径 as the
+  // workbench shell badge and the Android home inbox cell (InboxCounts.unreadConversations).
+  const html = ext.inboxHTML(data, "", null, "larkx", "unread");
+  assert.match(html, /data-inbox-channel="larkx"[\s\S]*?inbox-ch-n[^"]*">1</);
+  // The 未读 filter is a complete unread view: the muted conversation stays listed and its
+  // chip count includes it (shared predicate with the workbench filters, locked in
+  // workbench-messages.test.mjs).
+  assert.deepEqual(Array.from(ext.inboxShown(data, "larkx", "unread"), (c) => c.id), ["larkx:1", "larkx:2"]);
+  assert.match(html, /data-inbox-sub="unread"[^>]*>[\s\S]*?inbox-nav-n[^"]*">2</);
+});
+
 test("redrawing rows during search refreshes the pin and unread counts", () => {
   const app = readAppSource();
   const start = app.indexOf("  function drawInboxSearchRows(");

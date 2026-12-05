@@ -4,10 +4,11 @@ import android.content.Context
 import androidx.annotation.StringRes
 import io.github.taosama.collie.R
 
-private const val MAX_SHORT_CRITICAL_LENGTH = 7
-private const val MAX_STATUS_COUNT = 99
 private const val MAX_TITLE_LENGTH = 42
 private const val MAX_SUMMARY_LENGTH = 120
+// The expanded island carrier shows the subtitle on one second line; keep it to a compact
+// single-ish line so the system template never grows a multi-line description block.
+private const val MAX_SUBTITLE_LENGTH = 48
 
 internal sealed interface NoticeText {
     fun resolve(context: Context): String
@@ -24,31 +25,6 @@ internal sealed interface NoticeText {
 internal data class NoticeCopy(val title: NoticeText, val body: NoticeText)
 
 private fun text(@StringRes id: Int, vararg args: Any) = NoticeText.Resource(id, args.toList())
-
-internal fun Notice.shortCriticalText(stale: Boolean): NoticeText.Resource {
-    if (stale) return text(R.string.notification_short_stale)
-    return when (kind) {
-        NoticeKind.Decision, NoticeKind.Session -> when {
-            count == 1 && kind == NoticeKind.Session -> text(R.string.notification_short_session)
-            count > MAX_STATUS_COUNT -> text(R.string.notification_short_many_attention)
-            else -> text(R.string.notification_short_attention, count)
-        }
-        NoticeKind.Workflow -> requireNotNull(progress).let {
-            val digits = it.completed.toString().length + it.total.toString().length
-            if (digits + 1 <= MAX_SHORT_CRITICAL_LENGTH) {
-                text(R.string.notification_short_fraction, it.completed, it.total)
-            } else {
-                text(R.string.notification_short_percent, it.percent)
-            }
-        }
-        NoticeKind.LongTask -> text(R.string.notification_short_running)
-        NoticeKind.Running -> when {
-            count == 1 -> text(R.string.notification_short_running)
-            count > MAX_STATUS_COUNT -> text(R.string.notification_short_many_running)
-            else -> text(R.string.notification_short_running_count, count)
-        }
-    }
-}
 
 internal fun Notice.publicCopy(stale: Boolean) = NoticeCopy(
     title = text(R.string.notification_brand),
@@ -67,7 +43,7 @@ internal fun Notice.visibleCopy(stale: Boolean): NoticeCopy {
     )
     val fallbackTitle = when (kind) {
         NoticeKind.Decision -> R.string.notification_brand
-        NoticeKind.Session -> R.string.notification_short_session
+        NoticeKind.Session -> R.string.home_session_source
         NoticeKind.Workflow -> R.string.notification_workflow
         NoticeKind.LongTask, NoticeKind.Running -> R.string.notification_running
     }
@@ -98,4 +74,26 @@ private fun String.oneLine(limit: Int, @StringRes fallback: Int): NoticeText {
     if (line.isEmpty()) return text(fallback)
     if (line.codePointCount(0, line.length) <= limit) return NoticeText.Literal(line)
     return NoticeText.Literal(line.substring(0, line.offsetByCodePoints(0, limit - 1)) + "…")
+}
+
+/**
+ * Second line of the expanded island carrier for a running task: the task's own subtitle
+ * ([Notice.summary]) collapsed to one line and hard-truncated. The global four-counter capsule
+ * stays on the collapsed island pill (`shortCriticalText`) and the lock-screen public version;
+ * the expanded card must lead with the task subtitle instead of repeating "N 进行中".
+ *
+ * Notices without a usable summary fall back to the shared visible body (the measured progress
+ * description for workflow cards, or the generic running/attention copy).
+ */
+internal fun Notice.islandSubtitle(): NoticeText {
+    val subtitle = compactSingleLine(summary, MAX_SUBTITLE_LENGTH)
+    if (subtitle.isNotEmpty()) return NoticeText.Literal(subtitle)
+    return visibleCopy(stale = false).body
+}
+
+/** Collapse whitespace runs to single spaces, trim, and truncate to at most [limit] code points. */
+private fun compactSingleLine(value: String, limit: Int): String {
+    val line = value.replace(inlineWhitespace, " ").trim()
+    if (line.codePointCount(0, line.length) <= limit) return line
+    return line.substring(0, line.offsetByCodePoints(0, limit - 1)) + "…"
 }

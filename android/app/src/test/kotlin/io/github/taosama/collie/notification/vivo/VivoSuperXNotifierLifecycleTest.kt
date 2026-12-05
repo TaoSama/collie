@@ -60,8 +60,14 @@ class VivoSuperXNotifierLifecycleTest {
         val posts = mutableListOf<Notification>()
         val notifier = recordingNotifier(posts)
 
-        // Two pending decisions at the render layer: the primary Notice carries count = needs.size.
-        assertTrue(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        // Two pending decisions at the render layer: the primary Notice carries count = needs.size,
+        // and the capsule is the same compact count copy the keep-alive bar derives.
+        assertTrue(
+            notifier.publishLive(
+                tag, decisionNotice(count = 2), scope,
+                context.getString(R.string.ka_capsule_pending, 2),
+            ),
+        )
         assertEquals(1, posts.size)
         assertCardExtras(
             posts[0].extras,
@@ -73,7 +79,12 @@ class VivoSuperXNotifierLifecycleTest {
 
         // One decision settled in the app / on another device: the same stable tag re-renders as
         // UPDATE with the refreshed count copy and a strictly growing changedRecord.
-        assertTrue(notifier.publishLive(tag, decisionNotice(count = 1), scope))
+        assertTrue(
+            notifier.publishLive(
+                tag, decisionNotice(count = 1), scope,
+                context.getString(R.string.ka_capsule_pending, 1),
+            ),
+        )
         assertEquals(2, posts.size)
         assertCardExtras(
             posts[1].extras,
@@ -119,7 +130,12 @@ class VivoSuperXNotifierLifecycleTest {
             cardPoster = { _, notification -> posts += notification },
         )
 
-        assertFalse(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertFalse(
+            notifier.publishLive(
+                tag, decisionNotice(count = 2), scope,
+                context.getString(R.string.ka_capsule_pending, 2),
+            ),
+        )
         assertTrue(posts.isEmpty())
     }
 
@@ -138,14 +154,24 @@ class VivoSuperXNotifierLifecycleTest {
         )
 
         // A rejected hidden scene registration means the vendor entry would strip the card: the
-        // caller must fall back to the ordinary notification path.
-        assertFalse(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        // render loop skips the island surface for this render.
+        assertFalse(
+            notifier.publishLive(
+                tag, decisionNotice(count = 2), scope,
+                context.getString(R.string.ka_capsule_pending, 2),
+            ),
+        )
         assertTrue(posts.isEmpty())
 
         // The failure reset the mirror state; once registration is accepted the first successful
         // post on this instance is still CREATE with record 1 (the clock never advanced).
         scenesAccepted = true
-        assertTrue(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertTrue(
+            notifier.publishLive(
+                tag, decisionNotice(count = 2), scope,
+                context.getString(R.string.ka_capsule_pending, 2),
+            ),
+        )
         assertEquals(1, posts.size)
         assertEquals(VivoSuperX.OPERATION_CREATE, posts[0].extras.getInt(P + "operation"))
         assertEquals(1, posts[0].extras.getInt(P + "changedRecord"))
@@ -154,8 +180,8 @@ class VivoSuperXNotifierLifecycleTest {
     @Test
     fun stockUnitTestIdentityKeepsTheDefaultProbeDormant() {
         // Plain unit-test/CI builds inject an empty SuperX allow-list (the machine-local vivo
-        // profile is never active here), so the production default probe must stay closed and the
-        // adapter must remain on the ordinary notification path.
+        // profile is never active here), so the production default probe must stay closed and
+        // publishLive reports that the island cannot be hosted.
         assertFalse(defaultSuperXSupportProbe(context))
     }
 
@@ -174,13 +200,17 @@ class VivoSuperXNotifierLifecycleTest {
             count = 1,
         )
 
-        assertTrue(notifier.publishLive(tag, running, scope))
+        assertTrue(
+            notifier.publishLive(tag, running, scope, context.getString(R.string.ka_capsule_idle)),
+        )
         assertEquals(1, posts.size)
         val extras = posts[0].extras
         assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
         assertEquals(VivoSuperX.OPERATION_CREATE, extras.getInt(P + "operation"))
         assertEquals(1, extras.getInt(P + "changedRecord"))
         assertEquals(VivoSuperX.DISPLAYS_ISLAND_SURFACES, extras.getInt(P + "displays"))
+        val idleCapsule = requireNotNull(extras.getBundle(P + "capsule"))
+        assertEquals(context.getString(R.string.ka_capsule_idle), idleCapsule.getString(P + "capsule.content"))
 
         val infos = requireNotNull(extras.getBundle(P + "infos"))
         assertNotNull(infos.getParcelable(P + "infos.dirIcon", Icon::class.java))
@@ -201,9 +231,9 @@ class VivoSuperXNotifierLifecycleTest {
         assertTrue(extras.getBoolean(P + "showNotify"))
         assertEquals(VivoSuperX.SCENE_NAVIGATION, extras.getString(P + "scene"))
 
-        // The capsule/core status is the localized count copy produced by the same policy as the
-        // ordinary notification: "%1$d待确认" in the shipped Chinese resources.
-        val expectedStatus = context.getString(R.string.notification_short_attention, count)
+        // The capsule/core status is the compact count copy selected from the four web-aligned
+        // counters: "%1$d待确认" in the shipped Chinese resources, passed in by the render loop.
+        val expectedStatus = context.getString(R.string.ka_capsule_pending, count)
         val capsule = requireNotNull(extras.getBundle(P + "capsule"))
         assertEquals(expectedStatus, capsule.getString(P + "capsule.content"))
         val shortInfos = requireNotNull(extras.getBundle(P + "shortInfos"))

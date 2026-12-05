@@ -26,13 +26,13 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.security.MessageDigest
@@ -83,6 +83,7 @@ class CompanionRuntime(private val context: Context) {
     private val refreshLock = Mutex()
     private val directRefresh = Mutex()
     val notifications = LiveNotifications(context)
+    private val keepAlive = KeepAliveController(context)
 
     init {
         appScope.launch { restore() }
@@ -93,9 +94,27 @@ class CompanionRuntime(private val context: Context) {
             }
         }
         appScope.launch {
-            notifications.settings.collect { refreshSurfaces() }
+            notifications.settings.collect {
+                refreshSurfaces()
+                updateKeepAliveService()
+            }
         }
-        appScope.launch { observeForeground(context, visible, paired) }
+        appScope.launch {
+            // The keep-alive foreground service keeps the process (and the SSE connection) alive
+            // in the background when the user enabled the four-counter bar; otherwise the
+            // foreground-only connection behaviour is unchanged.
+            val foreground = combine(visible, notifications.settings) { isVisible, settings ->
+                isVisible || settings.keepAliveEnabled
+            }
+            observeForeground(context, foreground, paired)
+        }
+    }
+
+    private fun updateKeepAliveService() {
+        keepAlive.sync(
+            notifications.settings.value.keepAliveEnabled,
+            paired.value != null,
+        )
     }
 
     suspend fun awaitReady() = firstLoad.await()
@@ -113,6 +132,7 @@ class CompanionRuntime(private val context: Context) {
                 work.cancelSyncWork()
                 notifications.forgetSession()
                 mutableState.value = CompanionState(busy = false)
+                updateKeepAliveService()
             } else {
                 val session = PairedSession(saved)
                 session.snapshot = try {
@@ -128,6 +148,7 @@ class CompanionRuntime(private val context: Context) {
             }
             firstLoad.complete(Unit)
             refreshSurfaces()
+            updateKeepAliveService()
         }
     }
 
@@ -151,6 +172,7 @@ class CompanionRuntime(private val context: Context) {
                     lock.withLock {
                         mutableState.value = mutableState.value.copy(busy = false)
                         refreshSurfaces()
+                        updateKeepAliveService()
                     }
                 }
             }
@@ -178,6 +200,9 @@ class CompanionRuntime(private val context: Context) {
     fun setForeground(isVisible: Boolean) {
         visible.value = isVisible
         if (isVisible) refreshSurfaces()
+        // Re-assert the service when the app returns to the foreground (the system may have
+        // deferred a background start); the call is idempotent while the service is running.
+        updateKeepAliveService()
     }
 
     fun requestSync() {
@@ -391,6 +416,7 @@ class CompanionRuntime(private val context: Context) {
         notifications.forgetSession()
         mutableState.value = CompanionState(message = message, busy = false)
         refreshSurfaces()
+        updateKeepAliveService()
     }
 
     private fun save(session: PairedSession, snapshot: CachedSnapshot) {
@@ -462,21 +488,4 @@ class CompanionRuntime(private val context: Context) {
         const val TAG = "CollieSync"
         const val DECISION_TIMEOUT_MILLIS = 8_000L
     }
-}
-
-internal class CheckInFlight {
-    private val ids = mutableSetOf<String>()
-    fun begin(id: String) = ids.add(id)
-    fun end(id: String) = ids.remove(id)
-}
-
-private fun discardSettled(payload: JSONObject, ids: Set<String>): JSONObject {
-    val pending = payload.optJSONArray("pending") ?: return payload
-    if (ids.isEmpty()) return payload
-    val remaining = JSONArray()
-    for (index in 0 until pending.length()) {
-        val item = pending.optJSONObject(index) ?: continue
-        if (item.optString("id") !in ids) remaining.put(item)
-    }
-    return JSONObject(payload.toString()).put("pending", remaining)
 }

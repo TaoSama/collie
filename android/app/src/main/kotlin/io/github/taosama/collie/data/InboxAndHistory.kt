@@ -69,7 +69,7 @@ private fun githubItems(payload: JSONObject?): List<InboxItem> {
         val item = entry.string("id")
         if (item.isBlank() || entry.instant("done_at") != null) return@mapNotNull null
         InboxItem(
-            id = "github:$item",
+            id = "$GITHUB_INBOX_ID_PREFIX$item",
             channel = "github",
             chat = item,
             name = entry.string("title").ifBlank { item },
