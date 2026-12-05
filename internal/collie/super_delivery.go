@@ -270,7 +270,7 @@ func (sp *Super) prepareDelivery(target, pane string, list []*Trigger) (larkDeli
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	for _, t := range list {
-		if t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) {
+		if t.Status != "queued" || t.Source == wbAskSource || !sp.taskTriggerCurrentLocked(t) {
 			return larkDelivery{}, false, 0, false
 		}
 	}

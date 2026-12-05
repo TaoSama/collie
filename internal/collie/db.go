@@ -82,7 +82,11 @@ func idNum(id string) int64 {
 	return n
 }
 
-func loadRows[T any](db *sql.DB, q string, into func(*T), args ...any) error {
+type rowQuerier interface {
+	Query(string, ...any) (*sql.Rows, error)
+}
+
+func loadRows[T any](db rowQuerier, q string, into func(*T), args ...any) error {
 	rows, err := db.Query(q, args...)
 	if err != nil {
 		return err
