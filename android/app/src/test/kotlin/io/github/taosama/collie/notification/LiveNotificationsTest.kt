@@ -10,6 +10,7 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
+import io.github.taosama.collie.notification.vivo.VivoSuperX
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,6 +72,7 @@ class LiveNotificationsTest {
             pendingFetchedAt = start,
             stateFetchedAt = start,
             tasksFetchedAt = start,
+            completedFetchedAt = start,
         )
 
         // 1. Fresh render posts real decision copy on id=1 and fresh counts capsule on id=2.
@@ -176,6 +178,7 @@ class LiveNotificationsTest {
             pendingFetchedAt = start,
             stateFetchedAt = start,
             tasksFetchedAt = start,
+            completedFetchedAt = start,
         )
 
         // Background FGS start rejected -> keepAliveRunning=false -> no fake id=2 bar.
@@ -214,9 +217,105 @@ class LiveNotificationsTest {
             pendingFetchedAt = start,
             stateFetchedAt = start.minus(Duration.ofMinutes(5)),
             tasksFetchedAt = start,
+            completedFetchedAt = start.minus(Duration.ofMinutes(7)),
         )
 
         val next = notifications.render(emptyFresh, scope, keepAliveRunning = true, offline = false)
-        assertEquals(start.minus(Duration.ofMinutes(5)).plus(noticeFreshness), next)
+        assertEquals(start.minus(Duration.ofMinutes(7)).plus(noticeFreshness), next)
+    }
+
+    @Test
+    fun missingOrStaleCompletedFeedMarksKeepAliveBarStaleWhileKeepingFreshIslandCapsule() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val missingCompleted = Dashboard(
+            pending = listOf(PendingDecision("e42", summary = "确认发版", at = start, check = true)),
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = null,
+        )
+
+        notifications.render(missingCompleted, scope, keepAliveRunning = true, offline = false)
+        val barRoot = requireNotNull(activeKeepAlive()?.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            barRoot.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+        assertEquals(
+            app.getString(R.string.ka_capsule_pending, 1),
+            requireNotNull(activeLive()).shortCriticalText,
+        )
+
+        val staleCompleted = missingCompleted.copy(
+            completedFetchedAt = start.minus(noticeFreshness).minusSeconds(1),
+        )
+        notifications.render(staleCompleted, scope, keepAliveRunning = true, offline = false)
+        val staleBarRoot = requireNotNull(activeKeepAlive()?.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            staleBarRoot.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+    }
+
+    @Test
+    fun staleStateFeedMarksBothKeepAliveAndIslandCapsulesStaleEvenWithFreshDecision() {
+        val superxPosts = mutableListOf<Notification>()
+        val superx = VivoSuperXNotifier(
+            context = app,
+            supportProbe = { true },
+            sceneRegistrar = { _, _ -> true },
+            cardPoster = { _, n -> superxPosts += n },
+        )
+        val staleStateSnapshot = Dashboard(
+            pending = listOf(PendingDecision("e42", summary = "确认发版", at = start, check = true)),
+            pendingFetchedAt = start,
+            stateFetchedAt = start.minus(noticeFreshness).minusSeconds(1),
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        // Standard promoted path
+        val standard = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        standard.render(staleStateSnapshot, scope, keepAliveRunning = true, offline = false)
+        val barRoot = requireNotNull(activeKeepAlive()?.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            barRoot.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            requireNotNull(activeLive()).shortCriticalText,
+        )
+
+        // SuperX path
+        val vivo = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = superx,
+            canPromoteProvider = { false },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        vivo.render(staleStateSnapshot, scope, keepAliveRunning = true, offline = false)
+        assertEquals(1, superxPosts.size)
+        val superxCapsule = requireNotNull(superxPosts.single().extras.getBundle(VivoSuperX.PREFIX + "capsule"))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            superxCapsule.getString(VivoSuperX.PREFIX + "capsule.content"),
+        )
     }
 }

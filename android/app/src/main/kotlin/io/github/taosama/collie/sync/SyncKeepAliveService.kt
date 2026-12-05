@@ -1,5 +1,6 @@
 package io.github.taosama.collie.sync
 
+import android.app.Notification
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -7,17 +8,38 @@ import android.os.IBinder
 import android.util.Log
 import io.github.taosama.collie.CollieApplication
 import io.github.taosama.collie.notification.KeepAliveNotificationViews
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+
+internal interface KeepAliveRuntimeBinding {
+    val isReady: Boolean
+    suspend fun awaitReady()
+    fun shouldKeepAliveRunning(): Boolean
+    fun keepAliveNotification(): Notification
+    fun onKeepAliveForegroundChanged(running: Boolean)
+}
 
 /**
  * Special-use foreground service that owns the ongoing four-counter status notification.
  *
  * Keeping the process in the foreground state lets [ForegroundSync] maintain the paired Hub SSE
  * connection while the app is backgrounded, so cross-device decisions reach the counters within
- * seconds instead of waiting for the periodic WorkManager tick. The notification itself is
- * rendered and updated by `LiveNotifications`; this service only anchors the foreground lifecycle
- * and posts the current bar on (re)start.
+ * seconds instead of waiting for the periodic WorkManager tick. When Android recreates this sticky
+ * service in a fresh process before [CompanionRuntime] finishes restoring saved credentials, the
+ * service still promotes to foreground immediately (satisfying the 5s FGS contract) and waits for
+ * initial restore before deciding whether to stay up or stop itself.
  */
 class SyncKeepAliveService : Service() {
+    internal var bindingOverride: KeepAliveRuntimeBinding? = null
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var reconcileJob: Job? = null
+
+    private fun binding(): KeepAliveRuntimeBinding? =
+        bindingOverride ?: (application as? CollieApplication)?.runtime
 
     override fun onCreate() {
         super.onCreate()
@@ -25,24 +47,31 @@ class SyncKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val runtime = (application as? CollieApplication)?.runtime ?: run {
+        val runtime = binding() ?: run {
             stopSelf()
             return START_NOT_STICKY
         }
         return try {
-            val notification = runtime.notifications.keepAliveNotification()
             startForeground(
                 KeepAliveNotificationViews.NOTIFICATION_ID,
-                notification,
+                runtime.keepAliveNotification(),
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
-            if (!runtime.shouldKeepAliveRunning()) {
-                stopForeground(STOP_FOREGROUND_REMOVE)
-                runtime.onKeepAliveForegroundChanged(false)
-                stopSelf()
-                return START_NOT_STICKY
-            }
             runtime.onKeepAliveForegroundChanged(true)
+            reconcileJob?.cancel()
+            if (runtime.isReady) {
+                if (!runtime.shouldKeepAliveRunning()) {
+                    stopSelfAndClear(runtime)
+                    return START_NOT_STICKY
+                }
+            } else {
+                reconcileJob = serviceScope.launch {
+                    runtime.awaitReady()
+                    if (!runtime.shouldKeepAliveRunning()) {
+                        stopSelfAndClear(runtime)
+                    }
+                }
+            }
             Log.i(TAG, "Keep-alive foreground service started")
             START_STICKY
         } catch (error: RuntimeException) {
@@ -58,9 +87,16 @@ class SyncKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
-        (application as? CollieApplication)?.runtime?.onKeepAliveForegroundChanged(false)
+        serviceScope.cancel()
+        binding()?.onKeepAliveForegroundChanged(false)
         Log.i(TAG, "Keep-alive foreground service destroyed")
         super.onDestroy()
+    }
+
+    private fun stopSelfAndClear(runtime: KeepAliveRuntimeBinding) {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        runtime.onKeepAliveForegroundChanged(false)
+        stopSelf()
     }
 
     private companion object {

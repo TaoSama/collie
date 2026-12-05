@@ -15,6 +15,10 @@ private val parenthesized = Regex("[（(][^（）()]*[）)]")
 private val whitespace = Regex("\\s+")
 private val clauseBreak = Regex("[，,。；;（(]")
 private const val MAX_CHOICE_CODE_POINTS = 8
+// Narrow equal-width button slots ellipsize long CJK labels from the end; require options to
+// differ within the leading prefix that remains visible on narrow cards / larger font scales.
+private const val SAFE_PREFIX_THREE_BUTTONS = 3
+private const val SAFE_PREFIX_TWO_BUTTONS = 5
 
 /**
  * Short button label for a raw decision option. Strips parenthesized notes, keeps the text after
@@ -34,28 +38,31 @@ internal fun shortChoiceLabel(choice: String?): String? {
 
 /**
  * Shapes button labels for all options on one decision card while ensuring two distinct options
- * never collapse to the same visible label.
+ * never collapse to the same visible label — including after narrow-card end ellipsizing.
  *
- * 1. Try [shortChoiceLabel] per option; if every label is distinct, keep the crisp short labels.
+ * 1. Try [shortChoiceLabel] per option; keep it if all leading prefixes within the slot budget
+ *    are pairwise distinct.
  * 2. On collision, keep any leading option prefix (e.g. `A：保留` vs `B：保留`) while still
- *    stripping parenthesized notes.
+ *    stripping parenthesized notes, so the distinguishing option marker sits at the front.
  * 3. If that still collides (e.g. differences live inside parentheses like `保留（只限本次）` vs
  *    `保留（长期）`), keep the collapsed raw text including parenthesized qualifiers.
- * 4. If labels still collide within the button budget (e.g. identical long prefixes), return null
- *    so callers omit direct-submit buttons and let tapping the card open the full decision screen.
+ * 4. If leading prefixes still collide within the narrow-slot budget, return null so callers omit
+ *    direct-submit buttons and let tapping the card open the full decision screen.
  */
 internal fun distinctChoiceLabels(choices: List<String?>, ackFallback: String): List<String>? {
     if (choices.isEmpty()) return emptyList()
     if (choices.size == 1) return listOf(shortChoiceLabel(choices.single()) ?: ackFallback)
 
+    val prefixBudget = if (choices.size >= 3) SAFE_PREFIX_THREE_BUTTONS else SAFE_PREFIX_TWO_BUTTONS
+
     val short = choices.map { shortChoiceLabel(it) ?: ackFallback }
-    if (areDistinct(short)) return short
+    if (areSafelyDistinct(short, prefixBudget)) return short
 
     val withPrefix = choices.map { keepPrefixLabel(it) ?: ackFallback }
-    if (areDistinct(withPrefix)) return withPrefix
+    if (areSafelyDistinct(withPrefix, prefixBudget)) return withPrefix
 
     val withNotes = choices.map { rawCompactLabel(it) ?: ackFallback }
-    if (areDistinct(withNotes)) return withNotes
+    if (areSafelyDistinct(withNotes, prefixBudget)) return withNotes
 
     return null
 }
@@ -83,8 +90,15 @@ private fun truncateCodePoints(value: String, limit: Int): String {
     }
 }
 
-private fun areDistinct(labels: List<String>): Boolean =
-    labels.map { it.lowercase(Locale.ROOT) }.distinct().size == labels.size
+private fun areSafelyDistinct(labels: List<String>, prefixBudget: Int): Boolean {
+    val prefixes = labels.map { label ->
+        val plain = label.removeSuffix("…")
+        val codePoints = plain.codePoints().toArray()
+        val end = minOf(codePoints.size, prefixBudget)
+        String(codePoints, 0, end).lowercase(Locale.ROOT)
+    }
+    return prefixes.distinct().size == prefixes.size
+}
 
 /**
  * One-line headline for a decision card: the first clause of the summary's lead segment (before

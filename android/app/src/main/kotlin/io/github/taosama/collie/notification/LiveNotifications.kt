@@ -149,6 +149,8 @@ class LiveNotifications internal constructor(
         val currentSettings = settings.value
         val now = nowProvider()
         val counts = snapshot.statusCounts()
+        val capsuleFreshUntil = capsuleFreshUntil(snapshot)
+        val capsuleStale = offline || capsuleFreshUntil == null || !now.isBefore(capsuleFreshUntil)
         val countsFreshUntil = countsFreshUntil(snapshot)
         val countsStale = offline || countsFreshUntil == null || !now.isBefore(countsFreshUntil)
         val barActive = keepAliveRunning && currentSettings.keepAliveEnabled
@@ -166,7 +168,11 @@ class LiveNotifications internal constructor(
 
         val active = activeTags()
         val liveTag = LIVE_PREFIX + scope
-        val capsule = statusCapsuleText(app, counts)
+        val capsule = if (capsuleStale) {
+            app.getString(R.string.notification_short_stale)
+        } else {
+            statusCapsuleText(app, counts)
+        }
         val canPromote = canPromoteProvider(manager)
         val desired = buildMap<String, Publication> {
             val primary = plan.primary ?: staleActivity.takeIf {
@@ -250,8 +256,11 @@ class LiveNotifications internal constructor(
         if (desired.none { (_, publication) -> publication.live && !publication.stale }) {
             superxIsland.clear()
         }
+        val capsuleDeadline = capsuleFreshUntil?.takeIf {
+            desired[liveTag]?.stale == false && !offline && now.isBefore(it)
+        }
         val keepAliveDeadline = countsFreshUntil?.takeIf { barActive && !offline && now.isBefore(it) }
-        val nextChangeAt = listOfNotNull(plan.nextChangeAt, keepAliveDeadline).minOrNull()
+        val nextChangeAt = listOfNotNull(plan.nextChangeAt, capsuleDeadline, keepAliveDeadline).minOrNull()
         scheduleFreshness(scope, nextChangeAt, now)
         return nextChangeAt
     }
@@ -273,11 +282,19 @@ class LiveNotifications internal constructor(
         preferences.forgetSession()
     }
 
-    private fun countsFreshUntil(snapshot: Dashboard): Instant? {
+    /** Freshness of the three feeds that drive the island count capsule (pending / blocked / tasks). */
+    private fun capsuleFreshUntil(snapshot: Dashboard): Instant? {
         val pendingAt = snapshot.pendingFetchedAt ?: return null
         val stateAt = snapshot.stateFetchedAt ?: return null
         val tasksAt = snapshot.tasksFetchedAt ?: return null
         return minOf(pendingAt, stateAt, tasksAt).plus(noticeFreshness)
+    }
+
+    /** Freshness of all four feeds displayed on the id=2 bar (adding completedToday). */
+    private fun countsFreshUntil(snapshot: Dashboard): Instant? {
+        val activeAt = capsuleFreshUntil(snapshot) ?: return null
+        val completedAt = snapshot.completedFetchedAt ?: return null
+        return minOf(activeAt, completedAt.plus(noticeFreshness))
     }
 
     private fun publishKeepAliveBar(

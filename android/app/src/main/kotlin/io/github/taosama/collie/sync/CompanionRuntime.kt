@@ -65,7 +65,7 @@ internal class PairedSession(val credentials: HubCredentials) {
     val settled = mutableSetOf<String>()
 }
 
-class CompanionRuntime(private val context: Context) {
+class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     internal val api = HubApi()
     internal val fetch = HubSnapshotSync(api)
@@ -97,6 +97,7 @@ class CompanionRuntime(private val context: Context) {
         appScope.launch {
             notifications.settings.collect {
                 refreshSurfaces()
+                awaitReady()
                 updateKeepAliveService()
             }
         }
@@ -107,17 +108,21 @@ class CompanionRuntime(private val context: Context) {
         }
     }
 
-    internal fun shouldKeepAliveRunning(): Boolean =
+    override val isReady: Boolean get() = firstLoad.isCompleted
+
+    override fun shouldKeepAliveRunning(): Boolean =
         paired.value != null && notifications.settings.value.keepAliveEnabled
 
-    internal fun onKeepAliveForegroundChanged(running: Boolean) =
+    override fun keepAliveNotification() = notifications.keepAliveNotification()
+
+    override fun onKeepAliveForegroundChanged(running: Boolean) =
         if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
 
     private fun updateKeepAliveService() {
         keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null)
     }
 
-    suspend fun awaitReady() = firstLoad.await()
+    override suspend fun awaitReady() = firstLoad.await()
 
     private suspend fun restore() {
         val saved = try {
@@ -200,9 +205,7 @@ class CompanionRuntime(private val context: Context) {
     fun setForeground(isVisible: Boolean) {
         visible.value = isVisible
         if (isVisible) refreshSurfaces()
-        // Re-assert the service when the app returns to the foreground (the system may have
-        // deferred a background start); the call is idempotent while the service is running.
-        updateKeepAliveService()
+        if (isReady) updateKeepAliveService()
     }
 
     fun requestSync() {
