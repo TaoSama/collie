@@ -186,6 +186,26 @@ class VivoSuperXNotifierLifecycleTest {
     }
 
     @Test
+    fun collidingOptionsFallBackToFocusCardInsteadOfAmbiguousDirectSubmitButtons() {
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts)
+        val ambiguous = decisionNotice(count = 1).copy(
+            pending = PendingDecision(
+                id = "e99",
+                summary = "请选择保留策略",
+                options = listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙"),
+            ),
+        )
+
+        assertTrue(notifier.publishLive(tag, ambiguous, scope, context.getString(R.string.ka_capsule_pending, 1)))
+        assertEquals(1, posts.size)
+        val extras = posts[0].extras
+        assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
+        val infos = requireNotNull(extras.getBundle(P + "infos"))
+        assertNull(infos.getStringArrayList(P + "infos.btnTextList"))
+    }
+
+    @Test
     fun decisionlessNoticeUsesTheFocusTemplateWithoutButtonRow() {
         val posts = mutableListOf<Notification>()
         val notifier = recordingNotifier(posts)

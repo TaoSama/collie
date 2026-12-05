@@ -72,6 +72,18 @@ class MailboxRowsTest {
         assertEquals("#/inbox/example/team", rows.selected.single().route)
     }
 
+    @Test fun archivedBlockedPanesStayOutOfMailboxRows() {
+        val rows = Dashboard(
+            blocked = listOf(
+                BlockedPane(id = "pane-live", sig = "s1"),
+                BlockedPane(id = "pane-archived", sig = "s2", archived = true),
+            ),
+        ).rows()
+
+        assertEquals(1, rows.pendingCount)
+        assertEquals(listOf(Routes.paneDecision("pane-live")), rows.selected.map { it.route })
+    }
+
     @Test fun countAndOrderIncludeBothDecisionAndSessionRows() {
         val rows = dashboard.copy(
             blocked = listOf(BlockedPane(id = "pane-new", at = Instant.parse("2026-12-04T00:00:00Z"))),

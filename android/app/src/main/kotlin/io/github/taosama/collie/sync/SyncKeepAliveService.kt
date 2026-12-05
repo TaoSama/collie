@@ -25,19 +25,30 @@ class SyncKeepAliveService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val runtime = (application as? CollieApplication)?.runtime ?: run {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return try {
-            val notification = (application as CollieApplication).runtime.notifications
-                .keepAliveNotification()
+            val notification = runtime.notifications.keepAliveNotification()
             startForeground(
                 KeepAliveNotificationViews.NOTIFICATION_ID,
                 notification,
                 ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
             )
+            if (!runtime.shouldKeepAliveRunning()) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                runtime.onKeepAliveForegroundChanged(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            runtime.onKeepAliveForegroundChanged(true)
             Log.i(TAG, "Keep-alive foreground service started")
             START_STICKY
         } catch (error: RuntimeException) {
             // Background-start restrictions or a rejected foreground type must not crash the
-            // process; the periodic sync worker still covers updates until the app is opened.
+            // process; report stopped so SSE and id=2 fall back to WorkManager until foregrounded.
+            runtime.onKeepAliveForegroundChanged(false)
             Log.w(TAG, "Could not start the keep-alive foreground service", error)
             stopSelf()
             START_NOT_STICKY
@@ -47,6 +58,7 @@ class SyncKeepAliveService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        (application as? CollieApplication)?.runtime?.onKeepAliveForegroundChanged(false)
         Log.i(TAG, "Keep-alive foreground service destroyed")
         super.onDestroy()
     }

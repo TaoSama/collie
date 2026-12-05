@@ -9,6 +9,7 @@ import io.github.taosama.collie.data.LeaderProgress
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.TaskItem
 import io.github.taosama.collie.data.WorkflowRun
+import io.github.taosama.collie.data.statusCounts
 import java.time.Duration
 import java.time.Instant
 import org.junit.Assert.assertEquals
@@ -221,6 +222,24 @@ class LiveNoticePolicyTest {
             public.map { it.body },
         )
         assertTrue(public.all { it.title == NoticeText.Resource(R.string.notification_brand) })
+    }
+
+    @Test
+    fun `archived blocked panes still count toward status counts but stay out of reminders and live notices`() {
+        val archived = BlockedPane("archived-pane@node", sig = "sig1", at = now, archived = true)
+        val snapshot = fresh.copy(blocked = listOf(archived))
+        assertEquals(1, snapshot.statusCounts().awaitingReply)
+        val plan = noticePlan(snapshot, settings, now)
+        assertNull(plan.primary)
+        assertTrue(plan.reminders.isEmpty())
+
+        val active = BlockedPane("active-pane@node", sig = "sig2", at = now, archived = false)
+        val mixed = fresh.copy(blocked = listOf(active, archived))
+        assertEquals(2, mixed.statusCounts().awaitingReply)
+        val mixedPlan = noticePlan(mixed, settings, now)
+        assertEquals("#/d/pane/active-pane%40node", mixedPlan.primary?.route)
+        assertEquals(1, mixedPlan.primary?.count)
+        assertEquals(listOf("#/d/pane/active-pane%40node"), mixedPlan.reminders.map { it.route })
     }
 
     @Test

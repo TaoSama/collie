@@ -5,6 +5,7 @@ import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
 import io.github.taosama.collie.data.SnapshotParts
+import io.github.taosama.collie.data.activeBlocked
 import io.github.taosama.collie.data.localDayWindow
 import io.github.taosama.collie.data.projectSuperActivity
 import kotlinx.coroutines.async
@@ -29,7 +30,7 @@ internal class HubSnapshotSync(private val api: HubApi) {
 
     suspend fun readDetails(credentials: HubCredentials, dashboard: Dashboard) = coroutineScope {
         val asks = async {
-            details(dashboard.blocked.take(4).map { it.id }) { id ->
+            details(dashboard.activeBlocked.take(4).map { it.id }) { id ->
                 val ask = api.paneAsk(credentials, id)
                 JSONObject().apply {
                     ask.opt("asking")?.let { put("asking", it) }

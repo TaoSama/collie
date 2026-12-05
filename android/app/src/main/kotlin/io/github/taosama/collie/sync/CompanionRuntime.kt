@@ -10,6 +10,7 @@ import io.github.taosama.collie.data.HubApi
 import io.github.taosama.collie.data.HubCredentials
 import io.github.taosama.collie.data.HubHttpException
 import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.data.activeBlocked
 import io.github.taosama.collie.data.observeStateDialogs
 import io.github.taosama.collie.notification.LiveNotifications
 import io.github.taosama.collie.ui.Routes
@@ -99,22 +100,21 @@ class CompanionRuntime(private val context: Context) {
                 updateKeepAliveService()
             }
         }
+        appScope.launch { keepAlive.running.collect { refreshSurfaces() } }
         appScope.launch {
-            // The keep-alive foreground service keeps the process (and the SSE connection) alive
-            // in the background when the user enabled the four-counter bar; otherwise the
-            // foreground-only connection behaviour is unchanged.
-            val foreground = combine(visible, notifications.settings) { isVisible, settings ->
-                isVisible || settings.keepAliveEnabled
-            }
+            val foreground = combine(visible, keepAlive.running) { isVisible, running -> isVisible || running }
             observeForeground(context, foreground, paired)
         }
     }
 
+    internal fun shouldKeepAliveRunning(): Boolean =
+        paired.value != null && notifications.settings.value.keepAliveEnabled
+
+    internal fun onKeepAliveForegroundChanged(running: Boolean) =
+        if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
+
     private fun updateKeepAliveService() {
-        keepAlive.sync(
-            notifications.settings.value.keepAliveEnabled,
-            paired.value != null,
-        )
+        keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null)
     }
 
     suspend fun awaitReady() = firstLoad.await()
@@ -448,7 +448,7 @@ class CompanionRuntime(private val context: Context) {
             busy = previous?.busy ?: false,
             decisionPhases = previous?.decisionPhases.orEmpty(),
         )
-        val active = dashboard.pending.isNotEmpty() || dashboard.blocked.isNotEmpty() ||
+        val active = dashboard.pending.isNotEmpty() || dashboard.activeBlocked.isNotEmpty() ||
             dashboard.leaders.any { it.active && it.parent.isBlank() } || dashboard.tasks.any { it.status == "work" }
         if (active != session.activeSchedule) {
             work.periodic(session.scope, active)
@@ -465,7 +465,7 @@ class CompanionRuntime(private val context: Context) {
                 notifications.clear()
                 null
             } else {
-                notifications.render(current.dashboard, scope)
+                notifications.render(current.dashboard, scope, keepAlive.running.value, current.status == SyncStatus.OFFLINE)
             }
             surfaceTimer?.cancel()
             surfaceTimer = deadline?.let {

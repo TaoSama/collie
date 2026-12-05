@@ -73,7 +73,11 @@ internal object DecisionNotificationViews {
         scope: String,
     ) {
         val actions = notice.pending?.notificationActions().orEmpty()
-        if (actions.isEmpty()) {
+        val labels = distinctChoiceLabels(
+            actions.map { it.choice },
+            context.getString(R.string.decision_acknowledged),
+        )
+        if (actions.isEmpty() || labels == null) {
             views.setViewVisibility(R.id.dc_buttons, View.GONE)
             return
         }
@@ -85,9 +89,7 @@ internal object DecisionNotificationViews {
                 return@forEachIndexed
             }
             views.setViewVisibility(viewId, View.VISIBLE)
-            val label = shortChoiceLabel(action.choice)
-                ?: context.getString(R.string.decision_acknowledged)
-            views.setTextViewText(viewId, label)
+            views.setTextViewText(viewId, labels[index])
             views.setOnClickPendingIntent(viewId, decisionActionPendingIntent(context, scope, action))
             if (index == 0) {
                 views.setInt(viewId, "setBackgroundResource", R.drawable.bg_nc_primary_button)

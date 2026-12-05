@@ -90,11 +90,15 @@ class SnapshotPartsTest {
         assertEquals(LOCAL_NODE_ID, healthy.nodes.first().id)
         assertTrue(healthy.nodes.first().online)
         assertEquals(1, healthy.nodes.first().sessions)
-        // Archived blocked panes still count toward 待你回复, matching web panePrompts().
+        // Archived blocked panes still count toward 待你回复, matching web panePrompts(),
+        // while activeBlocked excludes them so reminders/widgets/ask details stay unpolluted.
         assertEquals(
             listOf("worker:2@runner", "worker:3@runner"),
             healthy.blocked.map { it.id },
         )
+        assertEquals(2, healthy.statusCounts().awaitingReply)
+        assertEquals(listOf("worker:2@runner"), healthy.activeBlocked.map { it.id })
+        assertTrue(healthy.blocked.first { it.id == "worker:3@runner" }.archived)
         val asked = healthy.blocked.first { it.id == "worker:2@runner" }
         assertEquals("检查日志？", asked.summary)
         assertEquals("current", asked.sig)

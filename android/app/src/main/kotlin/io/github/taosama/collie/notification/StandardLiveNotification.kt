@@ -41,30 +41,46 @@ private val segmentPalette = intArrayOf(RUNNING_COLOR, 0xFF13773A.toInt())
  */
 internal object StandardLiveNotification {
 
-    fun build(context: Context, notice: Notice, scope: String, capsule: String): Notification {
-        val manager = context.getSystemService(NotificationManager::class.java)
+    fun build(
+        context: Context,
+        notice: Notice,
+        scope: String,
+        capsule: String,
+        stale: Boolean = false,
+        promoted: Boolean = canPromote(context.getSystemService(NotificationManager::class.java)),
+    ): Notification {
         val smallIcon = Icon.createWithResource(context, R.drawable.ic_collie_notification)
 
         // The lock-screen public version is a plain standard record with generic brand copy and
-        // the count capsule; it must not carry the private title/subtitle or any custom view.
+        // either the count capsule or the redacted stale label; it never carries private text.
+        val publicText = if (stale) {
+            notice.publicCopy(stale = true).body.resolve(context)
+        } else {
+            capsule
+        }
         val publicVersion = Notification.Builder(context, LIVE_CHANNEL)
             .setSmallIcon(smallIcon)
             .setContentTitle(context.getString(R.string.notification_brand))
-            .setContentText(capsule)
+            .setContentText(publicText)
             .setShowWhen(true)
             .setColorized(false)
             .setLocalOnly(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .build()
 
-        val visibleCopy = notice.visibleCopy(stale = false)
+        val visibleCopy = notice.visibleCopy(stale = stale)
+        // Expanded second line: the task subtitle when fresh (the global four-counter capsule
+        // stays on the collapsed island pill via setShortCriticalText), or the redacted stale
+        // prompt once the cached snapshot passes its freshness window.
+        val bodyText = if (stale) {
+            visibleCopy.body.resolve(context)
+        } else {
+            notice.islandSubtitle().resolve(context)
+        }
         val builder = Notification.Builder(context, LIVE_CHANNEL)
             .setSmallIcon(smallIcon)
             .setContentTitle(visibleCopy.title.resolve(context))
-            // Expanded second line: the task subtitle, single-line truncated. The global
-            // four-counter capsule is deliberately not repeated here; it stays on the collapsed
-            // island pill via setShortCriticalText(capsule) below.
-            .setContentText(notice.islandSubtitle().resolve(context))
+            .setContentText(bodyText)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setContentIntent(Routes.pendingIntent(context, notice.route, scope))
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -75,39 +91,42 @@ internal object StandardLiveNotification {
             .setColorized(false)
             .setLocalOnly(true)
             .setAllowSystemGeneratedContextualActions(false)
-            .setColor(if (notice.kind.requiresAttention) ATTENTION_COLOR else RUNNING_COLOR)
-            .setStyle(progressStyle(notice.progress))
+            .setColor(if (!stale && notice.kind.requiresAttention) ATTENTION_COLOR else RUNNING_COLOR)
+            .setStyle(progressStyle(notice.progress.takeUnless { stale }))
 
-        notice.pending?.let { pending ->
-            pending.notificationActions().forEach { action ->
-                builder.addAction(
-                    Notification.Action.Builder(
-                        null,
-                        action.choice ?: context.getString(R.string.decision_acknowledged),
-                        decisionActionPendingIntent(context, scope, action),
-                    )
-                        .setAuthenticationRequired(true)
-                        .apply {
-                            if (action.choice == null) {
-                                setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ)
+        if (!stale) {
+            notice.pending?.let { pending ->
+                pending.notificationActions().forEach { action ->
+                    builder.addAction(
+                        Notification.Action.Builder(
+                            null,
+                            action.choice ?: context.getString(R.string.decision_acknowledged),
+                            decisionActionPendingIntent(context, scope, action),
+                        )
+                            .setAuthenticationRequired(true)
+                            .apply {
+                                if (action.choice == null) {
+                                    setSemanticAction(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ)
+                                }
                             }
-                        }
-                        .build(),
-                )
+                            .build(),
+                    )
+                }
             }
         }
 
-        if (canPromote(manager)) {
+        if (promoted) {
             // The collapsed promoted/focus island pill reads the short critical text, so the
-            // count-bearing capsule keeps the live four-counter number on the island while the
-            // expanded card shows the task subtitle as its second line.
-            builder.setShortCriticalText(capsule)
+            // count-bearing capsule keeps the live four-counter number on the island while fresh,
+            // and degrades to the redacted "待同步" label when stale.
+            val shortText = if (stale) context.getString(R.string.notification_short_stale) else capsule
+            builder.setShortCriticalText(shortText)
             builder.addExtras(Bundle().apply { putBoolean(PROMOTION_REQUEST, true) })
         }
         return builder.build()
     }
 
-    private fun canPromote(manager: NotificationManager): Boolean =
+    internal fun canPromote(manager: NotificationManager): Boolean =
         manager.canPostPromotedNotifications() &&
             (manager.getNotificationChannel(LIVE_CHANNEL)?.importance
                 ?: NotificationManager.IMPORTANCE_NONE) > NotificationManager.IMPORTANCE_MIN

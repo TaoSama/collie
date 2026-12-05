@@ -133,6 +133,23 @@ class KeepAliveNotificationViewsTest {
         )
     }
 
+    @Test
+    fun staleKeepAliveBarShowsStaleCapsuleAndContentText() {
+        val counts = CompanionStatusCounts(2, 1, 5, 3, 7, 7)
+        val notification = KeepAliveNotificationViews.build(context, counts, stale = true)
+        val root = requireNotNull(notification.contentView ?: notification.bigContentView)
+            .apply(context, FrameLayout(context))
+
+        assertEquals(
+            context.getString(R.string.notification_short_stale),
+            root.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+        assertEquals(
+            context.getString(R.string.notification_stale_short_description),
+            notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString(),
+        )
+    }
+
     /**
      * Inflation alone does not prove the four labels survive a real layout pass. SystemUI caps
      * collapsed `customContentView` cards at ~106dp (318px at density 3.0 on HyperOS): when the
