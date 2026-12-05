@@ -40,7 +40,7 @@ func TestClaudeQueuePreview(t *testing.T) {
 
 func TestAgyQueuePreview(t *testing.T) {
 	const screen = `▸ Earlier tool output
-⣻  Generating...
+  ⎿ Tip: expand the steps to see tool output
 ▸ first message
 ▸ second message... (alt+m to send immediately)
 ─────────────────────────────
@@ -49,6 +49,10 @@ func TestAgyQueuePreview(t *testing.T) {
   Press up to edit queued messages              auto · Gemini 4 Neon · high`
 	if got := agyQueuePreview(screen); !slices.Equal(got, []string{"first message", "second message..."}) {
 		t.Fatalf("queue = %q", got)
+	}
+	sending := strings.Replace(screen, "─────────────────────────────", "  ⎿  Sending to agent...\n─────────────────────────────", 1)
+	if got := agyQueuePreview(sending); !slices.Equal(got, []string{"first message", "second message..."}) {
+		t.Fatalf("sending queue = %q", got)
 	}
 	const cleared = screen + "\n─────────────────────────────\n>\n─────────────────────────────\n? for shortcuts"
 	if got := agyQueuePreview(cleared); len(got) != 0 {
@@ -89,7 +93,7 @@ esc to cancel                     auto · Gemini 4 Neon · high`
 }
 
 func TestAgyWrappedCommandApproval(t *testing.T) {
-	const screen = `Run this command?
+	const menu = `Run this command?
 > 1. Yes, run command
   2. Yes, and always allow in this conversation for commands that start with '/xxxhome/example-user/.local/bin/collie'
   3. Yes, and always allow for commands that start with '/xxxhome/example-user/.local/bin/collie' (Persist to
@@ -98,23 +102,81 @@ settings.json)
 
   ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
 esc to cancel                                                                               auto · Gemini 4 Neon · high`
-	a, ok := visibleApproval(screen)
-	if !ok || len(a.Choices) != 4 {
-		t.Fatalf("approval choices = %+v, detected = %v", a.Choices, ok)
-	}
-	if got := a.Choices[2]; got.Desc != "" || !strings.HasSuffix(got.Label, "(Persist to settings.json)") {
-		t.Errorf("wrapped choice = %+v", got)
-	}
-	for _, tc := range []struct {
-		pick string
-		keys []string
-	}{
-		{"1", []string{"enter"}},
-		{"4", []string{"down", "down", "down", "enter"}},
+	for _, tc := range []struct{ name, before string }{
+		{"t21557", `Earlier review output wraps across the available columns.
+   Summary: 1. Quiet receipts 2. Shell jobs 3. Switching 4. Quotas
+   ⋯ (2 lines hidden)
+
+`},
+		{"t22630", `Reason: the auto-run safety check did not reach a decision
+Requesting permission for:
+   /home/example-user/.local/bin/collie report --worker review <<'EOF'
+   Review changes requested.
+   1. Check the existing tests
+   EOF
+
+`},
+		{"t22650", `Requesting permission for:
+   /home/example-user/.local/bin/collie report --worker review --re t1 <<'EOF'
+   Check the status and response before closing the pane.
+   Details: /home/example-user/Workspaces/review/report.md
+   EOF
+
+`},
+		{"t22690", `The reference was raised by another session.
+Requesting permission for:
+   /home/example-user/.local/bin/collie report --worker review --re t2 <<'EOF'
+   PASS: all review checks passed.
+   EOF
+
+`},
 	} {
-		c, ok := pickChoice(a, tc.pick)
-		if !ok || !slices.Equal(c.Keys, tc.keys) {
-			t.Errorf("choice %q = %+v, want %v", tc.pick, c, tc.keys)
+		t.Run(tc.name, func(t *testing.T) {
+			a, ok := visibleApproval(tc.before + menu)
+			if !ok || len(a.Choices) != 4 {
+				t.Fatalf("approval choices = %+v, detected = %v", a.Choices, ok)
+			}
+			if got := a.Choices[2]; got.Desc != "" || !strings.HasSuffix(got.Label, "(Persist to settings.json)") {
+				t.Errorf("wrapped choice = %+v", got)
+			}
+			for _, tc := range []struct {
+				pick string
+				keys []string
+			}{
+				{"1", []string{"enter"}},
+				{"4", []string{"down", "down", "down", "enter"}},
+			} {
+				c, ok := pickChoice(a, tc.pick)
+				if !ok || !slices.Equal(c.Keys, tc.keys) {
+					t.Errorf("choice %q = %+v, want %v", tc.pick, c, tc.keys)
+				}
+			}
+		})
+	}
+}
+
+func TestApprovalFlushLeftContinuation(t *testing.T) {
+	const narrow = `Review the proposed change to the file?
+> 1. Apply
+  2. Keep the existing terminal session and
+continue working in the same directory
+  3. Cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand
+command
+esc to cancel                               auto`
+	a, ok := visibleApproval(narrow)
+	if !ok || len(a.Choices) != 3 || a.Choices[1].Label != "Keep the existing terminal session and continue working in the same directory" {
+		t.Fatalf("narrow approval = %+v, detected = %v", a.Choices, ok)
+	}
+
+	for _, body := range []string{
+		"Separate prose",
+		"\n" + strings.Repeat("x", 48),
+	} {
+		screen := "> 1. Continue\n" + body + "\n  2. Cancel\n\nEnter to confirm · Esc to cancel"
+		if a, ok := visibleApproval(screen); ok {
+			t.Errorf("unrelated prose was absorbed into a menu: %+v", a)
 		}
 	}
 }

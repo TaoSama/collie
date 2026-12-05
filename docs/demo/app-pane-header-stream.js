@@ -57,9 +57,11 @@ collieApp.register(function* (shared) {
     const kind = v.kind || worker?.kind;
     const queueButton = (0, shared.$)("[data-queue-send]");
     queueButton.hidden = !pane?.is_agent || !(0, shared.queueSendKeys)(kind);
-    const agyQueue = kind === "agy" || kind === "antigravity";
-    queueButton.title = agyQueue ? "Ctrl+Enter（Alt+M）：按相反的排队设置发送" : "Ctrl+Enter：立即发送排队消息";
-    queueButton.setAttribute("aria-label", agyQueue ? "按相反的排队设置发送" : "立即发送排队消息");
+    const agyQueue = (0, shared.isAgyKind)(kind);
+    queueButton.textContent = agyQueue ? "Alt+M" : "Ctrl+↵";
+    const queueLabel = agyQueue ? "切换排队或立即发送" : "立即发送排队消息";
+    queueButton.title = (agyQueue ? "Alt+M" : "Ctrl+Enter") + "：" + queueLabel;
+    queueButton.setAttribute("aria-label", queueLabel);
     const kindLabel = shared.KIND_LABEL[kind] || kind || "";
     (0, shared.$)("#d-kind").textContent = kindLabel;
     const role = worker ? "Collie 派出" : "";
@@ -383,6 +385,16 @@ collieApp.register(function* (shared) {
     }
     return termScript;
   }
+  function handleQueueShortcut(e) {
+    if (e.type !== "keydown" || e.isComposing || e.shiftKey || e.metaKey || curMode() !== "screen") return true;
+    const ctrlEnter = e.ctrlKey && !e.altKey && e.key === "Enter";
+    // Option+M can be reported as µ on macOS. Use the physical key there.
+    const agyAltM = e.altKey && !e.ctrlKey && (e.code === "KeyM" || e.key.toLowerCase() === "m") &&
+      (0, shared.isAgyKind)((0, shared.find)(shared.current)?.kind);
+    if (!(ctrlEnter || agyAltM) || !(0, shared.sendQueued)()) return true;
+    e.preventDefault();
+    return false;
+  }
   function ensureTerm() {
     if (term || !window.Terminal) return;
     const css = getComputedStyle(document.documentElement);
@@ -399,12 +411,7 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#screen").addEventListener("touchmove", (e) => e.stopPropagation(), { capture: true, passive: true });
     (0, shared.forwardScroll)();
     term.open((0, shared.$)("#screen"));
-    term.attachCustomKeyEventHandler((e) => {
-      if (e.type !== "keydown" || e.key !== "Enter" || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey ||
-          e.isComposing || curMode() !== "screen" || !(0, shared.sendQueued)()) return true;
-      e.preventDefault();
-      return false;
-    });
+    term.attachCustomKeyEventHandler(handleQueueShortcut);
     term.onData((d) => { (0, shared.noteScreenActivity)(); (0, shared.typeIntoPane)(d); });
     term.onSelectionChange(() => {
       if (!term.hasSelection() && pendingScreen && curMode() === "screen") {

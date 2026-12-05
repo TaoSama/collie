@@ -737,18 +737,16 @@ func parseApproval(screen string) Approval {
 	}
 	start := end
 	numbered := numberedRe.MatchString(lines[end])
-	agyCommand := strings.Contains(screen, "Run this command?") && strings.Contains(screen, "tab Amend") &&
-		strings.Contains(screen, "edit/expand command")
 	wrapped := func(i int) bool {
 		line := lines[i]
 		words := strings.Fields(line)
 		if len(words) == 0 || numberedRe.MatchString(line) {
 			return false
 		}
-		// Antigravity command approvals can wrap the persistent-allow
-		// option flush left, without the usual continuation indent.
+		// Some terminals wrap options flush left. A word that would not
+		// have fit on the preceding line can continue the option there.
 		return len(line)-len(strings.TrimLeft(line, " ")) >= 4 ||
-			agyCommand && i > 0 && cells(lines[i-1])+1+cells(words[0]) > width
+			i > 0 && lines[i-1] != "" && cells(lines[i-1])+1+cells(words[0]) > width
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -1158,7 +1156,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			lastAsk = nil
-			if status == "working" || kind == "agy" {
+			if status == "working" || kind == "agy" && len(queuedAgy) != 0 {
 				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
 					if status == "working" {
 						live["tail"], live["meta"] = activityLine(res.Text)

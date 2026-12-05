@@ -28,6 +28,8 @@ test("context display and warning share the session window", () => {
   };
   const noop = () => {};
   const shared = {
+    isAgyKind: kind => kind === "agy",
+    queueSendKeys: kind => ({ agy: ["alt+m"], claude: ["ctrl+x", "ctrl+s"] })[kind],
     state: {}, find: () => pane, workerAtPane: noop, markSeen: noop, termName: () => "test",
     renderSessionCwd: noop, isWorker: () => false, hubOf: noop, setModelRetry: noop, syncPick: noop,
   };
@@ -60,4 +62,19 @@ test("context display and warning share the session window", () => {
     assert.equal(badge.title, text);
     assert.equal(badge.classList.has("warn"), warn);
   }
+  const queue = querySelector("[data-queue-send]");
+  assert.equal(queue.hidden, true);
+  pane.is_agent = true;
+  pane.is_router = true;
+  shared.renderHead();
+  assert.equal(queue.hidden, false);
+  assert.equal(queue.textContent, "Ctrl+↵");
+  pane.kind = "agy";
+  shared.renderHead();
+  assert.equal(queue.hidden, false);
+  assert.equal(queue.textContent, "Alt+M");
+  assert.match(queue["aria-label"], /排队.*立即发送/);
+  pane.kind = "codex";
+  shared.renderHead();
+  assert.equal(queue.hidden, true);
 });

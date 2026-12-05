@@ -4,6 +4,7 @@ collieApp.register(function* (shared) {
     get typeIntoPane() { return typeIntoPane; },
     get sendChain() { return sendChain; }, set sendChain(value) { sendChain = value; },
     get sendKeys() { return sendKeys; },
+    get isAgyKind() { return isAgyKind; },
     get queueSendKeys() { return queueSendKeys; },
     get sendQueued() { return sendQueued; },
     get bindComposerLinkPreview() { return bindComposerLinkPreview; },
@@ -56,10 +57,11 @@ collieApp.register(function* (shared) {
   const sendKeys = (keys) => sendToPane("keys", { keys });
   const sendText = (text) => sendToPane("text", { text });
 
+  const isAgyKind = (kind) => kind === "agy" || kind === "antigravity";
   function queueSendKeys(kind) {
     // The Claude chord also works when the PTY sends Ctrl+Enter as Enter.
     if (kind === "claude") return ["ctrl+x", "ctrl+s"];
-    if (kind === "agy" || kind === "antigravity") return ["alt+m"];
+    if (isAgyKind(kind)) return ["alt+m"];
     return null;
   }
   function returnToLive() {

@@ -301,12 +301,22 @@ collieApp.register(function* (shared) {
     const left = list.filter((m) => userCount(msgs, (0, shared.normMsg)(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
     if (left.length) sendingByKey.set(key, left); else sendingByKey.delete(key);
     const queuedText = queued.map(shared.normMsg);
-    const visible = left.filter((m) => {
-      const i = queuedText.indexOf((0, shared.normMsg)(m.text));
+    const consume = (i) => {
       if (i < 0) return true;
       queuedText.splice(i, 1);
       return false;
-    });
+    };
+    // Match complete messages first, so a preview cannot take their entries.
+    let visible = left.filter((m) => consume(queuedText.indexOf((0, shared.normMsg)(m.text))));
+    if (queuedText.length && (0, shared.isAgyKind)((0, shared.find)(shared.current)?.kind)) {
+      visible = visible.filter((m) => {
+        const text = (0, shared.normMsg)(m.text);
+        return consume(queuedText.findIndex((preview) => {
+          const prefix = preview.replace(/(?:\.\.\.|…)$/, "").trimEnd();
+          return prefix && prefix !== preview && text.startsWith(prefix);
+        }));
+      });
+    }
     return visible.length ? msgs.concat(visible.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;
   }
   const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;

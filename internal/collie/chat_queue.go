@@ -79,7 +79,9 @@ func agyQueuePreview(screen string) []string {
 	var queue []string
 	for i := prompt - 2; i >= 0; i-- {
 		line := strings.TrimSpace(lines[i])
-		if strings.HasPrefix(line, "⎿ ") {
+		// Only this status can follow the queue before the composer.
+		status, marked := strings.CutPrefix(line, "⎿")
+		if i == prompt-2 && marked && strings.TrimSpace(status) == "Sending to agent..." {
 			continue
 		}
 		text, ok := strings.CutPrefix(line, "▸ ")
