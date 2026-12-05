@@ -7,8 +7,6 @@
 .msg.worker-turn-answer :is(h1, h2, h3) { font-size: var(--fs-lead); }
 .worker-turn .turn-body { padding: 6px 0 4px 5px; }
 .worker-turn .turn-body .msg { color: var(--t-secondary); }
-.worker-turn .toolrun { margin-left: 7px; }
-.worker-turn .toolrun-body { padding-left: 7px; }
 .worker-tool-error { color: var(--danger); flex: none; }
 .worker-turn-tool-link, .worker-turn-failure, .worker-turn-file, .worker-diff-button {
   background: transparent; border: 0; cursor: pointer; color: inherit;
