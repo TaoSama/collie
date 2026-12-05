@@ -3,11 +3,15 @@ package io.github.taosama.collie.notification
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Context
+import android.text.TextPaint
+import android.text.TextUtils
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
 import io.github.taosama.collie.R
 import io.github.taosama.collie.ui.Routes
+import java.util.Locale
 
 /**
  * Builds the polished per-decision card ([R.layout.notification_decision]): brand tile, crisp
@@ -77,7 +81,7 @@ internal object DecisionNotificationViews {
             actions.map { it.choice },
             context.getString(R.string.decision_acknowledged),
         )
-        if (actions.isEmpty() || labels == null) {
+        if (actions.isEmpty() || labels == null || !visibleButtonLabelsFitDistinctly(context, labels)) {
             views.setViewVisibility(R.id.dc_buttons, View.GONE)
             return
         }
@@ -105,5 +109,65 @@ internal object DecisionNotificationViews {
                 )
             }
         }
+    }
+
+    /**
+     * Checks that equal-width single-line buttons on `notification_decision.xml` do not ellipsize
+     * two different options into the same visible string at the current screen width and font scale.
+     * Combines real [TextUtils.ellipsize] measurement with a conservative wide-glyph em-width floor
+     * so CJK/emoji widths are never underestimated when a fallback font lacks metrics.
+     */
+    internal fun visibleButtonLabelsFitDistinctly(context: Context, labels: List<String>): Boolean {
+        if (labels.size <= 1) return true
+        val metrics = context.resources.displayMetrics
+        val cardWidthDp = minOf(metrics.widthPixels / metrics.density, 360f) - 16f
+        val contentWidthDp = (cardWidthDp - 32f).coerceAtLeast(0f)
+        val gapsDp = 8f * (labels.size - 1)
+        val buttonTextWidthDp = ((contentWidthDp - gapsDp) / labels.size) - 12f
+        if (buttonTextWidthDp <= 0f) return false
+        val availablePx = buttonTextWidthDp * metrics.density
+        val fontScale = maxOf(context.resources.configuration.fontScale, 1f)
+        val textSizePx = maxOf(
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 13f, metrics),
+            13f * metrics.density * fontScale,
+        )
+        val paint = TextPaint().apply { textSize = textSizePx }
+
+        val paintRendered = labels.map { label ->
+            TextUtils.ellipsize(label, paint, availablePx, TextUtils.TruncateAt.END)
+                .toString()
+                .lowercase(Locale.ROOT)
+        }
+        if (paintRendered.distinct().size != paintRendered.size) return false
+
+        val floorRendered = labels.map { label ->
+            ellipsizeWithFloor(label, paint, textSizePx, availablePx).lowercase(Locale.ROOT)
+        }
+        return floorRendered.distinct().size == floorRendered.size
+    }
+
+    private fun ellipsizeWithFloor(
+        label: String,
+        paint: TextPaint,
+        textSizePx: Float,
+        availablePx: Float,
+    ): String {
+        val codePoints = label.codePoints().toArray()
+        val widths = FloatArray(codePoints.size) { index ->
+            val glyph = String(codePoints, index, 1)
+            val floor = if (codePoints[index] <= 0x7F) textSizePx * 0.55f else textSizePx
+            maxOf(paint.measureText(glyph), floor)
+        }
+        if (widths.sum() <= availablePx) return label
+        val ellipsisWidth = maxOf(paint.measureText("…"), textSizePx * 0.8f)
+        val budget = availablePx - ellipsisWidth
+        if (budget <= 0f) return "…"
+        var used = 0f
+        var count = 0
+        while (count < widths.size && used + widths[count] <= budget) {
+            used += widths[count]
+            count++
+        }
+        return String(codePoints, 0, count) + "…"
     }
 }

@@ -50,6 +50,21 @@ class ChoiceLabelsTest {
                 "已看",
             ),
         )
+        // Narrow 3-button cards ellipsize past the leading 3 CJK glyphs: options differing only
+        // at the tail must not emit direct-submit buttons, while explicit option prefixes survive.
+        assertNull(
+            distinctChoiceLabels(
+                listOf("保留当前设置仅本", "保留当前设置仅长", "恢复默认设置"),
+                "已看",
+            ),
+        )
+        assertEquals(
+            listOf("A：保留当前设置…", "B：保留当前设置…", "C：恢复默认设置"),
+            distinctChoiceLabels(
+                listOf("A：保留当前设置仅本", "B：保留当前设置仅长", "C：恢复默认设置"),
+                "已看",
+            ),
+        )
     }
 
     @Test

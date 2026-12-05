@@ -3,6 +3,7 @@ package io.github.taosama.collie.notification
 import android.app.Application
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.res.Configuration
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -10,7 +11,9 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -139,6 +142,54 @@ class DecisionNotificationViewsTest {
             ),
         )
         assertEquals(View.GONE, ambiguous.findViewById<View>(R.id.dc_buttons).visibility)
+
+        // Three-button narrow-card ellipsis collision (identical 6-glyph prefix, tail differs).
+        val tailDiffThree = inflate(
+            DecisionNotificationViews.build(
+                context,
+                notice(
+                    PendingDecision(
+                        "e16",
+                        options = listOf("保留当前设置仅本", "保留当前设置仅长", "恢复默认设置"),
+                    ),
+                ),
+                scope,
+                timeoutMillis = null,
+                deleteIntent = deleteIntent(),
+            ),
+        )
+        assertEquals(View.GONE, tailDiffThree.findViewById<View>(R.id.dc_buttons).visibility)
+    }
+
+    @Test
+    fun narrowScreenWithLargeFontScaleHidesButtonsWhenEllipsisCollides() {
+        val narrowConfig = Configuration(context.resources.configuration).apply {
+            screenWidthDp = 320
+            fontScale = 2.0f
+        }
+        val narrowContext = context.createConfigurationContext(narrowConfig)
+        narrowContext.resources.displayMetrics.apply {
+            density = 1f
+            scaledDensity = 2.0f
+            widthPixels = 320
+        }
+
+        // Passes distinctChoiceLabels (3 buttons, differ at code point 3), yet at 320dp width and
+        // 2.0x font scale the narrow equal-width slots ellipsize both leading options to "保留…".
+        val threeOptions = listOf("保留甲当前选项", "保留乙当前选项", "取消")
+        assertEquals(threeOptions, distinctChoiceLabels(threeOptions, "已看"))
+        assertFalse(DecisionNotificationViews.visibleButtonLabelsFitDistinctly(narrowContext, threeOptions))
+
+        val notification = DecisionNotificationViews.build(
+            narrowContext,
+            notice(PendingDecision("e17", options = threeOptions)),
+            scope,
+            timeoutMillis = null,
+            deleteIntent = deleteIntent(),
+        )
+        val root = inflate(notification)
+        assertEquals(View.GONE, root.findViewById<View>(R.id.dc_buttons).visibility)
+        assertTrue(DecisionNotificationViews.visibleButtonLabelsFitDistinctly(context, listOf("同意", "稍后", "拒绝")))
     }
 
     @Test
