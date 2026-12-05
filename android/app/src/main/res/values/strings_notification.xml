@@ -10,6 +10,7 @@
     <string name="notification_public_attention">%1$d 项待确认</string>
     <string name="notification_public_session">有会话待确认</string>
     <string name="notification_public_running">有任务正在运行</string>
+    <string name="notification_short_stale">待同步</string>
     <string name="notification_stale_short_description">活动待同步</string>
     <string name="notification_stale_title">Collie 活动待同步</string>
     <string name="notification_stale_description">打开 Collie 查看最新状态</string>

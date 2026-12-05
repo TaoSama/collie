@@ -4,6 +4,7 @@ import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.LeaderItem
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.data.WorkflowRun
+import io.github.taosama.collie.data.activeBlocked
 import io.github.taosama.collie.data.activeLeaders
 import io.github.taosama.collie.data.activeTasks
 import io.github.taosama.collie.ui.Routes
@@ -147,7 +148,7 @@ private fun Dashboard.decisions(): List<Notice> {
 
 private fun Dashboard.sessions(): List<Notice> {
     val fetched = stateFetchedAt ?: return emptyList()
-    return blocked.mapNotNull { pane ->
+    return activeBlocked.mapNotNull { pane ->
         val route = Routes.paneDecision(pane.id) ?: return@mapNotNull null
         Notice(
             key = "terminal:${pane.id}:${pane.sig}",

@@ -40,7 +40,11 @@ internal object KeepAliveNotificationViews {
         manager.createNotificationChannel(channel)
     }
 
-    fun build(context: Context, counts: CompanionStatusCounts): Notification {
+    fun build(
+        context: Context,
+        counts: CompanionStatusCounts,
+        stale: Boolean = false,
+    ): Notification {
         val views = RemoteViews(context.packageName, R.layout.ka_keepalive_counts)
         bindCount(context, views, R.id.ka_pending_count, counts.pendingConfirm, R.color.nc_dark_pending)
         bindCount(context, views, R.id.ka_reply_count, counts.awaitingReply, R.color.nc_dark_reply)
@@ -48,9 +52,18 @@ internal object KeepAliveNotificationViews {
         bindCount(context, views, R.id.ka_done_count, counts.completedToday, R.color.nc_dark_ok)
 
         // The capsule is a fixed brand-blue pill with white text (see ka_keepalive_counts.xml);
-        // only its count-driven copy changes. The same copy feeds the standard builder text so
-        // system surfaces that do not inflate the custom view still show the count.
-        val capsuleText = statusCapsuleText(context, counts)
+        // when offline or past the freshness window it degrades to "待同步" so cached counts
+        // cannot masquerade as a live snapshot.
+        val capsuleText = if (stale) {
+            context.getString(R.string.notification_short_stale)
+        } else {
+            statusCapsuleText(context, counts)
+        }
+        val contentText = if (stale) {
+            context.getString(R.string.notification_stale_short_description)
+        } else {
+            capsuleText
+        }
         views.setTextViewText(R.id.ka_capsule, capsuleText)
 
         val contentIntent = launchIntent(context)
@@ -59,7 +72,7 @@ internal object KeepAliveNotificationViews {
         return Notification.Builder(context, KEEPALIVE_CHANNEL)
             .setSmallIcon(R.drawable.ic_collie_notification)
             .setContentTitle(context.getString(R.string.notification_brand))
-            .setContentText(capsuleText)
+            .setContentText(contentText)
             .setCustomContentView(views)
             .setCustomBigContentView(views)
             .setContentIntent(contentIntent)

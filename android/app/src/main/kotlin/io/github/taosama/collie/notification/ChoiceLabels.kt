@@ -1,5 +1,7 @@
 package io.github.taosama.collie.notification
 
+import java.util.Locale
+
 /**
  * Copy shaping for the island-style decision surfaces.
  *
@@ -27,13 +29,62 @@ internal fun shortChoiceLabel(choice: String?): String? {
     val lastColon = maxOf(withoutNotes.lastIndexOf('：'), withoutNotes.lastIndexOf(':'))
     val afterColon = if (lastColon >= 0) withoutNotes.substring(lastColon + 1) else withoutNotes
     val label = afterColon.replace(whitespace, " ").trim().ifBlank { withoutNotes }
-    val codePoints = label.codePoints().toArray()
-    return if (codePoints.size > MAX_CHOICE_CODE_POINTS) {
-        String(codePoints, 0, MAX_CHOICE_CODE_POINTS) + "…"
+    return truncateCodePoints(label, MAX_CHOICE_CODE_POINTS)
+}
+
+/**
+ * Shapes button labels for all options on one decision card while ensuring two distinct options
+ * never collapse to the same visible label.
+ *
+ * 1. Try [shortChoiceLabel] per option; if every label is distinct, keep the crisp short labels.
+ * 2. On collision, keep any leading option prefix (e.g. `A：保留` vs `B：保留`) while still
+ *    stripping parenthesized notes.
+ * 3. If that still collides (e.g. differences live inside parentheses like `保留（只限本次）` vs
+ *    `保留（长期）`), keep the collapsed raw text including parenthesized qualifiers.
+ * 4. If labels still collide within the button budget (e.g. identical long prefixes), return null
+ *    so callers omit direct-submit buttons and let tapping the card open the full decision screen.
+ */
+internal fun distinctChoiceLabels(choices: List<String?>, ackFallback: String): List<String>? {
+    if (choices.isEmpty()) return emptyList()
+    if (choices.size == 1) return listOf(shortChoiceLabel(choices.single()) ?: ackFallback)
+
+    val short = choices.map { shortChoiceLabel(it) ?: ackFallback }
+    if (areDistinct(short)) return short
+
+    val withPrefix = choices.map { keepPrefixLabel(it) ?: ackFallback }
+    if (areDistinct(withPrefix)) return withPrefix
+
+    val withNotes = choices.map { rawCompactLabel(it) ?: ackFallback }
+    if (areDistinct(withNotes)) return withNotes
+
+    return null
+}
+
+private fun keepPrefixLabel(choice: String?): String? {
+    val raw = choice?.trim().orEmpty()
+    if (raw.isBlank()) return null
+    val withoutNotes = raw.replace(parenthesized, "").replace(whitespace, " ").trim()
+    if (withoutNotes.isBlank()) return null
+    return truncateCodePoints(withoutNotes, MAX_CHOICE_CODE_POINTS)
+}
+
+private fun rawCompactLabel(choice: String?): String? {
+    val collapsed = choice?.replace(whitespace, " ")?.trim().orEmpty()
+    if (collapsed.isBlank()) return null
+    return truncateCodePoints(collapsed, MAX_CHOICE_CODE_POINTS)
+}
+
+private fun truncateCodePoints(value: String, limit: Int): String {
+    val codePoints = value.codePoints().toArray()
+    return if (codePoints.size > limit) {
+        String(codePoints, 0, limit) + "…"
     } else {
-        label
+        value
     }
 }
+
+private fun areDistinct(labels: List<String>): Boolean =
+    labels.map { it.lowercase(Locale.ROOT) }.distinct().size == labels.size
 
 /**
  * One-line headline for a decision card: the first clause of the summary's lead segment (before

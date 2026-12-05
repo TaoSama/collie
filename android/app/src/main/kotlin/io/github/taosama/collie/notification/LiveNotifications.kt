@@ -12,6 +12,7 @@ import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.statusCounts
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
+import io.github.taosama.collie.ui.Routes
 import java.time.Duration
 import java.time.Instant
 
@@ -37,7 +38,9 @@ data class NotificationPermissionStatus(
 private data class Publication(
     val notice: Notice,
     val live: Boolean,
-    /** Compact four-counter capsule text for the SuperX mirror; part of equality so a count change re-renders the island. */
+    val promoted: Boolean = false,
+    val stale: Boolean = false,
+    /** Compact four-counter capsule text for the island; part of equality so a count change re-renders. */
     val capsule: String = "",
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
@@ -51,35 +54,65 @@ private data class Publication(
     }
 }
 
+private data class BarSignature(
+    val counts: List<Int>,
+    val stale: Boolean,
+)
+
+// A surviving scoped notification is evidence of past activity after cache loss.
+private val staleActivity = Notice(
+    key = "stale",
+    kind = NoticeKind.Running,
+    route = Routes.home(),
+    fetchedAt = Instant.EPOCH,
+    updatedAt = null,
+    title = "",
+    summary = "",
+)
+
 /**
  * Owns the Android notification surfaces for the paired companion:
  * 1. the ongoing four-counter keep-alive bar (id [KeepAliveNotificationViews.NOTIFICATION_ID],
- *    anchored by `SyncKeepAliveService` and refreshed on every render);
+ *    anchored by `SyncKeepAliveService` and refreshed only while the FGS is actually running);
  * 2. one polished decision/session card per pending item under `collie-pending/<digest>`;
  * 3. the vivo SuperX island mirror of the freshest primary notice, with the capsule selected
  *    from the same four web-aligned counters;
  * 4. the standard-template ongoing `collie-live/<scope>` record ([StandardLiveNotification]) on
- *    every device where the SuperX mirror is unavailable. It keeps the system ProgressStyle
- *    template (no custom RemoteViews), the count-bearing capsule and the promoted-ongoing request
- *    that AOSP/HyperOS require to ingest the record into the Xiaomi focus/island capsule; the
- *    black SuperX-style card visual language is carried by the id-2 four-counter bar and the
- *    per-decision cards instead.
+ *    every device where the SuperX mirror is unavailable (and as the redacted stale fallback).
  */
-class LiveNotifications(context: Context) {
+class LiveNotifications internal constructor(
+    context: Context,
+    private val nowProvider: () -> Instant = Instant::now,
+    private val superxIsland: VivoSuperXNotifier = VivoSuperXNotifier(context.applicationContext),
+    private val canPromoteProvider: (NotificationManager) -> Boolean = StandardLiveNotification::canPromote,
+    private val scheduleFreshness: (String, Instant?, Instant) -> Unit = NotificationFreshnessWork(
+        context.applicationContext,
+    )::schedule,
+    private val clearFreshness: () -> Unit = NotificationFreshnessWork(
+        context.applicationContext,
+    )::clear,
+) {
+    constructor(context: Context) : this(
+        context = context,
+        nowProvider = Instant::now,
+        superxIsland = VivoSuperXNotifier(context.applicationContext),
+    )
+
     private val app = context.applicationContext
     private val manager by lazy {
         requireNotNull(app.getSystemService(NotificationManager::class.java)).also(::createChannels)
     }
     private val preferences = NotificationPreferences(app)
     private val lastPublished = mutableMapOf<String, Publication>()
-    private val freshnessWork = NotificationFreshnessWork(app)
-    private val superxIsland = VivoSuperXNotifier(app)
 
     @Volatile
     private var keepAliveCounts: CompanionStatusCounts = CompanionStatusCounts(0, 0, 0, 0, 0, 0)
 
-    /** Last four-counter signature posted to the bar; skips no-op `notify` calls on unchanged renders. */
-    private var lastBarSignature: List<Int>? = null
+    @Volatile
+    private var keepAliveStale: Boolean = true
+
+    /** Last bar signature posted while FGS is running; skips no-op `notify` calls on unchanged renders. */
+    private var lastBarSignature: BarSignature? = null
 
     val settings = preferences.settings
 
@@ -91,7 +124,7 @@ class LiveNotifications(context: Context) {
 
     /** Current counters for the foreground service's start notification before the first render lands. */
     fun keepAliveNotification(): Notification =
-        KeepAliveNotificationViews.build(app, keepAliveCounts)
+        KeepAliveNotificationViews.build(app, keepAliveCounts, stale = keepAliveStale)
 
     fun permissionStatus(): NotificationPermissionStatus = NotificationPermissionStatus(
         notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
@@ -100,7 +133,12 @@ class LiveNotifications(context: Context) {
     )
 
     @Synchronized
-    fun render(snapshot: Dashboard, scope: String): Instant? {
+    fun render(
+        snapshot: Dashboard,
+        scope: String,
+        keepAliveRunning: Boolean = false,
+        offline: Boolean = false,
+    ): Instant? {
         val dismissed = preferences.bind(scope)
         val permission = permissionStatus()
         if (!permission.notificationsEnabled) {
@@ -109,9 +147,12 @@ class LiveNotifications(context: Context) {
         }
 
         val currentSettings = settings.value
-        val now = Instant.now()
+        val now = nowProvider()
         val counts = snapshot.statusCounts()
-        publishKeepAliveBar(counts, currentSettings.keepAliveEnabled, permission.keepAliveChannelVisible)
+        val countsFreshUntil = countsFreshUntil(snapshot)
+        val countsStale = offline || countsFreshUntil == null || !now.isBefore(countsFreshUntil)
+        val barActive = keepAliveRunning && currentSettings.keepAliveEnabled
+        publishKeepAliveBar(counts, barActive, permission.keepAliveChannelVisible, countsStale)
 
         // The island is gated by the live toggle only; its vendor channel is created by the
         // SuperX adapter. Reminder cards additionally require their channel to be visible.
@@ -126,10 +167,22 @@ class LiveNotifications(context: Context) {
         val active = activeTags()
         val liveTag = LIVE_PREFIX + scope
         val capsule = statusCapsuleText(app, counts)
+        val canPromote = canPromoteProvider(manager)
         val desired = buildMap<String, Publication> {
-            val primary = plan.primary
-            if (primary != null && !primary.isStale(now)) {
-                put(liveTag, Publication(notice = primary, live = true, capsule = capsule))
+            val primary = plan.primary ?: staleActivity.takeIf {
+                !plan.canWithdrawPrimary && (liveTag in active || superxIsland.isMirroring(liveTag))
+            }
+            if (primary != null) {
+                put(
+                    liveTag,
+                    Publication(
+                        notice = primary,
+                        live = true,
+                        promoted = canPromote,
+                        stale = primary.isStale(now),
+                        capsule = capsule,
+                    ),
+                )
             }
             plan.reminders.forEach { notice ->
                 val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(notice.key))
@@ -144,32 +197,36 @@ class LiveNotifications(context: Context) {
         }
         for ((tag, publication) in desired) {
             val previous = lastPublished[tag]
-            if (previous != null && publication.matchesRecentlyPublished(previous) &&
-                (tag in active || superxIsland.isMirroring(tag))
-            ) {
+            val activeMatch = if (publication.stale) {
+                tag in active
+            } else {
+                tag in active || superxIsland.isMirroring(tag)
+            }
+            if (previous != null && publication.matchesRecentlyPublished(previous) && activeMatch) {
                 continue
             }
-            val timeout = publication.expiry?.let { Duration.between(Instant.now(), it).toMillis() }
+            val timeout = publication.expiry?.let { Duration.between(now, it).toMillis() }
             if (timeout != null && timeout <= 0) continue
 
             if (publication.live) {
-                // On a whitelisted OriginOS 6 device the primary card is mirrored to the SuperX
-                // island and the ordinary live notification is withdrawn to avoid a duplicate.
-                if (superxIsland.publishLive(tag, publication.notice, scope, publication.capsule)) {
+                // On a whitelisted OriginOS 6 device the fresh primary card is mirrored to the
+                // SuperX island and the ordinary live notification is withdrawn to avoid a
+                // duplicate. Stale notices leave SuperX and fall back to the redacted carrier.
+                if (!publication.stale &&
+                    superxIsland.publishLive(tag, publication.notice, scope, publication.capsule)
+                ) {
                     manager.cancel(tag, NOTICE_ID)
                     lastPublished[tag] = publication
                     continue
                 }
-                // The fallback carrier must stay a system standard template: a custom
-                // RemoteViews content view disqualifies the record from promoted-ongoing
-                // characteristics, so HyperOS never writes it into focus_notifs and the Xiaomi
-                // island disappears. The black SuperX-style visuals live on the id-2 four-counter
-                // bar and the collie-pending decision cards posted alongside.
+                if (publication.stale) superxIsland.cancel(tag)
                 val liveNotification = StandardLiveNotification.build(
                     app,
                     publication.notice,
                     scope,
                     publication.capsule,
+                    stale = publication.stale,
+                    promoted = publication.promoted,
                 )
                 if (notify(tag, NOTICE_ID, liveNotification)) {
                     lastPublished[tag] = publication
@@ -190,11 +247,13 @@ class LiveNotifications(context: Context) {
         }
         // Withdraw the island whenever this render has no fresh primary (plan emptied, primary
         // went stale, or the live toggle is off). The adapter emits the vendor END sequence.
-        if (desired.none { (_, publication) -> publication.live }) {
+        if (desired.none { (_, publication) -> publication.live && !publication.stale }) {
             superxIsland.clear()
         }
-        freshnessWork.schedule(scope, plan.nextChangeAt, now)
-        return plan.nextChangeAt
+        val keepAliveDeadline = countsFreshUntil?.takeIf { barActive && !offline && now.isBefore(it) }
+        val nextChangeAt = listOfNotNull(plan.nextChangeAt, keepAliveDeadline).minOrNull()
+        scheduleFreshness(scope, nextChangeAt, now)
+        return nextChangeAt
     }
 
     @Synchronized
@@ -203,7 +262,8 @@ class LiveNotifications(context: Context) {
         manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
         lastPublished.clear()
         lastBarSignature = null
-        freshnessWork.clear()
+        keepAliveStale = true
+        clearFreshness()
         superxIsland.clear()
     }
 
@@ -213,32 +273,44 @@ class LiveNotifications(context: Context) {
         preferences.forgetSession()
     }
 
+    private fun countsFreshUntil(snapshot: Dashboard): Instant? {
+        val pendingAt = snapshot.pendingFetchedAt ?: return null
+        val stateAt = snapshot.stateFetchedAt ?: return null
+        val tasksAt = snapshot.tasksFetchedAt ?: return null
+        return minOf(pendingAt, stateAt, tasksAt).plus(noticeFreshness)
+    }
+
     private fun publishKeepAliveBar(
         counts: CompanionStatusCounts,
-        enabled: Boolean,
+        active: Boolean,
         channelVisible: Boolean,
+        stale: Boolean,
     ) {
         keepAliveCounts = counts
-        if (!enabled || !channelVisible) {
-            // The service stop (toggle off / unpair) removes the foreground notification. Cancel
-            // the bar record as well: if the ROM rejected the FGS anchor, id=2 can survive as a
-            // frozen ordinary ongoing notice. Dropping the signature forces a fresh post on re-enable.
+        keepAliveStale = stale
+        if (!active || !channelVisible) {
+            // Only publish id=2 while the keep-alive FGS is actually running; if a background
+            // FGS start was rejected or the switch is off, cancel any stray ordinary record so
+            // it cannot sit frozen in the shade masquerading as an active keep-alive connection.
             manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
             lastBarSignature = null
             return
         }
-        val signature = listOf(
-            counts.pendingConfirm,
-            counts.awaitingReply,
-            counts.inProgress,
-            counts.completedToday,
+        val signature = BarSignature(
+            counts = listOf(
+                counts.pendingConfirm,
+                counts.awaitingReply,
+                counts.inProgress,
+                counts.completedToday,
+            ),
+            stale = stale,
         )
         if (signature == lastBarSignature) return
         lastBarSignature = signature
         notify(
             null,
             KeepAliveNotificationViews.NOTIFICATION_ID,
-            KeepAliveNotificationViews.build(app, counts),
+            KeepAliveNotificationViews.build(app, counts, stale = stale),
         )
     }
 

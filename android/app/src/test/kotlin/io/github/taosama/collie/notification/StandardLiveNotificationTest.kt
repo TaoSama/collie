@@ -3,6 +3,7 @@ package io.github.taosama.collie.notification
 import android.app.Application
 import android.app.Notification
 import io.github.taosama.collie.R
+import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -111,29 +112,79 @@ class StandardLiveNotificationTest {
     }
 
     @Test
-    fun expandedSecondLineUsesTruncatedSubtitleInsteadOfCapsule() {
-        val longSummary = "副标题".repeat(30) + "尾部标记"
-        val notice = Notice(
+    fun expandedSecondLineTruncatesByCodePointsAcrossSupplementaryPlaneAndKeeps48Exact() {
+        // 44 BMP + 1 ASCII + 4 supplementary-plane emoji = 49 code points (53 UTF-16 chars).
+        // Truncating by Char length 47 would slice mid-surrogate; code-point truncation keeps
+        // exactly 47 original code points plus the ellipsis.
+        val overBudget = "进度".repeat(22) + "A" + "🚀🔥✅✨"
+        val truncatedNotice = Notice(
             key = "leader:run-2",
             kind = NoticeKind.Running,
             route = Routes.home(),
             fetchedAt = now,
             updatedAt = now,
             title = "话题+类 OKR 目标",
-            summary = longSummary,
+            summary = overBudget,
         )
 
-        val notification = StandardLiveNotification.build(context, notice, scope, "7进行中")
-        val secondLine = notification.extras
+        val truncated = StandardLiveNotification.build(context, truncatedNotice, scope, "7进行中")
+        val secondLine = truncated.extras
             .getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
 
         assertNotEquals("the count capsule must not be the expanded second line", "7进行中", secondLine)
-        assertTrue(
-            "subtitle must be truncated to the compact budget (48 code points): $secondLine",
-            secondLine.codePointCount(0, secondLine.length) <= 48,
+        assertEquals("进度".repeat(22) + "A" + "🚀🔥…", secondLine)
+        assertEquals(48, secondLine.codePointCount(0, secondLine.length))
+
+        // Exactly 48 code points (52 UTF-16 chars): must NOT be truncated.
+        val exactBudget = "进度".repeat(22) + "🚀🔥✅✨"
+        val exactNotice = truncatedNotice.copy(summary = exactBudget)
+        val exact = StandardLiveNotification.build(context, exactNotice, scope, "7进行中")
+        assertEquals(
+            exactBudget,
+            exact.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
         )
-        assertTrue("truncated subtitle must end with an ellipsis: $secondLine", secondLine.endsWith("…"))
-        assertEquals(notice.islandSubtitle().resolve(context), secondLine)
+    }
+
+    @Test
+    fun staleCarrierRedactsPrivateCopyOmitsActionsAndSetsStalePromotedText() {
+        val notice = Notice(
+            key = "decision:e99",
+            kind = NoticeKind.Decision,
+            route = Routes.decision("e99")!!,
+            fetchedAt = now,
+            updatedAt = now,
+            title = "机密标题",
+            summary = "机密详情",
+            pending = PendingDecision("e99", check = true),
+        )
+
+        val notification = StandardLiveNotification.build(
+            context,
+            notice,
+            scope,
+            "1待确认",
+            stale = true,
+            promoted = true,
+        )
+
+        assertEquals(
+            context.getString(R.string.notification_stale_title),
+            notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        assertEquals(
+            context.getString(R.string.notification_stale_description),
+            notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertEquals(
+            context.getString(R.string.notification_stale_short_description),
+            notification.publicVersion?.extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertTrue("stale carrier must not expose decision actions", notification.actions.isNullOrEmpty())
+        assertTrue(notification.extras.getBoolean("android.requestPromotedOngoing"))
+        assertEquals(
+            context.getString(R.string.notification_short_stale),
+            notification.shortCriticalText,
+        )
     }
 
     /**

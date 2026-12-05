@@ -1,0 +1,222 @@
+package io.github.taosama.collie.notification
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import io.github.taosama.collie.R
+import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.data.TaskItem
+import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
+import org.robolectric.annotation.Config
+import java.time.Duration
+import java.time.Instant
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class LiveNotificationsTest {
+
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val manager get() = app.getSystemService(NotificationManager::class.java)
+    private val scope = "c".repeat(64)
+    private val liveTag = "collie-live/$scope"
+    private val start = Instant.parse("2026-12-06T03:00:00Z")
+
+    @Before
+    fun grantNotificationPermission() {
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun inactiveSuperX(): VivoSuperXNotifier = VivoSuperXNotifier(
+        context = app,
+        supportProbe = { false },
+    )
+
+    private fun activeLive(): Notification? =
+        manager.activeNotifications.firstOrNull { it.tag == liveTag && it.id == 1 }?.notification
+
+    private fun activeKeepAlive(): Notification? =
+        manager.activeNotifications.firstOrNull { it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID }?.notification
+
+    @Test
+    fun freshLiveNoticeDegradesToRedactedStaleAndWithdrawsOnlyOnAuthoritativeClear() {
+        var now = start
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { now },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+
+        val freshSnapshot = Dashboard(
+            pending = listOf(PendingDecision("e42", summary = "确认发版", at = start, check = true)),
+            tasks = listOf(TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = start)),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+        )
+
+        // 1. Fresh render posts real decision copy on id=1 and fresh counts capsule on id=2.
+        notifications.render(freshSnapshot, scope, keepAliveRunning = true, offline = false)
+        val freshLive = requireNotNull(activeLive())
+        assertEquals("确认发版", freshLive.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(1, freshLive.actions?.size)
+        val freshBar = requireNotNull(activeKeepAlive())
+        val freshBarRoot = requireNotNull(freshBar.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.ka_capsule_pending, 1),
+            freshBarRoot.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+
+        // 2. Past the 20-minute freshness boundary: id=1 stays posted as redacted "待同步" with
+        //    no actions; id=2 capsule switches to "待同步" so cached counts do not look live.
+        now = start.plus(noticeFreshness).plusSeconds(1)
+        notifications.render(freshSnapshot, scope, keepAliveRunning = true, offline = false)
+        val staleLive = requireNotNull(activeLive())
+        assertEquals(
+            app.getString(R.string.notification_stale_title),
+            staleLive.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+        assertEquals(
+            app.getString(R.string.notification_stale_description),
+            staleLive.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+        )
+        assertTrue(staleLive.actions.isNullOrEmpty())
+        assertEquals(app.getString(R.string.notification_short_stale), staleLive.shortCriticalText)
+        val staleBar = requireNotNull(activeKeepAlive())
+        val staleBarRoot = requireNotNull(staleBar.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            staleBarRoot.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+
+        // 3. Partial cold-start snapshot (missing tasks/state feeds -> canWithdrawPrimary=false)
+        //    must keep the redacted stale carrier alive rather than dropping id=1.
+        val partialEmpty = Dashboard(pendingFetchedAt = now)
+        notifications.render(partialEmpty, scope, keepAliveRunning = true, offline = false)
+        assertNotNull(activeLive())
+        assertEquals(
+            app.getString(R.string.notification_stale_title),
+            activeLive()?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString(),
+        )
+
+        // 4. Authoritative resync confirming all feeds are empty cleanly withdraws id=1.
+        val authoritativeEmpty = Dashboard(
+            pendingFetchedAt = now.plusSeconds(10),
+            stateFetchedAt = now.plusSeconds(10),
+            tasksFetchedAt = now.plusSeconds(10),
+        )
+        now = now.plusSeconds(10)
+        notifications.render(authoritativeEmpty, scope, keepAliveRunning = true, offline = false)
+        assertNull(activeLive())
+    }
+
+    @Test
+    fun enablingPromotionRepostsIdenticalLiveTaskWithPromotedExtra() {
+        var promotionAllowed = false
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { promotionAllowed },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val snapshot = Dashboard(
+            tasks = listOf(
+                TaskItem("tasks/a.md", title = "背景任务", summary = "执行检查", status = "work", updatedAt = start),
+            ),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+        )
+
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val initial = requireNotNull(activeLive())
+        assertFalse(initial.extras.getBoolean("android.requestPromotedOngoing", false))
+
+        // Same task, same counts, same fetchedAt — only promotion eligibility flipped.
+        promotionAllowed = true
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val promoted = requireNotNull(activeLive())
+        assertTrue(promoted.extras.getBoolean("android.requestPromotedOngoing", false))
+        assertEquals(app.getString(R.string.ka_capsule_running, 1), promoted.shortCriticalText)
+    }
+
+    @Test
+    fun keepAliveBarIsOnlyPostedWhileForegroundServiceIsRunning() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { false },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val snapshot = Dashboard(
+            openTaskCount = 2,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+        )
+
+        // Background FGS start rejected -> keepAliveRunning=false -> no fake id=2 bar.
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertNull(activeKeepAlive())
+
+        // Service enters foreground -> id=2 bar is posted.
+        notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
+        assertNotNull(activeKeepAlive())
+
+        // Service stops or fails -> id=2 bar is cancelled.
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertNull(activeKeepAlive())
+
+        // Offline while FGS is running -> id=2 capsule flips to "待同步".
+        notifications.render(snapshot, scope, keepAliveRunning = true, offline = true)
+        val offlineBar = requireNotNull(activeKeepAlive())
+        val root = requireNotNull(offlineBar.contentView).apply(app, FrameLayout(app))
+        assertEquals(
+            app.getString(R.string.notification_short_stale),
+            root.findViewById<TextView>(R.id.ka_capsule).text.toString(),
+        )
+    }
+
+    @Test
+    fun nextChangeDeadlineTracksKeepAliveFreshnessWhenNoPrimaryNoticeExists() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { false },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val emptyFresh = Dashboard(
+            pendingFetchedAt = start,
+            stateFetchedAt = start.minus(Duration.ofMinutes(5)),
+            tasksFetchedAt = start,
+        )
+
+        val next = notifications.render(emptyFresh, scope, keepAliveRunning = true, offline = false)
+        assertEquals(start.minus(Duration.ofMinutes(5)).plus(noticeFreshness), next)
+    }
+}

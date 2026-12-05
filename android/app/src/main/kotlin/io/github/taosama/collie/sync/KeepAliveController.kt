@@ -4,25 +4,56 @@ import android.content.Context
 import android.content.Intent
 import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Starts or stops [SyncKeepAliveService] for the current pairing and keep-alive preference.
- * The call is idempotent while the service is running. A background start rejection (ROM
- * background-start limits) is logged and contained at this boundary: the periodic sync worker
- * remains the fallback until the app is next opened.
+ * Starts or stops [SyncKeepAliveService] for the current pairing and keep-alive preference, and
+ * tracks whether the service has actually entered the foreground.
+ *
+ * A background start rejection (e.g. `ForegroundServiceStartNotAllowedException` on a WorkManager
+ * cold start) is logged and leaves [running] false so background SSE and the id-2 ongoing bar fall
+ * back cleanly to WorkManager until the app returns to the foreground and retries.
  */
-internal class KeepAliveController(private val context: Context) {
-    fun sync(keepAliveEnabled: Boolean, paired: Boolean) {
+internal class KeepAliveController(
+    private val context: Context,
+    private val starter: (Context, Intent) -> Unit = { ctx, intent ->
+        ContextCompat.startForegroundService(ctx, intent)
+    },
+    private val stopper: (Context, Intent) -> Unit = { ctx, intent ->
+        ctx.stopService(intent)
+    },
+) {
+    private val mutableRunning = MutableStateFlow(false)
+    val running: StateFlow<Boolean> = mutableRunning.asStateFlow()
+
+    fun sync(keepAliveEnabled: Boolean, paired: Boolean): Boolean {
         val intent = Intent(context, SyncKeepAliveService::class.java)
-        try {
+        return try {
             if (keepAliveEnabled && paired) {
-                ContextCompat.startForegroundService(context, intent)
+                if (!mutableRunning.value) {
+                    starter(context, intent)
+                }
+                true
             } else {
-                context.stopService(intent)
+                mutableRunning.value = false
+                stopper(context, intent)
+                false
             }
         } catch (error: RuntimeException) {
+            mutableRunning.value = false
             Log.w(TAG, "Could not update the keep-alive service", error)
+            false
         }
+    }
+
+    fun onForegroundEntered() {
+        mutableRunning.value = true
+    }
+
+    fun onForegroundStopped() {
+        mutableRunning.value = false
     }
 
     private companion object {

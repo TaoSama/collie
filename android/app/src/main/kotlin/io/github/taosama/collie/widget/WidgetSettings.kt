@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.activeBlocked
 import io.github.taosama.collie.data.activeLeaders
 import io.github.taosama.collie.data.enabledTimerCount
 import io.github.taosama.collie.data.inboxCounts
@@ -253,8 +254,8 @@ private fun Dashboard.settingsSummary(module: WidgetModule): String = when (modu
         val checks = pending.count { it.canAcknowledge }
         stringResource(R.string.mailbox_settings_pending_summary, pending.size, checks)
     }
-    WidgetModule.BLOCKED -> stateFetchedAt?.takeIf { stateAvailable || blocked.isNotEmpty() }
-        ?.let { stringResource(R.string.mailbox_settings_blocked_summary, blocked.size) }
+    WidgetModule.BLOCKED -> stateFetchedAt?.takeIf { stateAvailable || activeBlocked.isNotEmpty() }
+        ?.let { stringResource(R.string.mailbox_settings_blocked_summary, activeBlocked.size) }
     WidgetModule.TASKS -> tasksFetchedAt?.let {
         val deliveries = tasks.count { task ->
             task.delivery?.let { it.summary.isNotBlank() || it.currentArtifactCount > 0 } == true

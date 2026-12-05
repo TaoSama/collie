@@ -58,6 +58,7 @@ data class BlockedPane(
     val at: Instant? = null,
     val taskPath: String = "",
     val taskTitle: String = "",
+    val archived: Boolean = false,
 ) {
     val displayTitle: String get() = taskTitle.ifBlank { title }
 }
@@ -74,11 +75,14 @@ internal sealed interface AttentionItem {
     }
 }
 
+/** Non-archived blocked panes for notifications, widgets, and ask-detail subscriptions. */
+internal val Dashboard.activeBlocked: List<BlockedPane> get() = blocked.filterNot { it.archived }
+
 internal val Dashboard.attentionItems: List<AttentionItem>
-    get() = (pending.map { AttentionItem.Decision(it) } + blocked.map { AttentionItem.Session(it) })
+    get() = (pending.map { AttentionItem.Decision(it) } + activeBlocked.map { AttentionItem.Session(it) })
         .sortedByDescending { it.at }
 
-internal val Dashboard.attentionCount: Int get() = pending.size + blocked.size
+internal val Dashboard.attentionCount: Int get() = pending.size + activeBlocked.size
 internal val Dashboard.activeLeaders: List<LeaderItem> get() = leaders.filter { it.parent.isBlank() && it.active }
 internal val Dashboard.activeTasks: List<TaskItem> get() = tasks.filter { it.status == "work" }
 // Home inbox cell aligns with the web workbench badge: unread non-muted IM conversations only;

@@ -110,6 +110,38 @@ class DecisionNotificationViewsTest {
     }
 
     @Test
+    fun collidingOptionsDisambiguateOrHideDirectSubmitButtons() {
+        val disambiguated = inflate(
+            DecisionNotificationViews.build(
+                context,
+                notice(PendingDecision("e14", options = listOf("A：保留（只限本次）", "B：保留（长期）"))),
+                scope,
+                timeoutMillis = null,
+                deleteIntent = deleteIntent(),
+            ),
+        )
+        assertEquals(View.VISIBLE, disambiguated.findViewById<View>(R.id.dc_buttons).visibility)
+        assertEquals("A：保留", disambiguated.findViewById<TextView>(R.id.dc_button_0).text.toString())
+        assertEquals("B：保留", disambiguated.findViewById<TextView>(R.id.dc_button_1).text.toString())
+
+        val ambiguous = inflate(
+            DecisionNotificationViews.build(
+                context,
+                notice(
+                    PendingDecision(
+                        "e15",
+                        options = listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙"),
+                    ),
+                ),
+                scope,
+                timeoutMillis = null,
+                deleteIntent = deleteIntent(),
+            ),
+        )
+        assertEquals(View.GONE, ambiguous.findViewById<View>(R.id.dc_buttons).visibility)
+    }
+
+    @Test
     fun bareDecisionWithoutActionsHidesButtonRowAndStillInflates() {
         val notification = DecisionNotificationViews.build(
             context,

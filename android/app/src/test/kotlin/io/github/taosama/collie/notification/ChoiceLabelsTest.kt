@@ -35,6 +35,24 @@ class ChoiceLabelsTest {
     }
 
     @Test
+    fun distinctChoiceLabelsPreservesPrefixesOrParenthesizedNotesWhenShortLabelsCollide() {
+        assertEquals(
+            listOf("A：保留", "B：保留"),
+            distinctChoiceLabels(listOf("A：保留（只限本次）", "B：保留（长期）"), "已看"),
+        )
+        assertEquals(
+            listOf("保留（只限本次）", "保留（长期）"),
+            distinctChoiceLabels(listOf("保留（只限本次）", "保留（长期）"), "已看"),
+        )
+        assertNull(
+            distinctChoiceLabels(
+                listOf("这是一个非常非常长的选项甲", "这是一个非常非常长的选项乙"),
+                "已看",
+            ),
+        )
+    }
+
+    @Test
     fun decisionHeadlineTakesTheFirstClauseOfTheSummaryLead() {
         val realSummary =
             "话题+目标方案三选一，推荐先做 B 第一期（已过 agyn 复审，0 个严重/重要问题）。 | 方向 | 选项 |"

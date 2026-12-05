@@ -13,9 +13,9 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.readRomProperties
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.actionKey
+import io.github.taosama.collie.notification.distinctChoiceLabels
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationActions
-import io.github.taosama.collie.notification.shortChoiceLabel
 import io.github.taosama.collie.notification.visibleCopy
 import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.ui.Routes
@@ -94,9 +94,10 @@ internal class VivoSuperXNotifier(
         }
         return try {
             val actions = notice.pending?.notificationActions().orEmpty()
-            val buttonLabels = actions.map {
-                shortChoiceLabel(it.choice) ?: app.getString(R.string.decision_acknowledged)
-            }
+            val buttonLabels = distinctChoiceLabels(
+                actions.map { it.choice },
+                app.getString(R.string.decision_acknowledged),
+            ).orEmpty()
             val copy = notice.visibleCopy(stale = false)
             val spec = buildSuperXCardSpec(
                 title = copy.title.resolve(app),
@@ -112,7 +113,7 @@ internal class VivoSuperXNotifier(
             // Tapping the expanded card body opens the same Collie route as the ordinary
             // notification content intent (decision page / session / task).
             val cardClick = Routes.pendingIntent(app, notice.route, scope)
-            val buttonIntents = actions.mapIndexed { index, action ->
+            val buttonIntents = if (buttonLabels.isEmpty()) emptyList() else actions.mapIndexed { index, action ->
                 superXDecisionPendingIntent(app, scope, action, index)
             }
             // The SuperX service keeps one card per (tag, id) and drives it through the

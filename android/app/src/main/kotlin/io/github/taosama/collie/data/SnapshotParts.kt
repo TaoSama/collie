@@ -136,6 +136,7 @@ private fun blockedPanes(
         at = dialog.instant("at") ?: locallyObservedAt ?: pane.instant("human_at"),
         taskPath = task?.path.orEmpty(),
         taskTitle = task?.title.orEmpty(),
+        archived = pane.optBoolean("archived"),
     )
 }.distinctBy { it.id }.sortedByDescending { it.at }
 
