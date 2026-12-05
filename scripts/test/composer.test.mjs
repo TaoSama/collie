@@ -23,6 +23,29 @@ const source = [
   section('  document.addEventListener("click", (ev) => {\n    const b = ev.target.closest("[data-act=ask-reply]");', "  // How long a turn took"),
 ].join("\n");
 
+test("message quotes keep the full code once and omit Markdown controls", () => {
+  const extract = vm.runInNewContext(section("  function extractMsgText(", "  function quoteInfoFor(") + "extractMsgText");
+  const parts = new Map([
+    ["[data-code-preview]", "first line"],
+    [".md-code-fold", "展开代码（20 行）"],
+    [".md-table-tools", "TSVMD"],
+    [".md-table-scroll-hint", "↔ 左右滑动"],
+    ["[data-code-full]", "first line\nlast line"],
+    ["table", "a table cell"],
+  ]);
+  const original = {
+    cloneNode() {
+      return {
+        get textContent() { return [...parts.values()].join("\n"); },
+        querySelectorAll(selectors) {
+          return selectors.split(", ").filter((name) => parts.has(name)).map((name) => ({ remove: () => parts.delete(name) }));
+        },
+      };
+    },
+  };
+  assert.equal(extract(original), "first line\nlast line\na table cell");
+});
+
 function element() {
   return {
     value: "",

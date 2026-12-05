@@ -74,7 +74,7 @@ collieApp.register(function* (shared) {
   const QUOTE_AGENT_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
   function extractMsgText(msgEl) {
     const clone = msgEl.cloneNode(true);
-    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar").forEach((n) => n.remove());
+    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
     return (clone.innerText || clone.textContent || "").trim();
   }
   function quoteInfoFor(msgEl) {

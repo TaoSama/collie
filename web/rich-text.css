@@ -196,7 +196,9 @@
 .rich-viewer-stage img[hidden] { display: none; }
 .rich-viewer.is-zoomed .rich-viewer-stage { cursor: grab; }
 .rich-viewer.is-dragging .rich-viewer-stage { cursor: grabbing; }
-.rich-viewer pre { margin: 0; overflow: auto; padding: 16px; }
+.rich-viewer-source { overflow: auto; padding: 16px; }
+.rich-viewer-source pre { margin: 0; }
+.rich-viewer-source .rich-visual-note { margin: 0 0 8px; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .msg .rich-kpi { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .rich-kpi > div:nth-child(odd) { padding-inline-start: 0; border: 0; }
