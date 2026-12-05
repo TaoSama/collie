@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"regexp"
@@ -23,6 +24,7 @@ func joinRootPane(id string) string {
 }
 
 func workerPaneInUse(pane, reason string) error {
+	reason = strings.ReplaceAll(reason, "\n", " / ")
 	return &HerdrError{Code: "worker_pane_in_use", Message: "已保留窗格 " + pane + "（" + reason + "），请在原窗格核对会话或输入后再停止"}
 }
 
@@ -175,8 +177,8 @@ func (s *Server) workerPaneConflict(ctx context.Context, pane, reason string) er
 	}
 }
 
-// A restored workspace can contain only a fresh zsh prompt.
-var restoredShellPrompt = regexp.MustCompile(`^➜  [^\s]+(?: git:\([^()\n]+\))?$`)
+// Recognize an empty prompt without accepting text following its marker.
+var restoredShellPrompt = regexp.MustCompile(`^(?:➜[ \t]+[^\s]+(?: git:\([^()\n]+\)(?: ✗)?)?|[^➜$%#❯\n]*[$%#❯])$`)
 
 func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string) error {
 	p, err := s.herdr.Pane(ctx, pane)
@@ -187,12 +189,24 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
 	}
 	if w.Status != "gone" || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
-		p.Revision != 1 || p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
+		p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
 		!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(screen))) {
 		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是重启遗留的空 shell")
 	}
+	info, err := s.herdr.PaneProcessInfo(ctx, pane)
+	if err != nil {
+		return fmt.Errorf("inspect processes in pane %s: %w", pane, err)
+	}
+	if info.ShellPID == 0 {
+		return workerPaneInUse(pane, "无法确认窗格的 shell 进程")
+	}
+	for _, proc := range info.ForegroundProcesses {
+		if proc.PID != 0 && proc.PID != info.ShellPID {
+			return workerPaneInUse(pane, "窗格存在前台进程")
+		}
+	}
 	if kinds[w.Kind] == "codex" && w.Session != "" {
-		if err := s.stopCodexTurn(ctx, w.Machine, w.Session); err != nil {
+		if err := s.stopCodexTurn(ctx, cmp.Or(machineOf(pane), w.Machine), w.Session); err != nil {
 			return fmt.Errorf("interrupt worker %s: %w", w.Name, err)
 		}
 	}
