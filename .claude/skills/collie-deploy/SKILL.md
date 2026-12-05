@@ -29,6 +29,7 @@ description: |
 
   有人在部署，或者刚发了版但线上还没升完，就由发版的人部署到底，你不要再发版或切换 hub。等它完成后，只做第 4 步的核对。你的提交如果不在它发的版本里，就告诉它（`collie send`），或在报告里写明还需要再部署一次。
 - 只改了 `docs/`、`.claude/`、`*.md` 的提交不需要部署。
+- **发版前核对开发节点上的 worker**。按第 2 步的认证方式读取 `GET /api/super`，用 `.workers[].machine` 对照本地配置里的开发节点，必要时在节点上用 `herdr agent list` 复核。还有 worker 在跑或状态无法确认时，先告知相关人员再发版。
 
 ## 1. 构建与发布 Release
 
@@ -158,8 +159,10 @@ api '/api/update?machine=<id>' POST   # 期望 {"ok":true,"from":…,"version":"
 
 - 升级后进程原地 exec 成新版本，herdr 和里面的 agent 继续运行。轮询 `/api/state`，直到这台 `online == true` 且 `version == $V`。
 - 返回 `EOF` 或空响应不一定是失败：node 可能已经升好并 exec，只是没来得及回话。先等它重新上线，看 `/api/state` 里这台的 `version`，已经是 `$V` 就算完成，不要再发一次升级。
-- node 自更新连接 GitHub 超时（可能返回 502）时，可让目标 node 的进程使用 `CLAUDE.local.md` 里的代理后重试。仍失败或返回 400（源码编译的 `dev` 版本）时，下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致。再用 `CLAUDE.local.md` 里的安装命令手动升级，带上 `COLLIE_BINARY`、`COLLIE_NO_HERDR=1` 和 `COLLIE_NO_OPEN=1`，按 `/api/state` 核对上线状态和版本。
-- 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`），因为旧版本没有 `reapInherited`。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`，父进程是 collie 的话就优雅重启 node：macOS 用 `launchctl kickstart -k gui/$(id -u)/com.collie.node`，Linux 用 `systemctl --user restart collie-node`，没有 systemd 的机器重跑安装命令。
+- **Linux node 升级禁止用 `systemctl restart/stop collie-node`（含 `--user`），也不要跑 `install.sh node`**。安装器的 node 模式会停启服务。旧 unit 若仍是 `KillMode=control-group`，停服务会连同同一 cgroup 里的 herdr 和 worker 一起结束。
+- node 自更新超时或失败时，先看 `/api/state`，确认是否已经切换。确认未切换且现有 node 进程能访问 GitHub 时，再用 `/api/update` 重试原地 exec。返回 409 时等正在进行的升级结束，再查状态。
+- 自更新仍失败或返回 400（源码编译的 `dev` 版本）时，确认自更新已结束，再手装二进制。下载或传入 `$V` 中匹配目标平台的二进制，核对它的 SHA-256 与同一 Release 的 `checksums.txt` 一致，并执行候选文件的 `version` 确认版本。在 node 当前二进制的实际路径旁写入临时可执行文件，再用 `mv` 原子替换。手装只更新磁盘文件，运行中的 node 仍是旧版本。只有 `/api/state` 显示该 node 在线且版本为 `$V` 才算完成，否则报告待切换。
+- 旧版本自更新后可能留下僵尸子进程（`docs/pitfall/child-processes.md`）。在那台电脑上看 `ps -o pid,ppid,stat,comm -A | awk '$3 ~ /Z/'`。父进程是 collie 时，记录 PID 和 PPID，等下一次可用的原地自更新由新版本的 `reapInherited` 回收。
 - node 掉线后自动重连有退避，最长约 5 分钟会自己恢复。先等，不要反复重启。
 
 ## 4. 线上核对
