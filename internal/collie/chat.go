@@ -134,6 +134,9 @@ func textOf(raw json.RawMessage) string {
 func (t *transcript) claudeLine(line []byte) bool {
 	var e struct {
 		Type             string          `json:"type"`
+		Operation        string          `json:"operation"`
+		CommandUUID      string          `json:"commandUuid"`
+		Content          json.RawMessage `json:"content"`
 		Cwd              string          `json:"cwd"`
 		Timestamp        string          `json:"timestamp"`
 		ToolUseResult    json.RawMessage `json:"toolUseResult"`
@@ -162,6 +165,10 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	if json.Unmarshal(line, &e) != nil || e.Sidechain {
 		return false
+	}
+	if e.Type == "queue-operation" {
+		t.updateClaudeQueue(e.Operation, e.CommandUUID, promptText(e.Content))
+		return false // Live queue entries do not enter transcript history.
 	}
 	t.setTurnCwd(e.Cwd)
 	if e.Type == "system" && e.Subtype == "turn_duration" {
@@ -730,9 +737,18 @@ func parseApproval(screen string) Approval {
 	}
 	start := end
 	numbered := numberedRe.MatchString(lines[end])
-	// A narrow pane wraps long options onto deeper-indented lines.
-	wrapped := func(l string) bool {
-		return strings.TrimSpace(l) != "" && len(l)-len(strings.TrimLeft(l, " ")) >= 4 && !numberedRe.MatchString(l)
+	agyCommand := strings.Contains(screen, "Run this command?") && strings.Contains(screen, "tab Amend") &&
+		strings.Contains(screen, "edit/expand command")
+	wrapped := func(i int) bool {
+		line := lines[i]
+		words := strings.Fields(line)
+		if len(words) == 0 || numberedRe.MatchString(line) {
+			return false
+		}
+		// Antigravity command approvals can wrap the persistent-allow
+		// option flush left, without the usual continuation indent.
+		return len(line)-len(strings.TrimLeft(line, " ")) >= 4 ||
+			agyCommand && i > 0 && cells(lines[i-1])+1+cells(words[0]) > width
 	}
 	digit := func(l string) int {
 		if m := numberedRe.FindStringSubmatch(l); m != nil {
@@ -753,7 +769,7 @@ func parseApproval(screen string) Approval {
 			}
 			break
 		}
-		if numbered && first > 1 && wrapped(prev) {
+		if numbered && first > 1 && wrapped(start-1) {
 			start--
 			continue
 		}
@@ -762,7 +778,7 @@ func parseApproval(screen string) Approval {
 		// numbers carry on across the break.
 		if numbered && prev == "" && start >= 2 {
 			j := start - 2
-			for j > 0 && wrapped(lines[j]) {
+			for j > 0 && wrapped(j) {
 				j--
 			}
 			if d := digit(lines[j]); d >= 0 && d == first-1 {
@@ -786,7 +802,9 @@ func parseApproval(screen string) Approval {
 		!hintRe.MatchString(lines[end+1]) && !idleRe.MatchString(lines[end+1]) {
 		end++
 	}
+	multiSelect := false
 	for _, l := range lines[end+1:] {
+		multiSelect = multiSelect || strings.Contains(l, " · space Toggle · ")
 		if idleRe.MatchString(l) {
 			a.idleBelow = true
 		}
@@ -807,7 +825,7 @@ func parseApproval(screen string) Approval {
 		if numbered {
 			m := numberedRe.FindStringSubmatch(l)
 			if m == nil {
-				if n := len(a.Choices); n > 0 && wrapped(l) {
+				if n := len(a.Choices); n > 0 && wrapped(start+i) {
 					// The terminal wraps a line only when the next word does
 					// not fit; a line that would have fit explains the option.
 					c, t := &a.Choices[n-1], strings.TrimSpace(l)
@@ -848,7 +866,11 @@ func parseApproval(screen string) Approval {
 		}
 		if curChoice >= 0 {
 			for i := range a.Choices {
-				a.Choices[i].Keys = moveKeys(curChoice, i)
+				c := &a.Choices[i]
+				c.Keys = moveKeys(curChoice, i)
+				if multiSelect {
+					agyCheckboxChoice(c)
+				}
 			}
 		}
 	}
@@ -999,6 +1021,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		lastLog, lastMeta string
 		lastAsk           *Approval
 		lastAskSig        string
+		queuedAgy         []string
 		beat              = time.Now()
 		ms                msgSync
 		woke              time.Time
@@ -1068,7 +1091,7 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			nextTr = s.transcriptFor(id, id, info.Agent, cache)
 		}
 		if nextTr != tr {
-			tr, lastLog = nextTr, ""
+			tr, lastLog, queuedAgy = nextTr, "", nil
 			if !send("reset", map[string]any{}) {
 				cancel()
 				return
@@ -1112,12 +1135,16 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 		// Live card: progress while working, the question while blocked.
 		live := map[string]any{"status": status}
 		// Wait for evidence of a public Router turn before showing terminal details.
-		if private || tr != nil && tr.wbTurn || needBoundary && (tr == nil || !tr.wbBoundary) {
-			lastAsk = nil
+		publicLive := !private && (tr == nil || !tr.wbTurn) && (!needBoundary || tr != nil && tr.wbBoundary)
+		if !publicLive {
+			lastAsk, queuedAgy = nil, nil
 		} else if status == "blocked" {
 			// A read that fails (a slow link to the node) keeps the card on
 			// screen: dropping it would take it away and bring it back.
 			if text, e := s.herdr.ReadAsk(ctx, id); e == nil {
+				if kind == "agy" {
+					queuedAgy = agyQueuePreview(text)
+				}
 				a, asking := visibleApproval(text)
 				lastAsk, lastAskSig = &a, ""
 				if asking {
@@ -1131,10 +1158,29 @@ func (s *Server) streamChat(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			lastAsk = nil
-			if status == "working" {
+			if status == "working" || kind == "agy" {
 				if res, e := s.herdr.Read(ctx, id, "detection", "text", 0); e == nil {
-					live["tail"], live["meta"] = activityLine(res.Text)
+					if status == "working" {
+						live["tail"], live["meta"] = activityLine(res.Text)
+					}
+					if kind == "agy" {
+						queuedAgy = agyQueuePreview(res.Text)
+					}
 				}
+			}
+		}
+		if publicLive {
+			var queued []string
+			switch kind {
+			case "agy":
+				queued = queuedAgy
+			case "claude":
+				if tr != nil && (status == "working" || status == "blocked") {
+					queued = tr.claudeQueuePreview()
+				}
+			}
+			if len(queued) != 0 {
+				live["queued"] = queued
 			}
 		}
 		cancel()

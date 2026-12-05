@@ -103,8 +103,9 @@ collieApp.register(function* (shared) {
     resetEarlier(th, th._earlier?.url);
     th.innerHTML = "";
     th.classList.remove("asking");
-    (0, shared.$)("#live").hidden = true;
-    (0, shared.$)("#live").innerHTML = "";
+    const live = (0, shared.$)("#live");
+    live.hidden = true;
+    live.innerHTML = live._html = "";
     th._workerLive = th._plan = th._renderedMsgs = null;
     (0, shared.drawWorkerPlan)(th);
     th._sig = ""; th._msgs = null; th._blocks = null; th._restore = null; showRaw = false;
@@ -126,7 +127,7 @@ collieApp.register(function* (shared) {
     if (!th._msgs) primeThread(th, key, (0, shared.find)(id)?.machine || paneMachine(id) || (0, shared.hubOf)(id)?.name);
     const showPane = (msgs) => {
       keepThread(key, msgs, th._plan);
-      (0, shared.drawThread)(withSending(key, msgs), th, empty());
+      (0, shared.drawThread)(withSending(key, msgs, th._workerLive?.queued), th, empty());
     };
     const pane = (0, shared.openPaneStream)(() => ({ es: (0, shared.openES)((0, shared.paneURL)(id, "chat?patch=append")) }), ({ listen, ready, retrying }) => {
       let received = false, unstructured = false;
@@ -170,13 +171,15 @@ collieApp.register(function* (shared) {
           th._drawnWorkerStatus = th._workerStatus;
           if (received && worker()) th._redraw?.();
         }
+        const changedQueue = JSON.stringify(th._workerLive?.queued || []) !== JSON.stringify(l.queued || []);
         (0, shared.drawLive)(l);
+        if (received && changedQueue) th._redraw?.();
         if (l.approval && l.approval_sig === undefined) (0, shared.refreshChatAsk)(id); // an older computer
       });
       listen("gone", () => { (0, shared.$)("#gone").hidden = false; (0, shared.closeStream)(); });
     });
     th._redraw = () => {
-      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, th._msgs ? threadMsgs(th) : threadCache.get(key)?.msgs || []), th, empty());
+      if (shared.stream === pane) (0, shared.drawThread)(withSending(key, th._msgs ? threadMsgs(th) : threadCache.get(key)?.msgs || [], th._workerLive?.queued), th, empty());
     };
   }
   // Threads on a .viewer.chatbg scroll the viewer around them.
@@ -291,13 +294,20 @@ collieApp.register(function* (shared) {
     mine.sent = Date.now();
     setTimeout(() => redrawSending(key), SENDING_STALE_MS + 100);
   }
-  function withSending(key, msgs) {
+  function withSending(key, msgs, queued = []) {
     const list = sendingByKey.get(key);
     if (!list) return msgs;
     const now = Date.now();
     const left = list.filter((m) => userCount(msgs, (0, shared.normMsg)(m.text)) <= m.base && !(m.sent && now - m.sent > SENDING_STALE_MS));
     if (left.length) sendingByKey.set(key, left); else sendingByKey.delete(key);
-    return left.length ? msgs.concat(left.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;
+    const queuedText = queued.map(shared.normMsg);
+    const visible = left.filter((m) => {
+      const i = queuedText.indexOf((0, shared.normMsg)(m.text));
+      if (i < 0) return true;
+      queuedText.splice(i, 1);
+      return false;
+    });
+    return visible.length ? msgs.concat(visible.map((m) => ({ kind: "user", text: m.text, sending: true }))) : msgs;
   }
   const earlierCursor = (el) => (el._older ? el._olderEarlier : el._liveEarlier) || 0;
   function resetEarlier(el, url) {

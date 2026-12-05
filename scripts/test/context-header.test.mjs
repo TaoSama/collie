@@ -15,6 +15,7 @@ test("context display and warning share the session window", () => {
       nodes.set(id, {
         innerHTML: "",
         addEventListener() {},
+        setAttribute(name, value) { this[name] = value; },
         get textContent() { return this.innerHTML.replace(/<[^>]+>/g, ""); },
         set textContent(value) { this.innerHTML = value; },
         classList: {

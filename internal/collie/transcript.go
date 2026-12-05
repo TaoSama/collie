@@ -27,6 +27,7 @@ type transcript struct {
 	msgs           []*Message
 	tools          map[string]*Message
 	pending        []*Message // agy: tool calls waiting for their output, in order
+	claudeQueue    []claudeQueueItem
 	lastID         string
 	dropped        int        // messages trimmed off the front, so positions stay stable
 	partial        bool       // offset may be mid-line: skip to the next line first

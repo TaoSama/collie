@@ -365,6 +365,7 @@ a.event:hover { background: var(--bg-2); color: var(--fg); }
 }
 .fallback-note { font-size: var(--fs-small); color: var(--t-empty); text-align: center; }
 
+.queued-message { display: flex; flex-direction: column; margin-top: 8px; }
 .live { padding: 0 max(20px, calc((100% - var(--col)) / 2)) 14px; }
 /* A tall decision card scrolls inside the chat instead of running under the
    input box when the keyboard takes most of the screen. */

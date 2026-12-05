@@ -322,6 +322,9 @@ collieApp.register(function* (shared) {
       const v = (0, shared.find)(shared.current);
       html = askHTML(l.approval, v ? (0, shared.title)(v) : "agent", l.approval_sig);
     }
+    for (const text of l.queued || []) {
+      html += `<div class="queued-message"><div class="msg user sending">${(0, shared.userText)(text)}</div>${window.collieDeliveryReceipts.status("queued")}</div>`;
+    }
     // Live updates arrive every second (the agent's clock ticks); redrawing
     // an unchanged card would make it jump. One that changes (the cursor
     // moved, the next question) is redrawn "still", without a second entrance.
@@ -427,7 +430,7 @@ collieApp.register(function* (shared) {
     try {
       const r = await (0, shared.api)((0, shared.paneURL)(pane, "ask"));
       if (pane !== shared.current || es !== shared.stream?.es || live !== lastLive || shared.view !== "pane" || (0, shared.curMode)() !== "chat") return;
-      drawLive(r.asking ? { status: "blocked", approval: r.approval, approval_sig: r.sig } : { status: "blocked" });
+      drawLive({ status: "blocked", queued: lastLive?.queued, ...(r.asking ? { approval: r.approval, approval_sig: r.sig } : {}) });
     } catch (err) {
       console.warn("reading the dialog:", err);
     }

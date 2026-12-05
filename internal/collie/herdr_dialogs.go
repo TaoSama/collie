@@ -165,3 +165,15 @@ func visibleApproval(screen string) (Approval, bool) {
 // maxBelowMenu: a live dialog has at most a footer or status line or two
 // under its options (agy: "auto · Gemini 4 Carbon · high").
 const maxBelowMenu = 4
+
+// Antigravity's multi-select Enter submits the boxes already checked, even
+// when the cursor rests on an unchecked choice.
+func agyCheckboxChoice(c *Choice) {
+	if label, ok := strings.CutPrefix(c.Label, "[ ] "); ok {
+		c.Label = label
+		c.Keys[len(c.Keys)-1] = "space"
+		c.Keys = append(c.Keys, "enter")
+	} else {
+		c.Label = strings.TrimPrefix(c.Label, "[x] ")
+	}
+}

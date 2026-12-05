@@ -18,7 +18,6 @@
   function line(e, esc, time, href, silentAck) {
     const r = e.receipt;
     if (!r || !states[r.state]) return "";
-    const [tone, icon, label] = silentAck ? ["silent-ack", "check", "已记下"] : states[r.state];
     const id = e.id || e.client_id;
     const act = (action, text, attrs) => button(esc, action, text, id, attrs);
     const at = r.finished || r.started || r.received || e.at;
@@ -31,6 +30,11 @@
     } else if (r.state === "offline") {
       extra = reason + act("cancel", "取消") + extra;
     }
+    return status(r.state, extra, silentAck);
+  }
+
+  function status(state, extra = "", silentAck = false) {
+    const [tone, icon, label] = silentAck ? ["silent-ack", "check", "已记下"] : states[state];
     return `<div class="delivery-receipt ${tone}" aria-live="polite">${svg(icon)}<span class="receipt-label">${label}</span>${extra}</div>`;
   }
 
@@ -75,5 +79,5 @@
     if (!dialog.open) dialog.showModal();
   }
 
-  window.collieDeliveryReceipts = { line, banner, detail };
+  window.collieDeliveryReceipts = { line, banner, detail, status };
 })();

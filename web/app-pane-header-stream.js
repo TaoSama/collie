@@ -55,6 +55,11 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#d-name").textContent = (0, shared.isLocalRouter)(v) ? "Collie 的终端" : v.is_agent ? (0, shared.title)(v) : (worker?.name || (0, shared.termName)(v));
     (0, shared.$)("#d-name").title = v.is_agent && v.name && !(0, shared.isLocalRouter)(v) ? `名字：${v.name}` : "";
     const kind = v.kind || worker?.kind;
+    const queueButton = (0, shared.$)("[data-queue-send]");
+    queueButton.hidden = !pane?.is_agent || !(0, shared.queueSendKeys)(kind);
+    const agyQueue = kind === "agy" || kind === "antigravity";
+    queueButton.title = agyQueue ? "Ctrl+Enter（Alt+M）：按相反的排队设置发送" : "Ctrl+Enter：立即发送排队消息";
+    queueButton.setAttribute("aria-label", agyQueue ? "按相反的排队设置发送" : "立即发送排队消息");
     const kindLabel = shared.KIND_LABEL[kind] || kind || "";
     (0, shared.$)("#d-kind").textContent = kindLabel;
     const role = worker ? "Collie 派出" : "";
@@ -394,6 +399,12 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#screen").addEventListener("touchmove", (e) => e.stopPropagation(), { capture: true, passive: true });
     (0, shared.forwardScroll)();
     term.open((0, shared.$)("#screen"));
+    term.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown" || e.key !== "Enter" || !e.ctrlKey || e.altKey || e.shiftKey || e.metaKey ||
+          e.isComposing || curMode() !== "screen" || !(0, shared.sendQueued)()) return true;
+      e.preventDefault();
+      return false;
+    });
     term.onData((d) => { (0, shared.noteScreenActivity)(); (0, shared.typeIntoPane)(d); });
     term.onSelectionChange(() => {
       if (!term.hasSelection() && pendingScreen && curMode() === "screen") {

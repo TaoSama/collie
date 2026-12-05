@@ -4,6 +4,8 @@ collieApp.register(function* (shared) {
     get typeIntoPane() { return typeIntoPane; },
     get sendChain() { return sendChain; }, set sendChain(value) { sendChain = value; },
     get sendKeys() { return sendKeys; },
+    get queueSendKeys() { return queueSendKeys; },
+    get sendQueued() { return sendQueued; },
     get bindComposerLinkPreview() { return bindComposerLinkPreview; },
     get grow() { return grow; },
     get attachOpen() { return attachOpen; }, set attachOpen(value) { attachOpen = value; },
@@ -25,11 +27,7 @@ collieApp.register(function* (shared) {
   };
   function typeIntoPane(data) {
     if (!shared.current) return;
-    if (shared.screenWheel && (0, shared.curMode)() === "screen") {
-      (0, shared.cancelScreenScrollTimers)();
-      shared.screenCache.returnToLive();
-      (0, shared.updateScreenScrollbar)();
-    }
+    returnToLive();
     if (SEQ[data]) return sendKeys([SEQ[data]]);
     if (data.length === 1 && data.charCodeAt(0) < 27) return sendKeys(["ctrl+" + String.fromCharCode(data.charCodeAt(0) + 96)]);
     sendText(data);
@@ -58,14 +56,34 @@ collieApp.register(function* (shared) {
   const sendKeys = (keys) => sendToPane("keys", { keys });
   const sendText = (text) => sendToPane("text", { text });
 
-  (0, shared.$)("#keys").addEventListener("click", (e) => {
-    const b = e.target.closest("button");
-    if (!b || !shared.current) return;
+  function queueSendKeys(kind) {
+    // The Claude chord also works when the PTY sends Ctrl+Enter as Enter.
+    if (kind === "claude") return ["ctrl+x", "ctrl+s"];
+    if (kind === "agy" || kind === "antigravity") return ["alt+m"];
+    return null;
+  }
+  function returnToLive() {
     if (shared.screenWheel && (0, shared.curMode)() === "screen") {
       (0, shared.cancelScreenScrollTimers)();
       shared.screenCache.returnToLive();
       (0, shared.updateScreenScrollbar)();
     }
+  }
+  function sendQueued() {
+    const keys = queueSendKeys((0, shared.find)(shared.current)?.kind);
+    if (!keys) return false;
+    returnToLive();
+    sendKeys(keys);
+    return true;
+  }
+  (0, shared.$)("#keys").addEventListener("click", (e) => {
+    const b = e.target.closest("button");
+    if (!b || !shared.current) return;
+    if (b.hasAttribute("data-queue-send")) {
+      sendQueued();
+      return;
+    }
+    returnToLive();
     if (b.dataset.k) sendKeys([b.dataset.k]); else if (b.dataset.t) sendText(b.dataset.t);
   });
   (0, shared.$)("#keys").addEventListener("mousedown", (e) => e.preventDefault());
