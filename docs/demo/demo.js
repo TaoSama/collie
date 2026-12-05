@@ -1009,6 +1009,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
       return json({ query: rawQ, results: hits.slice(0, lim), total: hits.length, has_more: hits.length > lim, workers: tasks });
     }
     if (p === "/api/super/lark") return json({ ready: true, who: "Alex" });
+    if (p === "/api/super/threads/delete" && method === "POST") {
+      const ids = [...new Set(body.ids || [])];
+      if (ids.includes("chat:main")) return json({ error: "主线程不能删除。" }, 400);
+      const deleted = ids.filter((id) => threads.some((thread) => thread.id === id));
+      for (const id of deleted) {
+        threads.splice(threads.findIndex((thread) => thread.id === id), 1);
+        for (let i = triggers.length - 1; i >= 0; i--) if (triggers[i].thread === id) triggers.splice(i, 1);
+      }
+      return json({ deleted, missing: ids.filter((id) => !deleted.includes(id)) });
+    }
     if (p === "/api/super/triggers") return json({ triggers, threads, lark_threads: {
       [larkThread]: { name: "产品周会", topic: larkThreadMessages[0].text, is_topic: true, from: "你", at: larkThreadMessages[1].at },
     } });
