@@ -257,7 +257,10 @@ class LiveNotifications internal constructor(
                     vivoFallbackForAnomaly = true
                 }
                 SuperXPublishOutcome.UNSUPPORTED -> {
-                    if (canPromote) {
+                    // OriginOS does not render standard Android 16 promoted id=1 as an island
+                    // (vivo only hosts islands via SuperX 4101). On standard non-whitelist vivo
+                    // builds, withdraw id=1 and upgrade id=2 to full native InboxStyle.
+                    if (canPromote && romProvider() != PhoneRom.ORIGIN_OS) {
                         val lostObservedPromotion = liveTag in active &&
                             desiredLive.focusAllowed == true &&
                             observedPromotedLive &&

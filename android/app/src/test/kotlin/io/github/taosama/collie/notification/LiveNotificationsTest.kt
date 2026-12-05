@@ -363,6 +363,37 @@ class LiveNotificationsTest {
     }
 
     @Test
+    fun vivoStandardNonWhitelistBuildWithdrawsId1AndUpgradesId2ToInboxStyleEvenWhenCanPromoteIsTrue() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.ORIGIN_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val runningTask = TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = start)
+        val snapshot = Dashboard(
+            tasks = listOf(runningTask),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
+        assertNull("vivo standard APK without 4101 must not leave an ordinary id=1 card", activeLive())
+        assertEquals(
+            listOf("打开 Collie", "看最新任务"),
+            activeKeepAlive()?.actions?.map { it.title.toString() },
+        )
+        assertEquals(R.mipmap.ic_collie, activeKeepAlive()?.getLargeIcon()?.resId)
+        assertTrue("vivo standard APK without 4101 must not emit extra anomaly reminders", activeReminders().isEmpty())
+    }
+
+    @Test
     fun channelsKeepExistingIdsAndImportancesAndPermissionLossDoesNotPoisonBarSignature() {
         val notifications = LiveNotifications(
             context = app,
