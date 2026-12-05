@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"sort"
@@ -11,9 +12,8 @@ import (
 // ---------------------------------------------------------------- recall
 
 // Show renders any object by id with links to related ids (chain of recall).
-func (sp *Super) Show(id string, before int64) (string, bool) {
+func (sp *Super) Show(ctx context.Context, id string, before int64) (string, bool) {
 	sp.mu.Lock()
-	defer sp.mu.Unlock()
 	var b strings.Builder
 	t := sp.st.trigger(id)
 	if t == nil && sp.db != nil {
@@ -23,6 +23,7 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 		}
 	}
 	if t != nil {
+		defer sp.mu.Unlock()
 		if isLarkSource(t.Source) {
 			fmt.Fprintf(&b, "trigger %s · 飞书请求资料（每行缩进）\nthread: %s\n", t.ID, t.Thread)
 			writeInboxHref(&b, t.Thread)
@@ -44,26 +45,16 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 		return b.String(), true
 	}
 	if out, ok := sp.showThreadLocked(id, before); ok {
+		sp.mu.Unlock()
 		return out, true
 	}
 	if w := sp.st.Workers[id]; w != nil {
-		fmt.Fprintf(&b, "worker %s (%s)\nstatus: %s  thread: %s  pane: %s  cwd: %s\ncreated: %s by %s\n", w.Name, w.Kind, w.Status, w.Thread, w.PaneID, w.Cwd, w.CreatedAt.Format("01-02 15:04"), w.CreatedBy)
-		if w.LarkRequestTrigger != "" {
-			fmt.Fprintf(&b, "original Feishu request: #%s\n", w.LarkRequestTrigger)
-		}
-		fmt.Fprintf(&b, "\ntask:\n%s\n", w.Task)
-		if w.LastReport != "" {
-			fmt.Fprintf(&b, "\nlast report (%s):\n%s\n", w.ReportAt.Format("01-02 15:04"), w.LastReport)
-		}
-		if w.Note != "" {
-			fmt.Fprintf(&b, "\nnote: %s\n", w.Note)
-		}
-		if w.PaneID != "" {
-			pane, _ := split(w.PaneID)
-			fmt.Fprintf(&b, "\nterminal: herdr pane read %s --source recent-unwrapped --lines 80 (on the worker’s computer)\n", pane)
-		}
-		return b.String(), true
+		worker := *w
+		lastActive := latestWorkerActivity(w.CreatedAt, w.ReportAt)
+		sp.mu.Unlock()
+		return sp.showWorker(ctx, worker, lastActive), true
 	}
+	sp.mu.Unlock()
 	return "", false
 }
 

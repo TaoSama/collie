@@ -52,6 +52,7 @@ func (sp *Super) ensureMemory() {
 		}
 	}
 	sp.writeMessages()
+	sp.refreshTaskIndex()
 }
 
 // recentMessages is how many of Collie's replies messages.md keeps: enough
@@ -81,7 +82,9 @@ func (sp *Super) openTasks() []string {
 	m, _ := filepath.Glob(filepath.Join(sp.memDir(), "tasks", "*.md"))
 	out := []string{}
 	for _, p := range m {
-		out = append(out, filepath.Base(p))
+		if !strings.EqualFold(filepath.Base(p), filepath.Base(taskIndexPath)) || !sp.hasGeneratedTaskIndex(filepath.Join("tasks", filepath.Base(p))) {
+			out = append(out, filepath.Base(p))
+		}
 	}
 	sort.Strings(out)
 	return out
@@ -134,7 +137,9 @@ func (sp *Super) memFiles() []*memFile {
 		if f := readMemFile(p); f != nil {
 			rel, _ := filepath.Rel(root, p)
 			f.Name = filepath.ToSlash(rel)
-			out = append(out, f)
+			if !isGeneratedTaskIndex(f.Name, f.Text) {
+				out = append(out, f)
+			}
 		}
 		return nil
 	})

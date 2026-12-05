@@ -303,6 +303,7 @@ func (sp *Super) finishDream(ctx context.Context, d *dreamRun, ok bool) {
 	if err := sp.syncRouter(ctx); err != nil {
 		log.Printf("dream: %v", err)
 	}
+	log.Printf("dream memory audit (ok=%t): %s", ok, sp.memoryBudgetAudit())
 	if ok {
 		sp.setLastDream(time.Now())
 		journal := filepath.Join(sp.routerDir(), "dreams", journalName(d.at)+".md")

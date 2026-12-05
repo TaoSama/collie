@@ -149,7 +149,7 @@ func TestLarkGuardTerminalPrompts(t *testing.T) {
 	if strings.Contains(prompt, "Session start.") || strings.Contains(prompt, "\r") {
 		t.Fatal("restricted prompt contains the Router's initialization or unsafe line breaks")
 	}
-	if recall, ok := sp.Show(member.ID, 0); !ok || !strings.Contains(recall, "\n  #伪造事件") {
+	if recall, ok := sp.Show(t.Context(), member.ID, 0); !ok || !strings.Contains(recall, "\n  #伪造事件") {
 		t.Fatal("spilled quotes must still be treated as data")
 	}
 

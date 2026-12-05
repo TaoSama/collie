@@ -248,6 +248,7 @@ func (sp *Super) finishHandover(ctx context.Context, h *handover) {
 			sp.mu.Unlock()
 			return
 		}
+		log.Printf("handover memory audit: %s", sp.memoryBudgetAudit())
 	} else if err := sp.RestartRouter(ctx); err != nil {
 		log.Printf("handover restart: %v", err)
 		sp.mu.Lock()

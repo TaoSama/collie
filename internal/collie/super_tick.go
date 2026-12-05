@@ -122,6 +122,7 @@ func (sp *Super) tick(parent context.Context) {
 		sp.expireAgentSwitchLocked(now)
 		sp.tickTaskFollowupsLocked(now, nil)
 		sp.remindPendingLocked(now)
+		sp.refreshTaskIndexDueLocked(now)
 		sp.mu.Unlock()
 		return
 	}
@@ -188,6 +189,7 @@ func (sp *Super) tick(parent context.Context) {
 	// 2. Worker lifecycle → triggers for the router.
 	fin, dead, resumes := sp.tickWorkersLocked(now, paused, settled, live, answered, unconfirmed, away)
 	sp.tickTaskFollowupsLocked(now, answered)
+	sp.refreshTaskIndexDueLocked(now)
 	// 3. Route queued triggers to sessions: subscribed workers first (fast path), router otherwise.
 	privateDeliveryReady := sp.wbAskDeliveryReady(live[routerName].Pane)
 	docTurns := map[string]bool{}

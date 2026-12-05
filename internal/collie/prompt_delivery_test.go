@@ -28,7 +28,7 @@ func TestInitialWorkerPromptKeepsReportProtocol(t *testing.T) {
 			!collieSession(prompt) || !collieSession(text) {
 			t.Fatalf("delivery lost task-first ordering, spill or session markers: %s", prompt)
 		}
-		full, ok := sp.Show(tr.ID, 0)
+		full, ok := sp.Show(t.Context(), tr.ID, 0)
 		if !ok || !strings.Contains(full, "任务结尾") {
 			t.Fatalf("full brief missing from show: %q", full)
 		}
@@ -79,7 +79,7 @@ func TestLongComposerPromptKeepsDispatchChoice(t *testing.T) {
 	if strings.Contains(pane.said[0], "消息结尾") || strings.Contains(pane.said[0], "--model ignored-model") {
 		t.Fatalf("incorrect dispatch choice or truncation: %s", pane.said[0])
 	}
-	full, _ := sp.Show(retry.ID, 0)
+	full, _ := sp.Show(t.Context(), retry.ID, 0)
 	mustInclude(t, full, "--alias chosen-launcher", "消息结尾")
 }
 

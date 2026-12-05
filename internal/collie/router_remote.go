@@ -34,9 +34,10 @@ const maxRouterFile = 1 << 20
 
 // routerFile is one file of the router folder, as it travels between hub and node.
 type routerFile struct {
-	Data []byte    `json:"data,omitempty"`
-	Mod  time.Time `json:"mod"`
-	Big  bool      `json:"big,omitempty"` // over maxRouterFile: listed, not sent
+	Data    []byte    `json:"data,omitempty"`
+	Mod     time.Time `json:"mod"`
+	Replace string    `json:"replace,omitempty"` // expected old task index hash
+	Big     bool      `json:"big,omitempty"`     // over maxRouterFile: listed, not sent
 }
 
 type routerFiles struct {
@@ -207,7 +208,16 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) error {
 			return err
 		}
 	}
-	if err := applyRouterChanges(sp.routerDir(), pull); err != nil {
+	_, pullsIndex := pull.Put[routerTaskIndexPath]
+	serializeIndex := pullsIndex || taskIndexNameConflict(pull.Put)
+	if serializeIndex {
+		sp.mu.Lock()
+	}
+	err = applyRouterChanges(sp.routerDir(), pull)
+	if serializeIndex {
+		sp.mu.Unlock()
+	}
+	if err != nil {
 		return err
 	}
 	rs.mu.Lock()
@@ -280,6 +290,29 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 		b, known := base[p]
 		switch {
 		case lh == rh:
+		case !lok && rok && p != routerTaskIndexPath && strings.EqualFold(p, routerTaskIndexPath) &&
+			generatedTaskIndex(local[routerTaskIndexPath].Data) && (!known || rh != b):
+			// Preserve a remote legacy spelling of the generated path.
+			pull.take(p, r, true)
+			lh = rh
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data) && rok && !generatedTaskIndex(r.Data) && (!known || rh != b):
+			// A task file from before the index was introduced takes priority.
+			pull.take(p, r, true)
+			lh = rh
+		case p == routerTaskIndexPath && generatedTaskIndex(l.Data):
+			if taskIndexNameConflict(local) || taskIndexNameConflict(remote) {
+				continue
+			}
+			if rok && !generatedTaskIndex(r.Data) {
+				l.Replace = rh // the legacy file matches base and was removed on the hub
+			}
+			push.take(p, l, true)
+			rh = lh
+		case p == routerTaskIndexPath && generatedTaskIndex(r.Data):
+			if lok {
+				push.take(p, l, true)
+			}
+			rh = lh
 		case base == nil, known && rh == b: // only the hub changed it
 			push.take(p, l, lok)
 			rh = lh
@@ -326,7 +359,7 @@ func readRouterFiles(dir string) (map[string]routerFile, error) {
 			}
 			return err
 		}
-		if !d.Type().IsRegular() {
+		if !d.Type().IsRegular() || strings.HasPrefix(d.Name(), ".collie-archive-") {
 			return nil
 		}
 		fi, err := d.Info()
@@ -360,6 +393,12 @@ func applyRouterChanges(dir string, c routerChanges) error {
 		}
 		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
 			return err
+		}
+		if p == routerTaskIndexPath && generatedTaskIndex(f.Data) {
+			if err := writeGeneratedTaskIndex(full, f.Data, f.Replace); err != nil {
+				return err
+			}
+			continue
 		}
 		if err := os.WriteFile(full, f.Data, 0o600); err != nil {
 			return err

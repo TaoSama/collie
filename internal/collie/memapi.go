@@ -241,7 +241,9 @@ func (sp *Super) taskMemFiles() []*memFile {
 		if strings.HasSuffix(p, ".md") {
 			if f := readMemFile(p); f != nil {
 				f.Name = "tasks/" + f.Name
-				files = append(files, f)
+				if !isGeneratedTaskIndex(f.Name, f.Text) {
+					files = append(files, f)
+				}
 			}
 		}
 		return nil
@@ -258,6 +260,14 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel, ok := memRel(body.Path)
+	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
+		s.sup.mu.Lock()
+		defer s.sup.mu.Unlock()
+		if s.sup.hasGeneratedTaskIndex(rel) {
+			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
+			return
+		}
+	}
 	if !ok {
 		writeJSON(w, 400, map[string]any{"error": "只能改 memory/ 里的 .md 文件"})
 		return
@@ -292,6 +302,14 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel, ok := memRel(body.Path)
+	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
+		s.sup.mu.Lock()
+		defer s.sup.mu.Unlock()
+		if s.sup.hasGeneratedTaskIndex(rel) {
+			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
+			return
+		}
+	}
 	if !ok {
 		writeJSON(w, 400, map[string]any{"error": "只能删 memory/ 里的 .md 文件"})
 		return

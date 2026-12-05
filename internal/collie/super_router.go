@@ -36,6 +36,7 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 	machine := sp.routerMachineLocked()
 	args := sp.routerArgsLocked()
 	aliasName := sp.st.Settings.RouterAlias
+	auditHandover := sp.handover != nil && sp.handover.target == nil
 	prevRun, prevLaunch := sp.routerRunLocked(), sp.routerLaunchLocked()
 	sp.setRouterRun([2]string{model, effort})
 	strictAlias := aliasName != "" && (explicit || (prevLaunch.StrictAlias && prevLaunch.Machine == machine && prevLaunch.Alias == aliasName))
@@ -61,6 +62,12 @@ func (sp *Super) ensureRouterLocked(explicit, sourceOffline bool) {
 		}
 		// Another computer's paths go into ROUTER.md: learn them before writing it.
 		err := sp.syncRouter(lctx)
+		if auditHandover {
+			if err != nil {
+				log.Printf("handover memory audit uses the hub copy: %v", err)
+			}
+			log.Printf("handover memory audit: %s", sp.memoryBudgetAudit())
+		}
 		if err == nil {
 			if err = sp.writeRouterFiles(); err != nil {
 				log.Printf("router files: %v", err)
