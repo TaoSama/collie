@@ -17,7 +17,8 @@
   function frameSVG(frame, signal) {
     return new Promise((resolve, reject) => {
       signal.throwIfAborted();
-      const content = frame.contentWindow;
+      const content = frame?.contentWindow;
+      if (!content) throw new Error("无法渲染图表");
       function receive(event) {
         if (event.source !== content || event.origin !== "null" || event.data?.type !== "collie-diagram-svg") return;
         window.removeEventListener("message", receive);
@@ -35,11 +36,17 @@
     for (const [name, value] of Object.entries(palette)) copy.style.setProperty(name, value);
     copy.style.color = getComputedStyle(svg).color;
     if (lightCanvas) copy.style.backgroundColor = getComputedStyle(svg).backgroundColor;
-    const box = svg.viewBox.baseVal;
-    if (box.width && box.height) {
-      copy.setAttribute("width", box.width);
-      copy.setAttribute("height", box.height);
+    let { width, height } = svg.viewBox.baseVal;
+    if (width <= 0 || height <= 0) {
+      const canvas = svg.parentElement;
+      const wasHidden = canvas.hidden;
+      canvas.hidden = false;
+      ({ width, height } = svg.getBoundingClientRect());
+      canvas.hidden = wasHidden;
+      if (width > 0 && height > 0) copy.setAttribute("viewBox", `0 0 ${width} ${height}`);
     }
+    copy.setAttribute("width", width);
+    copy.setAttribute("height", height);
     return new XMLSerializer().serializeToString(copy);
   }
 
@@ -59,12 +66,15 @@
         </span>
       </header>
       <div class="rich-viewer-stage"><img class="is-svg" draggable="false" alt="${esc(title)}" hidden></div>
-      <pre hidden></pre>`;
+      <div class="rich-viewer-source" hidden>
+        <p class="rich-visual-note" role="status" hidden>无法预览图表</p>
+        <pre></pre>
+      </div>`;
 
     const stage = dialog.querySelector(".rich-viewer-stage");
     const img = stage.querySelector("img");
-    const pre = dialog.querySelector("pre");
-    pre.textContent = source;
+    const sourcePanel = dialog.querySelector(".rich-viewer-source");
+    sourcePanel.querySelector("pre").textContent = source;
     const out = dialog.querySelector("[data-zoom-out]");
     const plus = dialog.querySelector("[data-zoom-in]");
     const download = dialog.querySelector("[data-download]");
@@ -91,13 +101,13 @@
     resize.observe(stage);
 
     function showSource(show) {
-      pre.hidden = !show;
+      sourcePanel.hidden = !show;
       stage.hidden = show;
       out.disabled = plus.disabled = show || !ready;
       updateSourceButton(sourceButton, show);
       if (!show) fit();
     }
-    sourceButton.addEventListener("click", () => showSource(pre.hidden));
+    sourceButton.addEventListener("click", () => showSource(sourcePanel.hidden));
     out.addEventListener("click", () => zoom.zoomTo(zoom.scale / zoomStep));
     plus.addEventListener("click", () => zoom.zoomTo(zoom.scale * zoomStep));
     dialog.querySelector("[data-close]").addEventListener("click", () => dialog.close());
@@ -128,6 +138,7 @@
         img.src = url;
         await img.decode();
         if (controller.signal.aborted) return;
+        if (!img.naturalWidth || !img.naturalHeight) throw new Error("图表没有可用尺寸");
         ready = true;
         img.hidden = false;
         fit();
@@ -138,6 +149,8 @@
         if (controller.signal.aborted) return;
         console.warn("SVG viewer:", error);
         showSource(true);
+        sourceButton.disabled = true;
+        sourcePanel.querySelector("[role=status]").hidden = false;
       }
     }
     void load();

@@ -232,6 +232,20 @@ test("Mermaid only passes supported directives to the strict renderer", async ()
   }
 });
 
+test("a Mermaid export exception sends an immediate empty reply", async () => {
+  let handler;
+  const messages = [];
+  const parent = { postMessage: ({ type, svg }) => messages.push([type, svg]) };
+  const host = { querySelector: () => ({ cloneNode() { throw new Error("export failed"); } }) };
+  vm.runInNewContext(read("web/rich-diagram.js"), {
+    document: { querySelector: () => host },
+    parent, window: { addEventListener: (_, fn) => { handler = fn; } },
+    console: { warn() {} },
+  });
+  await handler({ source: parent, data: { type: "collie-diagram-export" } });
+  assert.deepEqual(messages, [["collie-diagram-svg", ""]]);
+});
+
 // A container reaches the fixture via its host bridge. Keep the browser URL
 // on localhost so its secure-context service worker works over HTTP.
 const endpoint = process.env.COLLIE_TEST_CDP;
@@ -369,6 +383,25 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
   await viewer.getByRole("img").waitFor();
   await page.keyboard.press("Escape");
   await viewer.waitFor({ state: "detached" });
+
+  await diagram.locator("svg").evaluate((svg) => {
+    const serializer = svg.ownerDocument.defaultView.XMLSerializer.prototype;
+    const serialize = serializer.serializeToString;
+    serializer.serializeToString = () => {
+      serializer.serializeToString = serialize;
+      throw new Error("test export failure");
+    };
+  });
+  await page.getByRole("button", { name: "放大图表" }).first().press("Enter");
+  await viewer.getByRole("status").filter({ hasText: "无法预览图表" }).waitFor({ timeout: 2000 });
+  assert.equal(await viewer.getByRole("button", { name: "预览" }).isDisabled(), true);
+  assert.equal(await viewer.getByRole("button", { name: "放大", exact: true }).isDisabled(), true);
+  assert.match(await viewer.locator("pre").textContent(), /flowchart LR/);
+  await viewer.getByRole("button", { name: "关闭" }).press("Enter");
+  const expectedWarnings = errors.splice(0);
+  assert.equal(expectedWarnings.length, 2);
+  assert.ok(expectedWarnings.some((error) => error.startsWith("Mermaid export:")));
+  assert.ok(expectedWarnings.some((error) => error.startsWith("SVG viewer:")));
 
   const svg = page.locator('[data-rich-card="svg"] .rich-canvas > svg');
   await svg.getByRole("button", { name: "Sample" }).press("Enter");
@@ -535,7 +568,22 @@ test("isolates HTML, cleans SVG and renders Mermaid offline with the app service
     return thread.querySelector("details").open;
   });
   assert.equal(isolatedDetails, true);
-  assert.deepEqual(external, []);
+  await page.evaluate(() => {
+    const md = window.collieMarkdown.createRenderer({ detectCodeLang: () => null });
+    const source = ["```svg Without viewBox", '<svg><rect width="100" height="50" fill="blue"/></svg>', "```"].join("\n");
+    window.redraw(md(source, { rich: true }));
+  });
+  const sizedCard = page.locator("figure").filter({ hasText: "Without viewBox" });
+  for (const fromSource of [false, true]) {
+    if (fromSource) await sizedCard.getByRole("button", { name: "源码" }).press("Enter");
+    await sizedCard.getByRole("button", { name: "放大矢量图" }).press("Enter");
+    const image = viewer.getByRole("img");
+    await image.waitFor();
+    assert.ok(await image.evaluate((img) => img.naturalWidth > 0 && img.naturalHeight > 0 && img.clientWidth > 0));
+    await viewer.getByRole("button", { name: "关闭" }).press("Enter");
+  }
+
   assert.deepEqual(errors, []);
+  assert.deepEqual(external, []);
   assert.equal(requests.filter((path) => path === "/vendor/mermaid/mermaid.min.js").length, 1);
 });

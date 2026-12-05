@@ -239,7 +239,7 @@ func TestCLIHeredocTemplates(t *testing.T) {
 			t.Errorf("router template missing %q", example)
 		}
 	}
-	if prompt := workerBrief("/path/to/collie", &Worker{Name: "test", Thread: mainThread, Task: "test brief"}); !strings.Contains(prompt, "/path/to/collie report <<'EOF'\nYour report\nEOF") {
+	if prompt := workerBrief("/path/to/collie", &Worker{Name: "test", Thread: mainThread, Task: "test brief"}); !strings.Contains(prompt, "/path/to/collie report --worker test <<'EOF'\nYour report\nEOF") {
 		t.Errorf("worker prompt missing heredoc example:\n%s", prompt)
 	}
 }

@@ -66,8 +66,13 @@
     if (svg.matches('[aria-roledescription="gantt"], [aria-roledescription="pie"]')) {
       clone.style.backgroundColor = getComputedStyle(document.documentElement).backgroundColor;
     }
-    clone.setAttribute("width", svg.viewBox.baseVal.width);
-    clone.setAttribute("height", svg.viewBox.baseVal.height);
+    let { width, height } = svg.viewBox.baseVal;
+    if (width <= 0 || height <= 0) {
+      ({ width, height } = svg.getBoundingClientRect());
+      if (width > 0 && height > 0) clone.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    }
+    clone.setAttribute("width", width);
+    clone.setAttribute("height", height);
     return new XMLSerializer().serializeToString(clone);
   }
 
@@ -85,7 +90,13 @@
   window.addEventListener("message", async (event) => {
     if (event.source !== parent) return;
     if (event.data?.type === "collie-diagram-export") {
-      parent.postMessage({ type: "collie-diagram-svg", svg: exportDiagram() }, "*");
+      let svg = "";
+      try {
+        svg = exportDiagram();
+      } catch (error) {
+        console.warn("Mermaid export:", error);
+      }
+      parent.postMessage({ type: "collie-diagram-svg", svg }, "*");
       return;
     }
     if (event.data?.type !== "collie-diagram-render") return;

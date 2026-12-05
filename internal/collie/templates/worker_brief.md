@@ -4,7 +4,7 @@ You are worker {{NAME}}, managed by Collie (thread {{THREAD}}). Your task:
 
 How this works:
 Report to Collie on stdin with a single-quoted heredoc:
-{{BIN}} report <<'EOF'
+{{BIN}} report --worker {{NAME}} <<'EOF'
 Your report
 EOF
 - Report verified milestones with evidence, the next step and its expected checkpoint. If a run records its own progress, leave it running for inspection.
