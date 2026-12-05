@@ -68,6 +68,7 @@ func TestSubUsageClaudeMeUsage(t *testing.T) {
 
 	session := "sess-live"
 	c := newSubUsageCollector(home, nil)
+	c.readKeychainMetaFn = nil
 	c.client = srv.Client()
 	c.now = func() time.Time { return now }
 	c.claudeURL = srv.URL + "/api/oauth/usage"
@@ -76,20 +77,21 @@ func TestSubUsageClaudeMeUsage(t *testing.T) {
 	}
 	c.claudeSessionFn = func() string { return session }
 	ctx := context.Background()
+	c.claudeEndpoint()
 	waitClaudeEndpoint(t, c)
 
 	// No live session: nothing to ask about, the official account as before.
 	session = ""
-	if it := c.inventoryClaude(ctx, now); it == nil || it.AccountHash == "" {
-		t.Fatalf("no session: inventory = %+v, want the official account", it)
+	if inv := c.inventory(ctx); inv.ClaudeEndpoint || len(inv.Accounts) != 1 || inv.Accounts[0].AccountHash == "" {
+		t.Fatalf("no session: inventory = %+v, want the official account", inv)
 	}
 	session = "sess-live"
 
 	// The endpoint's current account stands in for the official reading.
-	if it := c.inventoryClaude(ctx, now); it == nil || it.AccountHash != "" || !it.TokenValid {
-		t.Fatalf("inventory = %+v, want a per-machine claude item", it)
+	if inv := c.inventory(ctx); !inv.ClaudeEndpoint || len(inv.Accounts) != 1 || inv.Accounts[0].AccountHash == "" {
+		t.Fatalf("inventory = %+v, want endpoint flag and official account", inv)
 	}
-	res := c.probeOne(ctx, "claude", "", "")
+	res := c.probeOne(ctx, claudeEndpointProvider, "", "")
 	a := res.Account
 	if a == nil || a.Status != "ok" || a.PlanDisplay != "Max 5x ($100)" || a.AccountHash != hashAccountKey("claude", "acct-1") || len(a.Windows) != 3 {
 		t.Fatalf("probe = %+v", a)
@@ -113,7 +115,14 @@ func TestSubUsageClaudeMeUsage(t *testing.T) {
 	}
 
 	// No current account for the session: the official reading answers.
+	session = ""
+	if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip || res.Account != nil {
+		t.Fatalf("session disappeared after inventory: %+v", res)
+	}
 	session = "sess-other"
+	if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip || res.Account != nil || officialHits.Load() != 0 {
+		t.Fatalf("endpoint with no current account: %+v, official hits %d", res, officialHits.Load())
+	}
 	if a := c.probeOne(ctx, "claude", "", "").Account; a == nil || a.PlanDisplay != "Max 20x ($200)" || officialHits.Load() != 1 {
 		t.Fatalf("no current account: probe = %+v, official hits %d", a, officialHits.Load())
 	}
@@ -121,27 +130,32 @@ func TestSubUsageClaudeMeUsage(t *testing.T) {
 	// The path doesn't exist: official from then on, inventory included.
 	session = "sess-live"
 	meMissing.Store(true)
+	if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip || res.Account != nil {
+		t.Fatalf("endpoint returned 404: %+v", res)
+	}
 	if a := c.probeOne(ctx, "claude", "", "").Account; a == nil || a.PlanDisplay != "Max 20x ($200)" {
 		t.Fatalf("404: probe = %+v", a)
 	}
 	hits := meHits.Load()
-	if it := c.inventoryClaude(ctx, now); it == nil || it.AccountHash == "" || it.Email != "alice@example.com" {
-		t.Fatalf("404: inventory = %+v, want the official account", it)
+	if inv := c.inventory(ctx); inv.ClaudeEndpoint || len(inv.Accounts) != 1 || inv.Accounts[0].Email != "alice@example.com" {
+		t.Fatalf("404: inventory = %+v, want the official account", inv)
 	}
-	c.probeOne(ctx, "claude", "", "")
+	c.probeOne(ctx, claudeEndpointProvider, "", "")
 	if meHits.Load() != hits {
 		t.Fatalf("/me/usage asked again after 404")
 	}
 
 	// Only one of the pair set: official as before.
 	c2 := newSubUsageCollector(home, nil)
+	c2.readKeychainMetaFn = nil
 	c2.claudeEnvFn = func(context.Context) (map[string]string, bool) {
 		return map[string]string{"ANTHROPIC_BASE_URL": srv.URL}, true
 	}
 	c2.claudeSessionFn = func() string { return "sess-live" }
+	c2.claudeEndpoint()
 	waitClaudeEndpoint(t, c2)
-	if it := c2.inventoryClaude(ctx, now); it == nil || it.AccountHash == "" {
-		t.Fatalf("base URL only: inventory = %+v, want the official account", it)
+	if inv := c2.inventory(ctx); inv.ClaudeEndpoint || len(inv.Accounts) != 1 || inv.Accounts[0].AccountHash == "" {
+		t.Fatalf("base URL only: inventory = %+v, want the official account", inv)
 	}
 }
 
@@ -149,6 +163,12 @@ func TestReadClaudeEnvShellAndSettings(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("ANTHROPIC_BASE_URL", "https://env.test")
+	t.Setenv("ANTHROPIC_AUTH_TOKEN", "env-tok")
+	if env, ok := readClaudeEnv(context.Background(), home); !ok ||
+		env["ANTHROPIC_BASE_URL"] != "https://env.test" || env["ANTHROPIC_AUTH_TOKEN"] != "env-tok" {
+		t.Fatalf("process env = %v", env)
+	}
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -166,10 +186,9 @@ func TestReadClaudeEnvShellAndSettings(t *testing.T) {
 	}
 }
 
-// waitClaudeEndpoint starts the background read and waits for it to land.
+// waitClaudeEndpoint waits for the background read to finish.
 func waitClaudeEndpoint(t *testing.T, c *subUsageCollector) {
 	t.Helper()
-	c.claudeEndpoint()
 	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
 		c.mu.Lock()
 		done := !c.claudeEPRead
@@ -204,10 +223,11 @@ func TestClaudeEndpointReadInBackgroundAndRetried(t *testing.T) {
 	c.claudeEndpoint()
 	close(release)
 	waitClaudeEndpoint(t, c)
-	if _, ok := c.claudeEndpoint(); ok || reads.Load() != 1 {
+	if reads.Load() != 1 {
 		t.Fatalf("after a failed read: reads %d", reads.Load())
 	}
 	// A failed read isn't kept: the next call reads again.
+	c.claudeEndpoint()
 	waitClaudeEndpoint(t, c)
 	if ep, ok := c.claudeEndpoint(); !ok || ep.baseURL != "https://example.test" || reads.Load() != 2 {
 		t.Fatalf("after retry: %+v %v, reads %d", ep, ok, reads.Load())
@@ -218,6 +238,7 @@ func TestClaudeEndpointReadInBackgroundAndRetried(t *testing.T) {
 		t.Fatalf("read again within the TTL: %d", reads.Load())
 	}
 	now = now.Add(claudeEndpointTTL)
+	c.claudeEndpoint()
 	waitClaudeEndpoint(t, c)
 	if reads.Load() != 3 {
 		t.Fatalf("not read again after the TTL: %d", reads.Load())
@@ -266,10 +287,14 @@ func TestLatestClaudeSession(t *testing.T) {
 func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	_, h, _ := newExtTestHub(t)
 	curNow := time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
-	var current atomic.Bool
+	var current, missing atomic.Bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/me/usage" {
 			http.Error(w, "unauthorized", 401)
+			return
+		}
+		if missing.Load() {
+			http.NotFound(w, r)
 			return
 		}
 		fmt.Fprintf(w, `{"accounts":[{"account_id":"acct-1","plan":"max","plan_raw":"default_claude_max_5x","current":%t,"windows":[{"kind":"five_hour","used_ratio":0.5,"resets_at":%q}]}]}`,
@@ -280,6 +305,8 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	c := h.s.localSubUsageCollector()
+	c.readClaudeKeychainFn = nil
+	c.readKeychainMetaFn = nil
 	c.home = home
 	c.client = srv.Client()
 	c.now = func() time.Time { return curNow }
@@ -291,6 +318,7 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	c.mu.Lock()
 	c.claudeEPAt = time.Time{}
 	c.mu.Unlock()
+	c.claudeEndpoint()
 	waitClaudeEndpoint(t, c)
 	u := h.s.usageHub()
 	u.now = func() time.Time { return curNow }
@@ -320,14 +348,26 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, ".claude"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	creds := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-expired-token","expiresAt":%d,"subscriptionType":"max"}}`, curNow.Add(-time.Hour).UnixMilli())
-	if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(creds), 0o600); err != nil {
+	writeCreds := func(expires time.Time) {
+		t.Helper()
+		creds := fmt.Sprintf(`{"claudeAiOauth":{"accessToken":"official-token","expiresAt":%d,"subscriptionType":"max"}}`, expires.UnixMilli())
+		if err := os.WriteFile(filepath.Join(home, ".claude", ".credentials.json"), []byte(creds), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeCreds(curNow.Add(-time.Hour))
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"oauthAccount":{"emailAddress":"alice@example.com","accountUuid":"official-account"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	curNow = curNow.Add(time.Minute)
-	if a := claudeCard(); a == nil || a.Status == "ok" {
-		t.Fatalf("expired login: card %+v", a)
+	wantExpired := func() {
+		t.Helper()
+		if a := claudeCard(); a == nil || a.Status != "expired" || a.Email != "alice@example.com" ||
+			a.AccountHash != hashAccountKey("claude", "official-account") || a.Plan != "max" {
+			t.Fatalf("expired login: card %+v", a)
+		}
 	}
+	curNow = curNow.Add(time.Minute)
+	wantExpired()
 	u.mu.Lock()
 	blocked := len(u.authBlocked)
 	u.mu.Unlock()
@@ -335,10 +375,29 @@ func TestSubUsageHubClaudeEndpointFallback(t *testing.T) {
 		t.Fatalf("machine blocked: %d", blocked)
 	}
 
-	// The session gets a current account: it shows once the backoff passes.
+	// A 401 blocks only the official identity. The endpoint remains eligible.
+	writeCreds(curNow.Add(time.Hour))
+	curNow = curNow.Add(subUsageManualCool)
+	wantExpired()
+	u.mu.Lock()
+	blocked = len(u.authBlocked)
+	u.mu.Unlock()
+	if blocked != 1 {
+		t.Fatalf("expected an official auth block, got %d", blocked)
+	}
+
+	// The session gets a current account on the next manual refresh.
 	current.Store(true)
-	curNow = curNow.Add(10 * time.Minute)
+	curNow = curNow.Add(subUsageManualCool)
 	if a := claudeCard(); a == nil || a.Status != "ok" || a.PlanDisplay != "Max 5x ($100)" || len(a.Windows) != 1 {
 		t.Fatalf("current account: card %+v", a)
 	}
+
+	// Both no-current and a first 404 discard the previous endpoint reading.
+	current.Store(false)
+	curNow = curNow.Add(subUsageManualCool)
+	wantExpired()
+	missing.Store(true)
+	curNow = curNow.Add(subUsageManualCool)
+	wantExpired()
 }

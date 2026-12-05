@@ -71,7 +71,7 @@ type claudeResolvedLocal struct {
 }
 
 func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Time) (claudeResolvedLocal, bool) {
-	creds, fromKC, ok := readClaudeLocalCreds(ctx, c.home)
+	creds, fromKC, ok := c.readClaudeLocalCreds(ctx)
 	if !ok || creds.ClaudeAiOauth == nil || strings.TrimSpace(creds.ClaudeAiOauth.AccessToken) == "" {
 		return claudeResolvedLocal{}, false
 	}
@@ -110,9 +110,6 @@ func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Tim
 }
 
 func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	if _, _, ok := c.claudeEndpointLive(); ok {
-		return &subUsageInventoryItem{Provider: "claude", TokenValid: true}
-	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
 	if !ok {
 		return nil
@@ -135,19 +132,9 @@ func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) 
 }
 
 func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
-	// The per-machine item inventory reports for the endpoint has no hash. When
-	// the endpoint has no account for it, the official reading stands in
-	// without blocking the machine, and with nothing to read there's no card.
-	viaEndpoint := false
-	if ep, session, ok := c.claudeEndpointLive(); ok && expectedHash == "" {
-		if res, ok := c.probeClaudeMe(ctx, ep, session); ok {
-			return res
-		}
-		viaEndpoint = true
-	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
 	if !ok {
-		return subUsageProbeResult{Skip: viaEndpoint}
+		return subUsageProbeResult{}
 	}
 	if expectedHash != "" && loc.accountHash != "" && !strings.EqualFold(expectedHash, loc.accountHash) {
 		return subUsageProbeResult{}
@@ -164,7 +151,7 @@ func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expe
 	if !loc.tokenValid {
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
-		return subUsageProbeResult{Account: acct, AuthFailed: !viaEndpoint}
+		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.claudeURL, nil)
@@ -188,7 +175,7 @@ func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expe
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
-		return subUsageProbeResult{Account: acct, AuthFailed: !viaEndpoint}
+		return subUsageProbeResult{Account: acct, AuthFailed: true}
 	case code == http.StatusTooManyRequests:
 		acct.Status = "error"
 		acct.Error = "用量接口请求频率受限，稍后自动重试"
@@ -261,13 +248,16 @@ func (c *subUsageCollector) claudeUserAgent() string {
 	return defaultClaudeUA
 }
 
-func readClaudeLocalCreds(ctx context.Context, home string) (claudeLocalCreds, bool, bool) {
+func (c *subUsageCollector) readClaudeLocalCreds(ctx context.Context) (claudeLocalCreds, bool, bool) {
 	var out claudeLocalCreds
-	root := claudeRoot(home)
+	root := claudeRoot(c.home)
 	if b, err := os.ReadFile(filepath.Join(root, ".credentials.json")); err == nil {
 		if json.Unmarshal(b, &out) == nil && out.ClaudeAiOauth != nil && strings.TrimSpace(out.ClaudeAiOauth.AccessToken) != "" {
 			return out, false, true
 		}
+	}
+	if c.readClaudeKeychainFn == nil {
+		return claudeLocalCreds{}, false, false
 	}
 	services := []string{"Claude Code-credentials"}
 	if cfgDir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); cfgDir != "" {
@@ -275,7 +265,7 @@ func readClaudeLocalCreds(ctx context.Context, home string) (claudeLocalCreds, b
 		services = append([]string{"Claude Code-credentials-" + hex.EncodeToString(sum[:4])}, services...)
 	}
 	for _, svc := range services {
-		if b, ok := readLocalKeychainSecret(ctx, svc); ok {
+		if b, ok := c.readClaudeKeychainFn(ctx, svc); ok {
 			if json.Unmarshal(b, &out) == nil && out.ClaudeAiOauth != nil && strings.TrimSpace(out.ClaudeAiOauth.AccessToken) != "" {
 				return out, true, true
 			}

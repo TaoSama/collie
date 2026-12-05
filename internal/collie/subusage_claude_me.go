@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,7 +18,10 @@ import (
 // Claude account. Without that pair, without the path (404) or without a
 // current account, the official usage reading stays as it is.
 
-const claudeEndpointTTL = 10 * time.Minute
+const (
+	claudeEndpointTTL      = 10 * time.Minute
+	claudeEndpointProvider = "claude-endpoint"
+)
 
 type claudeEndpoint struct {
 	baseURL string
@@ -43,7 +47,7 @@ type claudeMeUsageResp struct {
 
 // claudeEndpoint reports the endpoint Claude Code uses on this machine, when
 // it sets both values and its /me/usage hasn't answered 404. Reading them
-// runs the login shell, so that happens in the background: until the first
+// runs the interactive shell, so that happens in the background: until the first
 // read lands the official reading stands, and a failed read is retried.
 func (c *subUsageCollector) claudeEndpoint() (claudeEndpoint, bool) {
 	if c.claudeEnvFn == nil {
@@ -83,45 +87,51 @@ func (c *subUsageCollector) claudeEndpointLive() (claudeEndpoint, string, bool) 
 	return ep, session, session != ""
 }
 
-// probeClaudeMe reads the current account's windows from /me/usage; false
-// leaves the official reading to run.
-func (c *subUsageCollector) probeClaudeMe(ctx context.Context, ep claudeEndpoint, session string) (subUsageProbeResult, bool) {
+// probeClaudeEndpoint reads only the endpoint so the hub can group official
+// accounts normally whenever the endpoint has nothing for the live session.
+func (c *subUsageCollector) probeClaudeEndpoint(ctx context.Context) subUsageProbeResult {
+	ep, session, ok := c.claudeEndpointLive()
+	if !ok {
+		return subUsageProbeResult{Skip: true}
+	}
+	acct := &subUsageAccount{Provider: "claude", Status: "ok"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ep.baseURL+"/me/usage", nil)
 	if err != nil {
-		return subUsageProbeResult{}, false
+		acct.Status = "error"
+		acct.Error = "构造查询请求失败"
+		return subUsageProbeResult{Account: acct}
 	}
 	req.Header.Set("Authorization", "Bearer "+ep.token)
 	req.Header.Set("X-Claude-Code-Session-Id", session)
 	req.Header.Set("Accept", "application/json")
 
-	acct := &subUsageAccount{Provider: "claude", Status: "ok"}
 	code, hdr, body, err := c.doJSONWithHeaders(ctx, req)
 	if err != nil {
 		acct.Status = "error"
 		acct.Error = "请求用量接口超时或网络不可达"
-		return subUsageProbeResult{Account: acct}, true
+		return subUsageProbeResult{Account: acct}
 	}
 	switch {
 	case code == http.StatusNotFound:
 		c.mu.Lock()
 		c.claudeMeGone = ep.baseURL
 		c.mu.Unlock()
-		return subUsageProbeResult{}, false
+		return subUsageProbeResult{Skip: true}
 	case code == http.StatusTooManyRequests:
 		acct.Status = "error"
 		acct.Error = "用量接口请求频率受限，稍后自动重试"
-		return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(hdr, c.now())}, true
+		return subUsageProbeResult{Account: acct, RateLimit: true, RetryAfter: parseRetryAfterSeconds(hdr, c.now())}
 	case code < 200 || code >= 300:
 		acct.Status = "error"
 		acct.Error = fmt.Sprintf("用量接口返回 HTTP %d", code)
-		return subUsageProbeResult{Account: acct}, true
+		return subUsageProbeResult{Account: acct}
 	}
 
 	var resp claudeMeUsageResp
 	if err := parseSubUsageJSON(body, &resp); err != nil {
 		acct.Status = "error"
 		acct.Error = "用量接口返回格式无法解析"
-		return subUsageProbeResult{Account: acct}, true
+		return subUsageProbeResult{Account: acct}
 	}
 	for _, a := range resp.Accounts {
 		if !a.Current {
@@ -147,13 +157,13 @@ func (c *subUsageCollector) probeClaudeMe(ctx context.Context, ep claudeEndpoint
 			acct.Windows = append(acct.Windows, win)
 		}
 		markExhaustedAccount(acct, c.now())
-		return subUsageProbeResult{Account: acct}, true
+		return subUsageProbeResult{Account: acct}
 	}
-	return subUsageProbeResult{}, false
+	return subUsageProbeResult{Skip: true}
 }
 
 // readClaudeEnv is the environment Claude Code starts with here: this
-// process's, as the login shell's rc file leaves it, with the settings
+// process's, as the interactive shell's rc file leaves it, with the settings
 // file's env on top. False when the shell couldn't be read.
 func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
 	env := map[string]string{
@@ -168,11 +178,15 @@ func readClaudeEnv(ctx context.Context, home string) (map[string]string, bool) {
 			return nil, false
 		}
 		s := string(out)
-		if i, j := strings.Index(s, aliasBegin), strings.LastIndex(s, aliasEnd); i >= 0 && j > i {
-			if base, token, ok := strings.Cut(s[i+len(aliasBegin):j], aliasField); ok {
-				env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = base, token
-			}
+		i, j := strings.Index(s, aliasBegin), strings.LastIndex(s, aliasEnd)
+		if i < 0 || j < i+len(aliasBegin) {
+			return nil, false
 		}
+		base, token, ok := strings.Cut(s[i+len(aliasBegin):j], aliasField)
+		if !ok {
+			return nil, false
+		}
+		env["ANTHROPIC_BASE_URL"], env["ANTHROPIC_AUTH_TOKEN"] = base, token
 	}
 	if b, err := os.ReadFile(filepath.Join(claudeRoot(home), "settings.json")); err == nil {
 		var st struct {
@@ -201,4 +215,29 @@ func (s *Server) latestClaudeSession() string {
 		return ""
 	}
 	return best.SessionID
+}
+
+// resolveClaudeEndpoints returns one endpoint result per inventory. A zero
+// account lets the machine's unmodified official inventory proceed to grouping.
+func (u *subUsageHub) resolveClaudeEndpoints(ctx context.Context, inventories []invTarget, cfg subUsageConfig, fresh bool, now time.Time) []subUsageAccount {
+	accounts := make([]subUsageAccount, len(inventories))
+	var wg sync.WaitGroup
+	for i, r := range inventories {
+		if !r.inv.ClaudeEndpoint {
+			continue
+		}
+		wg.Go(func() {
+			cand := probeCandidate{
+				machineID:      r.node.ID,
+				machineName:    r.node.Name,
+				local:          r.node.Local,
+				claudeEndpoint: true,
+				item:           subUsageInventoryItem{Provider: "claude", TokenValid: true},
+			}
+			key := accountGroupKey(claudeEndpointProvider, "", r.node.ID, false)
+			accounts[i] = u.resolveUniqueAccount(ctx, key, []probeCandidate{cand}, cfg, fresh, now)
+		})
+	}
+	wg.Wait()
+	return accounts
 }
