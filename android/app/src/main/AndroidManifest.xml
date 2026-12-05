@@ -9,7 +9,7 @@
         android:allowBackup="false"
         android:dataExtractionRules="@xml/exclude_backup"
         android:fullBackupContent="false"
-        android:icon="@mipmap/ic_collie"
+        android:icon="@mipmap/ic_collie_badge"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.Collie"
