@@ -131,6 +131,93 @@ func TestDeleteThreadsProtectsRouterOriginalLarkRequest(t *testing.T) {
 	}
 }
 
+func TestDeleteThreadsProtectsQueuedWorkerReportAnchor(t *testing.T) {
+	for _, removeReport := range []bool{false, true} {
+		name, reportThread := "report resolved", mainThread
+		if removeReport {
+			name, reportThread = "report removed in same batch", "test:worker-report"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, db, call := newPendingTestEnv(t)
+			const candidate = "test:safe"
+			const originalThread = "ext:larkx:fixture#topic"
+			sp.Ingest("system", candidate, "", "unrelated event", "", "", "")
+			original := sp.Ingest(larkSource, originalThread, "", "original request", "", "", "")
+			original.Status = "delivered"
+			worker := &Worker{Name: "ended", Thread: reportThread, LarkRequestTrigger: original.ID, Ended: true}
+			sp.st.Workers[worker.Name] = worker
+			report := sp.Ingest("worker", reportThread, worker.Name, "worker report", "", routerName, "")
+			report.LarkRequestTrigger = original.ID
+			if report.Status != "queued" || sp.routerTurn != nil {
+				t.Fatal("fixture report must be queued outside a Router turn")
+			}
+			sp.flush()
+			sp.st.Triggers = slices.DeleteFunc(sp.st.Triggers, func(item *Trigger) bool { return item == original })
+
+			assertThreadDeleteConflict(t, db, call, candidate, originalThread)
+			ids := []string{candidate, originalThread}
+			if removeReport {
+				ids = append(ids, reportThread)
+			} else {
+				report.Status = "delivered"
+				sp.changed()
+			}
+			rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: ids})
+			if rec.Code != http.StatusOK {
+				t.Fatalf("delete %v = %d, want success: %s", ids, rec.Code, rec.Body)
+			}
+			counts, err := threadTriggerCounts(db, []string{candidate, originalThread, reportThread})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantReport := 1
+			if removeReport {
+				wantReport = 0
+			}
+			if counts[candidate] != 0 || counts[originalThread] != 0 || counts[reportThread] != wantReport {
+				t.Fatalf("unexpected counts after delete: %v", counts)
+			}
+		})
+	}
+}
+
+func TestDeleteThreadsLimitsRetainedPaneProbes(t *testing.T) {
+	for _, paneOpen := range []bool{true, false} {
+		name := "stop at the first open pane"
+		if !paneOpen {
+			name = "probe a shared closed pane once"
+		}
+		t.Run(name, func(t *testing.T) {
+			sp, db, call := newPendingTestEnv(t)
+			f := newFakeHerdr(t)
+			sp.s.herdr = newHerdr("", "test", t.TempDir())
+			sp.s.herdr.local.conn.dial = f.dial
+			const thread = "ext:fixture:retained"
+			sp.Ingest("system", thread, "", "event", "", "", "")
+			sharedPane := "shared:p1"
+			if paneOpen {
+				sharedPane = f.add("shared", "Shared pane", "", "", "")
+				otherPane := f.add("other", "Other open pane", "", "", "")
+				sp.st.Workers["third"] = &Worker{Name: "third", Thread: thread, Ended: true, PaneID: otherPane}
+			}
+			sp.st.Workers["first"] = &Worker{Name: "first", Thread: thread, Ended: true, PaneID: sharedPane}
+			sp.st.Workers["second"] = &Worker{Name: "second", Thread: thread, Ended: true, PaneID: sharedPane}
+			sp.flush()
+			if paneOpen {
+				assertThreadDeleteConflict(t, db, call, thread)
+			} else {
+				rec := call(http.MethodPost, threadDeletePath, threadDeleteRequest{IDs: []string{thread}})
+				if rec.Code != http.StatusOK {
+					t.Fatalf("closed shared pane = %d, want success: %s", rec.Code, rec.Body)
+				}
+			}
+			if probes := f.count("pane.get"); probes != 1 {
+				t.Fatalf("pane.get calls = %d, want 1", probes)
+			}
+		})
+	}
+}
+
 func TestDeleteThreadsRejectsOtherLiveLinks(t *testing.T) {
 	cases := []struct {
 		name string

@@ -49,8 +49,8 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.Pane != "" {
-		who, external := s.paneCaller(r, body.Pane, true)
-		if who != routerName || external {
+		_, external, worker := s.classifyPaneCaller(r, body.Pane, true)
+		if worker || external {
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the Router or a person can delete event threads"})
 			return
 		}
@@ -132,14 +132,24 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string) (threadDeleteR
 		}
 	}
 	for _, trigger := range sp.st.Triggers {
-		if !threads[trigger.Thread] {
-			if trigger.Status == "queued" && slices.ContainsFunc(trigger.Targets, func(name string) bool { return workers[name] }) {
-				return result, fmt.Errorf("%w: event %s on another thread targets a worker being removed", errThreadInUse, trigger.ID)
+		if trigger.Status != "queued" {
+			continue
+		}
+		if threads[trigger.Thread] {
+			if len(trigger.Deliveries) > 0 {
+				return result, fmt.Errorf("%w: %s has event %s being delivered", errThreadInUse, trigger.Thread, trigger.ID)
 			}
 			continue
 		}
-		if trigger.Status == "queued" && len(trigger.Deliveries) > 0 {
-			return result, fmt.Errorf("%w: %s has event %s being delivered", errThreadInUse, trigger.Thread, trigger.ID)
+		if slices.ContainsFunc(trigger.Targets, func(name string) bool { return workers[name] }) {
+			return result, fmt.Errorf("%w: event %s on another thread targets a worker being removed", errThreadInUse, trigger.ID)
+		}
+		thread, err := threadDeleteTriggerThread(tx, threads, trigger.LarkRequestTrigger, false)
+		if err != nil {
+			return result, err
+		}
+		if thread != "" {
+			return result, fmt.Errorf("%w: %s has a request referenced by queued event %s", errThreadInUse, thread, trigger.ID)
 		}
 	}
 
