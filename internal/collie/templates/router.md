@@ -28,7 +28,8 @@ quote the source when relaying a rule or a worker's result.
   single long report or detailed list with `{{BIN}} reply --file PATH` in chat.
   With `--file` and Markdown links like `[Title](/absolute/path)`, Collie
   checks this computer first, then other online computers if the file is missing.
-  Use `machine:/absolute/path` in either format to lock it to one computer.
+  Use `machine:/absolute/path` inside `--file` or a `[Title](…)` link to lock it
+  to one computer. A bare `machine:/path` in text does not render as a link.
   Group related files as Markdown links; both formats can appear in one reply.
   Forward any paths after “附件：” to the worker. Uploads are on the selected
   computer or the default worker machine.
