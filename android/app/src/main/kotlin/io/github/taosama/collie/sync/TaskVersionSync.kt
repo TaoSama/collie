@@ -17,10 +17,12 @@ internal const val OVERVIEW_STEADY_INTERVAL_MILLIS = 30_000L
 internal class TaskVersionDebouncer(
     private val scope: CoroutineScope,
     private val debounceMillis: Long = TASKS_VERSION_DEBOUNCE_MILLIS,
+    initialSeen: Boolean = false,
+    private val onSeen: () -> Unit = {},
     private val onRefresh: suspend () -> Unit,
 ) {
     @Volatile
-    var seenTasksVersion: Boolean = false
+    var seenTasksVersion: Boolean = initialSeen
         private set
 
     private var lastVersion: String? = null
@@ -29,7 +31,10 @@ internal class TaskVersionDebouncer(
     fun onVersion(version: String) {
         val clean = version.trim()
         if (clean.isEmpty()) return
-        seenTasksVersion = true
+        if (!seenTasksVersion) {
+            seenTasksVersion = true
+            onSeen()
+        }
         val previous = lastVersion
         if (previous == null) {
             // The initial SSE tasks-version accompanies the startup requestSync(); record the

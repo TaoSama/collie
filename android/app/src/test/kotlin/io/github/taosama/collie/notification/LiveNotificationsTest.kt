@@ -275,7 +275,8 @@ class LiveNotificationsTest {
             context = app,
             nowProvider = { now },
             superxIsland = superx,
-            canPromoteProvider = { false },
+            // Realistic Android 16 OriginOS 6 path: canPostPromotedNotifications() is true.
+            canPromoteProvider = { true },
             romProvider = { PhoneRom.ORIGIN_OS },
             scheduleFreshness = { _, _, _ -> },
             clearFreshness = {},
@@ -315,7 +316,8 @@ class LiveNotificationsTest {
         assertEquals("devbox-workers-gone 异常", reminders.single().extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertTrue(reminders.single().actions.isNullOrEmpty())
 
-        // 3. t=+7h55m: 8h ceiling reached -> 4101 emits END, id=2 immediately upgrades to full InboxStyle!
+        // 3. t=+7h55m: 8h ceiling reached -> 4101 emits END, NO ordinary id=1 is posted even
+        //    though canPromote=true, and id=2 immediately upgrades to full InboxStyle!
         now = start.plus(SUPERX_MAX_SESSION_DURATION)
         val at8hSnap = runningSnap.copy(
             pendingFetchedAt = now,
@@ -325,7 +327,39 @@ class LiveNotificationsTest {
         )
         notifications.render(at8hSnap, scope, keepAliveRunning = true, offline = false)
         assertEquals(VivoSuperX.OPERATION_END, superxPosts.last().extras.getInt(VivoSuperX.PREFIX + "operation"))
+        assertNull("vivo 8h handoff must not post ordinary id=1 even when canPromote=true", activeLive())
         assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+    }
+
+    @Test
+    fun xiaomiAndNonSuperXAnomaliesDoNotFireExtraPendingReminder() {
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.HYPER_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val anomalyTask = TaskItem("tasks/lost.md", title = "devbox-workers-gone", status = "offline", updatedAt = start)
+        val snapshot = Dashboard(
+            tasks = listOf(anomalyTask),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        notifications.render(snapshot, scope, keepAliveRunning = true, offline = false)
+        assertNotNull("Xiaomi island id=1 should display the exclusive anomaly", activeLive())
+        assertEquals("异常 1", activeLive()?.shortCriticalText?.toString())
+        assertTrue(
+            "Xiaomi / non-SuperX devices must not fire an extra collie_pending reminder for anomalies",
+            activeReminders().isEmpty(),
+        )
+        assertNull("Xiaomi id=2 keeps fixed App icon without largeIcon override", activeKeepAlive()?.getLargeIcon())
     }
 
     @Test

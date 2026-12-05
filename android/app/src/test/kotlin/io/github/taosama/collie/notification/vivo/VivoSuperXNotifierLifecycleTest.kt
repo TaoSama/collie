@@ -135,7 +135,7 @@ class VivoSuperXNotifierLifecycleTest {
         )
 
         assertEquals(
-            SuperXPublishOutcome.UNAVAILABLE,
+            SuperXPublishOutcome.UNSUPPORTED,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
                 context.getString(R.string.ka_capsule_pending, "2"),
@@ -161,7 +161,7 @@ class VivoSuperXNotifierLifecycleTest {
         )
 
         assertEquals(
-            SuperXPublishOutcome.UNAVAILABLE,
+            SuperXPublishOutcome.DEGRADED,
             notifier.publishLive(
                 tag, decisionNotice(count = 2), scope,
                 context.getString(R.string.ka_capsule_pending, "2"),

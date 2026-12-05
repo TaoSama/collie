@@ -47,6 +47,20 @@ class TaskVersionSyncTest {
             Thread.sleep(100)
             assertEquals(1, calls.get())
             debouncer.cancel()
+
+            // Across a 5-minute auth reconnect, passing initialSeen=true retains steady 30s cadence.
+            var seenCallbacks = 0
+            val reconnected = TaskVersionDebouncer(
+                scope = scope,
+                debounceMillis = 50L,
+                initialSeen = true,
+                onSeen = { seenCallbacks++ },
+            ) {}
+            assertTrue(reconnected.seenTasksVersion)
+            assertEquals(OVERVIEW_STEADY_INTERVAL_MILLIS, reconnected.overviewIntervalMillis())
+            reconnected.onVersion("5:eeee")
+            assertEquals(0, seenCallbacks)
+            reconnected.cancel()
         } finally {
             scope.cancel()
         }

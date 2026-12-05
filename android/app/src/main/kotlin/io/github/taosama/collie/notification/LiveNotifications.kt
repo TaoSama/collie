@@ -245,8 +245,18 @@ class LiveNotifications internal constructor(
                     islandHostingActive = true
                     vivoFallbackForAnomaly = true
                 }
-                SuperXPublishOutcome.UNAVAILABLE -> {
+                SuperXPublishOutcome.DEGRADED -> {
+                    // Supported vivo whitelist 4101 handed off (8h ceiling) or degraded: never
+                    // fall through to ordinary id=1 even if canPromote is true; hand off directly
+                    // to id=2 InboxStyle and enable independent fallback reminders for anomalies.
+                    manager.cancel(liveTag, NOTICE_ID)
+                    lastPublished.remove(liveTag)
+                    observedPromotedLive = false
+                    focusRecoveryAttempted = false
+                    islandHostingActive = false
                     vivoFallbackForAnomaly = true
+                }
+                SuperXPublishOutcome.UNSUPPORTED -> {
                     if (canPromote) {
                         val lostObservedPromotion = liveTag in active &&
                             desiredLive.focusAllowed == true &&

@@ -23,8 +23,10 @@ internal enum class SuperXPublishOutcome {
     POSTED,
     /** 4101 is still actively hosted, but inside the 10s throttle window (deferred flush scheduled). */
     THROTTLED,
-    /** Island unavailable (unsupported, scene rejected, notify failed, or 8h ceiling reached). */
-    UNAVAILABLE,
+    /** Supported vivo whitelist build degraded (8h ceiling handoff, scene rejected, or notify failed). */
+    DEGRADED,
+    /** Device/build does not support SuperX (Xiaomi, standard non-whitelist vivo, AOSP). */
+    UNSUPPORTED,
 }
 
 /**
@@ -99,7 +101,7 @@ internal class VivoSuperXNotifier(
         isNewActivityBoundary: Boolean = false,
         now: Instant = nowProvider(),
     ): SuperXPublishOutcome {
-        if (!supported) return SuperXPublishOutcome.UNAVAILABLE
+        if (!supported) return SuperXPublishOutcome.UNSUPPORTED
         when (throttle.evaluate(scope, isNewActivityBoundary = isNewActivityBoundary, now = now)) {
             SuperXThrottleDecision.HANDOFF_EXPIRED -> {
                 if (activeTag != null || lastCard != null) {
@@ -107,7 +109,7 @@ internal class VivoSuperXNotifier(
                     activeTag = null
                     lastCard = null
                 }
-                return SuperXPublishOutcome.UNAVAILABLE
+                return SuperXPublishOutcome.DEGRADED
             }
             SuperXThrottleDecision.THROTTLED -> {
                 if (activeTag == tag && lastCard != null) {
@@ -121,7 +123,7 @@ internal class VivoSuperXNotifier(
             endCard()
             activeTag = null
             lastCard = null
-            return SuperXPublishOutcome.UNAVAILABLE
+            return SuperXPublishOutcome.DEGRADED
         }
         return try {
             val actions = notice.pending?.notificationActions().orEmpty()
@@ -170,13 +172,13 @@ internal class VivoSuperXNotifier(
             endCard()
             activeTag = null
             lastCard = null
-            SuperXPublishOutcome.UNAVAILABLE
+            SuperXPublishOutcome.DEGRADED
         } catch (error: RuntimeException) {
             Log.w(VivoSuperX.LOG_TAG, "SuperX card build or post failed", error)
             endCard()
             activeTag = null
             lastCard = null
-            SuperXPublishOutcome.UNAVAILABLE
+            SuperXPublishOutcome.DEGRADED
         }
     }
 

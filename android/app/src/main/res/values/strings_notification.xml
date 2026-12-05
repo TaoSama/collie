@@ -31,10 +31,6 @@
     <string name="ka_capsule_running">进行中 %1$s</string>
     <string name="ka_capsule_running_with_anomaly">进行中 %1$s（异常 %2$s）</string>
     <string name="ka_capsule_idle">运行中</string>
-    <string name="ka_cell_pending">待确认</string>
-    <string name="ka_cell_reply">待回复</string>
-    <string name="ka_cell_running">进行中</string>
-    <string name="ka_cell_done">今日完成</string>
     <string name="ka_group_rest">其余 %1$d</string>
     <string name="ka_title_syncing">Collie 正在后台同步</string>
     <string name="ka_body_offline">等待重连 · 网络断开或 25s 读超时，恢复自动重连</string>

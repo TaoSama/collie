@@ -130,7 +130,16 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
             withTimeoutOrNull(AUTH_RECHECK_MILLIS) {
                 coroutineScope {
                     var overviewJob: kotlinx.coroutines.Job? = null
-                    val taskVersions = TaskVersionDebouncer(this) {
+                    var legacyTasksJob: kotlinx.coroutines.Job? = null
+                    val taskVersions = TaskVersionDebouncer(
+                        scope = this,
+                        initialSeen = session.seenTasksVersion,
+                        onSeen = {
+                            session.seenTasksVersion = true
+                            legacyTasksJob?.cancel()
+                            legacyTasksJob = null
+                        },
+                    ) {
                         syncTasksAndCompleted(session)
                     }
                     try {
@@ -145,16 +154,26 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                                     taskVersions.onVersion(event.data.optString("version"))
                                 }
                             }
-                            if (event.type != "ping" && event.type != "tasks-version" && overviewJob?.isActive != true) {
-                                val interval = taskVersions.overviewIntervalMillis()
-                                overviewJob = launch {
-                                    delay(interval)
-                                    requestSync()
+                            if (event.type != "ping" && event.type != "tasks-version") {
+                                if (!taskVersions.seenTasksVersion && legacyTasksJob?.isActive != true) {
+                                    legacyTasksJob = launch {
+                                        delay(OVERVIEW_FALLBACK_INTERVAL_MILLIS)
+                                        if (!taskVersions.seenTasksVersion) {
+                                            syncTasksAndCompleted(session)
+                                        }
+                                    }
+                                }
+                                if (overviewJob?.isActive != true) {
+                                    overviewJob = launch {
+                                        delay(OVERVIEW_STEADY_INTERVAL_MILLIS)
+                                        requestSync()
+                                    }
                                 }
                             }
                         }
                     } finally {
                         taskVersions.cancel()
+                        legacyTasksJob?.cancel()
                         overviewJob?.cancel()
                     }
                 }

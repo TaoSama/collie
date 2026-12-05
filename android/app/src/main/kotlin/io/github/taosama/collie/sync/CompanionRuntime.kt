@@ -63,6 +63,7 @@ internal class PairedSession(val credentials: HubCredentials) {
     var activeSchedule: Boolean? = null
     val checks = CheckInFlight()
     val settled = mutableSetOf<String>()
+    @Volatile var seenTasksVersion: Boolean = false
 }
 
 class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
