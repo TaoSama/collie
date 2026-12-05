@@ -48,12 +48,10 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if body.Pane != "" {
-		_, external, worker := s.classifyPaneCaller(r, body.Pane, true)
-		if worker || external {
-			writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the Router or a person can delete event threads"})
-			return
-		}
+	_, external, worker := s.classifyPaneCaller(r, body.Pane, true)
+	if worker || external {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "only the Router or a person can delete event threads"})
+		return
 	}
 
 	result, err := s.sup.deleteThreads(r.Context(), ids)
