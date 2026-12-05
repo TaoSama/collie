@@ -73,6 +73,90 @@ func TestStopWorkerKeepsUserPanes(t *testing.T) {
 	}
 }
 
+func TestStopWorkerRestoresHerdrName(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "job", Kind: "agy", Status: "done", Thread: mainThread, WorkspaceID: "w-job"}
+	w.PaneID = f.add(w.WorkspaceID, w.Name, "", "agy", sp.s.home)
+	f.panes[w.PaneID].status = "done"
+	f.panes[w.PaneID].screen = workerIdleScreen(w.Kind)
+	sp.s.herdr.named[w.PaneID] = w.Name
+	sp.st.Workers[w.Name] = w
+
+	for _, kind := range []string{"agent", "pane"} {
+		var reply struct {
+			Type  string
+			Agent Agent
+			Pane  Agent
+		}
+		params := map[string]any{"pane_id": w.PaneID}
+		if kind == "agent" {
+			params = map[string]any{"target": w.PaneID}
+		}
+		if err := sp.s.herdr.Call(t.Context(), kind+".get", params, &reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.Type != kind+"_info" || (deref(reply.Agent.Name) != w.Name && deref(reply.Pane.Name) != w.Name) {
+			t.Errorf("%s.get did not preserve the type and restore the name: %+v", kind, reply)
+		}
+	}
+	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+	if !w.Stopped || f.count("pane.close") != 1 {
+		t.Fatalf("stop did not close the restored Agy worker: %+v", w)
+	}
+}
+
+func TestStopWorkerGoneShell(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*Worker, *fakePane)
+	}{
+		{name: "restored shell"},
+		{name: "focused", change: func(_ *Worker, p *fakePane) { p.focused = true }},
+		{name: "scrollback", change: func(_ *Worker, p *fakePane) { p.scrollback = 1 }},
+		{name: "changed screen", change: func(_ *Worker, p *fakePane) { p.revision++ }},
+		{name: "typed command", change: func(_ *Worker, p *fakePane) { p.screen += " sleep 100" }},
+		{name: "active worker", change: func(w *Worker, _ *fakePane) { w.Ended, w.Status = false, "idle" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			w := &Worker{Name: "job", Kind: "codex", Status: "gone", Ended: true, Thread: mainThread, WorkspaceID: "w-job"}
+			w.PaneID = f.add(w.WorkspaceID, w.Name, "", "", "/tmp/collie")
+			p := f.panes[w.PaneID]
+			p.status, p.revision, p.screen = "unknown", 1, "➜  collie git:(main)"
+			if tc.change != nil {
+				tc.change(w, p)
+			}
+			sp.st.Workers[w.Name] = w
+
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			wantClose := tc.change == nil
+			if (err == nil) != wantClose || w.Stopped != wantClose || (f.count("pane.close") == 1) != wantClose || len(p.sentKeys) != 0 {
+				t.Fatalf("stop result = %v, stopped = %v, closes = %d, keys = %v", err, w.Stopped, f.count("pane.close"), p.sentKeys)
+			}
+		})
+	}
+}
+
+func TestStopWorkerExplainsBackgroundTerminal(t *testing.T) {
+	f := newFakeHerdr(t)
+	sp := newRouterTestSuper(t, f)
+	w := &Worker{Name: "job", Kind: "codex", Status: "done", Thread: mainThread, WorkspaceID: "w-job"}
+	w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+	p := f.panes[w.PaneID]
+	const footer = "1 background terminal running · /ps to view · /stop to close"
+	p.status, p.screen = "done", footer+"\n"+workerIdleScreen(w.Kind)
+	sp.st.Workers[w.Name] = w
+
+	err := sp.s.stopWorker(t.Context(), w.Name)
+	if err == nil || !strings.Contains(err.Error(), footer) || w.Stopped || f.count("pane.close") != 0 || len(p.sentKeys) != 0 {
+		t.Fatalf("stop result = %v, stopped = %v, closes = %d, keys = %v", err, w.Stopped, f.count("pane.close"), p.sentKeys)
+	}
+}
+
 func TestBotAgentRetirementKeepsUserPane(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)

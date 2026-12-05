@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -21,8 +22,8 @@ func joinRootPane(id string) string {
 	return join(workspace+":p1", machine)
 }
 
-func workerPaneInUse(pane string) error {
-	return &HerdrError{Code: "worker_pane_in_use", Message: "已保留窗格 " + pane + "，请在原窗格核对会话或输入后再停止"}
+func workerPaneInUse(pane, reason string) error {
+	return &HerdrError{Code: "worker_pane_in_use", Message: "已保留窗格 " + pane + "（" + reason + "），请在原窗格核对会话或输入后再停止"}
 }
 
 func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error) {
@@ -34,10 +35,13 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		return w.Session, nil
 	}
 	if pane != root {
-		return w.Session, s.workerPaneConflict(ctx, pane)
+		return w.Session, s.workerPaneConflict(ctx, pane, "窗格已变更")
 	}
 
 	agent, screen, err := s.workerStopView(ctx, w, pane)
+	if notFound(err) {
+		return w.Session, s.stopWorkerShell(ctx, w, pane, screen)
+	}
 	if err != nil || agent.PaneID == "" {
 		return w.Session, err
 	}
@@ -52,9 +56,16 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	kind := kinds[w.Kind]
 	status := agent.AgentStatus
 	plain := plainClaudeEffort(screen)
-	if workerHasDraft(screen, kind, status) || w.Background != nil || hasBackground(plain) ||
-		(status != "idle" && status != "done" && status != "working" && status != "blocked") {
-		return session, workerPaneInUse(pane)
+	background := backgroundFooter(plain)
+	switch {
+	case workerHasDraft(screen, kind, status):
+		return session, workerPaneInUse(pane, "存在未发送草稿")
+	case background != "":
+		return session, workerPaneInUse(pane, background)
+	case w.Background != nil:
+		return session, workerPaneInUse(pane, "存在后台任务")
+	case status != "idle" && status != "done" && status != "working" && status != "blocked":
+		return session, workerPaneInUse(pane, "会话状态为 "+status)
 	}
 	// The Agy folder gate precedes any turn. Esc exits to the shell, so
 	// close the confirmed worker pane while the gate still identifies it.
@@ -65,7 +76,7 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	}
 	if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
 		if notFound(err) {
-			return session, s.workerPaneConflict(ctx, pane)
+			return session, s.workerPaneConflict(ctx, pane, "中断时会话已离开窗格")
 		}
 		return session, fmt.Errorf("interrupt pane %s: %w", pane, err)
 	}
@@ -86,6 +97,9 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		agent, screen, err = s.workerStopView(ctx, w, pane)
+		if notFound(err) {
+			return session, s.workerPaneConflict(ctx, pane, "中断后窗格仅剩 shell")
+		}
 		if err != nil || agent.PaneID == "" {
 			return session, err
 		}
@@ -97,11 +111,20 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		}
 	}
 	plain = plainClaudeEffort(screen)
+	background = backgroundFooter(plain)
 	settled := agent.AgentStatus == "idle" || agent.AgentStatus == "done"
 	waiting := status == "blocked" && agent.AgentStatus == "blocked"
-	if (!settled && !waiting) || workerHasDraft(screen, kind, agent.AgentStatus) || hasBackground(plain) ||
-		screenCompacting(kind, plain) || (!waiting && screenAsks(plain)) {
-		return session, workerPaneInUse(pane)
+	switch {
+	case workerHasDraft(screen, kind, agent.AgentStatus):
+		return session, workerPaneInUse(pane, "存在未发送草稿")
+	case background != "":
+		return session, workerPaneInUse(pane, background)
+	case screenCompacting(kind, plain):
+		return session, workerPaneInUse(pane, "会话正在压缩上下文")
+	case !waiting && screenAsks(plain):
+		return session, workerPaneInUse(pane, "会话正在等待确认")
+	case !settled && !waiting:
+		return session, workerPaneInUse(pane, "中断后会话状态为 "+agent.AgentStatus)
 	}
 	return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
 }
@@ -125,7 +148,7 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	var info struct{ Agent Agent }
 	if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info); err != nil {
 		if notFound(err) {
-			return Agent{}, "", s.workerPaneConflict(ctx, pane)
+			return Agent{}, screen.Text, err
 		}
 		return Agent{}, "", fmt.Errorf("inspect pane %s: %w", pane, err)
 	}
@@ -134,13 +157,13 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || deref(agent.Name) != w.Name ||
 		deref(agent.Agent) != kinds[w.Kind] ||
 		(id != "" && ((w.Session != "" && id != w.Session) || (w.FirstSession != "" && id != w.FirstSession))) {
-		return Agent{}, "", workerPaneInUse(pane)
+		return Agent{}, "", workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return agent, screen.Text, nil
 }
 
 // A missing agent can still have a live shell in its old terminal.
-func (s *Server) workerPaneConflict(ctx context.Context, pane string) error {
+func (s *Server) workerPaneConflict(ctx context.Context, pane, reason string) error {
 	_, err := s.herdr.Pane(ctx, pane)
 	switch {
 	case notFound(err):
@@ -148,8 +171,32 @@ func (s *Server) workerPaneConflict(ctx context.Context, pane string) error {
 	case err != nil:
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
 	default:
-		return workerPaneInUse(pane)
+		return workerPaneInUse(pane, reason)
 	}
+}
+
+// A restored workspace can contain only a fresh zsh prompt.
+var restoredShellPrompt = regexp.MustCompile(`^➜  [^\s]+(?: git:\([^()\n]+\))?$`)
+
+func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string) error {
+	p, err := s.herdr.Pane(ctx, pane)
+	if notFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect pane %s: %w", pane, err)
+	}
+	if w.Status != "gone" || p.Agent != nil || p.AgentStatus != "unknown" || p.Focused ||
+		p.Revision != 1 || p.Scroll == nil || p.Scroll.MaxOffset != 0 ||
+		!restoredShellPrompt.MatchString(strings.TrimSpace(plainClaudeEffort(screen))) {
+		return workerPaneInUse(pane, "窗格缺少原会话，无法确认是重启遗留的空 shell")
+	}
+	if kinds[w.Kind] == "codex" && w.Session != "" {
+		if err := s.stopCodexTurn(ctx, w.Machine, w.Session); err != nil {
+			return fmt.Errorf("interrupt worker %s: %w", w.Name, err)
+		}
+	}
+	return s.herdr.closeWorkerPane(ctx, pane, w.Name)
 }
 
 func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error {
@@ -164,7 +211,7 @@ func (h *Herdr) closeUnpublishedWorkerPane(ctx context.Context, w Worker) error 
 	session := workerAgentSession(info.Agent)
 	if (name != "" && name != w.Name) || (kind != "" && kinds[w.Kind] != "" && kind != kinds[w.Kind]) ||
 		(session != "" && w.Session != "" && session != w.Session) {
-		return workerPaneInUse(pane)
+		return workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return h.closeWorkerPane(ctx, pane, w.Name)
 }
