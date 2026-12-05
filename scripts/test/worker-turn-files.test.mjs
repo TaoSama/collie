@@ -92,12 +92,13 @@ test("paged turns use the summary until their beginning is loaded", () => {
 
 function threadRenderer(id, worker = false) {
   const el = { id, children: [], _historyWorker: false, querySelector: () => null, openDetails: [], panel: {} };
+  el.fold = true;
   const registration = { addEventListener() {} };
   const shared = {
     $: (selector) => selector.endsWith("-plan") ? el.panel : registration, $$: () => el.openDetails,
     find: () => ({ name: "sample" }), workerAtPane: () => worker, nearBottom: () => true, stick() {},
     userText: (text) => text, md: (text) => text, esc: (text) => text,
-    prefs: { fold: () => true }, took: () => "1s",
+    prefs: { fold: () => el.fold }, took: () => "1s",
   };
   const renderContext = vm.createContext({
     window: {
@@ -135,6 +136,38 @@ test("ordinary pane and read-only external conversations render the legacy block
     assert.match(el._blocks[2], /msg assistant.*Done/);
     assert.doesNotMatch(el.innerHTML, /worker-turn/);
   }
+});
+
+test("continuous tools honor the fold preference in live, historical and ordinary conversations", () => {
+  const tools = Array.from({ length: 4 }, (_, i) => edit(`step-${i + 1}.js`, 1, 1));
+  const history = threadRenderer("x-thread");
+  history._historyWorker = true;
+  for (const el of [threadRenderer("thread", true), history, threadRenderer("x-thread")]) {
+    el.draw([user, ...tools.slice(0, 3), answer], el);
+    assert.doesNotMatch(el.innerHTML, /class="toolrun"/);
+    el.draw([user, ...tools, answer], el);
+    assert.match(el.innerHTML, /class="toolrun"[^>]*>\s*<summary><span class="n">4 个步骤/);
+    assert.match(el.innerHTML, /<\/details><details class="tool " data-i="4"/);
+    el.fold = false;
+    el.draw([user, ...tools, answer], el);
+    assert.doesNotMatch(el.innerHTML, /class="toolrun"/);
+    assert.equal((el.innerHTML.match(/<details class="tool "/g) || []).length, 4);
+  }
+});
+
+test("a running fourth tool counts toward the fold and stays visible in the live card", () => {
+  const el = threadRenderer("thread", true);
+  el._workerStatus = "working";
+  const tools = [edit("first.js", 1, 1), edit("second.js", 1, 1), edit("third.js", 1, 1)];
+  const running = { kind: "tool", name: "Bash", input: "running", tool_running: true };
+  el.draw([user, ...tools, running], el);
+  assert.match(el.innerHTML, /class="toolrun"[^>]*>\s*<summary><span class="n">4 个步骤/);
+  assert.match(el.innerHTML, /class="worker-turn-live"[^>]*>.*正在运行 Bash/s);
+  assert.equal((el.innerHTML.match(/<details class="tool "/g) || []).length, 3);
+  el.fold = false;
+  el.draw([user, ...tools, running], el);
+  assert.doesNotMatch(el.innerHTML, /class="toolrun"/);
+  assert.match(el.innerHTML, /正在运行 Bash/);
 });
 
 test("opening an ordinary external transcript clears the worker plan and shows messages", () => {
