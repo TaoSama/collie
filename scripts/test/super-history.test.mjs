@@ -172,11 +172,11 @@ test("a short history window exposes both page controls and can retry a failed f
   });
   const html = () => run.historyPagingHTML("one message");
   await run.loadAround("e20", () => true);
-  assert.match(html(), /data-load-older.*one message.*data-load-newer/);
+  assert.match(html(), /data-load-older.*one message.*class="earlier-row newer-row".*data-load-newer/);
   await run.loadOlder();
   assert.doesNotMatch(html(), /data-load-older/);
   const pending = run.loadNewer();
-  assert.match(html(), /role="status"/);
+  assert.match(html(), /class="earlier-row newer-row" role="status"/);
   release.reject(new Error("503"));
   await pending;
   assert.match(html(), /加载更新消息失败，重试/);

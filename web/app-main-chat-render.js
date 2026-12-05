@@ -327,7 +327,7 @@ collieApp.register(function* (shared) {
     }
     (0, shared.updateSuperJump)();
   }
-  (0, shared.$)("#super-thread")._loadMore = () => !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
+  (0, shared.$)("#super-thread")._loadMore = () => !shared.entryScrolling && !shared.olderFailedBefore && (0, shared.canLoadOlder)() && (0, shared.loadOlder)();
   {
     const sc = (0, shared.$)("#super-thread")?.parentElement;
     let userScrollUntil = 0;
@@ -342,7 +342,7 @@ collieApp.register(function* (shared) {
       (0, shared.updateSuperJump)();
       if (shared.chatSelectionActive()) return;
       const now = performance.now();
-      if (now < shared.programmaticScrollUntil) return;
+      if (shared.entryScrolling || now < shared.programmaticScrollUntil) return;
       if (!shared.superJumping && shared.readingHistory && sc.scrollHeight - sc.scrollTop - sc.clientHeight < 40) (0, shared.loadNewer)();
       if (now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();

@@ -21,10 +21,12 @@ collieApp.register(function* (shared) {
     get centerTop() { return centerTop; },
     get chatEntrySelector() { return chatEntrySelector; },
     get jumpToEntry() { return jumpToEntry; },
+    get entryScrolling() { return entryScrolling(); },
   };
 
   let older = [], olderMore = null, olderBefore = "", olderBusy = false, olderFailedBefore = "", superScrollRAF = 0;
-  let historyWindow = null;
+  let historyWindow = null, entryScroll = null;
+  const entryScrolling = () => entryScroll !== null && entryScroll.placement === shared.readPlacement;
   const HISTORY_PREFETCH_MS = 10_000;
   function historyPrefetch({ keepTimeout = false } = {}) {
     let pending;
@@ -202,12 +204,13 @@ collieApp.register(function* (shared) {
   }
   // An edge can be reached without any scroll event when most rows are folded.
   function historyPagingHTML(html) {
-    const loading = '<div class="earlier-row" role="status">加载中…</div>';
-    const button = (direction, label) => `<div class="earlier-row"><button type="button" class="btn" data-load-${direction}>${label}</button></div>`;
-    if (olderBusy) html = loading + html;
+    const rowClass = (direction) => direction === "newer" ? "earlier-row newer-row" : "earlier-row";
+    const loading = (direction) => `<div class="${rowClass(direction)}" role="status">加载中…</div>`;
+    const button = (direction, label) => `<div class="${rowClass(direction)}"><button type="button" class="btn" data-load-${direction}>${label}</button></div>`;
+    if (olderBusy) html = loading("older") + html;
     else if (olderFailedBefore) html = button("older", "加载历史失败，重试") + html;
     else if (historyWindow?.more) html = button("older", "加载更早消息") + html;
-    if (historyWindow?.newerBusy) return html + loading;
+    if (historyWindow?.newerBusy) return html + loading("newer");
     if (historyWindow?.newer) return html + button("newer", historyWindow.newerFailed ? "加载更新消息失败，重试" : "加载更新消息");
     return html;
   }
@@ -248,10 +251,18 @@ collieApp.register(function* (shared) {
       sc.scrollTop = want - Math.sign(dist) * sc.clientHeight * 0.9;
     }
     shared.flashEntry = { id, until: Date.now() + 2200 };
-    await (0, shared.scrollToAsync)(sc, want, smooth ? "smooth" : "auto");
+    const scroll = entryScroll = { placement: shared.readPlacement };
+    try {
+      await (0, shared.scrollToAsync)(sc, want, smooth ? "smooth" : "auto");
+    } finally {
+      if (entryScroll === scroll) {
+        if (entryScrolling()) (0, shared.markProgrammaticScroll)();
+        entryScroll = null;
+      }
+    }
+    if (seq !== shared.jumpSeq) return;
     (0, shared.captureViewScroll)("collie", null, shared.navCur);
     (0, shared.updateSuperJump)();
-    if (seq !== shared.jumpSeq) return;
     shared.flashEntry = { id, until: Date.now() + 1550 };
     const hit = document.querySelector(sel);
     if (hit) {

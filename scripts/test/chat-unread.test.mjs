@@ -18,6 +18,7 @@ function context(values = {}) {
   const ctx = vm.createContext({ window: {}, crypto: globalThis.crypto, AbortSignal, ...values });
   vm.runInContext(unread, ctx);
   ctx.readingHistory ??= false;
+  ctx.entryScrolling ??= false;
   return ctx;
 }
 
@@ -411,5 +412,11 @@ test("history can load newer after the manual scroll window has expired", () => 
   ctx.programmaticScrollUntil = 0;
   ctx.superJumping = { stage: "return" };
   events.scroll();
+  ctx.superJumping = null;
+  ctx.entryScrolling = true;
+  events.scroll();
   assert.deepEqual(calls, ["newer"]);
+  ctx.entryScrolling = false;
+  events.scroll();
+  assert.deepEqual(calls, ["newer", "newer"]);
 });
