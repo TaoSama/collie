@@ -77,12 +77,18 @@ collieApp.register(function* (shared) {
     }
     const fileName = baseFileName(cur.path || cur.reqPath);
     const machine = cur.machine || "";
-    const q = `/api/file?path=${encodeURIComponent(cur.reqPath)}${machine || cur.kind === "html" ? "&machine=" + encodeURIComponent(machine) : ""}&download=1`;
+    const path = cur.sameMachine ? (0, shared.fileRequestPath)(cur.reqPath) : cur.reqPath;
     if (window.__collieDemo && !cur.truncated && cur.blob) {
       triggerBlobDownload(cur.blob, fileName);
       return;
     }
-    const r = (0, shared.routeReq)(q, undefined, cur.kind === "html" ? (0, shared.hubOf)(machine) || false : undefined);
+    let r;
+    try {
+      r = (0, shared.fileReadRoute)(`path=${encodeURIComponent(path)}&download=1`, machine, cur.sameMachine || cur.kind === "html");
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      return;
+    }
     if (window.__collieDemo || r.hub) {
       try {
         const res = await fetch(r.url, {
@@ -101,7 +107,7 @@ collieApp.register(function* (shared) {
       return;
     }
     const a = document.createElement("a");
-    a.href = q;
+    a.href = r.url;
     a.download = fileName;
     a.style.display = "none";
     document.body.append(a);
@@ -109,8 +115,8 @@ collieApp.register(function* (shared) {
     a.remove();
   }
   async function fetchFullTextForCopy(cur) {
-    const q = `/api/file?path=${encodeURIComponent(cur.reqPath)}${cur.machine ? "&machine=" + encodeURIComponent(cur.machine) : ""}&download=1`;
-    const r = (0, shared.routeReq)(q);
+    const path = cur.sameMachine ? (0, shared.fileRequestPath)(cur.reqPath) : cur.reqPath;
+    const r = (0, shared.fileReadRoute)(`path=${encodeURIComponent(path)}&download=1`, cur.machine, cur.sameMachine);
     const res = await fetch(r.url, {
       headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {},
       credentials: r.hub ? "omit" : "same-origin",
@@ -287,7 +293,10 @@ collieApp.register(function* (shared) {
     }
     if (top !== undefined) body.scrollTop += top - body.getBoundingClientRect().top - body.clientHeight / 3;
   }
-  async function openFile(path, fromHistory = false, { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0 } = {}) {
+  async function openFile(path, fromHistory = false, options = {}) {
+    const { machine, fallback = false, origin, relative = false, inPane = false, scrollTop, imageURL = "", alt = "", line = 0,
+      directory = path.endsWith("/"), directoryRoot } = options;
+    if (!(0, shared.startReaderFile)(path, options, fromHistory)) return;
     const sameMachine = machine !== undefined;
     if (!relative && !inPane && shared.IMG_EXT.test(path)) { (0, shared.openLightbox)([{ path, machine, fallback }], 0); return; }
     const body = (0, shared.$)("#fv-body"), seq = ++fileSeq;
@@ -302,10 +311,16 @@ collieApp.register(function* (shared) {
     body.classList.remove("is-code");
     const isHTML = shared.HTML_EXT.test(path), initMachine = machine ?? (0, shared.fileContextMachine)();
     syncFileBar("fv", { wideHref: isHTML ? "" : wideFileHash(path, initMachine, null, sameMachine, fallback) });
-    (0, shared.$)("#fv-name").textContent = alt || baseFileName(path);
+    (0, shared.$)("#fv-name").textContent = alt || (directoryRoot ? path.split("/").at(-1) : baseFileName(path));
     (0, shared.$)("#fv-path").textContent = path;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line });
+    (0, shared.showFilePane)(path, fromHistory, { machine, fallback, origin, relative, inPane, imageURL, alt, line, directory, directoryRoot });
+    if (directory && (directoryRoot || (sameMachine && !fallback))) {
+      if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
+      (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
+      return;
+    }
+    if (directoryRoot) (0, shared.renderDirectoryPath)(path, initMachine, directoryRoot, { directory: false });
     if (imageURL) {
       syncFileBar("fv", {});
       (0, shared.showFileImage)(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
@@ -314,17 +329,30 @@ collieApp.register(function* (shared) {
     const tries = fallback ? (0, shared.fileTries)(initMachine) : sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0 });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true });
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
-      body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
+      if (directory) (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
+      else body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
     }
     if (seq !== fileSeq) return;
+    if (!f && directory) {
+      (0, shared.openFileDirectory)(path, initMachine ?? "", directoryRoot, fromHistory);
+      return;
+    }
     if (!f) { syncFileBar("fv", {}); body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
+    if (f.kind === "directory") {
+      if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
+      (0, shared.openFileDirectory)(path, f.machine ?? "", directoryRoot, fromHistory);
+      return;
+    }
     const where = (shared.state.machines || []).length > 1 || f.machine ? (0, shared.machineName)(f.machine) + " · " : "";
-    (0, shared.$)("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    if (directoryRoot) {
+      (0, shared.renderDirectoryPath)(f.path, f.machine, directoryRoot, { directory: false, size: f.size });
+      (0, shared.$)("#fv-name").focus({ preventScroll: true });
+    } else (0, shared.$)("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size == null || f.size <= FILE_DL_MAX;
     const wHref = (0, shared.feedbackFileLink)(path, f.machine || "", sameMachine);

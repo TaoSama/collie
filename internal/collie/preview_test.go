@@ -45,6 +45,7 @@ func writePreviewFixture(t *testing.T, dir string) {
 	put("prototype/large.css", previewTestCSS)
 	put("prototype/assets/mod.mjs", "export const report = true;")
 	put("prototype/assets/sibling.htm", "<h1>nested</h1>")
+	put("prototype/folder.html/notes.txt", "directory kept in the reader")
 	put("prototype/assets/icon.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>throw 0</script></svg>`)
 	put("prototype/assets/data.json", `{"name":"report"}`)
 	put("prototype/plain.txt", "<html>would be markup</html>")
@@ -132,6 +133,14 @@ func TestScopedHTMLPreview(t *testing.T) {
 			requestPreview(t, h, entry, machine, map[string]string{"Authorization": auth["Authorization"], "Origin": "null"}, http.StatusForbidden)
 			requestPreview(t, h, "~/prototype/report-link.html", machine, auth, http.StatusNotFound)
 			requestPreview(t, h, "~/prototype/style.css", machine, auth, http.StatusBadRequest)
+			folder, err := json.Marshal(previewRequest{Path: "~/prototype/folder.html", Machine: machine})
+			if err != nil {
+				t.Fatal(err)
+			}
+			folderReply := previewCall(h, http.MethodPost, previewMintPath, string(folder), auth)
+			if folderReply.Code != http.StatusNotFound || folderReply.Header().Get("X-File-Kind") != "directory" {
+				t.Fatalf("directory at an HTML path: %d %v", folderReply.Code, folderReply.Header())
+			}
 			out := requestPreview(t, h, entry, machine, auth, http.StatusOK)
 			if out.Path != entry {
 				t.Fatalf("display path = %q", out.Path)

@@ -105,6 +105,10 @@
     function parseInlineCodePath(raw) {
       if (!raw || raw.includes("://") || raw.includes("//") || /[\s<>"'`*?;$&|()\\]/.test(raw)) return "";
       const base = raw.replace(/(?:#L\d+(?:-L?\d+)?|:\d+(?:[-:]\d+)?)$/i, "");
+      if (/^(?:~\/|\/)(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+$/.test(base)) {
+        const segments = base.replace(/^~?\/|\/$/g, "").split("/");
+        return segments.some((seg) => /^\.+$/.test(seg)) ? "" : base;
+      }
       if (!/^(?:~\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)*|\/(?:[\w.\-+@%~\u4e00-\u9fff]+\/)+)[\w.\-+@%~\u4e00-\u9fff]*[A-Za-z0-9_\u4e00-\u9fff][\w.\-+@%~\u4e00-\u9fff]*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(base)) {
         return "";
       }

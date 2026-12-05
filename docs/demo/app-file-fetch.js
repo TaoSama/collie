@@ -9,6 +9,9 @@ collieApp.register(function* (shared) {
     get IMG_TYPE() { return IMG_TYPE; },
     get imgMime() { return imgMime; },
     get fileContextMachine() { return fileContextMachine; },
+    get fileReadRoute() { return fileReadRoute; },
+    get fileRequestPath() { return fileRequestPath; },
+    get fetchDirectory() { return fetchDirectory; },
     get fetchFile() { return fetchFile; },
     get fileTries() { return fileTries; },
     get findFile() { return findFile; },
@@ -52,7 +55,7 @@ collieApp.register(function* (shared) {
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
-  async function fetchHTMLPreview(path, machine, signal) {
+  async function fetchHTMLPreview(path, machine, signal, reader) {
     const hub = (0, shared.hubOf)(machine || "");
     if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
     const r = (0, shared.routeReq)("/api/file/preview", undefined, hub || false);
@@ -67,9 +70,11 @@ collieApp.register(function* (shared) {
     // before this endpoint existed. It cannot request local resources.
     if ((!json && [404, 405].includes(res.status)) || res.status === 501) {
       await res.body?.cancel();
-      return fetchFile(path, machine, { signal, singleHTML: true });
+      return fetchFile(path, machine, { signal, singleHTML: true, reader });
     }
-    if (res.status === 404) return null;
+    if (res.status === 404) {
+      return reader && res.headers.get("X-File-Kind") === "directory" ? { kind: "directory", machine } : null;
+    }
     const data = json ? await res.json() : {};
     if (res.status === 413) return oversizedHTML(path, machine);
     if (!res.ok) throw new Error(data.error || "打不开这个文件");
@@ -82,22 +87,48 @@ collieApp.register(function* (shared) {
     return { kind: "html", path: data.path, size: data.size, machine, previewURL };
   }
   const oversizedHTML = (path, machine, size) => ({ kind: "html", path, machine, size, oversized: true });
+  // The API cleans the path after trimming the input. An explicit final
+  // component preserves whitespace in a name obtained from a directory.
+  const fileRequestPath = (path) => path.trimEnd() === path ? path : path + "/.";
+  function fileReadRoute(query, machine, scoped) {
+    if (!scoped) return (0, shared.routeReq)("/api/file?" + query + (machine ? "&machine=" + encodeURIComponent(machine) : ""));
+    const hub = (0, shared.hubOf)(machine || "");
+    if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
+    const target = hub ? (0, shared.untag)(machine, hub) : machine ?? "";
+    return { url: (hub?.url || "") + "/api/file?machine=" + encodeURIComponent(target) + "&" + query, hub };
+  }
+  const DIRECTORY_TIMEOUT_MS = 12_000;
+  async function fetchDirectory(path, machine, cursor, signal) {
+    const hub = (0, shared.hubOf)(machine || "");
+    if (machine?.includes("!") && !hub) throw Object.assign(new Error(), { status: 503 });
+    const q = new URLSearchParams({ machine: hub ? (0, shared.untag)(machine, hub) : machine ?? "" });
+    const base = hub ? hub.url : "";
+    q.set("path", fileRequestPath(path));
+    if (cursor) q.set("cursor", cursor);
+    const res = await fetch(base + "/api/file/directory?" + q, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(DIRECTORY_TIMEOUT_MS)]), credentials: hub ? "omit" : "same-origin",
+      headers: hub ? { Authorization: "Bearer " + hub.token } : {},
+    });
+    const json = res.headers.get("Content-Type")?.startsWith("application/json");
+    const data = json ? await res.json() : {};
+    if (!res.ok) {
+      const unsupported = data.code === "directory_unsupported" || (!json && [404, 405, 502].includes(res.status));
+      throw Object.assign(new Error(data.error), {
+        status: res.status, code: unsupported ? "unsupported" : data.code,
+      });
+    }
+    return data;
+  }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
-  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false } = {}) {
+  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false, reader = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
-    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal);
+    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal, reader);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : "";
-    const q = `/api/file?path=${encodeURIComponent(path)}${as}`;
+    const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}`;
     // Shrinking only saves the network: from this computer the original is quicker.
-    let res = isImage && !versionOnly ? await directFile(machine, q.replace("&as=thumb", "&as=image"), signal) : null;
+    let res = isImage && !versionOnly ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
     if (!res) {
-      const hub = (isHTML || sameMachine) && (0, shared.hubOf)(machine || "");
-      if ((isHTML || sameMachine) && machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
-      const m = machine ? "machine=" + encodeURIComponent(machine) : "";
-      const r = sameMachine
-        ? (0, shared.routeReq)("/api/file?" + m, undefined, hub || false)
-        : (0, shared.routeReq)(q + (m ? "&" + m : ""), undefined, isHTML ? hub || false : undefined);
-      if (sameMachine) r.url += (m ? "&" : "") + q.slice("/api/file?".length);
+      const r = fileReadRoute(q, machine, isHTML || sameMachine);
       res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
     }
     if (versionOnly) {
@@ -106,10 +137,14 @@ collieApp.register(function* (shared) {
     }
     if (res.status === 404) return null;
     if (isHTML && res.status === 413) { await res.body?.cancel(); return oversizedHTML(path, machine); }
-    if (!res.ok) { let e = {}; try { e = await res.json(); } catch {} throw new Error(e.error || "打不开这个文件"); }
+    if (!res.ok) {
+      const e = res.headers.get("Content-Type")?.startsWith("application/json") ? await res.json() : {};
+      if (reader && res.status === 400 && e.error === "这是一个文件夹") return { kind: "directory", machine };
+      throw new Error(e.error || "打不开这个文件");
+    }
     const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     // A computer on an older Collie doesn't know as=thumb: ask it for the original.
-    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine }); }
+    if (thumb && isImage && kind !== "image" && size <= FILE_IMG_MAX) { res.body?.cancel(); return fetchFile(path, machine, { signal, sameMachine, reader }); }
     if (isHTML && size > FILE_HTML_MAX) {
       await res.body?.cancel();
       return oversizedHTML(path, machine, size);

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,6 +63,10 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	nodeSrv := &Server{home: nodeHome, node: true, web: fstest.MapFS{}}
 	nodeRoutes := nodeSrv.NodeRoutes()
 	nodeHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == fileDirectoryPath && r.URL.Query().Get("path") == "~/legacy" {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Query().Get("path") == "~/old-node.html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Content-Security-Policy", "sandbox allow-scripts")
@@ -260,6 +265,28 @@ func TestReadFileAsHTMLLimitsAndNodeForwarding(t *testing.T) {
 	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/#/file?machine=offline&path=~%2Foffline.html" {
 		t.Fatalf("offline HTML link = %d %q", rec.Code, rec.Header().Get("Location"))
 	}
+
+	t.Run("directory forwarding", func(t *testing.T) {
+		base := fileDirectoryPath + "?machine=mac&path="
+		page := get(base+"~", nil)
+		var listed struct{ Items []directoryItem }
+		if page.Code != http.StatusOK || json.Unmarshal(page.Body.Bytes(), &listed) != nil ||
+			len(listed.Items) != 2 || listed.Items[1].Name != "mac-only.html" {
+			t.Fatalf("remote directory: %d %s", page.Code, page.Body)
+		}
+		missing := get(base+"~/missing", nil)
+		if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"missing"`) {
+			t.Fatalf("remote missing directory: %d %s", missing.Code, missing.Body)
+		}
+		legacy := get(base+"~/legacy", nil)
+		if legacy.Code != http.StatusNotFound || !strings.HasPrefix(legacy.Header().Get("Content-Type"), "text/plain") {
+			t.Fatalf("legacy remote route: %d %s", legacy.Code, legacy.Body)
+		}
+		offline := get(fileDirectoryPath+"?machine=offline&path=~", nil)
+		if offline.Code != http.StatusServiceUnavailable {
+			t.Fatalf("offline node: %d %s", offline.Code, offline.Body)
+		}
+	})
 
 	rec = get("/html-viewer.html", nil)
 	if rec.Code != 200 || rec.Header().Get("X-Frame-Options") != "SAMEORIGIN" {
