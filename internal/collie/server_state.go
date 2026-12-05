@@ -2,7 +2,12 @@ package collie
 
 import (
 	"context"
+	"encoding/binary"
+	"fmt"
+	"hash/fnv"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sort"
 	"time"
 )
@@ -194,7 +199,7 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		ch = c
 	}
 	workerSummary := r.URL.Query().Get("workers") == "summary"
-	var lastState, lastSuper, lastLifecycle []byte
+	var lastState, lastSuper, lastLifecycle, lastTasks []byte
 	listsChanged, stopLists := s.herdr.listsUpdates()
 	defer stopLists()
 	tick := time.NewTicker(1 * time.Second)
@@ -212,6 +217,11 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		if _, err := sse.sendChangedJSON("session-lifecycle", s.lifecycleVersion.Load(), &lastLifecycle); err != nil {
 			return
 		}
+		if s.sup != nil {
+			if _, err := sse.sendChangedJSON("tasks-version", s.tasksDigest(), &lastTasks); err != nil {
+				return
+			}
+		}
 		if _, err := sse.sendChangedJSON("state", s.state(r.Context()), &lastState); err != nil {
 			return
 		}
@@ -227,4 +237,53 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 		case <-tick.C:
 		}
 	}
+}
+
+// tasksDigest combines the in-memory tasksVersion counter with a 1-second
+// shared stat digest of memory/tasks and memory/tasks/done so SSE clients
+// observe both API mutations (<500ms) and direct disk edits (<=1.5s) without
+// re-reading file bodies on every tick.
+func (s *Server) tasksDigest() string {
+	ver := s.tasksVersion.Load()
+	now := time.Now()
+	s.tasksDigestMu.Lock()
+	defer s.tasksDigestMu.Unlock()
+	if s.tasksDigestVal != "" && s.tasksDigestVer == ver && now.Sub(s.tasksDigestAt) < 500*time.Millisecond {
+		return s.tasksDigestVal
+	}
+	h := fnv.New64a()
+	base := filepath.Join(s.sup.memDir(), "tasks")
+	var buf [8]byte
+	for _, sub := range []string{"", "done"} {
+		dir := base
+		if sub != "" {
+			dir = filepath.Join(base, sub)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			_, _ = h.Write([]byte(sub))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(e.Name()))
+			_, _ = h.Write([]byte{0})
+			binary.LittleEndian.PutUint64(buf[:], uint64(info.Size()))
+			_, _ = h.Write(buf[:])
+			binary.LittleEndian.PutUint64(buf[:], uint64(info.ModTime().UnixNano()))
+			_, _ = h.Write(buf[:])
+		}
+	}
+	val := fmt.Sprintf("%d:%016x", ver, h.Sum64())
+	s.tasksDigestVer = ver
+	s.tasksDigestAt = now
+	s.tasksDigestVal = val
+	return val
 }

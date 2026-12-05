@@ -48,6 +48,7 @@ func (s *Server) writeTaskUpdate(w http.ResponseWriter, r *http.Request, update 
 	task, err := s.sup.updateTask(update)
 	switch {
 	case err == nil:
+		s.sup.triggerRouterSync()
 		writeJSON(w, http.StatusOK, task)
 	case errors.Is(err, errTaskConflict):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": err.Error()})

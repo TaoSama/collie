@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -289,4 +290,119 @@ func TestRouterLaunchRecord(t *testing.T) {
 	if got := sp.routerLaunchLocked(); got != (routerLaunch{Machine: "sample-mini"}) {
 		t.Fatalf("legacy value: %+v", got)
 	}
+}
+
+func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeHome)
+	nodeDir := filepath.Join(nodeHome, "router")
+	var inFlight, maxConcurrent, calls atomic.Int32
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	secondDone := make(chan struct{})
+
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+
+		call := calls.Add(1)
+		if call == 1 {
+			close(firstStarted)
+			<-releaseFirst
+		}
+		node.getRouterFiles(w, r)
+		if call == 2 {
+			select {
+			case <-secondDone:
+			default:
+				close(secondDone)
+			}
+		}
+	})
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	target, _ := url.Parse(ts.URL)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
+	}}
+	hub := t.TempDir()
+	db, err := openDB(filepath.Join(hub, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := &Server{herdr: h}
+	st := &State{Settings: Settings{RouterMachine: "mac"}}
+	sp := &Super{s: srv, db: db, dir: hub, st: st, subs: map[chan struct{}]bool{}}
+	sp.setRouterOn("mac", "")
+
+	// Seed baseline so remote writes are recognized as new remote changes.
+	writeFile := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
+	// Establish sync base directly without going through the gated first call.
+	sp.rsync.machine = "mac"
+	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
+	writeFile(nodeDir, "ROUTER.md", "doc")
+	writeFile(nodeDir, "memory/tasks/a.md", "# task a\n")
+
+	// Start sync #1 and wait until it is actively inside GET /api/router/files.
+	sp.triggerRouterSync()
+	select {
+	case <-firstStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first triggerRouterSync did not start")
+	}
+
+	// Write a second task while sync #1 is still in flight and trigger again multiple times.
+	writeFile(nodeDir, "memory/tasks/b.md", "# task b\n")
+	sp.triggerRouterSync()
+	sp.triggerRouterSync()
+
+	// Release sync #1; rs.again must cause exactly one sequential follow-up sync #2.
+	close(releaseFirst)
+	select {
+	case <-secondDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("follow-up sync triggered via rs.again did not run")
+	}
+
+	// Wait for hub copy of b.md and tasksVersion bump.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/b.md")); err == nil && srv.tasksVersion.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/b.md")); err != nil {
+		t.Fatalf("b.md was not pulled on follow-up sync: %v", err)
+	}
+	if got := srv.tasksVersion.Load(); got == 0 {
+		t.Fatalf("tasksVersion was not bumped on pulled memory/tasks/ changes")
+	}
+	if got := maxConcurrent.Load(); got != 1 {
+		t.Fatalf("max concurrent router syncs = %d, want 1", got)
+	}
+	// Wait for the background loop to release rs.run cleanly before httptest.Server closes.
+	sp.rsync.run.Lock()
+	sp.rsync.run.Unlock()
 }

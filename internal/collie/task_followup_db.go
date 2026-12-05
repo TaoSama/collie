@@ -36,6 +36,9 @@ func (sp *Super) saveTaskLocked(task *TaskFollowup, trigger *Trigger, thread *Th
 		sp.st.TaskFollowups = map[string]*TaskFollowup{}
 	}
 	sp.st.TaskFollowups[task.Path] = task
+	if sp.s != nil {
+		sp.s.tasksVersion.Add(1)
+	}
 	if trigger != nil {
 		sp.publishTriggerLocked(trigger, thread)
 	} else {

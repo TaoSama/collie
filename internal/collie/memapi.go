@@ -264,9 +264,11 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "只能改 memory/ 里的 .md 文件"})
 		return
 	}
+	heldLock := false
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
 		s.sup.mu.Lock()
 		defer s.sup.mu.Unlock()
+		heldLock = true
 		if s.sup.hasGeneratedTaskIndex(rel) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
 			return
@@ -283,7 +285,18 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	if isTaskMemRel(rel) {
+		if heldLock {
+			s.sup.bumpTasksVersionLocked()
+		} else {
+			s.sup.bumpTasksVersion()
+		}
+	}
 	writeJSON(w, 200, map[string]any{"ok": true})
+}
+
+func isTaskMemRel(rel string) bool {
+	return strings.HasPrefix(filepath.ToSlash(rel), "tasks/")
 }
 
 // memRel is a memory file's path relative to memory/, if the page may change it.
@@ -306,9 +319,11 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 400, map[string]any{"error": "只能删 memory/ 里的 .md 文件"})
 		return
 	}
+	heldLock := false
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
 		s.sup.mu.Lock()
 		defer s.sup.mu.Unlock()
+		heldLock = true
 		if s.sup.hasGeneratedTaskIndex(rel) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
 			return
@@ -323,6 +338,13 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		if err := dropIndexLine(filepath.Join(dir, index), filepath.Base(rel)); err != nil {
 			fail(w, err)
 			return
+		}
+	}
+	if isTaskMemRel(rel) {
+		if heldLock {
+			s.sup.bumpTasksVersionLocked()
+		} else {
+			s.sup.bumpTasksVersion()
 		}
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})

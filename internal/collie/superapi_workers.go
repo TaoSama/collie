@@ -159,6 +159,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 	if body.Name != "" && wk.Name != cleanWorkerName(body.Name) {
 		res["renamed"] = fmt.Sprintf("%q was taken, so this worker is %s: use that name to send to it, stop it or resume it", body.Name, wk.Name)
 	}
+	s.sup.triggerRouterSync()
 	writeJSON(w, 202, res)
 }
 
@@ -195,6 +196,7 @@ func (s *Server) superSend(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
+	s.sup.triggerRouterSync()
 	writeJSON(w, 202, map[string]any{"trigger": t.ID, "note": "queued; delivered when the worker is free"})
 }
 
@@ -228,6 +230,7 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.sup.triggerRouterSync()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
@@ -281,6 +284,7 @@ func (s *Server) superStop(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.sup.triggerRouterSync()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

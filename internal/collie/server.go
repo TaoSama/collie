@@ -59,6 +59,11 @@ type Server struct {
 	directories      directoryStore
 	marks            sessionMarks
 	lifecycleVersion atomic.Uint64
+	tasksVersion     atomic.Uint64
+	tasksDigestMu    sync.Mutex
+	tasksDigestVer   uint64
+	tasksDigestAt    time.Time
+	tasksDigestVal   string
 	nativeInventory  nativeArchiveInventory
 	nativeIndex      nativeArchiveIndex
 	archiveChangeMu  sync.Mutex // hub archive changes during deletion

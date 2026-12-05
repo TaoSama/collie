@@ -155,6 +155,22 @@ func (sp *Super) notifySubscribersLocked() {
 	}
 }
 
+func (sp *Super) bumpTasksVersionLocked() {
+	if sp.s != nil {
+		sp.s.tasksVersion.Add(1)
+	}
+	sp.notifySubscribersLocked()
+}
+
+func (sp *Super) bumpTasksVersion() {
+	if sp.s != nil {
+		sp.s.tasksVersion.Add(1)
+	}
+	sp.mu.Lock()
+	sp.notifySubscribersLocked()
+	sp.mu.Unlock()
+}
+
 func (sp *Super) subscribe() (chan struct{}, func()) {
 	ch := make(chan struct{}, 1)
 	sp.mu.Lock()

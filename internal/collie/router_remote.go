@@ -61,6 +61,7 @@ type routerSync struct {
 	dir     string // the folder on that computer, once a sync has told us
 	base    map[string]string
 	last    time.Time // last attempt
+	again   bool      // a trigger arrived while a sync was running
 }
 
 // routerMachineLocked: where Collie is set to run, "" for the hub. It takes
@@ -124,14 +125,34 @@ func (sp *Super) syncRouter(ctx context.Context) error {
 	if machine == "" {
 		return nil
 	}
-	sp.rsync.run.Lock()
-	defer sp.rsync.run.Unlock()
-	return sp.syncRouterWith(ctx, machine)
+	rs := &sp.rsync
+	rs.run.Lock()
+	err := sp.syncRouterWith(ctx, machine)
+	rs.mu.Lock()
+	rerun := rs.again
+	rs.again = false
+	rs.run.Unlock()
+	rs.mu.Unlock()
+	if rerun {
+		sp.triggerRouterSync()
+	}
+	return err
+}
+
+// triggerRouterSync requests an immediate non-blocking sync after a CLI call;
+// if a sync is already running, rs.again ensures one follow-up pass runs right
+// after it finishes without raising concurrency above 1.
+func (sp *Super) triggerRouterSync() {
+	sp.startRouterSync(true)
 }
 
 // syncRouterDue runs from the loop: a pull every routerSyncEvery, skipped
 // while one is still going so a slow tunnel never holds the loop up.
 func (sp *Super) syncRouterDue() {
+	sp.startRouterSync(false)
+}
+
+func (sp *Super) startRouterSync(force bool) {
 	if sp.s == nil || sp.s.herdr == nil {
 		return
 	}
@@ -141,32 +162,53 @@ func (sp *Super) syncRouterDue() {
 	}
 	rs := &sp.rsync
 	rs.mu.Lock()
-	due := time.Since(rs.last) >= routerSyncEvery
-	if due {
-		rs.last = time.Now()
-	}
-	rs.mu.Unlock()
-	if !due || !rs.run.TryLock() {
+	if force {
+		rs.last = time.Time{}
+		rs.again = true
+	} else if time.Since(rs.last) < routerSyncEvery {
+		rs.mu.Unlock()
 		return
 	}
-	go func() {
-		defer rs.run.Unlock()
-		if machine != sp.routerOn() {
-			return // a handover moved the router before this sync got the lock
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		known := sp.routerCwd(machine) != ""
-		if err := sp.syncRouterWith(ctx, machine); err != nil {
-			log.Printf("router sync with %s: %v", machine, err)
-			return
-		}
-		if !known { // now ROUTER.md can carry that computer's paths
-			if err := sp.writeRouterFiles(); err != nil {
-				log.Printf("router files: %v", err)
+	if !rs.run.TryLock() {
+		rs.mu.Unlock()
+		return
+	}
+	rs.last = time.Now()
+	rs.again = false
+	rs.mu.Unlock()
+
+	go sp.runRouterSyncLoop(machine)
+}
+
+func (sp *Super) runRouterSyncLoop(machine string) {
+	rs := &sp.rsync
+	for {
+		if machine == sp.routerOn() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			known := sp.routerCwd(machine) != ""
+			err := sp.syncRouterWith(ctx, machine)
+			cancel()
+			if err != nil {
+				log.Printf("router sync with %s: %v", machine, err)
+			} else if !known { // now ROUTER.md can carry that computer's paths
+				if err := sp.writeRouterFiles(); err != nil {
+					log.Printf("router files: %v", err)
+				}
 			}
 		}
-	}()
+		nextMachine := sp.routerOn()
+		rs.mu.Lock()
+		if !rs.again || nextMachine == "" {
+			rs.again = false
+			rs.run.Unlock()
+			rs.mu.Unlock()
+			return
+		}
+		rs.again = false
+		rs.last = time.Now()
+		rs.mu.Unlock()
+		machine = nextMachine
+	}
 }
 
 // syncRouterNow: the hub changed the folder; the next tick sends it.
@@ -219,6 +261,9 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if routerChangesTouchTasks(pull) {
+		sp.bumpTasksVersion()
 	}
 	rs.mu.Lock()
 	rs.dir, rs.base = remote.Dir, next
@@ -385,6 +430,21 @@ func readRouterFiles(dir string) (map[string]routerFile, error) {
 		return nil
 	})
 	return out, err
+}
+
+// routerChangesTouchTasks reports whether a pulled sync changes any task file under memory/tasks/.
+func routerChangesTouchTasks(c routerChanges) bool {
+	for p := range c.Put {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
+	for _, p := range c.Del {
+		if strings.HasPrefix(p, "memory/tasks/") {
+			return true
+		}
+	}
+	return false
 }
 
 // applyRouterChanges writes and removes files inside dir, keeping their times.

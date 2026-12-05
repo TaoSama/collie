@@ -201,6 +201,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 404, map[string]any{"error": "draft not found or already finished"})
 			return
 		}
+		s.sup.triggerRouterSync()
 		writeJSON(w, 200, map[string]any{"ok": true, "draft": draftID})
 		return
 	}
@@ -217,6 +218,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": err.Error()})
 			return
 		}
+		s.sup.triggerRouterSync()
 		writeJSON(w, 200, map[string]any{"ok": true, "sent": sent.Ref})
 		return
 	}
@@ -247,6 +249,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if warn != "" {
 		res["warning"] = warn
 	}
+	s.sup.triggerRouterSync()
 	writeJSON(w, 200, res)
 }
 
