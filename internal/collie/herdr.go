@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -66,6 +67,8 @@ func dialHerdr(ctx context.Context, socket string) (net.Conn, error) {
 
 var herdrStarted atomic.Int64 // unix seconds of the last start we made
 
+const herdrScopeStartupWindow = 2 * time.Second
+
 // startHerdrServer runs `herdr server` detached, at most once in 30s.
 func startHerdrServer() bool {
 	now := time.Now().Unix()
@@ -73,21 +76,67 @@ func startHerdrServer() bool {
 	if now-last < 30 || !herdrStarted.CompareAndSwap(last, now) {
 		return false
 	}
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Printf("start herdr server: %v", err)
+		return false
+	}
 	bin := findBin("herdr", home)
 	if bin == "" {
 		return false
 	}
+	return launchHerdrServer(bin, home)
+}
+
+func launchHerdrServer(bin, home string) bool {
+	if runtime.GOOS == "linux" {
+		// setsid alone leaves herdr in the service's cgroup.
+		cmd := exec.Command("systemd-run", "--user", "--scope", "--collect", "--quiet", "--description=herdr server", "--", bin, "server")
+		err := startDetachedHerdrCommand(cmd, home)
+		if err == nil {
+			retryUntil := time.Now().Add(herdrScopeStartupWindow)
+			log.Printf("starting herdr server via systemd-run (pid %d)", cmd.Process.Pid)
+			go func() {
+				if herdrScopeFailedEarly(cmd, retryUntil) {
+					log.Print("retrying herdr server directly")
+					startHerdrDirectly(bin, home)
+				}
+			}()
+			return true
+		}
+		log.Printf("start herdr server in systemd scope: %v; retrying herdr server directly", err)
+	}
+	return startHerdrDirectly(bin, home)
+}
+
+func herdrScopeFailedEarly(cmd *exec.Cmd, retryUntil time.Time) bool {
+	if err := cmd.Wait(); err != nil {
+		log.Printf("herdr server in systemd scope exited: %v", err)
+		// An early failure can be a missing or unreachable user bus.
+		return time.Now().Before(retryUntil)
+	}
+	return false
+}
+
+func startHerdrDirectly(bin, home string) bool {
 	cmd := exec.Command(bin, "server")
-	cmd.Dir = home
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us, like the one a terminal starts
-	if err := cmd.Start(); err != nil {
+	if err := startDetachedHerdrCommand(cmd, home); err != nil {
 		log.Printf("start herdr server: %v", err)
 		return false
 	}
 	log.Printf("herdr was not running: started `herdr server` (pid %d)", cmd.Process.Pid)
-	go cmd.Wait()
+	go func() {
+		if err := cmd.Wait(); err != nil {
+			log.Printf("herdr server exited: %v", err)
+		}
+	}()
 	return true
+}
+
+func startDetachedHerdrCommand(cmd *exec.Cmd, home string) error {
+	cmd.Dir = home
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // outlives us, like the one a terminal starts
+	return cmd.Start()
 }
 
 type HerdrError struct {
