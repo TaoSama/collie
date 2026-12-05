@@ -2,6 +2,7 @@
   const states = {
     sending: ["run", "loader-circle", "发送中…"],
     delivered: ["ok", "check", "已送达"],
+    interrupted: ["bad", "circle-alert", "处理受阻"],
     in_session: ["ok", "check", "已送进会话"],
     unknown: ["warn", "circle-alert", "不确定送进去没有"],
     failed: ["bad", "circle-x", "没送出"],
@@ -60,6 +61,7 @@
         : r.submitted ? "herdr 接受输入" : r.started ? "尝试写入会话" : "写入会话", reached || r.started),
       readBack,
     ];
+    if (r.state === "interrupted") steps.push(["bad", "Collie 处理消息时出错"]);
     const stepIcons = { ok: "circle-check", warn: "circle-alert", bad: "circle-x", skip: "circle-dot" };
     dialog.querySelector("h3").innerHTML = `${svg(unknown ? "circle-alert" : "check")} ${unknown ? "不确定送进去没有" : "送达回执"}`;
     dialog.querySelector(".sheet-body").innerHTML = `<div class="receipt-quote">${esc(e.text)}</div>

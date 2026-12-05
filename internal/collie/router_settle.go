@@ -49,13 +49,14 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 	output, tool := false, false
 	var msg string
 	last := 0
-	for _, raw := range lines[start:] {
+	for i := start; i < len(lines); i++ {
+		raw := lines[i]
 		line := strings.TrimSpace(raw)
 		if line == "" {
 			continue
 		}
 		last++
-		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●"))
+		body := strings.TrimSpace(strings.TrimLeft(line, "■⚠⎿●⏺∷"))
 		api := strings.HasPrefix(strings.ToLower(body), "api error:")
 		// An unindented CLI stop can follow an indented tool result.
 		topLevel := raw == line
@@ -67,6 +68,18 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 			}
 		case strings.HasPrefix(line, "⎿") && api && (!tool || topLevel):
 			msg = line
+			last = 0
+		case topLevel && api && (strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "∷")):
+			// Claude renders the provider error and wraps its detail at the text column.
+			msg = body
+			for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  ") {
+				detail := strings.TrimSpace(lines[i+1])
+				if detail == "" {
+					break
+				}
+				msg += " " + detail
+				i++
+			}
 			last = 0
 		case strings.HasPrefix(line, "● Please run /login") && strings.Contains(line, "API Error:") && (!tool || topLevel):
 			msg = line
@@ -145,21 +158,23 @@ func (sp *Super) routerSettled(ctx context.Context, pane string) {
 	next := *turn
 	next.Failed, next.FailReason = true, msg
 	next.Alerted = !canRetry
+	now := time.Now()
+	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: now, Tone: "error"}
 	if canRetry {
 		wait := routerRetryWait[turn.Retries]
-		next.RetryAt = time.Now().Add(wait)
-		if sp.saveRouterProgressLocked(&next, sp.routerFresh) {
-			sp.addEntryLocked("event", mainThread, fmt.Sprintf("Collie 遇到 API 错误（%s），%s后自动重试", clip(msg, 80), waitText(wait)), "", "info")
+		next.RetryAt = now.Add(wait)
+		notice.Text = fmt.Sprintf("Collie 处理消息时遇到 API 错误（%s），%s后自动重试", msg, waitText(wait))
+		if turn.Retries > 0 {
+			notice.Tone = "info"
 		}
-		return
+	} else {
+		next.RetryAt = time.Time{}
+		notice.Ref = routerName
+		notice.Text = "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
+		if kind == stopPayload {
+			notice.Text = "Collie " + routerPayloadStopNotice
+		}
 	}
-	next.RetryAt = time.Time{}
-	text := "Collie 出错了：" + msg + "。可以在终端里让它继续，或点「换 Agent 重试」。"
-	if kind == stopPayload {
-		text = "Collie " + routerPayloadStopNotice
-	}
-	notice := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: mainThread, At: time.Now(), Ref: routerName, Tone: "error",
-		Text: text}
 	progress := routerProgress{turn: &next, fresh: sp.routerFresh}
 	if err := sp.saveDeliveryProgressLocked(nil, notice, nil, &progress); err != nil {
 		log.Printf("save Router failure: %v", err)

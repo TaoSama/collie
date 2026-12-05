@@ -78,6 +78,10 @@ func (sp *Super) receiptViewLocked(t *Trigger, machines map[string]receiptMachin
 	if !known {
 		r.Name = r.Machine
 	}
+	if r.Target == routerName && (r.State == "" || r.State == "delivered") && sp.triggerStatusLocked(t) == routerInterrupted {
+		r.State = routerInterrupted
+		return &r
+	}
 	if r.State == "launching" {
 		r.State = "sending"
 		return &r

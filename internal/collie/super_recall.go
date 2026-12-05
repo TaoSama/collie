@@ -29,7 +29,7 @@ func (sp *Super) Show(id string, before int64) (string, bool) {
 			b.WriteString(indent(larkPromptData(t.Text), "  ") + "\n")
 			return b.String(), true
 		}
-		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), t.Status, t.Action)
+		fmt.Fprintf(&b, "trigger %s\nsource: %s  thread: %s  from: %s  at: %s  status: %s  action: %s\n", t.ID, t.Source, t.Thread, t.From, t.At.Format(time.RFC3339), sp.triggerStatusLocked(t), t.Action)
 		if t.Ref != "" {
 			fmt.Fprintf(&b, "ref: %s\n", t.Ref)
 		}

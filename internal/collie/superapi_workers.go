@@ -378,6 +378,7 @@ func (s *Server) superTriggers(w http.ResponseWriter, r *http.Request) {
 	out := make([]*Trigger, 0, len(ts))
 	for i := len(ts) - 1; i >= 0; i-- {
 		cp := *ts[i]
+		cp.Status = sp.triggerStatusLocked(ts[i])
 		cp.Text = clip(cp.Text, 600)
 		cp.LarkText = ""
 		out = append(out, &cp)
