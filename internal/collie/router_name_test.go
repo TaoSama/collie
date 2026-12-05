@@ -16,19 +16,20 @@ import (
 // fakeHerdr is a herdr server with workspaces and agents in memory. The
 // first `hidden` list calls answer empty, like a computer still reconnecting.
 type fakeHerdr struct {
-	mu            sync.Mutex
-	ws            map[string]string // id → label
-	panes         map[string]*fakePane
-	next          int
-	hidden        int
-	paneGetError  *HerdrError
-	agentGetError *HerdrError
-	promptError   *HerdrError
-	createError   *HerdrError
-	startError    *HerdrError
-	closeError    *HerdrError
-	beforeClose   func()
-	calls         []string
+	mu               sync.Mutex
+	ws               map[string]string // id → label
+	panes            map[string]*fakePane
+	next             int
+	hidden           int
+	paneGetError     *HerdrError
+	agentGetError    *HerdrError
+	processInfoError *HerdrError
+	promptError      *HerdrError
+	createError      *HerdrError
+	startError       *HerdrError
+	closeError       *HerdrError
+	beforeClose      func()
+	calls            []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 	onCreate  func(*fakePane)
@@ -48,6 +49,9 @@ type fakePane struct {
 	focused       bool
 	revision      uint64
 	scrollback    uint64
+	shellPID      int
+	foregroundPID int
+	emptyName     bool
 	launchPending bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
@@ -164,7 +168,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if p.kind != "" {
 			v["agent"] = p.kind
 		}
-		if p.name != "" {
+		if p.name != "" || p.emptyName {
 			v["name"] = p.name
 		}
 		if p.title != "" {
@@ -267,6 +271,19 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 			return nil, &HerdrError{Code: "agent_not_found"}
 		}
 		return map[string]any{"type": "agent_info", "agent": agentView(str("target"), p)}, nil
+	case "pane.process_info":
+		if f.processInfoError != nil {
+			return nil, f.processInfoError
+		}
+		pane := str("pane_id")
+		p := f.panes[pane]
+		if p == nil {
+			return nil, &HerdrError{Code: "pane_not_found"}
+		}
+		return map[string]any{"process_info": map[string]any{
+			"pane_id": pane, "shell_pid": p.shellPID,
+			"foreground_processes": []map[string]int{{"pid": p.foregroundPID}},
+		}}, nil
 	case "pane.read":
 		p := f.panes[str("pane_id")]
 		if p == nil {

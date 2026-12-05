@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"encoding/json"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -79,6 +82,7 @@ func TestStopWorkerRestoresHerdrName(t *testing.T) {
 	w := &Worker{Name: "job", Kind: "agy", Status: "done", Thread: mainThread, WorkspaceID: "w-job"}
 	w.PaneID = f.add(w.WorkspaceID, w.Name, "", "agy", sp.s.home)
 	f.panes[w.PaneID].status = "done"
+	f.panes[w.PaneID].emptyName = true
 	f.panes[w.PaneID].screen = workerIdleScreen(w.Kind)
 	sp.s.herdr.named[w.PaneID] = w.Name
 	sp.st.Workers[w.Name] = w
@@ -110,15 +114,26 @@ func TestStopWorkerRestoresHerdrName(t *testing.T) {
 
 func TestStopWorkerGoneShell(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		change func(*Worker, *fakePane)
+		name       string
+		change     func(*Worker, *fakePane, *fakeHerdr)
+		wantRetain bool
 	}{
 		{name: "restored shell"},
-		{name: "focused", change: func(_ *Worker, p *fakePane) { p.focused = true }},
-		{name: "scrollback", change: func(_ *Worker, p *fakePane) { p.scrollback = 1 }},
-		{name: "changed screen", change: func(_ *Worker, p *fakePane) { p.revision++ }},
-		{name: "typed command", change: func(_ *Worker, p *fakePane) { p.screen += " sleep 100" }},
-		{name: "active worker", change: func(w *Worker, _ *fakePane) { w.Ended, w.Status = false, "idle" }},
+		{name: "dirty repository", change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.screen += " ✗" }},
+		{name: "bash", change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.screen = "user@host:~/collie$ " }},
+		{name: "macOS zsh", change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.screen = "user@host collie % " }},
+		{name: "metadata revision", change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.revision++ }},
+		{name: "focused", wantRetain: true, change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.focused = true }},
+		{name: "scrollback", wantRetain: true, change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.scrollback = 1 }},
+		{name: "typed command", wantRetain: true, change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.screen += " sleep 100" }},
+		{name: "bash draft", wantRetain: true, change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.screen = "user@host:~/collie$ echo '#'" }},
+		{name: "foreground child", wantRetain: true, change: func(_ *Worker, p *fakePane, _ *fakeHerdr) { p.foregroundPID++ }},
+		{name: "process info unavailable", wantRetain: true, change: func(_ *Worker, _ *fakePane, f *fakeHerdr) {
+			f.processInfoError = &HerdrError{Code: "process_not_found"}
+		}},
+		{name: "active worker", wantRetain: true, change: func(w *Worker, _ *fakePane, _ *fakeHerdr) {
+			w.Ended, w.Status = false, "idle"
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFakeHerdr(t)
@@ -127,15 +142,59 @@ func TestStopWorkerGoneShell(t *testing.T) {
 			w.PaneID = f.add(w.WorkspaceID, w.Name, "", "", "/tmp/collie")
 			p := f.panes[w.PaneID]
 			p.status, p.revision, p.screen = "unknown", 1, "➜  collie git:(main)"
+			p.shellPID, p.foregroundPID = 100, 100
 			if tc.change != nil {
-				tc.change(w, p)
+				tc.change(w, p, f)
 			}
 			sp.st.Workers[w.Name] = w
 
 			err := sp.s.stopWorker(t.Context(), w.Name)
-			wantClose := tc.change == nil
+			wantClose := !tc.wantRetain
 			if (err == nil) != wantClose || w.Stopped != wantClose || (f.count("pane.close") == 1) != wantClose || len(p.sentKeys) != 0 {
 				t.Fatalf("stop result = %v, stopped = %v, closes = %d, keys = %v", err, w.Stopped, f.count("pane.close"), p.sentKeys)
+			}
+		})
+	}
+}
+
+func TestStopWorkerGoneShellInterruptsRemoteCodex(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+	}{
+		{"interrupted", http.StatusOK},
+		{"interruption failed", http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			w := &Worker{Name: "job", Kind: "codex", Status: "gone", Ended: true,
+				Thread: mainThread, WorkspaceID: "w-job@node", Session: "codex-session"}
+			localPane := f.add("w-job", w.Name, "", "", "/tmp/collie")
+			w.PaneID = join(localPane, "node")
+			p := f.panes[localPane]
+			p.status, p.revision, p.screen, p.shellPID = "unknown", 1, "➜  collie", 100
+			sp.st.Workers[w.Name] = w
+
+			interrupted := false
+			sp.s.herdr.remote["node"] = &Machine{ID: "node", Online: true, conn: &herdrConn{dial: f.dial},
+				client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					var body struct{ Thread string }
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					if req.Method != http.MethodPost || req.URL.Path != "/api/codex/interrupt" || body.Thread != w.Session || f.count("pane.close") != 0 {
+						t.Errorf("unexpected interrupt request or order: %s %s %+v", req.Method, req.URL.Path, body)
+					}
+					interrupted = true
+					return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				})},
+			}
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			wantClose := tc.status == http.StatusOK
+			if !interrupted || (err == nil) != wantClose || w.Stopped != wantClose || (f.count("pane.close") == 1) != wantClose ||
+				(!wantClose && (w.PaneID != join(localPane, "node") || w.WorkspaceID != "w-job@node" || w.Session != "codex-session")) {
+				t.Fatalf("interrupted = %v, stop result = %v, worker = %+v, closes = %d", interrupted, err, w, f.count("pane.close"))
 			}
 		})
 	}
@@ -148,11 +207,12 @@ func TestStopWorkerExplainsBackgroundTerminal(t *testing.T) {
 	w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
 	p := f.panes[w.PaneID]
 	const footer = "1 background terminal running · /ps to view · /stop to close"
-	p.status, p.screen = "done", footer+"\n"+workerIdleScreen(w.Kind)
+	const other = "2 background terminals running · /ps to view · /stop to close"
+	p.status, p.screen = "done", footer+"\n"+other+"\n"+workerIdleScreen(w.Kind)
 	sp.st.Workers[w.Name] = w
 
 	err := sp.s.stopWorker(t.Context(), w.Name)
-	if err == nil || !strings.Contains(err.Error(), footer) || w.Stopped || f.count("pane.close") != 0 || len(p.sentKeys) != 0 {
+	if err == nil || !strings.Contains(err.Error(), footer+" / "+other) || w.Stopped || f.count("pane.close") != 0 || len(p.sentKeys) != 0 {
 		t.Fatalf("stop result = %v, stopped = %v, closes = %d, keys = %v", err, w.Stopped, f.count("pane.close"), p.sentKeys)
 	}
 }
