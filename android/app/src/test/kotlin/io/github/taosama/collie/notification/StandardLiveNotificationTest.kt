@@ -187,6 +187,29 @@ class StandardLiveNotificationTest {
         )
     }
 
+    @Test
+    fun normalAndSilentBuildsKeepStableNonSummaryGroupAndToggleAlertBehavior() {
+        val notice = Notice(
+            key = "task:tasks/a.md",
+            kind = NoticeKind.Running,
+            route = Routes.home(),
+            fetchedAt = now,
+            updatedAt = now,
+            title = "整理上下文",
+            summary = "执行检查",
+        )
+
+        val normal = StandardLiveNotification.build(context, notice, scope, "1进行中", silent = false)
+        val silent = StandardLiveNotification.build(context, notice, scope, "1进行中", silent = true)
+
+        assertEquals("collie-live:$scope", normal.group)
+        assertEquals(normal.group, silent.group)
+        assertEquals(0, normal.flags and Notification.FLAG_GROUP_SUMMARY)
+        assertEquals(0, silent.flags and Notification.FLAG_GROUP_SUMMARY)
+        assertEquals(Notification.GROUP_ALERT_ALL, normal.groupAlertBehavior)
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, silent.groupAlertBehavior)
+    }
+
     /**
      * The carrier may carry the system-generated template RemoteViews, but never one of this
      * app's custom card layouts — those belong to the id-2 four-counter bar and the decision

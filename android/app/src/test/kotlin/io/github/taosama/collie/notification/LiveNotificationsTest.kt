@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Application
 import android.app.Notification
 import android.app.NotificationManager
+import android.provider.Settings
 import android.widget.FrameLayout
 import android.widget.TextView
 import io.github.taosama.collie.R
@@ -246,6 +247,85 @@ class LiveNotificationsTest {
         // Next render without regaining the flag does not loop.
         notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
         assertTrue(activeLive() === afterStrip)
+    }
+
+    @Test
+    fun xiaomiFocusRecoveryDetectsDroppedIslandKeyWithoutIntermediateRender() {
+        var focusKeys: Set<String> = emptySet()
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            focusAllowedProvider = { true },
+            focusKeysProvider = { focusKeys },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val snapshot = Dashboard(
+            tasks = listOf(
+                TaskItem("tasks/a.md", title = "背景任务", summary = "执行检查", status = "work", updatedAt = start),
+            ),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val liveSbn = requireNotNull(
+            manager.activeNotifications.firstOrNull { it.tag == "collie-live/$scope" && it.id == 1 },
+        )
+        liveSbn.notification.flags = liveSbn.notification.flags or Notification.FLAG_PROMOTED_ONGOING
+        focusKeys = setOf(liveSbn.key)
+
+        // Normal foreground resume while key is present in HyperOS focus_notifs: no-op.
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue(activeLive() === liveSbn.notification)
+
+        // Focus toggled OFF then ON in Settings with ZERO renders while OFF (quiet Hub / keep-alive
+        // off): focusAllowed is still true and FLAG_PROMOTED_ONGOING unchanged, only focus_notifs
+        // dropped the key. Next foreground resume must cancel and silently repost once.
+        focusKeys = emptySet()
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val recovered = requireNotNull(activeLive())
+        assertTrue("dropped focus_notifs key must trigger recovery repost", recovered !== liveSbn.notification)
+        assertEquals("collie-live:$scope", recovered.group)
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, recovered.groupAlertBehavior)
+        assertEquals(0, recovered.flags and Notification.FLAG_GROUP_SUMMARY)
+
+        // One-shot guard prevents repost looping if focus_notifs stays empty.
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue(activeLive() === recovered)
+
+        // Once HyperOS re-ingests the reposted key into focus_notifs, the guard resets so a later
+        // OFF -> ON toggle recovers again.
+        val recoveredSbn = requireNotNull(
+            manager.activeNotifications.firstOrNull { it.tag == "collie-live/$scope" && it.id == 1 },
+        )
+        focusKeys = setOf(recoveredSbn.key)
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue(activeLive() === recovered)
+
+        focusKeys = emptySet()
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue("second OFF->ON cycle must recover again", activeLive() !== recovered)
+    }
+
+    @Test
+    fun queryXiaomiFocusKeysParsesHyperOsSecureSetting() {
+        assertNull(queryXiaomiFocusKeys(app))
+        Settings.System.putInt(app.contentResolver, "notification_focus_protocol", 3)
+        Settings.Secure.putString(
+            app.contentResolver,
+            "focus_notifs",
+            """["0|io.github.taosama.collie.dev|1|collie-live\/abc|10393"]""",
+        )
+        assertEquals(
+            setOf("0|io.github.taosama.collie.dev|1|collie-live/abc|10393"),
+            queryXiaomiFocusKeys(app),
+        )
     }
 
     @Test

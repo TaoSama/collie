@@ -72,7 +72,10 @@ class SyncKeepAliveService : Service() {
                         runtime.awaitReady()
                         true
                     } ?: false
-                    if (!ready || !runtime.shouldKeepAliveRunning()) {
+                    if (!ready) {
+                        Log.w(TAG, "Timed out waiting for CompanionRuntime restore; stopping keep-alive service")
+                        stopSelfAndClear(runtime)
+                    } else if (!runtime.shouldKeepAliveRunning()) {
                         stopSelfAndClear(runtime)
                     }
                 }

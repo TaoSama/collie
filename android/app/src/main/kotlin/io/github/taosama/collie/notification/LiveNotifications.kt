@@ -9,7 +9,10 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
+import android.service.notification.StatusBarNotification
 import android.util.Log
+import org.json.JSONArray
+import org.json.JSONException
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.Dashboard
@@ -90,6 +93,7 @@ class LiveNotifications internal constructor(
     private val superxIsland: VivoSuperXNotifier = VivoSuperXNotifier(context.applicationContext),
     private val canPromoteProvider: (NotificationManager) -> Boolean = StandardLiveNotification::canPromote,
     private val focusAllowedProvider: (Context) -> Boolean? = ::queryXiaomiFocusAllowed,
+    private val focusKeysProvider: (Context) -> Set<String>? = ::queryXiaomiFocusKeys,
     private val scheduleFreshness: (String, Instant?, Instant) -> Unit = NotificationFreshnessWork(
         context.applicationContext,
     )::schedule,
@@ -121,6 +125,9 @@ class LiveNotifications internal constructor(
 
     /** True once the active id=1 record has been observed with FLAG_PROMOTED_ONGOING. */
     private var observedPromotedLive: Boolean = false
+
+    /** One-shot guard preventing repost loops if ROM omits the reposted record from `focus_notifs`. */
+    private var focusRecoveryAttempted: Boolean = false
 
     val settings = preferences.settings
 
@@ -178,7 +185,8 @@ class LiveNotifications internal constructor(
         val active = activeRecords.keys
         val liveTag = LIVE_PREFIX + scope
         val activeLive = activeRecords[liveTag]
-        val currentlyPromoted = activeLive != null && (activeLive.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
+        val currentlyPromoted = activeLive != null &&
+            (activeLive.notification.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
         if (currentlyPromoted) observedPromotedLive = true
         val capsule = if (capsuleStale) {
             app.getString(R.string.notification_short_stale)
@@ -187,6 +195,9 @@ class LiveNotifications internal constructor(
         }
         val canPromote = canPromoteProvider(manager)
         val focusAllowed = focusAllowedProvider(app)
+        val focusKeys = if (focusAllowed == true) focusKeysProvider(app) else null
+        val inFocusList = activeLive?.let { sbn -> focusKeys?.let { sbn.key in it } }
+        if (inFocusList == true || focusAllowed == false) focusRecoveryAttempted = false
         val desired = buildMap<String, Publication> {
             val primary = plan.primary ?: staleActivity.takeIf {
                 !plan.canWithdrawPrimary && (liveTag in active || superxIsland.isMirroring(liveTag))
@@ -214,7 +225,10 @@ class LiveNotifications internal constructor(
             manager.cancel(tag, NOTICE_ID)
             superxIsland.cancel(tag)
             lastPublished.remove(tag)
-            if (tag == liveTag) observedPromotedLive = false
+            if (tag == liveTag) {
+                observedPromotedLive = false
+                focusRecoveryAttempted = false
+            }
         }
         for ((tag, publication) in desired) {
             val previous = lastPublished[tag]
@@ -230,13 +244,14 @@ class LiveNotifications internal constructor(
                 tag in active &&
                 observedPromotedLive &&
                 !currentlyPromoted
+            val missingFromXiaomiFocus = inFocusList == false && !focusRecoveryAttempted
             val focusRecovered = publication.live &&
                 !publication.stale &&
                 publication.promoted &&
                 publication.focusAllowed == true &&
                 tag in active &&
                 !superxIsland.isMirroring(tag) &&
-                (previous?.focusAllowed == false || lostObservedPromotion)
+                (previous?.focusAllowed == false || lostObservedPromotion || missingFromXiaomiFocus)
             if (!focusRecovered &&
                 previous != null &&
                 publication.matchesRecentlyPublished(previous) &&
@@ -257,6 +272,7 @@ class LiveNotifications internal constructor(
                     manager.cancel(tag, NOTICE_ID)
                     lastPublished[tag] = publication
                     observedPromotedLive = false
+                    focusRecoveryAttempted = false
                     continue
                 }
                 if (publication.stale) superxIsland.cancel(tag)
@@ -271,6 +287,7 @@ class LiveNotifications internal constructor(
                 )
                 if (focusRecovered) {
                     observedPromotedLive = false
+                    focusRecoveryAttempted = true
                     manager.cancel(tag, NOTICE_ID)
                 }
                 if (notify(tag, NOTICE_ID, liveNotification)) {
@@ -311,6 +328,7 @@ class LiveNotifications internal constructor(
         lastPublished.clear()
         lastBarSignature = null
         observedPromotedLive = false
+        focusRecoveryAttempted = false
         keepAliveStale = true
         clearFreshness()
         superxIsland.clear()
@@ -373,13 +391,13 @@ class LiveNotifications internal constructor(
 
     private fun activeTags(): Set<String> = activeNoticeRecords().keys
 
-    private fun activeNoticeRecords(): Map<String, Notification> = buildMap {
+    private fun activeNoticeRecords(): Map<String, StatusBarNotification> = buildMap {
         manager.activeNotifications.forEach { posted ->
             val tag = posted.tag
             if (tag != null && posted.id == NOTICE_ID &&
                 (tag.startsWith(LIVE_PREFIX) || tag.startsWith(REMINDER_PREFIX))
             ) {
-                put(tag, posted.notification)
+                put(tag, posted)
             }
         }
     }
@@ -448,6 +466,30 @@ internal fun queryXiaomiFocusAllowed(context: Context): Boolean? = try {
             args,
         )?.getBoolean("canShowFocus", false)
     }
+} catch (_: RuntimeException) {
+    null
+}
+
+/**
+ * Reads HyperOS's active focus notification key list (`Settings.Secure["focus_notifs"]`) on
+ * focus-protocol devices so recovery detects a record dropped from the island even when Focus
+ * was toggled OFF and back ON without any intermediate render. Returns null when unavailable.
+ */
+internal fun queryXiaomiFocusKeys(context: Context): Set<String>? = try {
+    val resolver = context.contentResolver
+    if (Settings.System.getInt(resolver, "notification_focus_protocol", 0) <= 0) {
+        null
+    } else {
+        val raw = Settings.Secure.getString(resolver, "focus_notifs") ?: return null
+        val array = JSONArray(raw)
+        buildSet(array.length()) {
+            for (i in 0 until array.length()) {
+                array.optString(i).takeIf { it.isNotEmpty() }?.let(::add)
+            }
+        }
+    }
+} catch (_: JSONException) {
+    null
 } catch (_: RuntimeException) {
     null
 }

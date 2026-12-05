@@ -103,6 +103,7 @@ class HubApi internal constructor(private val baseClient: OkHttpClient) {
         val previous = syncTransport
         syncTransport = newSyncTransport()
         previous.pool.evictAll()
+        writes.connectionPool.evictAll()
     }
 
     suspend fun pair(origin: String, code: String, name: String): HubCredentials {

@@ -82,9 +82,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     private var surfaceTimer: Job? = null
     private val work = SyncWork(context)
     private val refreshLock = Mutex()
-    private val directRefresh = Mutex()
-    @Volatile private var syncQueued = false
-    @Volatile private var readSyncJob: Job? = null
+    private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
 
@@ -206,29 +204,19 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
         if (isReady) updateKeepAliveService()
     }
 
-    internal fun cancelReadSync() {
-        syncQueued = false
-        readSyncJob?.cancel()
-    }
+    internal fun cancelReadSync() = readSync.cancel()
 
-    fun requestSync() {
-        syncQueued = true
-        if (!directRefresh.tryLock()) return
-        readSyncJob = appScope.launch {
-            try {
-                awaitReady()
-                while (syncQueued) {
-                    syncQueued = false
-                    val session = paired.value ?: break
-                    lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = true) }
-                    try { if (!refresh(session.scope) && paired.value === session) work.queue(session.scope) } finally {
-                        withContext(NonCancellable) { lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false) } }
-                    }
-                }
-            } finally {
-                readSyncJob = null
-                directRefresh.unlock()
-                if (syncQueued) requestSync()
+    fun requestSync() = readSync.request()
+
+    private suspend fun runQueuedReadSync() {
+        awaitReady()
+        val session = paired.value ?: return
+        lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = true) }
+        try {
+            if (!refresh(session.scope) && paired.value === session) work.queue(session.scope)
+        } finally {
+            withContext(NonCancellable) {
+                lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false) }
             }
         }
     }

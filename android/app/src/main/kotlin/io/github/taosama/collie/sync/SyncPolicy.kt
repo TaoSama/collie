@@ -2,6 +2,10 @@ package io.github.taosama.collie.sync
 
 import java.time.Duration
 import java.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal object SyncPolicy {
     private val checkLifetime = Duration.ofSeconds(120)
@@ -39,5 +43,58 @@ internal class ReconnectBackoff {
     fun next(connectedMillis: Long, jitter: Double): Long {
         if (connectedMillis >= 45_000) reset()
         return SyncPolicy.backoffMillis(attempt, jitter).also { attempt = (attempt + 1).coerceAtMost(6) }
+    }
+}
+
+/**
+ * Serializes read-only sync triggers and coalesces bursts while active. Assigning [activeJob]
+ * before starting a [CoroutineStart.LAZY] job and clearing/restarting inside [Job.invokeOnCompletion]
+ * guarantees that cancelling before dispatch never strands a lock and eager completion never
+ * overwrites a successor job reference.
+ */
+internal class ReadSyncQueue(
+    private val scope: CoroutineScope,
+    private val run: suspend () -> Unit,
+) {
+    private val lock = Any()
+    private var queued = false
+    private var activeJob: Job? = null
+
+    fun request() {
+        val toStart = synchronized(lock) {
+            queued = true
+            if (activeJob != null) return
+            lateinit var launched: Job
+            launched = scope.launch(start = CoroutineStart.LAZY) {
+                while (true) {
+                    val shouldRun = synchronized(lock) {
+                        if (!queued) false else {
+                            queued = false
+                            true
+                        }
+                    }
+                    if (!shouldRun) break
+                    run()
+                }
+            }
+            activeJob = launched
+            launched.invokeOnCompletion {
+                val restart = synchronized(lock) {
+                    if (activeJob === launched) activeJob = null
+                    queued && activeJob == null
+                }
+                if (restart) request()
+            }
+            launched
+        }
+        toStart.start()
+    }
+
+    fun cancel() {
+        val job = synchronized(lock) {
+            queued = false
+            activeJob
+        }
+        job?.cancel()
     }
 }
