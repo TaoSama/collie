@@ -84,7 +84,7 @@
   }
   const imageSize = (name, value) => /^[1-9][0-9]{0,5}$/.test(value) ? ` ${name}="${value}"` : "";
 
-  function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false }) {
+  function createRenderer({ fileLinkAttrs, filePattern = /(?!)/g, imagePattern, thumbnailURL, detectCodeLang, highlightCode, externalContent = false, hideComments = false }) {
     // Minimal, safe Markdown: escape first, then add a little structure.
     const previewCaches = [new Map(), new Map()], fileCache = new Map(), sessionCaches = [new Map(), new Map()];
     const CODE_CHIP_MAX = 24; // inline code up to this many characters is kept on one line in a table cell
@@ -133,25 +133,6 @@
     // matched alongside the remaining 27 literal ASCII punctuation characters.
     const CM_ESC_ENTITY_RE = /^(?:&amp;|&lt;|&gt;|&quot;|&#39;)/;
     const CM_ESC_PUNCT_RE = /^[!#$%()*+,\-.\/:;=?@\[\\\]^_`{|}~]/;
-    function extractFences(text, storeCode, spans, blocks) {
-      const openFence = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/gm;
-      let result = "", cursor = 0, open;
-      while ((open = openFence.exec(text))) {
-        const [line, indent, fence, info] = open;
-        if (fence[0] === "`" && info.includes("`")) continue;
-        const contentStart = open.index + line.length + 1;
-        const closeFence = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*$", "gm");
-        closeFence.lastIndex = contentStart;
-        const close = closeFence.exec(text);
-        let code = text.slice(contentStart, close ? close.index : text.length);
-        if (indent) code = code.replace(new RegExp("^ {1," + indent.length + "}", "gm"), "");
-        if (spans) spans.set(blocks.length, text.slice(open.index, close ? close.index : text.length).split("\n").length - 1);
-        result += text.slice(cursor, open.index) + storeCode(info, code);
-        if (!close) return result;
-        cursor = openFence.lastIndex = close.index + close[0].length;
-      }
-      return result + text.slice(cursor);
-    }
     function mdRender(src, { session, rich, relativeFiles, sourceLines = false, fileImage = null, copyCode, quoteDepth = 0, cwd = "", workers = [] }) {
       const { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose } = window.collieMarkdownMath;
       const blocks = [];
@@ -173,7 +154,8 @@
         return `\u0000${blocks.length - 1}\u0000`;
       };
       let text = src.replace(/\r\n?/g, "\n").replace(/[\u0000\u0001]/g, "");
-      text = session || rich || copyCode ? extractFences(text, storeCode, spans, blocks)
+      text = session || rich || copyCode || hideComments
+        ? window.collieRichContent.extractFences(text, storeCode, spans, blocks, hideComments)
         : text.replace(/```([^\n`]*)\n([\s\S]*?)(```|$)/g, (match, info, code) => {
           spans?.set(blocks.length, match.split("\n").length - 1);
           return storeCode(info, code);

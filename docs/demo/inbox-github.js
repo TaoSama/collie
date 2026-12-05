@@ -33,7 +33,8 @@
     let data = {}, sec = "me", repo = "", query = "", cur = "", mode = "comment";
     let detail = null, detailError = "", detailRequest, detailKey = "", picking = true, syncing = false;
     let comment = "", task = "", sig = "", shownAccount = "", keepDetailTop = 0;
-    const markdown = window.collieMarkdown.createRenderer({ externalContent: true, detectCodeLang: () => null });
+    let detailVersion = 0;
+    const markdown = window.collieMarkdown.createRenderer({ externalContent: true, hideComments: true, detectCodeLang: () => null });
     const seen = new Map();
     let linked = null;
 
@@ -139,8 +140,9 @@
       const status = state ? `<span class="pill ${state[1]}">${state[0]}</span>` : "";
       const meta = `<div class="gh-meta">${status}${branch ? `<span class="mono">${ico("git-branch")}${esc(branch)}</span><span class="muted">${esc(diff)}</span>` : ""}</div>`;
       const tags = labels?.length ? `<div class="gh-labels">${labels.map((label) => `<span class="tag">${esc(label)}</span>`).join("")}</div>` : "";
-      const body = detail.body?.replace(/<!--[\s\S]*?-->/g, "").trim();
-      const description = body ? `<section class="gh-sec gh-body"><h5>正文</h5><div class="msg assistant session-markdown">${markdown(body)}</div></section>` : "";
+      const body = markdown(detail.body);
+      const truncated = detail.body_truncated ? '<p class="gh-load muted">正文较长，其余内容请在 GitHub 查看。</p>' : "";
+      const description = body || truncated ? `<section class="gh-sec gh-body"><h5>正文</h5>${body ? `<div class="msg assistant" tabindex="0">${body}</div>` : ""}${truncated}</section>` : "";
       const checked = checks?.length ? `<ul class="gh-checks">${checks.map((c) => {
         const name = c.url ? link(c.url, esc(c.name)) : esc(c.name);
         return `<li class="${esc(c.tone)}">${ico(c.tone === "ok" ? "check" : c.tone === "bad" ? "x" : "clock")}<span class="mono">${name}</span><span class="muted">${esc(c.text)}</span></li>`;
@@ -192,7 +194,7 @@
         picking = false;
         if (!isSingleColumn() && !cur && matches().length) select(matches()[0].id);
       }
-      const drawKey = JSON.stringify([data, channels, sec, repo, cur, mode, detail, detailError, syncing]);
+      const drawKey = JSON.stringify([data, channels, sec, repo, cur, mode, detailVersion, detailError, syncing]);
       if (root.querySelector(".github-split") && (sig === drawKey || fromPoll && root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus"))) {
         return;
       }
@@ -234,6 +236,7 @@
         const result = await api(`${API}/detail`, { body: { id: it.id, login: data.login }, hub: false, signal: request.signal });
         if (request.signal.aborted) return;
         detail = result;
+        detailVersion++;
         detailError = "";
       } catch (err) {
         if (request.signal.aborted) return;

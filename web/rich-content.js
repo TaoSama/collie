@@ -302,6 +302,66 @@
         : `<div class="md-math-block md-math-fallback"><code>${esc(src)}</code></div>`)
       : `<span class="md-math md-math-fallback"><code>${esc(src)}</code></span>`;
   }
+  // Inline rendering treats each line separately and pairs equal backtick runs.
+  function inlineCodeEnds(text) {
+    const ends = new Map(), next = new Map();
+    for (const { 0: run, index } of [...text.matchAll(/`+|\n/g)].reverse()) {
+      if (run === "\n") {
+        next.clear();
+        continue;
+      }
+      if (next.has(run.length)) ends.set(index, next.get(run.length));
+      // A backslash can escape the first tick, leaving a shorter opening run.
+      if (next.has(run.length - 1)) ends.set(index + 1, next.get(run.length - 1));
+      next.set(run.length, index + run.length);
+    }
+    return ends;
+  }
+
+  function extractFences(text, storeCode, spans, blocks, hideComments) {
+    const fenceStart = /^( {0,3})(`{3,}|~{3,})([^\n]*)$/gm;
+    const scanComments = hideComments && text.includes("<!--");
+    const tokens = scanComments ? new RegExp(fenceStart.source + /|`+|<!--|\\[\\`<]/.source, "gm") : fenceStart;
+    const codeEnds = scanComments ? inlineCodeEnds(text) : null;
+    let comments = scanComments;
+    let result = "", cursor = 0, open;
+    while ((open = tokens.exec(text))) {
+      const [line, indent, fence, info] = open;
+      if (!fence) {
+        if (line[0] === "`") {
+          tokens.lastIndex = codeEnds.get(open.index) ?? tokens.lastIndex;
+        } else if (comments && line === "<!--") {
+          const end = text.indexOf("-->", tokens.lastIndex);
+          if (end < 0) {
+            comments = false;
+          } else {
+            result += text.slice(cursor, open.index);
+            cursor = tokens.lastIndex = end + 3;
+          }
+        }
+        continue;
+      }
+      if (fence[0] === "`" && info.includes("`")) {
+        if (scanComments) {
+          const start = open.index + indent.length;
+          tokens.lastIndex = codeEnds.get(start) ?? start + fence.length;
+        }
+        continue;
+      }
+      const contentStart = open.index + line.length + 1;
+      const closeFence = new RegExp("^ {0,3}" + fence[0] + "{" + fence.length + ",}[ \\t]*$", "gm");
+      closeFence.lastIndex = contentStart;
+      const close = closeFence.exec(text);
+      let code = text.slice(contentStart, close ? close.index : text.length);
+      if (indent) code = code.replace(new RegExp("^ {1," + indent.length + "}", "gm"), "");
+      if (spans) spans.set(blocks.length, text.slice(open.index, close ? close.index : text.length).split("\n").length - 1);
+      result += text.slice(cursor, open.index) + storeCode(info, code);
+      if (!close) return result;
+      cursor = tokens.lastIndex = close.index + close[0].length;
+    }
+    return result + text.slice(cursor);
+  }
+
   function extractMathBlocks(text, blocks, blockSpans) {
     const rawLines = text.split("\n");
     const outLines = [];
@@ -419,5 +479,5 @@
     return -1;
   };
   window.collieMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose };
-  window.collieRichContent = { fence, codeBlock, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
+  window.collieRichContent = { extractFences, fence, codeBlock, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
 })();
