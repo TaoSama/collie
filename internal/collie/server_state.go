@@ -239,15 +239,16 @@ func (s *Server) streamState(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// tasksDigest combines the in-memory tasksVersion counter with a 1-second
-// shared stat digest of memory/tasks and memory/tasks/done so SSE clients
-// observe both API mutations (<500ms) and direct disk edits (<=1.5s) without
-// re-reading file bodies on every tick.
+// tasksDigest combines the in-memory tasksVersion counter with a 500ms shared
+// stat digest of memory/tasks and memory/tasks/done (two directory levels only;
+// deeper subdirectories are not scanned) so SSE clients observe both API
+// mutations (<500ms) and direct disk edits (~1s) without re-reading file bodies
+// on every tick.
 func (s *Server) tasksDigest() string {
-	ver := s.tasksVersion.Load()
-	now := time.Now()
 	s.tasksDigestMu.Lock()
 	defer s.tasksDigestMu.Unlock()
+	ver := s.tasksVersion.Load()
+	now := time.Now()
 	if s.tasksDigestVal != "" && s.tasksDigestVer == ver && now.Sub(s.tasksDigestAt) < 500*time.Millisecond {
 		return s.tasksDigestVal
 	}

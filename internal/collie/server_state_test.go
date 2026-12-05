@@ -116,7 +116,7 @@ func TestStreamStateEmitsTasksVersionOnAPIAndDiskChanges(t *testing.T) {
 	}
 	v2 := waitVersion(500*time.Millisecond, v1)
 
-	// 3. Direct disk move into tasks/done/ emits within 1.5s via the 1s stat digest.
+	// 3. Direct disk move into tasks/done/ emits within 1.5s via the 500ms stat digest.
 	doneDir := filepath.Join(sp.memDir(), "tasks", "done")
 	if err := os.MkdirAll(doneDir, 0o700); err != nil {
 		t.Fatal(err)

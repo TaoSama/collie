@@ -29,6 +29,10 @@ import (
 // routerSyncEvery is how often the hub pulls what Collie wrote on its computer.
 const routerSyncEvery = 10 * time.Second
 
+// routerSyncMinGap bounds CLI-triggered full-directory syncs so bursts coalesce
+// instead of looping back-to-back over the tunnel.
+const routerSyncMinGap = 2 * time.Second
+
 // maxRouterFile: bigger files stay where they are; the folder holds notes, not data.
 const maxRouterFile = 1 << 20
 
@@ -56,12 +60,39 @@ type routerChanges struct {
 type routerSync struct {
 	run sync.Mutex // held for a whole sync, network included: one at a time
 
-	mu      sync.Mutex // the fields below; never held across I/O
-	machine string
-	dir     string // the folder on that computer, once a sync has told us
-	base    map[string]string
-	last    time.Time // last attempt
-	again   bool      // a trigger arrived while a sync was running
+	mu       sync.Mutex // the fields below; never held across I/O
+	machine  string
+	dir      string // the folder on that computer, once a sync has told us
+	base     map[string]string
+	last     time.Time // last attempt
+	again    bool      // a trigger arrived while a sync was running or within minGap
+	minGap   time.Duration
+	timer    *time.Timer
+	timerGen uint64
+}
+
+func (rs *routerSync) minGapDuration() time.Duration {
+	if rs.minGap > 0 {
+		return rs.minGap
+	}
+	return routerSyncMinGap
+}
+
+func (rs *routerSync) armTimerLocked(wait time.Duration, fn func(uint64)) {
+	if rs.timer != nil {
+		return
+	}
+	rs.timerGen++
+	gen := rs.timerGen
+	rs.timer = time.AfterFunc(wait, func() { fn(gen) })
+}
+
+func (rs *routerSync) stopTimerLocked() {
+	if rs.timer != nil {
+		rs.timer.Stop()
+		rs.timer = nil
+	}
+	rs.timerGen++
 }
 
 // routerMachineLocked: where Collie is set to run, "" for the hub. It takes
@@ -129,6 +160,7 @@ func (sp *Super) syncRouter(ctx context.Context) error {
 	rs.run.Lock()
 	err := sp.syncRouterWith(ctx, machine)
 	rs.mu.Lock()
+	rs.last = time.Now()
 	rerun := rs.again
 	rs.again = false
 	rs.run.Unlock()
@@ -139,9 +171,9 @@ func (sp *Super) syncRouter(ctx context.Context) error {
 	return err
 }
 
-// triggerRouterSync requests an immediate non-blocking sync after a CLI call;
-// if a sync is already running, rs.again ensures one follow-up pass runs right
-// after it finishes without raising concurrency above 1.
+// triggerRouterSync requests a non-blocking sync after a Router CLI call;
+// bursts within routerSyncMinGap coalesce into one delayed follow-up without
+// raising concurrency above 1.
 func (sp *Super) triggerRouterSync() {
 	sp.startRouterSync(true)
 }
@@ -162,22 +194,70 @@ func (sp *Super) startRouterSync(force bool) {
 	}
 	rs := &sp.rsync
 	rs.mu.Lock()
+	now := time.Now()
 	if force {
-		rs.last = time.Time{}
 		rs.again = true
-	} else if time.Since(rs.last) < routerSyncEvery {
+		if wait := rs.minGapDuration() - now.Sub(rs.last); wait > 0 {
+			rs.armTimerLocked(wait, sp.onRouterSyncTimer)
+			rs.mu.Unlock()
+			return
+		}
+		if !rs.run.TryLock() {
+			rs.mu.Unlock()
+			return
+		}
+		rs.again = false
+		rs.stopTimerLocked()
+		rs.last = now
+		rs.mu.Unlock()
+		go sp.runRouterSyncLoop(machine)
+		return
+	}
+	if now.Sub(rs.last) < routerSyncEvery {
 		rs.mu.Unlock()
 		return
 	}
+	rs.last = now
 	if !rs.run.TryLock() {
 		rs.mu.Unlock()
 		return
 	}
-	rs.last = time.Now()
 	rs.again = false
+	rs.stopTimerLocked()
 	rs.mu.Unlock()
 
 	go sp.runRouterSyncLoop(machine)
+}
+
+func (sp *Super) onRouterSyncTimer(gen uint64) {
+	machine := sp.routerOn()
+	rs := &sp.rsync
+	rs.mu.Lock()
+	if rs.timerGen != gen {
+		rs.mu.Unlock()
+		return
+	}
+	rs.timer = nil
+	if !rs.again || machine == "" {
+		rs.again = false
+		rs.mu.Unlock()
+		return
+	}
+	if wait := rs.minGapDuration() - time.Since(rs.last); wait > 0 {
+		rs.armTimerLocked(wait, sp.onRouterSyncTimer)
+		rs.mu.Unlock()
+		return
+	}
+	if !rs.run.TryLock() {
+		// The active sync loop will inspect rs.again before releasing rs.run.
+		rs.mu.Unlock()
+		return
+	}
+	rs.again = false
+	rs.last = time.Now()
+	rs.mu.Unlock()
+
+	sp.runRouterSyncLoop(machine)
 }
 
 func (sp *Super) runRouterSyncLoop(machine string) {
@@ -200,6 +280,12 @@ func (sp *Super) runRouterSyncLoop(machine string) {
 		rs.mu.Lock()
 		if !rs.again || nextMachine == "" {
 			rs.again = false
+			rs.run.Unlock()
+			rs.mu.Unlock()
+			return
+		}
+		if wait := rs.minGapDuration() - time.Since(rs.last); wait > 0 {
+			rs.armTimerLocked(wait, sp.onRouterSyncTimer)
 			rs.run.Unlock()
 			rs.mu.Unlock()
 			return

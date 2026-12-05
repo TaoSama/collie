@@ -230,7 +230,6 @@ func (s *Server) superReport(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	s.sup.triggerRouterSync()
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

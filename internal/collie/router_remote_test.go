@@ -360,7 +360,15 @@ func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
 	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
 	// Establish sync base directly without going through the gated first call.
 	sp.rsync.machine = "mac"
+	sp.rsync.minGap = 40 * time.Millisecond
 	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
+	t.Cleanup(func() {
+		sp.rsync.mu.Lock()
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
 	writeFile(nodeDir, "ROUTER.md", "doc")
 	writeFile(nodeDir, "memory/tasks/a.md", "# task a\n")
 
@@ -405,4 +413,111 @@ func TestTriggerRouterSyncAgainAndConcurrency(t *testing.T) {
 	// Wait for the background loop to release rs.run cleanly before httptest.Server closes.
 	sp.rsync.run.Lock()
 	sp.rsync.run.Unlock()
+}
+
+func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
+	nodeHome := t.TempDir()
+	t.Setenv("COLLIE_HOME", nodeHome)
+	nodeDir := filepath.Join(nodeHome, "router")
+	var inFlight, maxConcurrent, calls atomic.Int32
+
+	node := &Server{node: true}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/router/files", func(w http.ResponseWriter, r *http.Request) {
+		cur := inFlight.Add(1)
+		for {
+			prev := maxConcurrent.Load()
+			if cur <= prev || maxConcurrent.CompareAndSwap(prev, cur) {
+				break
+			}
+		}
+		defer inFlight.Add(-1)
+		calls.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		node.getRouterFiles(w, r)
+	})
+	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
+	ts := httptest.NewServer(mux)
+	t.Cleanup(ts.Close)
+
+	target, _ := url.Parse(ts.URL)
+	client := &http.Client{Transport: rewriteHost{target.Host}}
+	h := &Herdr{local: &Machine{Local: true}, remote: map[string]*Machine{
+		"mac": {ID: "mac", Name: "mac", Online: true, Bin: "/Users/me/.local/bin/collie", client: client},
+	}}
+	hub := t.TempDir()
+	db, err := openDB(filepath.Join(hub, "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	srv := &Server{herdr: h}
+	st := &State{Settings: Settings{RouterMachine: "mac"}}
+	sp := &Super{s: srv, db: db, dir: hub, st: st, subs: map[chan struct{}]bool{}}
+	sp.setRouterOn("mac", "")
+	const minGap = 150 * time.Millisecond
+	sp.rsync.machine = "mac"
+	sp.rsync.minGap = minGap
+	sp.rsync.base = map[string]string{"ROUTER.md": hashOf(rf("doc", time.Now()), true)}
+	t.Cleanup(func() {
+		sp.rsync.mu.Lock()
+		sp.rsync.stopTimerLocked()
+		sp.rsync.mu.Unlock()
+		sp.rsync.run.Lock()
+		sp.rsync.run.Unlock()
+	})
+
+	writeFile := func(dir, rel, body string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(filepath.Join(hub, "router"), "ROUTER.md", "doc")
+	writeFile(nodeDir, "ROUTER.md", "doc")
+
+	// Hammer triggerRouterSync every 15ms for 450ms (~30 bursts).
+	burstEnd := time.Now().Add(450 * time.Millisecond)
+	for time.Now().Before(burstEnd) {
+		sp.triggerRouterSync()
+		time.Sleep(15 * time.Millisecond)
+	}
+	// Mutate a task on the final burst; coalesced follow-up must still deliver it.
+	writeFile(nodeDir, "memory/tasks/tail.md", "# tail\n")
+	sp.triggerRouterSync()
+
+	// Wait for the coalesced tail sync to finish.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/tail.md")); err == nil && srv.tasksVersion.Load() > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if _, err := os.Stat(filepath.Join(hub, "router", "memory/tasks/tail.md")); err != nil {
+		t.Fatalf("tail.md was not pulled after burst throttling: %v", err)
+	}
+	if got := maxConcurrent.Load(); got != 1 {
+		t.Fatalf("max concurrent router syncs = %d, want 1", got)
+	}
+	// Over ~450ms + 1 tail follow-up with 150ms minGap, calls must be bounded (<= 5, not ~18+).
+	if got := calls.Load(); got > 5 {
+		t.Fatalf("throttled sync count = %d, want <= 5 (minGap=%v)", got, minGap)
+	}
+	// P2-4: periodic syncRouterDue while rs.run is held still advances rs.last.
+	sp.rsync.run.Lock()
+	sp.rsync.mu.Lock()
+	sp.rsync.last = time.Time{}
+	sp.rsync.mu.Unlock()
+	sp.syncRouterDue()
+	sp.rsync.mu.Lock()
+	last := sp.rsync.last
+	sp.rsync.mu.Unlock()
+	sp.rsync.run.Unlock()
+	if last.IsZero() {
+		t.Fatal("periodic syncRouterDue must update rs.last when rs.run is busy")
+	}
 }
