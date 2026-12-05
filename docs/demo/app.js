@@ -162,7 +162,10 @@ collieApp.register(function* (shared) {
     // This page came from the old copy when a new release takes over.
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener("controllerchange", () => { if (had) (0, shared.offerReload)(); });
-    navigator.serviceWorker.register("/sw.js").catch((err) => console.warn("service worker:", err));
+    navigator.serviceWorker.register("/sw.js").then((registration) => {
+      // An existing registration can be reused without checking the network.
+      if (registration.active) return registration.update();
+    }).catch((err) => console.warn("service worker:", err));
   }
 
   // Offline hosts stop returning their panes. Keep their last known rows in
