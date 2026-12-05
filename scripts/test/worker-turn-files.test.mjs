@@ -160,6 +160,11 @@ test("a running fourth tool counts toward the fold and stays visible in the live
   el._workerStatus = "working";
   const tools = [edit("first.js", 1, 1), edit("second.js", 1, 1), edit("third.js", 1, 1)];
   const running = { kind: "tool", name: "Bash", input: "running", tool_running: true };
+  el.draw([user, ...tools.slice(0, 2), running], el);
+  assert.doesNotMatch(el.innerHTML, /class="toolrun"/);
+  assert.equal((el.innerHTML.match(/<details class="tool "/g) || []).length, 2);
+  assert.match(el.innerHTML, /正在运行 Bash/);
+
   el.draw([user, ...tools, running], el);
   assert.match(el.innerHTML, /class="toolrun"[^>]*>\s*<summary><span class="n">4 个步骤/);
   assert.match(el.innerHTML, /class="worker-turn-live"[^>]*>.*正在运行 Bash/s);
