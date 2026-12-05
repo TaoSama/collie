@@ -145,6 +145,30 @@ test("wheel zoom on landscape and portrait keeps focal point fixed under cursor 
   }
 });
 
+test("a backdrop tap keeps the modal open through pointerup and consumes the click", () => {
+  for (const pointerType of ["touch", "mouse"]) {
+    const lb = makeLightbox();
+    lb.lightbox.getAnimations = () => [];
+    const point = { pointerId: 1, pointerType, button: 0, clientX: 25, clientY: 45 };
+    let stopped = false;
+    const click = { stopPropagation() { stopped = true; } };
+
+    lb.lbStage.emit("pointerdown", point);
+    lb.lbStage.emit("pointermove", { ...point, clientX: 35 });
+    lb.lbStage.emit("pointerup", { ...point, clientX: 35 });
+    lb.lbStage.emit("click", click);
+    assert.equal(lb.lightbox.open, true);
+    assert.equal(stopped, false);
+
+    lb.lbStage.emit("pointerdown", point);
+    lb.lbStage.emit("pointerup", point);
+    assert.equal(lb.lightbox.open, true);
+    lb.lbStage.emit("click", click);
+    assert.equal(lb.lightbox.open, false);
+    assert.equal(stopped, true);
+  }
+});
+
 test("2-finger pinch tracks midpoint pan and hands off remaining finger without jumping", () => {
   const lb = makeLightbox({ stageW: 390, stageH: 844, imgLeft: 16, imgTop: 305, imgW: 358, imgH: 269, isNarrow: true });
   const startPt = lb.screenPoint(0.25, 0.25);

@@ -379,6 +379,13 @@ collieApp.register(function* (shared) {
         } else if (stage === "return") {
           (0, shared.markProgrammaticScroll)();
           await (0, shared.scrollToAsync)(sc, backTop, smooth ? "smooth" : "auto");
+          if (current()) {
+            const top = (0, shared.superJumpBackTop)(sc);
+            if (top !== null) {
+              (0, shared.markProgrammaticScroll)();
+              sc.scrollTop = top;
+            }
+          }
         } else {
           if (!(0, shared.superAtBottom)(sc)) shared.superJumpBack = (0, shared.captureCollieAnchor)(sc, true);
           if (smooth && sc.scrollHeight - sc.scrollTop > sc.clientHeight * 2.5) {
