@@ -12,6 +12,7 @@ collieApp.register(function* (shared) {
     get memHTML() { return memHTML; },
     get inboxHTML() { return inboxHTML; },
     get toggleLarkThread() { return toggleLarkThread; },
+    get deleteEventThread() { return deleteEventThread; },
     get threadsHTML() { return threadsHTML; },
     get describeSpec() { return describeSpec; },
     get timerSpec() { return timerSpec; },
@@ -174,9 +175,18 @@ collieApp.register(function* (shared) {
         <span class="right">${(0, shared.sepTime)(t.at)}</span></li>`).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("inbox")}<div>还没有事件</div></li>`}</ul></div>`;
   }
 
+  const mainEventThread = "chat:main";
+  const larkThreadLabel = (th, data) => [data.name, data.from, th.title].filter(Boolean).join(" · ");
+  const threadEventCount = (th, counts) => counts?.[th.id] ?? th.triggers?.length ?? 0;
+
+  function threadDeleteButton(id, label) {
+    if (id === mainEventThread) return "";
+    return `<button type="button" class="icon-btn thread-delete" data-thread-delete="${(0, shared.esc)(id)}" aria-label="${(0, shared.esc)("删除线程 " + label)}">${(0, shared.ico)("trash-2")}</button>`;
+  }
+
   function larkThreadRow(th, count, data, links) {
     const open = shared.larkThreadOpen?.id === th.id;
-    const label = [data.name, data.from, th.title].filter(Boolean).join(" · ");
+    const label = larkThreadLabel(th, data);
     const channel = th.id.startsWith("ext:lark-bot:") ? "飞书机器人" : "飞书";
     const detailId = "lark-thread-" + th.id;
     const subscribers = th.subscribers || [];
@@ -187,16 +197,18 @@ collieApp.register(function* (shared) {
       ? `<div role="status">${(0, shared.esc)(shared.larkThreadOpen.error)}</div>`
       : messages?.length ? messages.map((m) => `<div><div class="meta">${(0, shared.esc)(m.from)} <span>${(0, shared.fullTime)(m.at)}</span></div><div class="text">${(0, shared.esc)(m.text)}</div></div>`).join("")
         : `<div role="status">${messages ? "暂无已记录的消息" : "正在读取…"}</div>`;
-    return `<li class="row lark-thread-row" data-lark-thread="${(0, shared.esc)(th.id)}">
+    const id = (0, shared.esc)(th.id);
+    return `<li class="row thread-row lark-thread-row" data-thread-row="${id}" data-lark-thread="${id}">
       <span class="badge">${count}</span>
       <div class="lark-thread-cell">
         <div class="meta">
           <span class="lark-thread-name" title="${(0, shared.esc)(label)}">${channel} · ${(0, shared.esc)(label)}</span>${data.is_topic ? '<span class="pill plain lark-thread-topic">话题</span>' : ""}
           <span class="lark-thread-route">→ ${route}</span>
         </div>
-        <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)((open ? "收起 " : "展开 ") + label)}">${(0, shared.ico)("chevron-left")}</button>
       </div>
+      <button type="button" class="icon-btn lark-thread-toggle" aria-expanded="${open}" aria-controls="${(0, shared.esc)(detailId)}" aria-label="${(0, shared.esc)((open ? "收起 " : "展开 ") + label)}">${(0, shared.ico)("chevron-left")}</button>
       <span class="right">${(0, shared.sepTime)(data.at || th.last_at)}</span>
+      ${threadDeleteButton(th.id, label)}
       <div id="${(0, shared.esc)(detailId)}" class="lark-thread-detail" ${open ? "" : "hidden"}>
         <div class="meta">已记录的消息<span>最近调度 ${(0, shared.fullTime)(th.last_at)}</span></div>${detail}
       </div>
@@ -216,15 +228,56 @@ collieApp.register(function* (shared) {
     if (shared.larkThreadOpen === request && shared.view === "auto" && shared.autoTab === "events" && shared.eventsSub === "threads") (0, shared.drawAuto)(shared.autoData.triggers);
   }
 
+  const deletingThreads = new Set();
+  async function deleteEventThread(button) {
+    const id = button.dataset.threadDelete, data = shared.autoData.triggers;
+    const thread = data?.threads?.find((th) => th.id === id);
+    if (!thread || id === mainEventThread || deletingThreads.has(id)) return;
+    const lark = data.lark_threads?.[id];
+    const label = lark ? larkThreadLabel(thread, lark) : (0, shared.wechatThreadName)(id);
+    const external = /^(ext|github):/.test(id);
+    const details = [label, `将永久删除${external ? " Collie 中的" : ""}此线程及其 ${threadEventCount(thread, data.counts)} 条事件记录。`, "删除后无法恢复。"];
+    if (thread.subscribers?.length) details.push(`同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
+    if (external) details.push("原渠道消息会保留。", "收到新的触发事件后，此线程可重新出现。");
+    const restoreFocus = () => (0, shared.$)(`#auto-body [data-thread-delete="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+
+    deletingThreads.add(id);
+    try {
+      const accepted = (0, shared.ask)({ title: "删除线程？", text: details.join("\n"), ok: "永久删除", warn: true });
+      (0, shared.$)("#ask [data-ask-cancel]").focus();
+      if (!(await accepted)) { restoreFocus(); return; }
+      await (0, shared.api)("/api/super/threads/delete", { body: { ids: [id] }, hub: false });
+      delete shared.autoInflight.triggers;
+      const latest = shared.autoData.triggers;
+      if (latest) {
+        delete latest.counts?.[id];
+        delete latest.lark_threads?.[id];
+        latest.threads = (latest.threads || []).filter((th) => th.id !== id);
+        latest.triggers = (latest.triggers || []).filter((t) => t.thread !== id);
+      }
+      if (shared.larkThreadOpen?.id === id) shared.larkThreadOpen = null;
+      if (shared.view === "auto" && shared.autoTab === "events") {
+        if (latest) (0, shared.drawAuto)(latest);
+        await (0, shared.loadAuto)();
+      }
+    } catch (err) {
+      (0, shared.toast)(err.message, "attn");
+      restoreFocus();
+    } finally {
+      deletingThreads.delete(id);
+    }
+  }
+
   // counts are each thread's total events from the DB; th.triggers holds only the latest.
   function threadsHTML(ths, counts, lark, links) {
     return `<p class="panel-intro">同一个对话、Issue/PR 或群聊话题里的连续事件构成一条线程。Collie 派出的 agent 订阅线程后，后续事件直达它，不再经过 Collie。chat:main 始终由 Collie 自己处理。</p>
       <div class="card"><ul class="rows">${ths.length ? ths.map((th) => {
-        const count = counts[th.id] ?? th.triggers?.length ?? 0;
+        const count = threadEventCount(th, counts);
         if (Object.hasOwn(lark, th.id)) return larkThreadRow(th, count, lark[th.id], links.get(th.id) || []);
-        return `<li class="row"><span class="badge">${count}</span>
-          <div><div class="meta"><b>${(0, shared.esc)((0, shared.wechatThreadName)(th.id))}</b>${th.subscribers?.length ? `<span>订阅：${(0, shared.esc)(th.subscribers.join(", "))}</span>` : "<span>→ Collie</span>"}</div></div>
-          <span class="right">${(0, shared.sepTime)(th.last_at)}</span></li>`;
+        const label = (0, shared.wechatThreadName)(th.id);
+        return `<li class="row thread-row" data-thread-row="${(0, shared.esc)(th.id)}"><span class="badge">${count}</span>
+          <div class="thread-info"><div class="meta"><b>${(0, shared.esc)(label)}</b>${th.subscribers?.length ? `<span>订阅：${(0, shared.esc)(th.subscribers.join(", "))}</span>` : "<span>→ Collie</span>"}</div></div>
+          <span class="right">${(0, shared.sepTime)(th.last_at)}</span>${threadDeleteButton(th.id, label)}</li>`;
       }).join("") : `<li class="empty-row with-ico">${(0, shared.ico)("messages-square")}<div>还没有线程</div></li>`}</ul></div>`;
   }
 

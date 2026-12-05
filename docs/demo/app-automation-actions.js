@@ -11,6 +11,11 @@ collieApp.register(function* (shared) {
       if (location.hash !== "#/auto") location.hash = "#/auto"; else (0, shared.openAuto)();
       return;
     }
+    const removeThread = e.target.closest("[data-thread-delete]");
+    if (removeThread) {
+      await (0, shared.deleteEventThread)(removeThread);
+      return;
+    }
     const thread = e.target.closest("[data-lark-thread]");
     if (thread) {
       const link = e.target.closest("a");
@@ -20,7 +25,7 @@ collieApp.register(function* (shared) {
           if (pane && (0, shared.paneMode)(pane) !== "chat") (0, shared.rememberPaneMode)(pane, "chat");
         }
       } else if (!e.target.closest(".lark-thread-detail")) {
-        thread.querySelector("button").focus({ preventScroll: true });
+        thread.querySelector(".lark-thread-toggle").focus({ preventScroll: true });
         await (0, shared.toggleLarkThread)(thread.dataset.larkThread);
       }
       return;

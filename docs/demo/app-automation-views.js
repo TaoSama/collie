@@ -276,13 +276,16 @@ collieApp.register(function* (shared) {
       if (sig === body._sig) { if (restore) (0, shared.restoreSimpleScroll)(body, restore); return; }
       body._sig = sig;
       const seg = `<div class="seg events-seg">${[["events", "事件"], ["threads", "线程"]].map(([k, l]) => `<button type="button" data-events-sub="${k}" class="${shared.eventsSub === k ? "on" : ""}">${l}</button>`).join("")}</div>`;
-      const focus = document.activeElement?.closest("[data-lark-thread]");
-      const focusedLink = document.activeElement?.getAttribute("href");
+      const focused = document.activeElement;
+      const thread = focused?.closest("[data-thread-row]")?.dataset.threadRow;
+      const focusedLink = focused?.getAttribute("href");
+      const focusedButton = focused?.matches("[data-thread-delete]") ? "[data-thread-delete]" : ".lark-thread-toggle";
       body.innerHTML = seg + (shared.eventsSub === "threads" ? (0, shared.threadsHTML)(r.threads || [], r.counts || {}, lark, links) : (0, shared.inboxHTML)(r.triggers || []));
       applyAfter();
-      if (focus) {
-        const row = body.querySelector(`[data-lark-thread="${CSS.escape(focus.dataset.larkThread)}"]`);
-        (focusedLink ? row?.querySelector(`a[href="${CSS.escape(focusedLink)}"]`) : row?.querySelector("button"))?.focus({ preventScroll: true });
+      if (thread) {
+        const row = body.querySelector(`[data-thread-row="${CSS.escape(thread)}"]`);
+        const selector = focusedLink ? `a[href="${CSS.escape(focusedLink)}"]` : focusedButton;
+        row?.querySelector(selector)?.focus({ preventScroll: true });
       }
     } else if (tab === "inbox") {
       if ((0, shared.workbenchInbox)()) {
