@@ -74,6 +74,7 @@
 .turn > summary .n { flex: 1; min-width: 0; }
 .turn > summary .chev { transition: transform .15s; }
 .turn[open] > summary .chev { transform: rotate(90deg); }
+.compaction > summary { justify-content: center; margin-inline: 0; color: var(--t-meta); }
 .turn-body { display: flex; flex-direction: column; padding: 14px 0 4px; }
 .thread > .turn + .msg { margin-top: 14px; }
 

@@ -135,8 +135,9 @@ func TestWorkbenchAskTranscriptPatchesKeepPublicContinuity(t *testing.T) {
 	ask := sp.wbAskDeliveryPrompt(&Trigger{ID: "t17", Source: wbAskSource, At: time.Now()}, "private body", wbAskTestRef, true)
 	addUser(ask)
 	tr.line([]byte(`{"type":"user","isCompactSummary":true,"message":{"content":"private compaction summary"}}`))
+	addUser("This session is being continued from a previous conversation that ran out of context. Private continuation.")
 	tr.line([]byte(`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"private answer"}]}}`))
-	if !tr.wbTurn || len(tr.view()) != 4 || sync.patch(tr) != nil {
+	if !tr.wbTurn || len(tr.view()) != 5 || sync.patch(tr) != nil {
 		t.Fatal("private turn should remain available for delivery read-back without emitting an SSE patch")
 	}
 	addUser("normal prompt after private")

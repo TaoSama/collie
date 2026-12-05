@@ -67,7 +67,7 @@
     };
     for (let i = 0; i < limit; i++) {
       const m = msgs[i];
-      if (m.kind === "user") {
+      if (m.kind === "user" || m.kind === "compaction") {
         if (i > start) finish(i - 1);
         start = i + 1;
         continue;

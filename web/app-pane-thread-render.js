@@ -67,7 +67,7 @@ collieApp.register(function* (shared) {
     // time it took: first step → [end, ms].
     const turns = new Map();
     for (let j = 0, s = 0; !worker && j < msgs.length; j++) {
-      if (msgs[j].kind === "user") s = j + 1;
+      if (msgs[j].kind === "user" || msgs[j].kind === "compaction") s = j + 1;
       if (!msgs[j].turn_ms) continue;
       const kind = msgs[j].kind;
       let end = kind === "assistant" || kind === "ask" ? j : j + 1;
@@ -131,6 +131,14 @@ collieApp.register(function* (shared) {
           html += `<details class="turn" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>${ICON_STEPS}<span class="n">已工作 ${(0, shared.took)(turn[1])}</span>${ICON_MORE}</summary>
             <div class="turn-body">${body}</div></details>`;
           cut();
+          continue;
+        }
+        if (m.kind === "compaction") {
+          const key = "compact" + i;
+          html += `<details class="turn compaction" data-i="${key}" ${open.has(key) ? "open" : ""}><summary>上下文已压缩 · 查看摘要${ICON_MORE}</summary>
+            <div class="turn-body"><div class="msg assistant session-markdown">${(0, shared.md)(m.text, { session: true, rich: true })}</div></div></details>`;
+          cut();
+          i++;
           continue;
         }
         if (m.kind === "tool") {

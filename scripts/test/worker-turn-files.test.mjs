@@ -138,6 +138,23 @@ test("ordinary pane and read-only external conversations render the legacy block
   }
 });
 
+test("compaction stays in its own closed details row in ordinary and worker conversations", () => {
+  const history = threadRenderer("x-thread");
+  history._historyWorker = true;
+  const summary = { kind: "compaction", text: "Summary body" };
+  const steps = edit("after.js", 1, 1);
+  for (const el of [threadRenderer("thread", true), history, threadRenderer("x-thread")]) {
+    el.draw([user, summary, steps, answer], el);
+    assert.match(el._blocks[0], /msg user.*Start/);
+    assert.match(el._blocks[1], /^<details class="turn compaction" data-i="compact1"\s*>.*<summary>上下文已压缩 · 查看摘要.*Summary body/s);
+    assert.match(el._blocks[2], /已工作/);
+    assert.match(el._blocks[3], /msg assistant.*Done/);
+    el.openDetails = [{ dataset: { i: "compact1" } }];
+    el.draw([user, summary, steps, answer], el);
+    assert.match(el._blocks[1], /data-i="compact1" open/);
+  }
+});
+
 test("continuous tools honor the fold preference in live, historical and ordinary conversations", () => {
   const tools = Array.from({ length: 4 }, (_, i) => edit(`step-${i + 1}.js`, 1, 1));
   const history = threadRenderer("x-thread");

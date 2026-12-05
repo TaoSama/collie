@@ -56,6 +56,8 @@ App 的 `~/.gemini/antigravity/conversation_summaries.db` 也列出 CLI 起的�
 
 Codex 和 Antigravity 每几步就插一句过程消息，连续的工具调用很少超过 3 个。按轮折叠时，解析器给一轮的最后一条消息标上 `turn_ms`，前端把这一轮的过程消息和工具调用收成一行（`drawThread`）。最终回复和轮末交互卡片留在折叠外。
 
+Claude 的压缩续接摘要和 Codex 显式标记的压缩文本显示为默认折叠的「上下文已压缩」，点开可看正文。Codex 的 `compacted.replacement_history` 和 Antigravity 的 `CHECKPOINT` 由引擎内部使用，解析器跳过这两种记录。
+
 - Codex 用日志里 `event_msg` 的 `task_complete.duration_ms`。被中断的轮没有 `task_complete`，过程保持展开。
 - Antigravity 把有内容且未调用工具的 `PLANNER_RESPONSE` 当作结束，从 `USER_INPUT` 的 `created_at` 算起。
 - Claude 用主会话日志中 `type: "system"`、`subtype: "turn_duration"` 的 `durationMs`。带 `isSidechain: true` 的子代理记录会被跳过。进行中、中断或缺少这条记录的旧轮次保持展开。

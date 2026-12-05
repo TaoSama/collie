@@ -15,7 +15,7 @@ import (
 
 // Message is one entry of the conversation view that wraps an agent terminal.
 type Message struct {
-	Kind string `json:"kind"` // user | assistant | tool | ask
+	Kind string `json:"kind"` // user | assistant | tool | ask | compaction
 	Text string `json:"text,omitempty"`
 	Name string `json:"name,omitempty"`
 	// ask: the agent's question to the human (Claude's AskUserQuestion, or
@@ -67,6 +67,13 @@ func noise(s string) bool {
 	s = strings.TrimSpace(s)
 	return s == "" || strings.HasPrefix(s, "<") || strings.HasPrefix(s, "# AGENTS.md") ||
 		strings.HasPrefix(s, "Caveat: ")
+}
+
+// Claude Code can log a continuation summary without isCompactSummary.
+func isClaudeCompactContinuation(s string) bool {
+	const prefix = "this session is being continued from a previous conversation that ran out of context"
+	s = strings.TrimSpace(s)
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 func toolSummary(name string, raw json.RawMessage) string {
@@ -184,9 +191,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 	}
 	if e.Type == "user" && e.IsCompactSummary {
 		if text := textOf(e.Message.Content); !noise(text) {
-			t.add(&Message{Kind: "user", Text: text, compact: true})
-			t.lastID = ""
-			return true
+			return t.addClaudeUser(text, true)
 		}
 		return false
 	}
@@ -213,9 +218,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			if noise(s) {
 				return false
 			}
-			t.add(&Message{Kind: "user", Text: s})
-			t.lastID = ""
-			return true
+			return t.addClaudeUser(s, false)
 		}
 		var blocks []struct {
 			Type      string          `json:"type"`
@@ -244,9 +247,7 @@ func (t *transcript) claudeLine(line []byte) bool {
 			}
 		}
 		if len(text) > 0 {
-			t.add(&Message{Kind: "user", Text: strings.Join(text, "\n")})
-			t.lastID = ""
-			changed = true
+			return t.addClaudeUser(strings.Join(text, "\n"), false)
 		}
 		return changed
 	case "assistant":
@@ -292,6 +293,16 @@ func (t *transcript) claudeLine(line []byte) bool {
 		return changed
 	}
 	return false
+}
+
+func (t *transcript) addClaudeUser(text string, markedCompact bool) bool {
+	if markedCompact || isClaudeCompactContinuation(text) {
+		t.add(&Message{Kind: "compaction", Text: strings.TrimSpace(text), compact: true})
+	} else {
+		t.add(&Message{Kind: "user", Text: text})
+	}
+	t.lastID = ""
+	return true
 }
 
 func (t *transcript) codexLine(line []byte) bool {
@@ -350,7 +361,11 @@ func (t *transcript) codexLine(line []byte) bool {
 		if len(parts) == 0 {
 			return false
 		}
-		t.add(&Message{Kind: p.Role, Text: strings.Join(parts, "\n\n"), compact: e.Metadata.CompactionOutput})
+		kind := p.Role
+		if e.Metadata.CompactionOutput {
+			kind = "compaction"
+		}
+		t.add(&Message{Kind: kind, Text: strings.Join(parts, "\n\n"), compact: e.Metadata.CompactionOutput})
 		return true
 	case "function_call", "custom_tool_call", "local_shell_call":
 		args := p.Arguments
@@ -394,7 +409,7 @@ func (t *transcript) codexLine(line []byte) bool {
 // endTurn marks the last message of a finished turn with how long it took.
 func (t *transcript) endTurn(ms int64) bool {
 	n := len(t.msgs)
-	if n == 0 || t.msgs[n-1].Kind == "user" {
+	if n == 0 || t.msgs[n-1].Kind == "user" || t.msgs[n-1].Kind == "compaction" {
 		return false
 	}
 	if !t.msgs[n-1].TurnDone {
