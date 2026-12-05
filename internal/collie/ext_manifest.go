@@ -250,7 +250,7 @@ func (m *ExtManifest) hides(cfg map[string]any) []string {
 
 // readBack: a read-back switch is on in cfg (at its default when never saved).
 func (m *ExtManifest) readBack(cfg map[string]any) bool {
-	if m.Configuration == nil || !m.has(capRead) {
+	if m.Configuration == nil || !m.has(capRead) && !m.has(extproto.CapInboxItemsRead) {
 		return false
 	}
 	cfg = m.configWithDefaults(cfg)

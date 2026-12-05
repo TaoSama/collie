@@ -7,7 +7,10 @@
   const samePosition = (c, p) => c.last_at === p.last_at && (c.unread || 0) === p.unread && (c.app_unread || 0) === p.app_unread;
   const asRead = (c) => ({ ...c, unread: 0, at_me: false });
 
-  function bind(root, { data, api, draw, commit, toast, active }) {
+  function bind(root, {
+    data, api, draw, commit, toast, active,
+    row: rowSelector = ".inbox-row", rowID = (row) => row.dataset.conv, search = "[data-inbox-search]", canPin = true, saveRead, readBackLabel,
+  }) {
     const pins = new Map(), reads = new Map(), seenReads = new Map();
     let seenRetry;
     const conversation = (id) => data()?.convs.find((c) => c.id === id);
@@ -101,8 +104,11 @@
       if (!current || pendingRead(current) || !c.unread || !samePosition(current, pos)) return;
       const timer = setTimeout(async () => {
         try {
-          await api("/api/inbox/read", { body: { ids: [c.id], if_current: pos } });
-          await commit(c.id, (current) => samePosition(current, pos) ? asRead(current) : current);
+          if (saveRead) await saveRead(c);
+          else {
+            await api("/api/inbox/read", { body: { ids: [c.id], if_current: pos } });
+            await commit(c.id, (current) => samePosition(current, pos) ? asRead(current) : current);
+          }
         } catch (err) {
           if (reads.get(c.id) === pending) toast(err.message, "attn");
         } finally {
@@ -110,8 +116,8 @@
           draw();
         }
       }, UNDO_MS);
-      const sync = c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext];
-      const close = toast(sync ? `已标为已读 · 将同步${c.label}` : "已标为已读", "", {
+      const sync = readBackLabel ? readBackLabel(c) : (c.kind === "doc" ? data()?.doc_read_back : data()?.read_back?.[c.ext]) && c.label;
+      const close = toast(sync ? `已标为已读 · 将同步${sync}` : "已标为已读", "", {
         ms: UNDO_MS, action: { label: "撤销", onClick: () => {
           if (reads.get(c.id) === pending) cancelRead(c.id);
           draw();
@@ -133,9 +139,9 @@
       if (!e.isPrimary) return;
       swallowClick = false;
       if (e.pointerType !== "touch" || e.clientX < EDGE || e.clientX > innerWidth - EDGE) return;
-      const row = e.target.closest(".inbox-row");
+      const row = e.target.closest(rowSelector);
       if (!row || e.target.closest("[data-inbox-row-act]")) return;
-      const conv = conversation(row.dataset.conv);
+      const conv = conversation(rowID(row));
       if (!conv) return;
       touch = { row, item: row.parentElement, conv, id: e.pointerId, x: e.clientX, y: e.clientY, dragging: false };
     });
@@ -146,14 +152,15 @@
       if (!touch.dragging) {
         if (Math.abs(dy) >= SLOP && Math.abs(dy) >= Math.abs(dx)) { touch = null; return; }
         if (Math.abs(dx) < SLOP || Math.abs(dx) < HORIZONTAL_BIAS * Math.abs(dy)) return;
+        if (!canPin && (dx < 0 || !touch.conv.unread)) { touch = null; return; }
         touch.dragging = true;
         touch.row.setPointerCapture(e.pointerId);
-        root.querySelector("[data-inbox-search]:focus")?.blur();
+        root.querySelector(search + ":focus")?.blur();
       }
       const c = conversation(touch.conv.id);
       const maxRight = c && !pendingRead(c) && touch.conv.unread ? SWIPE_MAX : 0;
       touch.item.classList.add("dragging");
-      touch.item.style.setProperty("--inbox-swipe-x", Math.max(-SWIPE_MAX, Math.min(maxRight, dx)) + "px");
+      touch.item.style.setProperty("--inbox-swipe-x", Math.max(canPin ? -SWIPE_MAX : 0, Math.min(maxRight, dx)) + "px");
     });
 
     function finish(e) {
@@ -166,7 +173,7 @@
       swallowClick = true;
       const dx = e.clientX - x;
       const threshold = Math.max(SWIPE_MIN, Math.min(SWIPE_MAX, row.offsetWidth * SWIPE_FRACTION));
-      if (e.type === "pointerup" && Math.abs(dx) >= threshold) act(conv.id, dx < 0 ? "pin" : "read", conv);
+      if (e.type === "pointerup" && (dx >= threshold || canPin && dx <= -threshold)) act(conv.id, dx < 0 ? "pin" : "read", conv);
       draw();
     }
     root.addEventListener("pointerup", finish);

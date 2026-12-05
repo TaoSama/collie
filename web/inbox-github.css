@@ -1,7 +1,6 @@
 /* GitHub uses the shared inbox layout and conversation controls. */
-.gh-row { width: 100%; border: 0; border-bottom: var(--bw) solid var(--line); text-align: left; background: var(--bg); }
-.inbox-item:last-child .gh-row { border-bottom: 0; }
-.gh-row:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
+.gh-row { width: 100%; border: 0; text-align: left; background: var(--bg); }
+.gh-row .inbox-open:focus-visible { outline: 2px solid var(--info); outline-offset: -2px; }
 .gh-log { margin: 0 0 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--fs-small); background: var(--code-bg); color: var(--code-fg); border: var(--bw) solid var(--line); border-radius: var(--btn-radius); }
 .gh-load { margin: 0; font-size: var(--fs-meta); }
 .gh-set [data-gh-account] { display: flex; align-items: center; gap: 8px; }

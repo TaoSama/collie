@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/TaoSama/collie/internal/extproto"
@@ -13,6 +15,8 @@ import (
 const capInboxItems = "inbox_items"
 
 type inboxItemChannel struct {
+	CanRead  bool            `json:"can_read,omitempty"`
+	ReadBack bool            `json:"read_back,omitempty"`
 	Label    string          `json:"label"`
 	IconURL  string          `json:"icon_url,omitempty"`
 	On       bool            `json:"on"`
@@ -27,7 +31,8 @@ func (h *extHost) inboxItemChannels(ctx context.Context) map[string]inboxItemCha
 	for id, m := range h.cat {
 		if m.has(capInboxItems) {
 			set := h.settingLocked(id)
-			channels[id] = inboxItemChannel{Label: extLabel(m), IconURL: m.IconURL, On: set.Enabled, Settings: set.Config}
+			channels[id] = inboxItemChannel{Label: extLabel(m), IconURL: m.IconURL, On: set.Enabled, Settings: set.Config,
+				CanRead: m.has(extproto.CapInboxItemsRead), ReadBack: inboxItemReadBack(m, set)}
 		}
 	}
 	h.mu.Unlock()
@@ -69,6 +74,12 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		method = extproto.MGitHubIssueImport
 	case "detail":
 		method = extproto.MInboxItemsDetail
+	case "read":
+		if !m.has(extproto.CapInboxItemsRead) {
+			writeJSON(w, 404, map[string]string{"error": "没有这个收件箱操作"})
+			return
+		}
+		method = extproto.MInboxItemsRead
 	case "mark":
 		method = extproto.MInboxItemsMark
 	case "comment":
@@ -87,6 +98,22 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
+	var read extproto.InboxItemsRead
+	if op == "read" {
+		if json.Unmarshal(params, &read) != nil || read.Login == "" || len(read.Items) == 0 {
+			writeJSON(w, 400, map[string]string{"error": "无效的事项参数"})
+			return
+		}
+		for i := range read.Items {
+			read.Items[i].NoticeAt = nil
+		}
+		raw, err := json.Marshal(read)
+		if err != nil {
+			writeJSON(w, 500, map[string]string{"error": "未能标为已读"})
+			return
+		}
+		params = raw
+	}
 	out, err := h.Call(ctx, id, method, params)
 	if err != nil {
 		status := http.StatusBadGateway
@@ -105,7 +132,54 @@ func (s *Server) inboxItemChannel(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if op == "read" {
+		var result extproto.InboxItemsReadResult
+		if err := json.Unmarshal(out, &result); err != nil {
+			writeJSON(w, 502, map[string]string{"error": "未能读取已读结果"})
+			return
+		}
+		if len(result.ReadBack) > 0 && inboxItemReadBack(m, set) {
+			go h.readInboxItemsBack(id, read.Login, result.ReadBack)
+		}
+		result.ReadBack = nil
+		writeJSON(w, 200, result)
+		return
+	}
 	writeJSON(w, 200, out)
+}
+
+func inboxItemReadBack(m *ExtManifest, set ExtSetting) bool {
+	return m != nil && set.Enabled && !set.NoWrites && m.has(extproto.CapInboxItemsRead) && m.readBack(set.Config)
+}
+
+func (h *extHost) readInboxItemsBack(id, login string, items []extproto.InboxItemRead) {
+	const batchSize = 4
+	for batch := range slices.Chunk(items, batchSize) {
+		if !inboxItemReadBack(h.manifest(id), h.setting(id)) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), extCallWait)
+		out, err := h.Call(ctx, id, extproto.MReadMark, extproto.InboxItemsRead{Login: login, Items: batch})
+		cancel()
+		if err != nil {
+			log.Printf("ext %s: mark inbox items read: %v", id, err)
+			return
+		}
+		var result struct {
+			extproto.ReadMarked
+			Stopped bool `json:"stopped"`
+		}
+		if err := json.Unmarshal(out, &result); err != nil {
+			log.Printf("ext %s: mark inbox items read: %v", id, err)
+			return
+		}
+		if len(result.Failed) > 0 {
+			log.Printf("ext %s: marked %d inbox items read, %d not: %v", id, len(result.Marked), len(result.Failed), result.Failed)
+		}
+		if result.Stopped {
+			return
+		}
+	}
 }
 
 // A lost reply can leave a comment posted even though the request failed.

@@ -110,6 +110,7 @@ COLLIE_HOME/ext/<id>/
 | `interest` | `channel.interest` | 接收「哪些会话在等结果」（微信续期提醒用） |
 | `working` | `channel.working` | Collie 接下一条请求时告诉扩展，扩展在原应用里标出「在处理」（飞书：表情回复） |
 | `header_status` | `connector.header_status` | 在会话页顶部标题栏右侧槽位显示结构化状态与明细弹层 |
+| `inbox_items_read` | `connector.inbox.items.read`、`connector.read.mark` | 事项按版本保存已读，可选回写原应用 |
 | `read` | `connector.read.state`、`connector.read.mark` | 原应用自己的未读数，以及把在 Collie 里读过的会话在原应用里标为已读 |
 | `inbox_recent` | `connector.inbox.recent`、`connector.inbox.media` | 收件箱详情按需读取最近消息和附件 |
 | `lark_inbox` | `connector.inbox.lark_action` | 飞书本人身份的表情回应、转发与话题操作 |
@@ -176,7 +177,7 @@ COLLIE_HOME/ext/<id>/
 | `channel.working` | `{chat, message_id}` | `{}`。Collie 把这条消息当成请求接下了（Router 或专属 agent 开始处理）；扩展在原应用里标出来，失败只记日志 |
 | `channel.settings` | `{trigger, ignored?}` | `{}`。有 `working` 能力的扩展会收到当前的触发词（启动时一次，改了再发）。你本人发的、以触发词开头的消息一定会被接下，扩展可以不等 Collie 就先标出来；同一条消息只标一次。先标时要和 Collie 一样严：只标本人的、10 分钟内的新消息，`ignored` 为 true（来源策略不接这个扩展的请求）时一条也不标 |
 | `connector.read.state` | `{chats:[chat_id…]}` | `{chats:{chat_id:{unread, at_me?, avatar?, name?, tags?}}}`：每个会话在原应用里的未读数，读不到的不写；`at_me` 是这个会话里有没有 @ 你或 @所有人的未读消息（以原应用记的为准，不写就是不知道），`avatar` 同 `chat_avatar`，用来补上早就有的会话的头像；`name` 是会话现在的名字，Collie 用它更正以前存下的名字（比如旧版扩展起的「私聊（还不知道对方是谁）」），不写就不改；`tags` 同 `chat_tags`，不写就不改。Collie 启动 5 秒后问一次，之后每 30 秒问一次，每次最多 200 个会话。原应用的数为准：你在原应用里读过的会话，在 Collie 里也变成已读；你在 Collie 里读过、原应用还不知道的那部分，Collie 自己记着（`read_base`），之后新来的消息照常算未读 |
-| `connector.read.mark` | `{chats:[chat_id…], max_unread?:{chat_id: 上限}}` | `{marked:[…], failed?:{chat_id: 原因}}`：在原应用里把这些会话标为已读，读到最新一条。单条已读的撤销窗口结束后，扩展应跳过原应用未读数超出 `max_unread` 的会话。只在你开了 `x-read-back` 开关时调用 |
+| `connector.read.mark` | `{chats:[chat_id…], max_unread?:{chat_id: 上限}}` | `{marked:[…], failed?:{chat_id: 原因}}`：在原应用里把这些会话标为已读，读到最新一条。单条已读的撤销窗口结束后，扩展应跳过原应用未读数超出 `max_unread` 的会话。只在你开了 `x-read-back` 开关时调用。事项扩展使用下文的事项参数 |
 | `connector.read.through` | `{chat, account, position}` | 开启 `x-read-back` 后，按已签名的消息位置推进原应用的已读进度。扩展核对当前登录账号与回执，成功返回 `{}`，失败返回错误 |
 | `channel.interest` | `{chats:[chat_id…]}` | `{}`。哪些会话有启用中的定时任务或待发结果；有 `interest` 能力的扩展据此决定要不要提醒续期。Collie 每 30 秒发一次 |
 
@@ -190,13 +191,15 @@ COLLIE_HOME/ext/<id>/
 
 此能力也允许 `channel.send` 携带 `reply_mode`。`quote`、`create_topic` 和 `comment` 用 `reply_to` 指定目标消息，`publish` 在话题群发布根帖。没指定模式时沿用原发送行为。
 
-带 `inbox_items` 能力的市场扩展在 hub 运行。安装后，`GET /api/inbox` 在 `channels` 里暴露启用状态和列表快照。扩展负责同步、保存事项及已处理状态，宿主负责渲染及用户操作。GitHub 渠道使用以下方法。
+带 `inbox_items` 能力的市场扩展在 hub 运行。安装后，`GET /api/inbox` 在 `channels` 里暴露启用状态和列表快照。扩展负责同步、保存事项及已读、已处理状态，宿主负责渲染及用户操作。扩展同时声明 `inbox_items_read` 时，渠道返回 `can_read: true` 并提供本地已读操作。渠道的 `read_back` 表示原站同步开关已打开且接入允许写入。
 
 | 方法 | 参数 | 应答 |
 | --- | --- | --- |
-| `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?` |
+| `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?, can_read_back?` |
 | `connector.inbox.items.sync` | `{}` | 最新列表快照。同步失败时带错误和上一次成功结果 |
 | `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
+| `connector.inbox.items.read` | `{login, items:[{id, version}]}` | `{read, stale?, read_back?:[{id, version, notice_at}]}`。保存通过账号和版本校验的已读状态，返回实际更新数、过期事项 ID 和可回写事项 |
+| `connector.read.mark`（事项） | `{login, items:[{id, version, notice_at}]}` | `{marked:[…], failed?:{id: 原因}, stopped?}`。Hub 按有效的 `x-read-back` 配置异步分批回写。扩展核对账号、本地已读版本和来源通知的新旧及未读状态 |
 | `connector.inbox.items.mark` | `{id, login, version?, done}` | 最新列表快照。只保存该版本的扩展本地状态 |
 | `connector.inbox.items.comment` | `{id, login, text}` | `{ok:true}`。只在用户确认时调用，结果不明时返回 `uncertain` |
 | `connector.inbox.github.import_issue` | `{repo, number}` | `{ok:true}`。GitHub 扩展声明 `github_issue_import` 时可用，从指定仓库读取并保存单条 Issue |
@@ -316,7 +319,7 @@ collie ext do <扩展> <动作> ... --raw             # 整个结果的 JSON（�
 
 布尔字段加 `"x-hide"` 是收件箱的显示规则，由 Collie 自己执行，开着时生效：`"muted"` 隐藏免打扰的会话，`"name:<文字>"` 隐藏名字里带这段文字的会话，`"tag:<标签>"` 隐藏扩展用 `chat_tags` 标了这个标签的会话。可以写一条，也可以写成数组，命中任一条就隐藏。
 
-布尔字段加 `"x-read-back": true` 是「在 Collie 里读过的同步为原应用已读」的开关（要有 `read` 能力），同样是 Collie 自己的，不传给程序，改了不重启。会改你在原应用里的状态，默认应当关。这类字段不传给程序判断，改了也不重启程序；隐藏只影响收件箱列表，触发照常。
+布尔字段加 `"x-read-back": true` 是「在 Collie 里读过的同步为原应用已读」的开关（要有 `read` 或 `inbox_items_read` 能力），同样是 Collie 自己的，不传给程序，改了不重启。会改你在原应用里的状态，默认应当关。这类字段不传给程序判断，改了也不重启程序；隐藏只影响收件箱列表，触发照常。
 
 不要把 Collie 已经统一管理的东西做成扩展配置，比如触发词、尾标、谁能唤起、交给谁。
 
