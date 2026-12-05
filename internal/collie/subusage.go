@@ -124,6 +124,8 @@ type subUsageCollector struct {
 
 	readKeychainMetaFn   func(ctx context.Context, service, account string) (keychainMeta, bool)
 	readKeychainSecretFn func(ctx context.Context, service, account string) ([]byte, bool)
+	claudeEnvFn          func(ctx context.Context) map[string]string // Claude Code's environment; nil: official usage only
+	claudeSessionFn      func() string                               // latest live Claude Code session ID
 
 	mu           sync.Mutex
 	cached       *subUsageMachineReport
@@ -132,6 +134,9 @@ type subUsageCollector struct {
 	proxyClients map[string]*http.Client     // normalized proxy spec → cached http.Client
 	agyKeychain  agyKeychainCacheEntry       // cached non-secret metadata for macOS Keychain Antigravity token
 	inFlight     chan struct{}
+	claudeEP     claudeEndpoint
+	claudeEPAt   time.Time
+	claudeMeGone string // base URL whose /me/usage answered 404
 }
 
 type keychainMeta struct {
@@ -178,6 +183,9 @@ func (s *Server) localSubUsageCollector() *subUsageCollector {
 	if s.subUsage == nil {
 		s.subUsage = newSubUsageCollector(s.home, s.sysmon)
 		s.subUsage.cacheDir = collieDir()
+		c := s.subUsage
+		c.claudeEnvFn = func(ctx context.Context) map[string]string { return readClaudeEnv(ctx, c.home) }
+		c.claudeSessionFn = s.latestClaudeSession
 	}
 	return s.subUsage
 }
