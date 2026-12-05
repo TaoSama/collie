@@ -417,8 +417,7 @@ internal class VivoSuperXNotifier(private val context: Context) {
             putBoolean(p + "sound", false)
             putBoolean(p + "disableInvertColor", true)
             putInt(p + "changedRecord", lifecycle.changedRecord)
-            // Notification | lockscreen | status bar | widget | AOD surfaces.
-            putInt(p + "displays", DISPLAYS_ALL)
+            putInt(p + "displays", VivoSuperX.DISPLAYS_ISLAND_SURFACES)
             putBundle(p + "baseInfos", baseInfos)
             putBundle(p + "infos", infos)
             putBundle(p + "shortInfos", shortInfos)
@@ -434,7 +433,6 @@ internal class VivoSuperXNotifier(private val context: Context) {
         const val CAPSULE_STATE_NORMAL = 1
         const val ISLAND_PRIORITY = 4
         const val ISLAND_TYPE = 2
-        const val DISPLAYS_ALL = 65809
     }
 }
 

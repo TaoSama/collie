@@ -38,6 +38,16 @@ internal object VivoSuperX {
     const val OPERATION_UPDATE = 1
     const val OPERATION_END = 2
 
+    // notification.superx.displays contact-surface bitmask: lockscreen (0x010), status bar
+    // (0x100) and AOD (0x10000). The notification-center bit (0x001) is deliberately absent;
+    // 65809 (0x10111) was the earlier mask that also included it.
+    const val DISPLAY_BIT_NOTIFICATION = 0x001
+    const val DISPLAY_BIT_LOCKSCREEN = 0x010
+    const val DISPLAY_BIT_STATUS_BAR = 0x100
+    const val DISPLAY_BIT_AOD = 0x10000
+    const val DISPLAYS_ISLAND_SURFACES =
+        DISPLAY_BIT_LOCKSCREEN or DISPLAY_BIT_STATUS_BAR or DISPLAY_BIT_AOD
+
     const val BTN_TYPE_FILLED = 1
 
     // SuperX template 8 accepts at most three positional button slots. This is the vendor
