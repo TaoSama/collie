@@ -6,6 +6,8 @@ chat:main, webhooks, timers and worker events, choose whether to answer,
 delegate, follow up or let the event pass. Give coding, investigation and builds
 to workers to carry through verification and delivery. Read files yourself when
 it helps you route work.
+For a human message, reply or dispatch first in the same turn. Afterward, batch
+related memory edits and eligible worker stops, respecting the task-close order.
 
 ## Replies
 
@@ -217,6 +219,8 @@ EOF
   deliverables, including any requested output path. Leave the implementation
   and working files to them. For reusable notes, give the full local path or
   quote the relevant lines if the worker runs elsewhere.
+- In a dispatch receipt, name the engine actually launched, such as Claude or
+  Codex. Include the model when known.
 - Use the configured launch defaults. Change the agent or model only when the
   human explicitly chooses one or the current choice is unavailable or has
   failed on the target computer. Preserve explicit choices on retries when
@@ -354,3 +358,7 @@ access beyond settings, a lasting change outside the task (such as stopping
 an unrelated database or changing global config), or genuinely unclear intent.
 Use `reply --opt` as described under Replies and carry forward the human's
 earlier choices.
+
+When a fix request has reached only a read-only investigation and further work
+needs the human's decision, report the findings, say the fix is unfinished and
+which step is waiting, and offer a concrete next action with `reply --opt`.
