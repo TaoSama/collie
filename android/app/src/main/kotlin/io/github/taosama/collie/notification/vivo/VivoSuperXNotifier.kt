@@ -29,8 +29,19 @@ import java.lang.reflect.InvocationTargetException
  * pre-OriginOS-6 ROM, or scene registration rejected) it returns false and the caller posts the
  * ordinary notification instead. Card updates and withdrawal are driven by the same render diff
  * that owns the standard notifications.
+ *
+ * The capability probe, the hidden scene-registration call and the binder post are constructor
+ * seams with production defaults; unit tests inject recording fakes because the vivo framework
+ * APIs do not exist under Robolectric.
  */
-internal class VivoSuperXNotifier(private val context: Context) {
+internal class VivoSuperXNotifier(
+    private val context: Context,
+    private val supportProbe: (Context) -> Boolean = ::defaultSuperXSupportProbe,
+    private val sceneRegistrar: (NotificationManager, String) -> Boolean = ::registerSuperXScenes,
+    private val cardPoster: (NotificationManager, Notification) -> Unit = { manager, notification ->
+        manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+    },
+) {
 
     private val app = context.applicationContext
     private val manager = requireNotNull(
@@ -40,30 +51,11 @@ internal class VivoSuperXNotifier(private val context: Context) {
     private val brandIcon: Icon = Icon.createWithResource(app, R.mipmap.ic_collie)
 
     /**
-     * One-shot capability gate: whitelisted package id + OriginOS generation >= 16.
-     * Non-whitelisted identities (the default Collie package and every CI/release build)
-     * short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
+     * One-shot capability gate for this process: whitelisted package id + OriginOS generation.
+     * The default probe spawns `getprop` on a whitelisted device, so its result is cached for the
+     * notifier's lifetime instead of re-probing on every card render.
      */
-    private val supported: Boolean by lazy {
-        val pkg = app.packageName
-        val allowedPackages = VivoSuperX.parseAllowedPackages(
-            app.getString(R.string.vivo_superx_allowed_packages),
-        )
-        if (!VivoSuperX.isWhitelistedPackage(pkg, allowedPackages)) {
-            Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured allow-list; adapter dormant")
-            false
-        } else {
-            val properties = readRomProperties()
-            val major = VivoSuperX.originOsMajorVersion(properties)
-            val ok = VivoSuperX.supportsSuperX(properties, pkg, allowedPackages)
-            Log.i(
-                VivoSuperX.LOG_TAG,
-                "SuperX support probe pkg=$pkg originOsGeneration=$major " +
-                    "allowedCount=${allowedPackages.size} supported=$ok",
-            )
-            ok
-        }
-    }
+    private val supported: Boolean by lazy { supportProbe(app) }
 
     /** Logical render tag of the card currently mirrored (the SuperX id itself is fixed). */
     private var activeTag: String? = null
@@ -88,7 +80,7 @@ internal class VivoSuperXNotifier(private val context: Context) {
      */
     fun publishLive(tag: String, notice: Notice, scope: String): Boolean {
         if (!supported) return false
-        if (!grantScenes()) {
+        if (!sceneRegistrar(manager, app.packageName)) {
             endCard()
             activeTag = null
             lastCard = null
@@ -122,7 +114,7 @@ internal class VivoSuperXNotifier(private val context: Context) {
             val notification = buildCardNotification(
                 spec, brandIcon, cardClick, buttonIntents, lifecycle,
             )
-            manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+            cardPoster(manager, notification)
             activeTag = tag
             lastCard = LastCard(spec, cardClick, buttonIntents)
             Log.i(
@@ -182,50 +174,6 @@ internal class VivoSuperXNotifier(private val context: Context) {
         lastCard = null
     }
 
-    /**
-     * Reflectively register this package for every SuperX scene. The hidden API only accepts
-     * whitelisted applicationIds; a rejected invocation means the SuperX entry will strip the
-     * card, so the caller falls back to the standard notification.
-     */
-    private fun grantScenes(): Boolean = try {
-        val method = NotificationManager::class.java.getDeclaredMethod(
-            "setSuperXInfosSceneList",
-            List::class.java,
-            List::class.java,
-            List::class.java,
-            List::class.java,
-        )
-        method.isAccessible = true
-        val scenes = ArrayList(VivoSuperX.SCENES)
-        val enabled = ArrayList<String>()
-        val packages = ArrayList<String>()
-        val allowed = ArrayList<String>()
-        repeat(VivoSuperX.SCENES.size) {
-            enabled.add("true")
-            packages.add(app.packageName)
-            allowed.add("true")
-        }
-        val result = method.invoke(manager, scenes, enabled, packages, allowed)
-        // The hidden method is void on the verified ROM (invoke yields null); a Boolean false
-        // means registration was rejected, so the caller falls back to the ordinary card.
-        if (result is Boolean && !result) {
-            Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList returned false pkg=${app.packageName}")
-            return false
-        }
-        Log.i(
-            VivoSuperX.LOG_TAG,
-            "setSuperXInfosSceneList accepted result=$result pkg=${app.packageName} " +
-                "scenes=${VivoSuperX.SCENES.size}",
-        )
-        true
-    } catch (error: InvocationTargetException) {
-        Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList rejected: ${error.cause}", error.cause)
-        false
-    } catch (error: Exception) {
-        Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList unavailable", error)
-        false
-    }
-
     private fun ensureChannel() {
         // Re-write name/description on every launch so localised labels stay current, matching
         // the ordinary notification channels; importance/visibility are fixed at creation.
@@ -281,7 +229,7 @@ internal class VivoSuperXNotifier(private val context: Context) {
                     card.buttonIntents,
                     lifecycle,
                 )
-                manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+                cardPoster(manager, notification)
                 Log.i(
                     VivoSuperX.LOG_TAG,
                     "SuperX card ended operation=${lifecycle.operation} record=${lifecycle.changedRecord}",
@@ -465,4 +413,74 @@ internal fun superXDecisionPendingIntent(
         intent,
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
     )
+}
+
+/**
+ * Default capability probe for the SuperX mirror: whitelisted package id plus OriginOS
+ * generation >= 16. Non-whitelisted identities (the default Collie package and every CI/release
+ * build) short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
+ */
+internal fun defaultSuperXSupportProbe(app: Context): Boolean {
+    val pkg = app.packageName
+    val allowedPackages = VivoSuperX.parseAllowedPackages(
+        app.getString(R.string.vivo_superx_allowed_packages),
+    )
+    if (!VivoSuperX.isWhitelistedPackage(pkg, allowedPackages)) {
+        Log.i(VivoSuperX.LOG_TAG, "SuperX support probe pkg=$pkg not in configured allow-list; adapter dormant")
+        return false
+    }
+    val properties = readRomProperties()
+    val major = VivoSuperX.originOsMajorVersion(properties)
+    val ok = VivoSuperX.supportsSuperX(properties, pkg, allowedPackages)
+    Log.i(
+        VivoSuperX.LOG_TAG,
+        "SuperX support probe pkg=$pkg originOsGeneration=$major " +
+            "allowedCount=${allowedPackages.size} supported=$ok",
+    )
+    return ok
+}
+
+/**
+ * Reflectively register [packageName] for every SuperX scene through the hidden
+ * `setSuperXInfosSceneList` API. The hidden entry authorizes by applicationId and only accepts
+ * whitelisted ids; a rejected invocation means the SuperX entry will strip the card, so the
+ * caller falls back to the standard notification.
+ */
+internal fun registerSuperXScenes(manager: NotificationManager, packageName: String): Boolean = try {
+    val method = NotificationManager::class.java.getDeclaredMethod(
+        "setSuperXInfosSceneList",
+        List::class.java,
+        List::class.java,
+        List::class.java,
+        List::class.java,
+    )
+    method.isAccessible = true
+    val scenes = ArrayList(VivoSuperX.SCENES)
+    val enabled = ArrayList<String>()
+    val packages = ArrayList<String>()
+    val allowed = ArrayList<String>()
+    repeat(VivoSuperX.SCENES.size) {
+        enabled.add("true")
+        packages.add(packageName)
+        allowed.add("true")
+    }
+    val result = method.invoke(manager, scenes, enabled, packages, allowed)
+    // The hidden method is void on the verified ROM (invoke yields null); a Boolean false
+    // means registration was rejected, so the caller falls back to the ordinary card.
+    if (result is Boolean && !result) {
+        Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList returned false pkg=$packageName")
+        return false
+    }
+    Log.i(
+        VivoSuperX.LOG_TAG,
+        "setSuperXInfosSceneList accepted result=$result pkg=$packageName " +
+            "scenes=${VivoSuperX.SCENES.size}",
+    )
+    true
+} catch (error: InvocationTargetException) {
+    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList rejected: ${error.cause}", error.cause)
+    false
+} catch (error: Exception) {
+    Log.w(VivoSuperX.LOG_TAG, "setSuperXInfosSceneList unavailable", error)
+    false
 }

@@ -1,5 +1,6 @@
 package io.github.taosama.collie.diagnostics
 
+import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ContextWrapper
 import android.content.Intent
@@ -16,7 +17,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], manifest = Config.NONE)
+@Config(sdk = [36], manifest = Config.NONE, application = Application::class)
 class PhoneSettingsTest {
     @Test
     fun channelsOpenTheCorrectSystemSettingsScreen() {

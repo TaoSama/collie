@@ -1,5 +1,6 @@
 package io.github.taosama.collie.notification.vivo
 
+import android.app.Application
 import android.app.PendingIntent
 import io.github.taosama.collie.notification.actionKey
 import io.github.taosama.collie.sync.DecisionAction
@@ -20,7 +21,7 @@ import org.robolectric.annotation.Config
  * itself is an AMS behaviour covered on-device; here we pin the flags that make refresh correct.
  */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [36], manifest = Config.NONE)
+@Config(sdk = [36], manifest = Config.NONE, application = Application::class)
 class VivoSuperXPendingIntentTest {
 
     private val scope = "a".repeat(64)

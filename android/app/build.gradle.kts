@@ -95,6 +95,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_21
         targetCompatibility = JavaVersion.VERSION_21
     }
+
+    // Robolectric resolves app string/mipmap resources (including build-generated resValues)
+    // from the merged variant resources; without this the test Resources only see framework ids.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
 }
 
 androidComponents {

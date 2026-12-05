@@ -1,0 +1,260 @@
+package io.github.taosama.collie.notification.vivo
+
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.graphics.drawable.Icon
+import android.os.Bundle
+import android.os.Parcelable
+import io.github.taosama.collie.R
+import io.github.taosama.collie.data.PendingDecision
+import io.github.taosama.collie.notification.Notice
+import io.github.taosama.collie.notification.NoticeKind
+import io.github.taosama.collie.ui.Routes
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.time.Instant
+
+/**
+ * Wires the SuperX lifecycle tokens to the actual notification extras the vendor service reads.
+ *
+ * The pure clock sequence is locked in [VivoSuperXProtocolTest]; this suite exercises
+ * [VivoSuperXNotifier] end to end against Robolectric's NotificationManager with the vendor-only
+ * environment seams replaced by fakes. A recording poster captures every post — including the
+ * operation=2 END card that [VivoSuperXNotifier.cancel] immediately removes together with the
+ * carrier — so the full 2 待确认 -> 1 待确认 -> END sequence is asserted on the extras themselves.
+ */
+@RunWith(RobolectricTestRunner::class)
+// A plain Application keeps CollieApplication's runtime/WorkManager bootstrap out of this
+// adapter-level test; app resources are still served from the merged variant resources.
+@Config(sdk = [36], manifest = Config.NONE, application = Application::class)
+class VivoSuperXNotifierLifecycleTest {
+
+    private val context get() = RuntimeEnvironment.getApplication()
+    private val scope = "a".repeat(64)
+    private val tag = "collie-live/$scope"
+
+    private fun recordingNotifier(posts: MutableList<Notification>): VivoSuperXNotifier =
+        VivoSuperXNotifier(
+            context,
+            supportProbe = { true },
+            sceneRegistrar = { _, _ -> true },
+            cardPoster = { manager, notification ->
+                posts += notification
+                manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+            },
+        )
+
+    @Test
+    fun countChangeDrivesCreateUpdateAndEndWithGrowingRecordsAndFreshCopy() {
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts)
+
+        // Two pending decisions at the render layer: the primary Notice carries count = needs.size.
+        assertTrue(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertEquals(1, posts.size)
+        assertCardExtras(
+            posts[0].extras,
+            operation = VivoSuperX.OPERATION_CREATE,
+            record = 1,
+            count = 2,
+            buttonLabels = listOf("同意", "稍后", "拒绝"),
+        )
+
+        // One decision settled in the app / on another device: the same stable tag re-renders as
+        // UPDATE with the refreshed count copy and a strictly growing changedRecord.
+        assertTrue(notifier.publishLive(tag, decisionNotice(count = 1), scope))
+        assertEquals(2, posts.size)
+        assertCardExtras(
+            posts[1].extras,
+            operation = VivoSuperX.OPERATION_UPDATE,
+            record = 2,
+            count = 1,
+            buttonLabels = listOf("同意", "稍后", "拒绝"),
+        )
+        assertTrue(notifier.isMirroring(tag))
+
+        // Withdrawing a different logical tag must not touch this card.
+        notifier.cancel("collie-live/${"b".repeat(64)}")
+        assertEquals(2, posts.size)
+        assertTrue(notifier.isMirroring(tag))
+
+        // All decisions handled: cancel emits exactly one END (same body, record advances) and
+        // then removes the carrier record from NotificationManager.
+        notifier.cancel(tag)
+        assertEquals(3, posts.size)
+        assertCardExtras(
+            posts[2].extras,
+            operation = VivoSuperX.OPERATION_END,
+            record = 3,
+            count = 1,
+            buttonLabels = listOf("同意", "稍后", "拒绝"),
+        )
+        assertFalse(notifier.isMirroring(tag))
+        assertEquals(
+            0,
+            manager.activeNotifications.count {
+                it.tag == VivoSuperX.TAG && it.id == VivoSuperX.NOTIFICATION_ID
+            },
+        )
+    }
+
+    @Test
+    fun closedCapabilityProbeReturnsFalseAndPostsNothing() {
+        val posts = mutableListOf<Notification>()
+        val notifier = VivoSuperXNotifier(
+            context,
+            supportProbe = { false },
+            sceneRegistrar = { _, _ -> error("scene registration must not run when the probe is closed") },
+            cardPoster = { _, notification -> posts += notification },
+        )
+
+        assertFalse(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertTrue(posts.isEmpty())
+    }
+
+    @Test
+    fun rejectedSceneRegistrationFallsBackAndALaterAcceptanceOpensWithCreate() {
+        var scenesAccepted = false
+        val posts = mutableListOf<Notification>()
+        val notifier = VivoSuperXNotifier(
+            context,
+            supportProbe = { true },
+            sceneRegistrar = { _, _ -> scenesAccepted },
+            cardPoster = { manager, notification ->
+                posts += notification
+                manager.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+            },
+        )
+
+        // A rejected hidden scene registration means the vendor entry would strip the card: the
+        // caller must fall back to the ordinary notification path.
+        assertFalse(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertTrue(posts.isEmpty())
+
+        // The failure reset the mirror state; once registration is accepted the first successful
+        // post on this instance is still CREATE with record 1 (the clock never advanced).
+        scenesAccepted = true
+        assertTrue(notifier.publishLive(tag, decisionNotice(count = 2), scope))
+        assertEquals(1, posts.size)
+        assertEquals(VivoSuperX.OPERATION_CREATE, posts[0].extras.getInt(P + "operation"))
+        assertEquals(1, posts[0].extras.getInt(P + "changedRecord"))
+    }
+
+    @Test
+    fun stockUnitTestIdentityKeepsTheDefaultProbeDormant() {
+        // Plain unit-test/CI builds inject an empty SuperX allow-list (the machine-local vivo
+        // profile is never active here), so the production default probe must stay closed and the
+        // adapter must remain on the ordinary notification path.
+        assertFalse(defaultSuperXSupportProbe(context))
+    }
+
+    @Test
+    fun decisionlessNoticeUsesTheFocusTemplateWithoutButtonRow() {
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts)
+        val running = Notice(
+            key = "running-1",
+            kind = NoticeKind.Running,
+            route = Routes.home(),
+            fetchedAt = Instant.parse("2026-12-05T10:00:00Z"),
+            updatedAt = null,
+            title = "正在同步",
+            summary = "Hub 同步进行中",
+            count = 1,
+        )
+
+        assertTrue(notifier.publishLive(tag, running, scope))
+        assertEquals(1, posts.size)
+        val extras = posts[0].extras
+        assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
+        assertEquals(VivoSuperX.OPERATION_CREATE, extras.getInt(P + "operation"))
+        assertEquals(1, extras.getInt(P + "changedRecord"))
+        assertEquals(VivoSuperX.DISPLAYS_ISLAND_SURFACES, extras.getInt(P + "displays"))
+
+        val infos = requireNotNull(extras.getBundle(P + "infos"))
+        assertNotNull(infos.getParcelable(P + "infos.dirIcon", Icon::class.java))
+        assertNull(infos.getStringArrayList(P + "infos.btnTextList"))
+    }
+
+    private fun assertCardExtras(
+        extras: Bundle,
+        operation: Int,
+        record: Int,
+        count: Int,
+        buttonLabels: List<String>,
+    ) {
+        assertEquals(operation, extras.getInt(P + "operation"))
+        assertEquals(record, extras.getInt(P + "changedRecord"))
+        assertEquals(VivoSuperX.TEMPLATE_BUTTONS, extras.getInt(P + "template"))
+        assertEquals(VivoSuperX.DISPLAYS_ISLAND_SURFACES, extras.getInt(P + "displays"))
+        assertTrue(extras.getBoolean(P + "showNotify"))
+        assertEquals(VivoSuperX.SCENE_NAVIGATION, extras.getString(P + "scene"))
+
+        // The capsule/core status is the localized count copy produced by the same policy as the
+        // ordinary notification: "%1$d待确认" in the shipped Chinese resources.
+        val expectedStatus = context.getString(R.string.notification_short_attention, count)
+        val capsule = requireNotNull(extras.getBundle(P + "capsule"))
+        assertEquals(expectedStatus, capsule.getString(P + "capsule.content"))
+        val shortInfos = requireNotNull(extras.getBundle(P + "shortInfos"))
+        assertEquals(expectedStatus, shortInfos.getString(P + "shortInfos.coreInfoShort"))
+
+        val infos = requireNotNull(extras.getBundle(P + "infos"))
+        assertEquals(buttonLabels, infos.getStringArrayList(P + "infos.btnTextList"))
+        assertEquals(
+            buttonLabels.size,
+            infos.getIntegerArrayList(P + "infos.btnColorList")?.size,
+        )
+        val clickResponses = infos.getParcelableArrayList(
+            P + "infos.btnClickRespList",
+            PendingIntent::class.java,
+        )
+        assertEquals(buttonLabels.size, clickResponses?.size)
+        assertTrue(clickResponses.orEmpty().all { it != null })
+        // Text-only buttons occupy null icon slots positionally.
+        val iconSlots = infos.getParcelableArrayList(P + "infos.btnIconList", Parcelable::class.java)
+        assertEquals(buttonLabels.size, iconSlots?.size)
+        assertTrue(iconSlots.orEmpty().all { it == null })
+
+        // The island landing payload carries the sending identity used by the vendor entry.
+        val island = requireNotNull(extras.getBundle(P + "island"))
+        assertEquals(
+            """{"type":"app","pkn":"${context.packageName}"}""",
+            island.getString(VivoSuperX.ISLAND_PREFIX + "landingInfo"),
+        )
+    }
+
+    private fun decisionNotice(count: Int): Notice {
+        val decision = PendingDecision(
+            id = "e101",
+            summary = "是否批准接入",
+            task = "SuperX 验收",
+            options = listOf("同意", "稍后", "拒绝"),
+        )
+        return Notice(
+            key = "decision-e101",
+            kind = NoticeKind.Decision,
+            route = Routes.decision("e101")!!,
+            fetchedAt = Instant.parse("2026-12-05T10:00:00Z"),
+            updatedAt = Instant.parse("2026-12-05T10:00:00Z"),
+            title = "批准接入？",
+            summary = "Collie Hub 请求岛通道",
+            pending = decision,
+            count = count,
+        )
+    }
+
+    private companion object {
+        const val P = VivoSuperX.PREFIX
+    }
+}
