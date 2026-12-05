@@ -186,7 +186,11 @@ func eventLogText(line []byte) string {
 	case row.Type == "queue-operation" && row.Operation == "enqueue":
 		content = row.Content
 	case row.Type == "user":
-		content = row.Message.Content
+		text := textOf(row.Message.Content)
+		if isClaudeCompactContinuation(text) {
+			return ""
+		}
+		return text
 	case row.Type == "attachment" && row.Attachment.Type == "queued_command":
 		content = row.Attachment.Prompt
 	case row.Type == "response_item" && row.Payload.Type == "message" && row.Payload.Role == "user":

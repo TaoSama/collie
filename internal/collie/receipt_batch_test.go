@@ -176,6 +176,26 @@ func TestReceiptBatchLogCursor(t *testing.T) {
 	}
 }
 
+func TestReceiptLogIgnoresUnmarkedClaudeCompaction(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	const log = `{"type":"user","message":{"content":"This session is being continued from a previous conversation that ran out of context.\n#t1 · quoted event"}}
+{"type":"user","message":{"content":[{"type":"text","text":"This session is being continued from a previous conversation that ran out of context.\n#t2 · quoted event"}]}}
+{"type":"user","message":{"content":"[collie]\n#t3 · real event"}}
+`
+	if err := os.WriteFile(path, []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"t1", "t2", "t3"} {
+		if _, found, ok := logHas(path, "\n"+receiptProbe(id), 0); !ok || found != (id == "t3") {
+			t.Errorf("single lookup %s = %t (log readable: %t)", id, found, ok)
+		}
+	}
+	got := logPromptEvents(path, []string{"t1", "t2", "t3"}, promptEventCursor{})
+	if !slices.Equal(got.Found, []string{"t3"}) || got.Cursor.Offset != int64(len(log)) {
+		t.Fatalf("batch lookup = %+v", got)
+	}
+}
+
 func TestPendingReceiptBatchesDistinctPayloadsOnOnePane(t *testing.T) {
 	f, sp, pane := simAgent(t)
 	withLog(t, sp, pane)

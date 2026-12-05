@@ -155,6 +155,19 @@ test("compaction stays in its own closed details row in ordinary and worker conv
   }
 });
 
+test("prepending history keeps the same ordinary transcript summary open", () => {
+  const summary = { kind: "compaction", text: "Current summary" };
+  const older = { kind: "compaction", text: "Earlier summary" };
+  for (const id of ["thread", "x-thread"]) {
+    const el = threadRenderer(id);
+    el.draw([user, summary, answer], el);
+    el.openDetails = [{ dataset: { i: "compact1" } }];
+    el.draw([{ ...user }, older, user, summary, answer], el);
+    assert.doesNotMatch(el._blocks[1], /data-i="compact1" open/);
+    assert.match(el._blocks[3], /data-i="compact3" open.*Current summary/s);
+  }
+});
+
 test("continuous tools honor the fold preference in live, historical and ordinary conversations", () => {
   const tools = Array.from({ length: 4 }, (_, i) => edit(`step-${i + 1}.js`, 1, 1));
   const history = threadRenderer("x-thread");

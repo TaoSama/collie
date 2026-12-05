@@ -50,7 +50,7 @@ collieApp.register(function* (shared) {
     if (msgs.length) el._fresh = false;
     const w = el.id === "thread" && (0, shared.workerAtPane)(shared.current);
     const worker = (w || el._historyWorker) && window.collieWorkerTurns;
-    const shift = worker && el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
+    const shift = el._renderedMsgs ? messageShift(el._renderedMsgs, msgs) : 0;
     const open = new Set((0, shared.$$)("details[data-i][open]", el).map((d) =>
       shift ? d.dataset.i.replace(/\d+$/, (i) => +i + shift) : d.dataset.i));
     const status = el._historyWorker ? "done" : el._workerStatus || (w && ((0, shared.find)(shared.current)?.status || w.status));
@@ -225,7 +225,7 @@ collieApp.register(function* (shared) {
     }
     const sig = blocks.join("");
     const anchor = worker && !was && !rest ? workerScrollAnchor(el, blockMessages) : null;
-    el._renderedMsgs = worker ? msgs : null;
+    el._renderedMsgs = msgs;
     el._blockMessages = worker ? blockMessages : null;
     if (sig === el._sig) return;
     el._sig = sig;
