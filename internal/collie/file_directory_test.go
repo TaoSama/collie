@@ -3,7 +3,6 @@ package collie
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/TaoSama/collie/web"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/TaoSama/collie/web"
 )
 
 func TestFileDirectoryPages(t *testing.T) {
@@ -98,4 +99,55 @@ func TestFileDirectoryPages(t *testing.T) {
 	if empty.Items == nil || len(empty.Items) != 0 {
 		t.Fatalf("empty directory items = %+v", empty.Items)
 	}
+}
+
+func TestFileDirectoryErrors(t *testing.T) {
+	home := t.TempDir()
+	s := &Server{home: home}
+	check := func(t *testing.T, name string, status int, code string) {
+		t.Helper()
+		q := url.Values{"path": {filepath.Join(home, name)}}
+		w := httptest.NewRecorder()
+		s.listFileDirectory(w, httptest.NewRequest(http.MethodGet, fileDirectoryPath+"?"+q.Encode(), nil))
+		var result struct{ Code string }
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if w.Code != status || result.Code != code {
+			t.Fatalf("got %d %q, want %d %q", w.Code, result.Code, status, code)
+		}
+	}
+	t.Run("regular file", func(t *testing.T) {
+		if err := os.WriteFile(filepath.Join(home, "file"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		check(t, "file", http.StatusBadRequest, "unreadable")
+	})
+	t.Run("permission denied", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root can read directories without permission bits")
+		}
+		dir := filepath.Join(home, "denied")
+		if err := os.Mkdir(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Error(err)
+			}
+		})
+		check(t, "denied", http.StatusForbidden, "denied")
+	})
+	t.Run("too many entries", func(t *testing.T) {
+		dir := filepath.Join(home, "large")
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for i := range directoryMaxItems + 1 {
+			if err := os.WriteFile(filepath.Join(dir, fmt.Sprint(i)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		check(t, "large", http.StatusRequestEntityTooLarge, "limit")
+	})
 }

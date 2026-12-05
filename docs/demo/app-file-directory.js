@@ -2,6 +2,7 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get openFileDirectory() { return openFileDirectory; },
+    get directoryContains() { return directoryContains; },
     get renderDirectoryPath() { return renderDirectoryPath; },
     get clearDirectoryView() { return clearDirectoryView; },
     get directoryHistoryIndex() { return directoryHistoryIndex; },
@@ -12,13 +13,6 @@ collieApp.register(function* (shared) {
   const ancestors = (0, shared.$)("#fv-ancestors"), directoryTitle = (0, shared.$)("#fv-name");
   const views = new Map();
   let active, request;
-  const icons = {
-    directory: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>',
-    file: '<path d="M13 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V10Z"/><path d="M13 3v7h7M8 15h8M8 18h5"/>',
-    next: '<path d="m9 6 6 6-6 6"/>',
-    offline: '<path d="m3 3 18 18M2 8a16 16 0 0 1 3-2m4-2a16 16 0 0 1 13 4M5 12a11 11 0 0 1 4-2m5 0a11 11 0 0 1 5 2M8 16a6 6 0 0 1 8 0m-4 4h.01"/>',
-  };
-  const svg = (name) => '<svg viewBox="0 0 24 24" aria-hidden="true">' + icons[name] + '</svg>';
   const statuses = {
     missing: ["找不到这个文件夹"],
     denied: ["没有权限打开这个文件夹", "请确认 Collie 在这台电脑上有读取权限。"],
@@ -46,7 +40,7 @@ collieApp.register(function* (shared) {
   const join = (path, name) => (path === "/" ? "" : path) + "/" + name;
   const nameOf = (path) => path.split("/").at(-1) || "/";
   const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
-  const contains = (parent, path) => parent === path || path.startsWith(join(parent, ""));
+  const directoryContains = (parent, path) => parent === path || path.startsWith(join(parent, ""));
 
   function clearDirectoryView(reset = false) {
     request?.abort();
@@ -72,7 +66,7 @@ collieApp.register(function* (shared) {
   }
   function renderDirectoryPath(path, machine, root, { directory = true, size } = {}) {
     path = stripSlash(path);
-    if (!contains(root, path)) root = directory ? path : parentOf(path);
+    if (!directoryContains(root, path)) root = directory ? path : parentOf(path);
     const parts = path === root ? [] : path.slice(join(root, "").length).split("/");
     const names = [root];
     for (const part of parts) names.push(join(names.at(-1), part));
@@ -112,7 +106,7 @@ collieApp.register(function* (shared) {
       } else crumbs.append(crumb(p, "fv-crumb"));
     }
     pathBar.classList.add("fv-directory-path");
-    pathBar.classList.toggle("fv-deep-path", deep);
+    pathBar.classList.toggle("fv-deep-path", deep || (!directory && names.length === 3));
     pathBar.title = location.textContent + " · " + path;
     pathBar.replaceChildren(location, crumbs);
     if (size !== undefined) pathBar.append(element("span", "fv-path-size", "· " + (0, shared.fmtSize)(size)));
@@ -122,7 +116,7 @@ collieApp.register(function* (shared) {
     const [heading, detail] = statuses[code];
     const box = element("div", "fv-directory-state");
     box.setAttribute("role", "status");
-    box.innerHTML = svg(code === "offline" ? "offline" : "directory");
+    box.innerHTML = (0, shared.ico)(code === "offline" ? "wifi-off" : "folder");
     box.append(element("h4", "", heading));
     if (detail) box.append(element("p", "", detail));
     if (retry) box.append(button("重试", "btn", retry));
@@ -130,7 +124,7 @@ collieApp.register(function* (shared) {
   }
   function loops(view, target, location = view.location) {
     return target && [...views.values()].some((ancestor) => ancestor !== view && ancestor.machine === view.machine &&
-      ancestor.real === target && ancestor.location !== location && contains(ancestor.location, location));
+      ancestor.real === target && ancestor.location !== location && directoryContains(ancestor.location, location));
   }
   function appendRows(list, view, items) {
     for (const item of items) {
@@ -144,13 +138,13 @@ collieApp.register(function* (shared) {
       row.dataset.directoryItem = item.name;
       row.disabled = disabled;
       const label = element("span", "fv-directory-label");
-      label.innerHTML = svg(directory ? "directory" : "file");
+      label.innerHTML = (0, shared.ico)(directory ? "folder" : "file-text");
       label.append(element("span", "", item.name));
       row.title = item.name;
       row.setAttribute("aria-label", item.name + (directory ? "，文件夹" : "，文件"));
       const size = element("span", "fv-directory-size", item.size === undefined ? "" : (0, shared.fmtSize)(item.size));
       const tail = element("span", "fv-directory-arrow");
-      if (directory && !disabled) tail.innerHTML = svg("next");
+      if (directory && !disabled) tail.innerHTML = (0, shared.ico)("chevron-right");
       if (disabled) {
         const reason = unavailable ? "链接目标不可用" : "不支持预览";
         label.append(element("small", "fv-directory-reason", reason));

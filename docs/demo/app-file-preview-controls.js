@@ -130,11 +130,13 @@ collieApp.register(function* (shared) {
   // The widest the panel may be.
   const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile; // as runIdx and runShut
+  const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot } = {}) {
     clearTimeout(paneTimer);
     (0, shared.clearDirectoryView)();
-    const previous = (0, shared.$)("#app").classList.contains("has-file") && history.state?.file;
+    if (!fromHistory && deliveryTask) fileSource = null;
+    const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
@@ -154,14 +156,14 @@ collieApp.register(function* (shared) {
   }
   function startReaderFile(path, options, fromHistory) {
     const { source } = options;
-    if (!fromHistory && !options.relative && source) {
-      if (fileEntry && (0, shared.$)("#app").classList.contains("has-file") && shared.navCur > fileEntry.start) {
+    if (!fromHistory && !options.relative) {
+      if (source && atFileStep() && (0, shared.$)("#app").classList.contains("has-file") && shared.navCur > fileEntry.start) {
         pendingFile = { path, options, source };
         stepFileHistory(fileEntry.start - shared.navCur - 1);
         return false;
       }
       fileSource = source;
-      (0, shared.clearDirectoryView)(true);
+      if (source) (0, shared.clearDirectoryView)(true);
     }
     return true;
   }
@@ -170,15 +172,16 @@ collieApp.register(function* (shared) {
     pane.classList.toggle("has-file-back", shared.navCur > fileEntry.start);
   }
   function setDirectoryLocation(path, machine, root) {
-    fileEntry = { ...fileEntry, machine, fallback: false, directory: true, directoryRoot: root || path };
-    history.replaceState({ ...history.state, file: fileEntry }, "");
+    const directoryRoot = root && (0, shared.directoryContains)(root, path) ? root : path;
+    fileEntry = { ...fileEntry, machine, fallback: false, directory: true, directoryRoot };
+    if (atFileStep()) history.replaceState({ ...history.state, file: fileEntry }, "");
     syncDirectoryControls();
     (0, shared.syncFileBar)("fv", {});
     (0, shared.$)("#fv-name").textContent = path.split("/").at(-1) || "/";
     (0, shared.renderDirectoryPath)(path, machine, fileEntry.directoryRoot);
   }
   function openDirectoryCrumb(path, machine) {
-    const index = (0, shared.directoryHistoryIndex)(path, machine, fileEntry.start);
+    const index = atFileStep() ? (0, shared.directoryHistoryIndex)(path, machine, fileEntry.start) : -1;
     if (index >= 0) {
       (0, shared.saveDirectoryView)();
       stepFileHistory(index - shared.navCur);
@@ -189,6 +192,7 @@ collieApp.register(function* (shared) {
     shared.fileSeq++;
     (0, shared.clearDirectoryView)();
     fileSource?.focus({ preventScroll: true });
+    fileSource = null;
     shared.fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
@@ -213,7 +217,7 @@ collieApp.register(function* (shared) {
   // The back button and system gesture step through linked files. Close and
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
-    if (history.state?.file && shared.navCur === fileIdx) {
+    if (atFileStep()) {
       stepFileHistory(back ? -1 : fileEntry.start - shared.navCur - 1);
       return;
     }
@@ -255,7 +259,7 @@ collieApp.register(function* (shared) {
   function openReaderLink(path, machine, target = {}, fallback = false) {
     (0, shared.saveDirectoryView)(document.activeElement);
     const { directoryRoot } = fileEntry;
-    history.replaceState({ ...history.state, file: {
+    if (atFileStep()) history.replaceState({ ...history.state, file: {
       ...fileEntry, machine: shared.fvCur?.machine ?? fileEntry.machine, fallback: !shared.fvCur && fileEntry.fallback, scrollTop: (0, shared.$)("#fv-body").scrollTop,
     } }, "");
     (0, shared.openFile)(path, false, { machine, fallback, origin: shared.feedbackOrigin, relative: true, directoryRoot, ...target });

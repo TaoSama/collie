@@ -205,3 +205,37 @@ test("delivery opened from the task list owns one mobile history step", () => {
     assert.equal(env.close, null);
   }
 });
+
+test("a reader left behind by another layer starts a new file step in that layer", () => {
+  const f = fixture({ narrow: false, nestedFiles: 2 });
+  const { env } = f;
+  env.$("#app").classList.add("has-run");
+  env.layerStep({ run: "e13" });
+  const runIdx = env.navCur;
+  env.roomFor = () => true;
+  env.directoryHistoryIndex = () => { throw new Error("must not consult the old reader history"); };
+  const opened = [];
+  env.openReaderLink = (...args) => opened.push(args);
+  env.openDirectoryCrumb("~/docs", "");
+  assert.equal(JSON.stringify(opened), JSON.stringify([["~/docs", "", { directory: true }]]));
+  assert.equal(env.startReaderFile("~/other", { source: {} }, false), true);
+  assert.equal(f.traversals(), 0);
+  env.showFilePane("~/other");
+  assert.equal(env.history.state.file.start, runIdx + 1);
+  assert.equal(env.history.state.run, "e13");
+});
+
+test("closing the reader restores a chat link only for that opening", () => {
+  const { env } = fixture();
+  let focused = 0;
+  const source = { focus() { focused++; } };
+  env.startReaderFile("~/from-chat", { source }, false);
+  env.closeFilePane();
+  assert.equal(focused, 1);
+  env.closeFilePane();
+  assert.equal(focused, 1);
+  env.startReaderFile("~/from-chat", { source }, false);
+  env.startReaderFile("~/from-task", {}, false);
+  env.closeFilePane();
+  assert.equal(focused, 1);
+});
