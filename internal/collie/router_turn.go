@@ -29,6 +29,16 @@ type routerTurn struct {
 	Alerted            bool      `json:"alerted,omitempty"`
 }
 
+const routerInterrupted = "interrupted"
+
+// Keep terminal delivery evidence intact while the Router is recovering its turn.
+func (sp *Super) triggerStatusLocked(t *Trigger) string {
+	if turn := sp.routerTurn; t.Status == "delivered" && turn != nil && turn.Failed && slices.Contains(turn.Triggers, t.ID) {
+		return routerInterrupted
+	}
+	return t.Status
+}
+
 func (sp *Super) routerStartedAtLocked() time.Time {
 	if sp.routerTurn != nil && !sp.routerTurn.Failed && sp.privateAskPane != sp.routerTurn.Pane {
 		return sp.routerTurn.StartedAt
