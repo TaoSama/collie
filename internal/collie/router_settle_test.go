@@ -31,7 +31,7 @@ func TestRouterCancelsScheduledRetryWhenLoginIsRequired(t *testing.T) {
 func TestRouterScreenErrorClaudeProviderMarkers(t *testing.T) {
 	const footer = "\n\n✻ Worked for 0s\n\n────\n❯\n────"
 	const failure = "API Error: Request rejected (429)"
-	for _, marker := range []string{"⏺", "∷"} {
+	for _, marker := range []string{"⏺", "●", "∷"} {
 		t.Run(marker, func(t *testing.T) {
 			line := marker + " " + failure
 			screen := "⏺ Read(notes.md)\n  ⎿  Read 12 lines\n" + line + footer
@@ -41,6 +41,9 @@ func TestRouterScreenErrorClaudeProviderMarkers(t *testing.T) {
 			for _, screen := range []string{
 				"⏺ Read(notes.md)\n  ⎿  Read 12 lines\n    " + line + footer,
 				line + "\n⏺ Finished the request." + footer,
+				"⏺ 排查结论：日志出现 " + line + footer,
+				"⏺ 排查结论：\n  " + failure + footer,
+				"⏺ 排查结论：\n  " + line + footer,
 			} {
 				if msg, _ := routerScreenError(screen, false); msg != "" {
 					t.Fatalf("unexpected stop: %q", msg)

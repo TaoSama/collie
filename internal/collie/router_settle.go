@@ -69,7 +69,7 @@ func routerScreenError(screen string, replied bool) (string, agentStop) {
 		case strings.HasPrefix(line, "⎿") && api && (!tool || topLevel):
 			msg = line
 			last = 0
-		case topLevel && api && (strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "∷")):
+		case topLevel && api && (strings.HasPrefix(line, "⏺") || strings.HasPrefix(line, "●") || strings.HasPrefix(line, "∷")):
 			// Claude renders the provider error and wraps its detail at the text column.
 			msg = body
 			for i+1 < len(lines) && strings.HasPrefix(lines[i+1], "  ") {
