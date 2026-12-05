@@ -6,6 +6,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.CompanionStatusCounts
@@ -39,6 +42,7 @@ private data class Publication(
     val notice: Notice,
     val live: Boolean,
     val promoted: Boolean = false,
+    val focusAllowed: Boolean? = null,
     val stale: Boolean = false,
     /** Compact four-counter capsule text for the island; part of equality so a count change re-renders. */
     val capsule: String = "",
@@ -85,6 +89,7 @@ class LiveNotifications internal constructor(
     private val nowProvider: () -> Instant = Instant::now,
     private val superxIsland: VivoSuperXNotifier = VivoSuperXNotifier(context.applicationContext),
     private val canPromoteProvider: (NotificationManager) -> Boolean = StandardLiveNotification::canPromote,
+    private val focusAllowedProvider: (Context) -> Boolean? = ::queryXiaomiFocusAllowed,
     private val scheduleFreshness: (String, Instant?, Instant) -> Unit = NotificationFreshnessWork(
         context.applicationContext,
     )::schedule,
@@ -114,19 +119,10 @@ class LiveNotifications internal constructor(
     /** Last bar signature posted while FGS is running; skips no-op `notify` calls on unchanged renders. */
     private var lastBarSignature: BarSignature? = null
 
-    /**
-     * Set on foreground resume so an unchanged standard live carrier is silently cancelled and
-     * re-posted once, letting ROM focus plugins (such as HyperOS Focus Notifications, which do not
-     * flip `canPostPromotedNotifications`) re-ingest the active task after settings toggles.
-     */
-    private var forceRepostLiveCarrier: Boolean = false
+    /** True once the active id=1 record has been observed with FLAG_PROMOTED_ONGOING. */
+    private var observedPromotedLive: Boolean = false
 
     val settings = preferences.settings
-
-    @Synchronized
-    fun onAppForegrounded() {
-        forceRepostLiveCarrier = true
-    }
 
     fun setLiveEnabled(enabled: Boolean) = preferences.setLiveEnabled(enabled)
 
@@ -178,15 +174,19 @@ class LiveNotifications internal constructor(
             now,
         ) { noticeDigest(it) in dismissed }
 
-        val active = activeTags()
+        val activeRecords = activeNoticeRecords()
+        val active = activeRecords.keys
         val liveTag = LIVE_PREFIX + scope
-        val repostLiveCarrier = forceRepostLiveCarrier.also { forceRepostLiveCarrier = false }
+        val activeLive = activeRecords[liveTag]
+        val currentlyPromoted = activeLive != null && (activeLive.flags and Notification.FLAG_PROMOTED_ONGOING) != 0
+        if (currentlyPromoted) observedPromotedLive = true
         val capsule = if (capsuleStale) {
             app.getString(R.string.notification_short_stale)
         } else {
             statusCapsuleText(app, counts)
         }
         val canPromote = canPromoteProvider(manager)
+        val focusAllowed = focusAllowedProvider(app)
         val desired = buildMap<String, Publication> {
             val primary = plan.primary ?: staleActivity.takeIf {
                 !plan.canWithdrawPrimary && (liveTag in active || superxIsland.isMirroring(liveTag))
@@ -198,6 +198,7 @@ class LiveNotifications internal constructor(
                         notice = primary,
                         live = true,
                         promoted = canPromote,
+                        focusAllowed = focusAllowed,
                         stale = primary.isStale(now),
                         capsule = capsule,
                     ),
@@ -213,6 +214,7 @@ class LiveNotifications internal constructor(
             manager.cancel(tag, NOTICE_ID)
             superxIsland.cancel(tag)
             lastPublished.remove(tag)
+            if (tag == liveTag) observedPromotedLive = false
         }
         for ((tag, publication) in desired) {
             val previous = lastPublished[tag]
@@ -221,8 +223,21 @@ class LiveNotifications internal constructor(
             } else {
                 tag in active || superxIsland.isMirroring(tag)
             }
-            val shouldForceRepost = repostLiveCarrier && publication.live && !superxIsland.isMirroring(tag)
-            if (!shouldForceRepost &&
+            val lostObservedPromotion = publication.live &&
+                !publication.stale &&
+                publication.promoted &&
+                publication.focusAllowed == true &&
+                tag in active &&
+                observedPromotedLive &&
+                !currentlyPromoted
+            val focusRecovered = publication.live &&
+                !publication.stale &&
+                publication.promoted &&
+                publication.focusAllowed == true &&
+                tag in active &&
+                !superxIsland.isMirroring(tag) &&
+                (previous?.focusAllowed == false || lostObservedPromotion)
+            if (!focusRecovered &&
                 previous != null &&
                 publication.matchesRecentlyPublished(previous) &&
                 activeMatch
@@ -241,12 +256,10 @@ class LiveNotifications internal constructor(
                 ) {
                     manager.cancel(tag, NOTICE_ID)
                     lastPublished[tag] = publication
+                    observedPromotedLive = false
                     continue
                 }
                 if (publication.stale) superxIsland.cancel(tag)
-                if (shouldForceRepost && tag in active) {
-                    manager.cancel(tag, NOTICE_ID)
-                }
                 val liveNotification = StandardLiveNotification.build(
                     app,
                     publication.notice,
@@ -254,7 +267,12 @@ class LiveNotifications internal constructor(
                     publication.capsule,
                     stale = publication.stale,
                     promoted = publication.promoted,
+                    silent = focusRecovered || (previous?.promoted == false && publication.promoted),
                 )
+                if (focusRecovered) {
+                    observedPromotedLive = false
+                    manager.cancel(tag, NOTICE_ID)
+                }
                 if (notify(tag, NOTICE_ID, liveNotification)) {
                     lastPublished[tag] = publication
                 }
@@ -292,6 +310,7 @@ class LiveNotifications internal constructor(
         manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
         lastPublished.clear()
         lastBarSignature = null
+        observedPromotedLive = false
         keepAliveStale = true
         clearFreshness()
         superxIsland.clear()
@@ -352,11 +371,18 @@ class LiveNotifications internal constructor(
         )
     }
 
-    private fun activeTags(): Set<String> = manager.activeNotifications.mapNotNull { posted ->
-        posted.tag?.takeIf { tag ->
-            posted.id == NOTICE_ID && (tag.startsWith(LIVE_PREFIX) || tag.startsWith(REMINDER_PREFIX))
+    private fun activeTags(): Set<String> = activeNoticeRecords().keys
+
+    private fun activeNoticeRecords(): Map<String, Notification> = buildMap {
+        manager.activeNotifications.forEach { posted ->
+            val tag = posted.tag
+            if (tag != null && posted.id == NOTICE_ID &&
+                (tag.startsWith(LIVE_PREFIX) || tag.startsWith(REMINDER_PREFIX))
+            ) {
+                put(tag, posted.notification)
+            }
         }
-    }.toSet()
+    }
 
     private fun hasPermission() =
         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
@@ -402,4 +428,26 @@ class LiveNotifications internal constructor(
         reminders.description = app.getString(R.string.notification_reminder_description)
         manager.createNotificationChannel(reminders)
     }
+}
+
+/**
+ * Queries HyperOS Focus Notification permission (`canShowFocus`) when the device exposes the
+ * Xiaomi focus protocol setting; returns null on non-Xiaomi devices or on provider failure.
+ */
+internal fun queryXiaomiFocusAllowed(context: Context): Boolean? = try {
+    val resolver = context.contentResolver
+    val protocol = Settings.System.getInt(resolver, "notification_focus_protocol", 0)
+    if (protocol <= 0) {
+        null
+    } else {
+        val args = Bundle().apply { putString("package", context.packageName) }
+        resolver.call(
+            Uri.parse("content://miui.statusbar.notification.public"),
+            "canShowFocus",
+            null,
+            args,
+        )?.getBoolean("canShowFocus", false)
+    }
+} catch (_: RuntimeException) {
+    null
 }

@@ -179,6 +179,42 @@ class KeepAliveNotificationViewsTest {
         )
     }
 
+    @Test
+    fun collapsedCardGivesEveryThreeCharLabelEnoughWidthInNarrowSlot() {
+        // HyperOS renders the app icon and expand chevron outside customContentView inside the
+        // collapsed shade slot, leaving ~240dp for the card. Each 3-character CJK label at 10sp
+        // needs at least 3em (~30dp) plus horizontal margin to avoid clipping the final glyph.
+        listOf(
+            CompanionStatusCounts(1, 0, 4, 2, 7, 7),
+            CompanionStatusCounts(120, 0, 99, 12, 7, 7),
+        ).forEach { counts ->
+            val notification = KeepAliveNotificationViews.build(context, counts)
+            val root = requireNotNull(notification.contentView).apply(context, FrameLayout(context)) as LinearLayout
+            val narrowWidthPx = dpToPx(240f)
+            val maxHeightPx = dpToPx(60f)
+            root.measure(
+                View.MeasureSpec.makeMeasureSpec(narrowWidthPx, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(maxHeightPx, View.MeasureSpec.AT_MOST),
+            )
+            root.layout(0, 0, root.measuredWidth, root.measuredHeight)
+            assertTrue("collapsed height ${root.height}px exceeds 60dp ($maxHeightPx px)", root.height <= maxHeightPx)
+            listOf(
+                R.id.ka_pending_label,
+                R.id.ka_reply_label,
+                R.id.ka_running_label,
+                R.id.ka_done_label,
+            ).forEach { labelId ->
+                val label = root.findViewById<TextView>(labelId)
+                val column = label.parent as View
+                val requiredCjkWidthPx = kotlin.math.ceil(label.text.length * label.textSize.toDouble()).toInt()
+                assertTrue(
+                    "column for $labelId width=${column.width}px < required 3-CJK width=${requiredCjkWidthPx}px",
+                    column.width >= requiredCjkWidthPx,
+                )
+            }
+        }
+    }
+
     private fun assertCardGeometry(
         views: android.widget.RemoteViews,
         maxHeightDp: Float,

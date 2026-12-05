@@ -103,4 +103,47 @@ class SyncKeepAliveServiceTest {
         assertTrue(shadow.isStoppedBySelf)
         assertFalse(binding.isForeground)
     }
+
+    @Test
+    fun stickyRecreationStopsItselfWhenRestoreTimesOut() {
+        val binding = FakeBinding(::barNotification)
+        val controller = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = controller.get()
+        service.bindingOverride = binding
+        service.restoreTimeoutMillis = 50L
+        controller.create()
+        val shadow = Shadows.shadowOf(service)
+
+        val mode = service.onStartCommand(null, 0, 1)
+        assertEquals(android.app.Service.START_STICKY, mode)
+        assertTrue(binding.isForeground)
+
+        // Advance Robolectric main looper past the bounded wait without completing restore.
+        val deadline = System.currentTimeMillis() + 500L
+        while (!shadow.isStoppedBySelf && System.currentTimeMillis() < deadline) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
+            Thread.sleep(20)
+        }
+        assertTrue("service must exit when restore hangs past timeout", shadow.isStoppedBySelf)
+        assertFalse(binding.isForeground)
+    }
+
+    @Test
+    fun destroyingServiceWhileWaitingForRestoreCancelsWaitAndClearsForeground() {
+        val binding = FakeBinding(::barNotification)
+        val controller = Robolectric.buildService(SyncKeepAliveService::class.java)
+        val service = controller.get()
+        service.bindingOverride = binding
+        controller.create()
+
+        service.onStartCommand(null, 0, 1)
+        assertTrue(binding.isForeground)
+
+        controller.destroy()
+        assertFalse(binding.isForeground)
+
+        val eventsAtDestroy = binding.foregroundEvents.size
+        binding.completeRestore(shouldKeepRunning = false)
+        assertEquals(eventsAtDestroy, binding.foregroundEvents.size)
+    }
 }

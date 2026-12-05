@@ -164,12 +164,13 @@ class LiveNotificationsTest {
     }
 
     @Test
-    fun foregroundResumeRepostsUnchangedStandardLiveCarrierForFocusToggleRecovery() {
+    fun unchangedEligibilityDoesNotCancelOrRepostOnRepeatedRenders() {
         val notifications = LiveNotifications(
             context = app,
             nowProvider = { start },
             superxIsland = inactiveSuperX(),
             canPromoteProvider = { true },
+            focusAllowedProvider = { true },
             scheduleFreshness = { _, _, _ -> },
             clearFreshness = {},
         )
@@ -186,19 +187,65 @@ class LiveNotificationsTest {
 
         notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
         val firstPosted = requireNotNull(activeLive())
+        firstPosted.flags = firstPosted.flags or Notification.FLAG_PROMOTED_ONGOING
 
-        // Without foreground resume, an identical render is a no-op (same Notification instance).
+        // Repeated foreground resumes with unchanged task and unchanged promotion/focus eligibility
+        // must not cancel or re-post id=1 (no island flicker, no repeated alert).
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
         notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
         assertTrue(activeLive() === firstPosted)
+    }
 
-        // Returning to foreground (e.g. after toggling HyperOS Focus Notifications off and on in
-        // system settings, where canPostPromotedNotifications never changes) cancels and re-posts
-        // id=1 so FocusPlugin re-ingests the live capsule.
-        notifications.onAppForegrounded()
+    @Test
+    fun xiaomiFocusRecoveryCancelsAndSilentlyRepostsOnlyWhenEligibilityRecovers() {
+        var focusAllowed: Boolean? = true
+        val notifications = LiveNotifications(
+            context = app,
+            nowProvider = { start },
+            superxIsland = inactiveSuperX(),
+            canPromoteProvider = { true },
+            focusAllowedProvider = { focusAllowed },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        val snapshot = Dashboard(
+            tasks = listOf(
+                TaskItem("tasks/a.md", title = "背景任务", summary = "执行检查", status = "work", updatedAt = start),
+            ),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
         notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
-        val reposted = requireNotNull(activeLive())
-        assertTrue("foreground resume must publish a fresh Notification instance", reposted !== firstPosted)
-        assertTrue(reposted.extras.getBoolean("android.requestPromotedOngoing", false))
+        val initial = requireNotNull(activeLive())
+
+        // Case 1: Focus Notifications toggled OFF then ON.
+        focusAllowed = false
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        focusAllowed = true
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val afterToggle = requireNotNull(activeLive())
+        assertTrue(afterToggle !== initial)
+        assertTrue(afterToggle.extras.getBoolean("android.requestPromotedOngoing", false))
+        assertEquals(Notification.GROUP_ALERT_SUMMARY, afterToggle.groupAlertBehavior)
+        assertEquals(0, afterToggle.flags and Notification.FLAG_GROUP_SUMMARY)
+
+        // Case 2: ROM stripped FLAG_PROMOTED_ONGOING while user toggled Focus entirely in Settings.
+        afterToggle.flags = afterToggle.flags or Notification.FLAG_PROMOTED_ONGOING
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue("unchanged promoted record stays untouched", activeLive() === afterToggle)
+
+        afterToggle.flags = afterToggle.flags and Notification.FLAG_PROMOTED_ONGOING.inv()
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        val afterStrip = requireNotNull(activeLive())
+        assertTrue("lost observed promotion triggers one silent recovery repost", afterStrip !== afterToggle)
+
+        // Next render without regaining the flag does not loop.
+        notifications.render(snapshot, scope, keepAliveRunning = false, offline = false)
+        assertTrue(activeLive() === afterStrip)
     }
 
     @Test

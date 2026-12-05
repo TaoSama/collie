@@ -4,14 +4,17 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.runningFold
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.IOException
@@ -27,6 +30,38 @@ internal data class ActiveNetwork(
     val blocked: Boolean = false,
 )
 
+internal sealed interface NetworkEvent {
+    data object InitialOffline : NetworkEvent
+    data class Available(val network: Network) : NetworkEvent
+    data class CapabilitiesChanged(val network: Network, val validated: Boolean) : NetworkEvent
+    data class BlockedChanged(val network: Network, val blocked: Boolean) : NetworkEvent
+    data class Lost(val network: Network) : NetworkEvent
+}
+
+/**
+ * Sequential reducer for default-network callbacks. Callback parameters are the sole source of
+ * truth (no synchronous ConnectivityManager queries), and stale events for superseded networks
+ * are ignored.
+ */
+internal fun reduceNetworkState(current: ActiveNetwork?, event: NetworkEvent): ActiveNetwork? = when (event) {
+    NetworkEvent.InitialOffline -> current
+    is NetworkEvent.Available -> {
+        if (current?.network == event.network) current
+        else ActiveNetwork(event.network, validated = false, blocked = false)
+    }
+    is NetworkEvent.CapabilitiesChanged -> {
+        if (current?.network != event.network) current
+        else current.copy(validated = event.validated)
+    }
+    is NetworkEvent.BlockedChanged -> {
+        if (current?.network != event.network) current
+        else current.copy(blocked = event.blocked)
+    }
+    is NetworkEvent.Lost -> {
+        if (current?.network == event.network) null else current
+    }
+}
+
 internal suspend fun CompanionRuntime.observeForeground(
     context: Context,
     visible: Flow<Boolean>,
@@ -36,11 +71,11 @@ internal suspend fun CompanionRuntime.observeForeground(
         session?.let { ForegroundConnection(it, foreground, network) }
     }.distinctUntilChanged().collectLatest { connection ->
         if (connection == null || !connection.visible) return@collectLatest
+        api.rotateSyncTransport()
+        cancelReadSync()
         if (connection.network == null || connection.network.blocked) {
-            api.evictIdleConnections()
             markOffline(connection.session)
         } else {
-            api.evictIdleConnections()
             stayConnected(connection.session)
         }
     }
@@ -52,48 +87,33 @@ private data class ForegroundConnection(
     val network: ActiveNetwork?,
 )
 
-private fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFlow {
+internal fun defaultNetwork(context: Context): Flow<ActiveNetwork?> = callbackFlow {
     val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
-    var current: ActiveNetwork? = null
-
-    fun snapshot(network: Network?, blocked: Boolean = false): ActiveNetwork? {
-        if (network == null) return null
-        val caps = manager.getNetworkCapabilities(network)
-        val validated = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-        return ActiveNetwork(network, validated, blocked)
-    }
-
-    fun emit(next: ActiveNetwork?) {
-        current = next
-        trySend(next)
-    }
-
     val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
-            emit(snapshot(network))
+            trySend(NetworkEvent.Available(network))
         }
 
         override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
             val validated = networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-            val blocked = current?.takeIf { it.network == network }?.blocked ?: false
-            emit(ActiveNetwork(network, validated, blocked))
+            trySend(NetworkEvent.CapabilitiesChanged(network, validated))
         }
 
         override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
-            val validated = current?.takeIf { it.network == network }?.validated
-                ?: (manager.getNetworkCapabilities(network)
-                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
-            emit(ActiveNetwork(network, validated, blocked))
+            trySend(NetworkEvent.BlockedChanged(network, blocked))
         }
 
         override fun onLost(network: Network) {
-            emit(snapshot(manager.activeNetwork?.takeUnless { it == network }))
+            trySend(NetworkEvent.Lost(network))
         }
     }
     manager.registerDefaultNetworkCallback(callback)
-    emit(snapshot(manager.activeNetwork))
+    trySend(NetworkEvent.InitialOffline)
     awaitClose { manager.unregisterNetworkCallback(callback) }
 }
+    .buffer(Channel.UNLIMITED)
+    .runningFold(null as ActiveNetwork?, ::reduceNetworkState)
+    .distinctUntilChanged()
 
 private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
     val backoff = ReconnectBackoff()
