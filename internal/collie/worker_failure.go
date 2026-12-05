@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"regexp"
 	"strings"
@@ -181,9 +182,9 @@ func (sp *Super) findAbandonedLaunchPanes(ctx context.Context, settled map[strin
 	return unconfirmed
 }
 
-// A quiet failure keeps the workspace ID until its computer can close it.
+// An unpublished launch keeps its workspace ID until its root pane is closed.
 func (w *Worker) launchCleanupPending() bool {
-	return w.Ended && w.Status == "failed" && w.PaneID == "" && w.WorkspaceID != ""
+	return !w.launching && w.Ended && (w.Stopped || w.Status == "failed") && w.PaneID == "" && w.WorkspaceID != ""
 }
 
 func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bool) {
@@ -199,11 +200,24 @@ func (sp *Super) finishLaunchCleanup(ctx context.Context, answered map[string]bo
 	ctx, cancel := context.WithTimeout(ctx, tickListWait)
 	defer cancel()
 	for _, w := range pending {
-		if sp.closeWorkspace(ctx, w.WorkspaceID) {
-			sp.mu.Lock()
+		sp.mu.Lock()
+		if sp.st.Workers[w.Name] != w || !w.launchCleanupPending() || w.stopping {
+			sp.mu.Unlock()
+			continue
+		}
+		w.stopping = true
+		snapshot := *w
+		sp.mu.Unlock()
+
+		err := sp.s.herdr.closeUnpublishedWorkerPane(ctx, snapshot)
+		sp.mu.Lock()
+		w.stopping = false
+		if err != nil {
+			log.Printf("clean up worker launch %s: %v", w.Name, err)
+		} else {
 			w.WorkspaceID = ""
 			sp.changed()
-			sp.mu.Unlock()
 		}
+		sp.mu.Unlock()
 	}
 }

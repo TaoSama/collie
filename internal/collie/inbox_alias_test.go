@@ -276,6 +276,16 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	}
 	nodeAPI := http.NewServeMux()
 	nodeAPI.HandleFunc("GET /api/dirs", (&Server{home: dir}).listDirs)
+	nodeAPI.HandleFunc("POST /api/codex/interrupt", func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Thread string }
+		if !decode(w, r, &body) {
+			return
+		}
+		if body.Thread != session {
+			t.Errorf("interrupted %q, want %q", body.Thread, session)
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	node.beforeClose = func() {
 		close(closing)
 		<-confirmStop

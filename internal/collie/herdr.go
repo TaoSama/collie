@@ -187,7 +187,6 @@ type Agent struct {
 	Cwd           *string `json:"cwd"`
 	Ready         bool    `json:"interactive_ready"`
 	LaunchPending bool    `json:"launch_pending"`
-	Focused       bool    `json:"focused"`
 	StateSeq      uint64  `json:"state_change_seq"`
 	CompletionSeq uint64  `json:"completion_seq"`
 	TerminalTitle string  `json:"terminal_title_stripped"`

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -19,11 +20,29 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 		{"offline", "claude", http.StatusConflict},
 		{"close rejected", "claude", http.StatusConflict},
 		{"probe timed out", "codex", http.StatusConflict},
+		{"daemon interrupt rejected", "codex", http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, newFakeHerdr(t))
 			node := &Machine{ID: "test-node", Online: tc.name != "offline", conn: &herdrConn{dial: remote.dial}}
+			interruptThreads := make(chan string, 2)
+			var rejectInterrupt atomic.Bool
+			rejectInterrupt.Store(tc.name == "daemon interrupt rejected")
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct{ Thread string }
+				if !decode(w, r, &body) {
+					return
+				}
+				if rejectInterrupt.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				interruptThreads <- body.Thread
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer api.Close()
+			node.client = &http.Client{Transport: rewriteHost{strings.TrimPrefix(api.URL, "http://")}}
 			sp.s.herdr.attach(node)
 			if tc.name == "close rejected" {
 				remote.closeError = &HerdrError{Code: "close_failed", Message: "fixture close rejected"}
@@ -32,10 +51,16 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 				remote.agentGetError = &HerdrError{Code: "timeout", Message: "fixture probe timed out"}
 			}
 			localPane := remote.add("test-workspace", "fixture", "w1", tc.kind, sp.s.home)
+			fixtureSession := "fixture-session"
 			remote.panes[localPane].screen = workerIdleScreen(tc.kind)
+			if tc.kind == "codex" {
+				fixtureSession = "12345678-1234-1234-1234-123456789abc"
+				remote.panes[localPane].sessionPath = true
+				remote.panes[localPane].log = "/test/rollout-2026-12-05-" + fixtureSession + ".jsonl"
+			}
 			pane, workspace := join(localPane, node.ID), join("test-workspace", node.ID)
 			worker := &Worker{Name: "w1", Kind: tc.kind, Thread: mainThread, Machine: node.ID, Status: "idle",
-				Session: "fixture-session", PaneID: pane, WorkspaceID: workspace}
+				Session: fixtureSession, PaneID: pane, WorkspaceID: workspace}
 			sp.st.Workers[worker.Name] = worker
 			th := sp.threadLocked(mainThread)
 			th.Subscribers = []string{worker.Name}
@@ -71,6 +96,7 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			sp.s.herdr.mu.Lock()
 			node.Online = true
 			sp.s.herdr.mu.Unlock()
+			rejectInterrupt.Store(false)
 			if got := stop(); got.Code != http.StatusOK {
 				t.Fatalf("retry status = %d: %s", got.Code, got.Body)
 			}
@@ -80,6 +106,16 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			if alive || !worker.Stopped || !worker.Ended || worker.WorkspaceID != "" || worker.PaneID != "" ||
 				slices.Contains(th.Subscribers, worker.Name) || strings.Count(chatEvents(sp), "w1 已停止") != 1 {
 				t.Fatalf("confirmed retry did not finish the stop: %+v", worker)
+			}
+			if tc.kind == "codex" {
+				select {
+				case thread := <-interruptThreads:
+					if thread != fixtureSession {
+						t.Fatalf("daemon interrupt got %q, want normalized session %q", thread, fixtureSession)
+					}
+				default:
+					t.Fatal("stop did not interrupt the Codex daemon")
+				}
 			}
 		})
 	}
@@ -158,7 +194,7 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	if w.resumeSending {
 		t.Fatal("stop left the automatic retry marked as sending")
 	}
-	if f.count("pane.send_keys") != 0 || f.count("pane.close") != 1 {
+	if f.count("pane.send_keys") != 1 || f.count("pane.close") != 1 {
 		t.Fatal("repeated stop interrupted or closed the pane again")
 	}
 	st, err := loadState(sp.db)
@@ -275,6 +311,9 @@ func TestStoppedWorkerDuringLaunchCanReuseName(t *testing.T) {
 			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
 				t.Fatal(err)
 			}
+			if _, resumeErr := sp.resumeFrom(w.Name); resumeErr == nil {
+				t.Fatal("resume was allowed before the stopped launch closed its pane")
+			}
 			releaseCreate()
 			select {
 			case err := <-started:
@@ -312,6 +351,7 @@ func TestStoppedWorkerCancelsInflightDeliveryOnRetry(t *testing.T) {
 	sp := newRouterTestSuper(t, f)
 	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle", WorkspaceID: "w-old"}
 	pane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+	f.panes[pane].screen = workerIdleScreen(w.Kind)
 	w.PaneID = pane
 	sp.st.Workers[w.Name] = w
 	sp.mu.Lock()
@@ -325,6 +365,9 @@ func TestStoppedWorkerCancelsInflightDeliveryOnRetry(t *testing.T) {
 	}
 	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
 		t.Fatal(err)
+	}
+	if f.count("pane.close") != 1 {
+		t.Fatal("stop did not reclaim the pane")
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

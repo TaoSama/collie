@@ -97,13 +97,11 @@ func plainClaudeEffort(screen string) string {
 
 // Herdr draws the cursor as one reversed cell. A plain character at the
 // cursor can start a suggestion only when followed by dim or gray text.
-func agentInputSuggestion(raw string) bool {
-	prompt := strings.IndexAny(raw, "❯›>")
-	if prompt < 0 {
+func claudeEffortSuggestion(raw string) bool {
+	_, input, ok := strings.Cut(raw, "❯")
+	if !ok {
 		return false
 	}
-	_, width := utf8.DecodeRuneInString(raw[prompt:])
-	input := raw[prompt+width:]
 	cells := parseScreenLine(input)
 	var cursor, needsSuggestion bool
 	for i, cell := range cells {
@@ -151,7 +149,7 @@ func claudeEffortPrompt(screen string) (above string, empty, ok bool) {
 		return "", false, false
 	}
 	input := strings.TrimSpace(strings.Join(lines[top+1:bottom], "\n"))
-	empty = input == "❯" || agentInputSuggestion(strings.Join(raw[top+1:bottom], "\n"))
+	empty = input == "❯" || claudeEffortSuggestion(strings.Join(raw[top+1:bottom], "\n"))
 	return strings.TrimSpace(strings.Join(lines[:top], "\n")), empty, strings.HasPrefix(input, "❯")
 }
 

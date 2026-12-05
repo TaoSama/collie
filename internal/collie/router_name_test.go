@@ -25,6 +25,7 @@ type fakeHerdr struct {
 	agentGetError *HerdrError
 	promptError   *HerdrError
 	createError   *HerdrError
+	startError    *HerdrError
 	closeError    *HerdrError
 	beforeClose   func()
 	calls         []string
@@ -62,6 +63,7 @@ type fakePane struct {
 	// log is the agent's Claude session log, which gets what it takes;
 	// staleBox keeps drawing a taken message in the input box.
 	log               string
+	sessionPath       bool
 	staleBox          bool
 	boxOnContinuation bool
 	drawn             string
@@ -167,7 +169,11 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 			v["terminal_title_stripped"] = p.title
 		}
 		if p.log != "" {
-			v["agent_session"] = map[string]any{"kind": "id", "value": strings.TrimSuffix(filepath.Base(p.log), ".jsonl")}
+			if p.sessionPath {
+				v["agent_session"] = map[string]any{"kind": "path", "value": p.log}
+			} else {
+				v["agent_session"] = map[string]any{"kind": "id", "value": strings.TrimSuffix(filepath.Base(p.log), ".jsonl")}
+			}
 		}
 		return v
 	}
@@ -322,6 +328,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{}, nil
 	case "agent.start":
+		if f.startError != nil {
+			return nil, f.startError
+		}
 		// Like the alias path: the agent is up before herdr refuses the name.
 		p := f.panes[str("pane_id")]
 		p.kind = str("kind")

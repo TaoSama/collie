@@ -299,19 +299,18 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		sp.mu.Unlock()
 		return errUnknownWorker
 	}
-	if wk.stopping {
+	if wk.stopping || (wk.Stopped && (wk.launching || wk.launchCleanupPending())) {
 		sp.mu.Unlock()
 		return errWorkerStopping
 	}
 	if !wk.Stopped {
-		var keptPane string
 		for wk.PaneID != "" || wk.WorkspaceID != "" {
 			// Keep the worker and its pane address intact while the node
 			// checks and, when possible, closes the pane.
 			wk.stopping = true
 			old := *wk
 			sp.mu.Unlock()
-			session, kept, err := s.reclaimWorkerPane(ctx, old)
+			session, err := s.stopWorkerSession(ctx, old)
 			sp.mu.Lock()
 			if err != nil {
 				wk.stopping = false
@@ -323,7 +322,6 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 			}
 			// A concurrent launch can publish its pane while cleanup is in flight.
 			if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {
-				keptPane = kept
 				break
 			}
 		}
@@ -343,11 +341,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 				t.cancelWorkerDelivery(name)
 			}
 		}
-		message := name + " 已停止"
-		if keptPane != "" {
-			message += "，面板已保留"
-		}
-		sp.addEntryLocked("event", wk.Thread, message, name, "info")
+		sp.addEntryLocked("event", wk.Thread, name+" 已停止", name, "info")
 	}
 	err := sp.flushLocked()
 	sp.mu.Unlock()

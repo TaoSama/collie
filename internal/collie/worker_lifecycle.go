@@ -71,7 +71,7 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 		snapshot := *w
 		sp.mu.Unlock()
 
-		session, keptPane, err := sp.s.reclaimWorkerPane(ctx, snapshot)
+		session, err := sp.s.stopWorkerSession(ctx, snapshot)
 		sp.mu.Lock()
 		w.stopping = false
 		if err != nil {
@@ -82,9 +82,6 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 			}
 			w.WorkspaceID, w.PaneID = "", ""
 			w.Ended, w.Status, w.BotAgentRetiring = true, "gone", false
-			if keptPane != "" {
-				sp.addEntryLocked("event", w.Thread, w.Name+" 已退役，面板已保留", w.Name, "info")
-			}
 			sp.changed()
 		}
 		sp.mu.Unlock()

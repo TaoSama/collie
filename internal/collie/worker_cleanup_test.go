@@ -2,7 +2,9 @@ package collie
 
 import (
 	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 func TestStopWorkerKeepsUserPanes(t *testing.T) {
@@ -12,7 +14,7 @@ func TestStopWorkerKeepsUserPanes(t *testing.T) {
 		keepJob bool
 	}{
 		{name: "focused sibling"},
-		{name: "focused worker pane", change: func(_ *Worker, p *fakePane) { p.focused = true }, keepJob: true},
+		{name: "headless default focus", change: func(_ *Worker, p *fakePane) { p.focused, p.launchPending = true, true }},
 		{name: "working worker pane", change: func(_ *Worker, p *fakePane) { p.status = "working" }, keepJob: true},
 		{name: "background shell", change: func(_ *Worker, p *fakePane) {
 			p.status = "done"
@@ -45,20 +47,27 @@ func TestStopWorkerKeepsUserPanes(t *testing.T) {
 			}
 			workspace := w.WorkspaceID
 
-			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
-				t.Fatal(err)
+			if err := sp.s.stopWorker(t.Context(), w.Name); (err != nil) != tc.keepJob {
+				t.Fatalf("stop result: %v", err)
 			}
 			if f.panes[userPane] == nil || f.ws[workspace] == "" || (f.panes[jobPane] != nil) != tc.keepJob {
 				t.Fatalf("unexpected pane state after stop: %v, workspaces %v", f.panes, f.ws)
 			}
-			if f.count("workspace.close") != 0 || f.count("pane.send_keys") != 0 {
-				t.Fatal("stop sent input or tried to close the whole workspace")
+			if f.count("workspace.close") != 0 || w.Session != "original-session" {
+				t.Fatalf("stop closed a workspace or lost the conversation: %+v", w)
 			}
-			if !w.Stopped || !w.Ended || w.PaneID != "" || w.WorkspaceID != "" || w.Session != "original-session" {
-				t.Fatalf("stop lost the conversation or left scheduling active: %+v", w)
-			}
-			if kept := strings.Contains(chatEvents(sp), "面板已保留"); kept != tc.keepJob {
-				t.Fatalf("unexpected stop event: %s", chatEvents(sp))
+			if tc.keepJob {
+				if w.Stopped || w.Ended || w.PaneID == "" || w.WorkspaceID == "" || strings.Contains(chatEvents(sp), "已停止") {
+					t.Fatalf("unconfirmed stop detached the worker: %+v", w)
+				}
+				if _, err := sp.resumeFrom(w.Name); err == nil {
+					t.Fatal("a kept pane allowed a concurrent resume")
+				}
+				if tc.name != "working worker pane" && f.count("pane.send_keys") != 0 {
+					t.Fatal("stop sent input to a protected pane")
+				}
+			} else if !w.Stopped || !w.Ended || w.PaneID != "" || w.WorkspaceID != "" {
+				t.Fatalf("confirmed stop left scheduling active: %+v", w)
 			}
 		})
 	}
@@ -86,10 +95,115 @@ func TestBotAgentRetirementKeepsUserPane(t *testing.T) {
 func workerIdleScreen(kind string) string {
 	switch kind {
 	case "codex":
-		return "› \x1b[7m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m"
+		return "› \x1b[2mAsk Codex to do anything\x1b[0m"
+
 	case "agy":
-		return ">"
+		return "│ > \x1b[2mType your message...\x1b[0m │"
 	default:
 		return "────\n❯\n────"
+	}
+}
+
+func TestWorkerStopInterruptsTurn(t *testing.T) {
+	for _, status := range []string{"working", "blocked"} {
+		t.Run(status, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			w := &Worker{Name: "job", Kind: "claude", Thread: mainThread, Status: status,
+				WorkspaceID: "w-job", Session: "original-session"}
+			w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+			p := f.panes[w.PaneID]
+			p.status, p.screen = status, workerIdleScreen(w.Kind)
+			p.onKeys = func(keys []string) {
+				if len(keys) == 1 && keys[0] == "esc" {
+					p.status = "idle"
+				}
+			}
+			sp.st.Workers[w.Name] = w
+
+			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+				t.Fatal(err)
+			}
+			if !w.Stopped || f.count("pane.close") != 1 || len(p.sentKeys) != 1 || p.sentKeys[0] != "esc" {
+				t.Fatalf("turn was not interrupted before pane close: %+v keys %v", w, p.sentKeys)
+			}
+		})
+	}
+}
+
+func TestWorkerInputState(t *testing.T) {
+	for _, tc := range []struct {
+		kind, screen string
+		empty        bool
+	}{
+		{"codex", workerIdleScreen("codex"), true},
+		{"codex", "› drafted input", false},
+		{"agy", "│ >                  │", true},
+		{"agy", workerIdleScreen("agy"), true},
+		{"agy", "> \x1b[2mAsk anything\x1b[0m", true},
+		{"agy", "│ > drafted input       │", false},
+		{"agy", "> Plan mode: research & plan only (shift+tab to cycle)", true},
+		{"agy", "> Auto mode: edits & safe commands auto-approved (shift+tab to cycle)", true},
+		{"agy", "> Use plan mode (shift+tab to cycle)", false},
+	} {
+		if got, found := workerInputState(tc.screen, tc.kind); !found || got != tc.empty {
+			t.Errorf("%s input %q: empty=%t found=%t", tc.kind, tc.screen, got, found)
+		}
+	}
+}
+
+func TestStoppedUnpublishedLaunchRetriesClose(t *testing.T) {
+	for _, code := range []string{"agent_not_ready", "fixture_name_error"} {
+		t.Run(code, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			f.startError = &HerdrError{Code: code}
+			f.closeError = &HerdrError{Code: "close_failed"}
+			created, release := make(chan struct{}), make(chan struct{})
+			releaseCreate := sync.OnceFunc(func() { close(release) })
+			defer releaseCreate()
+			f.onCreate = func(*fakePane) {
+				f.panes["wN1:p2"] = &fakePane{ws: "wN1", kind: "claude", status: "working"}
+				close(created)
+				<-release
+			}
+			w, started, err := sp.Spawn(SpawnSpec{Name: "job", Kind: "claude", Conv: "test", Cwd: sp.s.home, Resume: "fixture-session"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-created:
+			case <-time.After(5 * time.Second):
+				t.Fatal("workspace did not start creating")
+			}
+			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+				t.Fatal(err)
+			}
+			releaseCreate()
+			select {
+			case err := <-started:
+				if err == nil {
+					t.Fatal("stopped launch reported success")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("launch did not settle")
+			}
+			if !w.launchCleanupPending() {
+				t.Fatalf("failed close lost the cleanup address: %+v", w)
+			}
+			if _, err := sp.resumeFrom(w.Name); err == nil {
+				t.Fatal("resume was allowed while the first pane still existed")
+			}
+			f.mu.Lock()
+			f.closeError = nil
+			f.mu.Unlock()
+			sp.finishLaunchCleanup(t.Context(), map[string]bool{"": true})
+			if w.launchCleanupPending() || f.panes["wN1:p1"] != nil || f.panes["wN1:p2"] == nil {
+				t.Fatalf("retry lost or closed the wrong pane: %+v", w)
+			}
+			if _, err := sp.resumeFrom(w.Name); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
