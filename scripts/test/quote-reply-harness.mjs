@@ -128,6 +128,7 @@ export function createHarness() {
 
   let selectionText = "";
   let selectionCleared = 0;
+  let textHit = false;
 
   function makeDraftUI(formId, boxId, inputId) {
     const form = makeEl(formId);
@@ -224,6 +225,7 @@ export function createHarness() {
     thumbBtn: (p) => `[thumb:${p}]`,
     fileLinkAttrs: (p) => `data-path="${p}"`,
     chatEntries: () => entries,
+    chatTextAt: () => textHit,
     ext: [{ id: "ext1", kind: "codex", name: "Codex Session" }],
     extCur: "ext1",
     current: "w1:p1",
@@ -247,6 +249,7 @@ export function createHarness() {
     getScrollMarks: () => scrollMarks,
     setNoHover(value) { noHover = value; },
     setSelection(s) { selectionText = s; },
+    setTextHit(hit) { textHit = hit; },
     getSelectionCleared: () => selectionCleared,
   };
 }

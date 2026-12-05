@@ -67,7 +67,7 @@ collieApp.register(function* (shared) {
   // A user message's attachments: images as thumbnails, other files by name
   // (not server paths).
   const QUOTE_PREFIX_RE = /^> 引用 ([^：\n]{1,40})：([^\n]+)(?:\n\n|\n|$)/;
-  function userText(t) {
+  function userText(t, selectable = false) {
     let quote = "";
     const qm = QUOTE_PREFIX_RE.exec(t);
     if (qm) {
@@ -78,11 +78,12 @@ collieApp.register(function* (shared) {
     t = file.text;
     quote += file.html;
     const i = t.lastIndexOf("附件：\n");
-    if (i < 0) return quote + userBody(t);
+    const body = (s) => selectable ? `<div class="chat-quote-body">${userBody(s)}</div>` : userBody(s);
+    if (i < 0) return quote + body(t);
     const paths = t.slice(i + 4).split("\n").map((p) => p.trim()).filter(Boolean);
     const imgs = paths.filter((p) => shared.IMG_EXT.test(p)), rest = paths.filter((p) => !shared.IMG_EXT.test(p));
     const name = (p) => p.split("/").pop().replace(/^[0-9a-f]{6}-/, "");
-    return quote + userBody(t.slice(0, i).trimEnd())
+    return quote + body(t.slice(0, i).trimEnd())
       + (imgs.length ? `<span class="thumbs">${imgs.map(shared.thumbBtn).join("")}</span>` : "")
       + (rest.length ? `<span class="att">${rest.map((p) => `<a ${(0, shared.fileLinkAttrs)(p, (0, shared.esc)(p), (0, shared.esc)(p))}>📎 ${(0, shared.esc)(name(p))}</a>`).join("")}</span>` : "");
   }
@@ -268,10 +269,12 @@ collieApp.register(function* (shared) {
       if (draft) draft.loading = reload(draft);
     });
     const quoteBox = shared.fileQuotes.bindDraft(form, input, selectDraft, {
+      narrowMQ: shared.narrowMQ,
       name: () => (0, shared.describeFeedback)((0, shared.feedbackContext)(form))?.name || "当前会话",
       changed: shared.drawFeedback, save, toast:shared.toast, open: (q) => (0, shared.openFile)(q.path, false, { machine: q.machine, origin: (0, shared.feedbackContext)(form) }),
     });
     form._quoteDrafts = () => drafts.values();
+    form._revealQuote = quoteBox.reveal;
     form._refreshQuotes = (draft, focus) => {
       save(draft);
       if (draft !== active) return false;

@@ -112,6 +112,7 @@ function composer({
     touched: false, fleetUp: false,
     location: { reload() { reloads++; } },
     touchMQ: { matches: false, addEventListener() {} },
+    narrowMQ: { matches: false, addEventListener() {} },
     openAttach: (_, actions) => { menu = actions; },
     takePhoto: () => photo.promise,
     shrinkImage: async (blob) => blob,

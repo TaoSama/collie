@@ -8,7 +8,7 @@
   const lineLabel = (a, b) => a === b ? `第 ${a} 行` : `第 ${a}–${b} 行`;
   const where = (q) => q.a ? lineLabel(q.a, q.b) : `「${q.heading || "报告"}」一节`;
   const versionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
-  const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   const fileKey = (q) => JSON.stringify([q.machine, q.path]);
   const version = async (blob) => {
     if (!crypto.subtle) return "";
@@ -18,7 +18,8 @@
   const format = (quotes, extra = "") => {
     if (!quotes.length) return extra;
     return quotes.map((q, i) =>
-      `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n` +
+      (q.kind === "chat" ? `[引用 ${i + 1}] 聊天消息 ${q.entry} · ${q.who} · ${timeLabel(q.at)}\n` :
+      `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n`) +
       q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
     ).concat(extra.trim() || []).join("\n\n");
   };
@@ -27,7 +28,11 @@
   function renderSent(text) {
     const quotes = [];
     const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\n]+ 读取）\n/;
-    for (let h; (h = header.exec(text));) {
+    const chatHeader = /^\[引用 \d+\] 聊天消息 ([a-zA-Z0-9_-]+) · ([^\r\n]+) · ([^\r\n]+)\r?\n/;
+    while (text) {
+      const chat = chatHeader.exec(text);
+      const h = chat || header.exec(text);
+      if (!h) break;
       const raw = /^(?:> [^\n]*(?:\n|$))+/.exec(text.slice(h[0].length));
       if (!raw) break;
       const snippet = raw[0].replace(/\n$/, "").replace(/^> /gm, "");
@@ -35,8 +40,11 @@
       const note = /^意见：([^\n]*)(?:\n|$)/.exec(text);
       if (note) text = text.slice(note[0].length);
       text = text.replace(/^\n/, "");
-      const name = h[1].split("/").pop();
-      quotes.push(`<div class="re" title="${esc(snippet)}"><span class="q-t"><span class="re-who">${esc(name)} · ${esc(h[2])}</span>${esc(snippet.replace(/\s+/g, " "))}</span>${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
+      const source = chat
+        ? `<a class="re-who" href="#" data-chat-source="${esc(h[1])}" aria-label="查看 ${esc(h[2])} ${esc(h[3])} 的原消息">${esc(h[2])} · ${esc(h[3])}</a>`
+        : `<span class="re-who">${esc(h[1].split("/").pop())} · ${esc(h[2])}</span>`;
+      const preview = `<span class="q-t">${source}<span class="q-excerpt">${esc(snippet.replace(/\s+/g, " "))}</span></span>`;
+      quotes.push(`<div class="re${chat ? " chat-quote-sent" : ""}" title="${esc(snippet)}">${preview}${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
     }
     return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
   }
@@ -239,29 +247,68 @@
     });
   }
 
-  function bindDraft(form, input, active, { name, changed, save, open, toast }) {
+  function bindDraft(form, input, active, { name, changed, save, open, toast, narrowMQ }) {
     const box = document.createElement("div");
     box.className = "qd";
     box.hidden = true;
     form.querySelector(".cbox").prepend(box);
-    const quotePlaceholder = "整体还想说的（可不填），Enter 发送";
+    const mainChat = form.id === "super-composer";
+    const quotePlaceholder = () => mainChat && narrowMQ.matches ? "整体还想说的（可不填）" : "整体还想说的（可不填），Enter 发送";
     let placeholder = input.placeholder;
+    let override = "";
+    const syncPlaceholder = () => {
+      if (input.placeholder !== override) placeholder = input.placeholder;
+      override = box.hidden ? "" : quotePlaceholder();
+      input.placeholder = override || placeholder;
+    };
+    let summaryOpen = false;
+    const syncToggle = () => {
+      if (!mainChat) return;
+      box.classList.toggle("chat-quotes-open", summaryOpen);
+      box.querySelector(".chat-quote-toggle")?.setAttribute("aria-expanded", String(summaryOpen));
+    };
+    const scrollWithinDraft = (target) => {
+      const rows = target?.closest(".qd-rows");
+      if (!mainChat || !rows) return;
+      const scroll = narrowMQ.matches ? rows : box;
+      const r = target.getBoundingClientRect(), clip = scroll.getBoundingClientRect();
+      if (r.height >= clip.height || r.top < clip.top) scroll.scrollTop += r.top - clip.top;
+      else if (r.bottom > clip.bottom) scroll.scrollTop += r.bottom - clip.bottom;
+    };
+    const reveal = (id) => {
+      summaryOpen = true;
+      syncToggle();
+      const note = box.querySelector(`[data-id="${id}"]`);
+      scrollWithinDraft(note?.closest(".qd-it"));
+    };
+    if (mainChat) {
+      box.classList.add("chat-quotes-draft");
+      narrowMQ.addEventListener("change", syncPlaceholder);
+      window.visualViewport?.addEventListener("resize", () => requestAnimationFrame(() => {
+        if (box.contains(document.activeElement)) scrollWithinDraft(document.activeElement);
+      }));
+      box.addEventListener("focusin", (e) => {
+        if (e.target.matches(".qd-note")) requestAnimationFrame(() => scrollWithinDraft(e.target));
+      });
+    }
     function draw(draft) {
       const list = draft.quotes;
       const focused = box.contains(document.activeElement) && document.activeElement;
       const id = focused?.dataset?.id;
       const caret = focused?.tagName === "INPUT" ? [focused.selectionStart, focused.selectionEnd] : null;
       box.hidden = !list.length;
-      box.innerHTML = list.length ? `<div class="qd-head"><b>${list.length} 段引用</b><span>· 发到「${esc(name())}」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div>` + list.map((q, i) => `
+      if (!list.length) summaryOpen = false;
+      box.innerHTML = list.length ? `<div class="qd-head"><b class="qd-count">${list.length} 段引用</b>${mainChat ? `<button type="button" class="chat-quote-toggle" aria-controls="chat-quote-drafts">${list.length} 段引用 ${collieIcons.svg("chevron-down")}</button>` : ""}<span class="qd-destination">· 发到「${esc(name())}」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div><div class="qd-rows"${mainChat ? ' id="chat-quote-drafts"' : ""}>` + list.map((q, i) => `
         <div class="qd-it">
-          <div class="qd-src"><span class="n">${i + 1}</span><span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span><span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
+          <div class="qd-src"><span class="n">${i + 1}</span>${q.kind === "chat" ?
+            `<a class="f chat-quote-source" href="#" data-chat-source="${esc(q.entry)}" aria-label="查看 ${esc(q.who)} ${timeLabel(q.at)} 的原消息">${esc(q.who)} · ${timeLabel(q.at)}</a>` :
+            `<span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span>`}<span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
           <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
           ${q.latest && q.latest !== q.version ? `<div class="qd-warn">文件在你引用后更新了（${esc(q.version)} → ${esc(q.latest)}）。发出去的仍是你看到的那版原文。<button type="button" data-q-open="${q.id}">看新版</button></div>` : ""}
-          <input class="qd-note" data-id="${q.id}" placeholder="这段要改什么（可不填）" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
-        </div>`).join("") : "";
-      if (input.placeholder !== quotePlaceholder) placeholder = input.placeholder;
-      if (list.length) input.placeholder = quotePlaceholder;
-      else if (input.placeholder === quotePlaceholder) input.placeholder = placeholder;
+          <input class="qd-note" data-id="${q.id}" placeholder="${mainChat ? "写意见（可不填）" : "这段要改什么（可不填）"}" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
+        </div>`).join("") + "</div>" : "";
+      syncToggle();
+      syncPlaceholder();
       if (caret && id) {
         const note = box.querySelector(`[data-id="${id}"]`);
         note?.focus({ preventScroll: true });
@@ -279,6 +326,11 @@
     box.addEventListener("click", (e) => {
       const owner = active(), btn = e.target.closest("button");
       if (!btn) return;
+      if (mainChat && btn.matches(".chat-quote-toggle")) {
+        summaryOpen = !summaryOpen;
+        syncToggle();
+        return;
+      }
       if (btn.dataset.qOpen) {
         const q = owner.quotes.find((q) => q.id === btn.dataset.qOpen);
         if (q) open(q);
@@ -298,7 +350,7 @@
         changed();
       } } });
     });
-    return { draw, focus: (id) => box.querySelector(`[data-id="${id}"]`)?.focus({ preventScroll: true }) };
+    return { draw, reveal, focus: (id) => box.querySelector(`[data-id="${id}"]`)?.focus({ preventScroll: true }) };
   }
 
   const validQuote = (q) => q && /^[0-9a-f]{7}$/.test(q.version) &&

@@ -38,6 +38,16 @@ test("a batch keeps source, version, raw lines and remarks in plain text and ren
   assert.equal(format([], "  original\n"), "  original\n");
 });
 
+test("a mixed batch retains the message source and renders a linked snapshot in order", () => {
+  const chat = { kind: "chat", entry: "e42", who: "Collie", at: quote.at, text: "第一行\n第二行", note: "请补说明" };
+  const encoded = format([quote, chat], "总体意见");
+  assert.match(encoded, /\[引用 2\] 聊天消息 e42 · Collie · \d{2}:\d{2}\n> 第一行\n> 第二行\n意见：请补说明/);
+  const rendered = renderSent(encoded);
+  assert.equal(rendered.text, "总体意见");
+  assert.match(rendered.html, /notes\.md.*data-chat-source="e42"/s);
+  assert.match(rendered.html, /第一行 第二行/);
+});
+
 test("HTML uses a unique source match and falls back for generated or ambiguous text", () => {
   const html = "<h2>第一段</h2>\n<p>同样的话</p>\n<h2>第二段</h2>\n<p>同样的话</p>";
   assert.equal(matchHTML(html, "同样的话", "第二段").a, 4);

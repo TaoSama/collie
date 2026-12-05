@@ -45,6 +45,27 @@ test("long-pressing a Collie or user message quotes directly into composer and f
   assert.equal(supUI.input.focused, 3);
 });
 
+test("main chat leaves touch text to native selection but still holds a clear gap", () => {
+  const { doc, advance, supUI, setSelection, setTextHit, getSelectionCleared } = createHarness();
+  const thread = makeEl("super-thread");
+  const msg = makeEl("", { classes: ["msg", "user"], dataset: { id: "e2" }, parent: thread });
+  const press = () => doc.emit("pointerdown", { target: msg, pointerType: "touch" });
+  setTextHit(true);
+  press();
+  advance(480);
+  assert.equal(supUI.draft.reply, null);
+  setTextHit(false);
+  press();
+  setSelection("浏览器吸附选中的词");
+  advance(480);
+  assert.equal(supUI.draft.reply, null);
+  assert.equal(getSelectionCleared(), 0);
+  setSelection("");
+  press();
+  advance(480);
+  assert.equal(supUI.draft.reply.entry, "e2");
+});
+
 test("long-pressing an agent session message quotes into pane composer, and read-only ext ignores it", () => {
   const { doc, advance, paneUI, extUI } = createHarness();
   const thread = makeEl("thread", { classes: ["thread"] });

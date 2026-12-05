@@ -288,7 +288,7 @@ function loadApp(expose, extra = {}, local = {}) {
     hidden: false,
     createElement: () => stubEl(),
     getElementById: () => stubEl(),
-    querySelector: () => stubEl(),
+    querySelector: (selector) => selector === "#super-thread" ? { ...stubEl(), parentElement: stubEl() } : stubEl(),
     querySelectorAll: () => [],
     addEventListener: noop,
     hasFocus: () => false,

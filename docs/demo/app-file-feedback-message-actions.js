@@ -37,7 +37,7 @@ collieApp.register(function* (shared) {
     if (feedbackChecking || document.hidden || (0, shared.$)("#app").hidden) return;
     const files = new Map();
     for (const { draft } of (0, shared.quoteDrafts)()) {
-      for (const q of draft.quotes) files.set(shared.fileQuotes.fileKey(q), q);
+      for (const q of draft.quotes) if (q.kind !== "chat") files.set(shared.fileQuotes.fileKey(q), q);
     }
     feedbackChecking = true;
     try {
@@ -159,15 +159,16 @@ collieApp.register(function* (shared) {
   const ICON_COPY = `<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>`;
   const ICON_QUOTE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/></svg>`;
   const pinActBtn = (id, pinned) => `<button type="button" class="pin-btn${pinned ? " on" : ""}" data-pin="${(0, shared.esc)(id)}" aria-pressed="${pinned}" title="${pinned ? "取消钉住" : "钉住"}" aria-label="${pinned ? "取消钉住" : "钉住"}">${shared.ICON_PIN}</button>`;
+  const replyAct = (e) => `<button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>`;
   const msgActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">
       <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
-      <button type="button" class="re-btn" data-re="${(0, shared.esc)(e.id)}" title="引用回复" aria-label="引用回复">${ICON_QUOTE}</button>
+      ${replyAct(e)}
       ${pinActBtn(e.id, pinned)}
       ${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}</div>` : "";
-  // Under your own message, at its right edge: when you said it, copy, and pin.
-  const mineActs = (e, at, pinned = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
+  // Under your own message, at its right edge.
+  const mineActs = (e, at, pinned = false, selectable = false) => e.id ? `<div class="msg-acts">${at ? `<span class="t">${(0, shared.esc)((0, shared.sepTime)(at))}</span>` : ""}
       <button type="button" data-copy="${(0, shared.esc)(e.id)}" title="复制" aria-label="复制">${ICON_COPY}</button>
-      ${pinActBtn(e.id, pinned)}</div>` : "";
+      ${selectable ? replyAct(e) : ""}${pinActBtn(e.id, pinned)}</div>` : "";
   // What a message answers, as a quiet line above it; attr makes it a link.
   const quoteLine = (q, attr = "") => `<${attr ? "a" : "div"} class="re" ${attr} title="${(0, shared.esc)(q.text)}"><span class="re-who">${(0, shared.esc)(q.who)}</span>${(0, shared.esc)((0, shared.plainLine)(q.text))}</${attr ? "a" : "div"}>`;
   // One of your messages or Collie's, in the chat or in a run beside it.
@@ -195,15 +196,15 @@ collieApp.register(function* (shared) {
       </a></li>`;
     }).join("")}</ul>`;
   }
-  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "", workers = [] }) {
+  function talkHTML(e, { quote = "", cont = false, pinned = false, opts = "", more = "", receipt = "", workers = [], selectable = false }) {
     const at = +new Date(e.at) || 0, tip = at ? ` title="${(0, shared.esc)((0, shared.fullTime)(at))}"` : "";
     const fileCwd = e.cwd ? ` data-file-cwd="${(0, shared.esc)(e.cwd)}"` : "";
     const fileOrigin = e.machine ? ` data-file-origin="${(0, shared.esc)(e.machine)}"` : "";
     const pinBadge = pinned ? `<div class="pin-ind">${shared.ICON_PIN}<span>已钉住</span></div>` : "";
     if (e.role === "user") {
-      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text)}</div>${more}${mineActs(e, at, pinned)}${receipt}</div>`;
+      return `<div class="mine${pinned ? " is-pinned" : ""}${receipt ? " has-receipt" : ""}">${pinBadge}<div class="msg user${e.receipt?.state === "sending" ? " sending" : ""}" data-id="${(0, shared.esc)(e.id)}"${tip}>${quote}${(0, shared.userText)(e.text, selectable)}</div>${more}${mineActs(e, at, pinned, selectable)}${receipt}</div>`;
     }
-    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${(0, shared.md)(e.text, { rich: true, copyCode: true, cwd: e.cwd, workers })}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
+    return `<div class="say${cont ? " cont" : ""}${pinned ? " is-pinned" : ""}"><span class="avatar">${cont ? "" : `<img src="icon.svg" alt="">`}</span><div class="msg assistant" data-id="${(0, shared.esc)(e.id)}"${fileOrigin}${fileCwd}${tip}>${pinBadge}${quote}${selectable ? '<div class="chat-quote-body">' : ""}${(0, shared.md)(e.text, { rich: true, copyCode: true, cwd: e.cwd, workers })}${selectable ? "</div>" : ""}${(0, shared.imagesIn)(e.text)}${replyFilesHTML(e.files)}${inboxReminderHTML(e)}${opts}${more}${msgActs(e, at, pinned)}</div></div>`;
   }
   async function copyText(t) {
     if (navigator.clipboard && window.isSecureContext) {

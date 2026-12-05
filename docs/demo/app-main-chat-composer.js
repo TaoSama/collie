@@ -125,6 +125,8 @@ collieApp.register(function* (shared) {
     const msgEl = target?.closest(":is(#super-thread, #run-thread, #thread, #x-thread) .msg")
       || (isTouch && chatRowMessage(target));
     if (!msgEl || target.closest(MSG_ACTION_IGNORE)) return;
+    const inMainChat = !!msgEl.closest("#super-thread");
+    if (inMainChat && (isTouch ? shared.chatTextAt(msgEl, ev.clientX, ev.clientY) : target.closest(".chat-quote-body"))) return;
     if (window.getSelection?.()?.toString().trim()) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
@@ -133,7 +135,8 @@ collieApp.register(function* (shared) {
     const holdState = msgHold = { x: ev.clientX, y: ev.clientY, slop, isTouch, sc, scrollTop: sc ? sc.scrollTop : 0, fired: false, focusInput: null, t: 0 };
     holdState.t = setTimeout(() => {
       if (msgHold !== holdState) return;
-      if (!isTouch && window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
+      // A browser may select a nearby word after a hold that began in a gap.
+      if ((!isTouch || inMainChat) && window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
       holdState.fired = true;
       holdState.focusInput = info.input;
       if (isTouch) window.getSelection?.()?.removeAllRanges?.();

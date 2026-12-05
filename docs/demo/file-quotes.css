@@ -76,7 +76,7 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
 .thread .msg.user .qs .q-r { display: block; margin-top: 2px; color: var(--user-fg); font-size: var(--fs-meta); line-height: 1.45; white-space: normal; }
 
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
-  .qbar { left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
+  .qbar:not(.chat-quote-bar) { left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); padding: 4px; border-radius: calc(14px * var(--round)); }
   .qbar button { height: 40px; padding: 0 12px; }
   .qbar .q-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .qbar button.q-main { background: var(--accent); color: var(--on-accent); }

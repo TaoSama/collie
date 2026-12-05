@@ -60,6 +60,7 @@ collieApp.register(function* (shared) {
   if (typeof ResizeObserver === "function") new ResizeObserver(syncCrewOverflow).observe(crewStrip);
   document.fonts?.ready.then(syncCrewOverflow);
   function renderSuperMain(opts) {
+    if (shared.holdChatQuoteRender(opts)) return;
     const force = opts === true || !!opts?.force;
     const forceBottom = !!opts?.scrollBottom;
     const restore = opts?.restore || null;
@@ -203,10 +204,10 @@ collieApp.register(function* (shared) {
         const cont = e.role === "collie" && prev === "collie";
         prev = prevRole = e.role;
         if (e.role === "user") {
-          html += (0, shared.talkHTML)(e, { quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
+          html += (0, shared.talkHTML)(e, { selectable: true, quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
-          html += (0, shared.talkHTML)(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) });
+          html += (0, shared.talkHTML)(e, { selectable: true, quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) });
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";
@@ -331,12 +332,14 @@ collieApp.register(function* (shared) {
     const sc = (0, shared.$)("#super-thread")?.parentElement;
     let userScrollUntil = 0;
     const manualScroll = () => {
+      if (shared.chatSelectionActive()) return;
       shared.activeCollieRestore = null;
       shared.readPlacement++;
       userScrollUntil = performance.now() + 1200;
     };
     sc?.addEventListener("scroll", () => {
       (0, shared.updateSuperJump)();
+      if (shared.chatSelectionActive()) return;
       const now = performance.now();
       if (now < shared.programmaticScrollUntil || now >= userScrollUntil) return;
       if (sc.scrollTop >= 40 && sc.scrollTop <= sc.clientHeight && sc.scrollHeight > sc.clientHeight * 2) (0, shared.prefetchOlder)();
