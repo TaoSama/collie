@@ -147,11 +147,14 @@ collieApp.register(function* (shared) {
               + `<summary><span class="tname">${(0, shared.esc)(t.name)}</span><span class="targ">${(0, shared.esc)(t.input)}</span>${worker && t.error ? '<span class="worker-tool-error">失败</span>' : ""}</summary>`
               + (t.output ? `<pre>${(0, shared.esc)(t.output)}</pre>` : "") + (worker ? worker.toolLinks(t, k) : "") + `</details>`;
           };
-          if (worker || run.length <= 3 || !shared.prefs.fold()) {
+          // The adjacent running step already has its own visible live card.
+          const live = i === skip;
+          if (run.length + Number(live) <= 3 || !shared.prefs.fold()) {
             html += `<div class="tools">${run.map((t, k) => row(t, start + k)).join("")}</div>`;
             cut();
             continue;
           }
+          if (live) run.push(msgs[i]);
           const key = "run" + start;
           const names = [...new Set(run.map((t) => t.name))].slice(0, 4).join("、");
           let runningIndex, failureIndex, errs = 0;
@@ -163,7 +166,7 @@ collieApp.register(function* (shared) {
           html += `<div class="tools"><details class="toolrun" data-i="${key}" ${open.has(key) ? "open" : ""}>
             <summary><span class="n">${run.length} 个步骤</span><span class="targ">${(0, shared.esc)(names)}${errs ? ` · <b class="errs">${errs} 个出错</b>` : ""}</span></summary>
             <div class="toolrun-body">${run.map((t, k) => k === featured ? "" : row(t, start + k)).join("")}</div>
-          </details>${featured < 0 ? "" : row(run[featured], start + featured)}</div>`;
+          </details>${live ? "" : row(run[featured], start + featured)}</div>`;
           cut();
           continue;
         }
