@@ -258,11 +258,12 @@ type invTarget struct {
 }
 
 type probeCandidate struct {
-	machineID   string
-	machineName string
-	local       bool
-	item        subUsageInventoryItem
-	expiresAt   time.Time
+	machineID      string
+	machineName    string
+	local          bool
+	claudeEndpoint bool
+	item           subUsageInventoryItem
+	expiresAt      time.Time
 }
 
 func accountGroupKey(prov, accountHash, machineID string, dedupe bool) string {
@@ -335,16 +336,20 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 	}
 	wg.Wait()
 
+	// Resolve endpoint usage per machine before grouping official accounts.
+	// A skipped endpoint leaves the official inventory and cache keys intact.
+	endpointAccounts := u.resolveClaudeEndpoints(ctx, invResults, cfg, fresh, now)
+
 	// Deduplicate accounts across machines BEFORE sending any upstream probe.
 	groups := map[string][]probeCandidate{}
 	var groupKeys []string
-	for _, r := range invResults {
+	for i, r := range invResults {
 		if r.node.Error != "" || r.node.Unsupported {
 			continue
 		}
 		for _, it := range r.inv.Accounts {
 			prov := strings.ToLower(strings.TrimSpace(it.Provider))
-			if prov == "" {
+			if prov == "" || (prov == "claude" && endpointAccounts[i].Provider != "") {
 				continue
 			}
 			it.Provider = prov
@@ -389,9 +394,12 @@ func (u *subUsageHub) runTwoPhase(ctx context.Context, cfg subUsageConfig, fresh
 		n.Report.Today = n.Today
 		n.Report.TodayTokens = n.Today.Tokens
 		if n.Error == "" && !n.Unsupported {
+			if acct := endpointAccounts[i]; acct.Provider != "" {
+				n.Report.Accounts = append(n.Report.Accounts, acct)
+			}
 			for _, it := range r.inv.Accounts {
 				prov := strings.ToLower(strings.TrimSpace(it.Provider))
-				if prov == "" {
+				if prov == "" || (prov == "claude" && endpointAccounts[i].Provider != "") {
 					continue
 				}
 				k := accountGroupKey(prov, it.AccountHash, n.ID, cfg.DedupeAccounts)
@@ -535,8 +543,7 @@ func (u *subUsageHub) resolveUniqueAccount(ctx context.Context, key string, cand
 		if res.Skip {
 			// Nothing to show for this account this round, as on a machine without it.
 			u.mu.Lock()
-			st.acct = subUsageAccount{}
-			st.fetchedAt = now
+			*st = acctCacheEntry{fetchedAt: now}
 			u.mu.Unlock()
 			return subUsageAccount{}
 		}
@@ -715,8 +722,12 @@ func (u *subUsageHub) fetchNodeInventory(ctx context.Context, machineID string) 
 }
 
 func (u *subUsageHub) probeMachine(ctx context.Context, cand probeCandidate, proxyURL string) (subUsageProbeResult, error) {
+	provider := cand.item.Provider
+	if cand.claudeEndpoint {
+		provider = claudeEndpointProvider
+	}
 	if cand.local {
-		return u.s.localSubUsageCollector().probeOne(ctx, cand.item.Provider, cand.item.AccountHash, proxyURL), nil
+		return u.s.localSubUsageCollector().probeOne(ctx, provider, cand.item.AccountHash, proxyURL), nil
 	}
 	client, err := u.s.herdr.Client(cand.machineID)
 	if err != nil {
@@ -725,7 +736,7 @@ func (u *subUsageHub) probeMachine(ctx context.Context, cand probeCandidate, pro
 	pctx, cancel := context.WithTimeout(ctx, subUsageProbeWait)
 	defer cancel()
 	qs := url.Values{}
-	qs.Set("provider", cand.item.Provider)
+	qs.Set("provider", provider)
 	if cand.item.AccountHash != "" {
 		qs.Set("account_hash", cand.item.AccountHash)
 	}

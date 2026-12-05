@@ -17,6 +17,8 @@
 | Codex | `~/.codex/auth.json`（或 `$CODEX_HOME`）、macOS Keychain `Codex Auth`，离线降级读取最近会话 `rate_limits` | `GET https://chatgpt.com/backend-api/wham/usage` | 订阅档位（Plus / ProLite 5x / Pro 20x / Team）、主/次窗口剩余比例与重置时间、额外余额 |
 | Antigravity | `~/.gemini/antigravity-cli/antigravity-oauth-token`、`~/.gemini/oauth_creds.json` | `POST /v1internal:loadCodeAssist` 与 `/v1internal:retrieveUserQuotaSummary`（回退 `/v1internal:fetchAvailableModels`） | 订阅档位（Free / Pro / G1 Ultra Lite / G1 Ultra）、Gemini 5H / 7D 与 Partner 5H / 7D 剩余比例与重置时间 |
 
+Claude Code 配置了 `ANTHROPIC_BASE_URL` 和 `ANTHROPIC_AUTH_TOKEN` 时，采集器会用本机最近活跃的存活会话 ID 作为 `X-Claude-Code-Session-Id` 请求头，向配置的端点读取 `GET /me/usage`，只展示响应中标记 `current: true` 的账号。缺少配置或存活会话、接口返回 404 或没有当前账号时，沿用上表的官方订阅采集流程。
+
 ## 配置项
 
 | 字段 | 默认值 | 说明 |

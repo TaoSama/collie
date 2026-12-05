@@ -39,9 +39,10 @@ const (
 
 // subUsageInventory is what GET /api/sub-usage/inventory returns (Phase 1, zero network calls).
 type subUsageInventory struct {
-	CollectedAt string                  `json:"collected_at"`
-	Today       tokenDayStats           `json:"today,omitempty"`
-	Accounts    []subUsageInventoryItem `json:"accounts"`
+	CollectedAt    string                  `json:"collected_at"`
+	Today          tokenDayStats           `json:"today,omitempty"`
+	Accounts       []subUsageInventoryItem `json:"accounts"`
+	ClaudeEndpoint bool                    `json:"claude_endpoint,omitempty"`
 }
 
 // subUsageInventoryItem describes one locally signed-in agent subscription
@@ -65,7 +66,7 @@ type subUsageProbeResult struct {
 	RateLimit  bool             `json:"rate_limit,omitempty"`  // HTTP 429
 	RetryAfter int              `json:"retry_after,omitempty"` // seconds from Retry-After header
 	AuthFailed bool             `json:"auth_failed,omitempty"` // HTTP 401/403 or locally expired
-	Skip       bool             `json:"skip,omitempty"`        // no account to show this round
+	Skip       bool             `json:"skip,omitempty"`        // endpoint has no current account this round
 }
 
 // subUsageMachineReport is what GET /api/sub-usage returns for one machine.
@@ -123,10 +124,11 @@ type subUsageCollector struct {
 	codexURL  string
 	agyURLs   []string
 
+	readClaudeKeychainFn func(ctx context.Context, service string) ([]byte, bool)
 	readKeychainMetaFn   func(ctx context.Context, service, account string) (keychainMeta, bool)
 	readKeychainSecretFn func(ctx context.Context, service, account string) ([]byte, bool)
 	claudeEnvFn          func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
-	claudeSessionFn      func() string                               // latest live Claude Code session ID
+	claudeSessionFn      func() string                                       // latest live Claude Code session ID
 
 	mu           sync.Mutex
 	cached       *subUsageMachineReport
@@ -137,7 +139,7 @@ type subUsageCollector struct {
 	inFlight     chan struct{}
 	claudeEP     claudeEndpoint
 	claudeEPAt   time.Time
-	claudeEPRead bool // a read of claudeEP is under way
+	claudeEPRead bool   // a read of claudeEP is under way
 	claudeMeGone string // base URL whose /me/usage answered 404
 }
 
@@ -165,13 +167,14 @@ type cachedSubAccount struct {
 
 func newSubUsageCollector(home string, sysmon *sysMonitor) *subUsageCollector {
 	return &subUsageCollector{
-		home:         home,
-		sysmon:       sysmon,
-		client:       subUsageHTTPClient(subUsageProviderWait),
-		now:          time.Now,
+		home:                 home,
+		sysmon:               sysmon,
+		client:               subUsageHTTPClient(subUsageProviderWait),
+		now:                  time.Now,
 		claudeURL:            defaultClaudeUsageURL,
 		codexURL:             defaultCodexUsageURL,
 		agyURLs:              append([]string(nil), defaultAgyBaseURLs...),
+		readClaudeKeychainFn: readLocalKeychainSecret,
 		readKeychainMetaFn:   readLocalKeychainMeta,
 		readKeychainSecretFn: readLocalKeychainAccountSecret,
 		lastGood:             map[string]cachedSubAccount{},
@@ -216,6 +219,7 @@ func (s *Server) getSubUsageProbe(w http.ResponseWriter, r *http.Request) {
 // upstream network calls.
 func (c *subUsageCollector) inventory(ctx context.Context) subUsageInventory {
 	now := c.now()
+	_, _, claudeEndpoint := c.claudeEndpointLive()
 	var items []subUsageInventoryItem
 	if it := c.inventoryClaude(ctx, now); it != nil {
 		items = append(items, *it)
@@ -234,9 +238,10 @@ func (c *subUsageCollector) inventory(ctx context.Context) subUsageInventory {
 		today = c.sysmon.meter.todayDetail(now)
 	}
 	return subUsageInventory{
-		CollectedAt: now.UTC().Format(time.RFC3339),
-		Today:       today,
-		Accounts:    items,
+		CollectedAt:    now.UTC().Format(time.RFC3339),
+		Today:          today,
+		Accounts:       items,
+		ClaudeEndpoint: claudeEndpoint,
 	}
 }
 
@@ -254,6 +259,8 @@ func (c *subUsageCollector) probeOne(ctx context.Context, provider, expectedHash
 	switch strings.ToLower(strings.TrimSpace(provider)) {
 	case "claude":
 		res = c.probeClaude(pctx, now, expectedHash)
+	case claudeEndpointProvider:
+		res = c.probeClaudeEndpoint(pctx)
 	case "codex":
 		res = c.probeCodex(pctx, now, expectedHash)
 	case "antigravity":
@@ -315,11 +322,20 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 	now := c.now()
 	providers := []string{"claude", "codex", "antigravity"}
 	results := make([]*subUsageAccount, len(providers))
+	cacheKeys := make([]string, len(providers))
 	var wg sync.WaitGroup
 	for i, p := range providers {
 		wg.Add(1)
 		go func(idx int, prov string) {
 			defer wg.Done()
+			cacheKeys[idx] = prov
+			if prov == "claude" {
+				if res := c.probeOne(ctx, claudeEndpointProvider, "", ""); !res.Skip {
+					results[idx] = res.Account
+					cacheKeys[idx] = claudeEndpointProvider
+					return
+				}
+			}
 			results[idx] = c.probeOne(ctx, prov, "", "").Account
 		}(i, p)
 	}
@@ -327,17 +343,17 @@ func (c *subUsageCollector) probeAll(ctx context.Context) subUsageMachineReport 
 
 	accounts := make([]subUsageAccount, 0, len(providers))
 	c.mu.Lock()
-	for _, a := range results {
+	for i, a := range results {
 		if a == nil {
 			continue
 		}
 		a.Error = sanitizeSubUsageText(a.Error)
 		if a.Status == "ok" || a.Status == "limited" {
 			if len(a.Windows) > 0 || a.Credit != nil {
-				c.lastGood[a.Provider] = cachedSubAccount{acct: cloneSubAccount(*a), at: now}
+				c.lastGood[cacheKeys[i]] = cachedSubAccount{acct: cloneSubAccount(*a), at: now}
 			}
 		} else if a.Status == "error" && len(a.Windows) == 0 {
-			if prev, ok := c.lastGood[a.Provider]; ok && now.Sub(prev.at) <= subUsageStaleKeep {
+			if prev, ok := c.lastGood[cacheKeys[i]]; ok && now.Sub(prev.at) <= subUsageStaleKeep {
 				fallback := cloneSubAccount(prev.acct)
 				if a.Error != "" {
 					fallback.Error = "使用缓存：" + a.Error
