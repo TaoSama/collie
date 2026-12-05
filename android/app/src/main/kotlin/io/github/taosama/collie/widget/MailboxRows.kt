@@ -7,6 +7,7 @@ import io.github.taosama.collie.data.Dashboard
 import io.github.taosama.collie.data.LeaderItem
 import io.github.taosama.collie.data.TaskItem
 import io.github.taosama.collie.data.attentionItems
+import io.github.taosama.collie.data.needsAttention
 import io.github.taosama.collie.data.onlineComputerCount
 import io.github.taosama.collie.notification.ProgressUnit
 import io.github.taosama.collie.notification.measuredProgress
@@ -103,7 +104,7 @@ private fun Dashboard.rowsFor(
             leader.taskPath, leader.machineId,
         )
     }
-    WidgetModule.INBOX -> inbox.filter { it.unread > 0 || it.atMe }.map { item ->
+    WidgetModule.INBOX -> inbox.filter { it.needsAttention }.map { item ->
         val label = when {
             item.atMe && item.unread > 0 -> strings.get(R.string.mailbox_inbox_mention_unread, item.unread)
             item.atMe -> strings.get(R.string.mailbox_inbox_mention)

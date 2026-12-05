@@ -13,6 +13,8 @@ import java.time.Instant
 data class NotificationSettings(
     val liveEnabled: Boolean = true,
     val remindersEnabled: Boolean = true,
+    // Ongoing four-counter bar backed by a special-use foreground service that keeps the SSE connection alive.
+    val keepAliveEnabled: Boolean = true,
 )
 
 internal val noticeFreshness = Duration.ofMinutes(20)
@@ -135,7 +137,8 @@ private fun Dashboard.decisions(): List<Notice> {
             route = route,
             fetchedAt = fetched,
             updatedAt = item.at,
-            title = item.displayTitle,
+            // Crisp island-style headline from the summary lead, falling back to the task title.
+            title = decisionHeadline(item.summary, item.taskTitle, item.task),
             summary = item.summary,
             pending = item,
         )

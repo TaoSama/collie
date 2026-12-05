@@ -138,6 +138,12 @@ internal data class SuperXCardSpec(
 /**
  * Map localised notice copy onto the SuperX field shape. Pure on purpose: the Bundle assembly
  * lives in [VivoSuperXNotifier] and is exercised on-device, while this mapping is unit-tested.
+ *
+ * Template 9 lays `mainHighlightText` (large bold title) and `mainNormalText` (smaller grey
+ * summary) out as one inline rich-text flow: with the raw body the summary's opening runs beside
+ * the title on the first line and the rest wraps awkwardly to a second line. A leading line
+ * break moves the whole summary onto its own line at the text column, and the length cap keeps it
+ * to the card's two grey lines (the renderer ellipsizes anyway).
  */
 internal fun buildSuperXCardSpec(
     title: String,
@@ -156,12 +162,21 @@ internal fun buildSuperXCardSpec(
         left = brand,
         right = safeStatus,
         highlight = safeTitle,
-        normal = safeBody,
+        normal = "\n" + capSuperXBody(safeBody, MAX_SUPERX_BODY_CHARS),
         sub = safeStatus,
         assist = hint.ifBlank { safeBody },
         buttons = buttons.map { it.trim() }.filter { it.isNotEmpty() }.take(VivoSuperX.MAX_BUTTONS),
     )
 }
+
+/** Caps the focus-card summary by code points, appending an ellipsis when truncated. */
+private fun capSuperXBody(body: String, limit: Int): String {
+    if (body.codePointCount(0, body.length) <= limit) return body
+    return body.substring(0, body.offsetByCodePoints(0, limit - 1)) + "…"
+}
+
+/** Maximum summary code points carried by the template-9 focus card after the forced line break. */
+internal const val MAX_SUPERX_BODY_CHARS = 48
 
 /** One SuperX lifecycle post: the `operation` value and its monotonic `changedRecord`. */
 internal data class SuperXCardLifecycle(

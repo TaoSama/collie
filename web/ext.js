@@ -403,6 +403,11 @@
   // 收件箱: the channels first (飞书, 微信 …) with 已交给 AI apart, a
   // channel's own filters above its chats, and the open chat beside them.
   const unread = (c) => c.unread > 0;
+  // Badge counts follow the chat-app convention: muted conversations do not bump the unread
+  // badge (unreadOf feeds the channel nav and the workbench shell badge). The 未读 filter
+  // itself still lists every unread conversation, muted ones included, so the filter view
+  // stays a complete inbox; the muted row carries its own marker.
+  const unreadActive = (c) => unread(c) && !c.muted;
   const atMe = (c) => unread(c) && c.at_me;
   const AI_ON = "on"; // the channel key of 已交给 AI
   const INBOX_ALL = ":all";
@@ -471,8 +476,10 @@
     }
     return out + esc(s.slice(pos));
   }
-  // Unread chats, as the chat app's own badge counts them: muted ones aside.
-  const unreadOf = (convs) => convs.filter((c) => c.unread > 0 && !c.muted).length;
+  // Channel nav badge and the workbench shell badge count active unread conversations
+  // only (muted chats set aside). The 未读 filter chip is a separate, complete unread
+  // view that keeps muted rows via the base `unread` predicate — do not merge the two.
+  const unreadOf = (convs) => convs.filter(unreadActive).length;
 
   // The channel list: each channel with its unread chats (amber with an @
   // for you), then 已交给 AI apart. On narrow screens, a row of tabs.

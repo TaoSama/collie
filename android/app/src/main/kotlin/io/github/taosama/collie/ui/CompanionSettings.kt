@@ -64,7 +64,7 @@ import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
 import kotlin.math.abs
 
-private const val DIAGNOSTICS_SECTION_INDEX = 4
+private const val DIAGNOSTICS_SECTION_INDEX = 5
 
 @Composable
 internal fun CompanionSettings(
@@ -106,7 +106,6 @@ internal fun CompanionSettings(
                     permissions = permissions,
                     notifications = notifications,
                     liveEnabled = notificationSettings.liveEnabled,
-                    openIntent = openIntent,
                     openSystemNotifications = { openSystemPage(PhoneSettingsPage.NOTIFICATIONS) },
                     onPermissionChange = {
                         onPermissionChange()
@@ -117,12 +116,26 @@ internal fun CompanionSettings(
             item("reminders") {
                 ReminderSection(notificationSettings.remindersEnabled, notifications::setRemindersEnabled)
             }
+            item("keepalive") {
+                KeepAliveSection(
+                    enabled = notificationSettings.keepAliveEnabled,
+                    onChanged = notifications::setKeepAliveEnabled,
+                    rom = readiness?.rom ?: PhoneRom.ANDROID,
+                    onOpenAutostart = { openSystemPage(PhoneSettingsPage.AUTOSTART) },
+                )
+            }
             item("widgets") { SettingsWidgets(openIntent, showMessage) }
             item("connection") {
                 PairingInformation(state, onUnpair = { showUnpair = true })
             }
             item("diagnostics") {
-                SettingsDiagnostics(readiness, notificationSettings.remindersEnabled, showDiagnostics, openSystemPage)
+                SettingsDiagnostics(
+                    readiness,
+                    notificationSettings.remindersEnabled,
+                    notificationSettings.keepAliveEnabled,
+                    showDiagnostics,
+                    openSystemPage,
+                )
             }
         }
     }
@@ -165,7 +178,6 @@ private fun NotificationSection(
     permissions: NotificationPermissionStatus,
     notifications: LiveNotifications,
     liveEnabled: Boolean,
-    openIntent: (Intent) -> Unit,
     openSystemNotifications: () -> Unit,
     onPermissionChange: () -> Unit,
 ) {
@@ -224,14 +236,6 @@ private fun NotificationSection(
             }
         }
         CompanionDivider()
-        SettingsActionRow(
-            title = stringResource(R.string.companion_promotion_settings),
-            detail = stringResource(
-                if (permissions.promotionAllowed) R.string.companion_promotion_allowed
-                else R.string.companion_promotion_disabled,
-            ),
-        ) { openIntent(notifications.promotedSettingsIntent()) }
-        CompanionDivider()
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -248,6 +252,38 @@ private fun NotificationSection(
                 Modifier.semantics { contentDescription = toggleLabel },
             )
         }
+    }
+}
+
+@Composable
+private fun KeepAliveSection(
+    enabled: Boolean,
+    onChanged: (Boolean) -> Unit,
+    rom: PhoneRom,
+    onOpenAutostart: () -> Unit,
+) {
+    SettingsSection(R.string.companion_keepalive_section) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsText(
+                stringResource(R.string.companion_keepalive_switch),
+                stringResource(R.string.companion_keepalive_summary),
+                Modifier.weight(1f).padding(vertical = 6.dp),
+            )
+            val toggleLabel = stringResource(R.string.companion_keepalive_switch)
+            CompanionSwitch(
+                enabled,
+                onChanged,
+                Modifier.semantics { contentDescription = toggleLabel },
+            )
+        }
+        CompanionDivider()
+        SettingsActionRow(
+            title = stringResource(R.string.companion_diagnostics_autostart),
+            detail = stringResource(R.string.companion_diagnostics_autostart_help, stringResource(rom.label())),
+        ) { onOpenAutostart() }
     }
 }
 

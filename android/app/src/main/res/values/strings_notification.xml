@@ -7,15 +7,6 @@
     <string name="notification_reminder_description">需要查看或确认的独立通知</string>
     <string name="notification_superx_channel">Collie 原子岛</string>
     <string name="notification_superx_description">在 vivo 原子岛/超级岛展示 Collie 的待决策事项与运行状态</string>
-    <string name="notification_short_attention">%1$d待确认</string>
-    <string name="notification_short_many_attention">99+待确认</string>
-    <string name="notification_short_session">会话确认</string>
-    <string name="notification_short_fraction">%1$d/%2$d</string>
-    <string name="notification_short_percent">%1$d%%</string>
-    <string name="notification_short_running">运行中</string>
-    <string name="notification_short_running_count">运行·%1$d</string>
-    <string name="notification_short_many_running">运行·99+</string>
-    <string name="notification_short_stale">待同步</string>
     <string name="notification_public_attention">%1$d 项待确认</string>
     <string name="notification_public_session">有会话待确认</string>
     <string name="notification_public_running">有任务正在运行</string>
@@ -32,4 +23,14 @@
     <string name="notification_child_progress">子会话 %1$d / %2$d</string>
     <string name="notification_workflow_progress">工作流 %1$d / %2$d 项</string>
     <string name="notification_workflow_progress_failed">工作流 %1$d / %2$d 项 · %3$d 项失败</string>
+    <string name="ka_capsule_pending">%1$d待确认</string>
+    <string name="ka_capsule_reply">%1$d待回复</string>
+    <string name="ka_capsule_running">%1$d进行中</string>
+    <string name="ka_capsule_idle">运行中</string>
+    <string name="ka_cell_pending">待确认</string>
+    <string name="ka_cell_reply">待回复</string>
+    <string name="ka_cell_running">进行中</string>
+    <string name="ka_cell_done">已完成</string>
+    <string name="notification_keepalive_channel">Collie 运行状态</string>
+    <string name="notification_keepalive_description">常驻显示待确认、待回复、进行中、已完成四类计数并保持实时同步</string>
 </resources>

@@ -130,4 +130,36 @@ class DashboardPresentationTest {
         assertEquals(1, dashboard.onlineComputerCount)
         assertEquals(1, dashboard.enabledTimerCount)
     }
+
+    @Test
+    fun homeUnreadCountAlignsWithWebBadgeAndExcludesSyntheticGithubItems() {
+        // Reproduces the 2026-12-06 mismatch: the IM payload has one unread conversation while
+        // the GitHub channel reports view.count=0 but four boolean-unread view items, which
+        // inboxItems merges as synthetic github:<id> rows.
+        val snapshot = SnapshotParts(
+            superView = JSONObject("""{"workers":[],"leaders":[]}"""),
+            state = JSONObject("""{"ok":true,"agents":[],"machines":[]}"""),
+            inbox = JSONObject("""
+                {"convs":[{"id":"chat:main","ext":"larkx","unread":1}],
+                 "channels":{"github":{"on":true,"view":{"count":0,"items":[
+                   {"id":"pr_42","unread":true},
+                   {"id":"pr_43","unread":true},
+                   {"id":"pr_44","unread":true},
+                   {"id":"pr_45","unread":true}]}}}}
+            """.trimIndent()),
+            pendingFetchedAt = now,
+            stateFetchedAt = now,
+            tasksFetchedAt = now,
+        )
+
+        val dashboard = snapshot.project(now)
+
+        // The merged inbox still carries all five rows for the inbox list and widget rows...
+        assertEquals(5, dashboard.inbox.size)
+        // ...but the home cell counts only the one non-muted IM conversation, matching the web
+        // workbench badge (the old merge counted 1 + 4 = 5).
+        assertEquals(1, dashboard.unreadCount)
+        // The widget settings summary keeps the historical unread-or-mention row semantics.
+        assertEquals(5, dashboard.inbox.inboxCounts().attentionItems)
+    }
 }

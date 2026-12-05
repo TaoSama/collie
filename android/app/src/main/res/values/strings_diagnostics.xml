@@ -8,7 +8,7 @@
     <string name="companion_diagnostics_collapse">收起</string>
     <string name="companion_diagnostics_expanded">已展开</string>
     <string name="companion_diagnostics_collapsed">已收起</string>
-    <string name="companion_diagnostics_live_channel">实时动态通道</string>
+    <string name="companion_diagnostics_keepalive_channel">常驻状态通道</string>
     <string name="companion_diagnostics_reminder_channel">待确认提醒通道</string>
     <string name="companion_diagnostics_battery">电池优化</string>
     <string name="companion_diagnostics_background">后台运行</string>

@@ -48,10 +48,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import io.github.taosama.collie.R
-import io.github.taosama.collie.data.AttentionItem
-import io.github.taosama.collie.data.attentionItems
 import io.github.taosama.collie.data.activeLeaders
 import io.github.taosama.collie.data.activeTasks
+import io.github.taosama.collie.data.statusCounts
+import io.github.taosama.collie.notification.decisionHeadline
 import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.SyncStatus
 import io.github.taosama.collie.sync.nativeChoices
@@ -74,7 +74,7 @@ internal fun DashboardScreen(
     onMessage: (Int) -> Unit,
 ) {
     val data = state.dashboard
-    val attention = remember(data) { data.attentionItems }
+    val counts = remember(data) { data.statusCounts() }
     val runningLeaders = remember(data) { data.activeLeaders }
     val runningTasks = remember(data) { data.activeTasks }
     val otherTasks = remember(data, runningTasks) {
@@ -87,7 +87,7 @@ internal fun DashboardScreen(
     val pullState = rememberPullToRefreshState()
     val syncing = state.busy || state.status == SyncStatus.CONNECTING
     val offline = state.status == SyncStatus.OFFLINE
-    val diagnosticsVisible = showDiagnostics && (offline || attention.isNotEmpty())
+    val diagnosticsVisible = showDiagnostics && (offline || counts.attentionTotal > 0)
 
     var completedExpanded by rememberSaveable { mutableStateOf(false) }
     var tasksExpanded by rememberSaveable { mutableStateOf(false) }
@@ -123,14 +123,15 @@ internal fun DashboardScreen(
                         )
                     }
                 }
-                item("attention") {
-                    val known = attention.isNotEmpty() || data.pendingFetchedAt != null
-                    val heading = if (known) stringResource(R.string.home_attention_count, attention.size)
-                        else stringResource(R.string.home_attention_unknown)
+                item("pending") {
+                    val known = data.pendingFetchedAt != null
                     CompanionCard {
                         Column {
-                            HomeCardHeading(heading, if (attention.isEmpty()) colors.fg else colors.attn)
-                            if (attention.isEmpty()) {
+                            HomeCardHeading(
+                                stringResource(R.string.home_pending_count, counts.pendingConfirm),
+                                if (counts.pendingConfirm > 0) colors.attn else colors.fg,
+                            )
+                            if (data.pending.isEmpty()) {
                                 HomeEmpty(
                                     stringResource(
                                         if (known) R.string.companion_pending_empty
@@ -138,25 +139,47 @@ internal fun DashboardScreen(
                                     ),
                                 )
                             }
-                            attention.forEachIndexed { index, entry ->
+                            data.pending.forEachIndexed { index, item ->
                                 if (index > 0) CompanionDivider()
-                                when (entry) {
-                                    is AttentionItem.Decision -> key("decision", entry.item.id) {
-                                        val item = entry.item
-                                        val fallback = stringResource(R.string.home_decision_source)
-                                        DecisionRow(
-                                            item, state.decisionPhases[item.id], now, onRoute,
-                                            onAcknowledge = { onAcknowledge(item.id) },
-                                            onChoose = { option ->
-                                                confirmation = ChoiceConfirmation(
-                                                    item.id, item.displayTitle.ifBlank { fallback }, option,
-                                                )
-                                            },
-                                        )
-                                    }
-                                    is AttentionItem.Session -> key("session", entry.item.id) {
-                                        SessionRow(entry.item, now, onRoute)
-                                    }
+                                key("decision", item.id) {
+                                    val fallback = stringResource(R.string.home_decision_source)
+                                    DecisionRow(
+                                        item, state.decisionPhases[item.id], now, onRoute,
+                                        onAcknowledge = { onAcknowledge(item.id) },
+                                        onChoose = { option ->
+                                            confirmation = ChoiceConfirmation(
+                                                item.id,
+                                                decisionHeadline(item.summary, item.taskTitle, item.task)
+                                                    .ifBlank { fallback },
+                                                option,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item("reply") {
+                    val known = data.stateFetchedAt != null
+                    CompanionCard {
+                        Column {
+                            HomeCardHeading(
+                                stringResource(R.string.home_reply_count, counts.awaitingReply),
+                                if (counts.awaitingReply > 0) colors.info else colors.fg,
+                            )
+                            if (data.blocked.isEmpty()) {
+                                HomeEmpty(
+                                    stringResource(
+                                        if (known) R.string.home_reply_empty
+                                        else R.string.companion_sync_none,
+                                    ),
+                                )
+                            }
+                            data.blocked.forEachIndexed { index, item ->
+                                if (index > 0) CompanionDivider()
+                                key("session", item.id) {
+                                    SessionRow(item, now, onRoute)
                                 }
                             }
                         }
@@ -172,14 +195,20 @@ internal fun DashboardScreen(
                     CompanionCard {
                         Column {
                             HomeCardHeading(
-                                stringResource(R.string.home_running_count, count),
+                                stringResource(R.string.home_running_count, counts.inProgress),
                                 actionLabel = if (otherTasks.isNotEmpty()) {
                                     stringResource(if (tasksExpanded) R.string.home_collapse else R.string.home_all_tasks)
                                 } else null,
                                 expand = tasksExpanded,
                                 onAction = { tasksExpanded = !tasksExpanded },
                             )
-                            if (count == 0) HomeEmpty(stringResource(R.string.home_running_empty))
+                            // The heading number follows the web's root-task-file count; the
+                            // default rows only cover active leaders and status=work tasks, while
+                            // other root tasks sit behind "全部任务". Only show the empty hint when
+                            // the card has no rows at all, otherwise the heading would contradict it.
+                            if (count == 0 && otherTasks.isEmpty()) {
+                                HomeEmpty(stringResource(R.string.home_running_empty))
+                            }
                             runningLeaders.forEachIndexed { index, item ->
                                 key("leader", item.id) {
                                     if (index > 0) CompanionDivider()
@@ -208,7 +237,7 @@ internal fun DashboardScreen(
                     CompanionCard {
                         Column {
                             HomeCardHeading(
-                                stringResource(R.string.home_completed_count, data.completed.size),
+                                stringResource(R.string.home_completed_count, counts.completedToday),
                                 actionLabel = if (canExpand) {
                                     stringResource(if (completedExpanded) R.string.home_collapse else R.string.home_expand)
                                 } else null,

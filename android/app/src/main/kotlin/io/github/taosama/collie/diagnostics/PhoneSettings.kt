@@ -6,11 +6,11 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import android.util.Log
-import io.github.taosama.collie.notification.LIVE_CHANNEL
+import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
 
 internal enum class PhoneSettingsPage {
-    NOTIFICATIONS, LIVE_CHANNEL, REMINDER_CHANNEL, BATTERY, AUTOSTART, APP_DETAILS,
+    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, BATTERY, AUTOSTART, APP_DETAILS,
 }
 
 internal fun openPhoneSettings(
@@ -41,7 +41,7 @@ private fun launch(context: Context, page: PhoneSettingsPage): Boolean = try {
 private fun PhoneSettingsPage.intent(packageName: String): Intent = when (this) {
     PhoneSettingsPage.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-    PhoneSettingsPage.LIVE_CHANNEL -> channelIntent(packageName, LIVE_CHANNEL)
+    PhoneSettingsPage.KEEPALIVE_CHANNEL -> channelIntent(packageName, KEEPALIVE_CHANNEL)
     PhoneSettingsPage.REMINDER_CHANNEL -> channelIntent(packageName, REMINDER_CHANNEL)
     PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
     PhoneSettingsPage.AUTOSTART -> Intent().setClassName(

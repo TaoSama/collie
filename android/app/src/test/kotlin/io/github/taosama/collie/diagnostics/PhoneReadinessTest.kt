@@ -12,36 +12,50 @@ import org.junit.Test
 class PhoneReadinessTest {
     private val permission = NotificationPermissionStatus(
         notificationsEnabled = true,
-        promotionAllowed = true,
-        liveChannelVisible = true,
-        ordinaryChannelVisible = true,
+        keepAliveChannelVisible = true,
+        reminderChannelVisible = true,
     )
     private val healthy = PhoneReadiness(permission, true, false, BackgroundExit.NONE, PhoneRom.ANDROID)
 
     @Test
     fun eachRestrictionIndependentlyFlagsSelfCheck() {
-        assertFalse(healthy.hasIssues(remindersEnabled = true))
+        assertFalse(healthy.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
         listOf(
             healthy.copy(notifications = permission.copy(notificationsEnabled = false)),
-            healthy.copy(notifications = permission.copy(liveChannelVisible = false)),
-            healthy.copy(notifications = permission.copy(ordinaryChannelVisible = false)),
+            healthy.copy(notifications = permission.copy(keepAliveChannelVisible = false)),
+            healthy.copy(notifications = permission.copy(reminderChannelVisible = false)),
             healthy.copy(batteryUnrestricted = false),
             healthy.copy(backgroundRestricted = true),
             healthy.copy(previousExit = BackgroundExit.FROZEN),
-        ).forEach { assertTrue(it.hasIssues(remindersEnabled = true)) }
+        ).forEach {
+            assertTrue(it.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+        }
     }
 
     @Test
     fun unavailableExitHistoryIsInformational() {
-        assertFalse(healthy.copy(previousExit = BackgroundExit.UNAVAILABLE).hasIssues(remindersEnabled = true))
+        assertFalse(
+            healthy.copy(previousExit = BackgroundExit.UNAVAILABLE)
+                .hasIssues(remindersEnabled = true, keepAliveEnabled = true),
+        )
     }
 
     @Test
     fun disabledReminderChannelOnlyWarnsWhenAppRemindersAreEnabled() {
-        val report = healthy.copy(notifications = permission.copy(ordinaryChannelVisible = false))
-        assertFalse(report.hasIssues(remindersEnabled = false))
-        assertTrue(report.hasIssues(remindersEnabled = true))
-        assertTrue(report.copy(backgroundRestricted = true).hasIssues(remindersEnabled = false))
+        val report = healthy.copy(notifications = permission.copy(reminderChannelVisible = false))
+        assertFalse(report.hasIssues(remindersEnabled = false, keepAliveEnabled = true))
+        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+        assertTrue(
+            report.copy(backgroundRestricted = true)
+                .hasIssues(remindersEnabled = false, keepAliveEnabled = true),
+        )
+    }
+
+    @Test
+    fun disabledKeepAliveChannelOnlyWarnsWhenKeepAliveIsEnabled() {
+        val report = healthy.copy(notifications = permission.copy(keepAliveChannelVisible = false))
+        assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = false))
+        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
     }
 
     @Test

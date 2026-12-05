@@ -90,8 +90,14 @@ class SnapshotPartsTest {
         assertEquals(LOCAL_NODE_ID, healthy.nodes.first().id)
         assertTrue(healthy.nodes.first().online)
         assertEquals(1, healthy.nodes.first().sessions)
-        assertEquals("检查日志？", healthy.blocked.single().summary)
-        assertEquals("current", healthy.blocked.single().sig)
+        // Archived blocked panes still count toward 待你回复, matching web panePrompts().
+        assertEquals(
+            listOf("worker:2@runner", "worker:3@runner"),
+            healthy.blocked.map { it.id },
+        )
+        val asked = healthy.blocked.first { it.id == "worker:2@runner" }
+        assertEquals("检查日志？", asked.summary)
+        assertEquals("current", asked.sig)
 
         val failed = parts.copy(
             state = json("""{"ok":false,"error":"unavailable","agents":[],"machines":[{"id":"","local":true},{"id":"runner","name":"Runner","online":false}]}"""),
@@ -99,12 +105,13 @@ class SnapshotPartsTest {
         ).project(now.plusSeconds(4))
         assertFalse(failed.stateAvailable)
         assertTrue(failed.nodes.none { it.online })
-        assertEquals("worker:2@runner", failed.blocked.single().id)
+        assertTrue(failed.blocked.map { it.id }.contains("worker:2@runner"))
         assertEquals(now, failed.stateFetchedAt)
 
         val withoutAsk = parts.copy(asks = mapOf("worker:2@runner" to json("""{"asking":false}"""))).project(now)
-        assertEquals("runner-test", withoutAsk.blocked.single().title)
-        assertEquals("", withoutAsk.blocked.single().sig)
+        val unasked = withoutAsk.blocked.first { it.id == "worker:2@runner" }
+        assertEquals("runner-test", unasked.title)
+        assertEquals("", unasked.sig)
     }
 
     @Test
@@ -192,6 +199,10 @@ class SnapshotPartsTest {
         assertEquals("runner", legacy.machineId)
         assertEquals("", settled.decision)
         assertNull(legacy.delivery)
+        // Web task panel counts every root tasks/<name>.md file regardless of followup state;
+        // tasks/done/ and nested paths are excluded by the same path predicate.
+        assertEquals(4, dashboard.openTaskCount)
+        assertEquals(4, dashboard.statusCounts().inProgress)
     }
 
     @Test

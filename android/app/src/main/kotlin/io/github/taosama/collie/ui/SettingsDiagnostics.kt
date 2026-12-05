@@ -55,11 +55,12 @@ internal fun rememberPhoneReadiness(permissions: NotificationPermissionStatus?):
 internal fun SettingsDiagnostics(
     report: PhoneReadiness?,
     remindersEnabled: Boolean,
+    keepAliveEnabled: Boolean,
     initiallyExpanded: Boolean,
     open: (PhoneSettingsPage) -> Unit,
 ) {
     var expandedOverride by rememberSaveable(initiallyExpanded) { mutableStateOf<Boolean?>(null) }
-    val hasIssues = report?.hasIssues(remindersEnabled) == true
+    val hasIssues = report?.hasIssues(remindersEnabled, keepAliveEnabled) == true
     val expanded = expandedOverride ?: (hasIssues || initiallyExpanded)
     val status = when {
         report == null -> R.string.companion_diagnostics_checking
@@ -96,7 +97,9 @@ internal fun SettingsDiagnostics(
                 val rotation = if (expanded == rightToLeft) 90f else -90f
                 Box(Modifier.rotate(rotation)) { DisclosureChevron() }
             }
-            if (expanded && report != null) PhoneDiagnosticRows(report, remindersEnabled, open)
+            if (expanded && report != null) {
+                PhoneDiagnosticRows(report, remindersEnabled, keepAliveEnabled, open)
+            }
         }
     }
 }
@@ -105,6 +108,7 @@ internal fun SettingsDiagnostics(
 private fun PhoneDiagnosticRows(
     report: PhoneReadiness,
     remindersEnabled: Boolean,
+    keepAliveEnabled: Boolean,
     open: (PhoneSettingsPage) -> Unit,
 ) {
     val colors = collieColors
@@ -115,13 +119,14 @@ private fun PhoneDiagnosticRows(
     ) { open(PhoneSettingsPage.NOTIFICATIONS) }
     CompanionDivider()
     NotificationDiagnosticRow(
-        title = R.string.companion_diagnostics_live_channel,
-        enabled = report.notifications.liveChannelVisible,
-    ) { open(PhoneSettingsPage.LIVE_CHANNEL) }
+        title = R.string.companion_diagnostics_keepalive_channel,
+        enabled = report.notifications.keepAliveChannelVisible,
+        warnIfDisabled = keepAliveEnabled,
+    ) { open(PhoneSettingsPage.KEEPALIVE_CHANNEL) }
     CompanionDivider()
     NotificationDiagnosticRow(
         title = R.string.companion_diagnostics_reminder_channel,
-        enabled = report.notifications.ordinaryChannelVisible,
+        enabled = report.notifications.reminderChannelVisible,
         warnIfDisabled = remindersEnabled,
     ) { open(PhoneSettingsPage.REMINDER_CHANNEL) }
     CompanionDivider()
@@ -189,7 +194,7 @@ private fun BackgroundExit.label(): Int = when (this) {
     BackgroundExit.UNAVAILABLE -> R.string.companion_diagnostics_exit_unavailable
 }
 
-private fun PhoneRom.label(): Int = when (this) {
+internal fun PhoneRom.label(): Int = when (this) {
     PhoneRom.HYPER_OS -> R.string.companion_diagnostics_rom_hyper
     PhoneRom.MIUI -> R.string.companion_diagnostics_rom_miui
     PhoneRom.COLOR_OS -> R.string.companion_diagnostics_rom_color

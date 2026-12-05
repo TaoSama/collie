@@ -4,18 +4,14 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.drawable.Icon
-import android.os.Bundle
-import android.provider.Settings
 import android.util.Log
 import io.github.taosama.collie.R
+import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.Dashboard
+import io.github.taosama.collie.data.statusCounts
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
-import io.github.taosama.collie.ui.Routes
 import java.time.Duration
 import java.time.Instant
 
@@ -24,22 +20,25 @@ internal const val REMINDER_CHANNEL = "collie_pending"
 private const val LIVE_PREFIX = "collie-live/"
 private const val REMINDER_PREFIX = "collie-pending/"
 private const val NOTICE_ID = 1
-private const val PROMOTION_REQUEST = "android.requestPromotedOngoing"
 private const val LOG_TAG = "CollieNotifications"
 private val renewalInterval = Duration.ofMinutes(2)
 
+/**
+ * Visibility of the three surfaces this layer owns. The SuperX island manages its own vendor
+ * channel inside [VivoSuperXNotifier]; the keep-alive bar and per-decision cards use the two
+ * channels declared here.
+ */
 data class NotificationPermissionStatus(
     val notificationsEnabled: Boolean,
-    val promotionAllowed: Boolean,
-    val liveChannelVisible: Boolean,
-    val ordinaryChannelVisible: Boolean,
+    val keepAliveChannelVisible: Boolean,
+    val reminderChannelVisible: Boolean,
 )
 
 private data class Publication(
     val notice: Notice,
     val live: Boolean,
-    val promoted: Boolean,
-    val stale: Boolean,
+    /** Compact four-counter capsule text for the SuperX mirror; part of equality so a count change re-renders the island. */
+    val capsule: String = "",
 ) {
     val expiry: Instant? get() = notice.freshUntil.takeUnless { live }
 
@@ -52,6 +51,20 @@ private data class Publication(
     }
 }
 
+/**
+ * Owns the Android notification surfaces for the paired companion:
+ * 1. the ongoing four-counter keep-alive bar (id [KeepAliveNotificationViews.NOTIFICATION_ID],
+ *    anchored by `SyncKeepAliveService` and refreshed on every render);
+ * 2. one polished decision/session card per pending item under `collie-pending/<digest>`;
+ * 3. the vivo SuperX island mirror of the freshest primary notice, with the capsule selected
+ *    from the same four web-aligned counters;
+ * 4. the standard-template ongoing `collie-live/<scope>` record ([StandardLiveNotification]) on
+ *    every device where the SuperX mirror is unavailable. It keeps the system ProgressStyle
+ *    template (no custom RemoteViews), the count-bearing capsule and the promoted-ongoing request
+ *    that AOSP/HyperOS require to ingest the record into the Xiaomi focus/island capsule; the
+ *    black SuperX-style card visual language is carried by the id-2 four-counter bar and the
+ *    per-decision cards instead.
+ */
 class LiveNotifications(context: Context) {
     private val app = context.applicationContext
     private val manager by lazy {
@@ -62,24 +75,29 @@ class LiveNotifications(context: Context) {
     private val freshnessWork = NotificationFreshnessWork(app)
     private val superxIsland = VivoSuperXNotifier(app)
 
+    @Volatile
+    private var keepAliveCounts: CompanionStatusCounts = CompanionStatusCounts(0, 0, 0, 0, 0, 0)
+
+    /** Last four-counter signature posted to the bar; skips no-op `notify` calls on unchanged renders. */
+    private var lastBarSignature: List<Int>? = null
+
     val settings = preferences.settings
 
     fun setLiveEnabled(enabled: Boolean) = preferences.setLiveEnabled(enabled)
 
     fun setRemindersEnabled(enabled: Boolean) = preferences.setRemindersEnabled(enabled)
 
-    fun promotedSettingsIntent(): Intent = settingsIntent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+    fun setKeepAliveEnabled(enabled: Boolean) = preferences.setKeepAliveEnabled(enabled)
 
-    private fun settingsIntent(action: String) = Intent(action).putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName)
+    /** Current counters for the foreground service's start notification before the first render lands. */
+    fun keepAliveNotification(): Notification =
+        KeepAliveNotificationViews.build(app, keepAliveCounts)
 
-    fun permissionStatus(): NotificationPermissionStatus {
-        return NotificationPermissionStatus(
-            notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
-            promotionAllowed = manager.canPostPromotedNotifications(),
-            liveChannelVisible = notificationChannelEnabled(manager, LIVE_CHANNEL),
-            ordinaryChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
-        )
-    }
+    fun permissionStatus(): NotificationPermissionStatus = NotificationPermissionStatus(
+        notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
+        keepAliveChannelVisible = notificationChannelEnabled(manager, KEEPALIVE_CHANNEL),
+        reminderChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
+    )
 
     @Synchronized
     fun render(snapshot: Dashboard, scope: String): Instant? {
@@ -92,29 +110,33 @@ class LiveNotifications(context: Context) {
 
         val currentSettings = settings.value
         val now = Instant.now()
+        val counts = snapshot.statusCounts()
+        publishKeepAliveBar(counts, currentSettings.keepAliveEnabled, permission.keepAliveChannelVisible)
+
+        // The island is gated by the live toggle only; its vendor channel is created by the
+        // SuperX adapter. Reminder cards additionally require their channel to be visible.
         val plan = noticePlan(
             snapshot,
             currentSettings.copy(
-                liveEnabled = currentSettings.liveEnabled && permission.liveChannelVisible,
-                remindersEnabled = currentSettings.remindersEnabled && permission.ordinaryChannelVisible,
+                remindersEnabled = currentSettings.remindersEnabled && permission.reminderChannelVisible,
             ),
             now,
         ) { noticeDigest(it) in dismissed }
 
         val active = activeTags()
         val liveTag = LIVE_PREFIX + scope
-        val desired = buildMap {
-            val primary = plan.primary ?: staleActivity.takeIf { !plan.canWithdrawPrimary && liveTag in active }
-            primary?.let {
-                val canPromote = permission.promotionAllowed &&
-                    channelImportance(LIVE_CHANNEL) > NotificationManager.IMPORTANCE_MIN
-                put(liveTag, Publication(it, live = true, promoted = canPromote, stale = it.isStale(now)))
+        val capsule = statusCapsuleText(app, counts)
+        val desired = buildMap<String, Publication> {
+            val primary = plan.primary
+            if (primary != null && !primary.isStale(now)) {
+                put(liveTag, Publication(notice = primary, live = true, capsule = capsule))
             }
-            plan.reminders.forEach {
-                val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(it.key))
-                put(tag, Publication(it, live = false, promoted = false, stale = false))
+            plan.reminders.forEach { notice ->
+                val tag = REMINDER_PREFIX + noticeDigest(scope + ":" + noticeDigest(notice.key))
+                put(tag, Publication(notice = notice, live = false))
             }
         }
+
         for (tag in (active + lastPublished.keys) - desired.keys) {
             manager.cancel(tag, NOTICE_ID)
             superxIsland.cancel(tag)
@@ -129,26 +151,46 @@ class LiveNotifications(context: Context) {
             }
             val timeout = publication.expiry?.let { Duration.between(Instant.now(), it).toMillis() }
             if (timeout != null && timeout <= 0) continue
-            // On vivo OriginOS 6 with a whitelisted applicationId the primary live card is
-            // mirrored to the SuperX island and the ordinary live notification is withdrawn to
-            // avoid a duplicate. The adapter returns false on any unsupported device/state and
-            // the standard notification path below runs unchanged.
-            if (publication.live && !publication.stale &&
-                superxIsland.publishLive(tag, publication.notice, scope)
-            ) {
-                manager.cancel(tag, NOTICE_ID)
-                lastPublished[tag] = publication
+
+            if (publication.live) {
+                // On a whitelisted OriginOS 6 device the primary card is mirrored to the SuperX
+                // island and the ordinary live notification is withdrawn to avoid a duplicate.
+                if (superxIsland.publishLive(tag, publication.notice, scope, publication.capsule)) {
+                    manager.cancel(tag, NOTICE_ID)
+                    lastPublished[tag] = publication
+                    continue
+                }
+                // The fallback carrier must stay a system standard template: a custom
+                // RemoteViews content view disqualifies the record from promoted-ongoing
+                // characteristics, so HyperOS never writes it into focus_notifs and the Xiaomi
+                // island disappears. The black SuperX-style visuals live on the id-2 four-counter
+                // bar and the collie-pending decision cards posted alongside.
+                val liveNotification = StandardLiveNotification.build(
+                    app,
+                    publication.notice,
+                    scope,
+                    publication.capsule,
+                )
+                if (notify(tag, NOTICE_ID, liveNotification)) {
+                    lastPublished[tag] = publication
+                }
                 continue
             }
-            if (publish(tag, buildNotification(publication, scope, timeout))) {
+
+            val notification = DecisionNotificationViews.build(
+                app,
+                publication.notice,
+                scope,
+                timeout,
+                deleteIntent(app, scope, noticeDigest(publication.notice.key)),
+            )
+            if (notify(tag, NOTICE_ID, notification)) {
                 lastPublished[tag] = publication
             }
         }
-        // The SuperX carrier is posted under its own tag/id and is invisible to activeTags().
-        // Withdraw the island whenever this render no longer mirrors a fresh primary card: the
-        // primary turned stale (the ordinary "待同步" card takes over), the plan emptied, or a
-        // card survived process death and the fresh snapshot no longer has a primary.
-        if (desired.none { (_, publication) -> publication.live && !publication.stale }) {
+        // Withdraw the island whenever this render has no fresh primary (plan emptied, primary
+        // went stale, or the live toggle is off). The adapter emits the vendor END sequence.
+        if (desired.none { (_, publication) -> publication.live }) {
             superxIsland.clear()
         }
         freshnessWork.schedule(scope, plan.nextChangeAt, now)
@@ -158,7 +200,9 @@ class LiveNotifications(context: Context) {
     @Synchronized
     fun clear() {
         for (tag in activeTags() + lastPublished.keys) manager.cancel(tag, NOTICE_ID)
+        manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
         lastPublished.clear()
+        lastBarSignature = null
         freshnessWork.clear()
         superxIsland.clear()
     }
@@ -167,6 +211,35 @@ class LiveNotifications(context: Context) {
     fun forgetSession() {
         clear()
         preferences.forgetSession()
+    }
+
+    private fun publishKeepAliveBar(
+        counts: CompanionStatusCounts,
+        enabled: Boolean,
+        channelVisible: Boolean,
+    ) {
+        keepAliveCounts = counts
+        if (!enabled || !channelVisible) {
+            // The service stop (toggle off / unpair) removes the foreground notification. Cancel
+            // the bar record as well: if the ROM rejected the FGS anchor, id=2 can survive as a
+            // frozen ordinary ongoing notice. Dropping the signature forces a fresh post on re-enable.
+            manager.cancel(KeepAliveNotificationViews.NOTIFICATION_ID)
+            lastBarSignature = null
+            return
+        }
+        val signature = listOf(
+            counts.pendingConfirm,
+            counts.awaitingReply,
+            counts.inProgress,
+            counts.completedToday,
+        )
+        if (signature == lastBarSignature) return
+        lastBarSignature = signature
+        notify(
+            null,
+            KeepAliveNotificationViews.NOTIFICATION_ID,
+            KeepAliveNotificationViews.build(app, counts),
+        )
     }
 
     private fun activeTags(): Set<String> = manager.activeNotifications.mapNotNull { posted ->
@@ -178,134 +251,45 @@ class LiveNotifications(context: Context) {
     private fun hasPermission() =
         app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    private fun publish(tag: String, notification: Notification): Boolean {
-        if (app.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return false
-        }
+    private fun notify(tag: String?, id: Int, notification: Notification): Boolean {
+        if (!hasPermission()) return false
         return try {
-            manager.notify(tag, NOTICE_ID, notification)
+            manager.notify(tag, id, notification)
             true
-        } catch (_: SecurityException) {
-            Log.w(LOG_TAG, "Notification permission changed while posting")
+        } catch (error: SecurityException) {
+            Log.w(LOG_TAG, "Notification post rejected by permission", error)
             false
         }
     }
 
-    private fun buildNotification(
-        publication: Publication,
-        scope: String,
-        timeoutMillis: Long?,
-    ): Notification {
-        val notice = publication.notice
-        val channel = if (publication.live) LIVE_CHANNEL else REMINDER_CHANNEL
-        val genericIcon = Icon.createWithResource(app, R.drawable.ic_collie_notification)
-        val stale = publication.stale
-        val public = baseBuilder(channel, genericIcon, notice.publicCopy(stale))
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .build()
-        val icon = if (publication.live) notice.liveIcon(stale) else genericIcon
-        val builder = baseBuilder(channel, icon, notice.visibleCopy(stale))
-            .setCategory(if (publication.live) Notification.CATEGORY_PROGRESS else Notification.CATEGORY_REMINDER)
-            .setContentIntent(Routes.pendingIntent(app, notice.route, scope))
-            .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(public)
-            .setOnlyAlertOnce(true)
-            .setWhen((notice.updatedAt ?: notice.fetchedAt).toEpochMilli())
-            .setOngoing(publication.live)
-        if (publication.live) {
-            val progress = notice.progress?.takeUnless { stale }
-            val tracker = progress?.let { LiveNoticeIcons.progress(it.completed, it.total).setTint(TRACKER_COLOR) }
-            builder.setStyle(progressStyle(progress, tracker))
-            builder.setColor(if (!stale && notice.kind.requiresAttention) ATTENTION_COLOR else RUNNING_COLOR)
-        } else {
-            builder.setDeleteIntent(deleteIntent(app, scope, noticeDigest(notice.key)))
-            timeoutMillis?.let(builder::setTimeoutAfter)
-        }
-        if (!stale) {
-            notice.pending?.let { addDecisionNotificationActions(app, builder, scope, it) }
-        }
-        if (publication.promoted) {
-            builder.setShortCriticalText(notice.shortCriticalText(stale).resolve(app))
-            builder.addExtras(Bundle().apply { putBoolean(PROMOTION_REQUEST, true) })
-        }
-        return builder.build().also { notification ->
-            if (publication.promoted) {
-                Log.d(LOG_TAG, "Promotable notification: ${notification.hasPromotableCharacteristics()}")
-            }
-        }
-    }
-
-    private fun baseBuilder(channel: String, icon: Icon, copy: NoticeCopy) = Notification.Builder(app, channel)
-        .setSmallIcon(icon)
-        .setContentTitle(copy.title.resolve(app))
-        .setContentText(copy.body.resolve(app))
-        .setShowWhen(true)
-        .setColorized(false)
-        .setLocalOnly(true)
-        .setAllowSystemGeneratedContextualActions(false)
-
-    private fun channelImportance(channel: String) =
-        manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_NONE
-
     private fun createChannels(manager: NotificationManager) {
+        KeepAliveNotificationViews.ensureChannel(app)
+
         val liveName = app.getString(R.string.notification_live_channel)
         val live = manager.getNotificationChannel(LIVE_CHANNEL)
-            ?: NotificationChannel(LIVE_CHANNEL, liveName, NotificationManager.IMPORTANCE_LOW).apply {
+            ?: NotificationChannel(
+                LIVE_CHANNEL,
+                liveName,
+                NotificationManager.IMPORTANCE_LOW,
+            ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
                 setShowBadge(false)
             }
         live.name = liveName
         live.description = app.getString(R.string.notification_live_description)
+        manager.createNotificationChannel(live)
+
         val reminderName = app.getString(R.string.notification_reminder_channel)
         val reminders = manager.getNotificationChannel(REMINDER_CHANNEL)
-            ?: NotificationChannel(REMINDER_CHANNEL, reminderName, NotificationManager.IMPORTANCE_DEFAULT).apply {
+            ?: NotificationChannel(
+                REMINDER_CHANNEL,
+                reminderName,
+                NotificationManager.IMPORTANCE_DEFAULT,
+            ).apply {
                 lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             }
         reminders.name = reminderName
         reminders.description = app.getString(R.string.notification_reminder_description)
-        manager.createNotificationChannels(listOf(live, reminders))
+        manager.createNotificationChannel(reminders)
     }
-}
-
-// A surviving scoped notification is evidence of past activity after cache loss.
-private val staleActivity = Notice(
-    key = "stale",
-    kind = NoticeKind.Running,
-    route = Routes.home(),
-    fetchedAt = Instant.EPOCH,
-    updatedAt = null,
-    title = "",
-    summary = "",
-)
-
-private const val ATTENTION_COLOR = 0xFFF0A24A.toInt()
-private const val RUNNING_COLOR = 0xFF1D4ED8.toInt()
-private const val TRACKER_COLOR = 0xFF567BDF.toInt()
-
-private fun Notice.liveIcon(stale: Boolean): Icon = when {
-    stale -> LiveNoticeIcons.stale()
-    kind.requiresAttention -> LiveNoticeIcons.attention()
-    progress != null -> LiveNoticeIcons.progress(progress.completed, progress.total)
-    kind == NoticeKind.LongTask -> LiveNoticeIcons.longTask()
-    else -> LiveNoticeIcons.running()
-}
-
-private val segmentPalette = intArrayOf(RUNNING_COLOR, 0xFF13773A.toInt())
-private const val POINT_COLOR = 0xFF858994.toInt()
-
-private fun progressStyle(progress: MeasuredProgress?, icon: Icon?): Notification.ProgressStyle {
-    val style = Notification.ProgressStyle()
-        .setStyledByProgress(true)
-        .setProgressTrackerIcon(icon)
-    if (progress == null) return style.setProgressIndeterminate(true)
-
-    progress.segments.forEachIndexed { index, length ->
-        style.addProgressSegment(
-            Notification.ProgressStyle.Segment(length).setColor(segmentPalette[index % segmentPalette.size]),
-        )
-    }
-    progress.boundaryPoints.forEach {
-        style.addProgressPoint(Notification.ProgressStyle.Point(it).setColor(POINT_COLOR))
-    }
-    return style.setProgress(progress.completed)
 }
