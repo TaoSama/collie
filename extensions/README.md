@@ -197,7 +197,7 @@ COLLIE_HOME/ext/<id>/
 | --- | --- | --- |
 | `connector.inbox.items` | 无 | `{login, source, at?, attempted?, error?, unlinked?, syncing?, count, settings, items}`。每条事项有 `id, repo, number?, type, title, actor, url, kind, why, at, version, unread?, needs_me?, done_at?, can_read_back?` |
 | `connector.inbox.items.sync` | `{}` | 最新列表快照。同步失败时带错误和上一次成功结果 |
-| `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
+| `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, body?, body_truncated?, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
 | `connector.inbox.items.read` | `{login, items:[{id, version}]}` | `{read, stale?, read_back?:[{id, version, notice_at}]}`。保存通过账号和版本校验的已读状态，返回实际更新数、过期事项 ID 和可回写事项 |
 | `connector.read.mark`（事项） | `{login, items:[{id, version, notice_at}]}` | `{marked:[…], failed?:{id: 原因}, stopped?}`。Hub 按有效的 `x-read-back` 配置异步分批回写。扩展核对账号、本地已读版本和来源通知的新旧及未读状态 |
 | `connector.inbox.items.mark` | `{id, login, version?, done}` | 最新列表快照。只保存该版本的扩展本地状态 |

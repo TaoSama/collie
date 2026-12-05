@@ -213,7 +213,9 @@
         return;
       }
       const stage = root.querySelector(".gh-stage");
-      if (stage?.closest("[data-gh-current]")?.dataset.ghCurrent === cur) keepDetailTop = stage.scrollTop;
+      const sameDetail = stage?.closest("[data-gh-current]")?.dataset.ghCurrent === cur;
+      if (sameDetail) keepDetailTop = stage.scrollTop;
+      const focusedBody = sameDetail && root.querySelector(".gh-body .msg:focus");
       const listTop = root.querySelector(".github-split .inbox-list")?.scrollTop || 0;
       const restoreFocus = reads.rowFocus();
       const input = root.querySelector("[data-gh-search]:focus, [data-gh-input]:focus");
@@ -230,6 +232,8 @@
       if (nextInput) {
         nextInput.focus({ preventScroll: true });
         nextInput.setSelectionRange(input.selectionStart, input.selectionEnd, input.selectionDirection);
+      } else if (focusedBody) {
+        newStage?.querySelector(".gh-body .msg")?.focus({ preventScroll: true });
       } else restoreFocus();
       loadDetail();
       return true;
