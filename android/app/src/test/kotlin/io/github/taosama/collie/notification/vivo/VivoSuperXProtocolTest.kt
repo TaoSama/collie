@@ -101,4 +101,60 @@ class VivoSuperXProtocolTest {
         assertTrue(VivoSuperX.SCENES.contains("CRITICAL"))
         assertEquals(3, VivoSuperX.BUTTON_COLORS.size)
     }
+
+    @Test
+    fun operationConstantsMatchTheSuperXLifecycle() {
+        // notification.superx.operation: 0 create, 1 update, 2 end.
+        assertEquals(0, VivoSuperX.OPERATION_CREATE)
+        assertEquals(1, VivoSuperX.OPERATION_UPDATE)
+        assertEquals(2, VivoSuperX.OPERATION_END)
+    }
+
+    @Test
+    fun cardClockIssuesMonotonicTokensAcrossCreateUpdateAndEnd() {
+        val clock = SuperXCardClock()
+
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 1), clock.create())
+        // A count change (2 待确认 -> 1 待确认) is an UPDATE with a strictly growing record.
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 2), clock.update())
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 3), clock.update())
+        // Withdrawal is an END that still advances the ordering token.
+        assertEquals(SuperXCardLifecycle(VivoSuperX.OPERATION_END, 4), clock.end())
+    }
+
+    @Test
+    fun cardClockSequenceRestartsPerProcessInstance() {
+        // A new process starts a fresh clock; the first post is CREATE with record 1 over the
+        // card the system may still be hosting from the previous process.
+        val first = SuperXCardClock().create()
+        val second = SuperXCardClock().create()
+        assertEquals(1, first.changedRecord)
+        assertEquals(1, second.changedRecord)
+        assertEquals(VivoSuperX.OPERATION_CREATE, first.operation)
+    }
+
+    @Test
+    fun clockSelectsCreateForFirstTagAndUpdateForSameTag() {
+        val clock = SuperXCardClock()
+
+        // First render of a scope's stable live tag opens the card with CREATE record 1.
+        assertEquals(
+            SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 1),
+            clock.forTag(null, "collie-live/scope"),
+        )
+        // A count change (2 待确认 -> 1 待确认) re-renders the same tag as UPDATE.
+        assertEquals(
+            SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 2),
+            clock.forTag("collie-live/scope", "collie-live/scope"),
+        )
+        assertEquals(
+            SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, 3),
+            clock.forTag("collie-live/scope", "collie-live/scope"),
+        )
+        // A different logical tag takes the CREATE branch on the same monotonic sequence.
+        assertEquals(
+            SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, 4),
+            clock.forTag("collie-pending/other", "collie-live/scope2"),
+        )
+    }
 }

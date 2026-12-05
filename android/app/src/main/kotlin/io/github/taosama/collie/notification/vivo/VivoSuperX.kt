@@ -31,6 +31,13 @@ internal object VivoSuperX {
     const val TEMPLATE_BUTTONS = 8
     const val TEMPLATE_FOCUS = 9
 
+    // notification.superx.operation lifecycle: the SuperX service keeps its own card state
+    // machine keyed by (tag, id); re-posting the same card must move it through update/end
+    // instead of repeating create.
+    const val OPERATION_CREATE = 0
+    const val OPERATION_UPDATE = 1
+    const val OPERATION_END = 2
+
     const val BTN_TYPE_FILLED = 1
 
     // SuperX template 8 accepts at most three positional button slots. This is the vendor
@@ -144,4 +151,40 @@ internal fun buildSuperXCardSpec(
         assist = hint.ifBlank { safeBody },
         buttons = buttons.map { it.trim() }.filter { it.isNotEmpty() }.take(VivoSuperX.MAX_BUTTONS),
     )
+}
+
+/** One SuperX lifecycle post: the `operation` value and its monotonic `changedRecord`. */
+internal data class SuperXCardLifecycle(
+    val operation: Int,
+    val changedRecord: Int,
+)
+
+/**
+ * Issues the lifecycle tokens for a single mirrored card within one process.
+ *
+ * `changedRecord` is an ordering token: the SuperX service discards an update whose record is
+ * not greater than the last accepted one, so every create/update/end post gets the next
+ * sequence value. The clock starts at zero on process start; after process death the first
+ * post is a CREATE over the card the system keeps hosting (the default `dismissWhenKill=false`).
+ */
+internal class SuperXCardClock {
+    private var sequence = 0
+
+    fun create(): SuperXCardLifecycle =
+        SuperXCardLifecycle(VivoSuperX.OPERATION_CREATE, ++sequence)
+
+    fun update(): SuperXCardLifecycle =
+        SuperXCardLifecycle(VivoSuperX.OPERATION_UPDATE, ++sequence)
+
+    fun end(): SuperXCardLifecycle =
+        SuperXCardLifecycle(VivoSuperX.OPERATION_END, ++sequence)
+
+    /**
+     * Token for one render of a logical tag: the first mirror of a tag is CREATE, every later
+     * render of the same tag (pending count or card body changed) is UPDATE. The SuperX id is
+     * fixed, but the caller's tag is the stable vendor-neutral live-notification tag for the
+     * scope, so a count change such as 2 待确认 -> 1 待确认 stays on the UPDATE path.
+     */
+    fun forTag(activeTag: String?, tag: String): SuperXCardLifecycle =
+        if (activeTag == tag) update() else create()
 }
