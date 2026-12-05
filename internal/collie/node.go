@@ -117,12 +117,15 @@ func runNode(args []string) {
 	defer stop()
 	go maintainCodexCache(ctx)
 	nodeUI = startLocalUI(ctx, *ui, cfg.Hub, srv, api)
+	publishNodeUI(strings.TrimRight(cfg.Hub, "/"), nodeUI)
+	defer publishNodeUI("", "")
 	srv.sysmon = startSysmon(ctx, home)
 	backoff := time.Second
 	for ctx.Err() == nil {
 		start := time.Now()
 		err := nodeSession(ctx, cfg, *name, home, bin, *sock, api)
 		if errors.Is(err, errRevoked) {
+			publishNodeUI("", "")
 			srv.previews.close()
 			fmt.Fprintln(os.Stderr, "hub 拒绝了这台电脑（可能已在设备列表里移除）。重新配对：collie node --hub", cfg.Hub, "--code <新配对码>")
 			os.Exit(1)
