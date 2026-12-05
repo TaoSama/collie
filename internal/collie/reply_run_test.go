@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -18,8 +19,7 @@ import (
 func TestWorkerReplyModelFromCurrentSession(t *testing.T) {
 	sp, _, home := newExtTestHub(t)
 	session := "test-session"
-	t.Setenv("CODEX_HOME", home)
-	writeFiles(t, home, map[string]string{
+	writeFiles(t, filepath.Join(home, ".codex"), map[string]string{
 		"sessions/2026/12/02/rollout-fixture-" + session + ".jsonl": `{"type":"turn_context","payload":{"model":"test-live-model","effort":"high"}}` + "\n",
 	})
 	sp.s.herdr.RememberRun("test-pane", "test-config-model", "low")
@@ -328,10 +328,9 @@ func TestLegacyFeishuReportKeepsAnchorWithoutRouterProbe(t *testing.T) {
 func TestRouterReplyMergesLiveUsageWithoutErasingModel(t *testing.T) {
 	f := newBotTestFixture(t)
 	sp := f.sp
-	t.Setenv("CODEX_HOME", sp.s.home)
 	pane := f.terminal.add("router-workspace", routerLabel, sp.routerAgent(), "codex", sp.routerCwd(""))
 	f.terminal.panes[pane].log = "router-session"
-	writeFiles(t, sp.s.home, map[string]string{
+	writeFiles(t, filepath.Join(sp.s.home, ".codex"), map[string]string{
 		"sessions/2026/12/02/rollout-fixture-router-session.jsonl": `{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":25},"model_context_window":100}}}` + "\n",
 	})
 	sp.mu.Lock()
@@ -340,5 +339,34 @@ func TestRouterReplyMergesLiveUsageWithoutErasingModel(t *testing.T) {
 	got := sp.routerReplyRunInfo(t.Context())
 	if got.Model != "test-cached-model" || got.Effort != "medium" || got.Ctx != "25%" {
 		t.Fatalf("run info = %+v", got)
+	}
+}
+
+func TestRouterContextMatchesPaneAndReplyFooters(t *testing.T) {
+	f := newBotTestFixture(t)
+	sp := f.sp
+	const session = "router-context-session"
+	pane := f.terminal.add("router-workspace", routerLabel, sp.routerAgent(), "claude", sp.routerCwd(""))
+	f.terminal.panes[pane].log = session
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		"projects/fixture/" + session + ".jsonl": `{"type":"assistant","message":{"model":"claude-opus-5-5","usage":{"input_tokens":19163}}}` + "\n",
+	})
+	sp.s.contextLaunches.Store(pane, contextLaunch{
+		pid: os.Getpid(), kind: "claude", session: session, at: time.Now(),
+		launch: &procLaunch{env: map[string]string{
+			"CLAUDE_CONFIG_DIR": dir, "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "500000", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "95",
+		}},
+	})
+	t.Setenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "100000")
+	sp.checkHandover(t.Context(), map[string]liveAgent{
+		routerName: {Pane: pane, Session: session, Kind: "claude", Status: "working"},
+	}, nil, false)
+	got := sp.s.localSessions(t.Context())[pane].Context
+	if got == nil || got.Window != 475_000 || got.Pct() != 4 || sp.routerUsage.Window != got.Window || sp.routerUsage.Pct() != got.Pct() {
+		t.Fatalf("pane usage = %+v, Router usage = %+v", got, sp.routerUsage)
+	}
+	if cached, live := sp.routerRunInfo().Ctx, sp.routerReplyRunInfo(t.Context()).Ctx; cached != "4%" || live != cached {
+		t.Fatalf("cached footer %q, live footer %q", cached, live)
 	}
 }

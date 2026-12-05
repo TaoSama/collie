@@ -38,6 +38,7 @@ type Server struct {
 	headless headlessManager // exited CLI sessions running a native headless turn
 
 	leaderObservers leaderNodeProgress
+	contextLaunches sync.Map // local pane id → cached contextLaunch
 	effortSwitches  sync.Map // pane ids with a Claude effort switch in progress
 	diagnosticRuns  sync.Map // machine ID → active self-check
 

@@ -1,6 +1,9 @@
 
 /* ─── responsive ─── */
-@media (max-width: 1100px) { :root { --side-w: 268px; } }
+@media (max-width: 1100px) {
+  :root { --side-w: 268px; }
+  .d-meta > .mono { min-width: 0; }
+}
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   .app { grid-template-columns: 1fr; }
   .side { border-right: 0; padding-right: env(safe-area-inset-right); }

@@ -96,6 +96,8 @@ Claude Code 命令行没有原生会话归档。Claude 桌面版的 Code 会话�
 
 ## 上下文窗口来自运行会话
 
-Worker 顶栏的百分比按已用 token 和会话窗口计算。Claude 转录可能把 `[1m]` 从模型名里去掉，窗口补看 herdr 窗格内进程的参数、环境和对应配置目录。自动压缩窗口单独显示。例如 1M 的模型可以配置 500k 的压缩窗口。Claude Code 的 `auto` 会随版本、会话和服务端策略变化，缺少明确配置时，Collie 只显示上下文容量。
+Router、Worker 顶栏和回复尾标沿用同一个百分比，用已用 token 除以会话当前可确定的上限。程序在会话所在电脑读取转录、实际启动参数和配置，再把数值传给 hub。
 
-Codex 的 `token_count.info.model_context_window` 已应用模型、启动配置和模型预留的比例，Collie 直接采用它。自动压缩预算从可确认的配置和模型目录补充。Antigravity 从当前会话 SQLite `gen_metadata` 的上下文计量读取已用量和窗口。窗口跟随每个会话的数据源。
+- Claude 转录可能去掉模型名里的 `[1m]`。Collie 从正在运行的 CLI 补读别名带来的参数和环境，并采用能确定的自动压缩窗口和百分比覆盖。例如 1M 模型设了 500k 窗口和 95% 覆盖时，Collie 按 475k 计算。Claude 可能为压缩另留输出余量。无法确定 `auto` 策略时按模型容量计算。
+- Codex 的 `token_count.info.model_context_window` 已应用模型配置和预留比例。能从启动覆盖、配置或匹配的模型目录确认更小的自动压缩上限时，用较小的值。
+- Antigravity 从当前会话 SQLite `gen_metadata` 的上下文计量读取已用量和窗口。

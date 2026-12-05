@@ -20,11 +20,9 @@ import (
 // that also carry the model's window.
 
 type ctxUsage struct {
-	Used       int `json:"used"`
-	Window     int `json:"window"`
-	Compact    int `json:"compact,omitempty"`
-	CompactPct int `json:"compact_pct,omitempty"`
-	modelID    string
+	Used    int `json:"used"`
+	Window  int `json:"window"`
+	modelID string
 	// The model (as asked for, "[1m]" and all) and effort of Claude's or
 	// Antigravity's latest reply.
 	Model  string `json:"model,omitempty"`

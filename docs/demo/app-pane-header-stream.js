@@ -72,9 +72,9 @@ collieApp.register(function* (shared) {
     (0, shared.renderSessionCwd)("d-cwd", (ms.length > 1 ? (0, shared.machineName)(v.machine) + " · " : "") + cwd, v.cwd);
     const u = v.context, pct = u?.window ? Math.floor(u.used * 100 / u.window) : 0;
     const dcx = (0, shared.$)("#d-ctx");
-    const dcxHTML = u?.used && u.window ? (0, shared.ctxHTML)(pct, u.used, u.window, u.compact, u.compact_pct) : "";
+    const dcxHTML = u?.used && u.window ? (0, shared.ctxHTML)(pct, u.used, u.window) : "";
     if (dcx._html !== dcxHTML) { dcx.innerHTML = dcx._html = dcxHTML; dcx.title = dcx.textContent; }
-    dcx.classList.toggle("warn", u?.compact ? u.used * 100 >= CTX_WARN_PCT * u.compact : pct >= CTX_WARN_PCT);
+    dcx.classList.toggle("warn", pct >= CTX_WARN_PCT);
     renderSessionChips(v);
     if (shared.view === "pane") (0, shared.maybeRefreshHeaderStatus)();
     // The pane may have shown up before the page knew what it is (a fresh

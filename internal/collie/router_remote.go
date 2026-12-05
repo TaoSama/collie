@@ -434,17 +434,17 @@ func routerPath(dir, rel string) (string, error) {
 }
 
 // routerContext is checkHandover's reading of Collie's context, wherever it runs.
-func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane string, window int) ctxUsage {
+func (sp *Super) routerContext(ctx context.Context, machine, kind, session, pane string) ctxUsage {
 	cwd := sp.routerCwd(machine)
 	if machine == "" {
-		return sp.s.contextFor(ctx, kind, session, pane, cwd, window)
+		return sp.s.contextFor(ctx, kind, session, pane, cwd, 0)
 	}
 	client, err := sp.s.herdr.Client(machine)
 	if err != nil {
 		return ctxUsage{}
 	}
 	local, _ := split(pane)
-	q := url.Values{"kind": {kind}, "session": {session}, "pane": {local}, "cwd": {cwd}, "window": {fmt.Sprint(window)}}
+	q := url.Values{"kind": {kind}, "session": {session}, "pane": {local}, "cwd": {cwd}}
 	var u ctxUsage
 	if err := nodeJSON(ctx, client, "GET", "/api/context?"+q.Encode(), nil, &u); err != nil {
 		log.Printf("router context: %v", err)

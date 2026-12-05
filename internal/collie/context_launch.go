@@ -3,7 +3,6 @@ package collie
 import (
 	"cmp"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -26,28 +25,18 @@ func (s *Server) usageFromLaunch(path, kind, cwd string, window int, launch *pro
 	case "claude":
 		u = s.claudeContext(u, launch, cwd)
 	case "codex":
-		u.Compact = s.codexCompactWindow(cwd, u.Model, u.Window, launch)
+		u.Window = cmp.Or(s.codexCompactWindow(cwd, u.Model, u.Window, launch), u.Window)
 	}
 	return u
 }
 
-// The rotation budget preserves the early handover when Claude has a smaller
-// compaction window than the model's capacity.
-func (u ctxUsage) rotationWindow() int {
-	return cmp.Or(u.Compact, u.Window)
-}
-
 func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUsage {
-	env := os.Getenv
 	var args []string
-	root := claudeRoot(s.home)
+	var env map[string]string
 	if launch != nil {
-		args = launch.args
-		if launch.env != nil {
-			env = func(key string) string { return launch.env[key] }
-		}
-		root = cmp.Or(env("CLAUDE_CONFIG_DIR"), root)
+		args, env = launch.args, launch.env
 	}
+	root := cmp.Or(env["CLAUDE_CONFIG_DIR"], filepath.Join(cmp.Or(env["HOME"], s.home), ".claude"))
 
 	settings := []claudeSettings{claudeSettingsAt(root)}
 	if cwd != "" {
@@ -70,7 +59,7 @@ func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUs
 				return v
 			}
 		}
-		return env(key)
+		return env[key]
 	}
 
 	model, _ := launchModel("claude", args)
@@ -96,27 +85,13 @@ func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUs
 	m := claudeModelVersion.FindStringSubmatch(modelID)
 	same := base == logModel || base == modelID || logModel == "" || (m != nil && base == m[1])
 	extended = logExtended || (same && extended) || claudeNativeExtended(m)
-	for i, arg := range args {
-		if arg == "--betas" {
-			for _, beta := range args[i+1:] {
-				if strings.HasPrefix(beta, "-") {
-					break
-				}
-				extended = extended || beta == claudeExtendedBeta
-			}
-		}
-	}
-	for _, betas := range []string{settingEnv("ANTHROPIC_BETAS"), flagValue(args, "--betas")} {
-		for beta := range strings.SplitSeq(betas, ",") {
-			extended = extended || strings.TrimSpace(beta) == claudeExtendedBeta
-		}
-	}
+	extended = extended || claudeContextBeta(args, settingEnv("ANTHROPIC_BETAS"))
 
-	u.Window = claudeStandardWindow
+	u.Window = cmp.Or(u.Window, claudeStandardWindow)
 	if extended && settingEnv("CLAUDE_CODE_DISABLE_1M_CONTEXT") != "1" {
 		u.Window = claudeExtendedWindow
-	} else {
-		extended = false
+	} else if settingEnv("CLAUDE_CODE_DISABLE_1M_CONTEXT") == "1" {
+		u.Window, extended = claudeStandardWindow, false
 	}
 	disabled := settingEnv("DISABLE_COMPACT") == "1"
 	if n, err := strconv.Atoi(settingEnv("CLAUDE_CODE_MAX_CONTEXT_TOKENS")); err == nil && n > 0 && (disabled || m == nil && !extended) {
@@ -126,8 +101,7 @@ func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUs
 	var compactEnabled *bool
 	for _, cfg := range slices.Backward(settings) {
 		compactSetting = cmp.Or(compactSetting,
-			strings.Trim(string(cfg.ModelSettings[modelID].AutoCompactWindow), `"`),
-			strings.Trim(string(cfg.AutoCompactWindow), `"`))
+			cfg.compactWindow(modelID))
 		if compactEnabled == nil {
 			compactEnabled = cfg.AutoCompactEnabled
 		}
@@ -139,13 +113,59 @@ func (s *Server) claudeContext(u ctxUsage, launch *procLaunch, cwd string) ctxUs
 	if n := claudeCompactSize(settingEnv("CLAUDE_CODE_AUTO_COMPACT_WINDOW"), false); n > 0 {
 		budget = max(claudeMinAutoCompact, n)
 	}
-	if budget > 0 {
-		u.Compact = min(budget, u.Window)
-	}
+	u.Window = min(cmp.Or(budget, u.Window), u.Window)
 	if n, err := strconv.Atoi(settingEnv("CLAUDE_AUTOCOMPACT_PCT_OVERRIDE")); err == nil && n > 0 && n <= 100 {
-		u.CompactPct = n
+		u.Window = u.Window * n / 100
 	}
 	return u
+}
+
+func claudeContextBeta(args []string, env string) bool {
+	betas := []string{env}
+	for i, arg := range args {
+		flag, value, inline := strings.Cut(arg, "=")
+		if flag != "--betas" {
+			continue
+		}
+		if inline {
+			betas = append(betas, value)
+			continue
+		}
+		for _, value := range args[i+1:] {
+			if strings.HasPrefix(value, "-") {
+				break
+			}
+			betas = append(betas, value)
+		}
+	}
+	for _, list := range betas {
+		for beta := range strings.SplitSeq(list, ",") {
+			if strings.TrimSpace(beta) == claudeExtendedBeta {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (cfg claudeSettings) compactWindow(model string) string {
+	value := func(raw json.RawMessage) string {
+		if string(raw) == "null" {
+			return ""
+		}
+		return strings.Trim(string(raw), `"`)
+	}
+	if v := value(cfg.ModelSettings[model].AutoCompactWindow); v != "" {
+		return v
+	}
+	for key, settings := range cfg.ModelSettings {
+		if strings.TrimSuffix(strings.ToLower(key), "[1m]") == model {
+			if v := value(settings.AutoCompactWindow); v != "" {
+				return v
+			}
+		}
+	}
+	return value(cfg.AutoCompactWindow)
 }
 
 // Claude Code documents which model families use 1M without an explicit variant.

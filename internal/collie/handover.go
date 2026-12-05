@@ -101,7 +101,6 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	args := sp.routerArgsLocked()
 	machine := sp.routerOnLocked()
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
@@ -118,17 +117,10 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		kind = "agy"
 	}
 	var u ctxUsage
-	if a.Session != "" || kind == "agy" {
-		var window int
-		if kind == "claude" {
-			window = sp.s.claudeContext(ctxUsage{}, &procLaunch{args: args}, "").rotationWindow()
-		}
-		u = sp.routerContext(ctx, machine, kind, a.Session, a.Pane, window)
+	if a.Session != "" || kind == "agy" || kind == "codex" {
+		u = sp.routerContext(ctx, machine, kind, a.Session, a.Pane)
 	}
 
-	if kind == "claude" {
-		u.Window = u.rotationWindow()
-	}
 	sp.mu.Lock()
 	sp.routerUsage = u
 	sp.mu.Unlock()

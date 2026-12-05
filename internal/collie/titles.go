@@ -205,6 +205,12 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 		}
 		s.herdr.pruneRuns(alive, func(m string) bool { return m == "" })
 		s.agy.prune(alive)
+		s.contextLaunches.Range(func(key, _ any) bool {
+			if !alive[key.(string)] {
+				s.contextLaunches.Delete(key)
+			}
+			return true
+		})
 	}
 	archived := s.archivedIDs()
 	var codexAuto, codexPin map[string]bool
@@ -284,7 +290,7 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 					ps.Ran = &[2]string{u.Model, u.Effort}
 				}
 				if u.Used > 0 {
-					ps.Context = &ctxUsage{Used: u.Used, Window: u.Window, Compact: u.Compact, CompactPct: u.CompactPct}
+					ps.Context = &ctxUsage{Used: u.Used, Window: u.Window}
 				}
 			}
 		}
@@ -300,15 +306,23 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 var sessionLogs sync.Map
 
 // sessionLog is where a session's log is ("" when it can't be found).
-func (s *Server) sessionLog(kind, session string) string {
-	key := kind + "\x00" + session
+func (s *Server) sessionLog(kind, root, session string) string {
+	key := kind + "\x00" + root + "\x00" + session
 	known, _ := sessionLogs.Load(key)
 	path, _ := known.(string)
 	if compressedCodex(path, kind) {
 		path = codexRollout(strings.TrimSuffix(path, codexZstSuffix))
 	}
 	if !isFile(path) {
-		if path, _ = s.findTranscript(kind, "", session, "", ""); path == "" {
+		switch kind {
+		case "claude":
+			path = claudeSessionLog(root, session)
+		case "codex":
+			path = codexSessionLog(root, session)
+		case "agy":
+			path = s.agyLog(session)
+		}
+		if path == "" {
 			return ""
 		}
 		sessionLogs.Store(key, path)

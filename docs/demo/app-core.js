@@ -86,13 +86,7 @@ collieApp.register(function* (shared) {
   // "上下文 12% · 120k / 1000k": how full a session's context window is. A
   // phone header drops the token counts (.ctx-n), the narrowest the label too.
   const fmtTokens = (n) => Math.round(n / 1000) + "k";
-  const ctxHTML = (pct, used, window, compact, compactPct) => {
-    const budget = compact ? ` · 压缩窗口 ${fmtTokens(compact)}` : "";
-    const override = compactPct ? ` · 压缩比例设为 ${+compactPct}%` : "";
-    return `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window
-      ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}${budget}${override}</span>`
-      : "");
-  };
+  const ctxHTML = (pct, used, window) => `<span class="ctx-l">上下文 </span>${+pct}%` + (used && window ? `<span class="ctx-n"> · ${fmtTokens(used)} / ${fmtTokens(window)}</span>` : "");
   // An Enter or Escape that belongs to the input method, not the page.
   const composing = (e) => e.isComposing || e.keyCode === 229;
   const { createRenderer, esc, unesc, inboxLink, replaceBareLinks, replaceBareURLs } = window.collieMarkdown;

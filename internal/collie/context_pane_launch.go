@@ -1,0 +1,93 @@
+package collie
+
+import (
+	"context"
+	"strings"
+	"time"
+)
+
+// herdr's foreground lookup is more expensive than checking the same process
+// is still alive. A session change, process exit, or timeout rechecks the pane.
+const contextLaunchTTL = 20 * time.Second
+
+type contextLaunch struct {
+	pid           int
+	kind, session string
+	at            time.Time
+	launch        *procLaunch
+}
+
+func (s *Server) paneLaunch(ctx context.Context, pane, kind, session string) *procLaunch {
+	if pane == "" || (kind != "claude" && kind != "codex") {
+		return nil
+	}
+	if cached, ok := s.contextLaunches.Load(pane); ok {
+		e := cached.(contextLaunch)
+		if e.kind == kind && (session == "" || e.session == session) && time.Since(e.at) < contextLaunchTTL && alive(e.pid) {
+			return e.launch
+		}
+	}
+	matches, err := s.paneForeground(ctx, pane, kind)
+	if err != nil || len(matches) == 0 {
+		return nil
+	}
+	var processes map[int]*proc
+	if len(matches) > 1 {
+		processes, err = listProcsContext(ctx)
+		if err != nil {
+			return nil
+		}
+	}
+	p := outerForeground(matches, processes)
+	if p == nil {
+		return nil
+	}
+	launch := readLaunch(p.pid)
+	if launch == nil {
+		launch = &procLaunch{}
+	}
+	if len(launch.args) == 0 {
+		launch.args = foregroundArgs(p.args)
+	}
+	// The cache only needs context settings, not credentials inherited by the CLI.
+	for key := range launch.env {
+		if !contextLaunchEnv(key) {
+			delete(launch.env, key)
+		}
+	}
+	s.contextLaunches.Store(pane, contextLaunch{pid: p.pid, kind: kind, session: session, at: time.Now(), launch: launch})
+	return launch
+}
+
+func outerForeground(matches []proc, processes map[int]*proc) *proc {
+	candidates := make(map[int]bool, len(matches))
+	for _, p := range matches {
+		candidates[p.pid] = true
+	}
+	var outer *proc
+	for i := range matches {
+		p := &matches[i]
+		q := processes[p.pid]
+		for q != nil && q.ppid > 0 && !candidates[q.ppid] {
+			q = processes[q.ppid]
+		}
+		if q != nil && candidates[q.ppid] {
+			continue
+		}
+		if outer != nil {
+			return nil // multiple unrelated foreground agents
+		}
+		outer = p
+	}
+	return outer
+}
+
+func contextLaunchEnv(key string) bool {
+	switch key {
+	case "HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_BETAS",
+		"CLAUDE_CODE_DISABLE_1M_CONTEXT", "CLAUDE_CODE_MAX_CONTEXT_TOKENS", "DISABLE_COMPACT",
+		"DISABLE_AUTO_COMPACT", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE":
+		return true
+	}
+	return strings.HasPrefix(key, "ANTHROPIC_DEFAULT_") && strings.HasSuffix(key, "_MODEL")
+}

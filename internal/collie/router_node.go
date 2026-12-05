@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"net/http"
@@ -70,7 +71,7 @@ func (s *Server) contextFor(ctx context.Context, kind, session, pane, cwd string
 		}
 		if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info); err == nil && deref(info.Agent.Agent) == kind {
 			if tr := s.transcriptFor("context:"+pane, pane, info.Agent, map[string]*transcript{}); tr != nil {
-				return s.usageFromLaunch(tr.path, tr.format, cwd, window, s.paneLaunch(ctx, pane, kind))
+				return s.usageFromLaunch(tr.path, tr.format, cwd, window, s.paneLaunch(ctx, pane, kind, ""))
 			}
 		}
 		return ctxUsage{}
@@ -80,40 +81,28 @@ func (s *Server) contextFor(ctx context.Context, kind, session, pane, cwd string
 }
 
 func (s *Server) paneContext(ctx context.Context, kind, session, pane, cwd string, window int) (string, ctxUsage) {
-	launch := s.paneLaunch(ctx, pane, kind)
-	var path string
-	if launch != nil && kind == "claude" && launch.env["CLAUDE_CONFIG_DIR"] != "" && session != "" {
-		path = claudeSessionLog(launch.env["CLAUDE_CONFIG_DIR"], session)
+	launch := s.paneLaunch(ctx, pane, kind, session)
+	var env map[string]string
+	if launch != nil {
+		env = launch.env
 	}
-	if launch != nil && kind == "codex" && launch.env["CODEX_HOME"] != "" && session != "" {
-		path = codexSessionLog(launch.env["CODEX_HOME"], session)
-	}
-	if path == "" {
-		if session != "" {
-			path = s.sessionLog(kind, session)
-		} else if kind == "agy" && pane != "" {
+	home := cmp.Or(env["HOME"], s.home)
+	var root, path string
+	switch kind {
+	case "claude":
+		root = cmp.Or(env["CLAUDE_CONFIG_DIR"], filepath.Join(home, ".claude"))
+	case "codex":
+		root = cmp.Or(env["CODEX_HOME"], filepath.Join(home, ".codex"))
+	case "agy":
+		if session == "" && pane != "" {
 			path, _ = s.agyPaneSession(ctx, pane, cwd, "", "")
 		}
+	}
+	if session != "" {
+		path = s.sessionLog(kind, root, session)
 	}
 	if path == "" {
 		return "", ctxUsage{}
 	}
 	return path, s.usageFromLaunch(path, kind, cwd, window, launch)
-}
-
-func (s *Server) paneLaunch(ctx context.Context, pane, kind string) *procLaunch {
-	if pane == "" || (kind != "claude" && kind != "codex") {
-		return nil
-	}
-	pid, args, err := s.agentForeground(ctx, pane, kind)
-	if err != nil || pid == 0 {
-		return nil
-	}
-	if launch := readLaunch(pid); launch != nil {
-		if len(launch.args) == 0 {
-			launch.args = args
-		}
-		return launch
-	}
-	return &procLaunch{args: args}
 }

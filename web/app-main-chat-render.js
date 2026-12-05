@@ -105,7 +105,7 @@ collieApp.register(function* (shared) {
     const active = shared.sup.workers.filter((w) => !w.ended);
     (0, shared.$)("#router-queue").textContent = (0, shared.routerQueueSummary)(active);
     const cx = (0, shared.$)("#router-ctx");
-    const cxHTML = r.handover ? "正在交接记忆…" : r.alive && r.context ? (0, shared.ctxHTML)(r.context, r.used, r.window) : "";
+    const cxHTML = r.handover ? "正在交接记忆…" : r.alive && r.used && r.window ? (0, shared.ctxHTML)(r.context || 0, r.used, r.window) : "";
     if (cx._html !== cxHTML) cx.innerHTML = cx._html = cxHTML;
     cx.classList.toggle("warn", !!r.handover || (r.rotate_at > 0 && r.context >= r.rotate_at - 10));
     cx.title = r.rotate_at > 0 ? `用到 ${r.rotate_at}% 时，Collie 会把要记住的事写进 memory/，然后换一个新会话` : "自动换会话已关闭（自动化 → 设置）";

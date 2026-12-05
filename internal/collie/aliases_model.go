@@ -3,7 +3,6 @@ package collie
 import (
 	"cmp"
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,12 +57,16 @@ func claudeSettingsAt(root string) claudeSettings {
 	return claudeSettingsFile(filepath.Join(root, "settings.json"))
 }
 
+var claudeSettingsCache contextConfigCache[claudeSettings]
+
 func claudeSettingsFile(path string) claudeSettings {
-	var c claudeSettings
-	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &c) == nil {
+	return claudeSettingsCache.load(path, func(b []byte) claudeSettings {
+		var c claudeSettings
+		if json.Unmarshal(b, &c) != nil {
+			return claudeSettings{}
+		}
 		return c
-	}
-	return claudeSettings{}
+	})
 }
 
 // flagValue: the value a command line gives a flag under any of its names
@@ -83,34 +86,43 @@ func flagValue(args []string, names ...string) string {
 // codexConfigModel: the model in Codex's config.toml, the profile's when it
 // sets one, else the top-level one.
 func codexConfigModel(file, profile string) string {
-	return codexConfigValue(file, profile, codexModelKey)
+	return readCodexConfig(file).value(profile, codexModelKey)
 }
 
-func codexConfigValue(file, profile, key string) string {
-	b, err := os.ReadFile(file)
-	if err != nil {
-		return ""
+type codexConfig map[string]map[string]string
+
+var codexConfigCache contextConfigCache[codexConfig]
+
+func (c codexConfig) value(profile, key string) string {
+	if profile != "" {
+		return cmp.Or(c["profiles."+profile][key], c[""][key])
 	}
-	top, prof, section := "", "", ""
-	for _, l := range strings.Split(string(b), "\n") {
-		l = strings.TrimSpace(l)
-		if strings.HasPrefix(l, "[") {
-			section = strings.Trim(l, "[] ")
-			continue
+	return c[""][key]
+}
+
+func readCodexConfig(path string) codexConfig {
+	return codexConfigCache.load(path, func(b []byte) codexConfig {
+		config := make(codexConfig)
+		section := ""
+		for line := range strings.SplitSeq(string(b), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "[") {
+				section = strings.Trim(line, "[] ")
+				continue
+			}
+			key, value, ok := strings.Cut(line, "=")
+			if !ok {
+				continue
+			}
+			key = strings.TrimSpace(key)
+			switch key {
+			case codexModelKey, "profile", "model_context_window", "model_auto_compact_token_limit", "model_catalog_json":
+				if config[section] == nil {
+					config[section] = make(map[string]string)
+				}
+				config[section][key] = tomlString(value)
+			}
 		}
-		k, v, ok := strings.Cut(l, "=")
-		if !ok || strings.TrimSpace(k) != key {
-			continue
-		}
-		switch section {
-		case "":
-			top = tomlString(v)
-		case "profiles." + profile:
-			prof = tomlString(v)
-		}
-	}
-	if profile != "" && prof != "" {
-		return prof
-	}
-	return top
+		return config
+	})
 }

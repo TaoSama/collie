@@ -183,10 +183,22 @@ func agyProcessStart(ctx context.Context, pid int) time.Time {
 }
 
 func (s *Server) agyForeground(ctx context.Context, pane string) (pid int, args []string, err error) {
-	return s.agentForeground(ctx, pane, "agy")
+	procs, err := s.paneForeground(ctx, pane, "agy")
+	if err != nil || len(procs) != 1 {
+		return 0, nil, err
+	}
+	p := procs[0]
+	return p.pid, foregroundArgs(p.args), nil
 }
 
-func (s *Server) agentForeground(ctx context.Context, pane, kind string) (pid int, args []string, err error) {
+func foregroundArgs(argv []string) []string {
+	if len(argv) == 0 {
+		return nil
+	}
+	return argv[progIndex(argv)+1:]
+}
+
+func (s *Server) paneForeground(ctx context.Context, pane, kind string) ([]proc, error) {
 	var info struct {
 		ProcessInfo struct {
 			Foreground []struct {
@@ -197,27 +209,20 @@ func (s *Server) agentForeground(ctx context.Context, pane, kind string) (pid in
 		} `json:"process_info"`
 	}
 	if err := s.herdr.Call(ctx, "pane.process_info", map[string]any{"pane_id": pane}, &info); err != nil {
-		return 0, nil, err
+		return nil, err
 	}
+	var matches []proc
 	for _, p := range info.ProcessInfo.Foreground {
-		matches := externalKinds[strings.TrimSuffix(strings.ToLower(p.Name), ".exe")] == kind
-		cmd := 0
-		if len(p.Argv) > 0 {
-			cmd = progIndex(p.Argv)
-			matches = matches || externalKinds[strings.TrimSuffix(progName(p.Argv), ".exe")] == kind
-		}
-		if !matches || p.PID <= 0 {
-			continue
-		}
-		if pid != 0 {
-			return 0, nil, nil
-		}
-		pid = p.PID
-		if len(p.Argv) > cmd {
-			args = p.Argv[cmd+1:]
+		matchesName := externalKinds[strings.TrimSuffix(strings.ToLower(p.Name), ".exe")] == kind
+		matchesArgs := len(p.Argv) > 0 && externalKinds[strings.TrimSuffix(progName(p.Argv), ".exe")] == kind
+		if p.PID > 0 && (matchesName || matchesArgs) {
+			match := proc{pid: p.PID, name: kind, args: p.Argv}
+			if len(match.args) == 0 || !codexDaemonProcess(&match) {
+				matches = append(matches, match)
+			}
 		}
 	}
-	return pid, args, nil
+	return matches, nil
 }
 
 // guessAgy runs with s.agy held. Multiple candidates leave the pane unbound.
