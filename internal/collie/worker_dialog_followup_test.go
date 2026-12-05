@@ -1,7 +1,9 @@
 package collie
 
 import (
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -28,6 +30,58 @@ func TestWorkerBlockedEventNamesItsNativeDecision(t *testing.T) {
 	sp.tick(t.Context())
 	if next := sp.lastAskLocked(worker.PaneID); next == nil || next.ID == entry.ID || len(sp.st.Triggers) != 2 || entry.Ask.Done == nil {
 		t.Fatalf("the next dialog should replace the old decision: %v → %v, triggers=%v", entry, next, sp.st.Triggers)
+	}
+}
+
+func TestWorkerAnswersQueuedCodexQuestionAtNode(t *testing.T) {
+	const firstLabel, secondLabel = "电子表格（推荐）", "Markdown 表格"
+	queued := readDialogFixture(t, "codex-question-queued-linux")
+	expanded := readDialogFixture(t, "codex-question-expanded-linux")
+	if !codexQueuedAsk(queued) || codexQueuedAsk(expanded) {
+		t.Fatal("the Linux question must only be detected while folded")
+	}
+	if codexQueuedAsk(strings.Replace(queued, "? 1 question", "1 queued message", 1)) {
+		t.Fatal("a shortcut without a question count must not trigger unfolding")
+	}
+	for _, test := range []struct {
+		choice, label string
+		keys          []string
+	}{
+		{"1", firstLabel, []string{"shift+left", "shift+left", "enter"}},
+		{"2", secondLabel, []string{"shift+left", "shift+left", "down", "enter"}},
+		{secondLabel, secondLabel, []string{"shift+left", "shift+left", "down", "enter"}},
+	} {
+		t.Run(test.choice, func(t *testing.T) {
+			sp, f, worker, _ := decisionTestSuper(t)
+			node := &Server{herdr: sp.s.herdr, node: true}
+			hub, machine := remoteNode(t, f, node.NodeRoutes(), true)
+			sp.s.herdr = hub
+			pane := f.panes[worker.PaneID]
+			pane.screen, pane.unfolded = queued, expanded
+			worker.PaneID = join(worker.PaneID, machine.ID)
+			worker.Kind = "codex"
+
+			sp.workerDialog(t.Context(), worker)
+			entry := sp.lastAskLocked(worker.PaneID)
+			if entry == nil || len(entry.Ask.Choices) < 2 || entry.Ask.Choices[0] != firstLabel || entry.Ask.Choices[1] != secondLabel ||
+				len(sp.st.Triggers) != 1 || !strings.Contains(sp.st.Triggers[0].Text, "1. "+firstLabel+"\n  2. "+secondLabel) ||
+				!strings.Contains(sp.st.Triggers[0].Text, "answer "+worker.Name+" <choice>") {
+				t.Fatalf("decision and BLOCKED event should show the CLI choice: entry=%+v, triggers=%+v", entry, sp.st.Triggers)
+			}
+
+			// The user can return to the main prompt before answering.
+			pane.screen = queued
+			body, err := json.Marshal(map[string]string{"worker": worker.Name, "choice": test.choice})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp := httptest.NewRecorder()
+			sp.s.superAnswer(resp, httptest.NewRequest(http.MethodPost, "/api/super/answer", strings.NewReader(string(body))))
+			if resp.Code != http.StatusOK || entry.Ask.Done == nil || entry.Ask.Done.Choice != test.label ||
+				!slices.Equal(pane.sentKeys, test.keys) {
+				t.Fatalf("answer = %d %s, decision = %+v, keys = %v", resp.Code, resp.Body, entry.Ask.Done, pane.sentKeys)
+			}
+		})
 	}
 }
 

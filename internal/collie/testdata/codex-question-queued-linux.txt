@@ -1,0 +1,12 @@
+• Working (21m 52s • esc to interrupt)
+
+• Queued follow-up inputs
+  ? 1 question
+    shift+← to answer
+
+
+› Ask Codex to do anything
+
+  GPT-6.2 Sol medium fast · Context 43% used · 226K
+  used · 475K window
+  ← for agents            ⚠ 3 warnings · f2 to view

@@ -76,9 +76,9 @@ func (h *Herdr) ScreenAsks(ctx context.Context, pane string) bool {
 	return screenAsks(res.Text)
 }
 
-// ReadAsk reads the screen a dialog would be on. Codex files a question
-// asked mid-turn under "Queued follow-up inputs" as "? 1 question ⇧← to
-// answer", its options hidden: ⇧← opens it, so it can be read and answered.
+// ReadAsk reads the screen a dialog would be on. Codex hides mid-turn questions
+// under "Queued follow-up inputs" until Shift+Left opens them. The hint reads
+// "⇧← to answer" or "shift+← to answer" on Linux.
 func (h *Herdr) ReadAsk(ctx context.Context, pane string) (string, error) {
 	res, err := h.Read(ctx, pane, "detection", "text", 0)
 	if err != nil || !codexQueuedAsk(res.Text) {
@@ -122,8 +122,8 @@ var claudeApprovalCountdown = regexp.MustCompile(strings.ReplaceAll(
 
 var queuedQuestionRe = regexp.MustCompile(`^\?\s+\d+\s+questions?$`)
 
-// codexQueuedAsk: Codex's folded question ("? 1 question" over "⇧← to
-// answer") is on screen.
+// codexQueuedAsk reports a question count followed by "⇧← to answer"
+// or the Linux hint "shift+← to answer".
 func codexQueuedAsk(screen string) bool {
 	prev := ""
 	for _, l := range strings.Split(screen, "\n") {
@@ -131,7 +131,7 @@ func codexQueuedAsk(screen string) bool {
 		if t == "" {
 			continue
 		}
-		if t == "⇧← to answer" && queuedQuestionRe.MatchString(prev) {
+		if (t == "⇧← to answer" || t == "shift+← to answer") && queuedQuestionRe.MatchString(prev) {
 			return true
 		}
 		prev = t

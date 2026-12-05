@@ -1,0 +1,14 @@
+• Working (22m 03s • esc to interrupt)
+
+• Queued follow-up inputs
+
+
+  这份示例报告已经整理完成。导出时需要保留表格，
+  方便之后编辑。你希望使用哪种格式？
+
+  › 1. 电子表格（推荐）
+    2. Markdown 表格
+    3. 纯文本
+    4. Other
+
+  enter submit   ^] skip   shift+→ main prompt
