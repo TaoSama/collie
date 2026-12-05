@@ -110,7 +110,7 @@ func (c *subUsageCollector) resolveClaudeLocal(ctx context.Context, now time.Tim
 }
 
 func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) *subUsageInventoryItem {
-	if _, ok := c.claudeEndpoint(ctx); ok {
+	if _, _, ok := c.claudeEndpointLive(); ok {
 		return &subUsageInventoryItem{Provider: "claude", TokenValid: true}
 	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
@@ -135,14 +135,19 @@ func (c *subUsageCollector) inventoryClaude(ctx context.Context, now time.Time) 
 }
 
 func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expectedHash string) subUsageProbeResult {
-	if ep, ok := c.claudeEndpoint(ctx); ok {
-		if res, ok := c.probeClaudeMe(ctx, ep); ok {
+	// The per-machine item inventory reports for the endpoint has no hash. When
+	// the endpoint has no account for it, the official reading stands in
+	// without blocking the machine, and with nothing to read there's no card.
+	viaEndpoint := false
+	if ep, session, ok := c.claudeEndpointLive(); ok && expectedHash == "" {
+		if res, ok := c.probeClaudeMe(ctx, ep, session); ok {
 			return res
 		}
+		viaEndpoint = true
 	}
 	loc, ok := c.resolveClaudeLocal(ctx, now)
 	if !ok {
-		return subUsageProbeResult{}
+		return subUsageProbeResult{Skip: viaEndpoint}
 	}
 	if expectedHash != "" && loc.accountHash != "" && !strings.EqualFold(expectedHash, loc.accountHash) {
 		return subUsageProbeResult{}
@@ -159,7 +164,7 @@ func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expe
 	if !loc.tokenValid {
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
-		return subUsageProbeResult{Account: acct, AuthFailed: true}
+		return subUsageProbeResult{Account: acct, AuthFailed: !viaEndpoint}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.claudeURL, nil)
@@ -183,7 +188,7 @@ func (c *subUsageCollector) probeClaude(ctx context.Context, now time.Time, expe
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		acct.Status = "expired"
 		acct.Error = "等待本机 Agent 刷新"
-		return subUsageProbeResult{Account: acct, AuthFailed: true}
+		return subUsageProbeResult{Account: acct, AuthFailed: !viaEndpoint}
 	case code == http.StatusTooManyRequests:
 		acct.Status = "error"
 		acct.Error = "用量接口请求频率受限，稍后自动重试"

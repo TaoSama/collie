@@ -65,6 +65,7 @@ type subUsageProbeResult struct {
 	RateLimit  bool             `json:"rate_limit,omitempty"`  // HTTP 429
 	RetryAfter int              `json:"retry_after,omitempty"` // seconds from Retry-After header
 	AuthFailed bool             `json:"auth_failed,omitempty"` // HTTP 401/403 or locally expired
+	Skip       bool             `json:"skip,omitempty"`        // no account to show this round
 }
 
 // subUsageMachineReport is what GET /api/sub-usage returns for one machine.
@@ -124,7 +125,7 @@ type subUsageCollector struct {
 
 	readKeychainMetaFn   func(ctx context.Context, service, account string) (keychainMeta, bool)
 	readKeychainSecretFn func(ctx context.Context, service, account string) ([]byte, bool)
-	claudeEnvFn          func(ctx context.Context) map[string]string // Claude Code's environment; nil: official usage only
+	claudeEnvFn          func(ctx context.Context) (map[string]string, bool) // Claude Code's environment, false when unread; nil: official usage only
 	claudeSessionFn      func() string                               // latest live Claude Code session ID
 
 	mu           sync.Mutex
@@ -136,6 +137,7 @@ type subUsageCollector struct {
 	inFlight     chan struct{}
 	claudeEP     claudeEndpoint
 	claudeEPAt   time.Time
+	claudeEPRead bool // a read of claudeEP is under way
 	claudeMeGone string // base URL whose /me/usage answered 404
 }
 
@@ -184,7 +186,7 @@ func (s *Server) localSubUsageCollector() *subUsageCollector {
 		s.subUsage = newSubUsageCollector(s.home, s.sysmon)
 		s.subUsage.cacheDir = collieDir()
 		c := s.subUsage
-		c.claudeEnvFn = func(ctx context.Context) map[string]string { return readClaudeEnv(ctx, c.home) }
+		c.claudeEnvFn = func(ctx context.Context) (map[string]string, bool) { return readClaudeEnv(ctx, c.home) }
 		c.claudeSessionFn = s.latestClaudeSession
 	}
 	return s.subUsage
