@@ -22,7 +22,7 @@ collieApp.register(function* (shared) {
     for (const { form, draft } of (0, shared.quoteDrafts)()) {
       let updated = false;
       for (const q of draft.quotes) {
-        if (shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
+        if (q.kind === "chat" || shared.fileQuotes.fileKey(q) !== key || (q.latest || q.version) === latest) continue;
         q.latest = latest;
         updated = true;
       }

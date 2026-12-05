@@ -171,7 +171,7 @@ collieApp.register(function* (shared) {
           sup.entries.some((entry) => entry.id === superRead.read.latest);
         if (keepFollowing) superRead.seeLatest();
         const readChanged = previous?.latest === superRead.read?.latest && previous?.id !== superRead.read?.id;
-        (0, shared.renderSuper)(keepFollowing ? { scrollBottom: true } : { preserve: readChanged && !follow });
+        (0, shared.renderSuper)(keepFollowing ? { scrollBottom: true, background: true } : { preserve: readChanged && !follow });
         if (readOpenPending) (0, shared.openSuperRead)();
         (0, shared.saveSuperRead)();
       }

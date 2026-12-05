@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
   const app = document.querySelector("#app");
   const excluded = "button, summary, input, textarea, select, .rich-card, .md-code-bar, .md-code-fold, .md-table-tools, .thumbs, .att";
   const selectionGap = 108;
+  const pointerTimeout = 5000;
   const bar = document.createElement("div");
   bar.className = "qbar chat-quote-bar";
   bar.hidden = true;
@@ -24,6 +25,7 @@ collieApp.register(function* (shared) {
   let timer;
   let touch;
   let press;
+  let gestureTimer;
   let dismissClick = false;
   let skippedRender;
   const element = (node) => node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
@@ -45,34 +47,67 @@ collieApp.register(function* (shared) {
   // bubble padding and line ends still use the existing whole-message hold.
   function chatTextAt(message, x, y) {
     const body = message.querySelector(".chat-quote-body");
-    const node = document.caretPositionFromPoint
-      ? document.caretPositionFromPoint(x, y)?.offsetNode
-      : document.caretRangeFromPoint(x, y)?.startContainer;
-    if (!body || node?.nodeType !== Node.TEXT_NODE || !body.contains(node)) return false;
+    const caret = document.caretPositionFromPoint
+      ? document.caretPositionFromPoint(x, y)
+      : document.caretRangeFromPoint?.(x, y);
+    const node = caret?.offsetNode ?? caret?.startContainer;
+    if (!body || !node || !body.contains(node)) return false;
+    const offset = caret.offset ?? caret.startOffset;
+    const nodes = node.nodeType === Node.TEXT_NODE ? [node] : [node.childNodes[offset - 1], node.childNodes[offset]];
     const range = new Range();
-    range.selectNodeContents(node);
     const margin = 8;
-    return Array.from(range.getClientRects()).some((r) =>
-      x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin);
+    return nodes.some((text) => {
+      if (text?.nodeType !== Node.TEXT_NODE) return false;
+      range.selectNodeContents(text);
+      return Array.from(range.getClientRects()).some((r) =>
+        x >= r.left - margin && x <= r.right + margin && y >= r.top - margin && y <= r.bottom + margin);
+    });
   }
 
   function activeView() {
     return !thread.closest("[hidden]") && !(shared.narrow() && app.classList.contains("has-file"));
   }
 
+  function holdingSelection() {
+    return activeView() && (touch != null || press || chatSelectionActive());
+  }
+
   function holdRender(opts) {
-    if (!activeView() || (!touch && !press && !chatSelectionActive())) return false;
-    const previous = skippedRender;
-    skippedRender = { ...(previous || {}), ...(opts && opts !== true ? opts : {}) };
-    if (opts === true || previous?.force) skippedRender.force = true;
+    if (opts === true || opts?.force || (opts?.scrollBottom && !opts.background)) {
+      skippedRender = undefined;
+      if (pending || holdingSelection()) abandonSelection();
+      return false;
+    }
+    if (!holdingSelection()) return false;
+    skippedRender = { ...skippedRender, ...opts };
     return true;
   }
 
   function flushRender() {
-    if (!skippedRender || (activeView() && (touch || press || chatSelectionActive()))) return;
+    if (!skippedRender || holdingSelection()) return;
     const opts = skippedRender;
     skippedRender = undefined;
     if (shared.view === "collie") shared.renderSuper(opts);
+  }
+
+  function resetGesture() {
+    touch = null;
+    press = null;
+    clearTimeout(gestureTimer);
+  }
+
+  function expireGesture() {
+    resetGesture();
+    read();
+    flushRender();
+  }
+
+  function abandonSelection() {
+    resetGesture();
+    dismissClick = false;
+    if (chatSelectionActive()) getSelection().removeAllRanges();
+    clear();
+    flushRender();
   }
 
   function showMode(mode) {
@@ -179,42 +214,50 @@ collieApp.register(function* (shared) {
   });
   document.addEventListener("pointerdown", (event) => {
     if (!event.isPrimary || event.button !== 0) return;
+    resetGesture();
     dismissClick = false;
     const button = event.target.closest(".chat-quote-bar button");
     if (button) {
       // Snapshot before a tap can collapse the browser selection. Keep this
       // button in place for the full press, including a long hold.
       if (selectionRange()) read(false);
-      if (!pending || bar.hidden) return;
-      press = { id: event.pointerId, button, quote: pending.quote };
-      event.preventDefault();
-      return;
+      if (pending && !bar.hidden) {
+        press = { id: event.pointerId, button, quote: pending.quote };
+        gestureTimer = setTimeout(expireGesture, pointerTimeout);
+        event.preventDefault();
+        return;
+      }
     }
-    const body = event.target.closest("#super-thread .chat-quote-body");
-    if (thread.contains(event.target) && !event.target.closest(excluded)) {
-      const selection = getSelection();
-      dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(thread));
+    if (thread.contains(event.target)) {
+      if (!event.target.closest(excluded)) {
+        const selection = getSelection();
+        dismissClick = !!(selection?.rangeCount && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(thread));
+      }
+      if (event.pointerType === "touch") {
+        touch = event.pointerId;
+        gestureTimer = setTimeout(expireGesture, pointerTimeout);
+      }
     }
-    if (body && event.pointerType === "touch" && !event.target.closest(excluded)) touch = event.pointerId;
+    requestAnimationFrame(flushRender);
   }, true);
   document.addEventListener("pointerup", (event) => {
     if (press?.id === event.pointerId) {
       const { button, quote } = press;
-      press = null;
+      resetGesture();
       if (button.contains(document.elementFromPoint(event.clientX, event.clientY))) {
         event.preventDefault();
         void apply(button, quote);
-      } else read();
+      } else expireGesture();
     }
     if (touch === event.pointerId) {
-      touch = null;
+      resetGesture();
       requestAnimationFrame(flushRender);
     }
   }, true);
   document.addEventListener("pointercancel", (event) => {
-    if (press?.id === event.pointerId) { press = null; read(); }
+    if (press?.id === event.pointerId) expireGesture();
     if (touch === event.pointerId) {
-      touch = null;
+      resetGesture();
       setTimeout(flushRender, 120);
     }
   }, true);
@@ -242,7 +285,11 @@ collieApp.register(function* (shared) {
   window.visualViewport?.addEventListener("resize", () => requestAnimationFrame(position));
   window.visualViewport?.addEventListener("scroll", position);
   new ResizeObserver(position).observe(cbox);
-  addEventListener("hashchange", () => { press = null; touch = null; clear(); });
+  addEventListener("blur", abandonSelection);
+  addEventListener("hashchange", abandonSelection);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) abandonSelection();
+  });
   new MutationObserver(position).observe(thread, { childList: true });
   new MutationObserver(position).observe(app, { attributeFilter: ["class"] });
 

@@ -1,7 +1,13 @@
 #super-thread .chat-quote-body { -webkit-user-select: text; user-select: text; }
 #super-thread .chat-quote-body > :first-child { margin-top: 0; }
 #super-thread .chat-quote-body > :last-child { margin-bottom: 0; }
-#super-thread .chat-quote-body ::selection { background: color-mix(in srgb, var(--info) 27%, transparent); }
+#super-thread .chat-quote-body::selection,
+#super-thread .chat-quote-body *::selection { background: color-mix(in srgb, var(--info) 27%, transparent); }
+#super-thread .msg.user .chat-quote-body::selection,
+#super-thread .msg.user .chat-quote-body *::selection {
+  background: color-mix(in srgb, var(--user-fg) 28%, transparent);
+  color: var(--user-fg);
+}
 #super-thread .msg:has(.chat-quote-body) > .msg-acts { margin-top: 5px; }
 #super-thread .mine:focus-within .msg-acts { opacity: 1; }
 #v-collie #super-thread .msg-acts,
