@@ -330,6 +330,20 @@ class LiveNotificationsTest {
         assertEquals(VivoSuperX.OPERATION_END, superxPosts.last().extras.getInt(VivoSuperX.PREFIX + "operation"))
         assertNull("vivo 8h handoff must not post ordinary id=1 even when canPromote=true", activeLive())
         assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
+
+        // 4. Turning keep-alive OFF after 8h handoff (DEGRADED, no id=2): fall back to a
+        //    non-promoted native BigTextStyle id=1 so running tasks stay visible (ccx B-r3 P2).
+        notifications.render(at8hSnap, scope, keepAliveRunning = false, offline = false)
+        assertNull(activeKeepAlive())
+        val degradedLive = requireNotNull(activeLive())
+        assertFalse(degradedLive.extras.getBoolean("android.requestPromotedOngoing", false))
+        assertTrue((degradedLive.flags and Notification.FLAG_ONGOING_EVENT) != 0)
+        assertEquals("未识别项目 1", degradedLive.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+
+        // Re-enabling keep-alive withdraws id=1 again and hands back to id=2 InboxStyle.
+        notifications.render(at8hSnap, scope, keepAliveRunning = true, offline = false)
+        assertNull(activeLive())
+        assertEquals(listOf("打开 Collie", "看最新任务"), activeKeepAlive()?.actions?.map { it.title.toString() })
     }
 
     @Test

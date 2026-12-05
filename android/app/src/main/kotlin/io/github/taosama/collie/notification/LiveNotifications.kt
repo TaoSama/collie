@@ -246,31 +246,23 @@ class LiveNotifications internal constructor(
                     islandHostingActive = true
                     vivoFallbackForAnomaly = true
                 }
-                SuperXPublishOutcome.DEGRADED -> {
-                    // Supported vivo whitelist 4101 handed off (8h ceiling) or degraded: never
-                    // fall through to ordinary id=1 even if canPromote is true; hand off directly
-                    // to id=2 InboxStyle and enable independent fallback reminders for anomalies.
-                    manager.cancel(liveTag, NOTICE_ID)
-                    lastPublished.remove(liveTag)
-                    observedPromotedLive = false
-                    focusRecoveryAttempted = false
-                    islandHostingActive = false
-                    vivoFallbackForAnomaly = true
-                }
-                SuperXPublishOutcome.UNSUPPORTED -> {
-                    // OriginOS does not render standard Android 16 promoted id=1 as an island
-                    // (vivo only hosts islands via SuperX 4101). When keep-alive id=2 is active,
-                    // withdraw id=1 so id=2 upgrades to full native InboxStyle without duplicates;
-                    // when keep-alive is off (no id=2), keep a non-promoted native BigTextStyle
-                    // id=1 so running tasks remain visible.
-                    if (promoteLive || !barActive) {
-                        val lostObservedPromotion = promoteLive &&
+                SuperXPublishOutcome.DEGRADED, SuperXPublishOutcome.UNSUPPORTED -> {
+                    if (superxOutcome == SuperXPublishOutcome.DEGRADED) {
+                        vivoFallbackForAnomaly = true
+                    }
+                    // OriginOS does not render standard Android 16 promoted id=1 as an island, and
+                    // a degraded vivo 4101 (e.g. 8h handoff) hands off to id=2 InboxStyle whenever
+                    // keep-alive id=2 is active. When keep-alive is off (!barActive), keep a
+                    // non-promoted native BigTextStyle id=1 so running tasks remain visible.
+                    val allowPromoted = superxOutcome == SuperXPublishOutcome.UNSUPPORTED && promoteLive
+                    if (allowPromoted || !barActive) {
+                        val lostObservedPromotion = allowPromoted &&
                             liveTag in active &&
                             desiredLive.focusAllowed == true &&
                             observedPromotedLive &&
                             !currentlyPromoted
-                        val missingFromXiaomiFocus = promoteLive && inFocusList == false && !focusRecoveryAttempted
-                        val focusRecovered = promoteLive &&
+                        val missingFromXiaomiFocus = allowPromoted && inFocusList == false && !focusRecoveryAttempted
+                        val focusRecovered = allowPromoted &&
                             desiredLive.focusAllowed == true &&
                             liveTag in active &&
                             (previous?.focusAllowed == false || lostObservedPromotion || missingFromXiaomiFocus)
@@ -286,7 +278,7 @@ class LiveNotifications internal constructor(
                                 capsule = desiredLive.capsule,
                                 counts = counts,
                                 stale = false,
-                                promoted = promoteLive,
+                                promoted = allowPromoted,
                                 silent = focusRecovered || previous?.promoted == false,
                             )
                             if (focusRecovered) {
@@ -299,7 +291,7 @@ class LiveNotifications internal constructor(
                                 lastPrimaryBoundaryKey = primary.key
                             }
                         }
-                        islandHostingActive = promoteLive &&
+                        islandHostingActive = allowPromoted &&
                             (liveTag in active || lastPublished[liveTag] == desiredLive)
                     } else {
                         // Probe failed / promotion disabled: withdraw id=1 completely so id=2
