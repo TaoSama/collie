@@ -33,6 +33,7 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     },
   };
   sheet.classList.remove = sheet.classList.delete.bind(sheet.classList);
+  sheet.classList.toggle = (name, on) => on ? sheet.classList.add(name) : sheet.classList.delete(name);
   const target = {
     parentElement: sheet, scrollTop, scrollHeight: 1600, clientHeight: 750,
     closest: (selector) => selector === fileSelector && open() ? sheet : selector === ".fv-head" && header ? target : null,
@@ -52,7 +53,7 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     innerWidth: 390, MAIN_MIN: 360, besideW: () => 0, store: { get: (_, fallback) => fallback },
     narrow: () => narrow, roomFor: () => false, hdrStatus: {}, deliveryLayer: null,
     inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
-    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearTimeout() {}, setTimeout: (close) => close(),
+    quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {}, clearTimeout() {}, setTimeout: (close) => close(),
     closeRun() {
       env.runOpen = null;
       classes.remove("has-run");

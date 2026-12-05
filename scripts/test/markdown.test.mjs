@@ -331,3 +331,12 @@ test("Markdown file links distinguish locked hosts, preferred paths, and URLs", 
     assert.doesNotMatch(reply(`[T](${href})`), /<a\b/, href);
   }
 });
+
+test("links absolute and home directory paths in inline code", () => {
+  for (const path of ["/work/docs/", "~/repo/docs/", "~/工作/"]) {
+    assert.ok(reply("`" + path + "`").includes(`data-path="${path}"`));
+  }
+  for (const path of ["../docs/", "docs/", "/work/../", "//example.test/docs/"]) {
+    assert.doesNotMatch(reply("`" + path + "`"), /data-path=/);
+  }
+});

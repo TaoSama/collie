@@ -447,9 +447,9 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#kbd-toggle").classList.toggle("on", on);
   });
 
-  // A file path in a message: ~/… or /…, ending in a name with an extension.
+  // A local path in a message: a file extension or a trailing directory slash.
   // It runs on escaped text, so it never meets a raw quote or tag.
-  const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8})(?![\w\/])/g;
+  const FILE_RE = /(^|[\s`(（：，、；>;])((?:~|\/)[\w.\-+@%~\/]*\/[\w.\-+@%~]+\.[A-Za-z0-9]{1,8}(?![\w\/])|(?:~\/|\/(?!\/)(?=[\w.\-+@%~]))(?:[\w.\-+@%~]+\/)*(?![\w.\-+@%~\/]))/g;
 
   const { detectCodeLang, highlightCode, HL_MAX_BYTES, HL_MAX_LINES } = window.collieHighlight.createHighlighter(shared.esc);
 

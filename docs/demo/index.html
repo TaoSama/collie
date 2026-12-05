@@ -567,7 +567,7 @@
     <div class="fv-inner">
     <header class="fv-head">
       <button type="button" class="icon-btn fv-back" data-fv-close aria-label="返回" title="返回"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></button>
-      <h3 id="fv-name"></h3>
+      <h3 id="fv-name" tabindex="-1"></h3>
       <span class="fv-lang" id="fv-lang" hidden></span>
       <div class="fv-actions">
         <button type="button" class="icon-btn fv-act-btn" id="fv-dl" aria-label="下载完整原件" title="下载完整原件" hidden>
@@ -586,7 +586,8 @@
         <button type="button" class="icon-btn fv-act-btn fv-x" data-fv-close aria-label="关闭" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
       </div>
     </header>
-    <p class="muted mono" id="fv-path"></p>
+    <div class="muted mono" id="fv-path"></div>
+    <div id="fv-ancestors" hidden></div>
     <div class="fv-body" id="fv-body"></div>
     </div>
   </aside>
@@ -1062,6 +1063,7 @@
 <script src="worker-turn-files.js"></script>
 <script src="app-pane-thread-render.js"></script>
 <script src="app-file-fetch.js"></script>
+<script src="app-file-directory.js"></script>
 <script src="app-file-preview-rendering.js"></script>
 <script src="app-file-reader-feedback.js"></script>
 <script src="app-file-feedback-message-actions.js"></script>
