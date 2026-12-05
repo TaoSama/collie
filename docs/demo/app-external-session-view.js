@@ -26,21 +26,28 @@ collieApp.register(function* (shared) {
     const connect = () => {
       const es = shared.extStream = (0, shared.openES)(`/api/external/${encodeURIComponent(id)}/chat`);
       const active = () => shared.extStream === es && mine();
+      let reconnecting = !!el._msgs, missing = false;
       es.addEventListener("meta", (ev) => {
         if (!active()) return;
         tries = 0; shared.extSoonN = 0;
-        if (!shared.ext.some((e) => e.id === id)) (0, shared.loadExternal)();
-        if (!JSON.parse(ev.data).structured) el.innerHTML = `<div class="thread-empty">还没有找到这个会话的记录。</div>`;
+        const structured = JSON.parse(ev.data).structured;
+        if ((missing && structured) || !shared.ext.some((e) => e.id === id)) (0, shared.loadExternal)();
+        missing = !structured;
+        if (missing && !el.querySelector(".msg")) el.innerHTML = `<div class="thread-empty">还没有找到这个会话的记录。</div>`;
       });
       const show = (msgs) => { (0, shared.keepThread)("x:" + id, msgs); if (active()) { (0, shared.drawThread)((0, shared.withSending)("x:" + id, msgs), el, "这个会话还没有消息。"); (0, shared.extWorking)(); } };
       el._redraw = () => show((0, shared.threadMsgs)(el));
       es.addEventListener("replay-progress", (ev) => active() && (0, shared.setThreadProgress)(el, JSON.parse(ev.data)));
       es.addEventListener("load-error", (ev) => {
         if (!active()) return;
-        (0, shared.closeExt)();
-        (0, shared.threadLoadError)(el, ev);
+        if (!JSON.parse(ev.data).retrying) (0, shared.closeExt)();
+        if (!el.querySelector(".msg")) (0, shared.threadLoadError)(el, ev);
       });
-      es.addEventListener("patch", (ev) => active() && show((0, shared.applyPatch)(el, JSON.parse(ev.data))));
+      es.addEventListener("patch", (ev) => {
+        if (!active()) return;
+        show((0, shared.applyPatch)(el, JSON.parse(ev.data), reconnecting));
+        reconnecting = false;
+      });
       es.addEventListener("messages", (ev) => { // an older computer
         if (!active()) return;
         el._msgs = null; (0, shared.resetEarlier)(el, el._earlier?.url);

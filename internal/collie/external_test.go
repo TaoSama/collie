@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -34,27 +35,72 @@ func TestProgName(t *testing.T) {
 	}
 }
 
-func TestExternalTranscriptReportsReadFailure(t *testing.T) {
-	const id = "cc-missing"
-	e := &External{ID: id, desktop: true, format: "claude", path: filepath.Join(t.TempDir(), "missing.jsonl")}
-	externalCache.Lock()
-	oldList, oldAt := externalCache.list, externalCache.at
-	externalCache.list, externalCache.at = []*External{e}, time.Now()
-	externalCache.Unlock()
-	t.Cleanup(func() {
-		externalCache.Lock()
-		externalCache.list, externalCache.at = oldList, oldAt
-		externalCache.Unlock()
-	})
+type externalStreamRecorder struct {
+	*httptest.ResponseRecorder
+	onFlush func()
+}
 
-	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-	defer cancel()
-	req := httptest.NewRequest("GET", "/api/external/"+id+"/chat", nil).WithContext(ctx)
-	req.SetPathValue("id", id)
-	w := httptest.NewRecorder()
-	(&Server{}).streamExternal(w, req)
-	if body := w.Body.String(); !strings.Contains(body, "event: load-error\ndata: {\"error\":\"读取会话失败\"}") || strings.Contains(body, "event: patch") {
-		t.Fatalf("external transcript events = %q, want load-error and no patch", body)
+func (w externalStreamRecorder) Flush() {
+	w.ResponseRecorder.Flush()
+	w.onFlush()
+}
+
+func TestExternalTranscriptRecovers(t *testing.T) {
+	for _, missingPath := range []bool{true, false} {
+		name, waiting := "read failure", `event: load-error`+"\n"+`data: {"error":"读取会话失败","retrying":true}`
+		if missingPath {
+			name, waiting = "missing source", `event: meta`+"\n"+`data: {"structured":false}`
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				const id = "cc-recover"
+				e := &External{ID: id, desktop: true, format: "claude"}
+				if !missingPath {
+					e.path = filepath.Join(dir, "missing.jsonl")
+				}
+				externalCache.Lock()
+				oldList, oldAt := externalCache.list, externalCache.at
+				externalCache.list, externalCache.at = []*External{e}, time.Now()
+				externalCache.Unlock()
+				defer func() {
+					externalCache.Lock()
+					externalCache.list, externalCache.at = oldList, oldAt
+					externalCache.Unlock()
+				}()
+
+				ctx, cancel := context.WithTimeout(t.Context(), externalTranscriptRetry+time.Second)
+				defer cancel()
+				req := httptest.NewRequest("GET", "/api/external/"+id+"/chat", nil).WithContext(ctx)
+				req.SetPathValue("id", id)
+				w := httptest.NewRecorder()
+				recovered := false
+				(&Server{}).streamExternal(externalStreamRecorder{w, func() {
+					body := w.Body.String()
+					if strings.Contains(body, "event: patch") {
+						cancel()
+					}
+					if recovered || !strings.Contains(body, waiting) {
+						return
+					}
+					recovered = true
+					next := *e
+					next.path = filepath.Join(dir, "recovered.jsonl")
+					if err := os.WriteFile(next.path, []byte(`{"type":"user","message":{"role":"user","content":"recovered transcript"}}`+"\n"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					externalCache.Lock()
+					externalCache.list = []*External{&next}
+					externalCache.at = time.Now().Add(externalTranscriptRetry)
+					externalCache.Unlock()
+				}}, req)
+				body := w.Body.String()
+				patch := strings.Index(body, "event: patch")
+				if !recovered || patch <= strings.Index(body, waiting) || !strings.Contains(body[patch:], "recovered transcript") {
+					t.Fatalf("external transcript events = %q, want waiting followed by recovered patch", body)
+				}
+			})
+		})
 	}
 }
 
