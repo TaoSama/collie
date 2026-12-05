@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -75,23 +76,27 @@ func TestNodeTunnelFallbackToOldHub(t *testing.T) {
 
 func TestNodeTunnelDoesNotFallbackOnDenial(t *testing.T) {
 	for _, tc := range []struct {
-		status  int
-		wantErr string
+		name, body string
+		status     int
+		wantErr    error
 	}{
-		{http.StatusUnauthorized, errRevoked.Error()},
-		{http.StatusForbidden, "hub answered 403 Forbidden"},
+		{"hub revoked", `{"error":"unauthorized"}`, http.StatusUnauthorized, errRevoked},
+		{"proxy HTML", "<h1>Unauthorized</h1>", http.StatusUnauthorized, errors.New("hub answered 401 Unauthorized")},
+		{"proxy JSON", `{"error":"sign in required"}`, http.StatusUnauthorized, errors.New("hub answered 401 Unauthorized")},
+		{"forbidden", "", http.StatusForbidden, errors.New("hub answered 403 Forbidden")},
 	} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			upgrades := make(chan string, 2)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				upgrades <- r.Header.Get("Upgrade")
 				w.WriteHeader(tc.status)
+				io.WriteString(w, tc.body)
 			}))
 			defer server.Close()
 
 			err := nodeSession(t.Context(), nodeConfig{Hub: server.URL, Token: tunnelTestToken}, "node", t.TempDir(), "", "", http.NotFoundHandler())
-			if err == nil || err.Error() != tc.wantErr {
-				t.Fatalf("nodeSession returned %v, want %q", err, tc.wantErr)
+			if err == nil || err.Error() != tc.wantErr.Error() || errors.Is(err, errRevoked) != (tc.wantErr == errRevoked) {
+				t.Fatalf("nodeSession returned %v, want %v", err, tc.wantErr)
 			}
 			if len(upgrades) != 1 {
 				t.Fatalf("got %d upgrade requests, want 1", len(upgrades))

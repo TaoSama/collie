@@ -378,7 +378,11 @@ func openNodeTunnel(req *http.Request, upgrade string) (*bufConn, error) {
 	if resp.StatusCode != http.StatusSwitchingProtocols {
 		defer conn.Close()
 		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, errRevoked
+			var body struct{ Error string }
+			data, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			if err == nil && json.Unmarshal(data, &body) == nil && body.Error == "unauthorized" {
+				return nil, errRevoked
+			}
 		}
 		// Older hubs explicitly reject unknown upgrade types. Retry once
 		// with the old protocol when the hub sends that response.
