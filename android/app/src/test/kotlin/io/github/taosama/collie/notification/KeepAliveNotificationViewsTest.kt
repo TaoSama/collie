@@ -1,6 +1,7 @@
 package io.github.taosama.collie.notification
 
 import android.app.Application
+import android.util.TypedValue
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -14,6 +15,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import kotlin.math.roundToInt
 
 /**
  * Inflates the id-2 keep-alive card through the real RemoteViews path and locks the
@@ -132,14 +134,14 @@ class KeepAliveNotificationViewsTest {
     }
 
     /**
-     * Inflation alone does not prove the four labels survive a real layout pass. On the
-     * Xiaomi/HyperOS unit (Android 17, density 3.0) the shipped ka layout's label nodes were
-     * present in the accessibility tree with the correct text and measured width (99px for three
-     * 11sp glyphs) but laid out at zero height — `AccessibilityNodeInfoDumper` logged them as
-     * `visible=false` with `boundsInParent Rect(0,0-99,0)`, so uiautomator omitted them and the
-     * screenshot showed only the counts. Measure and lay the card out with a realistic width so
-     * the count-above-label column contract stays gated; the on-device zero-height collapse needs
-     * a structural follow-up (explicit label height or a single two-line cell) verified on unit.
+     * Inflation alone does not prove the four labels survive a real layout pass. SystemUI caps
+     * collapsed `customContentView` cards at ~106dp (318px at density 3.0 on HyperOS): when the
+     * card needed ~123dp, the four-column row hit `ka_root`'s bottom padding right below the
+     * counts, leaving -3px for the labels (`AccessibilityNodeInfoDumper` logged them as
+     * `visible=false` with `boundsInParent Rect(0,0-99,0)`).
+     *
+     * Gate both the unconstrained natural height (must fit inside 106dp) and a constrained 106dp
+     * layout pass with root-relative coordinates, plus explicit positive label height.
      */
     @Test
     fun laidOutCardGivesEveryLabelPositiveHeightBelowItsCount() {
@@ -148,14 +150,32 @@ class KeepAliveNotificationViewsTest {
         val root = requireNotNull(notification.contentView ?: notification.bigContentView)
             .apply(context, FrameLayout(context)) as LinearLayout
 
+        val maxCollapsedHeightPx = dpToPx(106f)
+        val minLabelHeightPx = dpToPx(18f)
         val widthSpec = View.MeasureSpec.makeMeasureSpec(
             context.resources.displayMetrics.widthPixels,
             View.MeasureSpec.EXACTLY,
         )
-        val heightSpec = View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.AT_MOST)
-        root.measure(widthSpec, heightSpec)
+
+        // First measure unconstrained to confirm the card's natural height fits inside the
+        // collapsed customContentView budget.
+        val naturalHeightSpec = View.MeasureSpec.makeMeasureSpec(4000, View.MeasureSpec.AT_MOST)
+        root.measure(widthSpec, naturalHeightSpec)
+        assertTrue(
+            "card natural height ${root.measuredHeight}px must fit inside 106dp ($maxCollapsedHeightPx px)",
+            root.measuredHeight <= maxCollapsedHeightPx,
+        )
+
+        // Then lay out under the SystemUI collapsed cap to ensure every label stays inside
+        // ka_root's content area in root coordinates.
+        val cappedHeightSpec = View.MeasureSpec.makeMeasureSpec(
+            maxCollapsedHeightPx,
+            View.MeasureSpec.AT_MOST,
+        )
+        root.measure(widthSpec, cappedHeightSpec)
         root.layout(0, 0, root.measuredWidth, root.measuredHeight)
 
+        val contentBottom = root.height - root.paddingBottom
         val pairs = listOf(
             R.id.ka_pending_count to R.id.ka_pending_label,
             R.id.ka_reply_count to R.id.ka_reply_label,
@@ -166,16 +186,39 @@ class KeepAliveNotificationViewsTest {
             val count = root.findViewById<TextView>(countId)
             val label = root.findViewById<TextView>(labelId)
             assertEquals("label $labelId must be visible", View.VISIBLE, label.visibility)
-            assertTrue("label $labelId measuredHeight=${label.measuredHeight}", label.measuredHeight > 0)
-            assertTrue("label $labelId laid-out height=${label.height}", label.height > 0)
+            assertTrue(
+                "label $labelId measuredHeight=${label.measuredHeight} < $minLabelHeightPx",
+                label.measuredHeight >= minLabelHeightPx,
+            )
+            assertTrue(
+                "label $labelId laid-out height=${label.height} < $minLabelHeightPx",
+                label.height >= minLabelHeightPx,
+            )
             assertTrue(
                 "label $labelId top=${label.top} must sit below count bottom=${count.bottom}",
                 label.top >= count.bottom,
             )
+            val labelBottomInRoot = bottomRelativeTo(label, root)
             assertTrue(
-                "label $labelId bottom=${label.bottom} must stay inside root height=${root.height}",
-                label.bottom <= root.height,
+                "label $labelId bottom in root ($labelBottomInRoot) exceeds content bottom ($contentBottom)",
+                labelBottomInRoot <= contentBottom,
             )
         }
+    }
+
+    private fun dpToPx(dp: Float): Int = TypedValue.applyDimension(
+        TypedValue.COMPLEX_UNIT_DIP,
+        dp,
+        context.resources.displayMetrics,
+    ).roundToInt()
+
+    private fun bottomRelativeTo(view: View, ancestor: View): Int {
+        var bottom = view.bottom
+        var current = view.parent as? View
+        while (current != null && current !== ancestor) {
+            bottom += current.top
+            current = current.parent as? View
+        }
+        return bottom
     }
 }
