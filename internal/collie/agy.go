@@ -183,6 +183,10 @@ func agyProcessStart(ctx context.Context, pid int) time.Time {
 }
 
 func (s *Server) agyForeground(ctx context.Context, pane string) (pid int, args []string, err error) {
+	return s.agentForeground(ctx, pane, "agy")
+}
+
+func (s *Server) agentForeground(ctx context.Context, pane, kind string) (pid int, args []string, err error) {
 	var info struct {
 		ProcessInfo struct {
 			Foreground []struct {
@@ -196,13 +200,13 @@ func (s *Server) agyForeground(ctx context.Context, pane string) (pid int, args 
 		return 0, nil, err
 	}
 	for _, p := range info.ProcessInfo.Foreground {
-		isAgy := externalKinds[strings.ToLower(p.Name)] == "agy"
+		matches := externalKinds[strings.TrimSuffix(strings.ToLower(p.Name), ".exe")] == kind
 		cmd := 0
 		if len(p.Argv) > 0 {
 			cmd = progIndex(p.Argv)
-			isAgy = isAgy || externalKinds[progName(p.Argv)] == "agy"
+			matches = matches || externalKinds[strings.TrimSuffix(progName(p.Argv), ".exe")] == kind
 		}
-		if !isAgy || p.PID <= 0 {
+		if !matches || p.PID <= 0 {
 			continue
 		}
 		if pid != 0 {

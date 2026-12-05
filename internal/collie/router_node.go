@@ -70,13 +70,50 @@ func (s *Server) contextFor(ctx context.Context, kind, session, pane, cwd string
 		}
 		if err := s.herdr.Call(ctx, "agent.get", map[string]any{"target": pane}, &info); err == nil && deref(info.Agent.Agent) == kind {
 			if tr := s.transcriptFor("context:"+pane, pane, info.Agent, map[string]*transcript{}); tr != nil {
-				return contextUsage(tr.path, tr.format, window)
+				return s.usageFromLaunch(tr.path, tr.format, cwd, window, s.paneLaunch(ctx, pane, kind))
 			}
 		}
 		return ctxUsage{}
 	}
-	if path, format := s.findTranscript(kind, "id", session, pane, cwd); path != "" {
-		return contextUsage(path, format, window)
+	_, u := s.paneContext(ctx, kind, session, pane, cwd, window)
+	return u
+}
+
+func (s *Server) paneContext(ctx context.Context, kind, session, pane, cwd string, window int) (string, ctxUsage) {
+	launch := s.paneLaunch(ctx, pane, kind)
+	var path string
+	if launch != nil && kind == "claude" && launch.env["CLAUDE_CONFIG_DIR"] != "" && session != "" {
+		path = claudeSessionLog(launch.env["CLAUDE_CONFIG_DIR"], session)
 	}
-	return ctxUsage{}
+	if launch != nil && kind == "codex" && launch.env["CODEX_HOME"] != "" && session != "" {
+		path = codexSessionLog(launch.env["CODEX_HOME"], session)
+	}
+	if path == "" {
+		if session != "" {
+			path = s.sessionLog(kind, session)
+		} else if kind == "agy" && pane != "" {
+			path, _ = s.agyPaneSession(ctx, pane, cwd, "", "")
+		}
+	}
+	if path == "" {
+		return "", ctxUsage{}
+	}
+	return path, s.usageFromLaunch(path, kind, cwd, window, launch)
+}
+
+func (s *Server) paneLaunch(ctx context.Context, pane, kind string) *procLaunch {
+	if pane == "" || (kind != "claude" && kind != "codex") {
+		return nil
+	}
+	pid, args, err := s.agentForeground(ctx, pane, kind)
+	if err != nil || pid == 0 {
+		return nil
+	}
+	if launch := readLaunch(pid); launch != nil {
+		if len(launch.args) == 0 {
+			launch.args = args
+		}
+		return launch
+	}
+	return &procLaunch{args: args}
 }

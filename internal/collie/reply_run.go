@@ -139,9 +139,6 @@ func (sp *Super) paneReplyUsage(ctx context.Context, ri *runInfo, kind, pane, se
 			log.Printf("reply model: %v", err)
 		}
 	}
-	if kind == "claude" {
-		usage.Window = sp.s.claudeWindowFor(cmp.Or(usage.Model, ri.Model))
-	}
 	return usage
 }
 

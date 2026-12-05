@@ -20,8 +20,11 @@ import (
 // that also carry the model's window.
 
 type ctxUsage struct {
-	Used   int `json:"used"`
-	Window int `json:"window"`
+	Used       int `json:"used"`
+	Window     int `json:"window"`
+	Compact    int `json:"compact,omitempty"`
+	CompactPct int `json:"compact_pct,omitempty"`
+	modelID    string
 	// The model (as asked for, "[1m]" and all) and effort of Claude's or
 	// Antigravity's latest reply.
 	Model  string `json:"model,omitempty"`
@@ -82,7 +85,7 @@ func contextUsage(path, format string, claudeWindow int) ctxUsage {
 	u := m.u
 	if format == "claude" {
 		if claudeWindow <= 0 {
-			claudeWindow = 200000
+			claudeWindow = claudeStandardWindow
 		}
 		u.Window = claudeWindow
 	}
@@ -144,7 +147,7 @@ func readUsage(path, format string, size int64) ctxUsage {
 				last.Used = n
 			}
 			if m := cmp.Or(e.Asked, e.Message.Model); m != "" && m != "<synthetic>" {
-				last.Model = m
+				last.Model, last.modelID = m, e.Message.Model
 				if e.Effort != "" {
 					last.Effort = e.Effort
 				}

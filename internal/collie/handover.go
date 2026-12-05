@@ -1,14 +1,10 @@
 package collie
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
-	"os"
-	"strconv"
-	"strings"
 	"time"
 )
 
@@ -50,31 +46,6 @@ func (sp *Super) rotateAtLocked() int {
 	default:
 		return p
 	}
-}
-
-// claudeWindow is the context window Claude Code compacts against. Its logs
-// don't record it: a setup can say so (CLAUDE_CODE_AUTO_COMPACT_WINDOW, or
-// CLAUDE_CODE_MAX_CONTEXT_TOKENS, in settings.json's env); otherwise 1M for a
-// "[1m]" model, 200k for the rest.
-func (s *Server) claudeWindow(args []string) int {
-	model, _ := launchModel("claude", args)
-	return s.claudeWindowFor(model)
-}
-
-// claudeWindowFor is claudeWindow for a session known to run model ("" =
-// the one settings.json or the environment names).
-func (s *Server) claudeWindowFor(model string) int {
-	cfg := s.readClaudeSettings()
-	for _, k := range []string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS"} {
-		if n, err := strconv.Atoi(strings.TrimSpace(cfg.env(k))); err == nil && n >= 8000 {
-			return n
-		}
-	}
-	model = cmp.Or(model, cfg.Model, os.Getenv("ANTHROPIC_MODEL"))
-	if strings.Contains(strings.ToLower(model), "[1m]") {
-		return 1000000
-	}
-	return 200000
 }
 
 func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, answered map[string]bool, queued bool) {
@@ -130,7 +101,7 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 		sp.mu.Unlock()
 		return
 	}
-	window := sp.s.claudeWindow(sp.routerArgsLocked())
+	args := sp.routerArgsLocked()
 	machine := sp.routerOnLocked()
 	at := sp.rotateAtLocked()
 	paused := sp.st.Settings.Paused
@@ -148,11 +119,15 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	}
 	var u ctxUsage
 	if a.Session != "" || kind == "agy" {
+		var window int
+		if kind == "claude" {
+			window = sp.s.claudeContext(ctxUsage{}, &procLaunch{args: args}, "").rotationWindow()
+		}
 		u = sp.routerContext(ctx, machine, kind, a.Session, a.Pane, window)
 	}
-	if kind == "claude" && u.Model != "" {
-		// Its log names the model it runs; an alias may have picked a [1m] one.
-		u.Window = sp.s.claudeWindowFor(u.Model)
+
+	if kind == "claude" {
+		u.Window = u.rotationWindow()
 	}
 	sp.mu.Lock()
 	sp.routerUsage = u

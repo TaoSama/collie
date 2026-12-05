@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -622,27 +621,9 @@ func (s *Server) findTranscript(kind, sessKind, value, pane, cwd string) (path, 
 	}
 	switch kind {
 	case "claude":
-		if value == "" {
-			return "", ""
-		}
-		if m, _ := filepath.Glob(filepath.Join(claudeRoot(s.home), "projects", "*", value+".jsonl")); len(m) > 0 {
-			return m[0], "claude"
-		}
+		return claudeSessionLog(claudeRoot(s.home), value), format
 	case "codex":
-		if value == "" {
-			return "", ""
-		}
-		root := s.codexHome()
-		for _, ext := range []string{".jsonl", ".jsonl" + codexZstSuffix} {
-			for _, dir := range []string{filepath.Join(root, "sessions", "*", "*", "*"), filepath.Join(root, "archived_sessions")} {
-				pattern := filepath.Join(dir, "rollout-*-"+value+ext)
-				if m, _ := filepath.Glob(pattern); len(m) > 0 {
-					if p := codexRollout(strings.TrimSuffix(m[len(m)-1], codexZstSuffix)); p != "" {
-						return p, "codex"
-					}
-				}
-			}
-		}
+		return codexSessionLog(s.codexHome(), value), format
 	case "agy":
 		if value != "" {
 			return s.agyLog(value), "agy"

@@ -55,11 +55,15 @@ func aliasRuns(home string, a *LauncherAlias) string {
 
 // claudeSettingsAt reads settings.json in a Claude Code config directory.
 func claudeSettingsAt(root string) claudeSettings {
+	return claudeSettingsFile(filepath.Join(root, "settings.json"))
+}
+
+func claudeSettingsFile(path string) claudeSettings {
 	var c claudeSettings
-	if b, err := os.ReadFile(filepath.Join(root, "settings.json")); err == nil {
-		json.Unmarshal(b, &c) // a broken file says nothing
+	if b, err := os.ReadFile(path); err == nil && json.Unmarshal(b, &c) == nil {
+		return c
 	}
-	return c
+	return claudeSettings{}
 }
 
 // flagValue: the value a command line gives a flag under any of its names
@@ -79,6 +83,10 @@ func flagValue(args []string, names ...string) string {
 // codexConfigModel: the model in Codex's config.toml, the profile's when it
 // sets one, else the top-level one.
 func codexConfigModel(file, profile string) string {
+	return codexConfigValue(file, profile, codexModelKey)
+}
+
+func codexConfigValue(file, profile, key string) string {
 	b, err := os.ReadFile(file)
 	if err != nil {
 		return ""
@@ -91,7 +99,7 @@ func codexConfigModel(file, profile string) string {
 			continue
 		}
 		k, v, ok := strings.Cut(l, "=")
-		if !ok || strings.TrimSpace(k) != codexModelKey {
+		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
 		switch section {

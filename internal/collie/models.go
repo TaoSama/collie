@@ -215,9 +215,14 @@ func (s *Server) listModels(w http.ResponseWriter, r *http.Request) {
 
 // claudeSettings is the part of Claude Code's settings.json that matters here.
 type claudeSettings struct {
-	Model  string            `json:"model"`
-	Effort string            `json:"effortLevel"`
-	Env    map[string]string `json:"env"`
+	Model              string            `json:"model"`
+	Effort             string            `json:"effortLevel"`
+	Env                map[string]string `json:"env"`
+	AutoCompactWindow  json.RawMessage   `json:"autoCompactWindow"`
+	AutoCompactEnabled *bool             `json:"autoCompactEnabled"`
+	ModelSettings      map[string]struct {
+		AutoCompactWindow json.RawMessage `json:"autoCompactWindow"`
+	} `json:"modelSettings"`
 }
 
 func (s *Server) readClaudeSettings() claudeSettings { return claudeSettingsAt(claudeRoot(s.home)) }

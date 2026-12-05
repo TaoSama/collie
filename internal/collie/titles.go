@@ -277,13 +277,14 @@ func (s *Server) localSessions(ctx context.Context) map[string]paneSession {
 			}
 		}
 		if sess != "" && (kind == "claude" || kind == "codex" || kind == "agy") {
-			ps.HumanAt = humanAt(s.sessionLog(kind, sess), kind)
-			if u := s.sessionUsage(kind, sess); u != nil {
+			path, u := s.paneContext(ctx, kind, sess, local, deref(a.Cwd), 0)
+			ps.HumanAt = humanAt(path, kind)
+			if u.Used > 0 || u.Model != "" || u.Effort != "" {
 				if u.Model != "" || u.Effort != "" {
 					ps.Ran = &[2]string{u.Model, u.Effort}
 				}
 				if u.Used > 0 {
-					ps.Context = &ctxUsage{Used: u.Used, Window: u.Window}
+					ps.Context = &ctxUsage{Used: u.Used, Window: u.Window, Compact: u.Compact, CompactPct: u.CompactPct}
 				}
 			}
 		}
@@ -315,17 +316,34 @@ func (s *Server) sessionLog(kind, session string) string {
 	return path
 }
 
-// sessionUsage is how full a Claude, Codex or Antigravity session's context
-// is, and for Claude and Antigravity the model and effort its latest reply used.
+func claudeSessionLog(root, session string) string {
+	if session != "" && !strings.ContainsAny(session, "/*?[") {
+		if paths, _ := filepath.Glob(filepath.Join(root, "projects", "*", session+".jsonl")); len(paths) > 0 {
+			return paths[0]
+		}
+	}
+	return ""
+}
+
+func codexSessionLog(root, session string) string {
+	if session == "" || strings.ContainsAny(session, "/*?[") {
+		return ""
+	}
+	for _, ext := range []string{".jsonl", ".jsonl" + codexZstSuffix} {
+		for _, dir := range []string{filepath.Join(root, "sessions", "*", "*", "*"), filepath.Join(root, "archived_sessions")} {
+			pattern := filepath.Join(dir, "rollout-*-"+session+ext)
+			if paths, _ := filepath.Glob(pattern); len(paths) > 0 {
+				if path := codexRollout(strings.TrimSuffix(paths[len(paths)-1], codexZstSuffix)); path != "" {
+					return path
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func (s *Server) sessionUsage(kind, session string) *ctxUsage {
-	path := s.sessionLog(kind, session)
-	if path == "" {
-		return nil
-	}
-	u := contextUsage(path, kind, 0)
-	if kind == "claude" {
-		u.Window = s.claudeWindowFor(u.Model)
-	}
+	_, u := s.paneContext(context.Background(), kind, session, "", "", 0)
 	if u.Used == 0 && u.Model == "" && u.Effort == "" {
 		return nil
 	}
