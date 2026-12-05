@@ -84,6 +84,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     private val refreshLock = Mutex()
     private val directRefresh = Mutex()
     @Volatile private var syncQueued = false
+    @Volatile private var readSyncJob: Job? = null
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
 
@@ -111,17 +112,13 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
 
     override val isReady: Boolean get() = firstLoad.isCompleted
 
-    override fun shouldKeepAliveRunning(): Boolean =
-        paired.value != null && notifications.settings.value.keepAliveEnabled
-
+    override fun shouldKeepAliveRunning() = paired.value != null && notifications.settings.value.keepAliveEnabled
     override fun keepAliveNotification() = notifications.keepAliveNotification()
-
     override fun onKeepAliveForegroundChanged(running: Boolean) =
         if (running) keepAlive.onForegroundEntered() else keepAlive.onForegroundStopped()
 
-    private fun updateKeepAliveService() {
+    private fun updateKeepAliveService() =
         keepAlive.sync(notifications.settings.value.keepAliveEnabled, paired.value != null)
-    }
 
     override suspend fun awaitReady() = firstLoad.await()
 
@@ -205,29 +202,31 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
 
     fun setForeground(isVisible: Boolean) {
         visible.value = isVisible
-        if (isVisible) {
-            notifications.onAppForegrounded()
-            refreshSurfaces()
-        }
+        if (isVisible) refreshSurfaces()
         if (isReady) updateKeepAliveService()
+    }
+
+    internal fun cancelReadSync() {
+        syncQueued = false
+        readSyncJob?.cancel()
     }
 
     fun requestSync() {
         syncQueued = true
-        appScope.launch {
-            awaitReady()
-            if (!directRefresh.tryLock()) return@launch
+        if (!directRefresh.tryLock()) return
+        readSyncJob = appScope.launch {
             try {
+                awaitReady()
                 while (syncQueued) {
                     syncQueued = false
                     val session = paired.value ?: break
                     lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = true) }
-                    if (!refresh(session.scope) && paired.value === session) work.queue(session.scope)
-                    withContext(NonCancellable) {
-                        lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false) }
+                    try { if (!refresh(session.scope) && paired.value === session) work.queue(session.scope) } finally {
+                        withContext(NonCancellable) { lock.withLock { if (paired.value === session) mutableState.value = mutableState.value.copy(busy = false) } }
                     }
                 }
             } finally {
+                readSyncJob = null
                 directRefresh.unlock()
                 if (syncQueued) requestSync()
             }
@@ -247,6 +246,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
                 return@withLock true
             }
             try {
+                if (state.value.status == SyncStatus.OFFLINE) api.rotateSyncTransport()
                 val core = nextVersion(session)
                 val overview = nextVersion(session)
                 val results = withTimeoutOrNull(36_000L) {
@@ -303,6 +303,7 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     internal suspend fun markOffline(session: PairedSession) = lock.withLock {
         if (paired.value === session && mutableState.value.status != SyncStatus.OFFLINE) {
             publish(session, SyncStatus.OFFLINE)
+            work.queue(session.scope)
         }
     }
 

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.ConnectionPool
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -52,20 +53,57 @@ fun canonicalHubOrigin(input: String): String {
     return url.toString().removeSuffix("/")
 }
 
-class HubApi internal constructor(baseClient: OkHttpClient) {
+class HubApi internal constructor(private val baseClient: OkHttpClient) {
     constructor() : this(OkHttpClient())
 
-    private val rest = baseClient.newBuilder()
+    private class SyncTransport(
+        val pool: ConnectionPool,
+        val rest: OkHttpClient,
+        val streaming: OkHttpClient,
+    )
+
+    // Write requests (pair/revoke/decision submit) stay on a dedicated client so rotating the
+    // read-only sync connection pool on network transitions never disrupts in-flight writes.
+    private val writes = baseClient.newBuilder()
         .followRedirects(false)
         .followSslRedirects(false)
         .retryOnConnectionFailure(false)
         .callTimeout(REST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .apply { interceptors().add(0, Interceptor(::followHubRedirects)) }
         .build()
-    private val streaming = rest.newBuilder()
-        .callTimeout(0, TimeUnit.SECONDS)
-        .readTimeout(STREAM_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
+
+    @Volatile
+    private var syncTransport: SyncTransport = newSyncTransport()
+
+    private fun newSyncTransport(): SyncTransport {
+        val pool = ConnectionPool()
+        val rest = baseClient.newBuilder()
+            .connectionPool(pool)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .callTimeout(REST_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .apply { interceptors().add(0, Interceptor(::followHubRedirects)) }
+            .build()
+        val streaming = rest.newBuilder()
+            .callTimeout(0, TimeUnit.SECONDS)
+            .readTimeout(STREAM_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            .build()
+        return SyncTransport(pool, rest, streaming)
+    }
+
+    internal fun syncConnectionPool(): ConnectionPool = syncTransport.pool
+
+    /**
+     * Rotates the read-only sync connection pool to a new network generation so subsequent
+     * verify/SSE/overview requests cannot reuse an HTTP/2 connection still occupied by an older
+     * in-flight call on a dead interface.
+     */
+    internal fun rotateSyncTransport() {
+        val previous = syncTransport
+        syncTransport = newSyncTransport()
+        previous.pool.evictAll()
+    }
 
     suspend fun pair(origin: String, code: String, name: String): HubCredentials {
         val address = canonicalHubOrigin(origin)
@@ -75,7 +113,7 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
             .put("name", name.trim().ifEmpty { "Collie Android" })
             .put("os", "android")
             .put("want_token", true)
-        val reply = execute(request(address, "/api/pair", body = body))
+        val reply = execute(writes, request(address, "/api/pair", body = body))
         val deviceId = reply.opt("id") as? String
         val token = reply.opt("token") as? String
         if (!reply.optBoolean("ok") || deviceId == null || !DEVICE_ID.matches(deviceId) ||
@@ -88,10 +126,6 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         return credentials
     }
 
-    internal fun evictIdleConnections() {
-        rest.connectionPool.evictAll()
-    }
-
     suspend fun verifySession(credentials: HubCredentials) {
         if (!get(credentials, "/api/session").optBoolean("ok")) {
             throw IOException("The Hub did not verify the paired session")
@@ -102,10 +136,10 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         credentials: HubCredentials,
         path: String,
         query: Map<String, String> = emptyMap(),
-    ): JSONObject = execute(request(credentials.origin, path, credentials.token, query))
+    ): JSONObject = execute(syncTransport.rest, request(credentials.origin, path, credentials.token, query))
 
     suspend fun post(credentials: HubCredentials, path: String, body: JSONObject): JSONObject =
-        execute(request(credentials.origin, path, credentials.token, body = body))
+        execute(writes, request(credentials.origin, path, credentials.token, body = body))
 
     internal suspend fun decision(credentials: HubCredentials, id: String): JSONObject =
         get(credentials, "/api/super/decision", mapOf("id" to id))
@@ -122,7 +156,10 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         if (paneId.isBlank() || paneId == "." || paneId == "..") {
             throw IOException("The Hub returned an invalid pane identifier")
         }
-        return execute(request(credentials.origin, listOf("api", "panes", paneId, "ask"), credentials.token))
+        return execute(
+            syncTransport.rest,
+            request(credentials.origin, listOf("api", "panes", paneId, "ask"), credentials.token),
+        )
     }
 
     suspend fun revoke(credentials: HubCredentials) {
@@ -140,7 +177,7 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
             mapOf("workers" to "summary"),
             accept = "text/event-stream",
         )
-        val call = streaming.newCall(request)
+        val call = syncTransport.streaming.newCall(request)
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 close(e)
@@ -165,8 +202,8 @@ class HubApi internal constructor(baseClient: OkHttpClient) {
         awaitClose { call.cancel() }
     }
 
-    private suspend fun execute(request: Request): JSONObject = suspendCancellableCoroutine { continuation ->
-        val call = rest.newCall(request)
+    private suspend fun execute(client: OkHttpClient, request: Request): JSONObject = suspendCancellableCoroutine { continuation ->
+        val call = client.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

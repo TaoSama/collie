@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal interface KeepAliveRuntimeBinding {
     val isReady: Boolean
@@ -35,6 +36,7 @@ internal interface KeepAliveRuntimeBinding {
  */
 class SyncKeepAliveService : Service() {
     internal var bindingOverride: KeepAliveRuntimeBinding? = null
+    internal var restoreTimeoutMillis: Long = RESTORE_TIMEOUT_MILLIS
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var reconcileJob: Job? = null
 
@@ -66,8 +68,11 @@ class SyncKeepAliveService : Service() {
                 }
             } else {
                 reconcileJob = serviceScope.launch {
-                    runtime.awaitReady()
-                    if (!runtime.shouldKeepAliveRunning()) {
+                    val ready = withTimeoutOrNull(restoreTimeoutMillis) {
+                        runtime.awaitReady()
+                        true
+                    } ?: false
+                    if (!ready || !runtime.shouldKeepAliveRunning()) {
                         stopSelfAndClear(runtime)
                     }
                 }
@@ -101,5 +106,6 @@ class SyncKeepAliveService : Service() {
 
     private companion object {
         const val TAG = "CollieKeepAlive"
+        const val RESTORE_TIMEOUT_MILLIS = 30_000L
     }
 }

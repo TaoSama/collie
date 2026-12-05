@@ -5,6 +5,10 @@ import io.github.taosama.collie.sync.DecisionAction
 import io.github.taosama.collie.sync.DecisionResult
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.MediaType.Companion.toMediaType
@@ -230,6 +234,51 @@ class HubApiTest {
             runBlocking { api.events(credentials).toList() }
         }
         assertEquals(401, error.status)
+    }
+
+    @Test
+    fun rotateSyncTransportUsesFreshConnectionPoolWhileLeavingWritesUnaffected(): Unit = runBlocking {
+        val syncInFlightStarted = CountDownLatch(1)
+        val releaseOldSync = CountDownLatch(1)
+        val writeInFlightStarted = CountDownLatch(1)
+        val releaseWrite = CountDownLatch(1)
+        val api = fakeHub { request ->
+            when (request.url.encodedPath) {
+                "/api/super/memory" -> {
+                    syncInFlightStarted.countDown()
+                    assertTrue(releaseOldSync.await(5, TimeUnit.SECONDS))
+                    request.reply(200, """{"files":[]}""")
+                }
+                "/api/super/decide" -> {
+                    writeInFlightStarted.countDown()
+                    assertTrue(releaseWrite.await(5, TimeUnit.SECONDS))
+                    request.reply(200, """{"ok":true}""")
+                }
+                "/api/session" -> request.reply(200, """{"ok":true}""")
+                else -> error("Unexpected request: ${request.url.encodedPath}")
+            }
+        }
+
+        val poolBefore = api.syncConnectionPool()
+        val oldSync = async(Dispatchers.IO) { api.get(credentials, "/api/super/memory") }
+        val inFlightWrite = async(Dispatchers.IO) { api.submitDecision(credentials, "e123", "同意") }
+        assertTrue(syncInFlightStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(writeInFlightStarted.await(5, TimeUnit.SECONDS))
+
+        // Rotate sync transport while both an old read-only sync and a decision write are in flight.
+        api.rotateSyncTransport()
+        val poolAfter = api.syncConnectionPool()
+        assertTrue("rotating sync transport must allocate a distinct ConnectionPool", poolBefore !== poolAfter)
+
+        // New reconnect verifySession completes immediately on the fresh transport without waiting
+        // on the occupied old sync stream.
+        api.verifySession(credentials)
+
+        // Both the in-flight write and the unwinding old sync still finish cleanly without cancellation.
+        releaseWrite.countDown()
+        inFlightWrite.await()
+        releaseOldSync.countDown()
+        assertEquals(0, oldSync.await().getJSONArray("files").length())
     }
 
     @Test

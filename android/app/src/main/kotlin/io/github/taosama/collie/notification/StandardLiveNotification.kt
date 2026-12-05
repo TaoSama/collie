@@ -48,6 +48,7 @@ internal object StandardLiveNotification {
         capsule: String,
         stale: Boolean = false,
         promoted: Boolean = canPromote(context.getSystemService(NotificationManager::class.java)),
+        silent: Boolean = false,
     ): Notification {
         val smallIcon = Icon.createWithResource(context, R.drawable.ic_collie_notification)
 
@@ -86,6 +87,16 @@ internal object StandardLiveNotification {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(publicVersion)
             .setOnlyAlertOnce(true)
+            .apply {
+                if (silent) {
+                    // Framework equivalent of NotificationCompat.Builder.setSilent(true): keeps
+                    // recovery re-posts silent even if the user enabled sound on LIVE_CHANNEL,
+                    // without marking this record as a group summary.
+                    setGroup("collie-live-silent:$scope")
+                    setGroupSummary(false)
+                    setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+                }
+            }
             .setWhen((notice.updatedAt ?: notice.fetchedAt).toEpochMilli())
             .setOngoing(true)
             .setColorized(false)
