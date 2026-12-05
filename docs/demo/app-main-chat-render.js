@@ -156,7 +156,8 @@ collieApp.register(function* (shared) {
       if (shared.superJumpBack?.anchorId) shared.runs.folded.delete(shared.superJumpBack.anchorId);
       const pinIds = new Set((0, shared.activePinned)().map((p) => p.id));
       const replyOpts = replyOptsIn(allEntries);
-      shared.drawn = { allEntries, pinIds, replyOpts };
+      const workerLinks = (0, shared.chatWorkerLinks)();
+      shared.drawn = { allEntries, pinIds, replyOpts, workerLinks };
       const quote = (e) => {
         const q = e.re;
         if (!q) return "";
@@ -205,7 +206,7 @@ collieApp.register(function* (shared) {
           html += (0, shared.talkHTML)(e, { quote: quote(e), pinned, more: (0, shared.runMore)(e), receipt: (0, shared.receiptHTML)(e) });
           lastUser = e.id; sinceUser = 0; lastEvent = ""; sinceCollie++;
         } else if (e.role === "collie") {
-          html += (0, shared.talkHTML)(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), more: (0, shared.runMore)(e) });
+          html += (0, shared.talkHTML)(e, { quote: quote(e), cont, pinned, opts: replyOpts(e, ei), workers: workerLinks(e), more: (0, shared.runMore)(e) });
           sinceUser++; lastEvent = ""; lastCollie = e.id; sinceCollie = 0;
         } else {
           lastEvent = e.ref || "";

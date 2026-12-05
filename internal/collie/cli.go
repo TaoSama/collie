@@ -2,15 +2,18 @@ package collie
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -69,7 +72,9 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	if err != nil {
 		return nil, err
 	}
-	req, err := http.NewRequest(method, base+path, rd)
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, path, rd)
 	if err != nil {
 		return nil, err
 	}
@@ -85,12 +90,15 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 		}
 	}
 	req.Header.Set("Content-Type", contentType)
-	resp, err := (&http.Client{Timeout: wait}).Do(req)
+	resp, err := cliConnect(req, base, localNodeProxy(base))
 	if err != nil {
 		return nil, fmt.Errorf("collie server unreachable: %w", err)
 	}
 	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	if resp.StatusCode >= 300 {
 		var e struct{ Error string }
 		if json.Unmarshal(out, &e) == nil && e.Error != "" {
@@ -101,11 +109,54 @@ func cliDo(method, path string, rd io.Reader, size int64, contentType string, wa
 	return out, nil
 }
 
-// cliTarget finds the hub: on a computer joined with `collie node`, its hub
-// (with this computer's token); otherwise the hub running on this machine.
+// cliConnect retries only before the transport has acquired a connection.
+func cliConnect(req *http.Request, hub, local string) (*http.Response, error) {
+	client := &http.Client{}
+	attempt := func(base string) (*http.Response, bool, error) {
+		var connecting, connected atomic.Bool
+		trace := &httptrace.ClientTrace{
+			GetConn: func(string) { connecting.Store(true) },
+			GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+		}
+		r := req.Clone(httptrace.WithClientTrace(req.Context(), trace))
+		u, err := url.Parse(base + req.URL.RequestURI())
+		if err != nil {
+			return nil, false, err
+		}
+		r.URL, r.Host = u, u.Host
+		if req.Body != nil && req.Body != http.NoBody {
+			// The caller owns the reader. A failed dial can close the
+			// request body, but cannot consume any of its bytes.
+			r.Body = io.NopCloser(req.Body)
+		}
+		resp, err := client.Do(r)
+		return resp, err != nil && connecting.Load() && !connected.Load() && req.Context().Err() == nil, err
+	}
+	if local != "" {
+		if resp, retry, err := attempt(local); !retry {
+			return resp, err
+		}
+	}
+	resp, retry, err := attempt(hub)
+	if !retry {
+		return resp, err
+	}
+	timer := time.NewTimer(200 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-req.Context().Done():
+		return nil, req.Context().Err()
+	case <-timer.C:
+		resp, _, err := attempt(hub)
+		return resp, err
+	}
+}
+
+// cliTarget finds the paired hub, or the hub on this machine.
 func cliTarget() (base, token string, err error) {
 	if c, ok := loadNodeConfig(); ok {
-		return strings.TrimRight(c.Hub, "/"), c.Token, nil
+		hub := strings.TrimRight(c.Hub, "/")
+		return hub, c.Token, nil
 	}
 	dir := collieDir()
 	tok, err := os.ReadFile(filepath.Join(dir, "token"))
@@ -254,6 +305,12 @@ func cliReply(args []string) error {
 	}
 	if err != nil {
 		return err
+	}
+	if body["to"] == nil && isReplyFileThread(body["thread"].(string)) {
+		// A reply remains deliverable if its original working directory was removed.
+		if cwd, err := os.Getwd(); err == nil {
+			body["cwd"] = cwd
+		}
 	}
 	if files, ok := body["files"].([]map[string]string); ok {
 		if err := uploadReplyFiles(files); err != nil {

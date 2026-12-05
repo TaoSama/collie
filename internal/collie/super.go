@@ -234,10 +234,10 @@ func cleanOptions(raw []string) []string {
 // Reply posts Collie's message to a conversation thread, with optional quote,
 // quick-reply buttons or --check review flag, and returns any soft warning for the CLI.
 func (sp *Super) Reply(thread, text, reID string, options []string, check ...bool) (*Entry, string) {
-	return sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil, nil, "")
+	return sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil, nil, "", "")
 }
 
-func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin string) (*Entry, string) {
+func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd string) (*Entry, string) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -246,7 +246,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	sp.mu.Lock()
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
-	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin}
+	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
 	sp.appendEntryLocked(e)
 	sp.confirmReferencedReceiptLocked(reID, routerName, "", e.At)
 	sp.mu.Unlock()
@@ -254,7 +254,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	if strings.TrimSpace(reID) != "" && re == nil {
 		warn = "--re " + reID + " is not an event or message I know; the reply went out without it"
 	}
-	if n := replyLen(text); limit > 0 && n > limit {
+	if n := replyLen(text); limit > 0 && n > limit && len(opts) == 0 && len(files) == 0 {
 		warn = fmt.Sprintf("reply is %d characters; chat replies are usually ≤%d. Fine if the human asked for detail or the result needs a list; otherwise keep the next one shorter", n, limit)
 	}
 	return e, warn

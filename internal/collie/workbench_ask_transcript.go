@@ -10,9 +10,9 @@ const wbAskPromptIntro = "Private Workbench question. Send each answer with `col
 
 // Match the delivery envelope before the indented question and module data.
 func isWBAskPrompt(text string) bool {
-	const event = "[collie] 1 new event\n\n#"
+	const event = singleEventMark
 	text = strings.TrimSpace(text)
-	if strings.HasPrefix(text, "[collie] Session start.") {
+	if strings.HasPrefix(text, sessionStartMark) {
 		_, rest, ok := strings.Cut(text, "\n"+event)
 		if !ok {
 			return false

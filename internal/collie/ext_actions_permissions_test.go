@@ -115,6 +115,7 @@ func TestExtActionCallerPermissions(t *testing.T) {
 		{name: "subscribed worker", pane: subscribed, wantError: "外部会话"},
 		{name: "Feishu-dispatched worker", pane: dispatched, wantError: "外部会话"},
 		{name: "Router receiving a Feishu worker report", pane: router, thread: mainThread, request: request, wantError: "外部会话"},
+		{name: "machine token without pane", machine: true, wantError: "外部会话"},
 		{name: "remote ordinary worker", pane: remoteOwner, machine: true},
 		{name: "remote Feishu-dispatched worker", pane: remoteDispatched, machine: true, wantError: "外部会话"},
 		{name: "Router serving outside", pane: router, thread: outsideThread, wantError: "外部会话"},
@@ -173,6 +174,13 @@ func TestExtActionCallerPermissions(t *testing.T) {
 			}
 			if got := h.store.kv(usageFocusKVKey); got != wantFocus {
 				t.Errorf("saved focus = %q, want %q", got, wantFocus)
+			}
+			if tc.machine && tc.pane == "" {
+				req := httptest.NewRequest(http.MethodGet, "/api/super/wb/read/shared", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				if who, _, err := sp.s.wbCaller(req, ""); err == nil {
+					t.Errorf("workbench accepted a machine token without pane as %q", who)
+				}
 			}
 			if tc.staleRouter {
 				req := httptest.NewRequest(http.MethodGet, "/api/super/wb/read/shared", nil)

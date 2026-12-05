@@ -4,7 +4,77 @@
   const host = document.querySelector("#diagram");
   const note = document.querySelector("#note");
   const notes = new Map();
+  const diagramKind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?|erDiagram|classDiagram(?:-v2)?|gantt|pie)(?=\s|$)/;
+  const horizontalFlow = /^((?:flowchart|graph)[ \t]+)(?:LR|RL)(?=[;\s]|$)/;
+  const readableFont = 13;
+  const narrowGanttWidth = 720;
   let requested = false;
+
+  function textScale(svg) {
+    const sizes = [...svg.querySelectorAll("text")].map((label) => parseFloat(getComputedStyle(label).fontSize));
+    return readableFont / Math.min(...sizes.filter((size) => size > 0));
+  }
+
+  async function draw(source, narrow) {
+    const render = async (text) => {
+      const { svg } = await mermaid.render("collie-diagram", text, host);
+      host.innerHTML = svg;
+      return host.querySelector("svg");
+    };
+    let svg = await render(source);
+    if (!narrow) return;
+    const viewBox = () => svg.viewBox.baseVal;
+    if (horizontalFlow.test(source) && viewBox().width * textScale(svg) > host.clientWidth && viewBox().width > viewBox().height) {
+      svg = await render(source.replace(horizontalFlow, "$1TD"));
+    }
+    host.classList.add("diagram-scroll");
+    svg.style.minWidth = `${Math.ceil(viewBox().width * textScale(svg))}px`;
+  }
+
+  const exportStyles = ["fill", "fill-opacity", "fill-rule", "stroke", "stroke-opacity", "stroke-width",
+    "stroke-dasharray", "stroke-dashoffset", "stroke-linecap", "stroke-linejoin", "stroke-miterlimit",
+    "opacity", "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "text-anchor",
+    "dominant-baseline", "alignment-baseline", "stop-color", "stop-opacity", "paint-order", "filter",
+    "flood-color", "flood-opacity"];
+  const localReference = /^(?:#[\w:.-]+|url\(["']?#[\w:.-]+["']?\))$/i;
+  const excluded = "script, style, foreignObject, image, animate, animateMotion, animateTransform, set";
+  function exportDiagram() {
+    const svg = host.querySelector("svg");
+    if (!svg) return "";
+    const clone = svg.cloneNode(true);
+    const originals = [svg, ...svg.querySelectorAll("*")];
+    const copies = [clone, ...clone.querySelectorAll("*")];
+    originals.forEach((node, index) => {
+      const copy = copies[index];
+      if (node.closest(excluded)) {
+        copy.remove();
+        return;
+      }
+      for (const attr of [...copy.attributes]) {
+        if (/^on/i.test(attr.name) || attr.name === "style" || attr.name === "xml:base" ||
+          ((attr.localName === "href" || /url\s*\(/i.test(attr.value)) && !localReference.test(attr.value))) {
+          copy.removeAttributeNode(attr);
+        }
+      }
+      const computed = getComputedStyle(node);
+      const properties = node.matches("text,tspan,textPath") ? exportStyles : exportStyles.filter((key) => !/^(?:font|text|letter|dominant|alignment)/.test(key));
+      for (const property of properties) {
+        const value = computed.getPropertyValue(property);
+        if (value && (!/url\s*\(/i.test(value) || localReference.test(value))) copy.style.setProperty(property, value);
+      }
+    });
+    if (svg.matches('[aria-roledescription="gantt"], [aria-roledescription="pie"]')) {
+      clone.style.backgroundColor = getComputedStyle(document.documentElement).backgroundColor;
+    }
+    let { width, height } = svg.viewBox.baseVal;
+    if (width <= 0 || height <= 0) {
+      ({ width, height } = svg.getBoundingClientRect());
+      if (width > 0 && height > 0) clone.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    }
+    clone.setAttribute("width", width);
+    clone.setAttribute("height", height);
+    return new XMLSerializer().serializeToString(clone);
+  }
 
   function resize() {
     parent.postMessage({ type: "collie-diagram-size", height: Math.ceil(document.body.getBoundingClientRect().height) }, "*");
@@ -18,7 +88,18 @@
   }
 
   window.addEventListener("message", async (event) => {
-    if (event.source !== parent || event.data?.type !== "collie-diagram-render") return;
+    if (event.source !== parent) return;
+    if (event.data?.type === "collie-diagram-export") {
+      let svg = "";
+      try {
+        svg = exportDiagram();
+      } catch (error) {
+        console.warn("Mermaid export:", error);
+      }
+      parent.postMessage({ type: "collie-diagram-svg", svg }, "*");
+      return;
+    }
+    if (event.data?.type !== "collie-diagram-render") return;
     for (const [name, value] of Object.entries(event.data.palette)) document.documentElement.style.setProperty(name, value);
     if (requested) return;
     requested = true;
@@ -27,15 +108,15 @@
       return "";
     }).trim();
     try {
-      const kind = /^(flowchart|graph|sequenceDiagram|stateDiagram(?:-v2)?)(?=\s|$)/.exec(source)?.[1];
+      const kind = diagramKind.exec(source)?.[1];
       if (!kind || /%%\s*\{/.test(source)) throw new Error("Unsupported diagram or configuration directive");
       mermaid.initialize({
         startOnLoad: false, securityLevel: "strict", htmlLabels: false,
         maxTextSize: 12000, maxEdges: 200, theme: "neutral",
         flowchart: { htmlLabels: false, useMaxWidth: true },
+        ...(kind === "gantt" && event.data.narrow ? { gantt: { useWidth: narrowGanttWidth } } : {}),
       });
-      const { svg } = await mermaid.render("collie-diagram", source, host);
-      host.innerHTML = svg;
+      await draw(source, event.data.narrow);
       for (const link of host.querySelectorAll("a")) {
         link.replaceWith(...link.childNodes);
       }

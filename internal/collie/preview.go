@@ -22,7 +22,8 @@ const (
 	previewMintPath   = "/api/file/preview"
 	nodePreviewPath   = "/api/preview-source"
 	previewTimeout    = 15 * time.Second
-	previewTokenChars = 48 // randomToken encodes 24 bytes in lowercase hex.
+	previewDirectory  = http.StatusConflict // internal status for a directory at an HTML path
+	previewTokenChars = 48                  // randomToken encodes 24 bytes in lowercase hex.
 )
 
 type previewResult struct {
@@ -64,6 +65,10 @@ func (s *Server) previewOrigin(r *http.Request) string {
 }
 
 func previewError(w http.ResponseWriter, status int) {
+	if status == previewDirectory {
+		w.Header().Set("X-File-Kind", "directory")
+		status = http.StatusNotFound
+	}
 	messages := map[int]string{
 		http.StatusNotFound:              "找不到这个文件",
 		http.StatusBadRequest:            "仅支持有效的 .html 或 .htm 文件",
@@ -320,8 +325,13 @@ func (s *Server) mintRemotePreview(ctx context.Context, req previewRequest) (pre
 	var out previewResult
 	err = nodeJSONWithStatusError(ctx, client, http.MethodPost, nodePreviewPath, previewRequest{Path: req.Path}, &out, func(resp *http.Response) error {
 		status := resp.StatusCode
-		if status == http.StatusNotFound && !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
-			status = http.StatusNotImplemented
+		if status == http.StatusNotFound {
+			switch {
+			case resp.Header.Get("X-File-Kind") == "directory":
+				status = previewDirectory
+			case !strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json"):
+				status = http.StatusNotImplemented
+			}
 		}
 		return &nodeStatusError{Code: status, msg: http.StatusText(status)}
 	})
@@ -329,7 +339,7 @@ func (s *Server) mintRemotePreview(ctx context.Context, req previewRequest) (pre
 		var reply *nodeStatusError
 		if errors.As(err, &reply) {
 			switch reply.Code {
-			case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusNotImplemented:
+			case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, http.StatusNotImplemented, previewDirectory:
 				return previewResult{}, reply.Code
 			}
 		}

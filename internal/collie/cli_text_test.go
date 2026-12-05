@@ -38,6 +38,11 @@ func TestCLIMessageBody(t *testing.T) {
 		}
 	}
 
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	const diagnostic = "请检查未找到命令：example 的原因"
 	const stdinText = diagnostic + "\nKeep `go test` and $PATH literal.\n"
 	const ordinary = "Discuss command not found and no such file or directory."
@@ -46,7 +51,7 @@ func TestCLIMessageBody(t *testing.T) {
 		args            []string
 		fields          map[string]string
 	}{
-		{"reply", "/api/super/reply", "text", []string{"--re", "t1"}, map[string]string{"re": "t1"}},
+		{"reply", "/api/super/reply", "text", []string{"--re", "t1"}, map[string]string{"re": "t1", "cwd": cwd}},
 		{"send", "/api/super/send", "text", []string{"worker", "--thread", "chat:other"}, map[string]string{"to": "worker", "thread": "chat:other"}},
 		{"spawn", "/api/super/spawn", "task", []string{"--name", "worker"}, map[string]string{"name": "worker"}},
 		{"report", "/api/super/report", "text", []string{"--worker", "worker"}, map[string]string{"worker": "worker"}},
@@ -234,7 +239,7 @@ func TestCLIHeredocTemplates(t *testing.T) {
 			t.Errorf("router template missing %q", example)
 		}
 	}
-	if prompt := workerBrief("/path/to/collie", &Worker{Name: "test", Thread: mainThread, Task: "test brief"}); !strings.Contains(prompt, "/path/to/collie report <<'EOF'\nYour report\nEOF") {
+	if prompt := workerBrief("/path/to/collie", &Worker{Name: "test", Thread: mainThread, Task: "test brief"}); !strings.Contains(prompt, "/path/to/collie report --worker test <<'EOF'\nYour report\nEOF") {
 		t.Errorf("worker prompt missing heredoc example:\n%s", prompt)
 	}
 }

@@ -8,15 +8,54 @@
   };
   const STEPS = { done: ["已完成", "check"], failed: ["失败", "x"], running: ["进行中", ""], pending: ["待开始", ""] };
 
+  const foldedCodeLines = 12;
+  const codePreviewLines = 8;
+  function diffCounts(lines) {
+    let added = 0, removed = 0, before = 0, after = 0;
+    for (const [index, line] of lines.entries()) {
+      const header = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/.exec(line);
+      if (header) {
+        before = Number(header[1] ?? 1);
+        after = Number(header[2] ?? 1);
+        continue;
+      }
+      if (line.startsWith("diff ")) before = after = 0;
+      if (before <= 0 && after <= 0 && ((line.startsWith("--- ") && lines[index + 1]?.startsWith("+++ ")) ||
+        (line.startsWith("+++ ") && lines[index - 1]?.startsWith("--- ")))) continue;
+      if (line.startsWith("+")) { added++; after--; }
+      if (line.startsWith("-")) { removed++; before--; }
+      if (line.startsWith(" ")) { before--; after--; }
+    }
+    return `<span class="md-diff-counts"><span aria-label="新增 ${added} 行">+${added}</span><span aria-label="删除 ${removed} 行">−${removed}</span></span>`;
+  }
+
+  function codeBlock(raw, language, codePre) {
+    const lines = raw.split("\n");
+    const stats = language === "diff" ? diffCounts(lines) : "";
+    if (lines.length <= foldedCodeLines) return { stats, body: codePre(raw) };
+    const full = codePre(raw, ' data-code-full hidden="until-found"');
+    const preview = codePre(lines.slice(0, codePreviewLines).join("\n"), ' data-code-preview aria-hidden="true"');
+    const button = `<button type="button" class="md-code-fold" aria-expanded="false" data-lines="${lines.length}">展开代码（${lines.length} 行）</button>`;
+    return { stats, body: full + preview + button };
+  }
+
   function fence(info, source) {
-    const [kind, ...label] = info.trim().split(/\s+/);
+    const [tag, ...label] = info.trim().split(/\s+/);
+    let kind = tag.toLowerCase().replace(/^language-/, "");
+    if (kind === "html" && /^(?:card|preview)$/i.test(label[0])) {
+      label.shift();
+      kind = "html-card";
+    }
     if (!source.trim()) return "";
     const title = label.join(" ");
     if (kind === "mermaid" || kind === "svg" || kind === "html-card") {
       const card = kind === "html-card" ? "html" : kind;
       const heading = title || { mermaid: "图表", svg: "矢量图", html: "HTML 卡片" }[card];
+      const sourceButton = card !== "mermaid" ? `<button type="button" data-rich-source aria-label="源码" title="源码" aria-pressed="false" disabled>${icon("file-code")}</button>` : "";
+      const expandLabel = card === "mermaid" ? "放大图表" : "放大矢量图";
+      const expandButton = card !== "html" ? `<button type="button" data-rich-expand aria-label="${expandLabel}" title="${expandLabel}" disabled>${icon("maximize-2")}</button>` : "";
       return `<figure class="rich-card" data-rich-card="${card}">
-        <figcaption>${esc(heading)}${kind === "mermaid" ? `<button type="button" data-rich-expand aria-label="放大图表" title="放大图表">${icon("maximize-2")}</button>` : ""}</figcaption>
+        <figcaption><span>${esc(heading)}</span><span class="rich-actions">${sourceButton}${expandButton}</span></figcaption>
         <div class="rich-canvas"></div><pre class="rich-source" hidden>${esc(source)}</pre>
       </figure>`;
     }
@@ -43,53 +82,170 @@
   }
 
   function highlight(text, keep) {
-    return text.replace(/(?<![A-Za-z0-9_=])==(?=[^=\s\u0001])([^=\u0001\n]*?[^=\s\u0001])==(?![A-Za-z0-9_=])/gu,
-      (_, value) => keep(`<mark class="rich-mark">${value}</mark>`));
+    return text.replace(/(?<!~)~~(?![~\s])([^~\n]*?[^~\s])~~(?!~)/g, "<del>$1</del>")
+      .replace(/(?<![A-Za-z0-9_=])==(?=[^=\s\u0001])([^=\u0001\n]*?[^=\s\u0001])==(?![A-Za-z0-9_=])/gu,
+        (_, value) => keep(`<mark class="rich-mark">${value}</mark>`));
   }
 
-  function listItem(text, inlineText) {
+  function forgeReference(href) {
+    if (!/^https?:\/\/(?:github\.com(?=[:/])|[^/]+\/.*\/-\/)/i.test(href)) return null;
+    let url;
+    try { url = new URL(href); } catch (error) {
+      if (error instanceof TypeError) return null;
+      throw error;
+    }
+    if (url.username || url.password || !/^https?:$/.test(url.protocol)) return null;
+    const github = url.hostname === "github.com";
+    const path = url.pathname;
+    const numbered = github
+      ? /^\/[^/]+\/[^/]+\/(pull|issues)\/(\d+)(?:\/|$)/.exec(path)
+      : /^\/(?:[^/]+\/){2,}-\/(merge_requests|issues)\/(\d+)(?:\/|$)/.exec(path);
+    if (numbered) {
+      const type = numbered[1] === "issues" ? "Issue" : "PR";
+      return { type, label: `${type} #${numbered[2]}` };
+    }
+    const release = github
+      ? /^\/[^/]+\/[^/]+\/releases\/(tag\/(.+?)|latest)\/?$/.exec(path)
+      : /^\/(?:[^/]+\/){2,}-\/releases\/(permalink\/latest|[^/]+)\/?$/.exec(path);
+    if (!release) return null;
+    const tag = (github ? release[2] || release[1] : release[1]).replace(/^permalink\//, "");
+    try {
+      return { type: "Release", label: "Release " + decodeURIComponent(tag) };
+    } catch (error) {
+      if (error instanceof URIError) return { type: "Release", label: "Release " + tag };
+      throw error;
+    }
+  }
+
+  function fileLineReference(target) {
+    const suffix = /(?:#L([1-9]\d*)(?:-L?\d+)?|:([1-9]\d*)(?:[-:]\d+)?)$/i.exec(target);
+    const path = suffix ? target.slice(0, suffix.index) : target;
+    if (suffix?.[2] && !/[./]/.test(path)) return { path: target, line: 0 };
+    const number = suffix ? Number(suffix[1] || suffix[2]) : 0;
+    return { path, line: Number.isSafeInteger(number) ? number : 0 };
+  }
+
+  function references({ cwd, workers, fileLinkAttrs }) {
+    const { unesc } = window.collieMarkdown;
+    const workerLinks = new Map(workers);
+    const relativePath = /^(?:(?:[\p{L}\p{N}_.@%+~-]+\/)+[\p{L}\p{N}_.@%+~-]+|[\p{L}\p{N}_.@%+~-]+\.[a-z][a-z0-9]{0,9})$/iu;
+    const fileExtension = /\.[a-z][a-z0-9]{0,9}$/i;
+    const isRelativeReference = (path, line) => relativePath.test(path) &&
+      (fileExtension.test(path) ? Boolean(line || path.includes("/")) : Boolean(line && /^\.{1,2}\//.test(path)));
+    const barePath = /(?<![\p{L}\p{N}_.@%+~:/-])(?:~?\/)?(?:[\p{L}\p{N}_.@%+~-]+\/)*[\p{L}\p{N}_.@%+~-]+(?:#L[1-9]\d*(?:-L?\d+)?|:[1-9]\d*(?:[-:]\d+)?)?(?![\w/#:-])/giu;
+    const workerToken = /\u0001\d+\u0001|(?<![\w-])[\w-]+(?![\w-])/g;
+    const url = (href, label, expandedLabel = label) => {
+      const ref = forgeReference(href);
+      if (!ref) return "";
+      const hasType = /^(?:PR|MR|Issue|Release)\b/i.test(expandedLabel?.replace(/<[^>]*>/g, "").trimStart());
+      const prefix = label && !hasType ? ref.type + " " : "";
+      return `<a class="url chat-ref" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="${esc(href)}">${prefix}${label || esc(ref.label)}</a>`;
+    };
+    const file = (attrs, label, line, scope = "") => {
+      const styled = attrs.replace('class="fpath', 'class="fpath chat-ref');
+      return `<a ${styled}${scope}${line ? ` data-file-line="${line}"` : ""}>${label}</a>`;
+    };
+    const relative = (path, label, line) =>
+      file(`class="fpath" href="#" data-chat-file="${esc(path)}" title="${esc(path)}"`, label, line);
+    return {
+      url, file, relative,
+      code(raw, absolute, label) {
+        const { path, line } = fileLineReference(raw);
+        if (absolute && line) return file(fileLinkAttrs(path, esc(path), esc(raw)), label, line);
+        if (cwd && isRelativeReference(path, line)) return relative(path, label, line);
+        return workerLinks.get(raw) || (/^https?:\/\//i.test(raw) && url(raw)) || "";
+      },
+      paths(text, keep) {
+        return text.replace(barePath, (token) => {
+          const raw = unesc(token);
+          const { path, line } = fileLineReference(raw);
+          if (/^(?:~?\/)/.test(path)) {
+            return line && relativePath.test(path.replace(/^~?\//, ""))
+              ? keep(file(fileLinkAttrs(path, esc(path), token), token, line)) : token;
+          }
+          const relativePathText = path.replace(/\.+$/, "");
+          if (!cwd || !isRelativeReference(relativePathText, line)) return token;
+          return keep(relative(relativePathText, line ? token : esc(relativePathText), line)) + (line ? "" : esc(raw.slice(relativePathText.length)));
+        });
+      },
+      workers(text, keep) {
+        return workerLinks.size ? text.replace(workerToken, (word) => workerLinks.has(word) ? keep(workerLinks.get(word)) : word) : text;
+      },
+    };
+  }
+
+  function table(markup, columns, source) {
+    const size = columns <= 3 ? "small" : "wide";
+    const button = (format, label) => `<button type="button" class="md-table-copy" data-table-format="${format}" aria-label="${label}" title="${label}">${format}</button>`;
+    return `<div class="rich-table" data-table-source="${esc(source)}"><div class="md-table-tools">${button("TSV", "复制为 Excel（TSV）")}${button("MD", "复制为 Markdown")}</div><div class="md-table md-table-${size}" tabindex="0" role="region" aria-label="数据表格">${markup}</div>${size === "wide" ? '<span class="md-table-scroll-hint">↔ 左右滑动</span>' : ""}</div>`;
+  }
+
+  function listItem(text, inlineText, indent) {
     const task = text.match(/^\[([ xX])\](?:\s+|$)(.*)/);
     if (!task) return `<li>${inlineText(text)}</li>`;
-    return `<li class="rich-task"><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${task[1] !== " " ? "已完成" : "待完成"}"><span>${inlineText(task[2])}</span></li>`;
+    const nested = indent ? ` style="--task-depth:${Math.min(8, Math.ceil(indent / 2))}"` : "";
+    return `<li class="rich-task"${nested}><input type="checkbox" disabled${task[1] !== " " ? " checked" : ""} aria-label="${task[1] !== " " ? "已完成" : "待完成"}"><span>${inlineText(task[2])}</span></li>`;
   }
 
   function calloutMarker(line) {
     const marker = line.match(/^\[!([A-Z]+)\]\s*(.*)$/i);
     const tone = marker?.[1].toUpperCase();
-    return Object.hasOwn(CALLOUT, tone) ? { tone, first: marker[2] } : null;
+    return Object.hasOwn(CALLOUT, tone) ? { tone, title: marker[2] } : null;
   }
 
-  function callout({ tone, first }, body, inlineText) {
+  function callout({ tone, title }, inlineText, body) {
     const [label, glyph] = CALLOUT[tone];
-    if (first) body.unshift(first);
-    return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}${label}</strong>${body.length ? `<div>${body.map(inlineText).join("<br>")}</div>` : ""}</aside>`;
+    return `<aside class="rich-callout" data-tone="${tone.toLowerCase()}"><strong>${icon(glyph)}<span>${title ? inlineText(title) : label}</span></strong>${body ? `<div>${body}</div>` : ""}</aside>`;
   }
 
   // The input is already escaped and fences are opaque placeholders.
-  function detailsBlocks(lines) {
-    const openTag = /^ {0,3}&lt;details( open)?&gt;[ \t]*(.*?)\s*$/;
-    const summaryTag = /^ {0,3}&lt;summary&gt;(.*?)&lt;\/summary&gt;\s*$/;
-    const closeTag = /^ {0,3}&lt;\/details&gt;\s*$/;
-    const stack = [], matches = new Map();
+  function detailsBlocks(lines, inlineText) {
+    const openTag = /^ {0,3}&lt;details( open)?&gt;[ \t]*(.*?)\s*$/i;
+    const summaryTag = /^ {0,3}&lt;summary&gt;(.*?)&lt;\/summary&gt;[ \t]*/i;
+    const closeTag = /&lt;\/details&gt;\s*$/i;
+    const closeBlock = "</div></details>";
+    const heading = ({ title, open }) => `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title ? inlineText(title) : "详情"}</span></summary><div class="rich-details-body">`;
+    const stack = [], matches = [];
     for (let i = 0; i < lines.length; i++) {
       const open = openTag.exec(lines[i]);
       if (open) {
-        const separate = !open[2];
-        const title = summaryTag.exec(separate ? lines[i + 1] : open[2])?.[1];
-        const valid = Boolean(title?.trim()) && !title.includes("\u0000");
-        stack.push({ start: i, separate, title, open: !!open[1], valid });
-        if (valid && separate) i++;
-      } else if (closeTag.test(lines[i]) && stack.length) {
+        const block = { start: i, open: !!open[1] };
+        let body = open[2], summaryLine = i;
+        if (!body) {
+          while (summaryLine + 1 < lines.length && !lines[summaryLine + 1].trim()) summaryLine++;
+          summaryLine++;
+          body = lines[summaryLine] ?? "";
+        }
+        const summary = summaryTag.exec(body);
+        if (summary && summaryLine !== i) block.summaryLine = i = summaryLine;
+        block.valid = !/^\s*&lt;summary\b/i.test(body) || Boolean(summary && !summary[1].includes("\u0000"));
+        block.title = summary?.[1].trim();
+        if (summary) body = body.slice(summary[0].length);
+        if (summaryLine === block.start || summary) {
+          const closeInline = closeTag.exec(body);
+          if (closeInline) {
+            if (block.valid) matches.push({ ...block, inlineBody: body.slice(0, closeInline.index) });
+            continue;
+          }
+          block.inlineBody = body;
+        }
+        stack.push(block);
+        continue;
+      }
+      const close = closeTag.exec(lines[i]);
+      if (close && stack.length) {
         const block = stack.pop();
-        if (block.valid) matches.set(block.start, { ...block, end: i });
+        if (block.valid) matches.push({ ...block, end: i, tail: lines[i].slice(0, close.index).trim() });
       }
     }
     const blocks = new Map();
-    for (const { start, end, separate, title, open } of matches.values()) {
-      if (stack.length && start >= stack[0].start) continue;
-      blocks.set(start, `<details class="rich-details"${open ? " open" : ""}><summary>${icon("chevron-right")}<span>${title}</span></summary><div class="rich-details-body">`);
-      if (separate) blocks.set(start + 1, "");
-      blocks.set(end, "</div></details>");
+    const content = (text) => text?.trim() ? `<p>${inlineText(text)}</p>` : "";
+    for (const block of matches) {
+      if (stack.length && block.start >= stack[0].start) continue;
+      const start = heading(block) + content(block.inlineBody);
+      blocks.set(block.start, block.end === undefined ? start + closeBlock : start);
+      if (block.summaryLine !== undefined) blocks.set(block.summaryLine, "");
+      if (block.end !== undefined) blocks.set(block.end, content(block.tail) + closeBlock);
     }
     return blocks;
   }
@@ -263,5 +419,5 @@
     return -1;
   };
   window.collieMarkdownMath = { extractMathBlocks, looksLikeLatexMath, renderMath, findLatexClose, findDoubleDollarClose, findDollarClose };
-  window.collieRichContent = { fence, inline, highlight, listItem, calloutMarker, callout, detailsBlocks };
+  window.collieRichContent = { fence, codeBlock, inline, highlight, references, fileLineReference, table, listItem, calloutMarker, callout, detailsBlocks };
 })();

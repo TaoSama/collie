@@ -30,7 +30,7 @@ function viewer(options = {}) {
     URLSearchParams, AbortController, URL, IMG_FIXED: /$^/,
     window: {}, location: { href: "https://local.example/" },
     findReport: () => Response.json({ url: previewPath, path, size: Buffer.byteLength(html) }), machineName: String, fmtSize: String,
-    esc: String, showFilePane() {}, directOfMachine: () => false, navigator: {},
+    esc: String, startReaderFile: () => true, showFilePane() {}, directOfMachine: () => false, navigator: {},
     async fetch(url, init) {
       requests.push({ url: new URL(url, "https://local.example"), init });
       return ctx.findReport(url, init);

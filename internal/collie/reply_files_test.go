@@ -78,7 +78,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		t.Fatalf("expected file paths only, got %+v", body)
 	}
 	serve(200, "master", body)
-	serve(200, "node-token", map[string]any{"text": "Node report", "thread": "chat:other", "file_paths": []string{"/work/test.md", "hub:" + local}})
+	serve(200, "node-token", map[string]any{"text": "Node report", "thread": "chat:other", "cwd": "/work/./checkout", "file_paths": []string{"/work/test.md", "hub:" + local}})
 
 	for _, invalid := range []string{"", "/./", dir, filepath.Join(dir, "missing"), "relative.md", "node-1:", "node-1:relative", "no-such-machine:/report.md", "/bad\x00path"} {
 		t.Run(invalid, func(t *testing.T) {
@@ -114,7 +114,7 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		serve(400, "master", map[string]any{"text": "Invalid", "file_paths": []string{prefix + missing}})
 	}
 
-	serve(200, "node-token", map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other"})
+	serve(200, "node-token", map[string]any{"text": "[Notes](/work/notes.md)", "thread": "chat:other", "cwd": "relative/project"})
 	machine.Online = false
 	rec := call("GET", "/api/super", "master", nil)
 	var view superView
@@ -135,12 +135,12 @@ func TestChatReplyFilesAPIAndPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reloaded.Entries) != 4 || !slices.Equal(reloaded.Entries[0].Files, want) ||
-		reloaded.Entries[1].Machine != machine.ID ||
+		reloaded.Entries[1].Machine != machine.ID || reloaded.Entries[1].Cwd != "/work/checkout" ||
 		!slices.Equal(reloaded.Entries[1].Files, []replyFile{
 			{Name: "test.md", Path: "/work/test.md", Machine: machine.ID, Fallback: true},
 			{Name: want[0].Name, Path: want[0].Path},
 		}) || !slices.Equal(reloaded.Entries[2].Files, remoteWant) ||
-		reloaded.Entries[3].Machine != machine.ID || len(reloaded.Entries[3].Files) != 0 {
+		reloaded.Entries[3].Machine != machine.ID || reloaded.Entries[3].Cwd != "" || len(reloaded.Entries[3].Files) != 0 {
 		t.Fatalf("unexpected stored entries: %+v", reloaded.Entries)
 	}
 }

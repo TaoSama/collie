@@ -2,8 +2,12 @@ collieApp.register(function* (shared) {
   "use strict";
   yield {
     get showFilePane() { return showFilePane; },
+    get startReaderFile() { return startReaderFile; },
     get closeFilePane() { return closeFilePane; },
     get dismissFile() { return dismissFile; },
+    get openReaderLink() { return openReaderLink; },
+    get setDirectoryLocation() { return setDirectoryLocation; },
+    get openDirectoryCrumb() { return openDirectoryCrumb; },
     get syncFile() { return syncFile; },
     get syncFileSwipeState() { return syncFileSwipeState; },
     get showFileImage() { return showFileImage; },
@@ -25,6 +29,18 @@ collieApp.register(function* (shared) {
         }, 1500));
         (0, shared.toast)(ok ? "已复制代码" : "复制失败", ok ? "" : "attn");
       });
+      return;
+    }
+    const tableCopy = e.target.closest(".md-table-copy");
+    if (tableCopy) {
+      const region = tableCopy.closest(".rich-table");
+      const markdown = tableCopy.dataset.tableFormat === "MD";
+      const text = markdown ? region.dataset.tableSource : [...region.querySelector("table").rows].map((row) =>
+        [...row.cells].map((cell) => {
+          const text = cell.innerText.trim();
+          return /[\t\r\n"]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+        }).join("\t")).join("\n");
+      (0, shared.copyText)(text).then((ok) => (0, shared.toast)(ok ? "已复制表格" : "复制失败", ok ? "" : "attn"));
       return;
     }
     const t = e.target.closest(".thumb[data-img]");
@@ -52,6 +68,14 @@ collieApp.register(function* (shared) {
     const a = e.target.closest("a.fpath");
     if (a) {
       e.preventDefault();
+      const line = Number(a.dataset.fileLine) || 0;
+      const origin = a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined;
+      if (a.dataset.chatFile) {
+        const { fileCwd, fileOrigin = "" } = a.closest(".msg").dataset;
+        const path = (0, shared.relativeFilePath)(fileCwd === "/" ? "/" : fileCwd + "/", a.dataset.chatFile);
+        (0, shared.openFile)(path, false, { machine: fileOrigin, origin, line, source: a, directory: a.dataset.chatFile.endsWith("/") });
+        return;
+      }
       if (a.dataset.relativeFile) {
         const wide = !!a.closest("#rv-body"), source = wide ? shared.rvCur : shared.fvCur;
         if (!source) return;
@@ -59,7 +83,7 @@ collieApp.register(function* (shared) {
         if (wide) {
           (0, shared.captureViewScroll)();
           location.hash = (0, shared.wideFileHash)(path, source.machine, shared.wideFeedback.from ? shared.wideFeedback : null, true);
-        } else openReaderLink(path, source.machine);
+        } else openReaderLink(path, source.machine, { directory: a.dataset.relativeFile.endsWith("/") });
         return;
       }
       const { path, machine, fallback } = (0, shared.fileLinkTarget)(a);
@@ -76,7 +100,7 @@ collieApp.register(function* (shared) {
         location.hash = (0, shared.wideFileHash)(path, machine ?? shared.rvCur?.machine, shared.wideFeedback.from ? shared.wideFeedback : null, machine !== undefined, fallback);
         return;
       }
-      (0, shared.openFile)(path, false, { machine, fallback, origin: a.closest("#run-thread") && shared.runOpen ? "run:" + shared.runOpen.root : undefined });
+      (0, shared.openFile)(path, false, { machine, fallback, origin, line, source: a.closest(".msg") ? a : undefined });
       return;
     }
     const wideImg = e.target.closest(".rv-img img[data-wide-img]");
@@ -105,30 +129,70 @@ collieApp.register(function* (shared) {
   const setFileW = (w) => document.documentElement.style.setProperty("--file-w", Math.round(w) + "px");
   // The widest the panel may be.
   const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("file");
-  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1; // as runIdx and runShut
+  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile; // as runIdx and runShut
+  const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
-  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt } = {}) {
+  function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot } = {}) {
     clearTimeout(paneTimer);
-    const previous = (0, shared.$)("#app").classList.contains("has-file") && history.state?.file;
+    (0, shared.clearDirectoryView)();
+    if (!fromHistory && deliveryTask) fileSource = null;
+    const previous = (0, shared.$)("#app").classList.contains("has-file") && atFileStep() && history.state.file;
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, start };
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start };
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
       else (0, shared.layerStep)({ file: fileEntry });
       fileIdx = shared.navCur; fileShut = -1;
     }
     shared.fileHistory.set(shared.navCur, start);
+    syncDirectoryControls();
     if (!(0, shared.narrow)() && !(0, shared.roomFor)("file", 360)) (0, shared.dismissRun)();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
     (0, shared.$)("#app").classList.add("has-file");
   }
+  function startReaderFile(path, options, fromHistory) {
+    const { source } = options;
+    if (!fromHistory && !options.relative) {
+      if (source && atFileStep() && (0, shared.$)("#app").classList.contains("has-file") && shared.navCur > fileEntry.start) {
+        pendingFile = { path, options, source };
+        stepFileHistory(fileEntry.start - shared.navCur - 1);
+        return false;
+      }
+      fileSource = source;
+      if (source) (0, shared.clearDirectoryView)(true);
+    }
+    return true;
+  }
+  function syncDirectoryControls() {
+    pane.classList.toggle("has-directory-history", Boolean(fileEntry.directory || fileEntry.directoryRoot));
+    pane.classList.toggle("has-file-back", shared.navCur > fileEntry.start);
+  }
+  function setDirectoryLocation(path, machine, root) {
+    const directoryRoot = root && (0, shared.directoryContains)(root, path) ? root : path;
+    fileEntry = { ...fileEntry, machine, fallback: false, directory: true, directoryRoot };
+    if (atFileStep()) history.replaceState({ ...history.state, file: fileEntry }, "");
+    syncDirectoryControls();
+    (0, shared.syncFileBar)("fv", {});
+    (0, shared.$)("#fv-name").textContent = path.split("/").at(-1) || "/";
+    (0, shared.renderDirectoryPath)(path, machine, fileEntry.directoryRoot);
+  }
+  function openDirectoryCrumb(path, machine) {
+    const index = atFileStep() ? (0, shared.directoryHistoryIndex)(path, machine, fileEntry.start) : -1;
+    if (index >= 0) {
+      (0, shared.saveDirectoryView)();
+      stepFileHistory(index - shared.navCur);
+    } else openReaderLink(path, machine, { directory: true });
+  }
   function closeFilePane() {
     (0, shared.$)("#app").classList.remove("has-file");
     shared.fileSeq++;
+    (0, shared.clearDirectoryView)();
+    fileSource?.focus({ preventScroll: true });
+    fileSource = null;
     shared.fileImageZoom = null;
     shared.quoteSelection.clear();
     (0, shared.closeFeedbackMenu)();
@@ -153,7 +217,7 @@ collieApp.register(function* (shared) {
   // The back button and system gesture step through linked files. Close and
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
-    if (history.state?.file && shared.navCur === fileIdx) {
+    if (atFileStep()) {
       stepFileHistory(back ? -1 : fileEntry.start - shared.navCur - 1);
       return;
     }
@@ -174,21 +238,31 @@ collieApp.register(function* (shared) {
       f = null;
     }
     const open = (0, shared.$)("#app").classList.contains("has-file");
-    if (!f) { if (open && shared.navCur < fileIdx) closeFilePane(); return; }
+    if (!f) {
+      if (open && shared.navCur < fileIdx) closeFilePane();
+      if (pendingFile) {
+        const { path, options, source } = pendingFile;
+        pendingFile = null;
+        (0, shared.openFile)(path, false, { ...options, source });
+      }
+      return;
+    }
     const stepped = shared.navCur !== fileIdx && (f.scrollTop != null || shared.fileHistory.has(shared.navCur));
     if (!open || fileEntry.path !== f.path || fileEntry.machine !== f.machine ||
-        fileEntry.fallback !== f.fallback || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
+        fileEntry.fallback !== f.fallback || fileEntry.line !== f.line || fileEntry.imageURL !== f.imageURL || fileEntry.deliveryTask !== f.deliveryTask || fileEntry.deliveryDiff !== f.deliveryDiff || stepped) {
       fileIdx = shared.navCur;
       if (f.deliveryDiff) (0, shared.openDeliveryDiff)(f.deliveryTask, null, true);
       else if (f.deliveryTask) (0, shared.openDeliveryPR)(f.deliveryTask, null, true);
       else (0, shared.openFile)(f.path, true, f);
     }
   }
-  function openReaderLink(path, machine, image = {}, fallback = false) {
-    history.replaceState({ ...history.state, file: {
+  function openReaderLink(path, machine, target = {}, fallback = false) {
+    (0, shared.saveDirectoryView)(document.activeElement);
+    const { directoryRoot } = fileEntry;
+    if (atFileStep()) history.replaceState({ ...history.state, file: {
       ...fileEntry, machine: shared.fvCur?.machine ?? fileEntry.machine, fallback: !shared.fvCur && fileEntry.fallback, scrollTop: (0, shared.$)("#fv-body").scrollTop,
     } }, "");
-    (0, shared.openFile)(path, false, { machine, fallback, origin: shared.feedbackOrigin, relative: true, ...image });
+    (0, shared.openFile)(path, false, { machine, fallback, origin: shared.feedbackOrigin, relative: true, directoryRoot, ...target });
   }
   const canSwipeFile = (direction) => {
     const start = history.state?.file?.start;
@@ -242,6 +316,8 @@ collieApp.register(function* (shared) {
         !(0, shared.$)(".fv-img", pane) || (0, shared.$)("dialog[open]")) return;
     shared.fileImageZoom.key(e);
   });
+  // Capture the leaving list before an app or browser history traversal.
+  (0, shared.$)("#fv-body").addEventListener("scroll", () => (0, shared.saveDirectoryView)(), { passive: true });
   pane.addEventListener("click", (e) => {
     const button = e.target.closest("[data-fv-close]");
     if (button) dismissFile(button.classList.contains("fv-back"));

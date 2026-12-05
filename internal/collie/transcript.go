@@ -301,7 +301,7 @@ func (t *transcript) add(m *Message) {
 		t.wbSeen = t.wbSeen || t.wbTurn
 		t.replyTrigger, t.turnReply = "", nil
 		if !t.wbTurn {
-			const marker = "[collie] 1 new event\n\n#"
+			const marker = singleEventMark
 			header, found := strings.CutPrefix(m.Text, marker)
 			if !found {
 				_, header, found = strings.Cut(m.Text, "\n"+marker)

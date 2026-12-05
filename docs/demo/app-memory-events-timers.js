@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get isOpenTask() { return isOpenTask; },
     get taskWorkers() { return taskWorkers; },
+    get chatWorkerLinks() { return chatWorkerLinks; },
     get workerHref() { return workerHref; },
     get workerLinkHTML() { return workerLinkHTML; },
     get memEditing() { return memEditing; }, set memEditing(value) { memEditing = value; },
@@ -24,9 +25,12 @@ collieApp.register(function* (shared) {
   const isOpenTask = (f) => /^tasks\/[^/]+\.md$/.test(f.name); // tasks/done/ holds finished ones
   // A task names the workers on it (a name can be reused: the newest one).
   function taskWorkers(text) {
+    const names = new Set(text?.match(/[\w-]+/g));
     const latest = new Map();
-    for (const w of shared.sup.workers) if (!latest.has(w.name) || new Date(w.created_at) > new Date(latest.get(w.name).created_at)) latest.set(w.name, w);
-    return [...latest.values()].filter((w) => new RegExp(`(^|[^\\w-])${(0, shared.reEsc)(w.name)}(?![\\w-])`).test(text));
+    for (const w of shared.sup.workers) {
+      if (names.has(w.name) && (!latest.has(w.name) || new Date(w.created_at) > new Date(latest.get(w.name).created_at))) latest.set(w.name, w);
+    }
+    return [...latest.values()];
   }
   // A worker's session: live, or the one it ended with.
   function workerHref(w, pane = !w.ended && (0, shared.paneOf)(w.name)) {
@@ -34,9 +38,57 @@ collieApp.register(function* (shared) {
     return pane ? `#/p/${encodeURIComponent(pane)}` : past ? `#/h/${encodeURIComponent(past.id)}` : "";
   }
   // A worker as a link to its session, with its state.
-  function workerLinkHTML(w, { cls = "", name = (0, shared.workerLabel)(w), more = "" } = {}) {
-    const href = workerHref(w), st = (0, shared.workerStatus)(w);
+  function workerLinkHTML(w, { cls = "", name = (0, shared.workerLabel)(w), more = "", href = workerHref(w) } = {}) {
+    const st = (0, shared.workerStatus)(w);
     return `<a ${cls ? `class="${cls}"` : ""} ${href ? `href="${href}"` : ""} title="${(0, shared.esc)((0, shared.workerLabel)(w) + " · " + (shared.KIND_LABEL[w.kind] || w.kind) + " · " + (shared.STATUS_LABEL[st] || st))}"><span class="dot ${(0, shared.esc)(st)}"></span>${(0, shared.esc)(name)}${more ? `<span class="k">${(0, shared.esc)(more)}</span>` : ""}</a>`;
+  }
+  // Resolve mentions once per draw, shared by the chat and its reply run.
+  function chatWorkerLinks() {
+    const byName = new Map(), history = new Map(), resolved = new WeakMap();
+    const add = (w, start, end, href, live = false) => {
+      const rows = byName.get(w.name) || [];
+      const html = href && workerLinkHTML(w, { cls: "chat-ref", name: w.name, href });
+      rows.push({ start, end, href, html, live });
+      byName.set(w.name, rows);
+    };
+    for (const h of shared.hist) {
+      if (h.hub || !h.name || !h.session) continue;
+      const rows = history.get(h.name) || [];
+      rows.push(h);
+      history.set(h.name, rows);
+      if (h.worker_created_at) add({ ...h, ended: true, status: "done" }, Date.parse(h.worker_created_at), Date.parse(h.ended), `#/h/${encodeURIComponent(h.id)}`);
+    }
+    for (const w of shared.sup.workers) {
+      const pane = (0, shared.liveWorkerPane)(w)?.pane_id;
+      const start = Date.parse(w.created_at);
+      const past = !pane && (history.get(w.name) || []).filter((h) =>
+        Date.parse(h.ended) >= start && (!w.session || h.session === w.session) &&
+        (h.worker_created_at ? Date.parse(h.worker_created_at) === start : !!w.session));
+      const href = pane ? `#/p/${encodeURIComponent(pane)}` : past?.length === 1 ? `#/h/${encodeURIComponent(past[0].id)}` : "";
+      add(w, start, Infinity, href, !!pane);
+    }
+    return (entry) => {
+      if (resolved.has(entry)) return resolved.get(entry);
+      const links = [], at = Date.parse(entry.at);
+      for (const name of new Set(entry.text?.match(/[\w-]+/g))) {
+        let best = null, ambiguous = false;
+        for (const row of byName.get(name) || []) {
+          if (!(row.start <= at && at <= row.end)) continue;
+          if (!best || row.start > best.start) {
+            best = row; ambiguous = false;
+          } else if (row.start === best.start && row.href) {
+            if (!best.href || (row.live && !best.live)) {
+              best = row; ambiguous = false;
+            } else if (row.live === best.live && row.href !== best.href) {
+              ambiguous = true;
+            }
+          }
+        }
+        if (!ambiguous && best?.html) links.push([name, best.html]);
+      }
+      resolved.set(entry, links);
+      return links;
+    };
   }
   // The workers on a task, live, each opening its session.
   function taskCrewHTML(ws) {

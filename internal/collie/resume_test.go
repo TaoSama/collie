@@ -247,7 +247,7 @@ func TestSpawnNameRaceClosesOnlyNewWorkspace(t *testing.T) {
 	if err := <-started; err == nil {
 		t.Fatal("want a start error")
 	}
-	if _, ok := f.ws["wN1"]; ok || f.ws["w0"] != "other" || f.count("workspace.close") != 1 || w.PaneID != "" {
+	if _, ok := f.ws["wN1"]; ok || f.ws["w0"] != "other" || f.count("pane.close") != 1 || w.PaneID != "" {
 		t.Errorf("expected only the new workspace to close: %v, pane=%q", f.ws, w.PaneID)
 	}
 	if w.Alias == nil || *w.Alias != "" {

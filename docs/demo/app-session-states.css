@@ -24,14 +24,44 @@
 .md-table tbody tr:last-child td { border-bottom: 0; }
 .md-table code[data-chip] { white-space: nowrap; }
 .session-markdown .md-table {
+  --table-sticky-bg: var(--bg);
   margin: .6em 0 .75em;
   border: var(--bw) solid var(--line);
   border-radius: calc(8px * var(--round));
   background: var(--bg);
 }
 .session-markdown .md-table :is(th, td) { padding: 6px 12px; }
-.session-markdown .md-table th { background: var(--bg-2); border-bottom-color: var(--line); }
+.session-markdown .md-table th { --table-sticky-bg: var(--bg-2); background: var(--table-sticky-bg); border-bottom-color: var(--line); }
 .session-markdown .md-table .md-number { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* Table actions stay compact and the scrolling region keeps keyboard focus. */
+.rich-table { margin: 14px 0; }
+.rich-table .md-table { margin-block: 4px 0; }
+.md-table-tools { display: flex; justify-content: flex-end; gap: 4px; }
+.md-table-copy {
+  min-width: 26px; height: 22px; padding-inline: 5px;
+  border: var(--bw) solid var(--line); border-radius: var(--btn-radius); background: var(--bg);
+  font: var(--fw-medium) var(--fs-micro)/var(--lh-ui) var(--sans); color: var(--t-secondary); cursor: pointer;
+}
+.md-table-copy:hover { background: var(--bg-2); color: var(--fg); }
+.rich-table .md-number { font-variant-numeric: tabular-nums; }
+.md-table-scroll-hint { display: none; }
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .md-table-small table { width: 100%; table-layout: fixed; }
+  .md-table-small :is(th, td) {
+    min-width: 0; padding-inline: 4px; white-space: normal; overflow-wrap: anywhere;
+  }
+  .md-table-small code[data-chip] { white-space: normal; }
+  .md-table-wide table { border-collapse: separate; border-spacing: 0; }
+  .md-table-wide :is(th, td):first-child {
+    position: sticky; inset-inline-start: 0; z-index: 1; padding-inline-end: 8px;
+    background: var(--table-sticky-bg, var(--bg)); border-inline-end: var(--bw) solid var(--line);
+  }
+  .md-table-wide :is(th, td):nth-child(2) { padding-inline-start: 10px; }
+  .md-table-wide[data-scrollable] + .md-table-scroll-hint {
+    display: block; margin-block-start: 4px; color: var(--t-meta); font-size: var(--fs-meta);
+  }
+}
 
 /* "最近": where the running sessions end and the resting ones begin */
 .list .sublabel { font-size: var(--fs-tiny); font-weight: var(--fw-medium); letter-spacing: var(--ls-caps); color: var(--t-meta); padding: 12px 10px 4px; margin-top: 4px; border-top: var(--bw) solid var(--line); }

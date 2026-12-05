@@ -4,7 +4,7 @@
   const EDGE_RESISTANCE = 0.23, EDGE_TRAVEL = 48;
   const swipeDirection = (dx, dy) => Math.abs(dx) > 52 && Math.abs(dx) > Math.abs(dy) * 1.4 ? (dx < 0 ? 1 : -1) : 0;
 
-  function create({ root, stage, image, button, percent, narrow, singleClick = false,
+  function create({ root, stage, image, button, percent, scaleLabel, narrow, singleClick = false,
     canSwipe = () => false, canGo = () => false, onSwipe, onBackdrop }) {
     let scale = 1, x = 0, y = 0;
     const ptrs = new Map();
@@ -40,7 +40,7 @@
         button.setAttribute("aria-label", label);
       }
       if (percent) {
-        percent.textContent = !zoomed ? "1x" : (Math.abs(scale - Math.round(scale)) < 0.06 ? `${Math.round(scale)}x` : `${scale.toFixed(1)}x`);
+        percent.textContent = scaleLabel ? scaleLabel(scale) : (!zoomed ? "1x" : (Math.abs(scale - Math.round(scale)) < 0.06 ? `${Math.round(scale)}x` : `${scale.toFixed(1)}x`));
       }
     }
     function targetScale() {
@@ -232,7 +232,7 @@
       zoomTo(scale * factor, ev.clientX, ev.clientY, true);
     }
     button?.addEventListener("click", () => toggleZoom());
-    return { get scale() { return scale; }, reset, render, key, wheel };
+    return { get scale() { return scale; }, reset, render, key, wheel, zoomTo };
   }
 
   window.collieImageZoom = { create };

@@ -37,6 +37,7 @@
 .msg code { font: .86em var(--mono); background: color-mix(in srgb, var(--bg-3) 55%, transparent); padding: .08em .3em; border-radius: calc(4px * var(--round)); }
 .msg.user code { background: color-mix(in srgb, var(--user-fg) 14%, transparent); }
 .msg pre { margin: .2em 0 1em; padding: 14px 16px; overflow: auto; tab-size: 4; background: var(--code-bg); color: var(--code-fg); border: var(--bw) solid var(--line); border-radius: calc(10px * var(--round)); font: calc(var(--fs-small) + 0.5px)/var(--lh-code) var(--mono); }
+.msg pre:has(> code[data-lang="diff"]) { white-space: pre-wrap; overflow-wrap: anywhere; }
 .msg pre code { background: none; padding: 0; font-size: inherit; tab-size: inherit; }
 .hl-c { color: var(--hl-c); }
 .hl-k { color: var(--hl-k); }
@@ -109,6 +110,39 @@
 .md-code-copy svg { width: 13px; height: 13px; }
 .msg .md-code pre { margin: 0; padding: 10px 12px; border: 0; border-radius: 0; }
 @media (pointer: coarse) { .md-code-copy { min-width: 44px; min-height: 44px; } }
+
+.md-diff-counts {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-inline-start: auto;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.md-diff-counts > :first-child { color: var(--ok); }
+.md-diff-counts > :last-child { color: var(--danger); }
+.msg .md-code pre[data-code-full][hidden] { padding: 0; }
+.msg .md-code pre[data-code-preview] > code[data-lang="diff"] {
+  display: block;
+  line-height: inherit;
+  max-height: 8lh;
+  overflow-y: hidden;
+}
+.md-code-fold {
+  display: block;
+  width: 100%;
+  min-height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-top: var(--bw) solid var(--line);
+  background: transparent;
+  color: var(--t-secondary);
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.md-code-fold:hover { background: var(--bg-3); color: var(--fg); }
+.md-code-fold:focus-visible { outline: 2px solid var(--fg-3); outline-offset: -2px; }
+@media (pointer: coarse) { .md-code-fold { min-height: 44px; } }
 
 /* math (offline KaTeX): inherits light/dark fg, scrolls sideways on narrow screens */
 .msg .katex { font-size: 1.06em; overflow-wrap: normal; word-break: normal; }

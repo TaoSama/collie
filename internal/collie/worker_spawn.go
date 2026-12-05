@@ -32,7 +32,7 @@ func (sp *Super) resumeFrom(name string) (*Worker, error) {
 	switch {
 	case w == nil:
 		return nil, launchError("configuration", fmt.Errorf("no worker named %s", name))
-	case !w.Ended || w.stopping:
+	case !w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring:
 		return nil, launchError("configuration", fmt.Errorf("%s is still running: `send` it instead", name))
 	case w.Session == "":
 		return nil, launchError("configuration", fmt.Errorf("%s left no conversation to resume; spawn a fresh worker", name))
@@ -118,7 +118,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	// spare name. Called with sp.mu held.
 	takenLocked := func(n string) bool {
 		w := sp.st.Workers[n]
-		return (w != nil && (!w.Ended || w.stopping || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
+		return (w != nil && (!w.Ended || w.stopping || w.launching || w.launchCleanupPending() || w.BotAgentRetiring)) || sp.s.herdr.hasName(n) || n == routerName || n == sp.routerAgentLocked()
 	}
 	if kind == "" {
 		kind = sp.st.Settings.WorkerKind
@@ -126,6 +126,15 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	if _, ok := kinds[kind]; !ok {
 		sp.mu.Unlock()
 		return nil, nil, launchError("configuration", fmt.Errorf("unknown kind %q (claude, codex, antigravity)", kind))
+	}
+	if resume != "" {
+		for _, other := range sp.st.Workers {
+			if other.Session == resume && other.Machine == m.ID && kinds[other.Kind] == kinds[kind] &&
+				(!other.Ended || other.stopping || other.launching || other.launchCleanupPending() || other.BotAgentRetiring) {
+				sp.mu.Unlock()
+				return nil, nil, launchError("configuration", fmt.Errorf("%s still owns this conversation", other.Name))
+			}
+		}
 	}
 	// Say so now, while the router can still pick another computer or kind.
 	have := m.Agents
@@ -165,7 +174,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		log.Printf("spawn: %q is taken in herdr; the worker is %q", name, n)
 		name = n
 	}
-	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume}
+	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume, launching: true}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted
@@ -291,7 +300,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			switch {
 			case !announce && ws != "":
-				if sp.closeWorkspace(cleanupCtx, ws) {
+				if cleanupErr := sp.s.herdr.closeUnpublishedWorkerPane(cleanupCtx, Worker{Name: name, Kind: kind, WorkspaceID: ws, Session: resume}); cleanupErr != nil {
+					log.Printf("clean up failed launch %s: %v", name, cleanupErr)
+				} else {
 					ws = ""
 				}
 				pane = ""
@@ -303,17 +314,29 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		sp.mu.Lock()
 		if w.Stopped {
+			w.WorkspaceID = ws
+			stopped := *w
+			sp.changed()
 			sp.mu.Unlock()
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			var cleanupErr error
 			if ws != "" {
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				if sp.closeWorkspace(cleanupCtx, ws) {
-					sp.s.herdr.forgetLiveName(pane, name)
-				}
-				cancel()
+				cleanupErr = sp.s.herdr.closeUnpublishedWorkerPane(cleanupCtx, stopped)
 			}
+			cancel()
+			sp.mu.Lock()
+			w.launching = false
+			if cleanupErr != nil {
+				log.Printf("clean up stopped launch %s: %v", name, cleanupErr)
+			} else {
+				w.WorkspaceID = ""
+				sp.changed()
+			}
+			sp.mu.Unlock()
 			tell(errors.New("worker was stopped during launch"))
 			return
 		}
+		w.launching = false
 		w.PaneID, w.WorkspaceID = pane, ws
 		if failure != nil {
 			msg := sp.recordLaunchFailureLocked(w, failure, announce)
@@ -351,22 +374,6 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		tell(nil)
 	}()
 	return w, started, nil
-}
-
-const workerBriefFooter = "\n\nHow this works:\n"
-
-func workerBriefHeader(name, thread string) string {
-	return fmt.Sprintf("You are worker %q, managed by Collie (thread %s). Your task:", name, thread)
-}
-
-func workerBrief(bin string, w *Worker) string {
-	return workerBriefHeader(w.Name, w.Thread) + "\n\n" + strings.TrimSpace(w.Task) + workerBriefFooter + fmt.Sprintf(`Report to Collie on stdin with a single-quoted heredoc:
-%s report <<'EOF'
-Your report
-EOF
-- Report verified milestones with evidence, the next step and its expected checkpoint. If a run records its own progress, leave it running for inspection.
-- At completion, report the outcome, acceptance evidence and where to find the details. For a specific event, pass --re ID. Follow-ups arrive as [collie] events.
-- Report "BLOCKED: <what you need> · tried: <what you tried> · I'd pick: <your choice>" when only the human can unblock you or repeated attempts fail.`, shellQuote(bin))
 }
 
 func (sp *Super) Report(ctx context.Context, name, text string) error {

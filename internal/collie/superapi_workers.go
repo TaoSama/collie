@@ -290,7 +290,7 @@ var (
 	errSaveWorkerStop = errors.New("save worker stop")
 )
 
-// stopWorker ends a worker's turn and closes its pane.
+// stopWorker ends scheduling for a worker and reclaims its idle pane.
 func (s *Server) stopWorker(ctx context.Context, name string) error {
 	sp := s.sup
 	sp.mu.Lock()
@@ -299,14 +299,14 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		sp.mu.Unlock()
 		return errUnknownWorker
 	}
-	if wk.stopping {
+	if wk.stopping || (wk.Stopped && (wk.launching || wk.launchCleanupPending())) {
 		sp.mu.Unlock()
 		return errWorkerStopping
 	}
 	if !wk.Stopped {
-		for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
-			// Pause scheduling while the stop is in flight. Keep the worker and
-			// its pane address intact until the node confirms the close.
+		for wk.PaneID != "" || wk.WorkspaceID != "" {
+			// Keep the worker and its pane address intact while the node
+			// checks and, when possible, closes the pane.
 			wk.stopping = true
 			old := *wk
 			sp.mu.Unlock()
@@ -320,7 +320,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 			if wk.Session == "" && session != "" {
 				wk.setSession(session)
 			}
-			// A resumed worker can publish its pane while its daemon is interrupted.
+			// A concurrent launch can publish its pane while cleanup is in flight.
 			if wk.PaneID == old.PaneID && wk.WorkspaceID == old.WorkspaceID {
 				break
 			}
@@ -349,42 +349,6 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		return fmt.Errorf("%w: %w", errSaveWorkerStop, err)
 	}
 	return nil
-}
-
-func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error) {
-	if w.Session == "" && w.PaneID != "" {
-		// herdr does not always know (Antigravity): ask the pane's machine.
-		local, m := split(w.PaneID)
-		w.Session = s.titlesFor(m, ctx)[local].Session
-	}
-	if w.PaneID != "" {
-		// Esc stops the turn it is on, the way you would before closing it.
-		if err := s.herdr.SendKeys(ctx, w.PaneID, "esc"); err != nil {
-			log.Printf("stop %s: interrupt its pane: %v", w.Name, err)
-		} else {
-			time.Sleep(700 * time.Millisecond)
-		}
-	}
-	if kinds[w.Kind] == "codex" && w.Session != "" {
-		// Its turn runs in Codex's shared daemon and outlives the terminal.
-		if err := s.stopCodexTurn(ctx, w.Machine, w.Session); err != nil {
-			return "", fmt.Errorf("interrupt worker %s: %w", w.Name, err)
-		}
-	}
-	switch {
-	case w.WorkspaceID != "":
-		if err := s.herdr.closeWorkspace(ctx, w.WorkspaceID); err != nil {
-			return "", fmt.Errorf("close workspace %s: %w", w.WorkspaceID, err)
-		}
-	case w.PaneID != "":
-		if err := s.herdr.Call(ctx, "pane.close", map[string]any{"pane_id": w.PaneID}, nil); err != nil && !notFound(err) {
-			return "", fmt.Errorf("close pane %s: %w", w.PaneID, err)
-		}
-	}
-	if w.PaneID != "" {
-		s.herdr.forgetLiveName(w.PaneID, w.Name)
-	}
-	return w.Session, nil
 }
 
 func (s *Server) superShow(w http.ResponseWriter, r *http.Request) {

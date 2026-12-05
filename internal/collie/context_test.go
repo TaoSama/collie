@@ -73,8 +73,14 @@ func TestReplyLenRichContent(t *testing.T) {
 		{"kpi", "Path \\| branch | 12/12 | " + body + "\n\n|"},
 		{"timeline", "done | " + body + "\\| logs\n\nrun\x00ning | Verify\nfailed | Retry\npending | Rollout"},
 		{"mermaid Rollout", "%% @note A Start here\nflowchart TD\nA[" + body + "] --> B"},
+		{"mermaid Data model", "erDiagram\nHUB ||--o{ NODE : connects"},
+		{"mermaid Types", "classDiagram\nHub --> Node"},
+		{"mermaid Release", "gantt\ndateFormat YYYY-MM-DD\nRelease : 2026-11-01, 1d"},
+		{"mermaid Ratios", "pie\n\"Hub\" : 70\n\"Node\" : 30"},
 		{"svg", "<svg><text>" + body + "</text></svg>"},
 		{"html-card", "<p>" + body + "</p>"},
+		{"language-HTML CARD", "<p>" + body + "</p>"},
+		{"HTML Preview", "<p>" + body + "</p>"},
 	} {
 		t.Run(block.info, func(t *testing.T) {
 			if got := replyLen("已通过\n```" + block.info + "\n" + block.source + "\n```\nNext step"); got != 5 {
@@ -86,6 +92,11 @@ func TestReplyLenRichContent(t *testing.T) {
 		{"long tilde fence", "Before\r\n~~~~html-card Title\r\n~~~\r\n~~~~ ~\r\nhidden\r\n~~~~~\r\nAfter", "Before After"},
 		{"nested fold", "Before\n<details>\n<summary>Outer title</summary>\n<details><summary>Hidden title</summary>\n" + body + "\n</details>\nMore detail\n</details>\nAfter", "Before Outer title After"},
 		{"open fold", "<details open>\n<summary>Visible title</summary>\nVisible body\n</details>", "Visible title Visible body"},
+		{"styled summary after a blank", "<details>\n\n<summary>*Styled* title</summary>\n" + body + "\n</details>", "*Styled* title"},
+		{"default summary", "<details>\n" + body + "\n</details>", ""},
+		{"inline collapsed", "<details><summary>Title</summary>" + body + "</details>", "Title"},
+		{"inline open on next line", "<details open>\n<summary>Title</summary>Visible body</details>", "Title Visible body"},
+		{"inline malformed", "<details><summary id=x>Title</summary>" + body + "</details>", "<details><summary id=x>Title</summary>" + body + "</details>"},
 		{"ordinary fence", "````markdown\n```svg\n<details>\n<summary>Literal syntax</summary>\nShow this\n</details>\n```\n````", "````markdown ```svg <details> <summary>Literal syntax</summary> Show this </details> ``` ````"},
 		{"unclosed fold", "<details>\n<summary>Title</summary>\nVisible body", "<details> <summary>Title</summary> Visible body"},
 	} {

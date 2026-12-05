@@ -84,6 +84,60 @@ func TestRouterSwitchRejectsOfflineDestination(t *testing.T) {
 	}
 }
 
+func TestRouterSwitchSkipsUnrelatedComputer(t *testing.T) {
+	for _, target := range []string{"", "target"} {
+		t.Run("machine="+target, func(t *testing.T) {
+			source, destination, unrelated := newFakeHerdr(t), newFakeHerdr(t), newFakeHerdr(t)
+			sp := newRouterTestSuper(t, source)
+			h := sp.s.herdr
+			pane := source.add("old", routerLabel, "", "claude", sp.routerDir())
+			source.panes[pane].log = "old-session.jsonl"
+			h.Remember(pane, routerName)
+			h.attach(&Machine{ID: "target", Name: "target", Online: true, conn: &herdrConn{dial: destination.dial}})
+			workerDir := t.TempDir()
+			worker := unrelated.add("worker", "", "worker", "claude", workerDir)
+			node := &Machine{ID: "unrelated", Name: "unrelated", Online: true, conn: &herdrConn{dial: unrelated.dial}}
+			h.attach(node)
+			if _, err := h.Agents(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+
+			called := make(chan struct{}, 1)
+			node.conn = &herdrConn{dial: func(ctx context.Context) (net.Conn, error) {
+				called <- struct{}{}
+				<-ctx.Done()
+				return nil, ctx.Err()
+			}}
+			sourceLists, targetLists := source.count("agent.list"), destination.count("agent.list")
+			start := time.Now()
+			w := requestTestRouterSwitch(sp, target)
+			t.Logf("switch returned HTTP %d in %v", w.Code, time.Since(start))
+
+			if len(called) != 0 {
+				t.Error("switch contacted the unrelated computer")
+			}
+			wantTargetLists := targetLists
+			if target != "" {
+				wantTargetLists++
+			}
+			if source.count("agent.list") != sourceLists+1 || destination.count("agent.list") != wantTargetLists {
+				t.Error("switch should list each involved computer once")
+			}
+			if w.Code != http.StatusAccepted || !strings.Contains(w.Body.String(), `"handover":true`) ||
+				sp.routerSwitch == nil || sp.routerSwitch.pane != pane || sp.routerSwitch.session != "old-session" {
+				t.Fatalf("switch should reserve handover of the source Router: %d %s", w.Code, w.Body)
+			}
+			wantWorker := join(worker, node.ID)
+			if got := h.listedPaneOfName("worker"); got != wantWorker {
+				t.Errorf("cached worker pane = %q, want %q", got, wantWorker)
+			}
+			if got := h.listedPaneAt(agentLocation{"worker", node.ID, workerDir}); got != wantWorker {
+				t.Errorf("cached worker pane at location = %q, want %q", got, wantWorker)
+			}
+		})
+	}
+}
+
 func requestTestRouterSwitch(sp *Super, machine string) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
 	body := `{"kind":"claude","machine":` + strconv.Quote(machine) + `,"confirm":true}`

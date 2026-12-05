@@ -36,7 +36,7 @@ func TestInitialWorkerPromptKeepsReportProtocol(t *testing.T) {
 	w.Task = "短任务"
 	tr := &Trigger{Source: "system", Thread: w.Thread, From: routerName, Ref: w.Name, Text: workerBrief(bin, w)}
 	prompt := sp.deliveryPrompt(w.Name, bin, []*Trigger{tr}, larkDelivery{}, false, 0)
-	mustInclude(t, prompt, shellQuote(bin)+" report <<'EOF'", "acceptance evidence", "expected checkpoint")
+	mustInclude(t, prompt, shellQuote(bin)+" report --worker worker-test <<'EOF'", "BLOCKED:")
 	if strings.Contains(prompt, "[spilled;") {
 		t.Fatal("a short Worker brief spilled")
 	}

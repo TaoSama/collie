@@ -46,6 +46,7 @@ type Worker struct {
 	LastReport string     `json:"last_report,omitempty"`
 	ReportAt   time.Time  `json:"report_at,omitempty"`
 	Ended      bool       `json:"ended,omitempty"`
+	launching  bool       // the launch has yet to publish or clean up its pane
 	stopping   bool       // pause scheduling until a stop request returns
 	Stopped    bool       `json:"stopped,omitempty"` // explicitly stopped by the user or Router
 	// Session is its agent's conversation id, kept after it stops so a later

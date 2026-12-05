@@ -1,17 +1,19 @@
 # 消息富文本
 
-Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示提示、指标、流程和检查卡片。代码块语言名后面的文字用作图表或卡片标题。
+Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示提示、指标、流程和检查卡片。代码块语言名后面的文字用作图表或卡片标题。语言名接受大小写和 `language-` 前缀，`html preview` 与 `html card` 都可写作 `html-card`。
 
-- 在引用块首行写 `> [!NOTE]`、`> [!TIP]`、`> [!IMPORTANT]`、`> [!WARNING]` 或 `> [!CAUTION]`。其后继续用 `>` 写正文。
-- 任务列表用 `- [ ] 待办` 和 `- [x] 已完成`。按键用 `<kbd>Enter</kbd>`，轻高亮用 `==关键结果==`。
+- 在引用块首行写 `> [!NOTE]`、`> [!TIP]`、`> [!IMPORTANT]`、`> [!WARNING]` 或 `> [!CAUTION]`。标记后可写自定义标题，例如 `> [!TIP] **发布检查**`。接下来的 `>` 行可写正文、列表或表格。
+- 任务列表用 `- [ ] 待办` 和 `- [x] 已完成`，子任务用缩进。正文和表格里可以用 `~~旧值~~` 加删除线、用 `<br>` 换行。按键用 `<kbd>Enter</kbd>`，轻高亮用 `==关键结果==`。
 - 实体胶囊用 `[[发布计划|观测窗口结束后再继续]]`。点击胶囊可看竖线后的说明。
 - `kpi` 代码块的每行是「名称 | 值 | 可选说明」。
 - `timeline` 代码块的每行是「状态 | 说明」。状态支持 `done`、`running`、`failed`、`pending`。
-- `mermaid` 代码块支持 `flowchart`、`graph`、`sequenceDiagram`、`stateDiagram` 和 `stateDiagram-v2`。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可展开源码。
-- `svg` 代码块接受图形、路径、文字、渐变和裁剪等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变与裁剪引用。
-- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片继承当前主题，正文可滚动。可用开头的 `<!-- height: 180 -->` 设置卡片高度（80 至 420 像素）。
+- `mermaid` 代码块支持流程图（`flowchart`、`graph`）、时序图（`sequenceDiagram`）、状态图（`stateDiagram`、`stateDiagram-v2`）、ER 图（`erDiagram`）、类图（`classDiagram`、`classDiagram-v2`）、甘特图（`gantt`）和饼图（`pie`）。窄屏下，太宽的横向流程图会转为纵向布局，仍放不下时可横向滑动。用 `%% @note 节点ID 说明内容` 给流程节点、时序参与者或状态加可点击的说明。放大后可缩放、拖动、查看源码或下载 SVG。
+- `svg` 代码块接受图形、路径、文字、渐变、裁剪和箭头等 SVG 元素。为图形加 `aria-label` 和 `data-note` 可提供可点击的说明。渲染器清洗元素、属性和样式引用，保留同一张图内的渐变、裁剪和箭头引用。普通黑线图在深色主题下使用浅色画布。卡头可切换源码和预览，也可打开全屏查看器并下载 SVG。
+- `html-card` 代码块在沙箱里显示结构化 HTML，例如 `<label><input type="checkbox">已核对</label>`。卡片按内容调整高度，切换深浅主题或切看源码时保留勾选和展开状态。
 
-正文折叠块用独立的 `<details>` 和 `</details>` 行包裹，首行放 `<summary>标题</summary>`。用 `<details open>` 默认展开。折叠体支持 Markdown 和嵌套折叠块。
+消息里超过 12 行的代码默认折叠，打开浏览器页内搜索时可以自动展开。Diff 默认换行，代码块标题栏显示增删行数。
+
+正文折叠块用 `<details>` 和 `</details>` 包裹，可写在一行或分行。`<summary>标题</summary>` 支持行内 Markdown，省略时使用「详情」。用 `<details open>` 默认展开。多行正文支持列表、表格和嵌套折叠块。
 
 ~~~markdown
 <details>
@@ -22,6 +24,12 @@ Collie 的回复和会话中的 Agent 回复可以在普通 Markdown 里展示�
 
 </details>
 ~~~
+
+表格右上角的 `TSV` 和 `MD` 分别复制可粘进电子表格的内容和 Markdown 原文。手机端小表的单元格会换行，宽表左右滑动时会保留首列。
+
+GitHub 和 GitLab 的 PR、Issue、Release 地址会显示为链接胶囊。用 `collie reply` 发送的消息可引用相对文件路径及行号，例如 `src/main.go:42`，以发送时的工作目录定位。无扩展名的文件可写成显式 Markdown 链接，例如 `[构建配置](Makefile#L8)`。能找到会话的 Worker 名也可以点击。
+
+聊天里的文件夹链接会在阅读器中打开。直接写路径时，可以在绝对路径或 `~/` 路径末尾加上 `/`。点列表中的文件夹或文件可在原阅读器中继续，点顶部路径可回到上级。打开文件后按返回，目录会恢复原来的列表、滚动位置和焦点。
 
 在主聊重复传入 `collie reply --file /absolute/path` 可附上多张文件卡。另一台电脑的文件用 `machine:/absolute/path`，文件仍由原机器的阅读器提供。远端文件在打开时读取。
 
@@ -40,4 +48,4 @@ pending | 扩大灰度比例
 ```
 ~~~
 
-离线图表使用 `@mermaid-js/tiny@12.4.0` 发行包中的 `dist/mermaid.tiny.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。该包为 3,066,718 字节，包含上述图表的渲染器。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件的 SHA-256 为 `a8dfc9308a24d5615530800936a4837391746c9c0d9271a4f6e9fc6e45f7eb6f`。 [发行包](https://www.npmjs.com/package/@mermaid-js/tiny/v/12.4.0)
+离线图表使用 `mermaid@12.4.0` 发行包中的 `dist/mermaid.min.js`。MIT 许可证及随包发布的第三方声明位于 `web/vendor/mermaid/`。服务工作线程预缓存运行时文件。页面在图表接近可视区时加载脚本，在隔离的 iframe 内渲染。分发文件为 5,756,654 字节，SHA-256 为 `c0891e4c0413d0710ad193b431d8cbbe9d031636e51c467d11daa4721ba22094`。 [发行包](https://www.npmjs.com/package/mermaid/v/12.4.0)

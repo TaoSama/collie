@@ -181,25 +181,14 @@ func (sp *Super) checkHandover(ctx context.Context, live map[string]liveAgent, a
 	if target == nil && (at <= 0 || u.Pct() < at || time.Since(launched) < 5*time.Minute) {
 		return
 	}
-	prompt := fmt.Sprintf(`[collie] Handover. Your context window is %d%% full, so Collie will restart you in a fresh session as soon as you finish this. Nothing from this conversation carries over except memory/ (layout in ROUTER.md), so bring it up to date now:
-- instructions.md: every standing instruction or preference the human gave; merge duplicates.
-- tasks/: one file per piece of open work, saying where it stands and the next step. Move finished ones to tasks/done/.
-- notes/: what you learned that will matter later; keep notes/index.md in step.
-Leave private Workbench questions, source data, and answers out of all memory files.
-Keep the up-front files (instructions, notes/index.md, open tasks) under ~%d KB together.%s
-This turn is for the files alone: edit them, then stop. Your next session handles the human and the workers.`, u.Pct(), upFrontBudget/1024, func() string {
-		if sp.legacyMemory() {
-			return "\n" + migrateNote
-		}
-		return ""
-	}())
+	why := "context-full"
 	if target != nil {
-		intro := "The human changed the agent launch settings. Collie will start a new session"
+		why = "settings-changed"
 		if target.restart {
-			intro = "The human requested a fresh session. Collie will restart you"
+			why = "restart-requested"
 		}
-		prompt = strings.Replace(prompt, fmt.Sprintf("Your context window is %d%% full, so Collie will restart you", u.Pct()), intro, 1)
 	}
+	prompt := handoverText(why, u.Pct(), sp.legacyMemory())
 	// Reserve the handover before prompting, in case a restart is requested
 	// while this tick is reading the session's context.
 	sp.mu.Lock()

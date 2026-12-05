@@ -5,7 +5,7 @@ import { performance } from "node:perf_hooks";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const context = vm.createContext({ window: {} });
+const context = vm.createContext({ window: {}, URL });
 for (const file of ["icons.js", "markdown.js", "rich-content.js", "highlight.js"]) {
   vm.runInContext(readFileSync(new URL(`../../web/${file}`, import.meta.url), "utf8"), context);
 }
@@ -79,7 +79,86 @@ test("main chat opts into code copy independently of rich Markdown formatting", 
   assert.equal(md(src, { rich: true }), plain);
   assert.match(md("~~~~text\nfirst\n~~~\nlast\n~~~~", { copyCode: true }),
     /md-code-copy[^]*<pre><code>first\n~~~\nlast<\/code><\/pre>/);
-  assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true \}\)/);
+  assert.match(readAppSource(), /md\(e\.text, \{ rich: true, copyCode: true, cwd: e.cwd, workers \}\)/);
+});
+
+test("rich chat links decorate forge objects and keep custom inline labels", () => {
+  const html = md([
+    "https://github.com/org/repo/pull/17?plain=1",
+    "https://gitlab.example.org/group/sub/project/-/issues/9",
+    "https://gitlab.com/group/project/-/merge_requests/4",
+    "https://github.com/org/repo/releases/tag/v1.0.0",
+    "[*发布* ==说明==](https://gitlab.com/group/project/-/releases/v2.0.0)",
+    "https://github.com.evil.test/org/repo/pull/17",
+  ].join("\n"), { rich: true });
+  assert.match(html, /class="url chat-ref" href="https:\/\/github.com\/org\/repo\/pull\/17\?plain=1"[^>]*>PR #17<\/a>/);
+  assert.match(html, />Issue #9<\/a>.*>PR #4<\/a>.*>Release v1.0.0<\/a>/);
+  assert.match(html, />Release <em>发布<\/em> <mark class="rich-mark">说明<\/mark><\/a>/);
+  assert.match(html, /class="url" href="https:\/\/github.com.evil.test/);
+});
+
+test("forge link labels keep an author-supplied type, including formatted types", () => {
+  const html = md([
+    "[PR #42](https://github.com/org/repo/pull/42)",
+    "[**Issue** #9](https://github.com/org/repo/issues/9)",
+    "[==release== v2](https://github.com/org/repo/releases/tag/v2)",
+    "[`MR` !4](https://gitlab.com/group/project/-/merge_requests/4)",
+  ].join("\n"), { rich: true });
+  assert.match(html, />PR #42<\/a>/);
+  assert.match(html, /><strong>Issue<\/strong> #9<\/a>/);
+  assert.match(html, /><mark class="rich-mark">release<\/mark> v2<\/a>/);
+  assert.match(html, /><code data-chip>MR<\/code> !4<\/a>/);
+});
+
+test("prose slashes, ordinary inline code and URI schemes remain outside the file reader", () => {
+  const prose = "通过/不通过、14/14、1280/390、TSV/MD、P0/P1/P2、origin/main、feat/chat-update、GitHub/GitLab、PR/Issue/Release、2026/12/05";
+  const code = ["e.text", "console.log", "os.Getwd", "window.location", "s.sup", "a.b", "origin/main", "12/12"];
+  const src = [prose, code.map((word) => "`" + word + "`").join(" "),
+    "[call](tel:12345) [port](localhost:8080) [mail](mailto:test@example.test)"].join("\n");
+  const options = { rich: true, cwd: "/project" };
+  const html = md(src, options);
+  assert.doesNotMatch(html, /data-chat-file|chat-ref/);
+  assert.ok(html.includes(prose));
+  for (const word of code) assert.ok(html.includes(`<code data-chip>${word}</code>`));
+  const files = md("`src/main.go` src/说明.md `README.md:12` [build](Makefile#L8)", options);
+  assert.match(files, /data-chat-file="src\/main.go"/);
+  assert.match(files, /data-chat-file="src\/说明.md"/);
+  assert.match(files, /data-chat-file="README.md"[^>]*data-file-line="12"/);
+  assert.match(files, /data-chat-file="Makefile"[^>]*data-file-line="8"/);
+});
+
+test("rich chat resolves only file references with an originating directory", () => {
+  const text = "`src/check.go:42` · [note](README.md#L9-L10) · [log](log.txt:12) · src/tally.go · src/lib.go#L5.";
+  assert.doesNotMatch(md(text, { rich: true }), /data-chat-file/);
+  const html = md(text, { rich: true, cwd: "/project" });
+  assert.match(html, /data-chat-file="src\/check.go"[^>]*data-file-line="42"/);
+  assert.match(html, /data-chat-file="README.md"[^>]*data-file-line="9"/);
+  assert.match(html, /data-chat-file="log.txt"[^>]*data-file-line="12"/);
+  assert.match(html, /data-chat-file="src\/tally.go"/);
+  assert.match(html, /data-chat-file="src\/lib.go"[^>]*data-file-line="5".*\.<\/p>/);
+  assert.match(md("[file](node:/work/test.go#L48)", { rich: true }), /data-file-machine="node" data-file-line="48"/);
+  assert.doesNotMatch(md("[external](https://example.org/notes)", { rich: true, cwd: "/project" }), /data-chat-file/);
+});
+
+test("only links known workers in prose and matching inline code", () => {
+  const text = "build-check：`build-check` `build-check -n` build-check-next [label](https://example.org/build-check)";
+  const link = '<a href="#/p/worker"><span class="dot working"></span>build-check</a>';
+  const html = md(text, { rich: true, workers: [["build-check", link]] });
+  assert.equal(html.split(link).length, 3);
+  assert.match(html, /<code data-chip>build-check -n<\/code> build-check-next/);
+  assert.doesNotMatch(md(text, { rich: true }), /dot working/);
+});
+
+test("rich table controls carry exact Markdown and classify narrow and wide tables", () => {
+  const short = "| List | Total |\n| --- | ---: |\n| A \\| B | 12 |";
+  const wide = "| A | B | C | D |\n| --- | --- | --- | --- |\n| 1 | 2 | 3 | 4 |";
+  const html = md(short + "\n\n" + wide, { rich: true });
+  assert.ok(html.includes(`data-table-source="${esc(short)}"`));
+  assert.match(html, /data-table-format="TSV"[^>]*>TSV<\/button>/);
+  assert.match(html, /data-table-format="MD"[^>]*>MD<\/button>/);
+  assert.match(html, /md-table-small.*<th scope="col">List<\/th>.*<td>A \| B<\/td>/);
+  assert.match(html, /md-table-wide.*md-table-scroll-hint/);
+  assert.doesNotMatch(md(short), /data-table-format/);
 });
 
 test("file preview keeps source lines across tables, fences, math and CRLF", () => {
@@ -250,5 +329,14 @@ test("Markdown file links distinguish locked hosts, preferred paths, and URLs", 
   for (const href of ["javascript:/a", "data:/a", "mailto:/a", "file:/a", "node-1://a/b.md",
     "node:~/a.md", "bad name:/a.md", "node-1:/a b.md", "node-1:/a%20b.md", "node-1:/a%00b.md"]) {
     assert.doesNotMatch(reply(`[T](${href})`), /<a\b/, href);
+  }
+});
+
+test("links absolute and home directory paths in inline code", () => {
+  for (const path of ["/work/docs/", "~/repo/docs/", "~/工作/"]) {
+    assert.ok(reply("`" + path + "`").includes(`data-path="${path}"`));
+  }
+  for (const path of ["../docs/", "docs/", "/work/../", "//example.test/docs/"]) {
+    assert.doesNotMatch(reply("`" + path + "`"), /data-path=/);
   }
 });

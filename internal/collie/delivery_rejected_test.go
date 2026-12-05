@@ -49,6 +49,7 @@ func TestRejectedRouterCanReceiveWorkAgain(t *testing.T) {
 				}
 			}
 			if mode == "switch agent" {
+				sp.st.Settings.DreamAt = "off" // The switch tick runs before the retry is queued.
 				rec := httptest.NewRecorder()
 				sp.s.superSwitchAgent(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(
 					`{"kind":"claude","model":"replacement-model","machine":"","confirm":true}`)))

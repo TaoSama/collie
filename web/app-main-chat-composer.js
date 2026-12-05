@@ -74,7 +74,7 @@ collieApp.register(function* (shared) {
   const QUOTE_AGENT_NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
   function extractMsgText(msgEl) {
     const clone = msgEl.cloneNode(true);
-    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar").forEach((n) => n.remove());
+    clone.querySelectorAll(".re, .msg-acts, .reply-opts, .run-more, .pin-ind, .thumbs, .att, .md-code-bar, [data-code-preview], .md-code-fold, .md-table-tools, .md-table-scroll-hint").forEach((n) => n.remove());
     return (clone.innerText || clone.textContent || "").trim();
   }
   function quoteInfoFor(msgEl) {
@@ -111,7 +111,7 @@ collieApp.register(function* (shared) {
     return null;
   }
   const chatRowMessage = (target) => target?.closest(":is(#super-thread, #run-thread) > :is(.say, .mine)")?.querySelector(":scope > .msg");
-  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card";
+  const MSG_ACTION_IGNORE = "a, button, input, textarea, select, summary, .thumb, .msg img, .md-code-copy, .reply-opt, .reply-ack, .re, .msg-acts, .run-more, .ask-card, .rich-card figcaption, .rich-visual-note, .rich-canvas [data-note]";
   const MSG_HOLD_MS = 480;
   let msgHold = null;
   const dropMsgHold = () => { if (msgHold?.t) clearTimeout(msgHold.t); if (msgHold) msgHold.t = 0; };

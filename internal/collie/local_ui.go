@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -18,6 +20,33 @@ const defaultLocalUI = "127.0.0.1:17788"
 
 // nodeUI is this node's local UI address, told to the hub when connecting.
 var nodeUI string
+
+func nodeUIPath() string { return filepath.Join(collieDir(), "node-ui") }
+
+func publishNodeUI(hub, local string) {
+	if local == "" {
+		if err := os.Remove(nodeUIPath()); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("remove node UI address: %v", err)
+		}
+		return
+	}
+	if err := os.WriteFile(nodeUIPath(), []byte(hub+"\n"+local), 0o600); err != nil {
+		log.Printf("publish node UI address: %v", err)
+	}
+}
+
+func localNodeProxy(hub string) string {
+	b, err := os.ReadFile(nodeUIPath())
+	target, local, found := strings.Cut(string(b), "\n")
+	if err != nil || !found || target != hub {
+		return ""
+	}
+	u, err := url.Parse(local)
+	if err != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.Port() == "" {
+		return ""
+	}
+	return local
+}
 
 // startLocalUI makes the hub's web UI available at http://127.0.0.1:<port> on
 // this computer, and returns that address ("" if it isn't serving). Browsers

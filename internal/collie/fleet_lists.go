@@ -3,6 +3,7 @@ package collie
 import (
 	"context"
 	"encoding/json"
+	"slices"
 )
 
 // fanOut runs a list call on every online machine and merges the results.
@@ -14,8 +15,9 @@ func (h *Herdr) fanOut(ctx context.Context, method string) (json.RawMessage, err
 
 // AgentsListed is Agents with the machines that answered: an agent missing
 // from the list may still run on the others.
-func (h *Herdr) AgentsListed(ctx context.Context) ([]Agent, map[string]bool, error) {
-	raw, answered, err := h.fanOutFrom(ctx, "agent.list")
+// A scoped query restores remembered names without replacing the fleet index.
+func (h *Herdr) AgentsListed(ctx context.Context, only ...string) ([]Agent, map[string]bool, error) {
+	raw, answered, err := h.fanOutFrom(ctx, "agent.list", only...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -29,7 +31,7 @@ func (h *Herdr) AgentsListed(ctx context.Context) ([]Agent, map[string]bool, err
 // skipListMachine omits the unavailable Router source during a recovery launch.
 type skipListMachine struct{}
 
-func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage, map[string]bool, error) {
+func (h *Herdr) fanOutFrom(ctx context.Context, method string, only ...string) (json.RawMessage, map[string]bool, error) {
 	key := map[string]string{"workspace.list": "workspaces", "pane.list": "panes", "agent.list": "agents"}[method]
 	ms := h.Machines()
 	type res struct {
@@ -41,7 +43,7 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 	n := 0
 	skip, skipping := ctx.Value(skipListMachine{}).(string)
 	for _, m := range ms {
-		if (skipping && m.ID == skip) || (!m.Local && !m.Online) {
+		if (len(only) > 0 && !slices.Contains(only, m.ID)) || (skipping && m.ID == skip) || (!m.Local && !m.Online) {
 			continue
 		}
 		n++
@@ -94,7 +96,7 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 		ok++
 		byMachine[r.id] = r.items
 	}
-	if !skipping || skip != "" {
+	if (len(only) == 0 || slices.Contains(only, "")) && (!skipping || skip != "") {
 		h.mu.Lock()
 		h.local.Online = localErr == nil
 		h.mu.Unlock()
@@ -121,14 +123,16 @@ func (h *Herdr) fanOutFrom(ctx context.Context, method string) (json.RawMessage,
 				a["name"] = name
 				merged[i], _ = json.Marshal(a)
 			}
-			if name != "" && pane != "" {
+			if len(only) == 0 && name != "" && pane != "" {
 				names[name] = pane
 				if cwd, _ := a["cwd"].(string); cwd != "" && a["agent"] != nil {
 					located[agentLocation{name, machineOf(pane), cwd}] = pane
 				}
 			}
 		}
-		h.names, h.located = names, located
+		if len(only) == 0 {
+			h.names, h.located = names, located
+		}
 		h.mu.Unlock()
 	}
 	if method == "pane.list" {

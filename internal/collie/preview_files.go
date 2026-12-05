@@ -284,6 +284,9 @@ func (s *Server) openPreviewRoot(raw string) (*os.Root, previewResult, int) {
 	f, status := openPreviewAsset(root, rel)
 	if status != http.StatusOK {
 		closePreviewRoot(root)
+		if status == http.StatusNotFound && isDir(p) {
+			status = previewDirectory
+		}
 		return nil, previewResult{}, status
 	}
 	defer closePreviewFile(f)

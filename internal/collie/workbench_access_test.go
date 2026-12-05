@@ -1,6 +1,9 @@
 package collie
 
 import (
+	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,6 +106,27 @@ func TestFeishuCallerPermissions(t *testing.T) {
 
 			t.Run("dedicated worker", func(t *testing.T) { check(t, dedicated, true, tc.external) })
 			t.Run("dispatched worker", func(t *testing.T) { check(t, dispatched, false, tc.external) })
+			t.Run("ended workers", func(t *testing.T) {
+				sp.mu.Lock()
+				sp.st.Workers["dedicated"].Ended = true
+				sp.st.Workers["dispatched"].Ended = true
+				sp.routerTurn.Pane = dispatched
+				sp.mu.Unlock()
+				for _, pane := range []string{dedicated, dispatched} {
+					_, external := sp.s.paneCaller(workbenchRequest, pane, true)
+					if external != tc.external {
+						t.Errorf("ended %s external = %v, want %v", pane, external, tc.external)
+					}
+					if _, _, err := sp.s.wbCaller(workbenchRequest, pane); err == nil {
+						t.Errorf("workbench recognized ended worker %s", pane)
+					}
+				}
+				sp.mu.Lock()
+				sp.st.Workers["dedicated"].Ended = false
+				sp.st.Workers["dispatched"].Ended = false
+				sp.routerTurn.Pane = router
+				sp.mu.Unlock()
+			})
 			t.Run("Router request", func(t *testing.T) { check(t, router, true, tc.external) })
 			sp.mu.Lock()
 			sp.routerTurn.Triggers = []string{reportID}
@@ -129,5 +153,56 @@ func TestFeishuCallerPermissions(t *testing.T) {
 	}
 	if _, _, err := sp.s.wbCaller(workbenchRequest, "unknown:p1"); err == nil {
 		t.Fatal("workbench must still require a recognized caller")
+	}
+}
+
+func TestExtWriteDuringRouterListFailure(t *testing.T) {
+	unavailable := func(context.Context) (net.Conn, error) { return nil, errors.New("herdr unavailable") }
+	const nodeID = "router-node"
+	const pane = "caller:p1"
+	for _, tc := range []struct {
+		name                                                   string
+		localDown, remoteRouter, remoteDown, handoff, external bool
+	}{
+		{name: "all lists unavailable", localDown: true, external: true},
+		{name: "hub answers while Router node fails", remoteRouter: true, remoteDown: true, external: true},
+		{name: "handoff pane before live Router changes", remoteRouter: true, handoff: true, external: true},
+		{name: "Router node answers for an unrelated pane", remoteRouter: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, _, _ := newExtActionCLITest(t)
+			if tc.localDown {
+				sp.s.herdr.local.conn.dial = unavailable
+			}
+			sp.routerTurn = &routerTurn{Pane: "router:p1", StartedAt: time.Now(), Triggers: []string{"t1"}}
+			sp.st.Triggers = []*Trigger{{ID: "t1", Thread: "ext:example:public", Status: "delivered"}}
+			if tc.remoteRouter {
+				remote := newFakeHerdr(t)
+				sp.rsync.machine, sp.rsync.dir = nodeID, t.TempDir()
+				router := remote.add("router", "Router", sp.routerAgent(), "claude", sp.routerCwd(nodeID))
+				dial := remote.dial
+				if tc.remoteDown {
+					dial = unavailable
+				}
+				sp.s.herdr.attach(&Machine{ID: nodeID, Name: nodeID, Online: true, conn: &herdrConn{dial: dial}})
+				sp.setRouterOn(nodeID, "")
+				sp.routerTurn.Pane = join(router, nodeID)
+			}
+			if tc.handoff {
+				sp.routerTurn.HandoffPane = pane
+			}
+			r := httptest.NewRequest(http.MethodPost, "/api/ext/usage/do", nil)
+			wantCaller := ""
+			if tc.handoff {
+				wantCaller = routerName
+			}
+			if who, external := sp.s.paneCaller(r, pane, true); who != wantCaller || external != tc.external {
+				t.Fatalf("caller = %q, external = %v, want %q, %v", who, external, wantCaller, tc.external)
+			}
+			sp.st.Triggers[0].Thread = mainThread
+			if _, external := sp.s.paneCaller(r, pane, true); external {
+				t.Fatal("ordinary Router turn was marked external")
+			}
+		})
 	}
 }

@@ -39,13 +39,16 @@ func (sp *Super) workerOnExternalLocked(w *Worker, extensionWrite bool) bool {
 }
 
 // An ended worker can retain its pane while it is still visible to the agent.
-func (sp *Super) endedExternalWorkerOnPaneLocked(pane string) bool {
+func (sp *Super) endedWorkerOnPaneLocked(pane string, extensionWrite bool) (matched, external bool) {
 	for _, w := range sp.st.Workers {
-		if w.Ended && w.PaneID == pane && sp.workerOnExternalLocked(w, false) {
-			return true
+		if w.Ended && w.PaneID == pane {
+			matched = true
+			if sp.workerOnExternalLocked(w, extensionWrite) {
+				return true, true
+			}
 		}
 	}
-	return false
+	return matched, false
 }
 
 func (sp *Super) callerTriggerLocked(id string) *Trigger {

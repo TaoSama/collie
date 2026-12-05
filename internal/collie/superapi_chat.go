@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"github.com/TaoSama/collie/internal/extproto"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
 	"time"
@@ -144,6 +145,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		To       string     `json:"to"`
 		Progress bool       `json:"progress"`
 		Files    []sendFile `json:"files"`
+		Cwd      string     `json:"cwd"`
 		Paths    []string   `json:"file_paths"`
 		Inbox    string     `json:"inbox"`
 		Draft    string     `json:"draft"`
@@ -232,7 +234,11 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if body.Inbox != "" {
 		reminder = &inboxReminder{Href: body.Inbox, Draft: strings.TrimSpace(body.Draft)}
 	}
-	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin)
+	cwd := ""
+	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {
+		cwd = path.Clean(body.Cwd)
+	}
+	e, warn := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd)
 	res := map[string]any{"ok": true, "entry": e.ID}
 	if warn != "" {
 		res["warning"] = warn
@@ -305,75 +311,11 @@ func replyLen(s string) int {
 }
 
 var (
-	replyMarkdownInput  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\x00", "", "\x01", "")
-	replyFenceLine      = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})(.*)$")
-	replyDetailsOpen    = regexp.MustCompile(`^ {0,3}<details( open)?>[ \t]*(.*?)\s*$`)
-	replyDetailsSummary = regexp.MustCompile(`^ {0,3}<summary>(.*?)</summary>\s*$`)
-	replyDetailsClose   = regexp.MustCompile(`^ {0,3}</details>\s*$`)
-	replyMermaidNote    = regexp.MustCompile(`(?m)^\s*%%\s+@note\s+[-\pL\pM\pN_]+[ \t]+[^\n]+$`)
-	replyMermaidConfig  = regexp.MustCompile(`%%\s*\{`)
-	replySVGDoctype     = regexp.MustCompile(`(?i)<!DOCTYPE`)
+	replyFenceLine     = regexp.MustCompile("^( {0,3})(`{3,}|~{3,})(.*)$")
+	replyMermaidNote   = regexp.MustCompile(`(?m)^\s*%%\s+@note\s+[-\pL\pM\pN_]+[ \t]+[^\n]+$`)
+	replyMermaidConfig = regexp.MustCompile(`%%\s*\{`)
+	replySVGDoctype    = regexp.MustCompile(`(?i)<!DOCTYPE`)
 )
-
-// Exclude rich fences and collapsed details from the length warning. Ordinary
-// code fences are opaque so examples of rich markup inside them still count.
-func stripRichReplyBlocks(s string) string {
-	lines := strings.Split(replyMarkdownInput.Replace(s), "\n")
-	type fold struct {
-		start, body, end int
-		title            string
-		open             bool
-	}
-	var stack []fold
-	closed := make(map[int]fold)
-	for i := 0; i < len(lines); i++ {
-		line := lines[i]
-		if m := replyFenceLine.FindStringSubmatch(line); m != nil && (m[2][0] != '`' || !strings.Contains(m[3], "`")) {
-			end, hasClose := replyFenceEnd(lines, i, m[2])
-			if hasClose && replyFenceRendersRich(m[3], len(m[1]), lines[i+1:end]) {
-				clear(lines[i : end+1])
-			}
-			i = end
-			continue
-		}
-		if m := replyDetailsOpen.FindStringSubmatch(line); m != nil {
-			f := fold{start: i, body: i + 1, open: m[1] != ""}
-			summary := m[2]
-			if summary == "" && f.body < len(lines) {
-				summary = lines[f.body]
-				f.body++
-			}
-			if title := replyDetailsSummary.FindStringSubmatch(summary); title != nil {
-				f.title = strings.TrimSpace(title[1])
-			}
-			stack = append(stack, f)
-		} else if len(stack) > 0 && replyDetailsClose.MatchString(line) {
-			f := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			if f.title != "" {
-				f.end = i
-				closed[f.start] = f
-			}
-		}
-	}
-
-	var visible strings.Builder
-	for i := 0; i < len(lines); i++ {
-		if f, ok := closed[i]; ok && (len(stack) == 0 || i < stack[0].start) {
-			visible.WriteString(f.title)
-			if f.open {
-				lines[f.end] = ""
-				i = f.body - 1
-			} else {
-				i = f.end
-			}
-		} else {
-			visible.WriteString(lines[i])
-		}
-		visible.WriteByte('\n')
-	}
-	return visible.String()
-}
 
 func replyFenceEnd(lines []string, start int, fence string) (int, bool) {
 	for i := start + 1; i < len(lines); i++ {
@@ -395,9 +337,13 @@ func replyFenceRendersRich(info string, indent int, lines []string) bool {
 	if len(fields) == 0 {
 		return false
 	}
-	switch fields[0] {
+	tag := strings.TrimPrefix(strings.ToLower(fields[0]), "language-")
+	if tag == "html" && len(fields) > 1 && (strings.EqualFold(fields[1], "card") || strings.EqualFold(fields[1], "preview")) {
+		tag = "html-card"
+	}
+	switch tag {
 	case "kpi", "timeline":
-		return replyRichRowsValid(fields[0], lines)
+		return replyRichRowsValid(tag, lines)
 	case "mermaid", "svg", "html-card":
 	default:
 		return false
@@ -423,7 +369,7 @@ func replyFenceRendersRich(info string, indent int, lines []string) bool {
 			return false
 		}
 	}
-	switch fields[0] {
+	switch tag {
 	case "svg":
 		var svg struct{ XMLName xml.Name }
 		return !replySVGDoctype.MatchString(source) && xml.Unmarshal([]byte(source), &svg) == nil &&
@@ -436,7 +382,7 @@ func replyFenceRendersRich(info string, indent int, lines []string) bool {
 			return false
 		}
 		switch kind[0] {
-		case "flowchart", "graph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2":
+		case "flowchart", "graph", "sequenceDiagram", "stateDiagram", "stateDiagram-v2", "erDiagram", "classDiagram", "classDiagram-v2", "gantt", "pie":
 			return true
 		default:
 			return false
