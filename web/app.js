@@ -77,8 +77,9 @@ collieApp.register(function* (shared) {
   // app (sw.js) on sign-out. Other hubs' tokens are not kept.
   // Bump SNAP_VERSION when what saveSnap stores changes shape.
   const SNAP_KEY = "snap", SNAP_VERSION = 1, SNAP_ENTRIES = 80;
+  const validPaneState = (s) => !!s && typeof s === "object" && Array.isArray(s.agents) && Array.isArray(s.shells);
   function saveSnap() {
-    if (!shared.booted || (0, shared.$)("#app").hidden || shared.localState === shared.initialPaneState) return;
+    if (!shared.booted || (0, shared.$)("#app").hidden || shared.localState === shared.initialPaneState || !validPaneState(shared.localState)) return;
     const entries = shared.sup.entries.slice(-SNAP_ENTRIES);
     shared.store.set(SNAP_KEY, { v: SNAP_VERSION,
       sup: { ...shared.sup, read: shared.superRead.read, entries, earlier: shared.sup.earlier || entries.length < shared.sup.entries.length },
@@ -86,13 +87,18 @@ collieApp.register(function* (shared) {
   }
   function loadSnap() {
     const v = shared.store.get(SNAP_KEY, null);
-    if (v?.v !== SNAP_VERSION) return false;
-    shared.sup = (0, shared.normSup)(v.sup);
+    if (v?.v !== SNAP_VERSION || !validPaneState(v.local)) {
+      if (v != null) shared.store.del(SNAP_KEY);
+      return false;
+    }
+    shared.sup = (0, shared.normSup)(v.sup && typeof v.sup === "object" ? v.sup : {});
     shared.superRead.receive(shared.sup.read);
     (0, shared.$)("#nav-wb").hidden = !(0, shared.wbOn)();
-    for (const [k, st] of v.remote || []) shared.remote.set(k, { state: st });
+    for (const [k, st] of Array.isArray(v.remote) ? v.remote : []) if (validPaneState(st)) shared.remote.set(k, { state: st });
     (0, shared.setLocalState)(v.local);
-    shared.ext = v.ext || []; shared.hist = v.hist || []; shared.marks = v.marks || {}; shared.autoData = v.auto || {};
+    shared.ext = Array.isArray(v.ext) ? v.ext : []; shared.hist = Array.isArray(v.hist) ? v.hist : [];
+    shared.marks = v.marks && typeof v.marks === "object" ? v.marks : {};
+    shared.autoData = v.auto && typeof v.auto === "object" ? v.auto : {};
     collieExt.learn(shared.autoData.ext);
     collieExt.learn(shared.autoData.inbox);
     return true;

@@ -92,16 +92,22 @@ collieApp.register(function* (shared) {
         online: online && (m.local ? s.ok !== false : m.online) })),
     };
   }
-  function mergedState() {
-    const parts = [...shared.remote.values()].map((r) => r.state).filter(Boolean);
-    if (!parts.length) return localState;
-    return { ...localState,
-      agents: [...(localState.agents || []), ...parts.flatMap((p) => p.agents)],
-      shells: [...(localState.shells || []), ...parts.flatMap((p) => p.shells)],
-      machines: [...(localState.machines && localState.machines.length ? localState.machines : [{ id: "", name: "本机", local: true, online: localState.ok }]),
-        ...parts.flatMap((p) => p.machines)] };
+  function normPaneState(s) {
+    if (!s || typeof s !== "object") return initialPaneState;
+    if (Array.isArray(s.agents) && Array.isArray(s.shells)) return s;
+    return { ...s, agents: Array.isArray(s.agents) ? s.agents : [], shells: Array.isArray(s.shells) ? s.shells : [] };
   }
-  function setLocalState(next) { localState = next; state = mergedState(); }
+  function mergedState() {
+    const base = normPaneState(localState);
+    const parts = [...shared.remote.values()].map((r) => r.state).filter(Boolean).map(normPaneState);
+    if (!parts.length) return base;
+    return { ...base,
+      agents: [...base.agents, ...parts.flatMap((p) => p.agents)],
+      shells: [...base.shells, ...parts.flatMap((p) => p.shells)],
+      machines: [...(base.machines && base.machines.length ? base.machines : [{ id: "", name: "本机", local: true, online: base.ok }]),
+        ...parts.flatMap((p) => p.machines || [])] };
+  }
+  function setLocalState(next) { localState = normPaneState(next); state = mergedState(); }
   function remoteChanged() {
     const m = mergedState();
     notifyTransitions(m);
@@ -177,7 +183,7 @@ collieApp.register(function* (shared) {
       }
     });
     ev.addEventListener("state", (e) => {
-      localState = JSON.parse(e.data);
+      localState = normPaneState(JSON.parse(e.data));
       shared.localShareStateReady = true;
       const next = mergedState();
       notifyTransitions(next);

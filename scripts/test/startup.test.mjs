@@ -174,8 +174,105 @@ test("an early page hide preserves the previous snapshot until devices are known
   const save = vm.runInContext(app.slice(start, finish) + "\nsaveSnap;", context);
   save();
   assert.equal(writes.length, 0);
+  context.localState = {};
+  save();
+  assert.equal(writes.length, 0);
   const cached = { ok: true, agents: [{ name: "last seen" }], shells: [] };
   context.localState = cached;
   save();
   assert.equal(writes[0].data.local, cached);
+});
+
+test("loadSnap discards a snapshot whose local state lacks pane lists", () => {
+  const start = app.indexOf("  const SNAP_KEY = ");
+  const finish = app.indexOf("  async function dropSnap", start);
+  assert.ok(start >= 0 && finish > start);
+  const deleted = [];
+  let stored = { v: 1, sup: { entries: [] }, local: {} };
+  let appliedLocal = null;
+  const navWb = { hidden: true };
+  const context = vm.createContext({
+    $: () => navWb,
+    store: { get: () => stored, del: (key) => deleted.push(key) },
+    normSup: (s) => ({ entries: [], ...s }),
+    superRead: { receive() {} },
+    wbOn: () => false,
+    remote: new Map(),
+    setLocalState(next) { appliedLocal = next; },
+    collieExt: { learn() {} },
+    sup: null, ext: null, hist: null, marks: null, autoData: null,
+  });
+  const load = vm.runInContext(app.slice(start, finish) + "\nloadSnap;", context);
+  assert.equal(load(), false);
+  assert.deepEqual(deleted, ["snap"]);
+  assert.equal(appliedLocal, null);
+
+  stored = {
+    v: 1,
+    sup: { entries: [] },
+    local: { ok: true, agents: [], shells: [] },
+    remote: [["broken", {}], ["good", { agents: [], shells: [] }]],
+  };
+  assert.equal(load(), true);
+  assert.deepEqual([...context.remote.keys()], ["good"]);
+  assert.equal(appliedLocal, stored.local);
+});
+
+test("setLocalState and mergedState normalize malformed pane states", () => {
+  const start = app.indexOf("  const initialPaneState = ");
+  const finish = app.indexOf("  function remoteChanged()", start);
+  assert.ok(start >= 0 && finish > start);
+  const context = vm.createContext({
+    remote: new Map([["h1", { state: { agents: [{ pane_id: "p1" }] } }]]),
+    tagged: (v, k) => `${v}!${k}`,
+  });
+  const api = vm.runInContext(app.slice(start, finish) + "\n({ setLocalState, getState: () => state });", context);
+  api.setLocalState({});
+  assert.deepEqual(JSON.parse(JSON.stringify(api.getState().agents)), [{ pane_id: "p1" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.getState().shells)), []);
+
+  context.remote.clear();
+  api.setLocalState({});
+  assert.deepEqual(JSON.parse(JSON.stringify(api.getState().agents)), []);
+  assert.deepEqual(JSON.parse(JSON.stringify(api.getState().shells)), []);
+});
+
+test("api rejects malformed JSON on 200 responses while preserving 204 and HTTP error text", async () => {
+  const start = app.indexOf("  let hubsLoaded;");
+  const finish = app.indexOf("  async function readProgressFrames", start);
+  assert.ok(start >= 0 && finish > start);
+  let nextResponse;
+  const context = vm.createContext({
+    fetch: async () => nextResponse,
+    noteBuild() {},
+    showLogin() {},
+  });
+  const api = vm.runInContext(app.slice(start, finish) + "\napi;", context);
+
+  nextResponse = {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    headers: { get: () => "application/json" },
+    json: async () => { throw new SyntaxError("Unexpected end of JSON input"); },
+  };
+  await assert.rejects(api("/api/state"), /invalid JSON response/);
+
+  nextResponse = {
+    ok: true,
+    status: 204,
+    statusText: "No Content",
+    headers: { get: () => "" },
+    json: async () => { throw new Error("should not parse 204"); },
+  };
+  assert.deepEqual(JSON.parse(JSON.stringify(await api("/api/empty"))), {});
+
+  nextResponse = {
+    ok: false,
+    status: 502,
+    statusText: "Bad Gateway",
+    headers: { get: () => "text/plain" },
+    json: async () => { throw new SyntaxError("Unexpected token"); },
+  };
+  await assert.rejects(api("/api/state"), /Bad Gateway/);
 });

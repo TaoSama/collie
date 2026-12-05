@@ -56,10 +56,11 @@ collieApp.register(function* (shared) {
     });
     if (!r.hub) (0, shared.noteBuild)(res.headers.get("X-Collie-Web"));
     let data = {};
+    let badJSON = false;
     if (res.ok && opts.progress && res.headers.get("Content-Type")?.startsWith("application/x-ndjson")) {
       data = await readProgressFrames(res.body, opts.progress, opts.incomplete);
-    } else {
-      try { data = await res.json(); } catch {}
+    } else if (res.status !== 204) {
+      try { data = await res.json(); } catch { badJSON = true; }
     }
     if (res.status === 401) {
       if (!r.hub) (0, shared.showLogin)();
@@ -71,6 +72,7 @@ collieApp.register(function* (shared) {
       throw Object.assign(new Error(data.error || (missingRoute && opts.missingRouteMessage) || res.statusText),
         { status: res.status, code: data.code });
     }
+    if (badJSON) throw Object.assign(new Error("invalid JSON response"), { status: res.status });
     return r.hub ? tagIds(data, r.hub.key) : data;
   }
   async function readProgressFrames(body, progress, incomplete = "会话记录没有读完，请重试") {
