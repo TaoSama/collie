@@ -12,11 +12,12 @@ collieApp.register(function* (shared) {
   // ───────────────────────────── viewport (mobile keyboard)
   // The app fills the visible area: its height shrinks above the keyboard, and
   // it follows the visible area when the browser scrolls the page for it.
+  const selectingIn = (el) => el.matches("#v-collie > .viewer") && shared.chatSelectionActive();
   function setVH() {
     const v = window.visualViewport;
     const root = document.documentElement.style;
     // Chats and terminals that were showing their latest lines keep showing them as the keyboard takes space.
-    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
+    const pinned = [...document.querySelectorAll(".viewer, #log, #screen")].filter((el) => el.offsetParent && !selectingIn(el) && el.scrollHeight - el.scrollTop - el.clientHeight <= shared.AT_BOTTOM_PX);
     root.setProperty("--vh", (v ? v.height : innerHeight) + "px");
     pinned.forEach((el) => { el.scrollTop = el.scrollHeight; });
     root.setProperty("--vtop", (v ? Math.max(0, v.offsetTop) : 0) + "px");
@@ -43,7 +44,7 @@ collieApp.register(function* (shared) {
       el._pinH = r.height;
       // Several shrinks can land in one frame, before the pin's scroll event:
       // judge "was at the bottom" against the old height too.
-      if (was > 0 && r.height > 0 && r.height < was && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
+      if (!selectingIn(el) && was > 0 && r.height > 0 && r.height < was && (el._atBottom || el.scrollHeight - el.scrollTop - was <= shared.AT_BOTTOM_PX)) el.scrollTop = el.scrollHeight;
     }
   });
   (0, shared.$$)(".viewer, #log, #screen").forEach((el) => {

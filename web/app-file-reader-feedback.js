@@ -164,7 +164,7 @@ collieApp.register(function* (shared) {
 
   function drawFeedback() {
     const t = describeFeedback(feedbackTarget);
-    const list = feedbackDraft(t)?.quotes || [];
+    const list = (feedbackDraft(t)?.quotes || []).filter((q) => q.kind !== "chat");
     if (quoteSelection.pending()) closeFeedbackToast?.();
     const cur = shared.fvCur;
     const seen = cur?.version && (0, shared.$)("#app").classList.contains("has-file");
@@ -216,10 +216,10 @@ collieApp.register(function* (shared) {
     const from = feedbackDraft(prev), to = feedbackDraft(next);
     await Promise.all([from?.loading, to?.loading]);
     if (seq !== shared.fileSeq || feedbackTarget !== previous) return;
-    const moved = from?.quotes || [];
+    const moved = (from?.quotes || []).filter((q) => q.kind !== "chat");
     if (moved.length) {
       to.quotes = to.quotes.concat(moved);
-      from.quotes = [];
+      from.quotes = from.quotes.filter((q) => q.kind === "chat");
       prev.form._refreshQuotes(from);
       next.form._refreshQuotes(to);
     }
@@ -270,6 +270,7 @@ collieApp.register(function* (shared) {
     q.id = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(16)).join("-");
     draft.quotes.push(q);
     t.form._refreshQuotes(draft);
+    if (t.form.id === "super-composer") t.form._revealQuote(q.id);
     drawFeedback();
     if ((0, shared.narrow)() || fromWide) showFeedbackToast(`已引用${shared.fileQuotes.where(q)} · 发到「${t.name}」`, t, q.id);
     else focusFeedback(t, q.id);
