@@ -268,6 +268,44 @@ func TestDeleteThreadsIdentifiesCLIPane(t *testing.T) {
 	}
 }
 
+func TestDeleteThreadsRejectsMachineToken(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{"without pane", `{"ids":["test:remove"]}`},
+		{"managed remote pane", `{"ids":["test:remove"],"pane":"worker:p1"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sp, db, call := newPendingTestEnv(t)
+			f := newFakeHerdr(t)
+			sp.s.herdr = newHerdr("", "test", t.TempDir())
+			sp.s.herdr.local.conn.dial = f.dial
+			sp.s.auths = newAuth(db, sp.s.token)
+			code, _ := sp.s.auths.newCode("machine")
+			device, token, err := sp.s.auths.redeem(code, "machine", "runner", "linux")
+			if err != nil {
+				t.Fatal(err)
+			}
+			sp.st.Workers["worker"] = &Worker{Name: "worker", Thread: mainThread, PaneID: join("worker:p1", device.ID)}
+			sp.Ingest("system", "test:remove", "", "event", "", "", "")
+
+			mux := http.NewServeMux()
+			sp.s.superRoutes(mux)
+			req := httptest.NewRequest(http.MethodPost, threadDeletePath, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			rec := httptest.NewRecorder()
+			mux.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("machine CLI = %d %s, want 403", rec.Code, rec.Body)
+			}
+			if rec := call(http.MethodGet, "/api/super/show/test:remove", nil); rec.Code != http.StatusOK {
+				t.Fatalf("thread lookup after rejected delete = %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
+
 func TestThreadDeleteDropsStaleReplyAttachments(t *testing.T) {
 	sp, h, _ := newExtTestHub(t)
 	const thread = "ext:fakew:chat"
