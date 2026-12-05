@@ -118,6 +118,16 @@ func TestTaskIndexPreservesExistingNote(t *testing.T) {
 		t.Fatal("sync should not send conflicting spellings to a fresh node")
 	}
 
+	remote := map[string]routerFile{path: manual, mixed: manual}
+	push, pull, next := planRouterSync(map[string]routerFile{path: generated}, remote, map[string]string{path: before})
+	if _, overwrote := push.Put[path]; overwrote || len(pull.Put) != 1 || next[path] != before {
+		t.Fatal("deferring the generated index should keep the last known canonical base")
+	}
+	push, pull, _ = planRouterSync(map[string]routerFile{path: generated, mixed: manual}, remote, next)
+	if len(push.Put) != 0 || len(pull.Put) != 0 {
+		t.Fatal("an unchanged remote legacy copy must stay archived while a case variant exists")
+	}
+
 	other, _, _ := newPendingTestEnv(t)
 	writeFiles(t, other.memDir(), map[string]string{"tasks/Index.md": legacy})
 	other.ensureMemory()
@@ -132,5 +142,24 @@ func TestTaskIndexPreservesExistingNote(t *testing.T) {
 	must(t, err)
 	if string(got) != legacy {
 		t.Fatal("generation changed the legacy case variant")
+	}
+}
+
+func TestTaskIndexPreservesRegisteredCaseVariant(t *testing.T) {
+	sp, _, _ := newPendingTestEnv(t)
+	const path = "tasks/Index.md"
+	now := time.Now()
+	changeTask(t, sp, now, TaskUpdate{Action: "start", Path: path})
+	sp.ensureMemory()
+	index := filepath.Join(sp.memDir(), taskIndexPath)
+	if _, err := os.Stat(index); !os.IsNotExist(err) {
+		t.Fatal("an existing open registry entry must reserve the case-insensitive path")
+	}
+	changeTask(t, sp, now, TaskUpdate{Action: "progress", Path: path, Detail: "checked"})
+	changeTask(t, sp, now, TaskUpdate{Action: "close", Path: path, Detail: "verified"})
+	body, err := os.ReadFile(index)
+	must(t, err)
+	if !generatedTaskIndex(body) {
+		t.Fatal("the index should appear after closing the legacy task")
 	}
 }

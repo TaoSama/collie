@@ -22,7 +22,7 @@ func (sp *Super) showWorker(ctx context.Context, w Worker, lastActive time.Time)
 	page := sp.workerShowTranscript(ctx, w)
 	if lastActive = latestWorkerActivity(lastActive, page.UpdatedAt); !lastActive.IsZero() {
 		ago := max(0, time.Since(lastActive)).Truncate(time.Second)
-		fmt.Fprintf(&b, "last active: %s (%s ago)\n", lastActive.Format("01-02 15:04"), ago)
+		fmt.Fprintf(&b, "last active: %s (%s ago)\n", lastActive.Local().Format("01-02 15:04"), ago)
 	}
 	if progress := workerPlanProgress(page.Plan); progress != "" {
 		fmt.Fprintf(&b, "progress: %s\n", progress)
@@ -83,7 +83,7 @@ func (sp *Super) workerShowTranscript(ctx context.Context, w Worker) transcriptA
 	tr.setTurnCwd(w.Cwd)
 	if err := tr.load(ctx, nil, true); err != nil {
 		log.Printf("show %s transcript: %v", w.Name, err)
-		return transcriptActivity{}
+		tr.plan = nil
 	}
 	return tr.activity()
 }

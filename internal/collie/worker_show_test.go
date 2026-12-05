@@ -1,6 +1,7 @@
 package collie
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -31,8 +32,18 @@ func TestShowWorkerActivity(t *testing.T) {
 	node := &Server{node: true, home: sp.dir}
 	ts := httptest.NewServer(http.HandlerFunc(node.getTranscript))
 	t.Cleanup(ts.Close)
+	_, offset := updated.Zone()
+	nodeZone := time.FixedZone("node", offset+2*60*60)
+	remoteZone := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, transcriptActivity{
+			UpdatedAt: updated.In(nodeZone),
+			Plan:      []planStep{{Text: "Read the spec", Status: "completed"}, {Text: "Verify the release", Status: "in_progress"}, {Text: "Report the result", Status: "pending"}},
+		})
+	}))
+	t.Cleanup(remoteZone.Close)
 	sp.s.herdr = &Herdr{remote: map[string]*Machine{
-		"node": {Online: true, client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(ts.URL, "http://")}}},
+		"node":       {Online: true, client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(ts.URL, "http://")}}},
+		"other-zone": {Online: true, client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(remoteZone.URL, "http://")}}},
 	}}
 
 	for _, tc := range []struct {
@@ -42,13 +53,14 @@ func TestShowWorkerActivity(t *testing.T) {
 	}{
 		{"local", "", updated, "1/3 steps complete · Verify the release"},
 		{"remote", "node", updated, "1/3 steps complete · Verify the release"},
+		{"remote timezone", "other-zone", updated, "1/3 steps complete · Verify the release"},
 		{"offline", "missing-node", worker.ReportAt, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			worker.Machine = tc.machine
 			rec := call("GET", "/api/super/show/"+worker.Name, nil)
 			out := rec.Body.String()
-			if rec.Code != http.StatusOK || !strings.Contains(out, "last active: "+tc.last.Format("01-02 15:04")) ||
+			if rec.Code != http.StatusOK || !strings.Contains(out, "last active: "+tc.last.Local().Format("01-02 15:04")) ||
 				!strings.Contains(out, "last report ("+worker.ReportAt.Format("01-02 15:04")+"):\nRead the spec") ||
 				!strings.Contains(out, "terminal: herdr pane read p1") {
 				t.Fatal(out)
@@ -59,4 +71,16 @@ func TestShowWorkerActivity(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("canceled cold plan scan keeps activity", func(t *testing.T) {
+		worker.Machine = ""
+		must(t, os.WriteFile(path, []byte(log+longPlanTestTail(maxMessages)), 0o600))
+		must(t, os.Chtimes(path, updated, updated))
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		got := sp.workerShowTranscript(ctx, *worker)
+		if !got.UpdatedAt.Equal(updated) || len(got.Plan) != 0 {
+			t.Fatalf("activity after canceled plan scan: %+v", got)
+		}
+	})
 }

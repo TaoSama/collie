@@ -52,8 +52,10 @@ func (sp *Super) refreshTaskIndexDueLocked(now time.Time) {
 func (sp *Super) refreshTaskIndexLocked(now time.Time) {
 	sp.taskIndexAt = now
 	// Preserve tasks registered with this slug before the generated index.
-	if task := sp.st.TaskFollowups[taskIndexPath]; task != nil && task.ClosedAt.IsZero() {
-		return
+	for path, task := range sp.st.TaskFollowups {
+		if strings.EqualFold(path, taskIndexPath) && task.ClosedAt.IsZero() {
+			return
+		}
 	}
 	path := filepath.Join(sp.memDir(), taskIndexPath)
 	if err := writeGeneratedTaskIndex(path, []byte(sp.taskIndexLocked(now)), ""); err != nil && !errors.Is(err, fs.ErrNotExist) {

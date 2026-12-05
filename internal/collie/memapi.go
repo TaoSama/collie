@@ -260,6 +260,10 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel, ok := memRel(body.Path)
+	if !ok {
+		writeJSON(w, 400, map[string]any{"error": "只能改 memory/ 里的 .md 文件"})
+		return
+	}
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
 		s.sup.mu.Lock()
 		defer s.sup.mu.Unlock()
@@ -267,10 +271,6 @@ func (s *Server) superSaveMemory(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
 			return
 		}
-	}
-	if !ok {
-		writeJSON(w, 400, map[string]any{"error": "只能改 memory/ 里的 .md 文件"})
-		return
 	}
 	if len(body.Text) > 256<<10 {
 		writeJSON(w, 400, map[string]any{"error": "太长了"})
@@ -302,6 +302,10 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rel, ok := memRel(body.Path)
+	if !ok {
+		writeJSON(w, 400, map[string]any{"error": "只能删 memory/ 里的 .md 文件"})
+		return
+	}
 	if strings.EqualFold(filepath.ToSlash(rel), taskIndexPath) {
 		s.sup.mu.Lock()
 		defer s.sup.mu.Unlock()
@@ -309,10 +313,6 @@ func (s *Server) superDeleteMemory(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, 400, map[string]any{"error": "任务索引由 Collie 生成"})
 			return
 		}
-	}
-	if !ok {
-		writeJSON(w, 400, map[string]any{"error": "只能删 memory/ 里的 .md 文件"})
-		return
 	}
 	dir := s.sup.memDir()
 	if err := os.Remove(filepath.Join(dir, rel)); err != nil {

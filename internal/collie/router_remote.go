@@ -301,6 +301,9 @@ func planRouterSync(local, remote map[string]routerFile, base map[string]string)
 			lh = rh
 		case p == routerTaskIndexPath && generatedTaskIndex(l.Data):
 			if taskIndexNameConflict(local) || taskIndexNameConflict(remote) {
+				if known {
+					next[p] = b
+				}
 				continue
 			}
 			if rok && !generatedTaskIndex(r.Data) {
