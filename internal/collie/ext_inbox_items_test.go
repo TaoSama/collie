@@ -62,3 +62,28 @@ func TestInboxCommentUncertain(t *testing.T) {
 		}
 	}
 }
+
+func TestGitHubInboxPatchPreservesExtensionSettings(t *testing.T) {
+	sp, h, _ := newExtTestHub(t)
+	m := fakeManifest(managedGitHubID, "actions")
+	m.Configuration.Properties["new_issues"] = ExtConfigProp{Type: "boolean", Default: false}
+	m.Configuration.Properties["assign"] = ExtConfigProp{Type: "boolean", Default: true}
+	m.Contributes.Connector.Capabilities = append(m.Contributes.Connector.Capabilities, extproto.CapManagedWebhook)
+	h.cat[m.ID] = m
+	config := map[string]any{"mode": "custom", "new_issues": true, "assign": true}
+	h.sets[m.ID] = ExtSetting{ID: m.ID, Enabled: true, Config: config}
+	req := httptest.NewRequest(http.MethodPost, "/api/ext/github", strings.NewReader(`{"config":{"assign":false},"merge_config":true}`))
+	req.SetPathValue("id", m.ID)
+	w := httptest.NewRecorder()
+	sp.s.extConfigure(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("save config: %d %s", w.Code, w.Body.String())
+	}
+	set := h.setting(m.ID)
+	if !set.Enabled || set.Config["mode"] != "custom" || set.Config["new_issues"] != true || set.Config["assign"] != false || h.githubWebhook.Revoked {
+		t.Fatalf("configuration patch replaced existing settings: %+v", set)
+	}
+	if config["assign"] != true {
+		t.Fatal("configuration patch mutated the previous settings")
+	}
+}

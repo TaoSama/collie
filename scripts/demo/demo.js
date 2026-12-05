@@ -715,15 +715,16 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     { repo: "owner/collie-extensions", name: "我的扩展", commit: "4f2c9a1d", has_token: true, installed: { notes: "1.0.0" },
       index: [{ id: "notes", version: "1.1.0", name: "笔记搜索", description: "让 agent 搜索和打开你自己的笔记服务" }, { id: "photos", version: "0.3.0", name: "相册", description: "按日期和地点找照片" }] },
   ];
-  const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false } };
+  const gh = { login: "you", source: "gh", at: ago(5), settings: { repos: "example/shop-api, example/shop-web", review: true, assign: true, ci: true, mention: true, team: false, new_issues: true } };
   const ghItem = (repo, number, title, actor, kind, why, mins, type = "PullRequest") => ({
     id: `${repo}/${type === "PullRequest" ? "pulls" : "issues"}/${number}`, repo, number, type, title, actor, kind, why,
     url: `https://github.com/${repo}/${type === "PullRequest" ? "pull" : "issues"}/${number}`,
-    at: ago(mins), version: ago(mins), needs_me: ["review", "ci", "assign", "mention"].includes(kind), unread: mins < 70,
+    at: ago(mins), version: ago(mins), needs_me: ["review", "ci", "assign", "mention", "new_issue"].includes(kind), unread: mins < 70,
   });
   const ghItems = [
     ghItem("example/shop-api", 412, "orders: 用游标分页替换 offset", "alice", "review", "alice 请你 review · 你是 internal/orders 的 CODEOWNER", 30),
     ghItem("example/shop-web", 88, "release: v1.4 发布说明", "GitHub Actions", "ci", "你开的 PR，CI 在 main 合并前失败", 52),
+    ghItem("example/shop-web", 95, "结算页在窄屏上会横向滚动", "carol", "new_issue", "仓库有新建的 Issue", 62, "Issue"),
     ghItem("example/shop-web", 91, "Safari 下结算页「提交订单」按钮点不动", "carol", "assign", "carol 把这个 Issue 指派给你", 65, "Issue"),
     ghItem("example/shop-api", 405, "迁移脚本的回滚顺序", "dave", "mention", "dave 在评论里 @ 了你", 160, "Issue"),
     ghItem("example/shop-web", 93, "deps: bump vite from 7.1.4 to 7.2.0", "dependabot", "pr", "你关注的仓库有新 PR", 45),
@@ -755,7 +756,7 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
   const ghView = () => {
     const repos = gh.settings.repos.split(/[\s,]+/).filter(Boolean);
     const items = ghItems.filter((it) => !repos.length || repos.includes(it.repo) || repos.includes(it.repo.split("/")[0] + "/*"))
-      .map((it) => ({ ...it, needs_me: it.needs_me && gh.settings[it.kind] }));
+      .map((it) => ({ ...it, needs_me: it.needs_me && gh.settings[it.kind === "new_issue" ? "new_issues" : it.kind] }));
     return { ...gh, items, count: items.filter((it) => it.needs_me && !it.done_at).length };
   };
   const docsDemo = window.collieDemoDocs;

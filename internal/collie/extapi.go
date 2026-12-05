@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
 	"strings"
 	"time"
@@ -157,11 +158,12 @@ func (s *Server) extSaveSettings(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Enabled  *bool          `json:"enabled"`
-		Machine  *string        `json:"machine"`
-		Config   map[string]any `json:"config"`
-		NoWrites *bool          `json:"no_writes"`
-		Proxy    *string        `json:"proxy"`
+		Enabled     *bool          `json:"enabled"`
+		Machine     *string        `json:"machine"`
+		Config      map[string]any `json:"config"`
+		MergeConfig bool           `json:"merge_config"`
+		NoWrites    *bool          `json:"no_writes"`
+		Proxy       *string        `json:"proxy"`
 		// ClearSecrets: x-secret fields to forget (an empty value keeps one).
 		ClearSecrets []string `json:"clear_secrets"`
 	}
@@ -200,7 +202,12 @@ func (s *Server) extConfigure(w http.ResponseWriter, r *http.Request) {
 			x.Proxy = *body.Proxy
 		}
 		if body.Config != nil {
-			x.Config = body.Config
+			if body.MergeConfig && x.Config != nil {
+				x.Config = maps.Clone(x.Config)
+				maps.Copy(x.Config, body.Config)
+			} else {
+				x.Config = body.Config
+			}
 		}
 	})
 	if err != nil {

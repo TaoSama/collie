@@ -9,3 +9,13 @@ const (
 	MInboxItemsMark    = "connector.inbox.items.mark"
 	MInboxItemsComment = "connector.inbox.items.comment"
 )
+
+const (
+	CapGitHubIssueImport = "github_issue_import"
+	MGitHubIssueImport   = "connector.inbox.github.import_issue"
+)
+
+type GitHubIssueImport struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+}

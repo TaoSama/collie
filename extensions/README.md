@@ -199,6 +199,7 @@ COLLIE_HOME/ext/<id>/
 | `connector.inbox.items.detail` | `{id, login}` | `{why, state, url, branch?, diff?, labels?, checks?, reviewers?, activity?}` |
 | `connector.inbox.items.mark` | `{id, login, version?, done}` | 最新列表快照。只保存该版本的扩展本地状态 |
 | `connector.inbox.items.comment` | `{id, login, text}` | `{ok:true}`。只在用户确认时调用，结果不明时返回 `uncertain` |
+| `connector.inbox.github.import_issue` | `{repo, number}` | `{ok:true}`。GitHub 扩展声明 `github_issue_import` 时可用，从指定仓库读取并保存单条 Issue |
 
 扩展声明 `signup_avatar` 后，登录首步可额外收到 `signup_avatar_url`。这是本次扫码的临时 HTTPS 图片地址。二维码应答的 `registration_ttl` 用秒表示剩余有效时间。扩展确认应用已创建时可返回 `registration_complete: true`，即使机器人仍在绑定，宿主也会立即撤销地址。取消登录和二维码过期同样撤销地址。
 
