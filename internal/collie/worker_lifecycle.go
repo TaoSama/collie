@@ -39,7 +39,7 @@ func (h *Herdr) closeWorkspace(ctx context.Context, ws string) error {
 }
 
 func (sp *Super) retireBotAgentLocked(w *Worker) {
-	w.BotAgentRetiring = w.WorkspaceID != ""
+	w.BotAgentRetiring = w.WorkspaceID != "" || w.PaneID != ""
 	if !w.BotAgentRetiring {
 		w.Ended, w.Status = true, "gone"
 	}
@@ -53,25 +53,38 @@ func (sp *Super) retireBotAgentLocked(w *Worker) {
 // until the reply has been collected. A disconnected node retries on reconnect.
 func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[string]bool) {
 	sp.mu.Lock()
-	var pending []Worker
+	var pending []*Worker
 	for _, w := range sp.st.Workers {
-		if w.BotAgentRetiring && answered[w.Machine] && (w.Ended ||
-			w.ConvTrigger == "" && w.DraftTrigger == "" && (w.Status == "idle" || w.Status == "done" || w.Status == "blocked")) {
-			pending = append(pending, *w)
+		if w.BotAgentRetiring && answered[w.Machine] {
+			pending = append(pending, w)
 		}
 	}
 	sp.mu.Unlock()
 	for _, w := range pending {
-		if sp.closeWorkspace(ctx, w.WorkspaceID) {
-			sp.mu.Lock()
-			current := sp.st.Workers[w.Name]
-			if current != nil && current.BotAgentRetiring && current.WorkspaceID == w.WorkspaceID {
-				current.WorkspaceID, current.PaneID = "", ""
-				current.Ended, current.Status, current.BotAgentRetiring = true, "gone", false
-				sp.changed()
-			}
+		sp.mu.Lock()
+		if sp.st.Workers[w.Name] != w || !w.BotAgentRetiring || w.stopping || (!w.Ended &&
+			(w.ConvTrigger != "" || w.DraftTrigger != "" || (w.Status != "idle" && w.Status != "done" && w.Status != "blocked"))) {
 			sp.mu.Unlock()
+			continue
 		}
+		w.stopping = true
+		snapshot := *w
+		sp.mu.Unlock()
+
+		session, err := sp.s.stopWorkerSession(ctx, snapshot)
+		sp.mu.Lock()
+		w.stopping = false
+		if err != nil {
+			log.Printf("retire worker %s: %v", w.Name, err)
+		} else if sp.st.Workers[w.Name] == w && w.WorkspaceID == snapshot.WorkspaceID && w.PaneID == snapshot.PaneID {
+			if w.Session == "" && session != "" {
+				w.setSession(session)
+			}
+			w.WorkspaceID, w.PaneID = "", ""
+			w.Ended, w.Status, w.BotAgentRetiring = true, "gone", false
+			sp.changed()
+		}
+		sp.mu.Unlock()
 	}
 }
 

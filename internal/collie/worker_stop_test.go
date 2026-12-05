@@ -19,30 +19,48 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 	}{
 		{"offline", "claude", http.StatusConflict},
 		{"close rejected", "claude", http.StatusConflict},
-		{"codex interrupt rejected", "codex", http.StatusBadGateway},
+		{"probe timed out", "codex", http.StatusConflict},
+		{"daemon interrupt rejected", "codex", http.StatusBadGateway},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			remote := newFakeHerdr(t)
 			sp := newRouterTestSuper(t, newFakeHerdr(t))
-			var interruptStatus atomic.Int32
-			interruptStatus.Store(http.StatusBadGateway)
+			node := &Machine{ID: "test-node", Online: tc.name != "offline", conn: &herdrConn{dial: remote.dial}}
+			interruptThreads := make(chan string, 2)
+			var rejectInterrupt atomic.Bool
+			rejectInterrupt.Store(tc.name == "daemon interrupt rejected")
 			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != "POST" || r.URL.Path != "/api/codex/interrupt" {
-					t.Errorf("unexpected node request: %s %s", r.Method, r.URL.Path)
+				var body struct{ Thread string }
+				if !decode(w, r, &body) {
+					return
 				}
-				w.WriteHeader(int(interruptStatus.Load()))
+				if rejectInterrupt.Load() {
+					w.WriteHeader(http.StatusBadGateway)
+					return
+				}
+				interruptThreads <- body.Thread
+				w.WriteHeader(http.StatusOK)
 			}))
 			defer api.Close()
-			node := &Machine{ID: "test-node", Online: tc.name != "offline", conn: &herdrConn{dial: remote.dial},
-				client: &http.Client{Transport: rewriteHost{strings.TrimPrefix(api.URL, "http://")}}}
+			node.client = &http.Client{Transport: rewriteHost{strings.TrimPrefix(api.URL, "http://")}}
 			sp.s.herdr.attach(node)
 			if tc.name == "close rejected" {
 				remote.closeError = &HerdrError{Code: "close_failed", Message: "fixture close rejected"}
 			}
+			if tc.name == "probe timed out" {
+				remote.agentGetError = &HerdrError{Code: "timeout", Message: "fixture probe timed out"}
+			}
 			localPane := remote.add("test-workspace", "fixture", "w1", tc.kind, sp.s.home)
+			fixtureSession := "fixture-session"
+			remote.panes[localPane].screen = workerIdleScreen(tc.kind)
+			if tc.kind == "codex" {
+				fixtureSession = "12345678-1234-1234-1234-123456789abc"
+				remote.panes[localPane].sessionPath = true
+				remote.panes[localPane].log = "/test/rollout-2026-12-05-" + fixtureSession + ".jsonl"
+			}
 			pane, workspace := join(localPane, node.ID), join("test-workspace", node.ID)
 			worker := &Worker{Name: "w1", Kind: tc.kind, Thread: mainThread, Machine: node.ID, Status: "idle",
-				Session: "fixture-session", PaneID: pane, WorkspaceID: workspace}
+				Session: fixtureSession, PaneID: pane, WorkspaceID: workspace}
 			sp.st.Workers[worker.Name] = worker
 			th := sp.threadLocked(mainThread)
 			th.Subscribers = []string{worker.Name}
@@ -69,7 +87,7 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			}
 			remote.mu.Lock()
 			alive := remote.panes[localPane] != nil
-			remote.closeError = nil
+			remote.closeError, remote.agentGetError = nil, nil
 			remote.mu.Unlock()
 			if !alive || !slices.Contains(th.Subscribers, worker.Name) || strings.Contains(chatEvents(sp), "w1 已停止") {
 				t.Fatal("unconfirmed stop closed the pane, removed the subscription, or announced success")
@@ -78,7 +96,7 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			sp.s.herdr.mu.Lock()
 			node.Online = true
 			sp.s.herdr.mu.Unlock()
-			interruptStatus.Store(http.StatusOK)
+			rejectInterrupt.Store(false)
 			if got := stop(); got.Code != http.StatusOK {
 				t.Fatalf("retry status = %d: %s", got.Code, got.Body)
 			}
@@ -88,6 +106,16 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			if alive || !worker.Stopped || !worker.Ended || worker.WorkspaceID != "" || worker.PaneID != "" ||
 				slices.Contains(th.Subscribers, worker.Name) || strings.Count(chatEvents(sp), "w1 已停止") != 1 {
 				t.Fatalf("confirmed retry did not finish the stop: %+v", worker)
+			}
+			if tc.kind == "codex" {
+				select {
+				case thread := <-interruptThreads:
+					if thread != fixtureSession {
+						t.Fatalf("daemon interrupt got %q, want normalized session %q", thread, fixtureSession)
+					}
+				default:
+					t.Fatal("stop did not interrupt the Codex daemon")
+				}
 			}
 		})
 	}
@@ -99,11 +127,12 @@ func TestWorkerStopInFlightPausesDelivery(t *testing.T) {
 	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle",
 		WorkspaceID: "test-workspace", Session: "fixture-session"}
 	w.PaneID = f.add(w.WorkspaceID, "fixture", w.Name, w.Kind, sp.s.home)
+	f.panes[w.PaneID].screen = workerIdleScreen(w.Kind)
 	sp.st.Workers[w.Name] = w
 	entered, release := make(chan struct{}), make(chan struct{})
 	releasePane := sync.OnceFunc(func() { close(release) })
 	defer releasePane()
-	f.panes[w.PaneID].onKeys = func([]string) {
+	f.beforeClose = func() {
 		close(entered)
 		<-release
 	}
@@ -146,6 +175,7 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 		Resumed: 2, RuntimeError: true, resumeSending: true,
 	}
 	w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, w.Cwd)
+	f.panes[w.PaneID].screen = workerIdleScreen(w.Kind)
 	sp.st.Workers[w.Name] = w
 	th := sp.threadLocked(mainThread)
 	th.Subscribers = []string{w.Name, "other"}
@@ -164,7 +194,7 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	if w.resumeSending {
 		t.Fatal("stop left the automatic retry marked as sending")
 	}
-	if f.count("pane.send_keys") != 1 || f.count("workspace.close") != 1 {
+	if f.count("pane.send_keys") != 1 || f.count("pane.close") != 1 {
 		t.Fatal("repeated stop interrupted or closed the pane again")
 	}
 	st, err := loadState(sp.db)
@@ -216,6 +246,7 @@ func TestStoppedWorkerCanExplicitlyResume(t *testing.T) {
 		WorkspaceID: "w-old", Session: "original-session", Alias: &alias,
 	}
 	old.PaneID = f.add(old.WorkspaceID, old.Name, old.Name, old.Kind, old.Cwd)
+	f.panes[old.PaneID].screen = workerIdleScreen(old.Kind)
 	sp.st.Workers[old.Name] = old
 	sp.s.herdr.Remember(old.PaneID, old.Name)
 	sp.s.aliases.put(old.Machine, aliasReport{Aliases: []LauncherAlias{{Name: alias, Kind: "claude"}}}, nil)
@@ -250,57 +281,68 @@ func TestStoppedWorkerCanExplicitlyResume(t *testing.T) {
 }
 
 func TestStoppedWorkerDuringLaunchCanReuseName(t *testing.T) {
-	f := newFakeHerdr(t)
-	sp := newRouterTestSuper(t, f)
-	creating, release := make(chan struct{}), make(chan struct{})
-	releaseCreate := sync.OnceFunc(func() { close(release) })
-	defer releaseCreate()
-	f.onCreate = func(*fakePane) {
-		if f.next == 1 {
-			close(creating)
-			<-release
-		}
-	}
-	spec := SpawnSpec{Name: "w1", Kind: "claude", Cwd: sp.s.home, Task: "first", Conv: "test:conversation"}
-	w, started, err := sp.Spawn(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case <-creating:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first launch did not reach workspace.create")
-	}
-	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
-		t.Fatal(err)
-	}
-	releaseCreate()
-	select {
-	case err := <-started:
-		if err == nil {
-			t.Fatal("stopped launch reported success")
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("stopped launch did not return")
-	}
-	if !w.Stopped || !w.Ended || w.PaneID != "" || w.WorkspaceID != "" || f.count("workspace.close") != 1 {
-		t.Fatalf("launch did not clean up after stop: %+v", w)
-	}
+	for _, kind := range []string{"claude", "codex"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			creating, release := make(chan struct{}), make(chan struct{})
+			releaseCreate := sync.OnceFunc(func() { close(release) })
+			defer releaseCreate()
+			f.onCreate = func(p *fakePane) {
+				p.screen = workerIdleScreen(kind)
+				if f.next == 1 {
+					close(creating)
+					<-release
+				}
+			}
+			spec := SpawnSpec{Name: "w1", Kind: kind, Cwd: sp.s.home, Task: "first", Conv: "test:conversation"}
+			if kind == "codex" {
+				spec.Resume = "fixture-session"
+			}
+			w, started, err := sp.Spawn(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-creating:
+			case <-time.After(5 * time.Second):
+				t.Fatal("first launch did not reach workspace.create")
+			}
+			if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+				t.Fatal(err)
+			}
+			if _, resumeErr := sp.resumeFrom(w.Name); resumeErr == nil {
+				t.Fatal("resume was allowed before the stopped launch closed its pane")
+			}
+			releaseCreate()
+			select {
+			case err := <-started:
+				if err == nil {
+					t.Fatal("stopped launch reported success")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("stopped launch did not return")
+			}
+			if !w.Stopped || !w.Ended || w.PaneID != "" || w.WorkspaceID != "" || f.count("pane.close") != 1 {
+				t.Fatalf("launch did not clean up after stop: %+v", w)
+			}
 
-	next, started, err := sp.Spawn(spec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case err := <-started:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("same-name launch did not return")
-	}
-	if next.Name != w.Name || next.Stopped || next.PaneID == "" {
-		t.Fatalf("replacement worker did not reuse its name: %+v", next)
+			next, started, err := sp.Spawn(spec)
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case err := <-started:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("same-name launch did not return")
+			}
+			if next.Name != w.Name || next.Stopped || next.PaneID == "" {
+				t.Fatalf("replacement worker did not reuse its name: %+v", next)
+			}
+		})
 	}
 }
 
@@ -309,6 +351,7 @@ func TestStoppedWorkerCancelsInflightDeliveryOnRetry(t *testing.T) {
 	sp := newRouterTestSuper(t, f)
 	w := &Worker{Name: "w1", Kind: "claude", Thread: mainThread, Status: "idle", WorkspaceID: "w-old"}
 	pane := f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
+	f.panes[pane].screen = workerIdleScreen(w.Kind)
 	w.PaneID = pane
 	sp.st.Workers[w.Name] = w
 	sp.mu.Lock()
@@ -322,6 +365,9 @@ func TestStoppedWorkerCancelsInflightDeliveryOnRetry(t *testing.T) {
 	}
 	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
 		t.Fatal(err)
+	}
+	if f.count("pane.close") != 1 {
+		t.Fatal("stop did not reclaim the pane")
 	}
 	sp.mu.Lock()
 	defer sp.mu.Unlock()

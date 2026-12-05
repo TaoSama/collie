@@ -259,12 +259,17 @@ func TestLarkBotAgentReplacementClosesPreviousWorkspaceAfterTurn(t *testing.T) {
 		t.Fatalf("unexpected replacement: old=%+v current=%+v", old, current)
 	}
 	f.sp.finishBotAgentRetirements(t.Context(), map[string]bool{"mac": true})
-	if f.terminal.count("workspace.close") != 0 {
+	if f.terminal.count("pane.close") != 0 {
 		t.Fatal("closed the previous worker during its turn")
 	}
 	f.sp.clearConvTrigger(old, old.ConvTrigger)
+	old.Session = "fixture-session"
+	localPane, _ := split(old.PaneID)
+	f.terminal.mu.Lock()
+	f.terminal.panes[localPane].screen = workerIdleScreen(old.Kind)
+	f.terminal.mu.Unlock()
 	f.sp.finishBotAgentRetirements(t.Context(), map[string]bool{"mac": true})
-	if !old.Ended || old.WorkspaceID != "" || f.terminal.count("workspace.close") != 1 {
+	if !old.Ended || old.WorkspaceID != "" || f.terminal.count("pane.close") != 1 {
 		t.Fatalf("did not retire the previous worker: %+v", old)
 	}
 }
