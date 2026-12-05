@@ -289,3 +289,27 @@ test("user messages link bare web URLs while retaining plain text and file links
   const html = ctx.exports.userText(`**见** (https://example.test/docs/a.md?x=1&y=2)。\n<b> /tmp/docs/a.md`);
   assert.equal(html, `**见** (<a class="url" href="${url}" target="_blank" rel="noopener noreferrer" title="${url}">${url}</a>)。\n&lt;b&gt; <a data-path="/tmp/docs/a.md">/tmp/docs/a.md</a>`);
 });
+
+test("touch presses on text preserve native selection while gaps still quote the whole message", () => {
+  const { ctx, doc, advance, supUI } = createHarness();
+  const thread = makeEl("super-thread");
+  const msg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, text: "selectable text", parent: thread });
+  ctx.window.collieChatQuotes = { textAtPoint: () => true };
+  doc.emit("pointerdown", { target: msg, pointerType: "touch" });
+  advance(600);
+  assert.equal(supUI.draft.reply, null);
+  ctx.window.collieChatQuotes.textAtPoint = () => false;
+  doc.emit("pointerdown", { target: msg, pointerType: "touch" });
+  advance(480);
+  assert.equal(supUI.draft.reply.entry, "e1");
+});
+
+test("a native selection appearing during a touch hold cancels whole-message quoting", () => {
+  const { doc, advance, setSelection, supUI } = createHarness();
+  const thread = makeEl("super-thread");
+  const msg = makeEl("", { classes: ["msg", "assistant"], dataset: { id: "e1" }, text: "text", parent: thread });
+  doc.emit("pointerdown", { target: msg, pointerType: "touch" });
+  setSelection("native selection");
+  advance(480);
+  assert.equal(supUI.draft.reply, null);
+});

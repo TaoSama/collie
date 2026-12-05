@@ -117,3 +117,15 @@ tr.q-on td:first-child, li.q-on, p.q-on, blockquote.q-on { position: relative; }
   .qd-src button { position: relative; }
   .qd-src button::after { content: ""; position: absolute; inset: -10px; }
 }
+
+/* Message selections share the file toolbar and composer cards. */
+.chat-qbar { max-width: calc(100vw - 16px); }
+.chat-qbar .q-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.chat-qbar button { flex-shrink: 0; }
+@media (pointer: coarse) {
+  .chat-qbar button { min-height: 44px; }
+}
+
+@media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
+  .chat-qbar { bottom: calc(100dvh - var(--vh) - var(--vtop) + 10px + env(safe-area-inset-bottom)); }
+}

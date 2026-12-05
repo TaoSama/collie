@@ -216,10 +216,10 @@ collieApp.register(function* (shared) {
     const from = feedbackDraft(prev), to = feedbackDraft(next);
     await Promise.all([from?.loading, to?.loading]);
     if (seq !== shared.fileSeq || feedbackTarget !== previous) return;
-    const moved = from?.quotes || [];
+    const moved = from?.quotes.filter((q) => q.kind !== "message") || [];
     if (moved.length) {
       to.quotes = to.quotes.concat(moved);
-      from.quotes = [];
+      from.quotes = from.quotes.filter((q) => q.kind === "message");
       prev.form._refreshQuotes(from);
       next.form._refreshQuotes(to);
     }

@@ -42,6 +42,8 @@ Claude Code · Codex · Antigravity</p>
 
 更多截图可查看 [会话菜单](docs/img/hero-dark.webp)、[设备监控](docs/img/devices.webp)、[屏幕视图](docs/img/screen.webp) 和 [自动化与记忆](docs/img/memory.webp)。
 
+在对话正文里划选文字，可以复制或「引用到输入框」。支持连续引用多处文字、逐条填写意见，也能和文件划词及整条消息回复一起发送。引用和意见随会话草稿保存；手机长按正文选字，长按消息空白处仍可引用整条。
+
 ## 安装
 
 在一台常开的 macOS 或 Linux 电脑上运行 hub，其他电脑通过 `collie node` 加入。手机、平板和浏览器访问 hub。node 主动发起出站连接，断线后自动重连，可在 NAT 后使用。

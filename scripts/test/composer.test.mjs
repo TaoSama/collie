@@ -59,7 +59,7 @@ function composer({
     body: { append() {}, classList: { add() {} } },
   };
   let quoteUI;
-  const nodes = new Map([[".cbox", { prepend(el) { quoteUI = el; } }], [".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
+  const nodes = new Map([["#app", { hidden: false }], [".cbox", { prepend(el) { quoteUI = el; } }], [".files", box], ['input[type="file"]', picker], ["textarea", input], [".attach", attach]]);
   form.querySelector = (selector) => nodes.get(selector);
   form.append = () => {};
   form.requestSubmit = () => form.emit("submit");
@@ -457,4 +457,56 @@ test("a quote pushed in place during submit requires another confirmation", asyn
   form.requestSubmit();
   await flush();
   assert.match(sent[0], /Quoted selection/);
+});
+
+const sampleMessageQuote = (id) => ({ id, kind: "message", who: "Collie", entry: "e12", thread: "collie", at: "2026-12-01T10:00:00Z", text: "message\nselected text", note: "review this" });
+
+test("message and file annotations restore together with a whole-message reply and survive pane switches", async () => {
+  const records = new Map(), first = composer({ records });
+  await first.loaded;
+  const draft = first.form._selectDraft();
+  draft.reply = { entry: "e9", who: "Collie", text: "whole reply" };
+  draft.quotes.push(sampleQuote("file"), sampleMessageQuote("message"));
+  first.form._refreshQuotes(draft);
+  await draft.writing;
+  await first.open("B", "node-b");
+  assert.equal(first.form._selectDraft().quotes.length, 0);
+  await first.open("A", "node-a");
+  assert.equal(first.form._selectDraft().quotes.length, 2);
+  assert.match(first.quoteUI.innerHTML, /对话消息/);
+  assert.match(first.quoteUI.innerHTML, /report.md/);
+  const restored = composer({ records });
+  await restored.loaded;
+  assert.equal(restored.form._selectDraft().reply.entry, "e9");
+  assert.deepEqual(Array.from(restored.form._selectDraft().quotes, (q) => q.id), ["file", "message"]);
+  restored.quoteUI.emit("input", { target: { dataset: { id: "message" }, value: "changed opinion" } });
+  await restored.form._selectDraft().writing;
+  restored.quoteUI.emit("click", { target: { closest: () => ({ dataset: { qRemove: "file" } }) } });
+  await restored.form._selectDraft().writing;
+  assert.equal(restored.form._selectDraft().quotes[0].note, "changed opinion");
+  assert.equal(restored.form._selectDraft().reply.entry, "e9");
+});
+
+test("sending mixed annotations assembles one payload and restores them on failure", async () => {
+  const sent = [], result = defer();
+  const { form, input, loaded, add } = composer({ send: async (_, ready) => { sent.push(await ready); await result.promise; } });
+  await loaded;
+  const draft = form._selectDraft();
+  draft.quotes.push(sampleMessageQuote("message"), sampleQuote("file"));
+  form._refreshQuotes(draft);
+  input.value = "overall feedback";
+  input.emit("input");
+  add(file("attached.txt"));
+  await draft.writing;
+  form.requestSubmit();
+  await flush();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^\[引用 1\] 对话消息/);
+  assert.match(sent[0], /\[引用 2\].*report.md/);
+  assert.match(sent[0], /overall feedback\n\n附件：\n\/uploads\/attached.txt$/);
+  assert.equal(draft.quotes.length, 0);
+  result.reject(new Error("send failed"));
+  await flush();
+  assert.deepEqual(Array.from(draft.quotes, (q) => q.id), ["message", "file"]);
+  assert.equal(input.value, "overall feedback");
 });

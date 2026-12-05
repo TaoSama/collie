@@ -126,6 +126,8 @@ collieApp.register(function* (shared) {
       || (isTouch && chatRowMessage(target));
     if (!msgEl || target.closest(MSG_ACTION_IGNORE)) return;
     if (window.getSelection?.()?.toString().trim()) return;
+    // Native touch selection owns presses on text; gaps and avatars still quote the whole message.
+    if (isTouch && window.collieChatQuotes?.textAtPoint(target, ev.clientX, ev.clientY)) return;
     const info = quoteInfoFor(msgEl);
     if (!info) return;
     const slop = isTouch ? 10 : 6;
@@ -133,7 +135,7 @@ collieApp.register(function* (shared) {
     const holdState = msgHold = { x: ev.clientX, y: ev.clientY, slop, isTouch, sc, scrollTop: sc ? sc.scrollTop : 0, fired: false, focusInput: null, t: 0 };
     holdState.t = setTimeout(() => {
       if (msgHold !== holdState) return;
-      if (!isTouch && window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
+      if (window.getSelection?.()?.toString().trim()) { msgHold = null; return; }
       holdState.fired = true;
       holdState.focusInput = info.input;
       if (isTouch) window.getSelection?.()?.removeAllRanges?.();

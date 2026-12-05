@@ -6,10 +6,11 @@
   const CHANNEL = "collie-file-quotes";
 
   const lineLabel = (a, b) => a === b ? `第 ${a} 行` : `第 ${a}–${b} 行`;
-  const where = (q) => q.a ? lineLabel(q.a, q.b) : `「${q.heading || "报告"}」一节`;
+  const messageLabel = (q) => `${q.who} · ${q.entry ? "消息 #" + q.entry : q.anchor || q.at || "对话片段"}`;
+  const where = (q) => q.kind === "message" ? messageLabel(q) : q.a ? lineLabel(q.a, q.b) : `「${q.heading || "报告"}」一节`;
   const versionLabel = (q) => q.partial ? `${q.version}（预览）` : q.version;
   const timeLabel = (at) => new Date(at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
-  const fileKey = (q) => JSON.stringify([q.machine, q.path]);
+  const fileKey = (q) => q.kind === "message" ? null : JSON.stringify([q.machine, q.path]);
   const version = async (blob) => {
     if (!crypto.subtle) return "";
     const hash = await crypto.subtle.digest("SHA-256", await blob.arrayBuffer());
@@ -18,8 +19,10 @@
   const format = (quotes, extra = "") => {
     if (!quotes.length) return extra;
     return quotes.map((q, i) =>
-      `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n` +
-      q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim() : "")
+      (q.kind === "message"
+        ? `[引用 ${i + 1}] 对话消息 · ${JSON.stringify({ who: q.who, entry: q.entry, thread: q.thread, at: q.at, ...(q.anchor ? { anchor: q.anchor } : {}) })}\n`
+        : `[引用 ${i + 1}] ${q.node}:${q.path} · ${where(q)} · 版本 ${versionLabel(q)}（${timeLabel(q.at)} 读取）\n`) +
+      q.text.split("\n").map((l) => "> " + l).join("\n") + (q.note?.trim() ? "\n意见：" + q.note.trim().replace(/\n/g, "\n  ") : "")
     ).concat(extra.trim() || []).join("\n\n");
   };
 
@@ -27,16 +30,22 @@
   function renderSent(text) {
     const quotes = [];
     const header = /^\[引用 \d+\] ([^\n]+) · (第 \d+(?:–\d+)? 行|「[^\n]+」一节) · 版本 [0-9a-f]{7}(?:（预览）)?（[^\n]+ 读取）\n/;
-    for (let h; (h = header.exec(text));) {
+    const messageHeader = /^\[引用 \d+\] 对话消息 · ([^\n]+)\n/;
+    for (let h; (h = messageHeader.exec(text) || header.exec(text));) {
+      let message = null;
+      if (h.length === 2) {
+        try { message = JSON.parse(h[1]); } catch { break; }
+        if (!message || !["who", "entry", "thread", "at"].every((k) => typeof message[k] === "string")) break;
+      }
       const raw = /^(?:> [^\n]*(?:\n|$))+/.exec(text.slice(h[0].length));
       if (!raw) break;
       const snippet = raw[0].replace(/\n$/, "").replace(/^> /gm, "");
       text = text.slice(h[0].length + raw[0].length);
-      const note = /^意见：([^\n]*)(?:\n|$)/.exec(text);
+      const note = /^意见：([^\n]*(?:\n  [^\n]*)*)(?:\n|$)/.exec(text);
       if (note) text = text.slice(note[0].length);
       text = text.replace(/^\n/, "");
-      const name = h[1].split("/").pop();
-      quotes.push(`<div class="re" title="${esc(snippet)}"><span class="q-t"><span class="re-who">${esc(name)} · ${esc(h[2])}</span>${esc(snippet.replace(/\s+/g, " "))}</span>${note ? `<span class="q-r">${esc(note[1])}</span>` : ""}</div>`);
+      const name = message ? "对话 · " + messageLabel(message) : h[1].split("/").pop() + " · " + h[2];
+      quotes.push(`<div class="re" title="${esc(snippet)}"><span class="q-t"><span class="re-who">${esc(name)}</span>${esc(snippet.replace(/\s+/g, " "))}</span>${note ? `<span class="q-r">${esc(note[1].replace(/\n  /g, "\n"))}</span>` : ""}</div>`);
     }
     return { text, html: quotes.length ? `<div class="qs">${quotes.join("")}</div>` : "" };
   }
@@ -254,10 +263,10 @@
       box.hidden = !list.length;
       box.innerHTML = list.length ? `<div class="qd-head"><b>${list.length} 段引用</b><span>· 发到「${esc(name())}」</span><span class="spacer"></span><button type="button" data-q-remove>全部移除</button></div>` + list.map((q, i) => `
         <div class="qd-it">
-          <div class="qd-src"><span class="n">${i + 1}</span><span class="f">${esc(q.path.split("/").pop())}</span><span class="m" title="${esc(q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))} · ${esc(q.node)} · ${esc(versionLabel(q))}</span><span class="spacer"></span><button type="button" data-q-remove="${q.id}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
+          <div class="qd-src"><span class="n">${i + 1}</span><span class="f">${esc(q.kind === "message" ? "对话消息" : q.path.split("/").pop())}</span><span class="m" title="${esc(q.kind === "message" ? q.thread + " · " + messageLabel(q) : q.node + " · " + q.path + " · 版本 " + versionLabel(q) + " · " + timeLabel(q.at) + " 读取")}">${esc(where(q))}${q.kind === "message" ? "" : " · " + esc(q.node) + " · " + esc(versionLabel(q))}</span><span class="spacer"></span><button type="button" data-q-remove="${esc(q.id)}" aria-label="移除这段引用" title="移除这段引用">×</button></div>
           <div class="qd-q${q.code ? " mono-q" : ""}${list.length > 1 ? " one" : ""}">${esc(q.text)}</div>
-          ${q.latest && q.latest !== q.version ? `<div class="qd-warn">文件在你引用后更新了（${esc(q.version)} → ${esc(q.latest)}）。发出去的仍是你看到的那版原文。<button type="button" data-q-open="${q.id}">看新版</button></div>` : ""}
-          <input class="qd-note" data-id="${q.id}" placeholder="这段要改什么（可不填）" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
+          ${q.kind !== "message" && q.latest && q.latest !== q.version ? `<div class="qd-warn">文件在你引用后更新了（${esc(q.version)} → ${esc(q.latest)}）。发出去的仍是你看到的那版原文。<button type="button" data-q-open="${esc(q.id)}">看新版</button></div>` : ""}
+          <input class="qd-note" data-id="${esc(q.id)}" placeholder="这段要改什么（可不填）" value="${esc(q.note || "")}" aria-label="对第 ${i + 1} 段的意见">
         </div>`).join("") : "";
       if (input.placeholder !== quotePlaceholder) placeholder = input.placeholder;
       if (list.length) input.placeholder = quotePlaceholder;

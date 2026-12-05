@@ -37,7 +37,7 @@ collieApp.register(function* (shared) {
     if (feedbackChecking || document.hidden || (0, shared.$)("#app").hidden) return;
     const files = new Map();
     for (const { draft } of (0, shared.quoteDrafts)()) {
-      for (const q of draft.quotes) files.set(shared.fileQuotes.fileKey(q), q);
+      for (const q of draft.quotes) if (q.kind !== "message") files.set(shared.fileQuotes.fileKey(q), q);
     }
     feedbackChecking = true;
     try {
