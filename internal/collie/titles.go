@@ -78,22 +78,46 @@ func (s *Server) codexIDByTitle(title, cwd string) string {
 	if id == "" && cleaned != title {
 		id = codexNames.byName[cleaned]
 	}
-	codexNames.Unlock()
+	var truncated []string
 	if id == "" {
+		prefix := strings.TrimSuffix(strings.TrimSuffix(cleaned, "..."), "…")
+		if prefix != cleaned && prefix != "" {
+			for candidate, name := range codexNames.m {
+				if strings.HasPrefix(name, prefix) {
+					truncated = append(truncated, candidate)
+				}
+			}
+		}
+	}
+	codexNames.Unlock()
+	if id != "" {
+		if s.codexTitleInDir(id, cwd) {
+			return id
+		}
 		return ""
 	}
+	for _, candidate := range truncated {
+		if s.codexTitleInDir(candidate, cwd) {
+			if id != "" {
+				return "" // more than one session in this directory
+			}
+			id = candidate
+		}
+	}
+	return id
+}
+
+func (s *Server) codexTitleInDir(id, cwd string) bool {
 	path, _ := s.findTranscript("codex", "id", id, "", "")
 	root := codexRolloutCwd(path)
 	if root == "" {
-		return ""
+		return false
 	}
 	if filepath.Clean(root) == filepath.Clean(cwd) {
-		return id
+		return true
 	}
-	if real := realDir(root); real != "" && real == realDir(cwd) {
-		return id
-	}
-	return ""
+	real := realDir(root)
+	return real != "" && real == realDir(cwd)
 }
 
 func (s *Server) loadCodexNames() bool {

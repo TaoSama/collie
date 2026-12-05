@@ -269,6 +269,10 @@ func TestScreenPromptKeepsTheCurrentInputBox(t *testing.T) {
 	}{
 		{"codex", history + "›", 1, 0},
 		{"codex", history + "› #t7 · draft", 1, 1},
+		{"codex", "› [collie] 1 new event #t7 · chat:main\n    + Show details\n›", 1, 0},
+		{"codex", "❯ [collie] 1 new event #t7 · chat:main\n❯", 1, 0},
+		{"codex", "• Tool output refers to #t7 · chat:main\n›", 0, 0},
+		{"codex", "› [collie] 1 new event #t7 · draft", 0, 1},
 		{"agy", history + "╭────╮\n│ > draft\n╰────╯", 1, 0},
 		{"agy", history + "╭────╮\n│ > #t7 · draft\n╰────╯", 1, 1},
 		{"claude", history + "❯ another input", 1, 0},

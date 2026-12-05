@@ -351,7 +351,9 @@ func screenPrompt(screen, probe, kind string) promptLook {
 		l.probeTyped = count > 0
 		for _, s := range above {
 			if strings.HasPrefix(probe, "#t") && strings.HasSuffix(probe, " · ") {
-				if strings.HasPrefix(strings.TrimLeft(s, " \t"), probe) {
+				line := strings.TrimLeft(s, " \t")
+				folded := kind == "codex" && (strings.HasPrefix(line, "› [collie] ") || strings.HasPrefix(line, "❯ [collie] "))
+				if strings.HasPrefix(line, probe) || folded && strings.Contains(line, probe) {
 					l.seen++
 				}
 			} else {
