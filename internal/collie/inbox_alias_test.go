@@ -121,11 +121,12 @@ func TestConvAliasMatching(t *testing.T) {
 
 // fakeAliasNode simulates a remote node's herdr for alias-launched workers.
 type fakeAliasNode struct {
-	mu      sync.Mutex
-	next    int
-	panes   map[string]*fakeAliasPane
-	aliases map[string]string // alias name -> herdr kind
-	typed   []string          // every command line typed into a pane
+	mu          sync.Mutex
+	next        int
+	panes       map[string]*fakeAliasPane
+	aliases     map[string]string // alias name -> herdr kind
+	typed       []string          // every command line typed into a pane
+	beforeClose func()
 }
 
 type fakeAliasPane struct {
@@ -157,6 +158,9 @@ func (n *fakeAliasNode) dial(context.Context) (net.Conn, error) {
 }
 
 func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *HerdrError) {
+	if method == "pane.close" && n.beforeClose != nil {
+		n.beforeClose()
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	str := func(k string) string { s, _ := params[k].(string); return s }
@@ -171,7 +175,15 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 			"root_pane": map[string]any{"pane_id": pane},
 		}, nil
 	case "pane.read":
-		return map[string]any{"read": map[string]any{"text": "$ "}}, nil
+		p := n.panes[str("pane_id")]
+		if p == nil {
+			return nil, &HerdrError{Code: "pane_not_found"}
+		}
+		screen := "$ "
+		if p.kind != "" && str("source") == "visible" && str("format") == "ansi" {
+			screen = workerIdleScreen(p.kind)
+		}
+		return map[string]any{"read": map[string]any{"text": screen}}, nil
 	case "pane.send_text":
 		if p := n.panes[str("pane_id")]; p != nil {
 			p.pending += str("text")
@@ -190,19 +202,23 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 			}
 		}
 		return map[string]any{}, nil
-	case "pane.get":
-		p := n.panes[str("pane_id")]
+	case "pane.get", "agent.get":
+		id, key := str("pane_id"), "pane"
+		if method == "agent.get" {
+			id, key = str("target"), "agent"
+		}
+		p := n.panes[id]
 		if p == nil {
 			return nil, &HerdrError{Code: "pane_not_found"}
 		}
-		v := map[string]any{"pane_id": str("pane_id"), "workspace_id": p.ws, "cwd": p.cwd, "agent_status": p.status, "interactive_ready": true}
+		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent_status": p.status, "interactive_ready": true}
 		if p.kind != "" {
 			v["agent"] = p.kind
 		}
 		if p.name != "" {
 			v["name"] = p.name
 		}
-		return map[string]any{"pane": v}, nil
+		return map[string]any{key: v}, nil
 	case "agent.rename":
 		if p := n.panes[str("target")]; p != nil {
 			p.name = str("name")
@@ -212,6 +228,9 @@ func (n *fakeAliasNode) handle(method string, params map[string]any) (any, *Herd
 		if p := n.panes[str("pane_id")]; p != nil {
 			p.kind, p.name, p.status = str("kind"), str("name"), "idle"
 		}
+		return map[string]any{}, nil
+	case "pane.close":
+		delete(n.panes, str("pane_id"))
 		return map[string]any{}, nil
 	case "workspace.close":
 		for id, pane := range n.panes {
@@ -247,7 +266,7 @@ func (n *fakeAliasNode) lastTyped() string {
 
 func TestConvAliasSwitchAndReuse(t *testing.T) {
 	const session = "sess-codex-1"
-	interrupting, confirmStop := make(chan struct{}), make(chan struct{})
+	closing, confirmStop := make(chan struct{}), make(chan struct{})
 	releaseStop := sync.OnceFunc(func() { close(confirmStop) })
 	defer releaseStop()
 	sp, h, dir := newExtTestHub(t)
@@ -257,26 +276,10 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 	}
 	nodeAPI := http.NewServeMux()
 	nodeAPI.HandleFunc("GET /api/dirs", (&Server{home: dir}).listDirs)
-	nodeAPI.HandleFunc("POST /api/codex/interrupt", func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Thread string `json:"thread"`
-		}
-		if !decode(w, r, &body) {
-			return
-		}
-		if body.Thread != session {
-			t.Errorf("interrupted %q, want %q", body.Thread, session)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		close(interrupting)
-		select {
-		case <-confirmStop:
-			w.WriteHeader(http.StatusOK)
-		case <-r.Context().Done():
-			t.Error(r.Context().Err())
-		}
-	})
+	node.beforeClose = func() {
+		close(closing)
+		<-confirmStop
+	}
 	sp.s.herdr.mu.Lock()
 	sp.s.herdr.remote["devbox"] = &Machine{
 		ID: "devbox", Name: "devbox", Home: dir, Online: true,
@@ -410,7 +413,7 @@ func TestConvAliasSwitchAndReuse(t *testing.T) {
 		h.housekeep()
 	}()
 	select {
-	case <-interrupting:
+	case <-closing:
 	case <-time.After(5 * time.Second):
 		t.Fatal("idle worker never entered the stop request")
 	}

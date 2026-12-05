@@ -16,16 +16,18 @@ import (
 // fakeHerdr is a herdr server with workspaces and agents in memory. The
 // first `hidden` list calls answer empty, like a computer still reconnecting.
 type fakeHerdr struct {
-	mu           sync.Mutex
-	ws           map[string]string // id → label
-	panes        map[string]*fakePane
-	next         int
-	hidden       int
-	paneGetError *HerdrError
-	promptError  *HerdrError
-	createError  *HerdrError
-	closeError   *HerdrError
-	calls        []string
+	mu            sync.Mutex
+	ws            map[string]string // id → label
+	panes         map[string]*fakePane
+	next          int
+	hidden        int
+	paneGetError  *HerdrError
+	agentGetError *HerdrError
+	promptError   *HerdrError
+	createError   *HerdrError
+	closeError    *HerdrError
+	beforeClose   func()
+	calls         []string
 	// afterList runs once a list call has its answer, before it is sent.
 	afterList func()
 	onCreate  func(*fakePane)
@@ -42,6 +44,7 @@ type fakePane struct {
 	// detection, when set, is what a "detection" read shows instead.
 	detection     string
 	status        string // "" is idle
+	focused       bool
 	launchPending bool
 	// sim makes the pane an agent with an input box: its screen shows what
 	// it took (said) above what is typed (box). drop counts make it lose
@@ -153,7 +156,7 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		if status == "" {
 			status = "idle"
 		}
-		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent_status": status, "interactive_ready": true, "launch_pending": p.launchPending, "state_change_seq": p.seq, "completion_seq": p.completionSeq}
+		v := map[string]any{"pane_id": id, "workspace_id": p.ws, "cwd": p.cwd, "agent_status": status, "interactive_ready": true, "launch_pending": p.launchPending, "focused": p.focused, "state_change_seq": p.seq, "completion_seq": p.completionSeq}
 		if p.kind != "" {
 			v["agent"] = p.kind
 		}
@@ -215,6 +218,26 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 			}
 		}
 		return map[string]any{}, nil
+	case "pane.close":
+		if f.beforeClose != nil {
+			f.beforeClose()
+		}
+		if f.closeError != nil {
+			return nil, f.closeError
+		}
+		id := str("pane_id")
+		p := f.panes[id]
+		if p == nil {
+			return nil, &HerdrError{Code: "pane_not_found"}
+		}
+		delete(f.panes, id)
+		for _, other := range f.panes {
+			if other.ws == p.ws {
+				return map[string]any{}, nil
+			}
+		}
+		delete(f.ws, p.ws)
+		return map[string]any{}, nil
 	case "pane.get":
 		if f.paneGetError != nil {
 			return nil, f.paneGetError
@@ -225,6 +248,9 @@ func (f *fakeHerdr) handle(method string, params map[string]any) (any, *HerdrErr
 		}
 		return map[string]any{"pane": agentView(str("pane_id"), p)}, nil
 	case "agent.get":
+		if f.agentGetError != nil {
+			return nil, f.agentGetError
+		}
 		p := f.panes[str("target")]
 		if p == nil || p.kind == "" {
 			return nil, &HerdrError{Code: "agent_not_found"}

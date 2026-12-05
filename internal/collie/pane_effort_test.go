@@ -89,7 +89,7 @@ func TestClaudeEffortSuggestionSGR(t *testing.T) {
 		{"dim survives color arguments", "\x1b[7mT\x1b[0;2;38;2;22;0;27;48;5;0;58;5;22mry", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := claudeEffortSuggestion("❯ " + tc.input); got != tc.want {
+			if got := agentInputSuggestion("❯ " + tc.input); got != tc.want {
 				t.Fatalf("suggestion = %v, want %v", got, tc.want)
 			}
 		})

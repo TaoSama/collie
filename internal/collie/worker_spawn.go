@@ -303,14 +303,26 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		}
 		sp.mu.Lock()
 		if w.Stopped {
+			stopped := *w
 			sp.mu.Unlock()
-			if ws != "" {
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				if sp.closeWorkspace(cleanupCtx, ws) {
-					sp.s.herdr.forgetLiveName(pane, name)
-				}
-				cancel()
+			stopped.PaneID, stopped.WorkspaceID = pane, ws
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			session, keptPane, cleanupErr := sp.s.reclaimWorkerPane(cleanupCtx, stopped)
+			cancel()
+			if cleanupErr != nil {
+				log.Printf("clean up stopped launch %s: %v", name, cleanupErr)
 			}
+			sp.mu.Lock()
+			if sp.st.Workers[name] == w {
+				if w.Session == "" && session != "" {
+					w.setSession(session)
+					sp.changed()
+				}
+				if keptPane != "" {
+					sp.addEntryLocked("event", w.Thread, name+" 的面板已保留", name, "info")
+				}
+			}
+			sp.mu.Unlock()
 			tell(errors.New("worker was stopped during launch"))
 			return
 		}
