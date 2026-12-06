@@ -104,6 +104,7 @@ internal class VivoSuperXNotifier(
         scope: String,
         capsule: String,
         counts: CompanionStatusCounts? = null,
+        primaryGroupName: String? = null,
         hint: String? = null,
         isNewActivityBoundary: Boolean = false,
         now: Instant = nowProvider(),
@@ -139,6 +140,20 @@ internal class VivoSuperXNotifier(
                 app.getString(R.string.decision_acknowledged),
             ).orEmpty()
             val copy = notice.visibleCopy(stale = false)
+            val rawTitle = copy.title.resolve(app)
+            val highlightTitle = if (notice.key == "running:groups") {
+                val candidate = if (
+                    !primaryGroupName.isNullOrBlank() &&
+                    superXWidthUnits(rawTitle) > MAX_SUPERX_HIGHLIGHT_UNITS
+                ) {
+                    primaryGroupName
+                } else {
+                    rawTitle
+                }
+                capSuperXHighlight(candidate)
+            } else {
+                rawTitle
+            }
             val subText = if (notice.key == "running:groups" && counts != null) {
                 app.getString(
                     R.string.live_running_meta,
@@ -151,12 +166,13 @@ internal class VivoSuperXNotifier(
                 capsule
             }
             val spec = buildSuperXCardSpec(
-                title = copy.title.resolve(app),
+                title = rawTitle,
                 body = notice.islandSubtitle().resolve(app),
                 brand = app.getString(R.string.notification_brand),
                 status = capsule,
                 hint = hint ?: app.getString(R.string.notification_look),
                 buttons = buttonLabels,
+                highlightTitle = highlightTitle,
                 subText = subText,
             )
             val capsuleBgColor = when (notice.kind) {

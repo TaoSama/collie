@@ -300,16 +300,17 @@ class VivoSuperXNotifierLifecycleTest {
     }
 
     @Test
-    fun runningGroupsAlignsFocusCardBodyAndMetaWithStatusHint() {
+    fun runningGroupsUsesStructuredPrimaryGroupNameAndPreservesNonGroupTitles() {
         val posts = mutableListOf<Notification>()
+        var now = Instant.parse("2026-12-06T13:45:00Z")
         val notifier = recordingNotifier(posts)
         val running = Notice(
             key = "running:groups",
             kind = NoticeKind.Running,
             route = Routes.home(),
-            fetchedAt = Instant.parse("2026-12-06T13:45:00Z"),
+            fetchedAt = now,
             updatedAt = null,
-            title = "collie · server 3 · 跨项目 2",
+            title = "app 2 · server 3 · 跨项目 2",
             summary = "任务浮层「钉住」到右侧",
             count = 6,
         )
@@ -323,19 +324,50 @@ class VivoSuperXNotifierLifecycleTest {
                 scope = scope,
                 capsule = "进行中 6",
                 counts = counts,
+                primaryGroupName = "app 2 · server",
                 hint = context.getString(R.string.live_summary_running),
+                now = now,
             ),
         )
-        val extras = posts.single().extras
+        val extras = posts.last().extras
         val baseInfos = requireNotNull(extras.getBundle(P + "baseInfos"))
         val infos = requireNotNull(extras.getBundle(P + "infos"))
         val shortInfos = requireNotNull(extras.getBundle(P + "shortInfos"))
-        assertEquals("collie · server 3 · 跨项目 2", baseInfos.getCharSequence(P + "baseInfos.title")?.toString())
-        assertEquals("collie · server", infos.getString(P + "infos.mainHighlightText"))
+        assertEquals("app 2 · server 3 · 跨项目 2", baseInfos.getCharSequence(P + "baseInfos.title")?.toString())
+        assertEquals("app 2 · server", infos.getString(P + "infos.mainHighlightText"))
         assertEquals("\n最新：任务浮层「钉住」到右侧", infos.getString(P + "infos.mainNormalText"))
         assertEquals("进行中 6 · 今日完成 50 · 在线 7/7", infos.getString(P + "infos.dirSubText"))
         assertEquals("进行中", infos.getString(P + "infos.dirAssistText"))
         assertEquals("进行中 6", shortInfos.getString(P + "shortInfos.coreInfoShort"))
+
+        // Non-running:groups cards (Session / Anomaly with digits or long CJK) keep mainHighlightText verbatim.
+        now = now.plusSeconds(15)
+        val anomaly = Notice(
+            key = "anomaly:tasks/pr-128.md",
+            kind = NoticeKind.Anomaly,
+            route = Routes.home(),
+            fetchedAt = now,
+            updatedAt = now,
+            title = "PR 128 · 同步超时",
+            summary = "检查节点连接",
+        )
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(
+                tag = tag,
+                notice = anomaly,
+                scope = scope,
+                capsule = "异常 1",
+                counts = counts,
+                primaryGroupName = "app 2 · server",
+                hint = context.getString(R.string.live_summary_anomaly),
+                now = now,
+            ),
+        )
+        val anomalyInfos = requireNotNull(posts.last().extras.getBundle(P + "infos"))
+        assertEquals("PR 128 · 同步超时 异常", anomalyInfos.getString(P + "infos.mainHighlightText"))
+        assertEquals("异常 1", anomalyInfos.getString(P + "infos.dirSubText"))
+        assertEquals("任务异常", anomalyInfos.getString(P + "infos.dirAssistText"))
     }
 
     private fun assertCardExtras(

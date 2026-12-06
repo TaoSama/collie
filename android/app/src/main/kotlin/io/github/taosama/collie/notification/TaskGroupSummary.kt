@@ -62,9 +62,10 @@ internal data class TaskGroupSummary(
 }
 
 /**
- * Mirrors `web/tasks.js:64-86` verbatim:
+ * Mirrors `web/tasks.js:64-86` grouping and ordering:
  * - `projects.size > 1` -> `multi` (`跨项目`, without deduplicating project ids);
- * - `projects.size == 1` -> `project:<id>` (disambiguating shared names with `name · context`);
+ * - `projects.size == 1` -> `project:<id>` (disambiguating shared names with `name · machine`
+ *   via [conciseProjectContext], stripping leading parent directory paths and bare 8-char hashes);
  * - `projects.isEmpty()` -> `unknown` (`未识别项目`).
  * Sorted by tier (`single -> multi -> unknown`), then ascending by group name, then key.
  */
@@ -140,6 +141,8 @@ internal fun summarizeTaskGroups(
     )
 }
 
+private val shortContextHash = Regex("^[0-9a-f]{8}$")
+
 internal fun conciseProjectContext(raw: String): String {
     val parts = raw.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
     if (parts.isEmpty()) return ""
@@ -147,5 +150,7 @@ internal fun conciseProjectContext(raw: String): String {
         val single = parts[0]
         return if (single.startsWith("~") || '/' in single || '\\' in single) "" else single
     }
-    return parts.last()
+    val tail = parts.last()
+    if (parts.size == 2 && shortContextHash.matches(tail)) return ""
+    return tail
 }

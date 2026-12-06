@@ -88,5 +88,6 @@ class TaskGroupSummaryTest {
         assertEquals("mac", conciseProjectContext("Workspaces · 1a2b3c4d · mac"))
         assertEquals("linux", conciseProjectContext("linux"))
         assertEquals("", conciseProjectContext("~/Workspaces"))
+        assertEquals("", conciseProjectContext("Workspaces · 1a2b3c4d"))
     }
 }

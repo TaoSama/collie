@@ -229,6 +229,7 @@ class LiveNotifications internal constructor(
                     scope = scope,
                     capsule = desiredLive.capsule,
                     counts = counts,
+                    primaryGroupName = plan.groupSummary.groups.firstOrNull()?.name,
                     hint = superxHint,
                     isNewActivityBoundary = isNewBoundary,
                     now = now,

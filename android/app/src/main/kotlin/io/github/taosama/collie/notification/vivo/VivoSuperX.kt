@@ -168,6 +168,7 @@ internal fun buildSuperXCardSpec(
     status: String,
     hint: String,
     buttons: List<String>,
+    highlightTitle: String = title,
     subText: String = status,
 ): SuperXCardSpec {
     val safeTitle = title.ifBlank { brand }
@@ -178,7 +179,7 @@ internal fun buildSuperXCardSpec(
         content = safeBody,
         left = brand,
         right = safeStatus,
-        highlight = capSuperXHighlight(safeTitle, MAX_SUPERX_HIGHLIGHT_UNITS),
+        highlight = highlightTitle.ifBlank { safeTitle },
         normal = "\n" + capSuperXBody(safeBody, MAX_SUPERX_BODY_CHARS),
         sub = subText.ifBlank { safeStatus },
         assist = hint.ifBlank { safeBody },
@@ -187,42 +188,28 @@ internal fun buildSuperXCardSpec(
 }
 
 /**
- * Caps the template-9 `mainHighlightText` to a single visual line so it does not wrap onto line 2
- * and push `mainNormalText` off the two-line rich-text slot.
- *
- * OriginOS 6 renders `mainHighlightText` at ~26sp bold where one line fits ~6 CJK glyphs or
- * `"collie · server"` (~30 width units: CJK/wide/ellipsis = 5, middle dot = 3, ASCII = 2, space = 1).
- * For multi-group running headlines (`"collie · server 3 · 跨项目 2 · 其余 1"`) that overflow one
- * line, drop the trailing group counts/list first so `"collie · server"` renders cleanly without
- * an awkward mid-word ellipsis.
+ * Pure visual-width cap for template-9 `mainHighlightText` so a running-group title stays on one
+ * line (~6 CJK glyphs or ~15 ASCII chars = 30 width units) and does not push `mainNormalText` off
+ * the two-line rich-text slot. Callers supply the already-structured candidate text.
  */
 internal fun capSuperXHighlight(title: String, maxUnits: Int = MAX_SUPERX_HIGHLIGHT_UNITS): String {
     if (superXWidthUnits(title) <= maxUnits) return title
-    val firstGroup = title.substringBefore(" · 跨项目 ")
-        .substringBefore(" · 其余 ")
-        .let { head ->
-            val countSplit = Regex("""\s+\d+(?:\s+·\s+.*)?$""").find(head)
-            if (countSplit != null && countSplit.range.first > 0) head.substring(0, countSplit.range.first) else head
-        }
-        .trim()
-    val candidate = if (firstGroup.isNotEmpty() && firstGroup != title) firstGroup else title
-    if (superXWidthUnits(candidate) <= maxUnits) return candidate
     var units = 0
     var i = 0
     val budget = (maxUnits - SUPERX_WIDE_UNITS).coerceAtLeast(1)
-    while (i < candidate.length) {
-        val cp = candidate.codePointAt(i)
+    while (i < title.length) {
+        val cp = title.codePointAt(i)
         val w = superXCharUnits(cp)
         if (units + w > budget) {
-            return candidate.substring(0, i).trimEnd(' ', '·') + "…"
+            return title.substring(0, i).trimEnd(' ', '·') + "…"
         }
         units += w
         i += Character.charCount(cp)
     }
-    return candidate
+    return title
 }
 
-private fun superXWidthUnits(text: String): Int {
+internal fun superXWidthUnits(text: String): Int {
     var units = 0
     var i = 0
     while (i < text.length) {

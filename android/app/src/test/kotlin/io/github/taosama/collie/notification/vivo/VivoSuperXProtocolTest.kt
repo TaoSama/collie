@@ -120,32 +120,44 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
-    fun cardSpecSupportsCustomSubTextWhileKeepingCapsuleStatusOnRight() {
-        val spec = buildSuperXCardSpec(
+    fun cardSpecSupportsCustomHighlightAndSubTextWhileKeepingDefaultTitleUntouched() {
+        val grouped = buildSuperXCardSpec(
             title = "collie · server 3 · 跨项目 2",
             body = "最新：任务浮层「钉住」到右侧（21:45）",
             brand = "Collie",
             status = "进行中 6",
             hint = "进行中",
             buttons = emptyList(),
+            highlightTitle = "collie · server",
             subText = "进行中 6 · 今日完成 50 · 在线 7/7",
         )
 
-        assertEquals("collie · server 3 · 跨项目 2", spec.title)
-        assertEquals("collie · server", spec.highlight)
-        assertEquals("进行中 6", spec.right)
-        assertEquals("\n最新：任务浮层「钉住」到右侧（21:45）", spec.normal)
-        assertEquals("进行中 6 · 今日完成 50 · 在线 7/7", spec.sub)
-        assertEquals("进行中", spec.assist)
+        assertEquals("collie · server 3 · 跨项目 2", grouped.title)
+        assertEquals("collie · server", grouped.highlight)
+        assertEquals("进行中 6", grouped.right)
+        assertEquals("\n最新：任务浮层「钉住」到右侧（21:45）", grouped.normal)
+        assertEquals("进行中 6 · 今日完成 50 · 在线 7/7", grouped.sub)
+        assertEquals("进行中", grouped.assist)
+
+        // Non-running cards keep their full title untouched even when containing digits or long CJK.
+        val numbered = buildSuperXCardSpec(
+            title = "PR 128 · 同步超时 异常",
+            body = "等待恢复",
+            brand = "Collie",
+            status = "异常 1",
+            hint = "任务异常",
+            buttons = emptyList(),
+        )
+        assertEquals("PR 128 · 同步超时 异常", numbered.highlight)
     }
 
     @Test
-    fun capSuperXHighlightKeepsSingleLineForMultiGroupAndLongTitles() {
+    fun capSuperXHighlightAppliesPureWidthCapWithoutRegexParsing() {
         assertEquals("collie 2", capSuperXHighlight("collie 2"))
-        assertEquals("collie · server", capSuperXHighlight("collie · server 3 · 跨项目 2 · 其余 1"))
-        assertEquals("collie · server", capSuperXHighlight("collie · server 3 · collie · mac 1 · 其余 2"))
+        assertEquals("collie · server", capSuperXHighlight("collie · server"))
+        assertEquals("app 2 · server", capSuperXHighlight("app 2 · server"))
         assertEquals("图标与灵动…", capSuperXHighlight("图标与灵动岛验证"))
-        assertTrue(capSuperXHighlight("very-long-project-name · server 3 · 其余 2").endsWith("…"))
+        assertTrue(capSuperXHighlight("very-long-project-name · server").endsWith("…"))
     }
 
     @Test
