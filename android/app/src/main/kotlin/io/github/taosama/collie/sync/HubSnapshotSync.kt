@@ -22,14 +22,11 @@ internal class HubSnapshotSync(private val api: HubApi) {
         mapOf(Feed.SUPER to superView.await(), Feed.STATE to state.await())
     }
 
-    suspend fun readOverview(credentials: HubCredentials) = coroutineScope {
-        listOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS).map { feed ->
-            async { readOptional { read(credentials, feed) }?.let { feed to it } }
-        }.awaitAll().filterNotNull().toMap()
-    }
+    suspend fun readOverview(credentials: HubCredentials) =
+        readOptionalFeeds(credentials, setOf(Feed.TASKS, Feed.COMPLETED, Feed.INBOX, Feed.TIMERS))
 
-    suspend fun readTasksAndCompleted(credentials: HubCredentials) = coroutineScope {
-        listOf(Feed.TASKS, Feed.COMPLETED).map { feed ->
+    suspend fun readOptionalFeeds(credentials: HubCredentials, feeds: Set<Feed>) = coroutineScope {
+        feeds.map { feed ->
             async { readOptional { read(credentials, feed) }?.let { feed to it } }
         }.awaitAll().filterNotNull().toMap()
     }

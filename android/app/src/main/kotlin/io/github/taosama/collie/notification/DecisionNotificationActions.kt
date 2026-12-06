@@ -59,9 +59,8 @@ internal fun decisionActionPendingIntent(
     scope: String,
     action: DecisionAction,
 ): PendingIntent {
-    val data = Uri.Builder().scheme(SCHEME).authority(AUTHORITY)
-        .appendPath(scope).appendPath(action.id).appendPath(action.actionKey()).build()
-    val intent = Intent(context, DecisionNotificationActivity::class.java).setAction(ACTION).setData(data)
+    val intent = Intent(context, DecisionNotificationActivity::class.java).setAction(ACTION)
+        .setData(decisionActionUri(scope, action))
         .putExtra(CHOICE, action.choice)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return PendingIntent.getActivity(context, 0, intent, PendingIntent.FLAG_IMMUTABLE)
@@ -80,6 +79,10 @@ internal data class ScopedNotificationDecision(val scope: String, val action: De
         }
     }
 }
+
+internal fun decisionActionUri(scope: String, action: DecisionAction): Uri =
+    Uri.Builder().scheme(SCHEME).authority(AUTHORITY)
+        .appendPath(scope).appendPath(action.id).appendPath(action.actionKey()).build()
 
 internal fun DecisionAction.actionKey(): String = if (choice == null) "ack" else noticeDigest(choice)
 

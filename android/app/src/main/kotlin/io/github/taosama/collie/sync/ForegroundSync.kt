@@ -138,18 +138,8 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
             withTimeoutOrNull(AUTH_RECHECK_MILLIS) {
                 coroutineScope {
                     var overviewJob: kotlinx.coroutines.Job? = null
-                    var legacyTasksJob: kotlinx.coroutines.Job? = null
-                    val taskVersions = TaskVersionDebouncer(
-                        scope = this,
-                        initialSeen = session.seenTasksVersion,
-                        onSeen = {
-                            session.seenTasksVersion = true
-                            legacyTasksJob?.cancel()
-                            legacyTasksJob = null
-                        },
-                    ) {
-                        syncTasksAndCompleted(session)
-                    }
+                    val taskVersions = TaskVersionSync { feeds -> syncTasksAndCompleted(session, feeds) }
+                    val taskJob = launch { taskVersions.run() }
                     try {
                         api.events(session.credentials).collect { event ->
                             hubStreamScope.value = session.scope
@@ -164,14 +154,6 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                                 }
                             }
                             if (event.type != "ping" && event.type != "tasks-version") {
-                                if (!taskVersions.seenTasksVersion && legacyTasksJob?.isActive != true) {
-                                    legacyTasksJob = launch {
-                                        delay(OVERVIEW_FALLBACK_INTERVAL_MILLIS)
-                                        if (!taskVersions.seenTasksVersion) {
-                                            syncTasksAndCompleted(session)
-                                        }
-                                    }
-                                }
                                 if (overviewJob?.isActive != true) {
                                     overviewJob = launch {
                                         delay(OVERVIEW_STEADY_INTERVAL_MILLIS)
@@ -182,8 +164,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                         }
                     } finally {
                         hubStreamScope.value = null
-                        taskVersions.cancel()
-                        legacyTasksJob?.cancel()
+                        taskJob.cancel()
                         overviewJob?.cancel()
                     }
                 }

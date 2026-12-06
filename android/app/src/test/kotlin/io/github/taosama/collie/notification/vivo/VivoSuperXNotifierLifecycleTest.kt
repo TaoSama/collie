@@ -11,6 +11,7 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeKind
+import io.github.taosama.collie.notification.publicCopy
 import io.github.taosama.collie.ui.Routes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,6 +58,26 @@ class VivoSuperXNotifierLifecycleTest {
             throttle = SuperXThrottle(context) { clockNow },
             nowProvider = { clockNow },
         )
+
+    @Test
+    fun androidCarrierOnlyShowsRedactedCopyAcrossTheLifecycle() {
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts)
+        val notice = decisionNotice(count = 2)
+        val publicCopy = notice.publicCopy(stale = false)
+        notifier.publishLive(tag, notice, scope, "待确认 2")
+        clockNow = clockNow.plusSeconds(11)
+        notifier.publishLive(tag, notice, scope, "待确认 2")
+        notifier.cancel(tag)
+
+        assertEquals(3, posts.size)
+        for (post in posts) {
+            assertEquals(Notification.VISIBILITY_PUBLIC, post.visibility)
+            assertEquals(publicCopy.title.resolve(context), post.extras.getCharSequence(Notification.EXTRA_TITLE))
+            assertEquals(publicCopy.body.resolve(context), post.extras.getCharSequence(Notification.EXTRA_TEXT))
+            assertEquals(0x100, post.extras.getInt(P + "displays"))
+        }
+    }
 
     @Test
     fun countChangeDrivesCreateUpdateAndEndWithGrowingRecordsAndFreshCopy() {
@@ -237,7 +258,7 @@ class VivoSuperXNotifierLifecycleTest {
         assertEquals(VivoSuperX.TEMPLATE_FOCUS, extras.getInt(P + "template"))
         assertEquals(VivoSuperX.OPERATION_CREATE, extras.getInt(P + "operation"))
         assertEquals(1, extras.getInt(P + "changedRecord"))
-        assertEquals(VivoSuperX.DISPLAYS_ISLAND_SURFACES, extras.getInt(P + "displays"))
+        assertEquals(VivoSuperX.DISPLAY_BIT_STATUS_BAR, extras.getInt(P + "displays"))
         val idleCapsule = requireNotNull(extras.getBundle(P + "capsule"))
         assertEquals(context.getString(R.string.ka_capsule_idle), idleCapsule.getString(P + "capsule.content"))
 
@@ -256,7 +277,7 @@ class VivoSuperXNotifierLifecycleTest {
         assertEquals(operation, extras.getInt(P + "operation"))
         assertEquals(record, extras.getInt(P + "changedRecord"))
         assertEquals(VivoSuperX.TEMPLATE_BUTTONS, extras.getInt(P + "template"))
-        assertEquals(VivoSuperX.DISPLAYS_ISLAND_SURFACES, extras.getInt(P + "displays"))
+        assertEquals(VivoSuperX.DISPLAY_BIT_STATUS_BAR, extras.getInt(P + "displays"))
         assertTrue(extras.getBoolean(P + "showNotify"))
         assertEquals(VivoSuperX.SCENE_NAVIGATION, extras.getString(P + "scene"))
 

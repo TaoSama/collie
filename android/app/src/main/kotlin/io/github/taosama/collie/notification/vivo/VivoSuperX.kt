@@ -9,6 +9,7 @@ import io.github.taosama.collie.R
 import io.github.taosama.collie.diagnostics.VIVO_OS_VERSION
 import io.github.taosama.collie.diagnostics.readRomProperties
 import io.github.taosama.collie.notification.actionKey
+import io.github.taosama.collie.notification.decisionActionUri
 import io.github.taosama.collie.sync.DecisionAction
 import java.lang.reflect.InvocationTargetException
 
@@ -48,15 +49,9 @@ internal object VivoSuperX {
     const val OPERATION_UPDATE = 1
     const val OPERATION_END = 2
 
-    // notification.superx.displays contact-surface bitmask: lockscreen (0x010), status bar
-    // (0x100) and AOD (0x10000). The notification-center bit (0x001) is deliberately absent;
-    // 65809 (0x10111) was the earlier mask that also included it.
-    const val DISPLAY_BIT_NOTIFICATION = 0x001
-    const val DISPLAY_BIT_LOCKSCREEN = 0x010
+    // The vendor card shares its text and actions across surfaces. Only the status bar
+    // gets the detailed card; Android's carrier supplies the redacted lock-screen copy.
     const val DISPLAY_BIT_STATUS_BAR = 0x100
-    const val DISPLAY_BIT_AOD = 0x10000
-    const val DISPLAYS_ISLAND_SURFACES =
-        DISPLAY_BIT_LOCKSCREEN or DISPLAY_BIT_STATUS_BAR or DISPLAY_BIT_AOD
 
     const val BTN_TYPE_FILLED = 1
 
@@ -260,6 +255,7 @@ internal fun superXDecisionPendingIntent(
 ): PendingIntent {
     val intent = Intent(context, SuperXDecisionReceiver::class.java).apply {
         setAction(SuperXDecisionReceiver.ACTION_SUPERX_DECISION)
+        data = decisionActionUri(scope, action)
         putExtra(SuperXDecisionReceiver.EXTRA_SCOPE, scope)
         putExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID, action.id)
         putExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY, action.actionKey())
@@ -269,7 +265,7 @@ internal fun superXDecisionPendingIntent(
         context,
         VivoSuperX.BUTTON_REQUEST_BASE + index,
         intent,
-        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        PendingIntent.FLAG_IMMUTABLE,
     )
 }
 

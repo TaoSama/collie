@@ -1,68 +1,84 @@
 package io.github.taosama.collie.sync
 
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicInteger
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class TaskVersionSyncTest {
+    private val feeds = setOf(Feed.TASKS, Feed.COMPLETED)
 
     @Test
-    fun debouncesBurstsSwitchesFallbackIntervalAndSkipsInitialBaseline() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        try {
-            val calls = AtomicInteger(0)
-            val refreshed = CountDownLatch(1)
-            val debouncer = TaskVersionDebouncer(scope, debounceMillis = 50L) {
-                calls.incrementAndGet()
-                refreshed.countDown()
-            }
-
-            // Before any tasks-version arrives, fallback overview interval is 6s.
-            assertFalse(debouncer.seenTasksVersion)
-            assertEquals(OVERVIEW_FALLBACK_INTERVAL_MILLIS, debouncer.overviewIntervalMillis())
-
-            // Initial baseline marks Hub as supporting tasks-version (interval slows to 30s)
-            // without triggering a redundant fetch.
-            debouncer.onVersion("1:aaaa")
-            assertTrue(debouncer.seenTasksVersion)
-            assertEquals(OVERVIEW_STEADY_INTERVAL_MILLIS, debouncer.overviewIntervalMillis())
-
-            // Duplicate version is ignored.
-            debouncer.onVersion("1:aaaa")
-
-            // Burst of distinct versions collapses into a single debounced refresh.
-            debouncer.onVersion("2:bbbb")
-            debouncer.onVersion("3:cccc")
-            debouncer.onVersion("4:dddd")
-
-            assertTrue("debounced refresh should fire once", refreshed.await(2, TimeUnit.SECONDS))
-            Thread.sleep(100)
-            assertEquals(1, calls.get())
-            debouncer.cancel()
-
-            // Across a 5-minute auth reconnect, passing initialSeen=true retains steady 30s cadence.
-            var seenCallbacks = 0
-            val reconnected = TaskVersionDebouncer(
-                scope = scope,
-                debounceMillis = 50L,
-                initialSeen = true,
-                onSeen = { seenCallbacks++ },
-            ) {}
-            assertTrue(reconnected.seenTasksVersion)
-            assertEquals(OVERVIEW_STEADY_INTERVAL_MILLIS, reconnected.overviewIntervalMillis())
-            reconnected.onVersion("5:eeee")
-            assertEquals(0, seenCallbacks)
-            reconnected.cancel()
-        } finally {
-            scope.cancel()
+    fun firstVersionRefreshesAndBurstDuringReadWaitsForCompletion() = runTest {
+        val unblock = CompletableDeferred<Unit>()
+        val reads = mutableListOf<String>()
+        val sync = TaskVersionSync {
+            reads += "start"
+            unblock.await()
+            reads += "finish"
+            emptySet()
         }
+        backgroundScope.launch { sync.run() }
+
+        sync.onVersion("v1")
+        advanceTimeBy(TASKS_VERSION_DEBOUNCE_MILLIS)
+        runCurrent()
+        assertEquals(listOf("start"), reads)
+
+        sync.onVersion("v2")
+        sync.onVersion("v3")
+        advanceTimeBy(TASKS_VERSION_DEBOUNCE_MILLIS)
+        assertEquals(listOf("start"), reads)
+
+        unblock.complete(Unit)
+        runCurrent()
+        advanceTimeBy(TASKS_VERSION_DEBOUNCE_MILLIS)
+        runCurrent()
+        sync.onVersion("v3")
+        advanceTimeBy(OVERVIEW_FALLBACK_INTERVAL_MILLIS * 2)
+        assertEquals(listOf("start", "finish", "start", "finish"), reads)
+    }
+
+    @Test
+    fun retriesOnlyFailedFeedThenRecoversSameVersionAtSteadyInterval() = runTest {
+        val reads = mutableListOf<Set<Feed>>()
+        val sync = TaskVersionSync { requested ->
+            reads += requested
+            if (reads.size <= 2) setOf(Feed.COMPLETED) else emptySet()
+        }
+        backgroundScope.launch { sync.run() }
+
+        sync.onVersion("v1")
+        advanceTimeBy(2_000)
+        assertEquals(listOf(feeds, setOf(Feed.COMPLETED)), reads)
+        advanceTimeBy(OVERVIEW_STEADY_INTERVAL_MILLIS)
+        assertEquals(listOf(feeds, setOf(Feed.COMPLETED), feeds), reads)
+
+        advanceTimeBy(OVERVIEW_STEADY_INTERVAL_MILLIS * 2)
+        assertEquals(3, reads.size)
+    }
+
+    @Test
+    fun versionlessConnectionPollsRepeatedlyEvenAfterVersionedConnection() = runTest {
+        val reads = mutableListOf<Set<Feed>>()
+        fun connection() = TaskVersionSync { requested -> reads.add(requested); emptySet() }
+
+        val first = connection()
+        val job = backgroundScope.launch { first.run() }
+        first.onVersion("v1")
+        advanceTimeBy(OVERVIEW_FALLBACK_INTERVAL_MILLIS * 2)
+        assertEquals(listOf(feeds), reads)
+        job.cancel()
+
+        val legacy = connection()
+        backgroundScope.launch { legacy.run() }
+        advanceTimeBy(OVERVIEW_FALLBACK_INTERVAL_MILLIS * 2)
+        runCurrent()
+        assertEquals(listOf(feeds, feeds, feeds), reads)
     }
 }
