@@ -46,7 +46,10 @@ class VivoSuperXNotifierLifecycleTest {
 
     private var clockNow = Instant.parse("2026-12-06T04:00:00Z")
 
-    private fun recordingNotifier(posts: MutableList<Notification>): VivoSuperXNotifier =
+    private fun recordingNotifier(
+        posts: MutableList<Notification>,
+        scene: String = VivoSuperX.SCENE_NAVIGATION,
+    ): VivoSuperXNotifier =
         VivoSuperXNotifier(
             context,
             supportProbe = { true },
@@ -57,6 +60,7 @@ class VivoSuperXNotifierLifecycleTest {
             },
             throttle = SuperXThrottle(context) { clockNow },
             nowProvider = { clockNow },
+            scene = scene,
         )
 
     @Test
@@ -265,6 +269,33 @@ class VivoSuperXNotifierLifecycleTest {
         val infos = requireNotNull(extras.getBundle(P + "infos"))
         assertNotNull(infos.getParcelable(P + "infos.dirIcon", Icon::class.java))
         assertNull(infos.getStringArrayList(P + "infos.btnTextList"))
+    }
+
+    @Test
+    fun configuredSceneFlowsIntoCardEventAndCallbackExtras() {
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts, scene = "COURSE")
+
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(
+                tag,
+                decisionNotice(count = 1),
+                scope,
+                context.getString(R.string.ka_capsule_pending, "1"),
+            ),
+        )
+        assertEquals(1, posts.size)
+        val extras = posts.single().extras
+        val expectedEventInfo = """{"mode":"single","serviceCode":"COURSE","source":"collie"}"""
+        assertEquals("COURSE", extras.getString(P + "scene"))
+        assertEquals(expectedEventInfo, extras.getString(P + "eventInfo"))
+        val island = requireNotNull(extras.getBundle(P + "island"))
+        assertEquals(expectedEventInfo, island.getString(VivoSuperX.ISLAND_PREFIX + "eventInfo"))
+        assertEquals(
+            """{"serviceCodes":["COURSE"]}""",
+            island.getString(VivoSuperX.ISLAND_PREFIX + "callbackInfos"),
+        )
     }
 
     private fun assertCardExtras(

@@ -84,7 +84,7 @@ internal object VivoSuperX {
     val SCENES = listOf(
         "NAVIGATION", "MOVIE", "HEALTH_REGISTER", "TAXI", "TAKEOUT", "DELIEVERY",
         "CAR_STATE", "METTING", "TRAIN", "FLIGHT", "INCALLING", "VOIPCALL",
-        "TIMER", "RIDE_GUIDE", "CRITICAL",
+        "TIMER", "RIDE_GUIDE", "CRITICAL", "SHOW", "COURSE",
     )
 
     /** Filled button colours (WCAG AA >= 5.0:1 against white), matched positionally to <= 3 labels. */
@@ -98,6 +98,14 @@ internal object VivoSuperX {
     const val CAPSULE_ANOMALY = 0xFFB91C1C.toInt()
 
     const val SCENE_NAVIGATION = "NAVIGATION"
+
+    /**
+     * Resolve the configured SuperX scene code, falling back to [SCENE_NAVIGATION] when blank.
+     * Kept build-configurable so a local profile can match whichever scene its allow-listed
+     * applicationId is authorized for.
+     */
+    fun resolveScene(raw: String?): String =
+        raw?.trim()?.takeIf { it.isNotEmpty() } ?: SCENE_NAVIGATION
 
     fun isWhitelistedPackage(packageName: String, allowedPackages: Collection<String>): Boolean =
         packageName in allowedPackages
@@ -227,6 +235,9 @@ internal class SuperXCardClock {
  * generation >= 16. Non-whitelisted identities (the default Collie package and every CI/release
  * build) short-circuit before spawning `getprop`, so the adapter stays dormant at zero cost.
  */
+internal fun defaultSuperXScene(app: Context): String =
+    VivoSuperX.resolveScene(app.getString(R.string.vivo_superx_scene))
+
 internal fun defaultSuperXSupportProbe(app: Context): Boolean {
     val pkg = app.packageName
     val allowedPackages = VivoSuperX.parseAllowedPackages(

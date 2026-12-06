@@ -50,13 +50,15 @@ Android 路径的变更触发单测、lint 和 Dev APK 构建，也可从 Action
 
 在 vivo OriginOS 6（Android 16）上，主「实时动态」通知会额外镜像为原子岛/超级岛卡片：有待决策选项时渲染最多 3 个原生按钮（template=8），其余活动渲染焦点文本卡（template=9）。岛上按钮经 `SuperXDecisionReceiver` 走与普通通知按钮完全相同的决策链路（核对 → 提交 Hub → 刷新快照 → 卡片更新/撤回），App 的界面、配对、同步与产品流程不变；非 vivo、OriginOS 6 以下或不满足白名单条件时，适配层自动休眠，全部走原有普通通知。
 
-SuperX 的场景授权与卡片入口按**发送方 applicationId** 校验，不校验签名。允许列表是**构建期本地配置**，不写在源码里：Gradle 属性 `collie.vivo.superxWhitelist` 提供逗号分隔的包名，构建时注入字符串资源供门控读取；`collie.vivo.applicationId` 可覆盖 applicationId（覆盖时 dev 变体不再追加 `.dev` 后缀，应用名显示为 Collie）。仓库默认构建（含小米等正式包名与 CI）不带任何厂商白名单包名，适配层保持休眠，全部走原有普通通知。
+SuperX 的场景授权与卡片入口按**发送方 applicationId** 校验，不校验签名。允许列表与场景码是**构建期本地配置**，不写在源码里：Gradle 属性 `collie.vivo.superxWhitelist` 提供逗号分隔的包名，构建时注入字符串资源供门控读取；`collie.vivo.applicationId` 可覆盖 applicationId（覆盖时 dev 变体不再追加 `.dev` 后缀，应用名显示为 Collie）；`collie.vivo.superxScene` 可选覆盖 SuperX 场景码（省略时默认 `NAVIGATION`）。仓库默认构建（含小米等正式包名与 CI）不带任何厂商白名单包名，适配层保持休眠，全部走原有普通通知。
 
-在持有 SuperX 授权 applicationId 的设备上做验收时，在 `android/vivo-local.properties`（已被 `.gitignore` 忽略，不随提交传播）写入两个同值属性，并在构建时显式启用本地 profile：
+在持有 SuperX 授权 applicationId 的设备上做验收时，在 `android/vivo-local.properties`（已被 `.gitignore` 忽略，不随提交传播）写入对应属性，并在构建时显式启用本地 profile：
 
 ```properties
 collie.vivo.applicationId=<获得 SuperX 授权的 applicationId>
 collie.vivo.superxWhitelist=<获得 SuperX 授权的 applicationId>
+# 可选：与上述 applicationId 授权场景匹配；省略时默认 NAVIGATION
+collie.vivo.superxScene=<SuperX 场景码>
 ```
 
 ```sh
@@ -64,7 +66,7 @@ collie.vivo.superxWhitelist=<获得 SuperX 授权的 applicationId>
 ./gradlew assembleDevDebug -Pcollie.vivo.local
 ```
 
-不加 `-Pcollie.vivo.local` 的普通构建（`assembleDevDebug`、`assembleProdRelease` 与 CI）始终使用 `io.github.taosama.collie(.dev)` 正式包名，与本地 profile 完全隔离。也可以直接用 `-Pcollie.vivo.applicationId=… -Pcollie.vivo.superxWhitelist=…` 临时传入，无需本地文件。
+不加 `-Pcollie.vivo.local` 的普通构建（`assembleDevDebug`、`assembleProdRelease` 与 CI）始终使用 `io.github.taosama.collie(.dev)` 正式包名，与本地 profile 完全隔离。也可以直接用 `-Pcollie.vivo.applicationId=… -Pcollie.vivo.superxWhitelist=… -Pcollie.vivo.superxScene=…` 临时传入，无需本地文件。
 
 APK 仍在 `app/build/outputs/apk/dev/debug/app-dev-debug.apk`。debug 签名与普通 dev 包同为本机 debug keystore，同包名覆盖安装可保留配对数据。
 

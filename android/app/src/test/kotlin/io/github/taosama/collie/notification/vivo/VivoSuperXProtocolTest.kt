@@ -125,10 +125,21 @@ class VivoSuperXProtocolTest {
         assertEquals(8, VivoSuperX.TEMPLATE_BUTTONS)
         assertEquals(9, VivoSuperX.TEMPLATE_FOCUS)
         assertEquals("VIVO_SUPERX_TAG", VivoSuperX.TAG)
-        assertEquals(15, VivoSuperX.SCENES.size)
+        assertEquals(17, VivoSuperX.SCENES.size)
         assertTrue(VivoSuperX.SCENES.contains("NAVIGATION"))
         assertTrue(VivoSuperX.SCENES.contains("CRITICAL"))
+        assertTrue(VivoSuperX.SCENES.contains("SHOW"))
+        assertTrue(VivoSuperX.SCENES.contains("COURSE"))
         assertEquals(3, VivoSuperX.BUTTON_COLORS.size)
+    }
+
+    @Test
+    fun resolveSceneTrimsConfiguredCodeAndFallsBackToNavigation() {
+        assertEquals(VivoSuperX.SCENE_NAVIGATION, VivoSuperX.resolveScene(null))
+        assertEquals(VivoSuperX.SCENE_NAVIGATION, VivoSuperX.resolveScene(""))
+        assertEquals(VivoSuperX.SCENE_NAVIGATION, VivoSuperX.resolveScene("   "))
+        assertEquals("COURSE", VivoSuperX.resolveScene(" COURSE "))
+        assertEquals("TAKEOUT", VivoSuperX.resolveScene("TAKEOUT"))
     }
 
     @Test

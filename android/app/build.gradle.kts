@@ -8,7 +8,7 @@ plugins {
 // and are applied only when the build is invoked with -Pcollie.vivo.local. Ordinary dev/prod,
 // Xiaomi and CI builds keep the official Collie application ids and an empty allow-list, so the
 // SuperX adapter stays dormant. Command-line -Pcollie.vivo.applicationId /
-// -Pcollie.vivo.superxWhitelist override the local file.
+// -Pcollie.vivo.superxWhitelist / -Pcollie.vivo.superxScene override the local file.
 val vivoLocalProfileEnabled = providers.gradleProperty("collie.vivo.local").isPresent
 
 // Machine-local profile values from the git-ignored vivo-local.properties (simple key=value).
@@ -42,6 +42,8 @@ fun vivoLocalConfig(key: String): String? {
 val vivoSuperxApplicationId: String? = vivoLocalConfig("collie.vivo.applicationId")
 val vivoSuperxAllowedPackages: String =
     vivoLocalConfig("collie.vivo.superxWhitelist")?.trim().orEmpty()
+val vivoSuperxScene: String =
+    vivoLocalConfig("collie.vivo.superxScene")?.trim().orEmpty()
 
 android {
     namespace = "io.github.taosama.collie"
@@ -56,6 +58,8 @@ android {
         resValue("string", "app_name", "Collie")
         // Build-injected SuperX package allow-list (comma-separated); empty for stock builds.
         resValue("string", "vivo_superx_allowed_packages", vivoSuperxAllowedPackages)
+        // Optional build-injected SuperX scene code; empty falls back to NAVIGATION.
+        resValue("string", "vivo_superx_scene", vivoSuperxScene)
     }
 
     flavorDimensions += "environment"

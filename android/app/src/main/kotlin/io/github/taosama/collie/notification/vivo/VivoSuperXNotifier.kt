@@ -55,6 +55,7 @@ internal class VivoSuperXNotifier(
     },
     private val throttle: SuperXThrottle = SuperXThrottle(context.applicationContext),
     private val nowProvider: () -> Instant = Instant::now,
+    private val scene: String = defaultSuperXScene(context.applicationContext),
 ) {
 
     private val app = context.applicationContext
@@ -382,7 +383,7 @@ internal class VivoSuperXNotifier(
             putParcelable(islandPrefix + "rightInfo.icon", icon)
         }
 
-        val eventInfo = """{"mode":"single","serviceCode":"${VivoSuperX.SCENE_NAVIGATION}","source":"collie"}"""
+        val eventInfo = """{"mode":"single","serviceCode":"$scene","source":"collie"}"""
         val island = Bundle().apply {
             putInt(islandPrefix + "leftTemplate", VivoSuperX.ISLAND_LEFT_ICON_TEXT)
             putBundle(islandPrefix + "leftInfo", leftInfo)
@@ -401,14 +402,14 @@ internal class VivoSuperXNotifier(
             putBoolean(islandPrefix + "showBarWhenCard", false)
             putString(islandPrefix + "landingInfo", """{"type":"app","pkn":"${app.packageName}"}""")
             putString(islandPrefix + "eventInfo", eventInfo)
-            putString(islandPrefix + "callbackInfos", """{"serviceCodes":["${VivoSuperX.SCENE_NAVIGATION}"]}""")
+            putString(islandPrefix + "callbackInfos", """{"serviceCodes":["$scene"]}""")
         }
 
         return Bundle().apply {
             putInt(p + "operation", lifecycle.operation)
             putBoolean(p + "showNotify", true)
             putInt(p + "template", template)
-            putString(p + "scene", VivoSuperX.SCENE_NAVIGATION)
+            putString(p + "scene", scene)
             putParcelable(p + "clickResp", cardClick)
             putBoolean(p + "sound", false)
             putBoolean(p + "disableInvertColor", true)
