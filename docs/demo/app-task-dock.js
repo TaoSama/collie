@@ -5,13 +5,14 @@ collieApp.register(function* (shared) {
   const DEFAULT_WIDTH = 314, MIN_WIDTH = 280, MAX_WIDTH = 480, TWO_COLUMNS = 400;
   const INSET = 12, MIN_CHAT = 560, KEY_STEP = 16, WIDTH_KEY = "taskDockWidth";
   const { $, ico, store, narrow, narrowMQ } = shared;
-  const view = $("#v-collie"), chat = $("#v-collie > .chatbg");
+  const app = $("#app"), view = $("#v-collie"), chat = $("#v-collie > .chatbg");
   const panel = $("#task-panel"), opener = $("#task-btn");
   const handle = $("#task-dock-handle"), restore = $("#task-dock-restore");
   const savedWidth = store.get(WIDTH_KEY, DEFAULT_WIDTH);
   let preferredWidth = Number.isInteger(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH ? savedWidth : DEFAULT_WIDTH;
   let pinned = false, collapsed = false, drag = null;
   let available = 0, width = DEFAULT_WIDTH;
+  const pinHintHTML = '<p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden></p>';
   restore.innerHTML = ico("pin") + "任务";
 
   function controlsHTML() {
@@ -27,11 +28,15 @@ collieApp.register(function* (shared) {
     if (!button) return;
     const canPin = available >= DEFAULT_WIDTH;
     const hint = $("#tp-pin-hint", panel);
+    const narrowHint = app.classList.contains("sidebar-collapsed")
+      ? "窗口较窄，拉宽窗口后可钉住" : "窗口较窄，收起左侧列表或拉宽窗口后可钉住";
     button.setAttribute("aria-pressed", String(pinned));
     button.setAttribute("aria-disabled", String(!pinned && !canPin));
-    button.title = pinned ? "取消钉住" : canPin ? "将任务钉到聊天右侧" : "窗口较窄，收起左侧列表或拉宽窗口后可钉住";
-    $("span", button).textContent = pinned ? "取消钉住" : "钉住";
-    if (hint && (pinned || canPin || narrow())) {
+    button.title = pinned ? "取消钉住" : canPin ? "将任务钉到聊天右侧" : narrowHint;
+    const label = $("span", button), pinLabel = pinned ? "取消钉住" : "钉住";
+    if (label.textContent !== pinLabel) label.textContent = pinLabel;
+    if (hint.textContent !== narrowHint + "。") hint.textContent = narrowHint + "。";
+    if (pinned || canPin || narrow()) {
       hint.hidden = true;
       button.removeAttribute("aria-describedby");
     }
@@ -45,7 +50,7 @@ collieApp.register(function* (shared) {
       pinned = false;
       collapsed = false;
     }
-    if (!pinned && drag) handle.releasePointerCapture(drag.id);
+    if (!pinned && drag && handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
     width = Math.min(preferredWidth, Math.max(MIN_WIDTH, available));
     if (pinned) {
       const top = chat.getBoundingClientRect().top + INSET;
@@ -96,10 +101,8 @@ collieApp.register(function* (shared) {
         if (pinned) { close(); return; }
         if (available < DEFAULT_WIDTH) {
           const hint = $("#tp-pin-hint", panel);
-          if (hint) {
-            hint.hidden = false;
-            $("[data-task-control=pin]", panel).setAttribute("aria-describedby", hint.id);
-          }
+          hint.hidden = false;
+          $("[data-task-control=pin]", panel).setAttribute("aria-describedby", hint.id);
           return;
         }
         pinned = true;
@@ -125,7 +128,7 @@ collieApp.register(function* (shared) {
     if (event.button !== 0 || drag) return;
     drag = { id: event.pointerId, x: event.clientX, width, preferredWidth };
     handle.setPointerCapture(event.pointerId);
-    view.setAttribute("data-task-resizing", "");
+    document.body.setAttribute("data-task-resizing", "");
   });
   handle.addEventListener("pointermove", (event) => {
     if (drag?.id !== event.pointerId) return;
@@ -137,7 +140,7 @@ collieApp.register(function* (shared) {
     if (!drag) return;
     if (preferredWidth !== drag.preferredWidth) store.set(WIDTH_KEY, preferredWidth);
     drag = null;
-    view.removeAttribute("data-task-resizing");
+    document.body.removeAttribute("data-task-resizing");
   });
   handle.addEventListener("dblclick", () => resize(DEFAULT_WIDTH, MAX_WIDTH));
   handle.addEventListener("keydown", (event) => {
@@ -152,5 +155,5 @@ collieApp.register(function* (shared) {
   for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search")]) observer.observe(el);
   narrowMQ.addEventListener("change", () => { if (!panel.hidden) updateLayout(); });
 
-  const taskDock = { get pinned() { return pinned; }, controlsHTML, syncControls, syncPanel, focusPinned, activate };
+  const taskDock = { get pinned() { return pinned; }, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });

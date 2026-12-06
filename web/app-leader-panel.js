@@ -90,13 +90,17 @@ collieApp.register(function* (shared) {
       </div>`).join("")}</section>`;
   }
 
-  function detailHTML(controls = "") {
+  function detailHTML(controls, pinHint) {
     const run = find(detail);
     if (!run) return "";
     return `<section aria-labelledby="leader-detail-title">
       <header class="tp-header leader-detail-head">
-        <button type="button" class="icon-btn" data-leader-back aria-label="返回任务列表">${ico("chevron-left")}</button>
-        <h3 id="leader-detail-title" tabindex="-1">${esc(run.title)}</h3>${mark(run)}${controls}
+        <div class="leader-detail-controls">
+          <button type="button" class="icon-btn" data-leader-back aria-label="返回任务列表">${ico("chevron-left")}</button>
+          ${controls}
+        </div>
+        <div class="leader-detail-heading"><h3 id="leader-detail-title" tabindex="-1">${esc(run.title)}</h3>${mark(run)}</div>
+        ${pinHint}
       </header>
       <div class="leader-detail-body"><div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>${evidence(run)}${childRows(run)}${workflowRows(run)}
         <div class="tp-actions">${session(run)}${viewChat(run)}${stop(run)}</div>

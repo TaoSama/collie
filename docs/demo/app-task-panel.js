@@ -41,8 +41,9 @@ collieApp.register(function* (shared) {
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
-    const controls = shared.taskDock.controlsHTML();
-    const detail = shared.leaderDetailHTML(controls);
+    const { controlsHTML, pinHintHTML } = shared.taskDock;
+    const controls = controlsHTML();
+    const detail = shared.leaderDetailHTML(controls, pinHintHTML);
     if (detail) return detail;
     const pend = new Set((0, shared.activePending)().map((p) => p.task));
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
@@ -67,7 +68,7 @@ collieApp.register(function* (shared) {
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">任务</span>${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}${controls}</div>
-      <p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden>窗口较窄，收起左侧列表或拉宽窗口后可钉住。</p>
+      ${pinHintHTML}
       ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
       ${isDone ? "" : '<div class="tp-columns"><span>任务与进度</span><span>跟进与交付</span></div>'}
     </div>`;

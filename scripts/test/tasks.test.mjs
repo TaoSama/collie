@@ -14,7 +14,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readAppSource();
 const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false };
-const taskDock = { controlsHTML: () => "", syncControls() {}, syncPanel() {} };
+const taskDock = { controlsHTML: () => "", pinHintHTML: "", syncControls() {}, syncPanel() {} };
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
