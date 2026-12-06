@@ -367,10 +367,20 @@ collieApp.register(function* (shared) {
     } else if (e.target.closest("[data-task-remind]")) editTaskReminder(item.dataset.task);
     else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task, true);
   });
-  document.addEventListener("click", (e) => {
-    // Outside it, or a worker in it opened.
-    if (!taskPanel.hidden && !e.target.closest("#task-delivery") && (!e.target.closest(".task-wrap") || e.target.closest("#task-panel a[href]"))) toggleTaskPanel(false);
-  });
+  function closeTaskOnOutsideClick(e) {
+    if (taskPanel.hidden || e.target.closest("#task-delivery")) return;
+    const link = e.target.closest("#task-panel a[href]");
+    if (e.target.closest(".task-wrap") && !link) return;
+    if (!taskPanelLayer) { toggleTaskPanel(false); return; }
+    // A link leaves this task step available to Back.
+    if (link) return;
+    const panelIdx = shared.navCur, layer = taskPanelLayer;
+    setTimeout(() => {
+      // Another handler for the click may have opened a different step.
+      if (history.state?.collieIdx === panelIdx && history.state.taskPanel?.layer === layer) dismissTaskPanel();
+    }, 0);
+  }
+  document.addEventListener("click", closeTaskOnOutsideClick);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && !taskPanel.hidden && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) dismissTaskPanel();
   });

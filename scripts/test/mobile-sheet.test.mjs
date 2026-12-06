@@ -398,11 +398,43 @@ test("closing a carried reader keeps its destination route and preserves the ori
   env.dismissFile();
   assert.equal(env.navCur, index);
   assert.equal(open(), false);
-  assert.equal(env.history.state.file, undefined);
+  assert.equal(env.history.state.file, null);
   env.navHash = "#/collie";
   env.history.back();
   assert.equal(open(), true);
   assert.equal(env.history.state, origin);
+});
+
+test("closing a linked carried reader keeps the destination and preserves browser navigation", () => {
+  const { env, open } = fixture({ width: 1440 });
+  const origin = env.history.state;
+  env.focusFeedback({ id: "p:worker", hash: "#/p/worker", form: { _refreshQuotes() {} } });
+  const destination = env.navCur;
+  env.showFilePane("linked.md", false, { relative: true });
+  assert.equal(env.history.state.file.carried, true);
+  env.dismissFile(true);
+  assert.equal(env.navCur, destination);
+  assert.equal(env.history.state.file.path, origin.file.path);
+  assert.equal(open(), true);
+  env.history.forward();
+  assert.equal(env.history.state.file.path, "linked.md");
+  env.history.back();
+  assert.equal(env.history.state.file.path, origin.file.path);
+  env.history.forward();
+  env.dismissFile();
+  assert.equal(env.navCur, destination);
+  assert.equal(env.history.state.file, null);
+  assert.equal(open(), false);
+  env.navHash = "#/collie";
+  env.history.back();
+  assert.equal(env.history.state, origin);
+  assert.equal(open(), true);
+  env.navHash = "#/p/worker";
+  env.history.forward();
+  assert.equal(open(), false);
+  env.history.forward();
+  assert.equal(env.history.state.file.path, "linked.md");
+  assert.equal(open(), true);
 });
 
 test("a cross-conversation quote replaces the menu step with the destination reader", () => {

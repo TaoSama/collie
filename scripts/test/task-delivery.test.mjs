@@ -199,6 +199,7 @@ test("reader history distinguishes the diff and PR for the same task", () => {
   const reader = vm.createContext({
     history: { state: { file: { ...previous, deliveryDiff: true } } },
     fileEntry: previous, fileIdx: 1, navCur: 1, fileShut: -1, fileHistory: new Map(),
+    pendingCarriedClose: null,
     $: () => ({ classList: { contains: () => true } }),
     openDeliveryDiff: (task, _, restore) => opened.push(["diff", task, restore]),
     openDeliveryPR: (task, _, restore) => opened.push(["pr", task, restore]),

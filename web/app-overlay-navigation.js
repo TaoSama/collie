@@ -14,7 +14,7 @@ collieApp.register(function* (shared) {
   const active = [];
   let serial = 0, pendingBack;
   const overlayHistory = () => active.map((layer) => layer.id);
-  const ownsEntry = ({ step, id, hash }) => location.hash === hash &&
+  const ownsEntry = ({ layer: { step, id }, hash }) => location.hash === hash &&
     history.state?.collieIdx === step && history.state.overlays?.at(-1) === id;
   const forgetForward = () => {
     for (const [id, layer] of layers) if (layer.step > shared.navCur) layers.delete(id);
@@ -29,7 +29,7 @@ collieApp.register(function* (shared) {
     active.push(layer);
     const overlays = overlayHistory();
     if (replace) {
-      layers.delete(pendingBack.id);
+      layers.delete(pendingBack.layer.id);
       pendingBack = null;
       history.replaceState({ ...history.state, overlays }, "");
     } else (0, shared.layerStep)({ overlays });
@@ -46,16 +46,25 @@ collieApp.register(function* (shared) {
       return;
     }
     // Picking an action can synchronously replace the menu with a dialog.
-    const pending = pendingBack = { id: layer.id, step: layer.step, hash: location.hash };
+    const pending = pendingBack = { layer, hash: location.hash };
     setTimeout(() => {
       if (pendingBack !== pending) return;
+      if (!ownsEntry(pending)) { cancelOverlayBack(); return; }
       pendingBack = null;
-      if (ownsEntry(pending)) history.back();
+      history.back();
     }, 0);
   }
 
+  function cancelOverlayBack() {
+    const { layer, hash } = pendingBack;
+    // The action already entered a new route, so skip the consumed overlay.
+    const destination = history.state?.collieIdx;
+    if (location.hash !== hash && (destination == null || destination > layer.step)) layer.show = null;
+    pendingBack = null;
+  }
+
   function closeRouteOverlays(ids = []) {
-    if (pendingBack && !ownsEntry(pendingBack)) pendingBack = null;
+    if (pendingBack && !ownsEntry(pendingBack)) cancelOverlayBack();
     for (let i = active.length - 1; i >= 0; i--) {
       if (ids.includes(active[i].id)) continue;
       const [layer] = active.splice(i, 1);
@@ -65,9 +74,10 @@ collieApp.register(function* (shared) {
 
   function restoreRouteOverlays(ids = [], previous) {
     const top = layers.get(ids.at(-1));
-    if (top && !top.show && !active.includes(top) && shared.navCur > previous) {
-      // A completed or cancelled prompt has no action to resume.
-      const forward = window.navigation?.canGoForward ?? shared.navTrail.has(shared.navCur + 1);
+    if (top && !top.show && !active.includes(top) && shared.navCur !== previous) {
+      // Skip a consumed step, or return to its parent if already at the end.
+      const forward = shared.navCur > previous &&
+        (window.navigation?.canGoForward ?? shared.navTrail.has(shared.navCur + 1));
       history.go(forward ? 1 : -1);
       return;
     }

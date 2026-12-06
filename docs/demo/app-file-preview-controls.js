@@ -136,7 +136,7 @@ collieApp.register(function* (shared) {
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.
   const pane = (0, shared.$)("#file-view");
-  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile; // as runIdx and runShut
+  let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile, pendingCarriedClose; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
   function showFilePane(path, fromHistory = false, { machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot } = {}) {
@@ -147,7 +147,8 @@ collieApp.register(function* (shared) {
     const replace = !relative && previous;
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
-    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start };
+    const carried = (fromHistory ? history.state.file : previous)?.carried;
+    fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start, carried };
     // Restore the file width without counting a run that this step closes.
     const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
@@ -182,7 +183,7 @@ collieApp.register(function* (shared) {
   }
   // A feedback destination and its open reader share one history entry.
   function carryFilePane(idx) {
-    fileEntry = { ...fileEntry, start: idx };
+    fileEntry = { ...fileEntry, start: idx, carried: true };
     fileIdx = idx;
     fileShut = -1;
     shared.fileHistory.set(idx, idx);
@@ -220,28 +221,41 @@ collieApp.register(function* (shared) {
       if (shared.fileUrl) URL.revokeObjectURL(shared.fileUrl), shared.fileUrl = "";
     }, 360);
   }
-  function stepFileHistory(steps) {
+  function stepFileHistory(steps, onFailure) {
     // history.go also counts a report iframe's own navigation. Traverse
     // by the app's entry when the browser exposes the Navigation API.
     const nav = window.navigation, current = nav?.currentEntry;
     const target = current && nav.entries()[current.index + steps];
     if (target) {
       nav.traverseTo(target.key).finished.catch((err) => {
+        onFailure?.();
         if (err.name !== "AbortError") console.warn("切换文件：", err);
       });
     } else history.go(steps);
+  }
+  function closeFileStep() {
+    closeFilePane();
+    // This is also the destination route, which stays in history after closing.
+    history.replaceState({ ...history.state, file: null }, "");
   }
   // The back button and system gesture step through linked files. Close and
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
     if (atFileStep()) {
-      const prev = history.state.colliePrev;
-      if (prev && prev !== shared.navHash && fileEntry.start === shared.navCur) {
-        closeFilePane();
-        history.replaceState({ ...history.state, file: undefined }, "");
-        return;
+      const { start } = fileEntry;
+      const atStart = start === shared.navCur;
+      const prev = atStart ? history.state.colliePrev : shared.navTrail.get(start - 1);
+      if (fileEntry.carried || (prev && prev !== shared.navHash)) {
+        if (atStart) { closeFileStep(); return; }
+        if (!back) {
+          const pending = pendingCarriedClose = { start, from: shared.navCur };
+          stepFileHistory(start - shared.navCur, () => {
+            if (pendingCarriedClose === pending) pendingCarriedClose = null;
+          });
+          return;
+        }
       }
-      stepFileHistory(back ? -1 : fileEntry.start - shared.navCur - 1);
+      stepFileHistory(back ? -1 : start - shared.navCur - 1);
       return;
     }
     closeFilePane();
@@ -253,6 +267,14 @@ collieApp.register(function* (shared) {
   function syncFile() {
     let f = history.state?.file;
     if (typeof f === "string") f = { path: f };
+    const close = pendingCarriedClose;
+    if (close && close.from !== shared.navCur) {
+      pendingCarriedClose = null;
+      if (close.start === shared.navCur && f?.start === close.start) {
+        closeFileStep();
+        return;
+      }
+    }
     // Returning from a delivery artifact should skip entries from the viewer
     // it replaced, including any links opened inside that viewer.
     const replaced = f && fileEntry?.inPane && !f.inPane && f.start === fileEntry.start && shared.navCur < fileIdx;
@@ -263,7 +285,7 @@ collieApp.register(function* (shared) {
     }
     const open = (0, shared.$)("#app").classList.contains("has-file");
     if (!f) {
-      if (open && shared.navCur < fileIdx) closeFilePane();
+      if (open && (history.state?.file === null || shared.navCur < fileIdx)) closeFilePane();
       if (pendingFile) {
         const { path, options, source } = pendingFile;
         pendingFile = null;

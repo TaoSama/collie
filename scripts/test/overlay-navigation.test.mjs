@@ -8,13 +8,22 @@ const source = readFileSync(new URL("../../web/app-overlay-navigation.js", impor
 
 function fixture() {
   const entries = [{ collieIdx: 0 }];
+  const hashes = ["#/collie"];
+  const location = { hash: hashes[0] };
   const timers = [];
   let api, index = 0;
   const shared = {
     $: () => null,
     get navCur() { return index; },
     navTrail: new Map(),
-    layerStep(state) { entries.splice(++index, entries.length, { ...state, collieIdx: index }); },
+    layerStep(state) {
+      entries.splice(++index, entries.length, { ...state, collieIdx: index });
+      hashes.splice(index, hashes.length, location.hash);
+    },
+  };
+  const route = (previous) => {
+    api.closeRouteOverlays(history.state.overlays);
+    api.restoreRouteOverlays(history.state.overlays, previous);
   };
   const history = {
     get state() { return entries[index]; },
@@ -22,10 +31,22 @@ function fixture() {
     go(steps) {
       const previous = index;
       index += steps;
-      api.closeRouteOverlays(this.state.overlays);
-      api.restoreRouteOverlays(this.state.overlays, previous);
+      location.hash = hashes[index];
+      route(previous);
     },
     back() { this.go(-1); },
+    navigate(hash, beforeRoute) {
+      const previous = index;
+      location.hash = hash;
+      shared.layerStep({});
+      if (beforeRoute) {
+        const state = entries[index];
+        entries[index] = null;
+        beforeRoute();
+        entries[index] = state;
+      }
+      route(previous);
+    },
   };
   vm.runInNewContext(source, {
     collieApp: { register(generator) {
@@ -33,7 +54,7 @@ function fixture() {
       api = module.next().value;
       module.next();
     } },
-    location: { hash: "#/collie" },
+    location,
     window: { navigation: { get canGoForward() { return index < entries.length - 1; } } },
     history, setTimeout: (fn) => timers.push(fn), MutationObserver: class {},
   });
@@ -98,18 +119,46 @@ test("Forward skips a prompt whose action has already ended", () => {
   assert.deepEqual([...shows], ["lightbox"]);
 });
 
+test("a menu action that navigates consumes its history step in both directions", () => {
+  for (const timerFirst of [false, true]) {
+    const { shows, history, open, close, nextTick } = fixture();
+    open("menu");
+    close("menu");
+    history.navigate("#/auto", timerFirst ? nextTick : null);
+    nextTick();
+    history.back();
+    assert.equal(history.state.collieIdx, 0);
+    assert.equal(shows.size, 0);
+    history.go(1);
+    assert.equal(history.state.collieIdx, 2);
+    assert.equal(shows.size, 0);
+  }
+});
+
+test("Back skips a finished one-shot dialog on the way from another route", () => {
+  const { shows, history, open } = fixture();
+  open("prompt", { restorable: false });
+  history.navigate("#/auto");
+  history.back();
+  assert.equal(history.state.collieIdx, 0);
+  assert.equal(shows.size, 0);
+  history.go(1);
+  assert.equal(history.state.collieIdx, 2);
+});
+
 const app = readAppSource();
 const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
 
-test("the mobile task list and Leader detail own separate steps", () => {
-  const entries = [{}];
+function tasksFixture() {
+  const entries = [{ collieIdx: 0 }], timers = [];
   let detail;
   const env = {
     taskPanel: { hidden: true, scrollTop: 0 }, view: "collie", narrow: () => true,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
-    layerStep(state) { entries.splice(++env.navCur, entries.length, state); },
+    layerStep(state) { entries.splice(++env.navCur, entries.length, { ...state, collieIdx: env.navCur }); },
+    setTimeout: (fn) => timers.push(fn),
     history: {
       get state() { return entries[env.navCur]; },
       replaceState(state) { entries[env.navCur] = state; },
@@ -118,21 +167,50 @@ test("the mobile task list and Leader detail own separate steps", () => {
   };
   vm.createContext(env);
   vm.runInContext(section("  function taskPanelSnapshot(", "  function openTaskFile(") +
-    section("  function syncTaskPanel(", "  taskBtn.addEventListener"), env);
+    section("  function syncTaskPanel(", "  taskBtn.addEventListener") +
+    section("  function closeTaskOnOutsideClick(", '  document.addEventListener("click", closeTaskOnOutsideClick)'), env);
+  const click = (...selectors) => env.closeTaskOnOutsideClick({ target: { closest: (selector) => selectors.includes(selector) } });
+  return { env, get detail() { return detail; }, click, nextTick() { for (const fn of timers.splice(0)) fn(); } };
+}
+
+test("the mobile task list and Leader detail own separate steps", () => {
+  const tasks = tasksFixture(), { env } = tasks;
   env.openTaskPanel();
   env.taskPanel.scrollTop = 42;
   env.openTaskLeader("run-1");
   assert.equal(env.navCur, 2);
-  assert.equal(detail, "run-1");
+  assert.equal(tasks.detail, "run-1");
   env.history.go(-1);
   assert.equal(env.taskPanel.hidden, false);
   assert.equal(env.taskPanel.scrollTop, 42);
-  assert.equal(detail, undefined);
+  assert.equal(tasks.detail, undefined);
   env.history.go(1);
-  assert.equal(detail, "run-1");
+  assert.equal(tasks.detail, "run-1");
   env.dismissTaskPanel();
   assert.equal(env.navCur, 0);
   assert.equal(env.taskPanel.hidden, true);
+});
+
+test("a task panel outside click pops Leader detail and its list", () => {
+  const { env, click, nextTick } = tasksFixture();
+  env.openTaskLeader("run-1");
+  click();
+  nextTick();
+  assert.equal(env.navCur, 0);
+  assert.equal(env.taskPanel.hidden, true);
+});
+
+test("task links preserve the source and outside clicks do not pop a newer step", () => {
+  const { env, click, nextTick } = tasksFixture();
+  env.openTaskLeader("run-1");
+  const panel = env.history.state.taskPanel;
+  click(".task-wrap", "#task-panel a[href]");
+  assert.equal(env.history.state.taskPanel, panel);
+  click();
+  env.layerStep({ taskPanel: panel, overlays: [1] });
+  nextTick();
+  assert.equal(env.navCur, 3);
+  assert.equal(env.history.state.taskPanel, panel);
 });
 
 test("device detail history restores its tab and the list scroll", () => {
