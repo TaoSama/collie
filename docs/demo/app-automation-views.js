@@ -103,6 +103,13 @@ collieApp.register(function* (shared) {
       shared.invalidateSuperSettings();
       if (shared.autoData.settings?.settings) shared.autoData.settings.settings = settings;
       button.setAttribute("aria-checked", String(settings.topics_goals === true));
+      // Off, this page clears at once. On needs the topic list, which comes
+      // with the hub's next snapshot, here and on every other device.
+      if (settings.topics_goals !== true) {
+        shared.sup.topics_goals = false;
+        (0, shared.paintTopics)();
+        shared.renderTaskPanel();
+      }
     } catch (err) {
       shared.toast(err.message, "attn");
     } finally {

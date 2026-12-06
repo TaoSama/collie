@@ -165,7 +165,9 @@ collieApp.register(function* (shared) {
       box.prepend(w);
     }
   }
-  if (typeof ResizeObserver === "function") new ResizeObserver(() => requestAnimationFrame(placeWashes)).observe($("#super-thread"));
+  // Border box: on a wide screen the chat's text column keeps its width and
+  // only its side padding changes (pinning tasks, folding the sidebar).
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => requestAnimationFrame(placeWashes)).observe($("#super-thread"), { box: "border-box" });
 
   // ───────── the bar: every topic, and one shown on its own in place
   function renderBar() {
@@ -215,7 +217,9 @@ collieApp.register(function* (shared) {
   // step in history (back closes it), the pane's swipe-down and Esc close it,
   // and on a narrow desktop a file beside the chat makes room for it.
   const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
-  let readerIdx = -1, readerTimer = 0;
+  // readerShut marks a reader step closed by hand while another layer was on
+  // top: coming back to that step does not open it again.
+  let readerIdx = -1, readerShut = -1, readerTimer = 0;
   const lender = shared.lendRunPane({
     isOpen: () => !!reading,
     dismiss: dismissReader,
@@ -227,16 +231,23 @@ collieApp.register(function* (shared) {
   // forward to its step, so none is added.
   function openReader(r, fromHistory = false) {
     if (!enabled) return;
-    if (!(0, shared.roomFor)("run")) (0, shared.closeFilePane)();
+    const yieldFile = !(0, shared.roomFor)("run");
+    if (yieldFile) (0, shared.closeFilePane)();
     const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
+    // The popover's own step in history (a phone's): the reader takes it over.
+    const panelStep = taskPopover && !fromHistory && !!history.state?.taskPanel?.layer;
     if (taskPopover) shared.toggleTaskPanel(false);
     if (barOpen) { barOpen = false; renderBar(); }
     if (!fromHistory) {
       const st = history.state || {};
+      const fileGone = yieldFile ? { file: undefined } : {};
       if ((shared.runOpen && st.run) || (reading && st.reader)) {
         // Instead of what the pane had open: the same step, now this.
-        history.replaceState({ ...st, run: undefined, runStart: undefined, reader: r, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+        history.replaceState({ ...st, ...fileGone, run: undefined, runStart: undefined, reader: r, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+      } else if (panelStep) {
+        history.replaceState({ ...st, ...fileGone, reader: r, readerStart: shared.navCur }, "");
       } else (0, shared.layerStep)({ reader: r, readerStart: shared.navCur + 1 });
+      readerShut = -1;
     }
     readerIdx = history.state?.readerStart ?? shared.navCur;
     lender.yieldRun(); // a run of replies open in the pane gives way
@@ -256,6 +267,7 @@ collieApp.register(function* (shared) {
     const st = history.state || {};
     if (st.reader && shared.navCur === readerIdx) { history.back(); return; }
     closeReader();
+    readerShut = readerIdx;
     if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
   }
   // After going back or forward: the reader that step has open, if any.
@@ -263,6 +275,11 @@ collieApp.register(function* (shared) {
   function syncReader(st) {
     const r = st?.reader;
     if (!r || !enabled) { closeReader(); return false; }
+    if ((st.readerStart ?? shared.navCur) === readerShut) { // closed by hand earlier
+      history.replaceState({ ...st, reader: undefined, readerStart: undefined, closedPane: true }, "");
+      closeReader();
+      return false;
+    }
     if (!sameReader(r, reading)) openReader(r, true);
     readerIdx = st.readerStart ?? readerIdx;
     return true;
