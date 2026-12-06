@@ -9,9 +9,11 @@ const app = readAppSource();
 const fileSelector = ".has-file #file-view";
 const fileSource = app.slice(app.indexOf('  const pane = $("#file-view");'), app.indexOf("  function openReaderLink("));
 const layersSource = app.slice(app.indexOf("  function layerStep("), app.indexOf("  function goBack("));
-const runHistorySource = app.slice(app.indexOf("  function dismissRun("), app.indexOf("  function closeRun("));
+const runWidthSource = app.slice(app.indexOf("  const RUN_MIN ="), app.indexOf("  const ICON_RUN ="));
+const runHistorySource = app.slice(app.indexOf("  let runTimer ="), app.indexOf("  // Redrawn with the chat"));
+const besideSource = app.slice(app.indexOf("  const MAIN_MIN ="), app.indexOf("  // The sidebar's edge"));
 
-function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false } = {}) {
+function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false } = {}) {
   const listeners = new Map();
   const classes = new Set(nestedRun ? ["has-run"] : []);
   classes.contains = classes.has.bind(classes);
@@ -20,8 +22,12 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
   const entries = [{ collieIdx: 0 }, { collieIdx: 1, ...(nestedRun ? { run: "e12" } : {}) }];
   const motions = [];
   let traversals = 0;
+  const widths = new Map();
+  const runPane = { hidden: !nestedRun, offsetWidth: 1 };
+  const runInner = { get offsetWidth() { return widths.get("--run-w") ?? 420; } };
+  const fileInner = { get offsetWidth() { return widths.get("--file-w") ?? 600; } };
   const sheet = {
-    isConnected: true, hidden: true, offsetHeight: 844, classList: new Set(), style: {}, tagName: "ASIDE",
+    isConnected: true, hidden: true, offsetHeight: 844, offsetWidth: 1, classList: new Set(), style: {}, tagName: "ASIDE",
     matches: (selector) => open() && selector === fileSelector,
     closest: () => null,
     contains: (node) => node === sheet || node === target,
@@ -45,22 +51,25 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     getComputedStyle: (node) => ({ overflowY: node === target ? "auto" : "hidden" }),
     document: {
       addEventListener: (type, callback) => listeners.set(type, callback),
-      documentElement: { style: { setProperty() {} } },
+      documentElement: { style: { setProperty: (name, value) => widths.set(name, parseInt(value, 10)) } },
     },
     navCur: 1, navHash: "#/collie", navTrail: new Map(), fileHistory: new Map(), fileSeq: 0, fileUrl: "",
-    runIdx: 1, runShut: -1, runOpen: nestedRun ? { root: "e12" } : null,
-    $: (selector) => ({ "#app": { classList: classes }, "#file-view": sheet, ".side": { offsetWidth: 0 } })[selector],
-    innerWidth: 390, MAIN_MIN: 360, besideW: () => 0, store: { get: (_, fallback) => fallback },
-    narrow: () => narrow, roomFor: () => false, hdrStatus: {}, deliveryLayer: null,
+    runOpen: nestedRun ? { root: "e12" } : null,
+    $: (selector) => ({
+      "#app": { classList: classes }, "#file-view": sheet, "#file-view .fv-inner": fileInner,
+      "#run-view": runPane, "#run-view .run-inner": runInner, "#run-composer": { _selectDraft() {} },
+      ".side": { offsetWidth: width >= 1001 ? 300 : 0 },
+    })[selector],
+    runPane, runBox: {}, runs: { threads: new Map(["e12", "e13"].map((id) => [id, { latest: id }])) },
+    talkKey: (id) => id, markRunMore() {}, renderRun() {}, touchMQ: { matches: true },
+    innerWidth: width, wideMQ: { matches: width >= 1001 }, store: { get: (_, fallback) => fallback },
+    narrow: () => narrow, hdrStatus: {}, deliveryLayer: null,
     inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
     quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {}, clearTimeout() {}, setTimeout: (close) => close(),
-    closeRun() {
-      env.runOpen = null;
-      classes.remove("has-run");
-    },
+    openFile: (...args) => env.showFilePane(...args),
     history: {
       get state() { return entries[env.navCur]; },
-      pushState(state) { entries.push(state); },
+      pushState(state) { entries.splice(env.navCur, entries.length, state); },
       replaceState(state) { entries[env.navCur] = state; },
       go(steps) {
         traversals++;
@@ -69,6 +78,7 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
         env.syncRun();
       },
       back() { this.go(-1); },
+      forward() { this.go(1); },
     },
   };
   env.collieApp = { register(generator) {
@@ -78,7 +88,8 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     init.next();
   } };
   vm.createContext(env);
-  vm.runInContext(layersSource + runHistorySource + fileSource, env);
+  vm.runInContext(layersSource + besideSource + runWidthSource + runHistorySource + fileSource, env);
+  if (nestedRun) vm.runInContext("runIdx = navCur", env);
   for (let i = 0; i < nestedFiles; i++) env.showFilePane(`preview-${i}.md`, false, { relative: i > 0 });
   vm.runInContext(source, env);
 
@@ -90,7 +101,7 @@ function fixture({ narrow = true, scrollTop = 0, header = false, nestedFiles = 1
     listeners.get(type)(event);
     return !!event.defaultPrevented;
   };
-  return { emit, motions, sheet, env, open, traversals: () => traversals };
+  return { emit, motions, sheet, env, open, widths, traversals: () => traversals };
 }
 
 test("a pull over the threshold dismisses all linked-file steps, and the next Back leaves chat", () => {
@@ -169,6 +180,78 @@ test("file close and browser Back still close the preview in one step", () => {
   }
 });
 
+test("a wide reader yields the opening replies drawer and closing restores its step", () => {
+  for (const close of [(env) => env.dismissFile(), (env) => env.history.back()]) {
+    const { env, open } = fixture({ width: 1440, nestedFiles: 0 });
+    env.openRun("e12");
+    const runIdx = env.navCur;
+    env.showFilePane("attachment.apk");
+    assert.equal(env.history.state.run, undefined);
+    assert.equal(env.runOpen, null);
+    assert.equal(vm.runInContext("runShut", env), -1);
+    close(env);
+    assert.equal(env.navCur, runIdx);
+    assert.equal(env.runOpen?.root, "e12");
+    assert.equal(open(), false);
+    env.history.back();
+    assert.equal(env.navCur, runIdx - 1);
+    assert.equal(env.runOpen, null);
+  }
+});
+
+test("forward restores the wide replies drawer while the previous file column is still opening", () => {
+  const { env, open, sheet, widths } = fixture({ width: 1440 });
+  sheet.offsetWidth = widths.get("--file-w");
+  env.openRun("e12");
+  assert.equal(env.history.state.file, undefined);
+  assert.equal(open(), false);
+  env.dismissRun();
+  assert.equal(open(), true);
+  sheet.offsetWidth = 1;
+  env.history.forward();
+  assert.equal(env.runOpen?.root, "e12");
+  assert.equal(env.history.state.file, undefined);
+  assert.equal(open(), false);
+});
+
+test("replacing a wide file after shrinking the window removes the yielded run from that step", () => {
+  const { env, open } = fixture({ width: 1920, nestedFiles: 0 });
+  env.openRun("e12");
+  env.showFilePane("first.apk");
+  const fileIdx = env.navCur;
+  assert.equal(env.history.state.run, "e12");
+  env.innerWidth = 1440;
+  env.showFilePane("second.apk");
+  assert.equal(env.navCur, fileIdx);
+  assert.equal(env.history.state.file.path, "second.apk");
+  assert.equal(env.history.state.run, undefined);
+  env.dismissFile();
+  assert.equal(env.runOpen?.root, "e12");
+  assert.equal(open(), false);
+});
+
+test("replacing a wide run after shrinking the window restores the prior file at its full width", () => {
+  const { env, open, sheet, widths } = fixture({ width: 2000 });
+  sheet.offsetWidth = widths.get("--file-w");
+  env.openRun("e12");
+  env.runPane.offsetWidth = widths.get("--run-w");
+  const runIdx = env.navCur;
+  assert.ok(env.history.state.file);
+  env.innerWidth = 1750;
+  env.openRun("e13");
+  assert.equal(env.navCur, runIdx);
+  assert.equal(env.history.state.run, "e13");
+  assert.equal(env.history.state.file, undefined);
+  assert.equal(open(), false);
+  env.dismissRun();
+  assert.equal(open(), true);
+  assert.equal(env.runOpen, null);
+  assert.equal(widths.get("--file-w"), 788);
+  env.history.forward();
+  assert.equal(env.runOpen?.root, "e13");
+  assert.equal(open(), false);
+});
+
 test("a browser Back during the exit animation cannot trigger a second traversal", () => {
   const f = fixture();
   f.emit("touchstart", 40, 0);
@@ -212,7 +295,6 @@ test("a reader left behind by another layer starts a new file step in that layer
   env.$("#app").classList.add("has-run");
   env.layerStep({ run: "e13" });
   const runIdx = env.navCur;
-  env.roomFor = () => true;
   env.directoryHistoryIndex = () => { throw new Error("must not consult the old reader history"); };
   const opened = [];
   env.openReaderLink = (...args) => opened.push(args);

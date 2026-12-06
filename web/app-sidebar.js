@@ -142,8 +142,8 @@ collieApp.register(function* (shared) {
   }
   // The conversation keeps at least this much beside the sidebar and a file.
   const MAIN_MIN = 420;
-  // What is open to the right of the conversation, but one of them.
-  const BESIDE = { file: "#file-view", run: "#run-view" };
+  // The inner panes keep their target widths while the grid columns animate.
+  const BESIDE = { file: "#file-view .fv-inner", run: "#run-view .run-inner" };
   const besideW = (but) => Object.entries(BESIDE).reduce((w, [k, sel]) => w + (k !== but && (0, shared.$)("#app").classList.contains("has-" + k) ? (0, shared.$)(sel).offsetWidth : 0), 0);
   // Opening one: the other closes if the conversation would be left too narrow.
   const roomFor = (k, min) => !shared.wideMQ.matches || innerWidth - (0, shared.$)(".side").offsetWidth - besideW(k) - min >= MAIN_MIN;
