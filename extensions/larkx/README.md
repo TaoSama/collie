@@ -9,8 +9,6 @@
 - **跑在哪台**：在「接入」里任选。默认是 Router 所在的电脑。
 - **前提**：那台电脑有 `python3`（≥3.9，带 pip），首次启动能访问 raw.githubusercontent.com、pypi.org、files.pythonhosted.org（扩展进程继承 Collie 的代理变量）。
 
-如果飞书项目链接使用自定义主机名，在运行扩展的那台电脑上为 Collie 设置 `COLLIE_LARKX_MEEGO_HOSTS=project.example.org,meego.example.org`，并把变量名加入 `COLLIE_EXT_PASS_ENV`。重启该 Collie 服务后生效。逗号分隔的值是完整主机名，内置的公开主机名照常识别。
-
 ## 这个目录里有什么
 
 - `collie-extension.json`：清单。`source.base` 锁定 LarkAgentX 的 commit `97ad48e`，`source.files` 只列用到的 13 个文件和 sha256，第一次打开时逐个下载并校验。上游代码一行不改，本仓库也不放它（上游没有许可证）。

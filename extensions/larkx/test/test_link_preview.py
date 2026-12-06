@@ -1,5 +1,4 @@
 """Preview caching and delivery with a local stand-in for the Feishu gateway."""
-import os
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -62,24 +61,6 @@ def wait_for_previews(inbox):
 
 
 class LinkPreviewTest(unittest.TestCase):
-    def test_configured_project_hosts(self):
-        detail = "/sample/issue/detail/42"
-        public = "https://project.feishu.cn" + detail
-        custom = "https://project.example.org" + detail
-        other = "https://project.example.org.evil.example" + detail
-        query = "?sheet=sample"
-        with patch.dict(os.environ, {"COLLIE_LARKX_MEEGO_HOSTS": ""}):
-            self.assertEqual(link_preview.classify_url(public)["kind"], "meego-issue")
-            self.assertIsNone(link_preview.classify_url(custom))
-            self.assertEqual(link_preview._cache_key(custom + query), custom + query)
-        with patch.dict(os.environ, {"COLLIE_LARKX_MEEGO_HOSTS": " , PROJECT.EXAMPLE.ORG, meego.example.org "}):
-            self.assertEqual(link_preview.classify_url(public)["kind"], "meego-issue")
-            self.assertEqual(link_preview.classify_url(custom)["kind"], "meego-issue")
-            self.assertEqual(link_preview.classify_url("https://meego.example.org" + detail)["kind"], "meego-issue")
-            self.assertEqual(link_preview._cache_key(custom + query), custom)
-            self.assertIsNone(link_preview.classify_url(other))
-            self.assertEqual(link_preview._cache_key(other + query), other + query)
-
     def setUp(self):
         self.feishu = lark.Feishu(U, "feishu", lambda _: None)
         self.feishu.user_name = lambda *_: "示例用户"

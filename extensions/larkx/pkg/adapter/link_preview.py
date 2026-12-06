@@ -10,7 +10,6 @@ Priority order:
 import collections
 import datetime as dt
 import logging
-import os
 import re
 import threading
 import time
@@ -26,7 +25,7 @@ BATCH_SIZE = 20
 MAX_CARDS = 3
 
 URL_RE = re.compile(r"https?://[^\s<>()\"'\u3000-\u303f\uff00-\uffef]+")
-MEEGO_HOST_RE = re.compile(r"^(?:meego|project)\.(?:feishu\.cn|larkoffice\.com|larksuite\.com)$")
+MEEGO_HOST_RE = re.compile(r"^(?:meego|project)\.(?:feishu\.cn|larkoffice\.com|larksuite\.com|bytedance\.net)$")
 LARK_HOST_SUFFIXES = (".feishu.cn", ".larkoffice.com", ".larksuite.com")
 
 # lark.entities.DocType enum -> (kind, label, short_label)
@@ -96,13 +95,6 @@ STATUS_TONES = {
 }
 
 
-def _is_meego_host(host):
-    if MEEGO_HOST_RE.fullmatch(host):
-        return True
-    extra_hosts = os.environ.get("COLLIE_LARKX_MEEGO_HOSTS", "")
-    return any(host == entry.strip().lower() for entry in extra_hosts.split(",") if entry.strip())
-
-
 def classify_url(raw_url):
     """Classify a Feishu cloud doc or Meego URL, or return None for other URLs."""
     if not isinstance(raw_url, str) or not raw_url.startswith(("http://", "https://")):
@@ -118,7 +110,7 @@ def classify_url(raw_url):
     if not segs:
         return None
 
-    if _is_meego_host(host):
+    if MEEGO_HOST_RE.match(host):
         space = segs[0]
         if len(segs) >= 4 and segs[2] == "detail":
             item_type, item_id = segs[1].lower(), segs[3]
@@ -177,7 +169,7 @@ def _cache_key(url):
     except ValueError:
         return url
     host = (u.hostname or "").lower()
-    if _is_meego_host(host):
+    if MEEGO_HOST_RE.match(host):
         return f"{u.scheme}://{host}{u.path}"
     return f"{u.scheme}://{host}{u.path}" + (f"?{u.query}" if u.query and "sheet=" in u.query else "")
 
