@@ -288,8 +288,11 @@ collieApp.register(function* (shared) {
       history.replaceState(history.state, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
     }
     if (signing !== shared.signOutVersion) return;
-    const fromSnap = !shared.draftsSignedOut && !t && !code && !shared.collieEntryLink.test(location.hash) &&
-      !collieTaskDelivery.deliveryLink.test(location.hash) && loadSnap();
+    // A decision entry can scroll the chat before the live history replaces
+    // the snapshot, leaving the jump at a stale offset or the read position.
+    const hash = location.hash;
+    const fromSnap = !shared.draftsSignedOut && !t && !code && !shared.collieEntryLink.test(hash) &&
+      !/^#\/d\/e\d+$/.test(hash) && !collieTaskDelivery.deliveryLink.test(hash) && loadSnap();
     shared.hubsLoaded = (0, shared.loadHubs)();
     if (fromSnap) showApp();
     const launchRead = shared.superRead.read, launchPlacement = shared.readPlacement, launchJump = shared.jumpSeq;

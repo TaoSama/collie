@@ -11,7 +11,7 @@ const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
 
 function startup(hash, fromSnap = false, authorized = true) {
-  const requests = [];
+  const requests = [], paints = [];
   let receiveState;
   const state = new Promise((resolve) => { receiveState = resolve; });
   const waitForPaint = new Promise((resolve) => setImmediate(resolve));
@@ -24,7 +24,12 @@ function startup(hash, fromSnap = false, authorized = true) {
     readOpenPending: false, loadSnap: () => fromSnap, registerSW() {}, stripLarkJumpParams() {},
     draftStorage: { prune: async () => {} }, legacyDrafts: Promise.resolve(), syncDraftIndex() {},
     sharePicker: { refresh() {}, auth() {} }, loadHubs: async () => {},
-    $: () => appNode, showApp() { appNode.hidden = false; context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane"; },
+    $: () => appNode,
+    showApp() {
+      paints.push([context.location.hash, context.sup?.entries]);
+      appNode.hidden = false;
+      context.view = hash === "#/collie" ? "collie" : hash.startsWith("#/wb") ? "wb" : "pane";
+    },
     api: async (path) => {
       requests.push(path);
       if (path === "/api/state") return state;
@@ -47,7 +52,7 @@ function startup(hash, fromSnap = false, authorized = true) {
   context.collieTaskDelivery = context.window.collieTaskDelivery;
   vm.runInContext(link + "\n" + app.slice(begin, end), context);
   const result = context.boot();
-  return { appNode, requests, receiveState, result, waitForPaint, context, signIn() { authorized = true; return context.boot(); } };
+  return { appNode, requests, paints, receiveState, result, waitForPaint, context, signIn() { authorized = true; return context.boot(); } };
 }
 
 test("cold main chat is available while device state is still loading", async () => {
@@ -110,6 +115,25 @@ test("a chat entry link waits for live history even with a cached snapshot", asy
   run.receiveState({});
   await run.result;
   assert.equal(run.appNode.hidden, false);
+});
+
+test("a decision entry link routes once live history is ready, even with a cached snapshot", async () => {
+  const hash = "#/d/e42";
+  const run = startup(hash, true);
+  await run.waitForPaint;
+  assert.deepEqual(run.paints, []);
+  assert.ok(run.requests.includes("/api/super?workers=summary"));
+  run.receiveState({});
+  await run.result;
+  assert.deepEqual(run.paints, [[hash, []]]);
+});
+
+test("a pane decision link still opens from a cached snapshot", async () => {
+  const run = startup("#/d/pane/pane", true);
+  await run.waitForPaint;
+  assert.equal(run.appNode.hidden, false);
+  run.receiveState({});
+  await run.result;
 });
 
 test("delivery link keeps its hash through an unauthorized boot and routes after login", async () => {
