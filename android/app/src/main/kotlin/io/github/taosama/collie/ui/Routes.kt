@@ -18,6 +18,7 @@ object Routes {
     fun home() = "#/collie"
     fun inbox() = "#/auto/inbox"
     fun devices() = "#/devices"
+    fun preferences() = "#/prefs"
     fun timers() = "#/auto"
     fun completed() = "#/wb/_/completed/all"
 
@@ -59,7 +60,7 @@ object Routes {
     internal fun valid(route: String): Boolean {
         if (route.length > 6200) return false
         val canonical = when {
-            route in setOf(home(), inbox(), devices(), timers(), completed()) -> route
+            route in setOf(home(), inbox(), devices(), preferences(), timers(), completed()) -> route
             route.startsWith("#/p/") -> decode(route.removePrefix("#/p/"))?.let(::pane)
             route.startsWith("#/d/pane/") -> decode(route.removePrefix("#/d/pane/"))?.let(::paneDecision)
             route.startsWith("#/d/") -> decision(route.removePrefix("#/d/"))

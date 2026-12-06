@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
                                 readiness = readiness,
                                 notificationSettings = notificationSettings,
                                 openIntent = openIntent,
+                                openWebPreferences = { openRoute(Routes.preferences()) },
                                 showMessage = showMessage,
                                 onPermissionChange = { permissionRevision++ },
                                 onBack = closeSettings,
