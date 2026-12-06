@@ -131,8 +131,9 @@ internal fun CompanionSettings(
             item("diagnostics") {
                 SettingsDiagnostics(
                     readiness,
-                    notificationSettings.remindersEnabled,
-                    notificationSettings.keepAliveEnabled,
+                    runtime,
+                    state,
+                    notificationSettings,
                     showDiagnostics,
                     openSystemPage,
                 )

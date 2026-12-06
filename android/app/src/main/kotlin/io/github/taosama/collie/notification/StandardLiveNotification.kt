@@ -180,7 +180,7 @@ internal fun queryXiaomiFocusAllowed(context: Context): Boolean? = try {
             "canShowFocus",
             null,
             args,
-        )?.getBoolean("canShowFocus", false)
+        )?.takeIf { it.containsKey("canShowFocus") }?.getBoolean("canShowFocus")
     }
 } catch (_: RuntimeException) {
     null

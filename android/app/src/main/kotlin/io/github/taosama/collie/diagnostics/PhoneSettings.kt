@@ -7,10 +7,14 @@ import android.net.Uri
 import android.provider.Settings
 import android.util.Log
 import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
+import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
 
+private const val ACTION_ZEN_MODE_SETTINGS = "android.settings.ZEN_MODE_SETTINGS"
+
 internal enum class PhoneSettingsPage {
-    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, BATTERY, AUTOSTART, APP_DETAILS,
+    NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, LIVE_CHANNEL, PROMOTION,
+    BATTERY, POWER_SAVER, BACKGROUND_DATA, DND, AUTOSTART, RECENTS_LOCK, VENDOR_BATTERY, APP_DETAILS,
 }
 
 internal fun openPhoneSettings(
@@ -18,17 +22,22 @@ internal fun openPhoneSettings(
     destination: PhoneSettingsPage,
     rom: PhoneRom,
 ): Boolean {
-    val primary = if (destination == PhoneSettingsPage.AUTOSTART && rom != PhoneRom.HYPER_OS && rom != PhoneRom.MIUI) {
-        PhoneSettingsPage.APP_DETAILS
-    } else {
-        destination
+    val primary = destination.intent(context.packageName, rom)
+    if (primary != null && launch(context, destination, primary)) return true
+    if (destination in channelPages) {
+        val notifications = requireNotNull(PhoneSettingsPage.NOTIFICATIONS.intent(context.packageName, rom))
+        if (launch(context, PhoneSettingsPage.NOTIFICATIONS, notifications)) return true
     }
-    return launch(context, primary) ||
-        (primary != PhoneSettingsPage.APP_DETAILS && launch(context, PhoneSettingsPage.APP_DETAILS))
+    return destination != PhoneSettingsPage.APP_DETAILS &&
+        launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(context.packageName))
 }
 
-private fun launch(context: Context, page: PhoneSettingsPage): Boolean = try {
-    context.startActivity(page.intent(context.packageName))
+private val channelPages = setOf(
+    PhoneSettingsPage.KEEPALIVE_CHANNEL, PhoneSettingsPage.REMINDER_CHANNEL, PhoneSettingsPage.LIVE_CHANNEL,
+)
+
+private fun launch(context: Context, page: PhoneSettingsPage, intent: Intent): Boolean = try {
+    context.startActivity(intent)
     true
 } catch (error: ActivityNotFoundException) {
     Log.i(DIAGNOSTICS_TAG, "Settings activity unavailable for $page", error)
@@ -38,21 +47,36 @@ private fun launch(context: Context, page: PhoneSettingsPage): Boolean = try {
     false
 }
 
-private fun PhoneSettingsPage.intent(packageName: String): Intent = when (this) {
+private fun PhoneSettingsPage.intent(packageName: String, rom: PhoneRom): Intent? = when (this) {
     PhoneSettingsPage.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
     PhoneSettingsPage.KEEPALIVE_CHANNEL -> channelIntent(packageName, KEEPALIVE_CHANNEL)
     PhoneSettingsPage.REMINDER_CHANNEL -> channelIntent(packageName, REMINDER_CHANNEL)
+    PhoneSettingsPage.LIVE_CHANNEL -> channelIntent(packageName, LIVE_CHANNEL)
+    PhoneSettingsPage.PROMOTION -> Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
+        .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
     PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    PhoneSettingsPage.AUTOSTART -> Intent().setClassName(
-        "com.miui.securitycenter",
-        "com.miui.permcenter.autostart.AutoStartManagementActivity",
+    PhoneSettingsPage.POWER_SAVER -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
+    PhoneSettingsPage.BACKGROUND_DATA -> Intent(
+        Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, packageUri(packageName),
     )
-    PhoneSettingsPage.APP_DETAILS -> Intent(
-        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-        Uri.fromParts("package", packageName, null),
-    )
+    PhoneSettingsPage.DND -> Intent(ACTION_ZEN_MODE_SETTINGS)
+    PhoneSettingsPage.AUTOSTART -> if (rom.isXiaomi) {
+        Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+    } else null
+    PhoneSettingsPage.RECENTS_LOCK -> if (rom.isXiaomi) {
+        Intent("miui.intent.action.OPTIMIZE_MANAGE_SETTINGS").setPackage("com.miui.securitycenter")
+    } else null
+    PhoneSettingsPage.VENDOR_BATTERY -> if (rom == PhoneRom.ORIGIN_OS) {
+        Intent("com.iqoo.powersaving.battery.high.power.jump").setPackage("com.iqoo.powersaving")
+    } else null
+    PhoneSettingsPage.APP_DETAILS -> appDetails(packageName)
 }
+
+private fun packageUri(packageName: String) = Uri.fromParts("package", packageName, null)
+
+private fun appDetails(packageName: String) =
+    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri(packageName))
 
 private fun channelIntent(packageName: String, channel: String): Intent =
     Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)

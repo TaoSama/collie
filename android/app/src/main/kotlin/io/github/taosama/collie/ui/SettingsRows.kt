@@ -53,10 +53,11 @@ internal fun SettingsActionRow(
     trailingText: String? = null,
     status: String? = null,
     statusTone: Color = collieColors.ok,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
 ) {
+    val action = if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).then(action)
             .padding(horizontal = 14.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -68,7 +69,7 @@ internal fun SettingsActionRow(
         if (status != null) {
             SettingsPill(status, statusTone)
         }
-        DisclosureChevron()
+        if (onClick != null) DisclosureChevron()
     }
 }
 

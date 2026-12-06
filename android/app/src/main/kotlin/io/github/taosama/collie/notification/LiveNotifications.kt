@@ -113,6 +113,8 @@ class LiveNotifications internal constructor(
     /** Current ongoing FGS notification before the first render lands. */
     fun keepAliveNotification(): Notification = barState.build(app, useLargeBrandIcon())
 
+    internal val supportsVivoLive: Boolean get() = superxIsland.supported
+
     fun permissionStatus(): NotificationPermissionStatus = NotificationPermissionStatus(
         notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
         keepAliveChannelVisible = notificationChannelEnabled(manager, KEEPALIVE_CHANNEL),

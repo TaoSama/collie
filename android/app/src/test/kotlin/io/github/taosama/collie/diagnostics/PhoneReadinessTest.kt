@@ -67,6 +67,14 @@ class PhoneReadinessTest {
     }
 
     @Test
+    fun diagnosticDistinguishesMissingChannelFromDisabledChannel() {
+        assertEquals(DiagnosticChannel.MISSING, diagnosticChannel(null, groupBlocked = false))
+        assertEquals(DiagnosticChannel.OFF, diagnosticChannel(NotificationManager.IMPORTANCE_NONE, groupBlocked = false))
+        assertEquals(DiagnosticChannel.OFF, diagnosticChannel(NotificationManager.IMPORTANCE_HIGH, groupBlocked = true))
+        assertEquals(DiagnosticChannel.ON, diagnosticChannel(NotificationManager.IMPORTANCE_MIN, groupBlocked = false))
+    }
+
+    @Test
     fun classifiesSystemTerminationAndIgnoresNormalExits() {
         val reasons = mapOf(
             ApplicationExitInfo.REASON_LOW_MEMORY to BackgroundExit.LOW_MEMORY,

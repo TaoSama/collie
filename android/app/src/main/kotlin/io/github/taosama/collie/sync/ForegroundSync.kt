@@ -30,6 +30,8 @@ internal data class ActiveNetwork(
     val blocked: Boolean = false,
 )
 
+internal enum class ObservedNetwork { ABSENT, BLOCKED, UNVALIDATED, VALIDATED }
+
 internal sealed interface NetworkEvent {
     data object InitialOffline : NetworkEvent
     data class Available(val network: Network) : NetworkEvent
@@ -68,6 +70,12 @@ internal suspend fun CompanionRuntime.observeForeground(
     paired: Flow<PairedSession?>,
 ) {
     combine(visible, paired, defaultNetwork(context)) { foreground, session, network ->
+        observedNetwork.value = when {
+            network == null -> ObservedNetwork.ABSENT
+            network.blocked -> ObservedNetwork.BLOCKED
+            network.validated -> ObservedNetwork.VALIDATED
+            else -> ObservedNetwork.UNVALIDATED
+        }
         session?.let { ForegroundConnection(it, foreground, network) }
     }.distinctUntilChanged().collectLatest { connection ->
         if (connection == null || !connection.visible) return@collectLatest
@@ -144,6 +152,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                     }
                     try {
                         api.events(session.credentials).collect { event ->
+                            hubStreamScope.value = session.scope
                             when (event.type) {
                                 "super", "state" -> {
                                     val feed = if (event.type == "super") Feed.SUPER else Feed.STATE
@@ -172,6 +181,7 @@ private suspend fun CompanionRuntime.stayConnected(session: PairedSession) {
                             }
                         }
                     } finally {
+                        hubStreamScope.value = null
                         taskVersions.cancel()
                         legacyTasksJob?.cancel()
                         overviewJob?.cancel()

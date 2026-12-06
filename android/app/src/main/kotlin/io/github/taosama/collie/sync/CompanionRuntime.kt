@@ -86,6 +86,9 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
     private val readSync = ReadSyncQueue(appScope) { runQueuedReadSync() }
     val notifications = LiveNotifications(context)
     private val keepAlive = KeepAliveController(context)
+    internal val keepAliveRunning = keepAlive.running
+    internal val hubStreamScope = MutableStateFlow<String?>(null)
+    internal val observedNetwork = MutableStateFlow<ObservedNetwork?>(null)
 
     init {
         appScope.launch { restore() }
