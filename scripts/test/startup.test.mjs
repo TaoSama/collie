@@ -48,6 +48,7 @@ function startup(hash, fromSnap = false, authorized = true, offline = false) {
     },
     setLocalState(data) { context.localState = data; },
     renderSide() {}, renderHead() {}, renderSuper() {}, taskAuthenticated: false, prefetchTasks() {},
+    taskDock: { restoreSavedPin() { context.taskDockRestored = context.taskAuthenticated && context.view === "collie"; } },
     hubOf: () => false, current: null,
     scheduleDraftPrune() {}, connect() { context.connected = true; }, loadExternal() {}, fetchHeaderStatus() {},
     clearInterval() {}, setInterval() {}, loadHistory() {}, offerLocalApp() {}, syncPush() {},
@@ -101,6 +102,7 @@ test("a warm open keeps the regular chat window when refreshing its snapshot", a
   assert.equal(run.appNode.hidden, false);
   assert.ok(run.requests.includes("/api/super?workers=summary"));
   assert.ok(!run.requests.includes("/api/super?workers=summary&startup=1"));
+  assert.equal(run.context.taskDockRestored, true);
   run.receiveState({});
   await run.result;
 });

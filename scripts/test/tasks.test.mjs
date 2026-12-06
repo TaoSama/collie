@@ -14,7 +14,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readAppSource();
 const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false, taskGoals: () => null };
-const taskDock = { controlsHTML: () => "", pinHintHTML: "", syncControls() {}, syncPanel() {} };
+const taskDock = { controlsHTML: () => "", pinHTML: "", pinHintHTML: "", canRestore: () => false, syncControls() {}, syncPanel() {} };
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
@@ -24,7 +24,7 @@ function appSection(start, end) {
   return app.slice(first, last);
 }
 
-test("unpin hides the task panel before clearing its dock layout and retains the chosen width", () => {
+test("the task dock restores the pin and width after navigation and reload, until unpinned", () => {
   function element(rect = {}) {
     const attrs = new Map(), events = new Map();
     return {
@@ -36,7 +36,8 @@ test("unpin hides the task panel before clearing its dock layout and retains the
       focus() { focused = this; },
     };
   }
-  let focused, width;
+  let focused, narrow = false;
+  const settings = new Map([["taskDockWidth", 399]]);
   const panel = element(), handle = element(), opener = element();
   const nodes = {
     "#v-collie": element({ width: 1140, right: 1440, bottom: 960 }),
@@ -46,8 +47,9 @@ test("unpin hides the task panel before clearing its dock layout and retains the
   };
   let dock;
   const shared = {
-    $: (selector) => nodes[selector], ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} },
-    store: { get: () => width, set: (key, value) => { width = value; } },
+    $: (selector) => nodes[selector], ico: () => "", narrow: () => narrow, narrowMQ: { addEventListener() {} },
+    view: "collie", taskAuthenticated: true,
+    store: { get: (key, fallback) => settings.get(key) ?? fallback, set: (key, value) => settings.set(key, value) },
     dismissTaskPanel() {
       assert.equal(panel.attrs.has("data-pinned"), true);
       panel.hidden = true;
@@ -63,8 +65,8 @@ test("unpin hides the task panel before clearing its dock layout and retains the
     module.next();
     return value.taskDock;
   }
-  width = 399;
   dock = loadDock();
+  assert.equal(dock.canRestore(), false);
   dock.syncPanel();
   dock.activate("pin");
   assert.equal(handle.attrs.get("aria-valuenow"), "399");
@@ -72,6 +74,26 @@ test("unpin hides the task panel before clearing its dock layout and retains the
   handle.events.get("keydown")({ key: "ArrowLeft", preventDefault() {} });
   assert.equal(handle.attrs.get("aria-valuenow"), "415");
   assert.equal(panel.attrs.has("data-two-columns"), true);
+
+  shared.view = "prefs";
+  panel.hidden = true;
+  dock.syncPanel();
+  assert.equal(dock.pinned, false);
+  assert.equal(dock.canRestore(), false);
+  shared.view = "collie";
+  narrow = true;
+  assert.equal(dock.canRestore(), false);
+  narrow = false;
+  assert.equal(dock.canRestore(), true);
+  panel.hidden = false;
+  dock.syncPanel();
+  assert.equal(dock.pinned, true);
+
+  dock = loadDock();
+  assert.equal(dock.canRestore(), true);
+  dock.syncPanel();
+  assert.equal(dock.pinned, true);
+  assert.equal(handle.attrs.get("aria-valuenow"), "415");
   dock.activate("pin");
   assert.equal(panel.hidden, true);
   assert.equal(handle.hidden, true);
@@ -80,8 +102,10 @@ test("unpin hides the task panel before clearing its dock layout and retains the
   assert.equal(nodes["#v-collie"].attrs.has("data-task-docked"), false);
 
   dock = loadDock();
+  assert.equal(dock.canRestore(), false);
   panel.hidden = false;
   dock.syncPanel();
+  assert.equal(dock.pinned, false);
   dock.activate("pin");
   assert.equal(handle.attrs.get("aria-valuenow"), "415");
 });

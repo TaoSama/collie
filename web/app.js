@@ -349,6 +349,7 @@ collieApp.register(function* (shared) {
       if (signing !== shared.signOutVersion) return;
       showApp();
     }
+    shared.taskDock.restoreSavedPin();
     (0, shared.scheduleDraftPrune)();
     sharePicker.auth(ses.status === "fulfilled" || (0, shared.$)("#login").hidden);
     (0, shared.connect)();

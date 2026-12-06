@@ -215,7 +215,7 @@
 .msg-acts .t { margin-left: 6px; font-size: var(--fs-small); font-variant-numeric: tabular-nums; }
 .pin-ind {
   display: inline-flex; align-items: center; gap: 4px; margin: 0 0 4px;
-  font-size: calc(var(--fs-tiny) + 0.5px); line-height: 16px; color: var(--pin); user-select: none;
+  font-size: calc(var(--fs-tiny) + 0.5px); line-height: 16px; color: var(--pin-accent); user-select: none;
 }
 :is(#v-collie, #run-view) .mine > .pin-ind { margin: 0 4px 3px 0; }
 .pin-ind svg { width: 12.5px; height: 12.5px; stroke-width: calc(1.85 * var(--stroke)); }

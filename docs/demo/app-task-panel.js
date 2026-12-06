@@ -41,9 +41,8 @@ collieApp.register(function* (shared) {
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
-    const { controlsHTML, pinHintHTML } = shared.taskDock;
-    const controls = controlsHTML();
-    const detail = shared.leaderDetailHTML(controls, pinHintHTML);
+    const { controlsHTML, pinHTML, pinHintHTML } = shared.taskDock;
+    const detail = shared.leaderDetailHTML(controlsHTML(true), pinHintHTML);
     if (detail) return detail;
     const pend = new Set((0, shared.activePending)().map((p) => p.task));
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
@@ -69,7 +68,7 @@ collieApp.register(function* (shared) {
     if (!goals && taskTab === "goals") taskTab = "active"; // switched off meanwhile
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
-      <div class="tp-h"><span class="tp-title">任务</span>${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}${controls}</div>
+      <div class="tp-h"><span class="tp-title">任务</span>${pinHTML}${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}${controlsHTML()}</div>
       ${pinHintHTML}
       ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length, goals)}
       ${taskTab === "active" ? '<div class="tp-columns"><span>任务与进度</span><span>跟进与交付</span></div>' : ""}
@@ -114,8 +113,7 @@ collieApp.register(function* (shared) {
   // 自动化 › 记忆, scrolled to a task file and unfolded (or at the top).
   let memReveal = "";
   function taskPanelSnapshot() {
-    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer,
-      ...(shared.taskDock.pinned ? { pinned: true } : {}) };
+    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer };
   }
   function openTaskFile(path, fromPanel = false) {
     const panelState = fromPanel ? taskPanelSnapshot() : null;
@@ -279,7 +277,7 @@ collieApp.register(function* (shared) {
   });
   function syncTaskPanel(snapshot) {
     const changed = (0, shared.setLeaderDetail)(snapshot?.leader);
-    toggleTaskPanel(!!snapshot, snapshot);
+    toggleTaskPanel(!!snapshot || shared.taskDock.canRestore(), snapshot);
     if (snapshot && changed && !snapshot.leader) taskPanel.scrollTop = snapshot.scrollTop || 0;
   }
   function toggleTaskPanel(open, snapshot) {
@@ -303,7 +301,7 @@ collieApp.register(function* (shared) {
       foldedTaskGroups.clear();
       for (const key of snapshot?.folded ?? []) foldedTaskGroups.add(key);
     }
-    shared.taskDock.syncPanel(snapshot);
+    shared.taskDock.syncPanel();
     if (open) {
       if (taskErr) taskAt = 0;
       renderTaskPanel();

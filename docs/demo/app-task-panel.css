@@ -60,14 +60,14 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 .tp-title { white-space: nowrap; font-weight: var(--fw-medium); }
 .tp-tally + .tp-controls { margin-inline-start: 0; }
 .tp-controls > .icon-btn { width: 28px; height: 28px; }
-.btn.tp-pin { gap: 4px; padding-inline: 8px; white-space: nowrap; }
+.btn.tp-pin {
+  gap: 4px; padding-inline: 8px; white-space: nowrap;
+  color: var(--pin-accent); border-color: color-mix(in srgb, var(--pin-accent) 35%, var(--line));
+  background: color-mix(in srgb, var(--pin-accent) 10%, var(--bg));
+}
 .tp-pin svg, #task-dock-restore svg { width: 14px; height: 14px; }
 .tp-pin[aria-disabled="true"] { opacity: .65; }
-.tp-pin[aria-pressed="true"] {
-  color: var(--pin); border-color: color-mix(in srgb, var(--pin) 35%, var(--line));
-  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
-}
-.tp-pin[aria-pressed="true"] .pin-body { fill: color-mix(in srgb, var(--pin) 28%, transparent); }
+.tp-pin[aria-pressed="true"] .pin-body { fill: color-mix(in srgb, var(--pin-accent) 28%, transparent); }
 
 #v-collie { --task-dock-inset: 12px; --task-dock-motion: 200ms; --task-dock-ease: cubic-bezier(.22, .68, .26, 1); }
 #v-collie[data-task-docked] > :is(.chatbg, .composer) { margin-inline-end: var(--task-dock-reserve); }
@@ -144,7 +144,7 @@ a.tp-chip:not([href]) { cursor: default; opacity: .7; }
 @media (max-width: 760px), (max-height: 500px) and (pointer: coarse) {
   #v-collie .d-head { position: relative; }
   .task-wrap { position: static; }
-  .tp-controls { display: none; }
+  .tp-controls, .tp-h > .tp-pin { display: none; }
   .task-panel { top: calc(100% + 4px); left: 10px; right: 10px; width: auto; max-height: calc(var(--vh) - 160px); overscroll-behavior: contain; }
   .tp-h { padding: 12px 16px 6px; }
   .tp-group-head > button, .tp-workbench { min-height: 44px; }
