@@ -6,6 +6,7 @@ collieApp.register(function* (shared) {
     get deviceListRequest() { return deviceListRequest; }, set deviceListRequest(value) { deviceListRequest = value; },
     get browserCodeRequest() { return browserCodeRequest; }, set browserCodeRequest(value) { browserCodeRequest = value; },
     get browserCodeError() { return browserCodeError; }, set browserCodeError(value) { browserCodeError = value; },
+    get deviceList() { return deviceList; },
     get loadDevices() { return loadDevices; },
     get copy() { return copy; },
   };
@@ -13,7 +14,11 @@ collieApp.register(function* (shared) {
   let devSeq = 0, lastDevicesAt = 0, deviceListRequest, browserCodeRequest, browserCodeError = false;
   function deviceList() {
     if (!deviceListRequest) {
-      const request = (0, shared.api)("/api/devices").finally(() => {
+      const request = (0, shared.api)("/api/devices").then((r) => {
+        if (deviceListRequest !== request) return deviceListRequest ?? r;
+        (0, shared.syncUpdateNote)(r);
+        return r;
+      }).finally(() => {
         if (deviceListRequest === request) deviceListRequest = null;
       });
       deviceListRequest = request;

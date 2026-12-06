@@ -8,6 +8,7 @@ collieApp.register(function* (shared) {
     get cmpVer() { return cmpVer; },
     get isOld() { return isOld; },
     get checkUpdates() { return checkUpdates; },
+    get syncUpdateNote() { return syncUpdateNote; },
     get verTag() { return verTag; },
     get updateRow() { return updateRow; },
     get versionBar() { return versionBar; },
@@ -61,7 +62,7 @@ collieApp.register(function* (shared) {
   const versionTip = (0, shared.$)("#version-tip");
   const versionTipDelay = 300;
   const versionCacheMs = 60 * 1000;
-  let versionTimer, versionRequest, versionCache, versionCachedAt = 0;
+  let versionTimer, versionCache, versionCachedAt = 0;
   let versionHovered = false, versionFocused = false, versionDismissed = false;
 
   const versionTipWanted = () => !shared.touchMQ.matches && !versionDismissed && (versionHovered || versionFocused);
@@ -70,27 +71,23 @@ collieApp.register(function* (shared) {
     versionTip.hidden = true;
     versionAnchor.removeAttribute("aria-describedby");
   }
-  function renderVersionTip(have, latest) {
+  function renderVersionTip({ have, latest, outdated }) {
     const number = (v) => `<span class="mono">${(0, shared.esc)(v || "—")}</span>`;
-    if (have && have === latest) return `<span>已是最新</span> ${number(have)}`;
+    if (have && have === latest && !outdated.length) return `<span>已是最新</span> ${number(have)}`;
     const old = isOld(have, latest);
     return `<span class="version-tip-version">当前 ${number(have)}</span>
       <span aria-hidden="true">${old ? "→" : "·"}</span>
       <span class="version-tip-version">最新 ${number(latest)}</span>
-      ${old ? '<span class="version-tip-new">有新版</span>' : ""}`;
+      ${outdated.length ? '<span class="version-tip-new">有新版</span>' : ""}`;
   }
   async function showVersionTip() {
     if (!versionTipWanted()) return;
     try {
       if (!versionCache || Date.now() - versionCachedAt >= versionCacheMs) {
-        versionRequest ??= (0, shared.api)("/api/devices").then((r) => {
-          versionCache = { have: r.hub?.version, latest: r.latest };
-          versionCachedAt = Date.now();
-        }).finally(() => { versionRequest = null; });
-        await versionRequest;
+        await (0, shared.deviceList)();
       }
-      if (!versionTipWanted() || !(versionCache.have || versionCache.latest)) return;
-      versionTip.innerHTML = renderVersionTip(versionCache.have, versionCache.latest);
+      if (!versionTipWanted() || !(versionCache?.have || versionCache?.latest)) return;
+      versionTip.innerHTML = renderVersionTip(versionCache);
       versionTip.hidden = false;
       versionAnchor.setAttribute("aria-describedby", versionTip.id);
     } catch (error) {
@@ -134,15 +131,28 @@ collieApp.register(function* (shared) {
     versionHovered = versionFocused = false;
     hideVersionTip();
   });
-  async function checkUpdates() {
-    try {
-      const r = await (0, shared.api)("/api/version");
-      const n = (0, shared.$)("#update-note");
-      n.hidden = !r.outdated?.length;
-      n.title = r.outdated?.length ? `Collie ${r.latest} 已发布，可以更新：${r.outdated.join("、")}（看「设备」页）` : "";
-    } catch {}
+  const outdatedMachines = (r) => (0, shared.machineList)(r).filter((m) => m.online && isOld(m.version, r.latest));
+  function syncUpdateNote(r) {
+    const outdated = outdatedMachines(r).map((m) => m.name);
+    versionCache = { have: r.hub?.version, latest: r.latest, outdated };
+    versionCachedAt = Date.now();
+    const n = (0, shared.$)("#update-note");
+    n.hidden = !outdated.length;
+    n.title = outdated.length ? `Collie ${r.latest} 已发布，可以更新：${outdated.join("、")}（看「设备」页）` : "";
+    if (!versionTip.hidden) versionTip.innerHTML = renderVersionTip(versionCache);
   }
-  checkUpdates();
+
+  async function checkUpdates(refresh = false) {
+    if (refresh) {
+      versionCachedAt = 0;
+      shared.deviceListRequest = null;
+    }
+    try {
+      await (0, shared.deviceList)();
+    } catch (error) {
+      if (error.message !== "unauthorized") console.warn("Could not check for updates", error);
+    }
+  }
   setInterval(checkUpdates, 30 * 60 * 1000);
   // 有新版 opens the computers, where 全部更新 is.
   (0, shared.$)("#update-note").addEventListener("click", () => {
@@ -176,7 +186,7 @@ collieApp.register(function* (shared) {
       return `<div class="fleet-up${f.error ? " failed" : ""}"><p class="pair-hint">${text}</p>${f.error && !fleetUpBusy
         ? `<button class="btn small primary" data-fleet-up="retry">重试</button><button class="btn small ghost" data-fleet-up="stop">算了</button>` : ""}</div>`;
     }
-    const old = (0, shared.machineList)(r).filter((m) => m.online && isOld(m.version, r.latest));
+    const old = outdatedMachines(r);
     if (!old.length) return "";
     return `<div class="fleet-up"><p class="pair-hint">${old.length} 台电脑可以更新到 ${(0, shared.esc)(r.latest)}：${(0, shared.esc)(old.map((m) => m.name).join("、"))}</p>
       <button class="btn small primary" data-fleet-up="start">全部更新</button></div>`;

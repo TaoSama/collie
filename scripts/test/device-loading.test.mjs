@@ -21,6 +21,7 @@ function fixture() {
     DEV_VIEW: { connect: (r) => [r.devices.length, pairing.browser?.code], machines: () => ["machines"] },
     document: { querySelectorAll: () => [], activeElement: null },
     drawDevicesBody: (_body, html) => draws.push(Array.from(html)),
+    syncUpdateNote() {},
     pickOpen: null, pollSysmon() {}, console: { warn() {} },
   };
   const { load, pairError } = vm.runInNewContext(app.slice(start, end) + "\n({ load: loadDevices, pairError: () => browserCodeError });", ctx);

@@ -162,6 +162,7 @@ collieApp.register(function* (shared) {
 
   function connect() {
     const ev = new EventSource("/api/events?workers=summary");
+    let machineVersions;
     ev.addEventListener("session-lifecycle", shared.lifecycleChanged);
     ev.addEventListener("super", (e) => {
       const previous = superRead.read;
@@ -184,6 +185,11 @@ collieApp.register(function* (shared) {
     });
     ev.addEventListener("state", (e) => {
       localState = normPaneState(JSON.parse(e.data));
+      const versions = JSON.stringify((localState.machines || []).map((m) => [m.id, m.online, m.version]).sort());
+      if (versions !== machineVersions) {
+        machineVersions = versions;
+        (0, shared.checkUpdates)(true);
+      }
       shared.localShareStateReady = true;
       const next = mergedState();
       notifyTransitions(next);
@@ -193,7 +199,10 @@ collieApp.register(function* (shared) {
       if (view === "collie") (0, shared.renderSuper)();
       if (view === "wb") shared.workbench.refreshAgenda();
     });
-    ev.onopen = () => (0, shared.$)("#conn").className = "conn on";
+    ev.onopen = () => {
+      machineVersions = undefined;
+      (0, shared.$)("#conn").className = "conn on";
+    };
     ev.onerror = async () => {
       if (liveEv === ev) {
         shared.localShareStateReady = false;
