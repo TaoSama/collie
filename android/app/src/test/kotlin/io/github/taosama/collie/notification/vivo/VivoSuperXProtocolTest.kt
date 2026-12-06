@@ -140,20 +140,6 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
-    fun islandDisplaysMaskKeepsIslandSurfacesAndDropsNotificationRow() {
-        // 0x10110 = lockscreen(0x10) | status bar(0x100) | AOD(0x10000); the 0x1
-        // notification-center bit is absent from this mask.
-        assertEquals(0x10110, VivoSuperX.DISPLAYS_ISLAND_SURFACES)
-        assertEquals(65808, VivoSuperX.DISPLAYS_ISLAND_SURFACES)
-        assertEquals(0, VivoSuperX.DISPLAYS_ISLAND_SURFACES and VivoSuperX.DISPLAY_BIT_NOTIFICATION)
-        assertTrue(VivoSuperX.DISPLAYS_ISLAND_SURFACES and VivoSuperX.DISPLAY_BIT_LOCKSCREEN != 0)
-        assertTrue(VivoSuperX.DISPLAYS_ISLAND_SURFACES and VivoSuperX.DISPLAY_BIT_STATUS_BAR != 0)
-        assertTrue(VivoSuperX.DISPLAYS_ISLAND_SURFACES and VivoSuperX.DISPLAY_BIT_AOD != 0)
-        // The previous all-surfaces value included the notification bit.
-        assertEquals(65809, VivoSuperX.DISPLAYS_ISLAND_SURFACES or VivoSuperX.DISPLAY_BIT_NOTIFICATION)
-    }
-
-    @Test
     fun cardClockIssuesMonotonicTokensAcrossCreateUpdateAndEnd() {
         val clock = SuperXCardClock()
 

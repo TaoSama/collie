@@ -10,10 +10,12 @@ import android.os.Bundle
 import android.util.Log
 import io.github.taosama.collie.R
 import io.github.taosama.collie.notification.Notice
+import io.github.taosama.collie.notification.NoticeCopy
 import io.github.taosama.collie.notification.NoticeKind
 import io.github.taosama.collie.notification.distinctChoiceLabels
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationActions
+import io.github.taosama.collie.notification.publicCopy
 import io.github.taosama.collie.notification.visibleCopy
 import io.github.taosama.collie.ui.Routes
 import java.time.Instant
@@ -80,6 +82,7 @@ internal class VivoSuperXNotifier(
 
     private data class LastCard(
         val spec: SuperXCardSpec,
+        val publicCopy: NoticeCopy,
         val cardClick: PendingIntent,
         val buttonIntents: List<PendingIntent>,
         val capsuleBgColor: Int,
@@ -152,12 +155,10 @@ internal class VivoSuperXNotifier(
             }
             val lifecycle = clock.forTag(activeTag, tag)
             ensureChannel()
-            val notification = buildCardNotification(
-                spec, brandIcon, cardClick, buttonIntents, lifecycle, capsuleBgColor,
-            )
-            cardPoster(manager, notification)
+            val card = LastCard(spec, notice.publicCopy(stale = false), cardClick, buttonIntents, capsuleBgColor)
+            cardPoster(manager, buildCardNotification(card, lifecycle))
             activeTag = tag
-            lastCard = LastCard(spec, cardClick, buttonIntents, capsuleBgColor)
+            lastCard = card
             throttle.recordPosted(scope, now)
             Log.i(
                 VivoSuperX.LOG_TAG,
@@ -257,20 +258,17 @@ internal class VivoSuperXNotifier(
      * body assembly; only the lifecycle tokens differ.
      */
     private fun buildCardNotification(
-        spec: SuperXCardSpec,
-        brandIcon: Icon,
-        cardClick: PendingIntent,
-        buttonIntents: List<PendingIntent>,
+        card: LastCard,
         lifecycle: SuperXCardLifecycle,
-        capsuleBgColor: Int,
     ): Notification = Notification.Builder(app, VivoSuperX.CHANNEL_ID)
         .setSmallIcon(R.drawable.ic_collie_notification)
-        .setContentTitle(spec.title)
-        .setContentText(spec.content)
-        .setContentIntent(cardClick)
+        .setContentTitle(card.publicCopy.title.resolve(app))
+        .setContentText(card.publicCopy.body.resolve(app))
+        .setContentIntent(card.cardClick)
+        .setVisibility(Notification.VISIBILITY_PUBLIC)
         .setOngoing(true)
         .setOnlyAlertOnce(true)
-        .addExtras(buildExtras(spec, brandIcon, cardClick, buttonIntents, lifecycle, capsuleBgColor))
+        .addExtras(buildExtras(card.spec, brandIcon, card.cardClick, card.buttonIntents, lifecycle, card.capsuleBgColor))
         .build()
 
     private fun endCard() {
@@ -278,15 +276,7 @@ internal class VivoSuperXNotifier(
         if (card != null) {
             try {
                 val lifecycle = clock.end()
-                val notification = buildCardNotification(
-                    card.spec,
-                    brandIcon,
-                    card.cardClick,
-                    card.buttonIntents,
-                    lifecycle,
-                    card.capsuleBgColor,
-                )
-                cardPoster(manager, notification)
+                cardPoster(manager, buildCardNotification(card, lifecycle))
                 Log.i(
                     VivoSuperX.LOG_TAG,
                     "SuperX card ended operation=${lifecycle.operation} record=${lifecycle.changedRecord}",
@@ -423,7 +413,7 @@ internal class VivoSuperXNotifier(
             putBoolean(p + "sound", false)
             putBoolean(p + "disableInvertColor", true)
             putInt(p + "changedRecord", lifecycle.changedRecord)
-            putInt(p + "displays", VivoSuperX.DISPLAYS_ISLAND_SURFACES)
+            putInt(p + "displays", VivoSuperX.DISPLAY_BIT_STATUS_BAR)
             putBundle(p + "baseInfos", baseInfos)
             putBundle(p + "infos", infos)
             putBundle(p + "shortInfos", shortInfos)

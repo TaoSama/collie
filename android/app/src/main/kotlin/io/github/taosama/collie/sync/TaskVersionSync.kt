@@ -1,75 +1,59 @@
 package io.github.taosama.collie.sync
 
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal const val TASKS_VERSION_DEBOUNCE_MILLIS = 300L
 internal const val OVERVIEW_FALLBACK_INTERVAL_MILLIS = 6_000L
 internal const val OVERVIEW_STEADY_INTERVAL_MILLIS = 30_000L
+private const val TASKS_RETRY_DELAY_MILLIS = 1_000L
+private val taskFeeds = setOf(Feed.TASKS, Feed.COMPLETED)
 
-/**
- * Debounces Hub `tasks-version` SSE invalidations and tracks whether the connected Hub emits
- * `tasks-version` so [ForegroundSync] can slow its fallback overview cadence from 6s to 30s
- * once invalidations are confirmed live.
- */
-internal class TaskVersionDebouncer(
-    private val scope: CoroutineScope,
-    private val debounceMillis: Long = TASKS_VERSION_DEBOUNCE_MILLIS,
-    initialSeen: Boolean = false,
-    private val onSeen: () -> Unit = {},
-    private val onRefresh: suspend () -> Unit,
+/** Tracks invalidations for one SSE connection, with a single reader of the task feeds. */
+internal class TaskVersionSync(
+    private val refresh: suspend (Set<Feed>) -> Set<Feed>,
 ) {
-    @Volatile
-    var seenTasksVersion: Boolean = initialSeen
-        private set
+    private val version = MutableStateFlow<String?>(null)
 
-    private var lastVersion: String? = null
-    private var pendingJob: Job? = null
-
-    fun onVersion(version: String) {
-        val clean = version.trim()
-        if (clean.isEmpty()) return
-        if (!seenTasksVersion) {
-            seenTasksVersion = true
-            onSeen()
-        }
-        val previous = lastVersion
-        if (previous == null) {
-            // The initial SSE tasks-version accompanies the startup requestSync(); record the
-            // baseline without triggering a redundant fetch immediately on connect.
-            lastVersion = clean
-            return
-        }
-        if (clean == previous) return
-        lastVersion = clean
-        pendingJob?.cancel()
-        pendingJob = scope.launch {
-            delay(debounceMillis)
-            onRefresh()
-        }
+    fun onVersion(value: String) {
+        val clean = value.trim()
+        if (clean.isNotEmpty()) version.value = clean
     }
 
-    fun overviewIntervalMillis(): Long =
-        if (seenTasksVersion) OVERVIEW_STEADY_INTERVAL_MILLIS else OVERVIEW_FALLBACK_INTERVAL_MILLIS
+    suspend fun run() {
+        var pending: String? = null
+        var applied: String? = null
+        while (true) {
+            val changed = when {
+                pending == null -> withTimeoutOrNull(OVERVIEW_FALLBACK_INTERVAL_MILLIS) { version.first { it != pending } }
+                pending != applied -> withTimeoutOrNull(OVERVIEW_STEADY_INTERVAL_MILLIS) { version.first { it != pending } }
+                else -> version.first { it != pending }
+            }
+            if (changed != null) {
+                delay(TASKS_VERSION_DEBOUNCE_MILLIS)
+                pending = version.value
+                if (pending == applied) continue
+            }
 
-    fun cancel() {
-        pendingJob?.cancel()
-        pendingJob = null
+            // A partial refresh can change one feed, so the previously applied version no longer
+            // describes the pair until both feeds succeed for the pending version.
+            applied = null
+            val missing = refresh(taskFeeds)
+            val remaining = if (missing.isEmpty() || pending == null) missing else {
+                delay(TASKS_RETRY_DELAY_MILLIS)
+                refresh(missing)
+            }
+            if (remaining.isEmpty()) applied = pending
+        }
     }
 }
 
-/**
- * Targeted refresh for `tasks-version` SSE invalidations: fetches only `Feed.TASKS` and
- * `Feed.COMPLETED` and applies them through the existing versioned snapshot pipeline without
- * expanding [CompanionRuntime].
- */
-internal suspend fun CompanionRuntime.syncTasksAndCompleted(session: PairedSession) {
-    if (paired.value !== session) return
+internal suspend fun CompanionRuntime.syncTasksAndCompleted(session: PairedSession, feeds: Set<Feed>): Set<Feed> {
+    if (paired.value !== session) return feeds
     val version = nextVersion(session)
-    val payloads = fetch.readTasksAndCompleted(session.credentials)
-    if (payloads.isNotEmpty()) {
-        apply(session, version, payloads)
-    }
+    val payloads = fetch.readOptionalFeeds(session.credentials, feeds)
+    apply(session, version, payloads)
+    return feeds - payloads.keys
 }

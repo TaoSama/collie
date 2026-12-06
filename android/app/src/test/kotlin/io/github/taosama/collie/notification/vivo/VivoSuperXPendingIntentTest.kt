@@ -1,10 +1,10 @@
 package io.github.taosama.collie.notification.vivo
 
 import android.app.Application
-import android.app.PendingIntent
 import io.github.taosama.collie.notification.actionKey
 import io.github.taosama.collie.sync.DecisionAction
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,12 +14,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/**
- * Locks the PendingIntent identity contract behind the SuperX button row:
- * per-slot request codes, broadcast destination, immutable + UPDATE_CURRENT flags, and the
- * decision identity extras that [SuperXDecisionReceiver] validates. The cross-card record reuse
- * itself is an AMS behaviour covered on-device; here we pin the flags that make refresh correct.
- */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], manifest = Config.NONE, application = Application::class)
 class VivoSuperXPendingIntentTest {
@@ -38,11 +32,6 @@ class VivoSuperXPendingIntentTest {
             assertEquals(VivoSuperX.BUTTON_REQUEST_BASE + index, shadow.requestCode)
             assertTrue("slot $index must be a broadcast", shadow.isBroadcast)
             assertTrue("slot $index must be immutable", shadow.isImmutable)
-            assertTrue(
-                "slot $index must refresh reused extras via UPDATE_CURRENT",
-                shadow.flags and PendingIntent.FLAG_UPDATE_CURRENT != 0,
-            )
-
             val intent = shadow.savedIntent
             assertEquals(
                 SuperXDecisionReceiver::class.java.name,
@@ -75,39 +64,27 @@ class VivoSuperXPendingIntentTest {
     }
 
     @Test
-    fun sameSlotAcrossCardsRefreshesTheReusedSlotRecord() {
-        // The system reuses one PendingIntent record per (request code, filterEquals identity),
-        // and Intent.filterEquals ignores extras, so slot 0's record is shared across decision
-        // cards. Every card must still pass FLAG_UPDATE_CURRENT and bind its own identity extras;
-        // the latest card's extras are then what the reused record delivers. The first binding is
-        // asserted before the second build because Robolectric models record reuse and refreshes
-        // the shared shadow on the second build, mirroring the AMS behaviour locked end to end on
-        // the device.
-        val first = superXDecisionPendingIntent(context, scope, DecisionAction("e1"), 0)
-        val firstShadow = shadowOf(first)
-        assertEquals(VivoSuperX.BUTTON_REQUEST_BASE, firstShadow.requestCode)
-        assertTrue(firstShadow.flags and PendingIntent.FLAG_UPDATE_CURRENT != 0)
-        assertEquals(
-            "e1",
-            firstShadow.savedIntent.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID),
-        )
+    fun sameSlotKeepsItsOriginalDecisionAndSeparatesEveryIdentityField() {
+        val action = DecisionAction("e1", "原选项")
+        val first = superXDecisionPendingIntent(context, scope, action, 0)
+        assertEquals(first, superXDecisionPendingIntent(context, scope, action, 0))
 
-        val latestAction = DecisionAction("e2", "拒绝")
-        val second = superXDecisionPendingIntent(context, scope, latestAction, 0)
-        val secondShadow = shadowOf(second)
-        assertEquals(VivoSuperX.BUTTON_REQUEST_BASE, secondShadow.requestCode)
-        assertTrue(secondShadow.flags and PendingIntent.FLAG_UPDATE_CURRENT != 0)
-        assertEquals(
-            "e2",
-            secondShadow.savedIntent.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID),
+        val changes = listOf(
+            scope to action.copy(id = "e2"),
+            scope to action.copy(choice = "新选项"),
+            "b".repeat(64) to action,
         )
-        assertEquals(
-            "拒绝",
-            secondShadow.savedIntent.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE),
-        )
-        assertEquals(
-            latestAction.actionKey(),
-            secondShadow.savedIntent.getStringExtra(SuperXDecisionReceiver.EXTRA_ACTION_KEY),
-        )
+        for ((changedScope, changedAction) in changes) {
+            val next = superXDecisionPendingIntent(context, changedScope, changedAction, 0)
+            assertNotEquals(first, next)
+            val intent = shadowOf(next).savedIntent
+            assertEquals(changedScope, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_SCOPE))
+            assertEquals(changedAction.id, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID))
+            assertEquals(changedAction.choice, intent.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
+        }
+        val original = shadowOf(first).savedIntent
+        assertEquals(scope, original.getStringExtra(SuperXDecisionReceiver.EXTRA_SCOPE))
+        assertEquals(action.id, original.getStringExtra(SuperXDecisionReceiver.EXTRA_DECISION_ID))
+        assertEquals(action.choice, original.getStringExtra(SuperXDecisionReceiver.EXTRA_CHOICE))
     }
 }
