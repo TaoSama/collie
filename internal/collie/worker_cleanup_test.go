@@ -1,8 +1,10 @@
 package collie
 
 import (
+	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
@@ -299,14 +301,15 @@ func workerIdleScreen(kind string) string {
 func TestWorkerStopInterruptsTurn(t *testing.T) {
 	dialog := strings.Replace(agyTrust, "Accessing workspace:", "Workspace approval:", 1)
 	for _, tc := range []struct {
-		name, kind, status, screen                      string
-		folderGate, remainsBlocked, startsTurn, protect bool
+		name, kind, status, screen                                string
+		folderGate, remainsBlocked, startsTurn, slowView, protect bool
 	}{
 		{name: "working", kind: "claude", status: "working", screen: workerIdleScreen("claude")},
 		{name: "Claude suggestion", kind: "claude", status: "idle", screen: "────\n❯ \x1b[7mT\x1b[0m\x1b[2mry\x1b[0m\n────"},
 		{name: "Agy trust gate", kind: "agy", status: "blocked", screen: agyTrust, folderGate: true},
 		{name: "Agy option dismissed", kind: "agy", status: "blocked", screen: dialog},
 		{name: "Agy option starts a turn", kind: "agy", status: "blocked", screen: dialog, startsTurn: true},
+		{name: "Agy option starts a turn after slow view", kind: "agy", status: "blocked", screen: dialog, startsTurn: true, slowView: true},
 		{name: "Agy option still visible", kind: "agy", status: "blocked", screen: dialog, remainsBlocked: true},
 		{name: "Agy draft while marked blocked", kind: "agy", status: "blocked", screen: "> do not discard my draft", protect: true},
 	} {
@@ -318,6 +321,18 @@ func TestWorkerStopInterruptsTurn(t *testing.T) {
 			w.PaneID = f.add(w.WorkspaceID, w.Name, w.Name, w.Kind, sp.s.home)
 			p := f.panes[w.PaneID]
 			p.status, p.screen = tc.status, tc.screen
+			if tc.slowView {
+				delayed := false
+				sp.s.herdr.local.conn.dial = func(ctx context.Context) (net.Conn, error) {
+					if !delayed && f.count("pane.send_keys") == 1 {
+						delayed = true
+						if err := sleepCtx(ctx, 3100*time.Millisecond); err != nil {
+							return nil, err
+						}
+					}
+					return f.dial(ctx)
+				}
+			}
 			p.onKeys = func(keys []string) {
 				if len(keys) == 1 && keys[0] == "esc" && !tc.remainsBlocked {
 					if tc.startsTurn && len(p.sentKeys) == 1 {

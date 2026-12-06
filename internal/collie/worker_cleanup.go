@@ -100,7 +100,8 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 			return session, err
 		}
 	}
-	deadline := time.Now().Add(3 * time.Second)
+	const settleWait = 3 * time.Second
+	deadline := time.Now().Add(settleWait)
 	for {
 		agent, screen, err = s.workerStopView(ctx, w, pane)
 		if notFound(err) {
@@ -109,7 +110,7 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		if err != nil || agent.PaneID == "" {
 			return session, err
 		}
-		if (status != "working" && !retryEsc) || agent.AgentStatus != "working" || time.Now().After(deadline) {
+		if (status != "working" && !retryEsc) || agent.AgentStatus != "working" {
 			break
 		}
 		if retryEsc {
@@ -127,6 +128,9 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 			}
 			retryEsc = false
 			status = "working"
+			deadline = time.Now().Add(settleWait)
+		} else if time.Now().After(deadline) {
+			break
 		}
 		if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
 			return session, err

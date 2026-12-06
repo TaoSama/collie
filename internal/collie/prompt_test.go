@@ -95,6 +95,21 @@ func TestPromptResendsALostMessageOnce(t *testing.T) {
 	}
 }
 
+func TestPromptDoesNotResendIntoNewApproval(t *testing.T) {
+	f, sp, p := simAgent(t)
+	p.onPrompt = func(string) {
+		p.sim, p.screen = false, cursorTrust
+	}
+	err := promptOnce(t, sp, brief)
+	var he *HerdrError
+	if !errors.As(err, &he) || he.Code != "prompt_unconfirmed" {
+		t.Errorf("error=%v, want prompt_unconfirmed", err)
+	}
+	if prompts, texts, keys := f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"); prompts != 1 || texts != 0 || keys != 0 {
+		t.Errorf("agent.prompt=%d pane.send_text=%d pane.send_keys=%d, want 1/0/0", prompts, texts, keys)
+	}
+}
+
 // Taken without a change of state (a slash command, an agent herdr can't
 // track): the words on screen show it went in, so it isn't sent again.
 func TestPromptSeesQuietTakeOnScreen(t *testing.T) {

@@ -30,6 +30,7 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 	if !strings.Contains(pane, ":") {
 		pane = h.paneOfName(ctx, target)
 	}
+	mark := h.logMark(ctx, pane)
 	before, screen, seen := h.lookPrompt(ctx, pane, "")
 	if screenAsks(screen) || (!seen && pane != "" && h.ScreenAsks(ctx, pane)) {
 		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
@@ -39,7 +40,6 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 		probe = eventProbe
 	}
 	before = before.with(screen, probe)
-	mark := h.logMark(ctx, pane)
 	err := h.submit(ctx, target, pane, text)
 	var he *HerdrError
 	if receipt != nil && err == nil {
@@ -69,7 +69,7 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 		case v == promptMissing && err != nil && allowResend:
 			return err
 		case more && v == promptMissing && !resent &&
-			(now.status == "idle" || now.status == "done" && !h.ScreenAsks(ctx, pane)):
+			(now.status == "idle" || now.status == "done") && !h.ScreenAsks(ctx, pane):
 			err, resent = h.paste(ctx, pane, text), true
 		default:
 			return &HerdrError{Code: "prompt_unconfirmed", Message: v.why()}
