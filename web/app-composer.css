@@ -83,6 +83,14 @@
 .pending-pin-ico svg { width: 13px; height: 13px; stroke-width: calc(1.85 * var(--stroke)); }
 .pending-both-pin svg { width: 12px; height: 12px; stroke-width: calc(1.85 * var(--stroke)); margin-left: -2px; }
 .pending-pin-ico .pin-body, .pending-both-pin .pin-body { fill: color-mix(in srgb, currentColor 20%, transparent); }
+.pending-wrap.pin-only .pending-bar:has(> [data-unpin]) {
+  --pin: var(--pin-accent);
+  border-color: color-mix(in srgb, var(--pin) 35%, var(--line));
+  background: color-mix(in srgb, var(--pin) 10%, var(--bg));
+}
+.pending-wrap.pin-only .pending-bar:has(> [data-unpin]) .pin-body {
+  fill: color-mix(in srgb, currentColor 28%, transparent);
+}
 .pending-main, .receipt-banner {
   gap: 6px; padding: 0 10px 0 11px; font-size: calc(var(--fs-small) + 0.5px); color: var(--t-secondary);
 }
