@@ -1019,6 +1019,11 @@ func List(ctx context.Context, db *sql.DB, userID int64, page, size int) ([]Orde
     if (p === "/api/super/threads/delete" && method === "POST") {
       const ids = [...new Set(body.ids || [])];
       if (ids.includes("chat:main")) return json({ error: "主线程不能删除。" }, 400);
+      if (body.preview) {
+        const id = ids[0];
+        if (!threads.some((thread) => thread.id === id)) return json({ error: "线程记录已变化，请重新确认" }, 409);
+        return json({ exists: true, count: triggers.filter((trigger) => trigger.thread === id).length });
+      }
       const deleted = ids.filter((id) => threads.some((thread) => thread.id === id));
       for (const id of deleted) {
         threads.splice(threads.findIndex((thread) => thread.id === id), 1);

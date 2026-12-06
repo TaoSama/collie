@@ -319,7 +319,7 @@ func TestThreadDeleteDropsStaleReplyAttachments(t *testing.T) {
 	out, err := h.sendOutMessage(thread, "answer", extproto.KindAnswer, runInfo{}, trigger.ID,
 		[]sendFile{{Name: "sample.txt", Mime: "text/plain", Data: "aGk="}}, func() runInfo {
 			// Delete after the first anchor lookup, before the outbox saves the reply.
-			deleted, deleteErr = sp.deleteThreads(context.Background(), []string{thread})
+			deleted, deleteErr = sp.deleteThreads(context.Background(), []string{thread}, nil)
 			return runInfo{}
 		})
 	if deleteErr != nil || !slices.Equal(deleted.Deleted, []string{thread}) {
@@ -331,5 +331,67 @@ func TestThreadDeleteDropsStaleReplyAttachments(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(h.home, "ext-outbox"))
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("unsent attachment directory = %v, %v", entries, err)
+	}
+}
+
+func TestDeleteThreadChecksPreviewAndEnabledTimers(t *testing.T) {
+	for _, change := range []string{"trigger", "entry", "recreated", "enabled timer"} {
+		t.Run(change, func(t *testing.T) {
+			sp, _, call := newPendingTestEnv(t)
+			const thread = "test:reviewed"
+			original := sp.Ingest("system", thread, "", "original event", "", "", "")
+			request := threadDeleteRequest{IDs: []string{thread}}
+			preview := request
+			preview.Preview = true
+			readPreview := func() threadDeleteSnapshot {
+				t.Helper()
+				rec := call(http.MethodPost, threadDeletePath, preview)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("preview = %d: %s", rec.Code, rec.Body)
+				}
+				var snap threadDeleteSnapshot
+				must(t, json.Unmarshal(rec.Body.Bytes(), &snap))
+				return snap
+			}
+			snap := readPreview()
+			if !snap.Exists || snap.Count != 1 {
+				t.Fatalf("unexpected preview: %+v", snap)
+			}
+			request.Snapshot = &snap
+			switch change {
+			case "trigger":
+				sp.Ingest("system", thread, "", "new after confirmation", "", "", "")
+			case "entry":
+				sp.addEntryLocked("event", thread, "new entry", "", "")
+			case "recreated":
+				if rec := call(http.MethodPost, threadDeletePath, request); rec.Code != http.StatusOK {
+					t.Fatalf("delete original = %d: %s", rec.Code, rec.Body)
+				}
+				original = sp.Ingest("system", thread, "", "new generation, same count", "", "", "")
+			case "enabled timer":
+				sp.st.Timers = []*Timer{{ID: "m1", Thread: thread, Enabled: true, NextRun: time.Now().Add(time.Hour)}}
+				if rec := call(http.MethodPost, threadDeletePath, preview); rec.Code != http.StatusConflict {
+					t.Fatalf("preview with timer = %d: %s", rec.Code, rec.Body)
+				}
+			}
+			rec := call(http.MethodPost, threadDeletePath, request)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("delete with %s changed = %d: %s", change, rec.Code, rec.Body)
+			}
+			if rec := call(http.MethodGet, "/api/super/show/"+original.ID, nil); rec.Code != http.StatusOK {
+				t.Fatalf("event was deleted despite the conflict: %d: %s", rec.Code, rec.Body)
+			}
+			if change == "enabled timer" {
+				if len(sp.st.Timers) != 1 || !sp.st.Timers[0].Enabled {
+					t.Fatalf("timer was changed: %+v", sp.st.Timers)
+				}
+				sp.st.Timers[0].Enabled = false
+			}
+			fresh := readPreview()
+			request.Snapshot = &fresh
+			if rec := call(http.MethodPost, threadDeletePath, request); rec.Code != http.StatusOK {
+				t.Fatalf("delete after review = %d: %s", rec.Code, rec.Body)
+			}
+		})
 	}
 }

@@ -15,8 +15,10 @@ import (
 const threadDeletePath = "/api/super/threads/delete"
 
 type threadDeleteRequest struct {
-	IDs  []string `json:"ids"`
-	Pane string   `json:"pane,omitempty"`
+	IDs      []string              `json:"ids"`
+	Pane     string                `json:"pane,omitempty"`
+	Preview  bool                  `json:"preview,omitempty"`
+	Snapshot *threadDeleteSnapshot `json:"snapshot,omitempty"`
 }
 
 type threadDeleteResult struct {
@@ -25,6 +27,7 @@ type threadDeleteResult struct {
 }
 
 var errThreadInUse = errors.New("thread is in use")
+var errThreadChanged = errors.New("线程记录已变化，请重新确认")
 
 func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 	var body threadDeleteRequest
@@ -54,9 +57,23 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	result, err := s.sup.deleteThreads(r.Context(), ids)
+	_, device := s.identity(r)
+	if len(ids) != 1 && (body.Preview || body.Snapshot != nil) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "a delete preview requires one thread ID"})
+		return
+	}
+	var result any
+	var err error
 	switch {
-	case errors.Is(err, errThreadInUse):
+	case body.Preview:
+		result, err = s.sup.previewThreadDelete(ids[0])
+	case body.Snapshot == nil && device != nil && device.Kind == "browser":
+		err = errThreadChanged
+	default:
+		result, err = s.sup.deleteThreads(r.Context(), ids, body.Snapshot)
+	}
+	switch {
+	case errors.Is(err, errThreadInUse), errors.Is(err, errThreadChanged):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
 	case err != nil:
 		log.Printf("delete event threads: %v", err)
@@ -66,7 +83,32 @@ func (s *Server) superDeleteThreads(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (sp *Super) deleteThreads(ctx context.Context, ids []string) (threadDeleteResult, error) {
+func (sp *Super) previewThreadDelete(id string) (threadDeleteSnapshot, error) {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	if err := sp.checkThreadDeleteTimersLocked(map[string]bool{id: true}); err != nil {
+		return threadDeleteSnapshot{}, err
+	}
+	if err := sp.flushLocked(); err != nil {
+		return threadDeleteSnapshot{}, err
+	}
+	snapshot, err := readThreadDeleteSnapshot(sp.db, id)
+	if err == nil && !snapshot.Exists {
+		err = errThreadChanged
+	}
+	return snapshot, err
+}
+
+func (sp *Super) checkThreadDeleteTimersLocked(threads map[string]bool) error {
+	for _, timer := range sp.st.Timers {
+		if timer.Enabled && threads[timer.Thread] {
+			return fmt.Errorf("%w: %s has enabled timer %s; disable or remove it first", errThreadInUse, timer.Thread, timer.ID)
+		}
+	}
+	return nil
+}
+
+func (sp *Super) deleteThreads(ctx context.Context, ids []string, expected *threadDeleteSnapshot) (threadDeleteResult, error) {
 	requested := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		requested[id] = true
@@ -76,6 +118,9 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string) (threadDeleteR
 	sp.mu.Lock()
 	defer sp.mu.Unlock()
 	result := threadDeleteResult{Deleted: []string{}, Missing: []string{}}
+	if err := sp.checkThreadDeleteTimersLocked(requested); err != nil {
+		return result, err
+	}
 	for _, p := range sp.retainedThreadPanesLocked(requested) {
 		if !closed[p.pane] {
 			return result, fmt.Errorf("%w: cannot confirm that external worker %s's pane is closed", errThreadInUse, p.worker)
@@ -95,6 +140,16 @@ func (sp *Super) deleteThreads(ctx context.Context, ids []string) (threadDeleteR
 		return result, err
 	}
 	defer tx.Rollback()
+
+	if expected != nil {
+		snapshot, err := readThreadDeleteSnapshot(tx, ids[0])
+		if err != nil {
+			return result, err
+		}
+		if !snapshot.Exists || snapshot != *expected {
+			return result, errThreadChanged
+		}
+	}
 
 	threads := map[string]bool{}
 	for _, id := range ids {

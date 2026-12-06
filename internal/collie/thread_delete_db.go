@@ -8,6 +8,26 @@ import (
 	"slices"
 )
 
+// A recreated thread has new event sequences, even if its visible count is unchanged.
+type threadDeleteSnapshot struct {
+	Exists  bool  `json:"exists"`
+	Count   int   `json:"count"`
+	Trigger int64 `json:"trigger"`
+	Entry   int64 `json:"entry"`
+}
+
+func readThreadDeleteSnapshot(db interface {
+	QueryRow(string, ...any) *sql.Row
+}, id string) (snap threadDeleteSnapshot, err error) {
+	var thread bool
+	err = db.QueryRow(`SELECT EXISTS(SELECT 1 FROM threads WHERE id = :id),
+		COUNT(*), COALESCE(MAX(n), 0), (SELECT COALESCE(MAX(n), 0) FROM entries WHERE thread = :id)
+		FROM triggers WHERE thread = :id`, sql.Named("id", id)).
+		Scan(&thread, &snap.Count, &snap.Trigger, &snap.Entry)
+	snap.Exists = thread || snap.Trigger != 0 || snap.Entry != 0
+	return snap, err
+}
+
 func deleteThreadRows(tx *sql.Tx, id string) ([]string, []OutboxItem, error) {
 	const threadTriggers = "(SELECT id FROM triggers WHERE thread = :thread)"
 	var sending bool

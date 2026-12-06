@@ -236,17 +236,19 @@ collieApp.register(function* (shared) {
     const lark = data.lark_threads?.[id];
     const label = lark ? larkThreadLabel(thread, lark) : (0, shared.wechatThreadName)(id);
     const external = /^(ext|github):/.test(id);
-    const details = [label, `将永久删除${external ? " Collie 中的" : ""}此线程及其 ${threadEventCount(thread, data.counts)} 条事件记录。`, "删除后无法恢复。"];
-    if (thread.subscribers?.length) details.push(`同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
-    if (external) details.push("原渠道消息会保留。", "收到新的触发事件后，此线程可重新出现。");
+    const path = "/api/super/threads/delete";
     const restoreFocus = () => (0, shared.$)(`#auto-body [data-thread-delete="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 
     deletingThreads.add(id);
     try {
+      const snapshot = await (0, shared.api)(path, { body: { ids: [id], preview: true }, hub: false });
+      const details = [label, `将永久删除${external ? " Collie 中的" : ""}此线程及其 ${snapshot.count} 条事件记录。`, "删除后无法恢复。"];
+      if (thread.subscribers?.length) details.push(`同时移除 ${thread.subscribers.join("、")} 的订阅，不会停止 Agent 会话。`);
+      if (external) details.push("原渠道消息会保留。", "收到新的触发事件后，此线程可重新出现。");
       const accepted = (0, shared.ask)({ title: "删除线程？", text: details.join("\n"), ok: "永久删除", warn: true });
       (0, shared.$)("#ask [data-ask-cancel]").focus();
       if (!(await accepted)) { restoreFocus(); return; }
-      await (0, shared.api)("/api/super/threads/delete", { body: { ids: [id] }, hub: false });
+      await (0, shared.api)(path, { body: { ids: [id], snapshot }, hub: false });
       delete shared.autoInflight.triggers;
       const latest = shared.autoData.triggers;
       if (latest) {
