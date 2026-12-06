@@ -12,3 +12,8 @@ var routerDoc string
 //
 //go:embed templates/router_workbench.md
 var routerWBDoc string
+
+// routerTopicsDoc supplies the topics and goals instructions while they are on.
+//
+//go:embed templates/router_topics.md
+var routerTopicsDoc string

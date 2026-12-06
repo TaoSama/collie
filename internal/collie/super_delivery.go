@@ -164,6 +164,7 @@ func tracksDelivery(t *Trigger, target string) bool {
 // deliveryPrompt writes the policy outside the portion that can spill.
 func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDelivery, fresh bool, words int) string {
 	bin = shellQuote(bin)
+	topics := sp.deliveryTopics(target, list)
 	var b strings.Builder
 	if fresh {
 		b.WriteString(sp.sessionStart())
@@ -182,6 +183,9 @@ func (sp *Super) deliveryPrompt(target, bin string, list []*Trigger, lark larkDe
 			fmt.Fprintf(&b, "%s · %s", t.Thread, t.Source)
 			if t.From != "" {
 				fmt.Fprintf(&b, " · from %s", t.From)
+			}
+			if topic := topics[t.ID]; topic != "" {
+				fmt.Fprintf(&b, " · [topic: %s]", topic)
 			}
 		}
 		if t.Action == "candidate" {

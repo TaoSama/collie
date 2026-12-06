@@ -102,17 +102,24 @@ func handoverText(why string, pct int, legacy bool) string {
 		"{{BUDGET}}", fmt.Sprint(upFrontBudget/1024), "{{MIGRATE}}", migrate)
 }
 
-func dreamText(date, bin string, legacy, workbench bool) string {
-	migrate, wbDir, wbStep := "", "", ""
+func dreamText(date, bin string, legacy, workbench, goals bool) string {
+	migrate, wbDir, wbStep, okrStep := "", "", "", ""
 	if legacy {
 		migrate = "\n" + fillPrompt(dreamParts["migrate-first"], "{{MIGRATE}}", migrateNote) + "\n"
 	}
 	if workbench {
 		wbDir, wbStep = "\n"+dreamParts["workbench-dir"], "\n"+dreamParts["workbench-step"]
 	}
+	if goals { // the step after the last numbered one
+		n := 7
+		if workbench {
+			n = 8
+		}
+		okrStep = "\n" + fillPrompt(dreamParts["okr-step"], "{{N}}", fmt.Sprint(n))
+	}
 	return fillPrompt(dreamPrompt,
 		"{{DATE}}", date, "{{BIN}}", shellQuote(bin), "{{BUDGET}}", fmt.Sprint(upFrontBudget>>10),
-		"{{MIGRATE}}", migrate, "{{WBDIR}}", wbDir, "{{WBSTEP}}", wbStep)
+		"{{MIGRATE}}", migrate, "{{WBDIR}}", wbDir, "{{WBSTEP}}", wbStep, "{{OKRSTEP}}", okrStep)
 }
 
 // The worker brief wraps the task: a header that names the worker, the task,

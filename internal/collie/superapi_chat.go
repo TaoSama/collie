@@ -117,6 +117,9 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 func (sp *Super) sayLocked(text, reID, note, clientID string) (*Entry, *Trigger, error) {
 	re := sp.sayQuoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "user", Thread: mainThread, Text: text, At: time.Now(), Re: re}
+	if sp.topicsOnLocked() {
+		e.Topic = sp.topicOfLocked(reID)
+	}
 	prompt := text
 	if re != nil { // which message they mean: Collie need not guess
 		said := "you said"
@@ -149,6 +152,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 		Paths    []string   `json:"file_paths"`
 		Inbox    string     `json:"inbox"`
 		Draft    string     `json:"draft"`
+		Topic    string     `json:"topic"`
 	}
 	if !decode(w, r, &body) {
 		return
@@ -240,7 +244,7 @@ func (s *Server) superReply(w http.ResponseWriter, r *http.Request) {
 	if path.IsAbs(body.Cwd) && len(body.Cwd) <= 4096 && strings.IndexFunc(body.Cwd, unicode.IsControl) < 0 {
 		cwd = path.Clean(body.Cwd)
 	}
-	e, warn, err := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd)
+	e, warn, err := s.sup.reply(body.Thread, body.Text, body.Re, body.Options, body.Check, reminder, files, origin, cwd, body.Topic)
 	if err != nil {
 		queuedWriteError(w, err)
 		return

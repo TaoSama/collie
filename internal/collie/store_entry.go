@@ -32,4 +32,6 @@ type Entry struct {
 	ClearedAck string           `json:"cleared_ack,omitempty"` // message whose quiet marker this reply removes
 	Removed    bool             `json:"removed,omitempty"`
 	Receipt    *deliveryReceipt `json:"receipt,omitempty"` // populated only in the chat view
+	// Topic files it under a topic while topics are on (topics.go).
+	Topic string `json:"topic,omitempty"`
 }

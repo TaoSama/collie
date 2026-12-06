@@ -32,6 +32,7 @@ type spawnBody struct {
 	Subscribe *bool   `json:"subscribe"`
 	Resume    string  `json:"resume"` // a stopped worker to carry on from
 	Re        *string `json:"re"`     // absent on resume: keep the original Feishu request
+	Topic     string  `json:"topic"`
 }
 
 // carryOver fills in what a resumed worker keeps from old, unless asked
@@ -55,6 +56,9 @@ func (b *spawnBody) carryOver(old *Worker) (session string) {
 	}
 	if b.Re == nil && old.LarkRequestTrigger != "" {
 		b.Re = &old.LarkRequestTrigger
+	}
+	if b.Topic == "" {
+		b.Topic = old.Topic
 	}
 	return old.Session
 }
@@ -131,7 +135,7 @@ func (s *Server) superSpawn(w http.ResponseWriter, r *http.Request) {
 		machine = s.machineByName(*body.Machine)
 	}
 	wk, started, err := s.sup.Spawn(SpawnSpec{Kind: body.Kind, Cwd: body.Cwd, Task: body.Task, Thread: body.Thread, Name: body.Name, By: body.By,
-		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request})
+		Machine: machine, Model: body.Model, Effort: body.Effort, Alias: body.Alias, Subscribe: sub, Resume: session, LarkRequestTrigger: request, Topic: body.Topic})
 	if err != nil {
 		writeJSON(w, 400, launchErrorResponse(err.Error(), err, ""))
 		return

@@ -119,7 +119,7 @@ func TestQuietChatSettleAndRetract(t *testing.T) {
 				// already outside the in-memory window.
 				sp.st.Settings.QuietChat = false
 				sp.st.Entries = nil
-				reply, warning, err := sp.reply(mainThread, "Now a full answer", lastTrigger.ID, nil, false, nil, nil, "", "")
+				reply, warning, err := sp.reply(mainThread, "Now a full answer", lastTrigger.ID, nil, false, nil, nil, "", "", "")
 				if err != nil || reply.ClearedAck != lastID || (reply.Re != nil && reply.Re.Entry != "") {
 					t.Fatalf("late reply = %+v, warning=%q, error=%v", reply, warning, err)
 				}
@@ -139,7 +139,7 @@ func TestQuietChatDeliveredHumanOptionAndBackground(t *testing.T) {
 	pane := f.add("quiet", routerLabel, routerName, "claude", sp.routerDir())
 	f.panes[pane].sim = true
 	sp.Ingest("timer", mainThread, "timer", "routine", "", routerName, "")
-	prompt, _, err := sp.reply(mainThread, "Keep the attachment?", "", []string{"Keep it"}, false, nil, []replyFile{{Name: "report.txt"}}, "", "")
+	prompt, _, err := sp.reply(mainThread, "Keep the attachment?", "", []string{"Keep it"}, false, nil, []replyFile{{Name: "report.txt"}}, "", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

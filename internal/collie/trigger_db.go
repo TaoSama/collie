@@ -89,6 +89,7 @@ func (sp *Super) commitTriggerLocked(t *Trigger, th *Thread, entry *Entry, worke
 }
 
 func (sp *Super) commitTriggerProgressLocked(t *Trigger, th *Thread, entry *Entry, worker *Worker, progress *routerProgress, replacements ...*Entry) error {
+	sp.tagEntryLocked(entry) // saved with its topic
 	tx, err := sp.db.Begin()
 	if err != nil {
 		return err

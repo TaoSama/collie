@@ -249,6 +249,7 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	progress := fs.Bool("progress", false, "a short note while still working, in an extension conversation (no footer)")
 	var files flagList
 	fs.Var(&files, "file", "attach a file (repeatable); in chat use /absolute/path or machine:/absolute/path")
+	topic := fs.String("topic", "", "file the reply under this topic (when topics are on)")
 	force := cliTextFlags(fs, "reply")
 	if err := parseArgs(fs, args); err != nil {
 		return nil, err
@@ -275,6 +276,9 @@ func parseReply(args []string, in io.Reader, tty bool) (map[string]any, error) {
 	}
 	if *progress {
 		body["progress"] = true
+	}
+	if *topic != "" {
+		body["topic"] = *topic
 	}
 	if len(files) > 0 {
 		if strings.HasPrefix(strings.TrimPrefix(strings.TrimSpace(*re), "#"), wbAskReplyPrefix) {

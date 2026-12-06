@@ -209,6 +209,7 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 }
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
+	sp.tagEntryLocked(e)
 	sp.st.Entries = append(sp.st.Entries, e)
 	if isMainChatMessage(e) {
 		sp.mainRead.Latest = e.ID
@@ -251,14 +252,14 @@ func cleanOptions(raw []string) []string {
 // Reply posts Collie's message to a conversation thread, with optional quote,
 // quick-reply buttons or --check review flag, and returns any soft warning for the CLI.
 func (sp *Super) Reply(thread, text, reID string, options []string, check ...bool) (*Entry, string) {
-	e, warn, err := sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil, nil, "", "")
+	e, warn, err := sp.reply(thread, text, reID, options, len(check) > 0 && check[0], nil, nil, "", "", "")
 	if err != nil {
 		return nil, err.Error()
 	}
 	return e, warn
 }
 
-func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd string) (*Entry, string, error) {
+func (sp *Super) reply(thread, text, reID string, options []string, check bool, reminder *inboxReminder, files []replyFile, origin, cwd, topic string) (*Entry, string, error) {
 	text = strings.TrimSpace(text)
 	if thread == "" {
 		thread = mainThread
@@ -268,6 +269,7 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
+	e.Topic = sp.replyTopicLocked(topic, reID, re)
 	if err := sp.clearSilentAckLocked(e, reID); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err

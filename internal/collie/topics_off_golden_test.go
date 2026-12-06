@@ -62,7 +62,7 @@ func topicsGoldenOutputs(t *testing.T, sp *Super) map[string]string {
 		out["dream"+suffix+".txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
 	}
 	sp.s.ext = nil
-	out["dream_legacy.txt"] = dreamText("2026-12-06", "/opt/bin/collie", true, false)
+	out["dream_legacy.txt"] = dreamText("2026-12-06", "/opt/bin/collie", true, false, false)
 	list := topicsGoldenTriggers()
 	out["delivery_single.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[:1], larkDelivery{}, false, 120)
 	out["delivery_worker.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[1:2], larkDelivery{}, false, 120)

@@ -64,6 +64,10 @@ type superView struct {
 	WorkerTitle  string `json:"worker_title,omitempty"`
 	// Workbench: the 工作台 is turned on in 接入 (its entry shows).
 	Workbench bool `json:"workbench"`
+	// TopicsGoals: topics and goals are on (topics.go); Topics lists the
+	// main chat's topics then.
+	TopicsGoals bool        `json:"topics_goals,omitempty"`
+	Topics      []topicView `json:"topics,omitempty"`
 	// Follow: the next time Collie set itself to look at something again.
 	Follow *followView `json:"follow,omitempty"`
 }
@@ -84,6 +88,7 @@ type workerSummary struct {
 	Session    string     `json:"session,omitempty"`
 	Alias      *string    `json:"alias,omitempty"`
 	Run        *[2]string `json:"run,omitempty"`
+	Topic      string     `json:"topic,omitempty"`
 }
 
 // wireView keeps the existing complete worker records for API clients and
@@ -96,7 +101,7 @@ func (v superView) wireView(summary bool) any {
 	for _, w := range v.Workers {
 		workers = append(workers, workerSummary{
 			Name: w.Name, Kind: w.Kind, Status: w.Status, QuietAsk: w.quietAsk, Recovery: w.recovery(), PaneID: w.PaneID, CreatedAt: w.CreatedAt,
-			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run,
+			Searchable: w.searchableTask(), Ended: w.Ended, Session: w.Session, Alias: w.Alias, Run: w.Run, Topic: w.Topic,
 		})
 	}
 	return struct {
@@ -196,6 +201,9 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	v.Pending = sp.pendingLocked(time.Now())
 	if v.Pending == nil {
 		v.Pending = []PendingItem{}
+	}
+	if sp.topicsOnLocked() {
+		v.TopicsGoals, v.Topics = true, sp.topicViewsLocked(v.Pending)
 	}
 	v.Pinned = sp.pinnedLocked()
 	if v.Pinned == nil {

@@ -53,6 +53,7 @@ type SpawnSpec struct {
 	Conv               string // extension conversation whose first request is already queued
 	Restricted         bool
 	BotAgentLaunch     string
+	Topic              string // used while topics are on
 }
 
 func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
@@ -175,6 +176,9 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 		name = n
 	}
 	w := &Worker{Name: name, Kind: kind, Model: model, Effort: effort, Machine: m.ID, Cwd: dir, Project: project, Task: task, Thread: thread, CreatedBy: by, CreatedAt: time.Now(), Status: "starting", Session: resume, launching: true}
+	if sp.topicsOnLocked() {
+		w.Topic = cleanTopic(spec.Topic)
+	}
 	w.BotAgentLaunch = spec.BotAgentLaunch
 	w.LarkRequestTrigger = spec.LarkRequestTrigger
 	w.Conv, w.Restricted = spec.Conv, spec.Restricted
@@ -191,7 +195,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 	bin := sp.machineBin(m)
 	var initial *Trigger
 	if thread == mainThread && spec.Conv == "" {
-		e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn"}
+		e := &Entry{ID: sp.st.nextID("e"), Role: "event", Thread: thread, Text: label, At: w.CreatedAt, Ref: name, Tone: "spawn", Topic: w.Topic}
 		t, th := sp.prepareTriggerLocked("system", thread, routerName, workerBrief(bin, w), "", name, name)
 		if subscribe && !slices.Contains(th.Subscribers, name) {
 			th.Subscribers = append(th.Subscribers, name)
@@ -210,7 +214,7 @@ func (sp *Super) Spawn(spec SpawnSpec) (*Worker, <-chan error, error) {
 				th.Subscribers = append(th.Subscribers, name)
 			}
 		}
-		sp.addEntryLocked("event", thread, label, name, "spawn")
+		sp.addEntryLocked("event", thread, label, name, "spawn").Topic = w.Topic
 	}
 	sp.st.Workers[name] = w
 

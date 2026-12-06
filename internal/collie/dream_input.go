@@ -113,5 +113,5 @@ func (sp *Super) writeDreamInput(ctx context.Context) error {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func (sp *Super) renderDreamPrompt(at time.Time, bin string) string {
-	return dreamText(journalName(at), bin, sp.legacyMemory(), sp.s.workbenchOn())
+	return dreamText(journalName(at), bin, sp.legacyMemory(), sp.s.workbenchOn(), sp.topicsOn())
 }
