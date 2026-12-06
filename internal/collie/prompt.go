@@ -31,6 +31,9 @@ func (h *Herdr) promptReadBack(ctx context.Context, target, text, eventProbe str
 		pane = h.paneOfName(ctx, target)
 	}
 	before, screen, seen := h.lookPrompt(ctx, pane, "")
+	if screenAsks(screen) || (!seen && pane != "" && h.ScreenAsks(ctx, pane)) {
+		return &HerdrError{Code: "agent_blocked", Message: "agent is showing a question"}
+	}
 	probe := promptProbe(text, screen)
 	if eventProbe != "" {
 		probe = eventProbe

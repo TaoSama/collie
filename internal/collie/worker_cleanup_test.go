@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -200,6 +201,53 @@ func TestStopWorkerGoneShellInterruptsRemoteCodex(t *testing.T) {
 	}
 }
 
+func TestStopWorkerInterruptsCodexWithoutPane(t *testing.T) {
+	for _, tc := range []struct {
+		name, pane, workspace, machine string
+		shellDisappeared               bool
+		status                         int
+	}{
+		{name: "no pane address", machine: "node", status: http.StatusOK},
+		{name: "missing root pane", pane: "w-job:p1@node", workspace: "w-job@node", status: http.StatusOK},
+		{name: "missing moved pane", pane: "w-job:p2@node", workspace: "w-job@node", status: http.StatusOK},
+		{name: "shell disappeared", pane: "w-job:p1@node", workspace: "w-job@node", shellDisappeared: true, status: http.StatusOK},
+		{name: "interrupt failed", machine: "node", status: http.StatusBadGateway},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHerdr(t)
+			sp := newRouterTestSuper(t, f)
+			w := &Worker{Name: "job", Kind: "codex", Thread: mainThread, Session: "codex-session",
+				PaneID: tc.pane, WorkspaceID: tc.workspace, Machine: tc.machine}
+			sp.st.Workers[w.Name] = w
+			if tc.shellDisappeared {
+				f.add("w-job", w.Name, "", "", sp.s.home)
+				f.paneGetError = &HerdrError{Code: "pane_not_found"}
+			}
+
+			interrupts := 0
+			sp.s.herdr.remote["node"] = &Machine{ID: "node", Online: true, conn: &herdrConn{dial: f.dial},
+				client: &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					var body struct{ Thread string }
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					if req.Method != http.MethodPost || req.URL.Path != "/api/codex/interrupt" || body.Thread != w.Session {
+						t.Errorf("unexpected interrupt: %s %s %+v", req.Method, req.URL.Path, body)
+					}
+					interrupts++
+					return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: io.NopCloser(strings.NewReader("{}"))}, nil
+				})},
+			}
+
+			err := sp.s.stopWorker(t.Context(), w.Name)
+			wantStopped := tc.status == http.StatusOK
+			if interrupts != 1 || (err == nil) != wantStopped || w.Stopped != wantStopped || w.Ended != wantStopped || f.count("pane.close") != 0 {
+				t.Fatalf("interrupts=%d, stop error=%v, worker=%+v, closes=%d", interrupts, err, w, f.count("pane.close"))
+			}
+		})
+	}
+}
+
 func TestStopWorkerExplainsBackgroundTerminal(t *testing.T) {
 	f := newFakeHerdr(t)
 	sp := newRouterTestSuper(t, f)
@@ -251,13 +299,14 @@ func workerIdleScreen(kind string) string {
 func TestWorkerStopInterruptsTurn(t *testing.T) {
 	dialog := strings.Replace(agyTrust, "Accessing workspace:", "Workspace approval:", 1)
 	for _, tc := range []struct {
-		name, kind, status, screen          string
-		folderGate, remainsBlocked, protect bool
+		name, kind, status, screen                      string
+		folderGate, remainsBlocked, startsTurn, protect bool
 	}{
 		{name: "working", kind: "claude", status: "working", screen: workerIdleScreen("claude")},
 		{name: "Claude suggestion", kind: "claude", status: "idle", screen: "────\n❯ \x1b[7mT\x1b[0m\x1b[2mry\x1b[0m\n────"},
 		{name: "Agy trust gate", kind: "agy", status: "blocked", screen: agyTrust, folderGate: true},
 		{name: "Agy option dismissed", kind: "agy", status: "blocked", screen: dialog},
+		{name: "Agy option starts a turn", kind: "agy", status: "blocked", screen: dialog, startsTurn: true},
 		{name: "Agy option still visible", kind: "agy", status: "blocked", screen: dialog, remainsBlocked: true},
 		{name: "Agy draft while marked blocked", kind: "agy", status: "blocked", screen: "> do not discard my draft", protect: true},
 	} {
@@ -271,7 +320,11 @@ func TestWorkerStopInterruptsTurn(t *testing.T) {
 			p.status, p.screen = tc.status, tc.screen
 			p.onKeys = func(keys []string) {
 				if len(keys) == 1 && keys[0] == "esc" && !tc.remainsBlocked {
-					p.status, p.screen = "idle", workerIdleScreen(w.Kind)
+					if tc.startsTurn && len(p.sentKeys) == 1 {
+						p.status, p.screen = "working", "Working…"
+					} else {
+						p.status, p.screen = "idle", workerIdleScreen(w.Kind)
+					}
 				}
 			}
 			sp.st.Workers[w.Name] = w
@@ -286,8 +339,13 @@ func TestWorkerStopInterruptsTurn(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			interrupted := len(p.sentKeys) == 1 && p.sentKeys[0] == "esc"
-			if !w.Stopped || f.count("pane.close") != 1 || interrupted == tc.folderGate {
+			wantKeys := []string{"esc"}
+			if tc.folderGate {
+				wantKeys = nil
+			} else if tc.startsTurn {
+				wantKeys = append(wantKeys, "esc")
+			}
+			if !w.Stopped || f.count("pane.close") != 1 || !slices.Equal(p.sentKeys, wantKeys) {
 				t.Fatalf("unexpected close or interrupt: %+v keys %v", w, p.sentKeys)
 			}
 		})

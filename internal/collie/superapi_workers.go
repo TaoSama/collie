@@ -307,7 +307,7 @@ func (s *Server) stopWorker(ctx context.Context, name string) error {
 		return errWorkerStopping
 	}
 	if !wk.Stopped {
-		for wk.PaneID != "" || wk.WorkspaceID != "" {
+		for wk.PaneID != "" || wk.WorkspaceID != "" || (kinds[wk.Kind] == "codex" && wk.Session != "") {
 			// Keep the worker and its pane address intact while the node
 			// checks and, when possible, closes the pane.
 			wk.stopping = true

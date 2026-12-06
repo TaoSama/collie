@@ -34,18 +34,21 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		pane = root
 	}
 	if pane == "" {
-		return w.Session, nil
+		return w.Session, s.interruptWorkerTurn(ctx, w, pane)
 	}
 	if pane != root {
-		return w.Session, s.workerPaneConflict(ctx, pane, "窗格已变更")
+		return w.Session, s.stopWorkerDetachedPane(ctx, w, pane, "窗格已变更")
 	}
 
 	agent, screen, err := s.workerStopView(ctx, w, pane)
 	if notFound(err) {
 		return w.Session, s.stopWorkerShell(ctx, w, pane, screen)
 	}
-	if err != nil || agent.PaneID == "" {
+	if err != nil {
 		return w.Session, err
+	}
+	if agent.PaneID == "" {
+		return w.Session, s.interruptWorkerTurn(ctx, w, pane)
 	}
 	session := w.Session
 	if id := workerAgentSession(agent); id != "" {
@@ -71,24 +74,25 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	}
 	// The Agy folder gate precedes any turn. Esc exits to the shell, so
 	// close the confirmed worker pane while the gate still identifies it.
+	retryEsc := false
 	if kind == "agy" && status == "blocked" {
-		if approval, ok := visibleApproval(plain); ok && trustDialogDir(approval) != "" {
+		approval, ok := visibleApproval(plain)
+		if ok && trustDialogDir(approval) != "" {
 			return session, s.herdr.closeWorkerPane(ctx, pane, w.Name)
 		}
+		retryEsc = ok
 	}
+	w.Session = session
 	if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
 		if notFound(err) {
-			return session, s.workerPaneConflict(ctx, pane, "中断时会话已离开窗格")
+			return session, s.stopWorkerDetachedPane(ctx, w, pane, "中断时会话已离开窗格")
 		}
 		return session, fmt.Errorf("interrupt pane %s: %w", pane, err)
 	}
-	if kind == "codex" && session != "" {
-		if err := s.stopCodexTurn(ctx, w.Machine, session); err != nil {
-			return session, fmt.Errorf("interrupt worker %s: %w", w.Name, err)
-		}
+	if err := s.interruptWorkerTurn(ctx, w, pane); err != nil {
+		return session, err
 	}
 
-	w.Session = session
 	// Let the terminal settle after Esc and confirm it still belongs to the
 	// same worker. A live turn or new input keeps the pane attached.
 	if status == "working" || status == "blocked" {
@@ -105,8 +109,24 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 		if err != nil || agent.PaneID == "" {
 			return session, err
 		}
-		if status != "working" || agent.AgentStatus != "working" || time.Now().After(deadline) {
+		if (status != "working" && !retryEsc) || agent.AgentStatus != "working" || time.Now().After(deadline) {
 			break
+		}
+		if retryEsc {
+			plain = plainClaudeEffort(screen)
+			if workerHasDraft(screen, kind, agent.AgentStatus) || backgroundFooter(plain) != "" ||
+				screenCompacting(kind, plain) || screenAsks(plain) {
+				break
+			}
+			// Esc can skip an Agy question and start a turn. Interrupt that turn once.
+			if err := s.herdr.SendKeys(ctx, pane, "esc"); err != nil {
+				if notFound(err) {
+					return session, s.workerPaneConflict(ctx, pane, "中断后窗格仅剩 shell")
+				}
+				return session, fmt.Errorf("interrupt pane %s: %w", pane, err)
+			}
+			retryEsc = false
+			status = "working"
 		}
 		if err := sleepCtx(ctx, 200*time.Millisecond); err != nil {
 			return session, err
@@ -164,6 +184,22 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	return agent, screen.Text, nil
 }
 
+func (s *Server) interruptWorkerTurn(ctx context.Context, w Worker, pane string) error {
+	if kinds[w.Kind] == "codex" && w.Session != "" {
+		if err := s.stopCodexTurn(ctx, cmp.Or(machineOf(pane), w.Machine), w.Session); err != nil {
+			return fmt.Errorf("interrupt worker %s: %w", w.Name, err)
+		}
+	}
+	return nil
+}
+
+func (s *Server) stopWorkerDetachedPane(ctx context.Context, w Worker, pane, reason string) error {
+	if err := s.workerPaneConflict(ctx, pane, reason); err != nil {
+		return err
+	}
+	return s.interruptWorkerTurn(ctx, w, pane)
+}
+
 // A missing agent can still have a live shell in its old terminal.
 func (s *Server) workerPaneConflict(ctx context.Context, pane, reason string) error {
 	_, err := s.herdr.Pane(ctx, pane)
@@ -183,7 +219,7 @@ var restoredShellPrompt = regexp.MustCompile(`^(?:➜[ \t]+[^\s]+(?: git:\([^()\
 func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen string) error {
 	p, err := s.herdr.Pane(ctx, pane)
 	if notFound(err) {
-		return nil
+		return s.interruptWorkerTurn(ctx, w, pane)
 	}
 	if err != nil {
 		return fmt.Errorf("inspect pane %s: %w", pane, err)
@@ -205,10 +241,8 @@ func (s *Server) stopWorkerShell(ctx context.Context, w Worker, pane, screen str
 			return workerPaneInUse(pane, "窗格存在前台进程")
 		}
 	}
-	if kinds[w.Kind] == "codex" && w.Session != "" {
-		if err := s.stopCodexTurn(ctx, cmp.Or(machineOf(pane), w.Machine), w.Session); err != nil {
-			return fmt.Errorf("interrupt worker %s: %w", w.Name, err)
-		}
+	if err := s.interruptWorkerTurn(ctx, w, pane); err != nil {
+		return err
 	}
 	return s.herdr.closeWorkerPane(ctx, pane, w.Name)
 }

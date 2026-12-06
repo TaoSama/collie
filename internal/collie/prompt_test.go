@@ -43,6 +43,33 @@ func TestPromptTakenFirstTime(t *testing.T) {
 	}
 }
 
+func TestPromptKeepsVisibleApprovalOpen(t *testing.T) {
+	const screen = `Run this command?
+> 1. Yes, run command
+  2. No, cancel
+
+↑/↓ Navigate · enter Confirm`
+	for _, source := range []string{"recent", "detection"} {
+		t.Run(source, func(t *testing.T) {
+			f, sp, p := simAgent(t)
+			p.kind, p.status, p.screen, p.sim = "agy", "idle", screen, false
+			if source == "detection" {
+				f.agentGetError = &HerdrError{Code: "agent_not_ready"}
+			}
+
+			var receipt deliveryReceipt
+			err := sp.s.herdr.prompt(t.Context(), "wA:p1", brief, receiptProbe("t7"), &receipt)
+			if prompts, texts, keys := f.count("agent.prompt"), f.count("pane.send_text"), f.count("pane.send_keys"); prompts+texts+keys != 0 {
+				t.Errorf("sent input to approval: agent.prompt=%d pane.send_text=%d pane.send_keys=%d", prompts, texts, keys)
+			}
+			var he *HerdrError
+			if !errors.As(err, &he) || he.Code != "agent_blocked" || receipt.Submitted != nil {
+				t.Fatalf("error=%v, receipt=%+v", err, receipt)
+			}
+		})
+	}
+}
+
 // The paste arrived but its Enter was lost: Enter again, never the text.
 func TestPromptPressesEnterForTextLeftInTheBox(t *testing.T) {
 	f, sp, p := simAgent(t)

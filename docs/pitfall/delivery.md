@@ -4,6 +4,8 @@
 
 Router 的事件、`collie send`、spawn / resume 的首条任务、页面上给 agent 发消息、新建会话的首个任务、切换模型的命令，都走 `Herdr.Prompt`。外部会话不经过 pane，有自己的确认（`peerTaken`，`external_send.go`）。
 
+发送前如果读到正在等待选择的对话框，`Prompt` 返回 `agent_blocked`，调度保留原事件等待重试。
+
 ## herdr 回 ok 不等于送进去了
 
 `agent.prompt` 成功只说明按键发出去了。`Prompt` 发完后回读 agent：
