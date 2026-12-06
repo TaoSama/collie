@@ -67,4 +67,26 @@ class TaskGroupSummaryTest {
         assertEquals(1, summary.totalCount)
         assertEquals("collie 1", summary.formatHeadline(restLabel = { "其余 $it" }))
     }
+
+    @Test
+    fun dropsParentDirectoryFromProjectContextKeepingOnlyMachineName() {
+        val linux = ProjectItem("id-1", "collie", context = "~/Workspaces · linux")
+        val hashed = ProjectItem("id-2", "collie", context = "Workspaces · 1a2b3c4d · mac")
+        val dirOnly = ProjectItem("id-3", "collie", context = "~/Workspaces")
+        val tasks = listOf(
+            TaskItem("tasks/a.md", title = "a", projects = listOf(linux)),
+            TaskItem("tasks/b.md", title = "b", projects = listOf(hashed)),
+            TaskItem("tasks/c.md", title = "c", projects = listOf(dirOnly)),
+        )
+
+        val summary = summarizeTaskGroups(tasks)
+        assertEquals(
+            listOf("collie", "collie · linux", "collie · mac"),
+            summary.groups.map { it.name },
+        )
+        assertEquals("linux", conciseProjectContext("~/Workspaces · linux"))
+        assertEquals("mac", conciseProjectContext("Workspaces · 1a2b3c4d · mac"))
+        assertEquals("linux", conciseProjectContext("linux"))
+        assertEquals("", conciseProjectContext("~/Workspaces"))
+    }
 }

@@ -79,12 +79,14 @@ internal fun summarizeTaskGroups(
             names.getOrPut(project.name) { linkedSetOf() }.add(project.id)
         }
     }
-    fun projectLabel(project: ProjectItem): String =
-        if ((names[project.name]?.size ?: 0) > 1 && project.context.isNotEmpty()) {
-            "${project.name} · ${project.context}"
+    fun projectLabel(project: ProjectItem): String {
+        val ctx = conciseProjectContext(project.context)
+        return if ((names[project.name]?.size ?: 0) > 1 && ctx.isNotEmpty()) {
+            "${project.name} · $ctx"
         } else {
             project.name
         }
+    }
 
     val grouped = linkedMapOf<String, Pair<String, MutableList<TaskItem>>>()
     val groupNameByPath = hashMapOf<String, String>()
@@ -136,4 +138,14 @@ internal fun summarizeTaskGroups(
         totalCount = openTaskCount.coerceAtLeast(open.size),
         recent = recent,
     )
+}
+
+internal fun conciseProjectContext(raw: String): String {
+    val parts = raw.split(" · ").map { it.trim() }.filter { it.isNotEmpty() }
+    if (parts.isEmpty()) return ""
+    if (parts.size == 1) {
+        val single = parts[0]
+        return if (single.startsWith("~") || '/' in single || '\\' in single) "" else single
+    }
+    return parts.last()
 }

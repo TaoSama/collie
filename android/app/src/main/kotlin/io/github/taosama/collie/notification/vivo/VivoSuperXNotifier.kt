@@ -9,9 +9,11 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.util.Log
 import io.github.taosama.collie.R
+import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeCopy
 import io.github.taosama.collie.notification.NoticeKind
+import io.github.taosama.collie.notification.compactCount
 import io.github.taosama.collie.notification.distinctChoiceLabels
 import io.github.taosama.collie.notification.islandSubtitle
 import io.github.taosama.collie.notification.notificationActions
@@ -101,6 +103,7 @@ internal class VivoSuperXNotifier(
         notice: Notice,
         scope: String,
         capsule: String,
+        counts: CompanionStatusCounts? = null,
         hint: String? = null,
         isNewActivityBoundary: Boolean = false,
         now: Instant = nowProvider(),
@@ -136,6 +139,17 @@ internal class VivoSuperXNotifier(
                 app.getString(R.string.decision_acknowledged),
             ).orEmpty()
             val copy = notice.visibleCopy(stale = false)
+            val subText = if (notice.key == "running:groups" && counts != null) {
+                app.getString(
+                    R.string.live_running_meta,
+                    compactCount(counts.inProgress),
+                    counts.completedToday,
+                    counts.onlineComputers,
+                    counts.totalComputers,
+                )
+            } else {
+                capsule
+            }
             val spec = buildSuperXCardSpec(
                 title = copy.title.resolve(app),
                 body = notice.islandSubtitle().resolve(app),
@@ -143,6 +157,7 @@ internal class VivoSuperXNotifier(
                 status = capsule,
                 hint = hint ?: app.getString(R.string.notification_look),
                 buttons = buttonLabels,
+                subText = subText,
             )
             val capsuleBgColor = when (notice.kind) {
                 NoticeKind.Decision -> VivoSuperX.CAPSULE_PENDING

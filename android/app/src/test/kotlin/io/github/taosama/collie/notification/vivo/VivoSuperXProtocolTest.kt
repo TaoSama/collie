@@ -120,6 +120,35 @@ class VivoSuperXProtocolTest {
     }
 
     @Test
+    fun cardSpecSupportsCustomSubTextWhileKeepingCapsuleStatusOnRight() {
+        val spec = buildSuperXCardSpec(
+            title = "collie · server 3 · 跨项目 2",
+            body = "最新：任务浮层「钉住」到右侧（21:45）",
+            brand = "Collie",
+            status = "进行中 6",
+            hint = "进行中",
+            buttons = emptyList(),
+            subText = "进行中 6 · 今日完成 50 · 在线 7/7",
+        )
+
+        assertEquals("collie · server 3 · 跨项目 2", spec.title)
+        assertEquals("collie · server", spec.highlight)
+        assertEquals("进行中 6", spec.right)
+        assertEquals("\n最新：任务浮层「钉住」到右侧（21:45）", spec.normal)
+        assertEquals("进行中 6 · 今日完成 50 · 在线 7/7", spec.sub)
+        assertEquals("进行中", spec.assist)
+    }
+
+    @Test
+    fun capSuperXHighlightKeepsSingleLineForMultiGroupAndLongTitles() {
+        assertEquals("collie 2", capSuperXHighlight("collie 2"))
+        assertEquals("collie · server", capSuperXHighlight("collie · server 3 · 跨项目 2 · 其余 1"))
+        assertEquals("collie · server", capSuperXHighlight("collie · server 3 · collie · mac 1 · 其余 2"))
+        assertEquals("图标与灵动…", capSuperXHighlight("图标与灵动岛验证"))
+        assertTrue(capSuperXHighlight("very-long-project-name · server 3 · 其余 2").endsWith("…"))
+    }
+
+    @Test
     fun whitelistAndSceneConstantsMatchTheVerifiedProtocol() {
         assertEquals(3, VivoSuperX.MAX_BUTTONS)
         assertEquals(8, VivoSuperX.TEMPLATE_BUTTONS)

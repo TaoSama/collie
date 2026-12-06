@@ -8,6 +8,7 @@ import android.graphics.drawable.Icon
 import android.os.Bundle
 import android.os.Parcelable
 import io.github.taosama.collie.R
+import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.PendingDecision
 import io.github.taosama.collie.notification.Notice
 import io.github.taosama.collie.notification.NoticeKind
@@ -296,6 +297,45 @@ class VivoSuperXNotifierLifecycleTest {
             """{"serviceCodes":["COURSE"]}""",
             island.getString(VivoSuperX.ISLAND_PREFIX + "callbackInfos"),
         )
+    }
+
+    @Test
+    fun runningGroupsAlignsFocusCardBodyAndMetaWithStatusHint() {
+        val posts = mutableListOf<Notification>()
+        val notifier = recordingNotifier(posts)
+        val running = Notice(
+            key = "running:groups",
+            kind = NoticeKind.Running,
+            route = Routes.home(),
+            fetchedAt = Instant.parse("2026-12-06T13:45:00Z"),
+            updatedAt = null,
+            title = "collie · server 3 · 跨项目 2",
+            summary = "任务浮层「钉住」到右侧",
+            count = 6,
+        )
+        val counts = CompanionStatusCounts(0, 0, 6, 50, 7, 7)
+
+        assertEquals(
+            SuperXPublishOutcome.POSTED,
+            notifier.publishLive(
+                tag = tag,
+                notice = running,
+                scope = scope,
+                capsule = "进行中 6",
+                counts = counts,
+                hint = context.getString(R.string.live_summary_running),
+            ),
+        )
+        val extras = posts.single().extras
+        val baseInfos = requireNotNull(extras.getBundle(P + "baseInfos"))
+        val infos = requireNotNull(extras.getBundle(P + "infos"))
+        val shortInfos = requireNotNull(extras.getBundle(P + "shortInfos"))
+        assertEquals("collie · server 3 · 跨项目 2", baseInfos.getCharSequence(P + "baseInfos.title")?.toString())
+        assertEquals("collie · server", infos.getString(P + "infos.mainHighlightText"))
+        assertEquals("\n最新：任务浮层「钉住」到右侧", infos.getString(P + "infos.mainNormalText"))
+        assertEquals("进行中 6 · 今日完成 50 · 在线 7/7", infos.getString(P + "infos.dirSubText"))
+        assertEquals("进行中", infos.getString(P + "infos.dirAssistText"))
+        assertEquals("进行中 6", shortInfos.getString(P + "shortInfos.coreInfoShort"))
     }
 
     private fun assertCardExtras(

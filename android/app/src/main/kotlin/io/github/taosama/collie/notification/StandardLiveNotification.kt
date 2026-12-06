@@ -139,7 +139,7 @@ internal object StandardLiveNotification {
         if (notice.key == "running:groups") {
             val latest = notice.islandSubtitle().resolve(context)
             return if (counts != null && latest.isNotBlank() && latest != subtitle) {
-                "$subtitle\n$latest"
+                "$latest\n$subtitle"
             } else {
                 latest.ifBlank { subtitle }
             }

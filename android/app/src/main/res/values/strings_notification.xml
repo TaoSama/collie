@@ -52,9 +52,6 @@
     <string name="live_running_meta">进行中 %1$s · 今日完成 %2$d · 在线 %3$d/%4$d</string>
     <string name="live_running_latest">最新：%1$s</string>
     <string name="live_running_latest_time">最新：%1$s（%2$s）</string>
-    <string name="live_superx_footer">今日完成 %1$d · 在线 %2$d/%3$d</string>
-    <string name="live_reply_hint">点击直达会话处理</string>
-    <string name="live_anomaly_hint">15m 独占窗 · 点查异常</string>
     <string name="live_anomaly_title">%1$s 异常</string>
     <string name="live_anomaly_worker_lost">worker 失联</string>
     <string name="live_anomaly_stalled">任务停滞</string>

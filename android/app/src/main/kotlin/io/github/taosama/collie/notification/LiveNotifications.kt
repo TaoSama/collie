@@ -214,7 +214,7 @@ class LiveNotifications internal constructor(
             val primary = desiredLive.notice
             val isNewBoundary = primary.kind in setOf(NoticeKind.Decision, NoticeKind.Session, NoticeKind.Anomaly) &&
                 primary.key != lastPrimaryBoundaryKey
-            val superxHint = superXHint(primary, counts)
+            val superxHint = superXHint(primary)
             val superxOutcome = if (
                 previous != null &&
                 desiredLive.matchesRecentlyPublished(previous) &&
@@ -228,6 +228,7 @@ class LiveNotifications internal constructor(
                     notice = primary,
                     scope = scope,
                     capsule = desiredLive.capsule,
+                    counts = counts,
                     hint = superxHint,
                     isNewActivityBoundary = isNewBoundary,
                     now = now,
@@ -394,17 +395,14 @@ class LiveNotifications internal constructor(
         preferences.forgetSession()
     }
 
-    private fun superXHint(primary: Notice, counts: CompanionStatusCounts): String = when (primary.kind) {
-        NoticeKind.Session -> app.getString(R.string.live_reply_hint)
-        NoticeKind.Anomaly -> app.getString(R.string.live_anomaly_hint)
-        NoticeKind.Running, NoticeKind.LongTask, NoticeKind.Workflow -> app.getString(
-            R.string.live_superx_footer,
-            counts.completedToday,
-            counts.onlineComputers,
-            counts.totalComputers,
-        )
-        NoticeKind.Decision -> app.getString(R.string.notification_look)
-    }
+    private fun superXHint(primary: Notice): String = app.getString(
+        when (primary.kind) {
+            NoticeKind.Decision -> R.string.live_summary_pending
+            NoticeKind.Session -> R.string.live_summary_reply
+            NoticeKind.Anomaly -> R.string.live_summary_anomaly
+            NoticeKind.Running, NoticeKind.LongTask, NoticeKind.Workflow -> R.string.live_summary_running
+        },
+    )
 
     private fun capsuleFreshUntil(snapshot: Dashboard): Instant? {
         val pendingAt = snapshot.pendingFetchedAt ?: return null

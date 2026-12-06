@@ -81,9 +81,10 @@ class StandardLiveNotificationTest {
         assertEquals(R.mipmap.ic_collie, notification.getLargeIcon()?.resId)
         assertEquals("collie 2 · 跨项目 7", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals("进行中 9 · 今日完成 4 · 在线 7/7", notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
-        val bigText = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty()
-        assertTrue(bigText.contains("进行中 9 · 今日完成 4 · 在线 7/7"))
-        assertTrue(bigText.contains("最新：android-keepalive-island"))
+        val bigLines = notification.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty().lines()
+        assertEquals(2, bigLines.size)
+        assertTrue(bigLines[0].startsWith("最新：android-keepalive-island"))
+        assertEquals("进行中 9 · 今日完成 4 · 在线 7/7", bigLines[1])
         assertEquals("进行中 9", notification.shortCriticalText)
     }
 
