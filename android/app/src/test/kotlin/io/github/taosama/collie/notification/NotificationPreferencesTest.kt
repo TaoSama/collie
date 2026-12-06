@@ -28,4 +28,27 @@ class NotificationPreferencesTest {
         preferences.setRemindersEnabled(true)
         assertTrue(NotificationPreferences(app).settings.value.remindersEnabled)
     }
+
+    @Test
+    fun defaultsToLiveRunningEnabledAndPreservesChoiceAcrossLiveMasterToggle() {
+        val preferences = NotificationPreferences(app)
+        assertTrue(preferences.settings.value.liveEnabled)
+        assertTrue(preferences.settings.value.liveRunningEnabled)
+
+        preferences.setLiveRunningEnabled(false)
+        assertFalse(NotificationPreferences(app).settings.value.liveRunningEnabled)
+
+        preferences.setLiveEnabled(false)
+        assertFalse(NotificationPreferences(app).settings.value.liveEnabled)
+        assertFalse(NotificationPreferences(app).settings.value.liveRunningEnabled)
+
+        preferences.setLiveEnabled(true)
+        assertTrue(NotificationPreferences(app).settings.value.liveEnabled)
+        assertFalse(NotificationPreferences(app).settings.value.liveRunningEnabled)
+
+        preferences.setLiveRunningEnabled(true)
+        preferences.setLiveEnabled(false)
+        preferences.setLiveEnabled(true)
+        assertTrue(NotificationPreferences(app).settings.value.liveRunningEnabled)
+    }
 }

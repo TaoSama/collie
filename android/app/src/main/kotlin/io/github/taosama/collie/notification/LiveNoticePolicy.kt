@@ -13,6 +13,7 @@ import java.time.Instant
 
 data class NotificationSettings(
     val liveEnabled: Boolean = true,
+    val liveRunningEnabled: Boolean = true,
     val remindersEnabled: Boolean = true,
     // Ongoing status notification backed by a special-use foreground service that keeps SSE alive.
     val keepAliveEnabled: Boolean = true,
@@ -126,7 +127,8 @@ internal fun noticePlan(
             decisions.isNotEmpty() -> decisions.maxWithOrNull(byUpdatedAt)?.copy(count = decisions.size)
             sessions.isNotEmpty() -> sessions.maxWithOrNull(byUpdatedAt)?.copy(count = sessions.size)
             exclusiveAnomalies.isNotEmpty() -> exclusiveAnomalies.first().copy(count = exclusiveAnomalies.size)
-            else -> snapshot.runningGroupNotice(groupSummary)
+            settings.liveRunningEnabled -> snapshot.runningGroupNotice(groupSummary)
+            else -> null
         }
     } else {
         null

@@ -10,7 +10,9 @@
     <string name="companion_keepalive_switch">后台实时保活</string>
     <string name="companion_keepalive_summary">常驻通知显示待确认、待回复、进行中、已完成四类计数，并保持与 Hub 的实时连接；关闭后仅在 App 打开时同步。</string>
     <string name="companion_live_switch">实时动态</string>
-    <string name="companion_live_summary">在 vivo 原子岛等系统实时表面显示当前最重要的待确认事项与状态胶囊。</string>
+    <string name="companion_live_summary">在灵动岛上显示待确认事项与状态胶囊。</string>
+    <string name="companion_live_running_switch">在岛上显示进行中任务</string>
+    <string name="companion_live_running_summary">没有待处理事项时，显示任务进展。</string>
     <string name="companion_reminder_mode">提醒方式</string>
     <string name="companion_reminder_web">弹出提醒由网页负责</string>
     <string name="companion_reminder_web_help">关闭本机待确认通知，请在 Collie 网页开启推送。</string>

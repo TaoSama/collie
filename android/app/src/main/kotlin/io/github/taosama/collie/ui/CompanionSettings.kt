@@ -36,6 +36,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -106,6 +107,7 @@ internal fun CompanionSettings(
                     permissions = permissions,
                     notifications = notifications,
                     liveEnabled = notificationSettings.liveEnabled,
+                    liveRunningEnabled = notificationSettings.liveRunningEnabled,
                     openSystemNotifications = { openSystemPage(PhoneSettingsPage.NOTIFICATIONS) },
                     onPermissionChange = {
                         onPermissionChange()
@@ -179,6 +181,7 @@ private fun NotificationSection(
     permissions: NotificationPermissionStatus,
     notifications: LiveNotifications,
     liveEnabled: Boolean,
+    liveRunningEnabled: Boolean,
     openSystemNotifications: () -> Unit,
     onPermissionChange: () -> Unit,
 ) {
@@ -251,6 +254,24 @@ private fun NotificationSection(
                 liveEnabled,
                 notifications::setLiveEnabled,
                 Modifier.semantics { contentDescription = toggleLabel },
+            )
+        }
+        CompanionDivider()
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SettingsText(
+                stringResource(R.string.companion_live_running_switch),
+                stringResource(R.string.companion_live_running_summary),
+                Modifier.weight(1f).padding(vertical = 6.dp).alpha(if (liveEnabled) 1f else 0.65f),
+            )
+            val runningToggleLabel = stringResource(R.string.companion_live_running_switch)
+            CompanionSwitch(
+                checked = liveRunningEnabled,
+                onCheckedChange = notifications::setLiveRunningEnabled,
+                modifier = Modifier.semantics { contentDescription = runningToggleLabel },
+                enabled = liveEnabled,
             )
         }
     }

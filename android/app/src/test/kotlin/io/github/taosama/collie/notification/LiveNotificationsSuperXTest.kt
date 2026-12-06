@@ -3,6 +3,7 @@ package io.github.taosama.collie.notification
 import android.Manifest
 import android.app.Application
 import android.app.Notification
+import android.app.NotificationManager
 import io.github.taosama.collie.data.BlockedPane
 import io.github.taosama.collie.data.CompletedItem
 import io.github.taosama.collie.data.Dashboard
@@ -15,6 +16,10 @@ import io.github.taosama.collie.notification.vivo.SuperXThrottle
 import io.github.taosama.collie.notification.vivo.VivoSuperX
 import io.github.taosama.collie.notification.vivo.VivoSuperXNotifier
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -160,5 +165,101 @@ class LiveNotificationsSuperXTest {
         val decisionInfos = requireNotNull(posts.last().extras.getBundle(p + "infos"))
         assertEquals("批准 PR 128 · 生产发布？", decisionInfos.getString(p + "infos.mainHighlightText"))
         assertEquals("待你确认", decisionInfos.getString(p + "infos.dirAssistText"))
+    }
+
+    @Test
+    fun disablingLiveRunningWithdrawsRunningIslandOnXiaomiAndSuperXWhileKeepingCountsAndDecisions() {
+        var now = start
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val posts = mutableListOf<Notification>()
+        val superx = VivoSuperXNotifier(
+            context = app,
+            supportProbe = { true },
+            sceneRegistrar = { _, _ -> true },
+            cardPoster = { mgr, notification ->
+                posts += notification
+                mgr.notify(VivoSuperX.TAG, VivoSuperX.NOTIFICATION_ID, notification)
+            },
+            throttle = SuperXThrottle(app) { now },
+            nowProvider = { now },
+        )
+        val collie = ProjectItem("p-collie", "collie")
+        val runningSnap = Dashboard(
+            tasks = listOf(TaskItem("tasks/t1.md", title = "构建中", status = "work", updatedAt = start, projects = listOf(collie))),
+            openTaskCount = 1,
+            pendingFetchedAt = start,
+            stateFetchedAt = start,
+            tasksFetchedAt = start,
+            completedFetchedAt = start,
+        )
+
+        // 1. vivo SuperX: toggling liveRunningEnabled off immediately emits END and expands id=2.
+        val vivoNotifications = LiveNotifications(
+            context = app,
+            nowProvider = { now },
+            superxIsland = superx,
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.ORIGIN_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        vivoNotifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertTrue(superx.isMirroring("collie-live/$scope"))
+
+        vivoNotifications.setLiveRunningEnabled(false)
+        vivoNotifications.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertFalse(superx.isMirroring("collie-live/$scope"))
+        assertEquals(VivoSuperX.OPERATION_END, posts.last().extras.getInt(p + "operation"))
+        val vivoBar = requireNotNull(
+            manager.activeNotifications.firstOrNull { it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID }?.notification,
+        )
+        val vivoBarLines = vivoBar.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }.orEmpty()
+        assertEquals("待确认 0 · 待回复 0 · 进行中 1 · 今日完成 0", vivoBarLines.first())
+
+        // Re-enable liveRunningEnabled cleanly for Xiaomi test below.
+        vivoNotifications.clear()
+        vivoNotifications.setLiveRunningEnabled(true)
+
+        // 2. Xiaomi promoted island: off withdraws running id=1, keeps pending decision & reminder, on restores running.
+        val inactiveSuperx = VivoSuperXNotifier(
+            context = app,
+            supportProbe = { false },
+            sceneRegistrar = { _, _ -> false },
+            cardPoster = { _, _ -> },
+        )
+        val xiaomi = LiveNotifications(
+            context = app,
+            nowProvider = { now },
+            superxIsland = inactiveSuperx,
+            canPromoteProvider = { true },
+            romProvider = { PhoneRom.HYPER_OS },
+            scheduleFreshness = { _, _, _ -> },
+            clearFreshness = {},
+        )
+        fun activeLive() = manager.activeNotifications.firstOrNull { it.tag == "collie-live/$scope" && it.id == 1 }?.notification
+        fun activeReminders() = manager.activeNotifications.filter { it.tag?.startsWith("collie-pending/") == true && it.id == 1 }
+
+        xiaomi.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertNotNull(activeLive())
+
+        xiaomi.setLiveRunningEnabled(false)
+        xiaomi.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertNull("sub-toggle off must withdraw running id=1", activeLive())
+        val xiaomiBar = requireNotNull(
+            manager.activeNotifications.firstOrNull { it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID }?.notification,
+        )
+        val xiaomiBarLines = xiaomiBar.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)?.map { it.toString() }.orEmpty()
+        assertEquals("待确认 0 · 待回复 0 · 进行中 1 · 今日完成 0", xiaomiBarLines.first())
+
+        val withDecision = runningSnap.copy(
+            pending = listOf(PendingDecision("e99", summary = "批准发布", at = now, check = true)),
+        )
+        xiaomi.render(withDecision, scope, keepAliveRunning = true, offline = false)
+        assertEquals("批准发布", activeLive()?.extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+        assertEquals(1, activeReminders().size)
+
+        xiaomi.setLiveRunningEnabled(true)
+        xiaomi.render(runningSnap, scope, keepAliveRunning = true, offline = false)
+        assertNotNull("re-enabling sub-toggle restores running id=1", activeLive())
     }
 }

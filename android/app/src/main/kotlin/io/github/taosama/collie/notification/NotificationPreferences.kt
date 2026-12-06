@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 private const val PREFS = "notification_preferences"
 private const val LIVE = "live"
+private const val LIVE_RUNNING = "live_running"
 private const val REMINDERS = "reminders"
 private const val KEEP_ALIVE = "keep_alive"
 private const val LEGACY_FOLLOWED = "followed"
@@ -34,12 +35,18 @@ internal class NotificationPreferences(context: Context) {
 
     private fun loadSettings() = NotificationSettings(
         liveEnabled = prefs.getBoolean(LIVE, true),
+        liveRunningEnabled = prefs.getBoolean(LIVE_RUNNING, true),
         remindersEnabled = prefs.getBoolean(REMINDERS, true),
         keepAliveEnabled = prefs.getBoolean(KEEP_ALIVE, true),
     )
 
     fun setLiveEnabled(enabled: Boolean) = synchronized(preferencesLock) {
         prefs.edit { putBoolean(LIVE, enabled) }
+        mutableSettings.value = loadSettings()
+    }
+
+    fun setLiveRunningEnabled(enabled: Boolean) = synchronized(preferencesLock) {
+        prefs.edit { putBoolean(LIVE_RUNNING, enabled) }
         mutableSettings.value = loadSettings()
     }
 

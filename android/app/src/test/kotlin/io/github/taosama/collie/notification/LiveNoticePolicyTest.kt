@@ -261,6 +261,76 @@ class LiveNoticePolicyTest {
         assertTrue(liveOnly.reminders.isEmpty())
     }
 
+    @Test
+    fun `disabling live running skips running cards while keeping attention and anomaly cards`() {
+        val runningTask = TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = now)
+        val noRunning = settings.copy(liveRunningEnabled = false)
+
+        // Running task group summary is skipped, while groupSummary stays intact for keep-alive id=2.
+        val taskOnly = noticePlan(fresh.copy(tasks = listOf(runningTask), openTaskCount = 1), noRunning, now)
+        assertNull(taskOnly.primary)
+        assertEquals(1, taskOnly.groupSummary.totalCount)
+        assertTrue(taskOnly.canWithdrawPrimary)
+
+        // Active leader fallback is also skipped.
+        val leaderOnly = noticePlan(fresh.copy(leaders = listOf(LeaderItem("root", state = "running"))), noRunning, now)
+        assertNull(leaderOnly.primary)
+        assertTrue(leaderOnly.canWithdrawPrimary)
+
+        // Pending decision, blocked session, and exclusive anomaly stay unaffected.
+        val withDecision = noticePlan(
+            fresh.copy(pending = listOf(PendingDecision("e42", summary = "确认")), tasks = listOf(runningTask), openTaskCount = 1),
+            noRunning,
+            now,
+        )
+        assertEquals("decision:e42", withDecision.primary?.key)
+        assertEquals(1, withDecision.reminders.size)
+
+        val withSession = noticePlan(
+            fresh.copy(blocked = listOf(BlockedPane("pane@node", sig = "s1", at = now)), tasks = listOf(runningTask), openTaskCount = 1),
+            noRunning,
+            now,
+        )
+        assertEquals(NoticeKind.Session, withSession.primary?.kind)
+
+        val stalled = TaskItem("tasks/lost.md", title = "lost", status = "offline", updatedAt = now)
+        val withAnomaly = noticePlan(
+            fresh.copy(tasks = listOf(runningTask, stalled), openTaskCount = 2),
+            noRunning,
+            now,
+            anomalyEnteredAt = mapOf("anomaly:task:tasks/lost.md" to now),
+        )
+        assertEquals("anomaly:task:tasks/lost.md", withAnomaly.primary?.key)
+        assertEquals(NoticeKind.Anomaly, withAnomaly.primary?.kind)
+    }
+
+    @Test
+    fun `disabling live running preserves missing-sample withdrawal guard until samples are complete`() {
+        val noRunning = settings.copy(liveRunningEnabled = false)
+
+        // Missing samples keep canWithdrawPrimary=false so an unverified attention card is not dropped.
+        val unknownEmpty = fresh.copy(stateFetchedAt = null, tasksFetchedAt = null)
+        assertFalse(noticePlan(unknownEmpty, noRunning, now).canWithdrawPrimary)
+
+        val partialTask = Dashboard(
+            tasksFetchedAt = now,
+            tasks = listOf(TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = now)),
+            openTaskCount = 1,
+        )
+        val partialPlan = noticePlan(partialTask, noRunning, now)
+        assertNull(partialPlan.primary)
+        assertFalse(partialPlan.canWithdrawPrimary)
+
+        // With complete samples, disabling live running sets primary=null and allows immediate withdrawal.
+        val completePlan = noticePlan(
+            fresh.copy(tasks = listOf(TaskItem("tasks/a.md", title = "任务 A", status = "work", updatedAt = now)), openTaskCount = 1),
+            noRunning,
+            now,
+        )
+        assertNull(completePlan.primary)
+        assertTrue(completePlan.canWithdrawPrimary)
+    }
+
     private fun workflow(id: String, completed: Int, total: Int, updatedAt: Instant = now) = LeaderItem(
         id, state = "running", updatedAt = updatedAt,
         progress = LeaderProgress(

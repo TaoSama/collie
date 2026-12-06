@@ -102,6 +102,7 @@ class LiveNotifications internal constructor(
     val settings = preferences.settings
 
     fun setLiveEnabled(enabled: Boolean) = preferences.setLiveEnabled(enabled)
+    fun setLiveRunningEnabled(enabled: Boolean) = preferences.setLiveRunningEnabled(enabled)
     fun setRemindersEnabled(enabled: Boolean) = preferences.setRemindersEnabled(enabled)
     fun setKeepAliveEnabled(enabled: Boolean) = preferences.setKeepAliveEnabled(enabled)
 
