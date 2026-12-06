@@ -1,0 +1,326 @@
+// Topics and goals (话题与目标) on the page, while the hub setting is on: the
+// topic bar above the composer, each topic's run of chat washed in its color
+// with its name on top, a topic or a goal file read beside the chat, and the
+// task panel's 目标 tab. Off, none of it is on the page.
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get taskGoals() { return taskGoals; },
+    get paintTopics() { return paintTopics; },
+    get goalsChanged() { return goalsChanged; },
+  };
+
+  const T = window.collieTopics;
+  const { esc } = shared;
+  const GOALS_REFRESH_MS = 10e3;
+  const READER_W = 420;
+  const PANE_CLOSE_MS = 360; // the beside pane's slide-out
+  const GOAL_FILE = /(^|\/)okr(-done)?\.md$/;
+  const WASH_INSET = 14, WASH_TOP = 8, WASH_BOTTOM = 12;
+  const on = () => shared.sup?.topics_goals === true;
+  const $ = (s, el) => (0, shared.$)(s, el), $$ = (s, el) => (0, shared.$$)(s, el);
+
+  let enabled = false, topics = new Map();
+  let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
+  let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
+  let reading = null; // { kind: "topic" | "file", name, line }
+  let laneSig = "", laneSegs = [], bar = null;
+
+  const chatEntries = () => shared.drawn?.allEntries?.length ? shared.drawn.allEntries : shared.sup.entries || [];
+  const refreshTopics = () => { topics = T.buildTopics(shared.sup.topics, chatEntries()); };
+
+  // ───────── switching on and off, as the hub's snapshot says
+  function sync() {
+    if (on() === enabled) return;
+    enabled = on();
+    document.body.classList.toggle("topics-on", enabled);
+    document.body.classList.toggle("ptx-nowash", enabled && !washes);
+    if (enabled) {
+      bar = Object.assign(document.createElement("div"), { className: "ptx-bar", id: "ptx-bar", hidden: true });
+      const wrap = $("#pending-wrap");
+      wrap.parentElement.insertBefore(bar, wrap);
+      loadGoals(true);
+      return;
+    }
+    bar?.remove();
+    bar = null;
+    filter = "";
+    barOpen = false;
+    clearLanes();
+    closeReader();
+    okr = { loaded: false };
+    okrAt = 0;
+    okrLoad = null;
+    okrGen++; // a read still under way belongs to the time it was on
+    shared.renderTaskPanel();
+  }
+
+  // ───────── goals: memory/okr.md, for the task panel's 目标 tab
+  function loadGoals(force) {
+    if ((okrLoad && !force) || (!force && Date.now() - okrAt < GOALS_REFRESH_MS)) return;
+    const gen = ++okrGen;
+    const request = okrLoad = shared.api("/api/super/memory?area=goals", { signal: AbortSignal.timeout(GOALS_REFRESH_MS) }).then(({ files = [] }) => {
+      if (gen !== okrGen) return;
+      const cur = files.find((f) => f.name === "okr.md"), done = files.find((f) => f.name === "okr-done.md");
+      okr = { ...T.parseOKR(cur?.text || ""), loaded: true, exists: !!cur, doneExists: !!done, text: cur?.text || "", doneText: done?.text || "" };
+    }).catch((err) => {
+      if (gen === okrGen) okr = { ...okr, error: err.message || String(err) };
+    }).finally(() => {
+      if (okrLoad !== request) return;
+      okrLoad = null;
+      okrAt = Date.now();
+      if (enabled) shared.renderTaskPanel();
+    });
+  }
+  // A goal file saved in the memory page: read it again now.
+  function goalsChanged(path) {
+    if (enabled && GOAL_FILE.test(String(path || ""))) loadGoals(true);
+  }
+  // The 目标 tab's count and content, or null while it is off.
+  function taskGoals() {
+    sync();
+    if (!enabled) return null;
+    loadGoals(false);
+    refreshTopics();
+    return { count: okr.loaded && !okr.error ? okr.open : null, html: T.goalsHTML(okr, topics, esc) };
+  }
+
+  // ───────── the chat: a run of one topic's messages, washed in its color
+  const entryOf = (el) => el.dataset.id || el.querySelector(".msg[data-id]")?.dataset.id || "";
+  const own = (el) => el.classList.contains("pt-seg") || el.classList.contains("pt-wash");
+  function clearLanes() {
+    const box = $("#super-thread");
+    if (!box) return;
+    for (const el of $$(":scope > .pt-seg, :scope > .pt-wash", box)) el.remove();
+    for (const el of $$(":scope > [data-pt-topic], :scope > .pt-hide", box)) { el.removeAttribute("data-pt-topic"); el.classList.remove("pt-hide"); }
+    laneSig = "";
+    laneSegs = [];
+  }
+  // Called after the chat is drawn.
+  function paintTopics() {
+    sync();
+    if (!enabled) return;
+    refreshTopics();
+    if (filter && !topics.has(filter)) filter = "";
+    renderBar();
+    const box = $("#super-thread");
+    if (!box || shared.view !== "collie") return;
+    const kids = [...box.children].filter((el) => !own(el));
+    const byId = new Map(chatEntries().map((e) => [e.id, e]));
+    const sig = kids.map((el) => { const id = entryOf(el); return id + ":" + (byId.get(id)?.topic || ""); }).join("|");
+    if (sig === laneSig && laneSegs.every((g) => g.badge.isConnected)) { applyFilter(); return; }
+    const keep = scrollKeeper(box.parentElement, kids);
+    for (const el of $$(":scope > .pt-seg, :scope > .pt-wash", box)) el.remove();
+    laneSig = sig;
+    laneSegs = [];
+    let prev = "";
+    for (const el of kids) {
+      const id = entryOf(el), e = id && byId.get(id), t = e?.topic && topics.get(e.topic);
+      if (!t) {
+        el.removeAttribute("data-pt-topic");
+        // Untagged messages end a run; dates and paging between two of its messages do not.
+        if (id) prev = "";
+        continue;
+      }
+      el.dataset.ptTopic = t.name;
+      if (prev === t.name) { laneSegs.at(-1).end = el; continue; }
+      const badge = Object.assign(document.createElement("div"), { className: "pt-seg" });
+      badge.dataset.ptSeg = t.name;
+      badge.style.setProperty("--tc", `var(--topic-${t.color})`);
+      badge.innerHTML = `<button type="button" class="pt-badge" data-pt-open="${esc(t.name)}"><span>${esc(t.name)}</span></button>`;
+      el.before(badge);
+      laneSegs.push({ t, badge, end: el });
+      prev = t.name;
+    }
+    applyFilter();
+    keep();
+  }
+  // Drawing the topic names above the runs adds height: keep the reader where
+  // they were, at the bottom or on the same message.
+  function scrollKeeper(scroller, kids) {
+    const atBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
+    const top = scroller.getBoundingClientRect().top;
+    const anchor = atBottom ? null : kids.find((el) => el.getBoundingClientRect().bottom > top);
+    const before = anchor?.getBoundingClientRect().top;
+    return () => {
+      if (atBottom) scroller.scrollTop = scroller.scrollHeight;
+      else if (anchor?.isConnected) scroller.scrollTop += anchor.getBoundingClientRect().top - before;
+    };
+  }
+  function placeWashes() {
+    const box = $("#super-thread");
+    if (!box || !enabled) return;
+    const base = box.getBoundingClientRect().top - box.scrollTop;
+    const cs = getComputedStyle(box), left = parseFloat(cs.paddingLeft) - WASH_INSET, right = parseFloat(cs.paddingRight) - WASH_INSET;
+    const want = washes ? laneSegs.filter((g) => g.badge.isConnected && g.end.isConnected && g.badge.offsetParent && g.end.offsetParent).map((g) => {
+      const top = Math.round(g.badge.getBoundingClientRect().top - base - WASH_TOP), bottom = Math.round(g.end.getBoundingClientRect().bottom - base + WASH_BOTTOM);
+      return `--tc:var(--topic-${g.t.color});top:${top}px;height:${bottom - top}px;left:${Math.round(left)}px;right:${Math.round(right)}px`;
+    }) : [];
+    const have = $$(":scope > .pt-wash", box);
+    if (have.length === want.length && have.every((w, i) => w.getAttribute("style") === want[i])) return;
+    have.forEach((x) => x.remove());
+    for (const style of want) {
+      const w = Object.assign(document.createElement("div"), { className: "pt-wash" });
+      w.setAttribute("style", style);
+      box.prepend(w);
+    }
+  }
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => requestAnimationFrame(placeWashes)).observe($("#super-thread"));
+
+  // ───────── the bar: every topic, and one shown on its own in place
+  function renderBar() {
+    if (!bar) return;
+    bar.hidden = topics.size === 0;
+    const shown = filter ? topics.get(filter)?.ids.length || 0 : 0;
+    const html = T.barHTML(topics, { filter, open: barOpen, washes, shown }, esc);
+    if (bar._html === html) return;
+    bar.innerHTML = bar._html = html;
+    // Redrawn, the chips scroll back to the start: keep the chosen one in view.
+    bar.querySelector(".ptx-chips .ptx-chip.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+  function applyFilter() {
+    const box = $("#super-thread");
+    for (const el of [...box.children].filter((x) => !x.classList.contains("pt-wash"))) {
+      el.classList.toggle("pt-hide", !!filter && (el.dataset.ptTopic || el.dataset.ptSeg || "") !== filter);
+    }
+    placeWashes();
+  }
+  const inWindow = (name) => $$("#super-thread > [data-pt-topic]").some((el) => el.dataset.ptTopic === name);
+  function setFilter(name) {
+    barOpen = false;
+    if (name && !inWindow(name)) { renderBar(); openTopic(name); return; }
+    filter = name;
+    renderBar();
+    applyFilter();
+    const scroller = $("#super-thread").parentElement;
+    scroller.scrollTop = scroller.scrollHeight;
+  }
+  document.addEventListener("click", (ev) => {
+    if (!enabled || !ev.target.closest?.("#ptx-bar")) return;
+    const f = ev.target.closest("[data-ptx-filter]");
+    if (f) { setFilter(f.dataset.ptxFilter); return; }
+    if (ev.target.closest("[data-ptx-eye]")) {
+      washes = !washes;
+      shared.store.set("topicWashes", washes);
+      document.body.classList.toggle("ptx-nowash", !washes);
+      renderBar();
+      placeWashes();
+      return;
+    }
+    if (ev.target.closest("[data-ptx-bar-toggle]")) { barOpen = !barOpen; renderBar(); }
+  });
+
+  // ───────── reading a topic, or a goal file, beside the chat
+  // It borrows the pane a run of replies opens in, and works like one: a
+  // step in history (back closes it), the pane's swipe-down and Esc close it,
+  // and on a narrow desktop a file beside the chat makes room for it.
+  const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
+  let readerIdx = -1, readerTimer = 0;
+  const lender = shared.lendRunPane({
+    isOpen: () => !!reading,
+    dismiss: dismissReader,
+    close: (handover) => closeReader(handover),
+    sync: syncReader,
+  });
+  const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
+  // r: { kind: "topic" | "file", name, line }. fromHistory: going back or
+  // forward to its step, so none is added.
+  function openReader(r, fromHistory = false) {
+    if (!enabled) return;
+    if (!(0, shared.roomFor)("run")) (0, shared.closeFilePane)();
+    const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
+    if (taskPopover) shared.toggleTaskPanel(false);
+    if (barOpen) { barOpen = false; renderBar(); }
+    if (!fromHistory) {
+      const st = history.state || {};
+      if ((shared.runOpen && st.run) || (reading && st.reader)) {
+        // Instead of what the pane had open: the same step, now this.
+        history.replaceState({ ...st, run: undefined, runStart: undefined, reader: r, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+      } else (0, shared.layerStep)({ reader: r, readerStart: shared.navCur + 1 });
+    }
+    readerIdx = history.state?.readerStart ?? shared.navCur;
+    lender.yieldRun(); // a run of replies open in the pane gives way
+    clearTimeout(readerTimer);
+    reading = r;
+    $("#run-composer").hidden = true; // its replies go to a run of replies; a topic has none
+    (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
+    pane.hidden = false;
+    $("#app").classList.add("has-run");
+    runBody.scrollTop = 0;
+    if (r.kind === "topic") drawTopic(r.name);
+    else drawFile(r.name, r.line);
+  }
+  // Closed by hand: take back its step in history.
+  function dismissReader() {
+    if (!reading) return;
+    const st = history.state || {};
+    if (st.reader && shared.navCur === readerIdx) { history.back(); return; }
+    closeReader();
+    if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+  }
+  // After going back or forward: the reader that step has open, if any.
+  // True when the step is the reader's.
+  function syncReader(st) {
+    const r = st?.reader;
+    if (!r || !enabled) { closeReader(); return false; }
+    if (!sameReader(r, reading)) openReader(r, true);
+    readerIdx = st.readerStart ?? readerIdx;
+    return true;
+  }
+  // handover: a run of replies takes the pane at once; leave it showing.
+  function closeReader(handover = false) {
+    if (!reading) return;
+    reading = null;
+    $("#run-composer").hidden = false;
+    if (handover) return;
+    $("#app").classList.remove("has-run");
+    clearTimeout(readerTimer);
+    readerTimer = setTimeout(() => {
+      if (reading || shared.runOpen) return;
+      pane.hidden = true;
+      runBox.innerHTML = "";
+    }, PANE_CLOSE_MS);
+  }
+  function eventHTML(e) {
+    const tone = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
+    return `<div class="event" data-id="${esc(e.id)}"><span class="dot ${tone}"></span><span class="when">${(0, shared.hhmm)(e.at)}</span><span>${esc(e.text)}</span></div>`;
+  }
+  function topicMeta(t, n) {
+    const goal = okr.objs?.flatMap((o) => o.items.map((it) => ({ o, it }))).find((x) => x.it.topic === t.name);
+    const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
+    return `<div class="pt-run-meta">${T.cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${n} 条${link}</div>`;
+  }
+  const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
+  async function drawTopic(name) {
+    const t = topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
+    $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">加载中…</div>`;
+    let entries;
+    try {
+      ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name)));
+    } catch (err) {
+      if (readingTopic(name)) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">读取失败：${esc(err.message || String(err))}</div>`;
+      return;
+    }
+    if (!readingTopic(name)) return;
+    const html = entries.map((e) => e.role === "event" ? eventHTML(e)
+      : (0, shared.talkHTML)(e, { quote: e.re ? (0, shared.quoteLine)(e.re) : "" })).join("");
+    window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">这个话题还没有消息</div>`));
+  }
+  function drawFile(name, line) {
+    $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;
+    runBox.innerHTML = T.sourceHTML(name, name === "okr.md" ? okr.text : okr.doneText, line, esc);
+    runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
+  }
+  const openTopic = (name) => topics.has(name) && openReader({ kind: "topic", name });
+  const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
+  document.addEventListener("click", (ev) => {
+    if (!enabled) return;
+    const t = ev.target;
+    const open = t.closest?.("[data-pt-open]");
+    if (open) { ev.preventDefault(); ev.stopPropagation(); openTopic(open.dataset.ptOpen); return; }
+    const line = t.closest?.("[data-pt-okr]");
+    if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
+    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); }
+  }, true);
+});

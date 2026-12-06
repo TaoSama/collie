@@ -93,9 +93,12 @@
       }).join("");
   }
 
-  function tabsHTML(tab, activeCount, doneCount) {
+  // goals: the 目标 tab's count, first, while topics and goals are on.
+  function tabsHTML(tab, activeCount, doneCount, goals) {
+    const tabs = [["active", "进行中", activeCount], ["done", "今日完成", doneCount]];
+    if (goals) tabs.unshift(["goals", "目标", goals.count]);
     return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="任务视图">
-      ${[["active", "进行中", activeCount], ["done", "今日完成", doneCount]].map(([key, label, count]) => {
+      ${tabs.map(([key, label, count]) => {
         const selected = tab === key;
         return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
       }).join("")}

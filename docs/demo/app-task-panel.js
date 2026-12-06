@@ -65,12 +65,14 @@ collieApp.register(function* (shared) {
         <div class="tp-follow">${taskFollowupHTML(followup)}</div></div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
+    const goals = (0, shared.taskGoals)();
+    if (!goals && taskTab === "goals") taskTab = "active"; // switched off meanwhile
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
       <div class="tp-h"><span class="tp-title">任务</span>${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}${controls}</div>
       ${pinHintHTML}
-      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
-      ${isDone ? "" : '<div class="tp-columns"><span>任务与进度</span><span>跟进与交付</span></div>'}
+      ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length, goals)}
+      ${taskTab === "active" ? '<div class="tp-columns"><span>任务与进度</span><span>跟进与交付</span></div>' : ""}
     </div>`;
     const activeHTML = () => {
       if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? "读取失败：" + (0, shared.esc)(taskErr) : "加载中…"}</div>`;
@@ -86,7 +88,8 @@ collieApp.register(function* (shared) {
       const notice = done?.error ? "读取失败：" + (0, shared.esc)(done.error) : done ? "今天还没有完成的任务" : "加载中…";
       return link + (groups || `<div class="tp-empty" role="status">${notice}</div>`);
     };
-    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML()}</div>`;
+    const content = taskTab === "goals" ? goals.html : isDone ? shared.leaderListHTML(true) + doneHTML() : shared.leaderListHTML() + activeHTML();
+    return header + `<div id="tp-content" role="tabpanel" aria-labelledby="tp-tab-${taskTab}">${content}</div>`;
   }
   function taskFollowupHTML(f) {
     const delivery = collieTaskDelivery.action();
@@ -350,7 +353,9 @@ collieApp.register(function* (shared) {
   taskPanel.addEventListener("keydown", (e) => {
     if (!e.target.matches("[data-task-tab]") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
     e.preventDefault();
-    selectTaskTab(e.key === "Home" ? "active" : e.key === "End" ? "done" : taskTab === "active" ? "done" : "active");
+    const tabs = [...taskPanel.querySelectorAll("[data-task-tab]")].map((b) => b.dataset.taskTab);
+    const at = tabs.indexOf(taskTab), step = e.key === "ArrowLeft" ? -1 : 1;
+    selectTaskTab(e.key === "Home" ? tabs[0] : e.key === "End" ? tabs.at(-1) : tabs[(at + step + tabs.length) % tabs.length]);
   });
   taskPanel.addEventListener("click", (e) => {
     const control = e.target.closest("[data-task-control]");

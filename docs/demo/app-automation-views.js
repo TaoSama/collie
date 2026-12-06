@@ -13,7 +13,8 @@ collieApp.register(function* (shared) {
   let guideDraft = "";
   const leaderLimit = { min: 1, max: 20, default: 6 };
 
-  function leaderSettingsHTML(settings = {}) {
+  // topics: whether topics and goals (话题与目标) are on, the group's second switch.
+  function leaderSettingsHTML(settings = {}, topics = false) {
     const enabled = settings.experimental_leader_mode === true;
     return `<section class="card set-sec" id="leader-mode-settings" aria-labelledby="leader-settings-title">
       <header><h4 id="leader-settings-title">${shared.ico("settings-2")}实验性功能</h4></header>
@@ -33,7 +34,10 @@ collieApp.register(function* (shared) {
         <p><code>/goal</code> 围绕目标持续推进，按需派子任务直到验收。</p>
         <p><code>/loop</code> 按周期自动重复执行，Antigravity 自动转为 <code>/schedule</code>。</p>
         <p><code>/ultracode</code> 调用 Claude 原生工作流并行编排并展示进度。</p>
-      </div></section>`;
+      </div>
+      <div class="leader-set-switch topics-set-switch"><span id="topics-switch-label">新版任务浮层与话题</span>
+        <button type="button" id="topics-goals-switch" class="switch" role="switch"
+          aria-checked="${topics === true}" aria-labelledby="topics-switch-label"></button></div></section>`;
   }
 
   function focusLeaderSettings() {
@@ -89,11 +93,30 @@ collieApp.register(function* (shared) {
     }
   }
 
+  // A hub setting: Collie's manual and the page follow it without a restart.
+  async function saveTopicsSetting(button) {
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const cur = (await shared.api("/api/super/settings")).settings;
+      const { settings } = await shared.api("/api/super/settings", { body: { settings: { ...cur, topics_goals: button.getAttribute("aria-checked") !== "true" } } });
+      shared.invalidateSuperSettings();
+      if (shared.autoData.settings?.settings) shared.autoData.settings.settings = settings;
+      button.setAttribute("aria-checked", String(settings.topics_goals === true));
+    } catch (err) {
+      shared.toast(err.message, "attn");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   document.addEventListener("click", async (event) => {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.id === "leader-mode-switch") {
       await saveSetting(button.closest("section"), true);
+    } else if (button.id === "topics-goals-switch") {
+      await saveTopicsSetting(button);
     } else if (button.dataset.leaderGuide) {
       const entry = shared.chatEntries().find((entry) => entry.id === button.dataset.leaderGuide);
       if (!entry) return;
