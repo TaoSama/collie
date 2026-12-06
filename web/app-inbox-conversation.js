@@ -219,7 +219,7 @@ collieApp.register(function* (shared) {
     shared.autoTab = t; shared.store.set("autoTab", t);
     shared.memReveal = "";
     if (activeInboxLink) endInboxLink();
-    if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/auto"); } // leaving an automation subpage
+    if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/auto"); shared.store.set("last", "#/auto"); } // leaving an automation subpage
   }, (saved) => (0, shared.openAuto)(saved));
 
   // The follow-up line under 自动化 opens the open tasks (top of 记忆).

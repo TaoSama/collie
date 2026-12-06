@@ -1,0 +1,199 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import vm from "node:vm";
+
+const navSource = readFileSync(new URL("../../web/app-navigation.js", import.meta.url), "utf8");
+
+function navigationFixture({ autoTab = "inbox", devTab = "connect", hash = "#/collie" } = {}) {
+  const storeData = new Map([["autoTab", autoTab], ["devTab", devTab]]);
+  const location = { hash, pathname: "/", search: "" };
+  const history = {
+    state: { collieIdx: 0 },
+    replaceState(state, _title, url) {
+      this.state = state;
+      if (typeof url === "string" && url.includes("#")) location.hash = url.slice(url.indexOf("#"));
+    },
+    pushState(state, _title, url) {
+      this.state = state;
+      if (typeof url === "string" && url.includes("#")) location.hash = url.slice(url.indexOf("#"));
+    },
+  };
+  const els = new Map();
+  const makeEl = () => ({
+    hidden: false,
+    classList: { contains: () => false, toggle: () => {} },
+    querySelector: () => null,
+    prepend: () => {},
+    parentElement: null,
+    scrollTop: 0,
+    textContent: "",
+    focus: () => {},
+  });
+  const $ = (sel) => {
+    if (!els.has(sel)) els.set(sel, makeEl());
+    return els.get(sel);
+  };
+  const calls = { openAuto: [], openDevices: [] };
+  const shared = {
+    $,
+    store: {
+      get: (k, d) => (storeData.has(k) ? storeData.get(k) : d),
+      set: (k, v) => storeData.set(k, v),
+    },
+    view: null,
+    current: null,
+    extCur: null,
+    autoTab,
+    devTab,
+    legacyInboxPath: "#/auto/inbox",
+    memReveal: "",
+    quietChatReveal: "",
+    taskPanelLayer: null,
+    hdrStatus: {},
+    sidebarToggle: { parentElement: null },
+    inboxLark: { close() {}, syncMenu() {} },
+    sharePicker: { sync: async () => {}, refresh() {} },
+    taskDelivery: { reset() {}, close() {} },
+    quoteSelection: { clear() {} },
+    machineDisk: { detach() {} },
+    workbench: { close() {} },
+    superRead: { reopen() {}, read: false },
+    syncFileSwipeState() {},
+    closeRouteOverlays() {},
+    restoreRouteOverlays() {},
+    inboxLink: () => null,
+    wbOn: () => false,
+    narrow: () => true,
+    hideSessionCwdTips() {},
+    hideDecided() {},
+    closeBotWizard() {},
+    workbenchInbox: () => false,
+    hideSearchPanel() {},
+    closeRun() {},
+    hooksSub: () => (shared.current && shared.current.startsWith("hooks/") ? shared.current.slice(6) : ""),
+    renderSide() {},
+    syncFile() {},
+    syncRun() {},
+    skipClosedPane: () => false,
+    syncTaskPanel() {},
+    syncMachineDetail() {},
+    syncHeaderStatus() {},
+    inboxOpen: () => false,
+    fitHeaderStatus() {},
+    maybeRefreshHeaderStatus() {},
+    openAuto() { calls.openAuto.push(shared.autoTab); },
+    openDevices() { calls.openDevices.push(shared.devTab); },
+    prefetchTasks() {},
+    renderSuper() {},
+    renderTarget() {},
+  };
+  let api;
+  const ctx = {
+    collieApp: {
+      register(gen) {
+        const it = gen(shared);
+        api = it.next().value;
+        it.next();
+      },
+    },
+    collieShare: { request: () => false },
+    collieTaskDelivery: { deliveryLink: /^#\/collie\?delivery=/, deliveryPath: () => "" },
+    location,
+    history,
+    document: { body: { classList: { toggle() {} } }, addEventListener() {} },
+    performance: { now: () => 1000 },
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {},
+    URLSearchParams,
+    clearInterval() {},
+    requestAnimationFrame() {},
+    cancelAnimationFrame() {},
+  };
+  vm.runInNewContext(navSource, ctx);
+  return {
+    shared,
+    calls,
+    storeData,
+    navigate(nextHash) {
+      location.hash = nextHash;
+      api.route();
+    },
+  };
+}
+
+test("tab deep links open timers and machines tabs regardless of stored tab state", () => {
+  const { shared, calls, storeData, navigate } = navigationFixture({
+    autoTab: "inbox",
+    devTab: "connect",
+  });
+
+  navigate("#/auto/timers");
+  assert.equal(shared.view, "auto");
+  assert.equal(shared.autoTab, "timers");
+  assert.equal(storeData.get("autoTab"), "timers");
+  assert.deepEqual(calls.openAuto, ["timers"]);
+
+  navigate("#/devices/machines");
+  assert.equal(shared.view, "devices");
+  assert.equal(shared.devTab, "machines");
+  assert.equal(storeData.get("devTab"), "machines");
+  assert.deepEqual(calls.openDevices, ["machines"]);
+});
+
+test("re-opening a tab deep link while already on the same view forces the requested tab", () => {
+  const { shared, calls, navigate } = navigationFixture({
+    autoTab: "inbox",
+    devTab: "connect",
+  });
+
+  navigate("#/devices/machines");
+  assert.equal(shared.devTab, "machines");
+  // Simulate an in-page tab switch leaving hash on #/devices/machines
+  shared.devTab = "connect";
+  navigate("#/devices/machines");
+  assert.equal(shared.devTab, "machines");
+  assert.deepEqual(calls.openDevices, ["machines", "machines"]);
+
+  navigate("#/auto/timers");
+  shared.autoTab = "events";
+  navigate("#/auto/timers");
+  assert.equal(shared.autoTab, "timers");
+  assert.deepEqual(calls.openAuto, ["timers", "timers"]);
+});
+
+test("bare #/auto and #/devices keep the user's previously selected tab", () => {
+  const { shared, navigate } = navigationFixture({
+    autoTab: "settings",
+    devTab: "connect",
+  });
+
+  navigate("#/auto");
+  assert.equal(shared.autoTab, "settings");
+
+  navigate("#/devices");
+  assert.equal(shared.devTab, "connect");
+});
+
+test("legacy #/auto/{inbox,memory?file=...,hooks/...} deep links select their tabs and reveal targets", () => {
+  const { shared, storeData, navigate } = navigationFixture({
+    autoTab: "timers",
+    devTab: "machines",
+  });
+
+  navigate("#/auto/inbox");
+  assert.equal(shared.view, "auto");
+  assert.equal(shared.autoTab, "inbox");
+  assert.equal(storeData.get("autoTab"), "inbox");
+
+  navigate("#/auto/memory?file=tasks%2Fa.md");
+  assert.equal(shared.view, "auto");
+  assert.equal(shared.autoTab, "memory");
+  assert.equal(shared.memReveal, "tasks/a.md");
+  assert.equal(storeData.get("autoTab"), "memory");
+
+  navigate("#/auto/hooks/ext/github");
+  assert.equal(shared.view, "auto");
+  assert.equal(shared.autoTab, "hooks");
+  assert.equal(storeData.get("autoTab"), "hooks");
+});

@@ -12,6 +12,12 @@ import org.junit.Test
 
 class RoutesTest {
     @Test fun encodesPaneDeliveryAndInboxSeparately() {
+        assertEquals("#/devices/machines", Routes.devices())
+        assertEquals("#/auto/timers", Routes.timers())
+        assertTrue(Routes.valid(Routes.devices()))
+        assertTrue(Routes.valid(Routes.timers()))
+        assertTrue(Routes.valid("#/devices"))
+        assertTrue(Routes.valid("#/auto"))
         assertEquals("#/d/e123", Routes.decision("e123"))
         assertEquals("#/d/pane/p-1%40remote", Routes.paneDecision("p-1@remote"))
         assertEquals("#/collie?delivery=tasks%2Fa%20b.md", Routes.delivery("tasks/a b.md"))

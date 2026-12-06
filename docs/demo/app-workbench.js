@@ -17,7 +17,10 @@ collieApp.register(function* (shared) {
   // computer, the other hubs, the phones and browsers in), or the computers
   // and how they are doing.
   let devTab = shared.store.get("devTab", "machines");
-  (0, shared.bindTabs)("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => { devTab = t; shared.store.set("devTab", t); }, (saved) => (0, shared.openDevices)(saved));
+  (0, shared.bindTabs)("#dev-tabs", "devices", "#devices-body", () => devTab, (t) => {
+    devTab = t; shared.store.set("devTab", t);
+    if (shared.current) { shared.current = null; (0, shared.replaceHash)("#/devices"); shared.store.set("last", "#/devices"); }
+  }, (saved) => (0, shared.openDevices)(saved));
 
   // ───────────────────────────── workbench (workbench.js)
   function workbenchActivity(workerProgress) {

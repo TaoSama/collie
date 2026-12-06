@@ -345,6 +345,8 @@ collieApp.register(function* (shared) {
     syncDeliveryLayer(!delivery && (h === "#/collie" || entry) ? history.state?.delivery : null);
     void syncDeliveryLink(h);
     if (h !== "#/collie" && !entry && !delivery) shared.quietChatReveal = "";
+    const autoTabs = new Set(["inbox", "events", "timers", "memory", "hooks", "settings"]);
+    const devTabs = new Set(["connect", "machines"]);
     if (h.startsWith("#/d/")) { (0, shared.openDecision)(h.slice(4)); return; }
     if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
     else if (h.startsWith("#/x/")) { next = "ext"; id = decodeURIComponent(h.slice(4)); }
@@ -355,6 +357,7 @@ collieApp.register(function* (shared) {
     else if ((0, shared.inboxLink)(h, { extension: true })) { next = "auto"; id = h; }
     else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
     else if (h === "#/devices") next = "devices";
+    else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
     else if (h === "#/prefs") next = "prefs";
     else if ((h === "#/wb" || h.startsWith("#/wb/")) && (0, shared.wbOn)()) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
     else if (!(0, shared.narrow)()) {
@@ -362,20 +365,38 @@ collieApp.register(function* (shared) {
       let dest = "#/collie";
       if (!booted && !h) {
         const last = shared.store.get("last", "#/collie");
-        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/hooks\/[\w%./-]+)?|devices|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb"));
+        const ok = last.startsWith("#/p/") ? !!(0, shared.find)(decodeURIComponent(last.slice(4))) : (last === shared.legacyInboxPath || /^#\/(collie|auto(\/(?:inbox|events|timers|memory|hooks|settings)|\/hooks\/[\w%./-]+)?|devices(\/(?:connect|machines))?|prefs|wb(\/(?:[a-z0-9-]+|_\/(?:modules|overview|settings|messages|item\/[a-z0-9-]+)))?)$/.test(last)) && ((0, shared.wbOn)() || !last.startsWith("#/wb"));
         if (ok) dest = last;
       }
       replaceHash(dest);
       h = dest;
       if (h.startsWith("#/p/")) { next = "pane"; id = decodeURIComponent(h.slice(4)); }
       else if (h === shared.legacyInboxPath) { next = "auto"; id = "inbox"; }
+      else if (h.startsWith("#/auto/")) { next = "auto"; id = h.slice(7); }
+      else if (h.startsWith("#/devices/")) { next = "devices"; id = h.slice(10); }
       else if (h.startsWith("#/wb")) { next = "wb"; id = decodeURIComponent(h.slice(5)); }
       else next = h.slice(2);
     }
+    const requestedAutoTab = next === "auto"
+      ? (id?.startsWith("memory?") ? "memory"
+        : h === shared.legacyInboxPath ? "inbox"
+        : id && autoTabs.has(id) ? id
+        : id?.startsWith("hooks/") ? "hooks"
+        : "")
+      : "";
+    const requestedDevTab = next === "devices" && id && devTabs.has(id) ? id : "";
     if (!sharing && next && next !== "file") shared.store.set("last", entry || delivery ? "#/collie" : h);
     if (next === "pane" || (next === "ext" && h.startsWith("#/x/"))) shared.store.set("share-recent", h);
     if (shared.decidedAt && (shared.decidedAt.view !== next || shared.decidedAt.id !== id)) (0, shared.hideDecided)();
     if (next === shared.view && id === (next === "ext" ? shared.extCur : shared.current)) {
+      if (next === "auto" && requestedAutoTab && shared.autoTab !== requestedAutoTab) {
+        shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
+        (0, shared.openAuto)(null, true);
+      }
+      if (next === "devices" && requestedDevTab && shared.devTab !== requestedDevTab) {
+        shared.store.set("devTab", shared.devTab = requestedDevTab);
+        (0, shared.openDevices)(null);
+      }
       (0, shared.syncFile)();
       if (next === "collie") (0, shared.syncRun)();
       if ((0, shared.skipClosedPane)(prevIdx)) return;
@@ -421,10 +442,10 @@ collieApp.register(function* (shared) {
     if (next !== "auto") shared.memReveal = "";
     else if (id?.startsWith("memory?")) {
       shared.memReveal = new URLSearchParams(id.slice("memory?".length)).get("file") || "";
-      shared.store.set("autoTab", shared.autoTab = "memory");
     }
-    if (next === "auto" && h === shared.legacyInboxPath && shared.autoTab !== "inbox") shared.store.set("autoTab", shared.autoTab = "inbox");
+    if (next === "auto" && requestedAutoTab && shared.autoTab !== requestedAutoTab) shared.store.set("autoTab", shared.autoTab = requestedAutoTab);
     if (next === "auto" && (0, shared.hooksSub)() && shared.autoTab !== "hooks") { shared.autoTab = "hooks"; shared.store.set("autoTab", shared.autoTab); }
+    if (next === "devices" && requestedDevTab && shared.devTab !== requestedDevTab) shared.store.set("devTab", shared.devTab = requestedDevTab);
     if (next === "pane" && shared.current) (0, shared.rememberPaneMode)(shared.current);
     const nextKey = routeKeyFor(next, id, next === "pane" ? (0, shared.curMode)() : undefined);
     const byIdx = wasExistingIdx ? scrollByIdx.get(navCur) : null;

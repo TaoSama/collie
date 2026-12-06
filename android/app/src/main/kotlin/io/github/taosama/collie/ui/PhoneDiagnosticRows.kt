@@ -93,7 +93,11 @@ internal fun PhoneDiagnosticRows(
             false -> R.string.companion_diagnostics_not_posted
             null -> R.string.companion_diagnostics_unknown
         }
-        DiagnosticRow(R.string.companion_diagnostics_keepalive_post, posted)
+        DiagnosticRow(
+            R.string.companion_diagnostics_keepalive_post,
+            posted,
+            healthy = keepAlivePostedHealthy(it.keepAlivePosted, settings.keepAliveEnabled),
+        )
     }
     val hubStatus = when {
         state.scopeKey != null && streamScope == state.scopeKey -> R.string.companion_settings_connected
@@ -152,6 +156,7 @@ private fun SystemDetailRows(
         R.string.companion_diagnostics_standby,
         standbyBucketLabel(details.standbyBucket),
         detail = stringResource(R.string.companion_diagnostics_sample, relativeTime(details.sampledAt, now)),
+        healthy = standbyBucketHealthy(details.standbyBucket),
     )
     val data = when (details.backgroundData) {
         ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED -> R.string.companion_diagnostics_data_disabled
@@ -162,7 +167,7 @@ private fun SystemDetailRows(
     DiagnosticRow(
         R.string.companion_diagnostics_data,
         data,
-        healthy = details.backgroundData == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+        healthy = backgroundDataHealthy(details.backgroundData),
     ) { open(PhoneSettingsPage.BACKGROUND_DATA) }
     val networkStatus = when (network) {
         ObservedNetwork.ABSENT -> R.string.companion_diagnostics_network_absent
@@ -176,7 +181,12 @@ private fun SystemDetailRows(
         false -> stringResource(R.string.companion_diagnostics_unmetered)
         null -> ""
     }
-    DiagnosticRow(R.string.companion_diagnostics_network, networkStatus, metered)
+    DiagnosticRow(
+        R.string.companion_diagnostics_network,
+        networkStatus,
+        metered,
+        healthy = network == ObservedNetwork.VALIDATED,
+    )
     val dnd = when (details.interruptionFilter) {
         NotificationManager.INTERRUPTION_FILTER_ALL -> R.string.companion_settings_off
         NotificationManager.INTERRUPTION_FILTER_PRIORITY, NotificationManager.INTERRUPTION_FILTER_NONE,
@@ -205,11 +215,13 @@ private fun NotificationDetailRows(
         R.string.companion_diagnostics_promotion,
         toggleLabel(details.promotionAllowed),
         detail = stringResource(promotion),
+        healthy = details.promotionAllowed,
     ) { open(PhoneSettingsPage.PROMOTION) }
     if (rom.isXiaomi) {
         DiagnosticRow(
             R.string.companion_diagnostics_focus,
             details.focusAllowed?.let(::toggleLabel) ?: R.string.companion_diagnostics_unknown,
+            healthy = details.focusAllowed == true,
         ) { open(PhoneSettingsPage.NOTIFICATIONS) }
     } else if (rom == PhoneRom.ORIGIN_OS) {
         val detail = if (details.supportsVivoLive) R.string.companion_diagnostics_vivo_island_help
@@ -310,6 +322,16 @@ internal fun standbyBucketLabel(bucket: Int): Int = when {
     bucket <= UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> R.string.companion_diagnostics_bucket_restricted
     else -> R.string.companion_diagnostics_unknown
 }
+
+internal fun standbyBucketHealthy(bucket: Int): Boolean =
+    bucket in 1..UsageStatsManager.STANDBY_BUCKET_WORKING_SET
+
+internal fun backgroundDataHealthy(status: Int): Boolean =
+    status == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED ||
+        status == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED
+
+internal fun keepAlivePostedHealthy(posted: Boolean?, keepAliveEnabled: Boolean): Boolean =
+    posted == true || (!keepAliveEnabled && posted == false)
 
 internal fun diagnosticChannelHealthy(channel: DiagnosticChannel, relevant: Boolean): Boolean =
     channel == DiagnosticChannel.ON || (channel == DiagnosticChannel.OFF && !relevant)

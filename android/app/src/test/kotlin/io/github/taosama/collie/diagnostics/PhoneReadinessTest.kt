@@ -3,10 +3,14 @@ package io.github.taosama.collie.diagnostics
 import android.app.ApplicationExitInfo
 import android.app.NotificationManager
 import android.app.usage.UsageStatsManager
+import android.net.ConnectivityManager
 import io.github.taosama.collie.R
 import io.github.taosama.collie.notification.NotificationPermissionStatus
 import io.github.taosama.collie.notification.channelVisible
+import io.github.taosama.collie.ui.backgroundDataHealthy
 import io.github.taosama.collie.ui.diagnosticChannelHealthy
+import io.github.taosama.collie.ui.keepAlivePostedHealthy
+import io.github.taosama.collie.ui.standbyBucketHealthy
 import io.github.taosama.collie.ui.standbyBucketLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -100,6 +104,28 @@ class PhoneReadinessTest {
         assertFalse(diagnosticChannelHealthy(DiagnosticChannel.OFF, relevant = true))
         assertTrue(diagnosticChannelHealthy(DiagnosticChannel.ON, relevant = true))
         assertFalse(diagnosticChannelHealthy(DiagnosticChannel.MISSING, relevant = false))
+    }
+
+    @Test
+    fun diagnosticHealthPredicatesCoverStandbyDataAndKeepAlivePost() {
+        assertTrue(standbyBucketHealthy(5))
+        assertTrue(standbyBucketHealthy(UsageStatsManager.STANDBY_BUCKET_ACTIVE))
+        assertTrue(standbyBucketHealthy(UsageStatsManager.STANDBY_BUCKET_WORKING_SET))
+        assertFalse(standbyBucketHealthy(0))
+        assertFalse(standbyBucketHealthy(-1))
+        assertFalse(standbyBucketHealthy(UsageStatsManager.STANDBY_BUCKET_FREQUENT))
+        assertFalse(standbyBucketHealthy(UsageStatsManager.STANDBY_BUCKET_RARE))
+        assertFalse(standbyBucketHealthy(UsageStatsManager.STANDBY_BUCKET_RESTRICTED))
+
+        assertTrue(backgroundDataHealthy(ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED))
+        assertTrue(backgroundDataHealthy(ConnectivityManager.RESTRICT_BACKGROUND_STATUS_WHITELISTED))
+        assertFalse(backgroundDataHealthy(ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED))
+        assertFalse(backgroundDataHealthy(-1))
+
+        assertTrue(keepAlivePostedHealthy(posted = true, keepAliveEnabled = true))
+        assertTrue(keepAlivePostedHealthy(posted = false, keepAliveEnabled = false))
+        assertFalse(keepAlivePostedHealthy(posted = false, keepAliveEnabled = true))
+        assertFalse(keepAlivePostedHealthy(posted = null, keepAliveEnabled = true))
     }
 
     @Test
