@@ -14,6 +14,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readAppSource();
 const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false };
+const taskDock = { controlsHTML: () => "", syncControls() {}, syncPanel() {} };
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
@@ -23,13 +24,75 @@ function appSection(start, end) {
   return app.slice(first, last);
 }
 
+test("unpin hides the task panel before clearing its dock layout and retains the chosen width", () => {
+  function element(rect = {}) {
+    const attrs = new Map(), events = new Map();
+    return {
+      attrs, events, hidden: false, classList: { toggle() {} }, style: { setProperty() {} },
+      getBoundingClientRect: () => rect, setAttribute: (k, v) => attrs.set(k, String(v)),
+      removeAttribute: (k) => attrs.delete(k),
+      toggleAttribute(k, enabled) { if (enabled) attrs.set(k, ""); else attrs.delete(k); },
+      addEventListener: (name, listener) => events.set(name, listener),
+      focus() { focused = this; },
+    };
+  }
+  let focused, width;
+  const panel = element(), handle = element(), opener = element();
+  const nodes = {
+    "#v-collie": element({ width: 1140, right: 1440, bottom: 960 }),
+    "#v-collie > .chatbg": element({ top: 100 }),
+    "#task-panel": panel, "#task-dock-handle": handle, "#task-btn": opener,
+    "#task-dock-restore": element(),
+  };
+  let dock;
+  const shared = {
+    $: (selector) => nodes[selector], ico: () => "", narrow: () => false, narrowMQ: { addEventListener() {} },
+    store: { get: () => width, set: (key, value) => { width = value; } },
+    dismissTaskPanel() {
+      assert.equal(panel.attrs.has("data-pinned"), true);
+      panel.hidden = true;
+      dock.syncPanel();
+    },
+  };
+  function loadDock() {
+    const module = vm.runInNewContext(readFileSync(new URL("../../web/app-task-dock.js", import.meta.url), "utf8"), {
+      collieApp: { register: (init) => init(shared) }, innerWidth: 1440,
+      ResizeObserver: class { observe() {} },
+    });
+    const { value } = module.next();
+    module.next();
+    return value.taskDock;
+  }
+  width = 399;
+  dock = loadDock();
+  dock.syncPanel();
+  dock.activate("pin");
+  assert.equal(handle.attrs.get("aria-valuenow"), "399");
+  assert.equal(panel.attrs.has("data-two-columns"), false);
+  handle.events.get("keydown")({ key: "ArrowLeft", preventDefault() {} });
+  assert.equal(handle.attrs.get("aria-valuenow"), "415");
+  assert.equal(panel.attrs.has("data-two-columns"), true);
+  dock.activate("pin");
+  assert.equal(panel.hidden, true);
+  assert.equal(handle.hidden, true);
+  assert.equal(opener.attrs.get("aria-expanded"), "false");
+  assert.equal(focused, opener);
+  assert.equal(nodes["#v-collie"].attrs.has("data-task-docked"), false);
+
+  dock = loadDock();
+  panel.hidden = false;
+  dock.syncPanel();
+  dock.activate("pin");
+  assert.equal(handle.attrs.get("aria-valuenow"), "415");
+});
+
 test("task memory jumps keep the tab, project folds and scroll on the originating chat history entry", () => {
   const closedGroup = "done:project:web";
   const chatHash = "#/collie?entry=e12";
   const taskPath = "tasks/done/archived & reviewed.md";
   const renders = [];
   const panel = vm.createContext({
-    ...emptyLeader,
+    ...emptyLeader, taskDock,
     taskTab: "done", taskScrollRestore: 0, taskPanelLayer: 0, foldedTaskGroups: new Set([closedGroup]),
     taskCompletions: { snapshot: () => null }, taskAuthenticated: false,
     taskAt: Date.now(), TASK_REFRESH_MS: 10000, document: {},
@@ -129,7 +192,7 @@ test("the newest timestamped entry says whether it waits on you or a release", (
 test("task cards distinguish answerable decisions, decision history and new Markdown questions", () => {
   const file = { name: "tasks/a.md", text: "# a\n- 18:34 已问人" };
   const panel = vm.createContext({
-    ...emptyLeader,
+    ...emptyLeader, taskDock,
     window: ctx.window,
     collieTaskDelivery: ctx.window.collieTaskDelivery,
     taskFiles: [file],
@@ -232,7 +295,7 @@ function taskLoader() {
     taskErr: "",
     taskLoad: null,
     taskParseCache: ctx.window.collieTasks.parseCache(),
-    taskPanel: { hidden: true },
+    taskPanel: { hidden: true }, taskDock,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskReminder: { open: false },
     taskDelivery: { reset() {} },
@@ -436,7 +499,7 @@ test("task panel reuses Markdown across redraws and clears it on edit, replaceme
 test("completed task links remain usable when only the Workbench link is gated", () => {
   const result = { title: "整理文档", path: "tasks/done/docs.md", at: "2026-12-02T08:00:00Z", projects: [] };
   const panel = vm.createContext({
-    ...emptyLeader,
+    ...emptyLeader, taskDock,
     window: { ...ctx.window, collieWorkbenchShell: { completedTasksPath: "#/wb/_/completed/all" } },
     collieTaskDelivery: ctx.window.collieTaskDelivery,
     ico: ctx.window.collieIcons.svg,
