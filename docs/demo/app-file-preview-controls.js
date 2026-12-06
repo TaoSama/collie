@@ -135,9 +135,6 @@ collieApp.register(function* (shared) {
   // Wide screens: a panel to the right of the conversation, which stays
   // usable; its width is dragged and remembered. Narrow ones: full screen.
   const pane = (0, shared.$)("#file-view");
-  const setFileW = (w) => document.documentElement.style.setProperty("--file-w", Math.round(w) + "px");
-  // The widest the panel may be.
-  const fileMax = () => innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("file");
   let paneTimer, fileEntry, fileIdx = -1, fileShut = -1, fileSource, pendingFile; // as runIdx and runShut
   const atFileStep = () => history.state?.file && shared.navCur === fileIdx;
   // Open, it is a step in history of its own, as a run is (layerStep).
@@ -151,7 +148,7 @@ collieApp.register(function* (shared) {
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start };
     // Restore the file width without counting a run that this step closes.
-    const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run) || !(0, shared.roomFor)("file", 360));
+    const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
     if (!fromHistory) {
       if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined }) }, "");
@@ -161,7 +158,7 @@ collieApp.register(function* (shared) {
     shared.fileHistory.set(shared.navCur, start);
     syncDirectoryControls();
     // Until it has been dragged: a little under half the window.
-    setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
+    (0, shared.setBesideW)("file", shared.store.get("fileW", 0) || innerWidth * 0.45);
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
     (0, shared.$)("#app").classList.add("has-file");
   }
@@ -336,9 +333,9 @@ collieApp.register(function* (shared) {
   document.addEventListener("keydown", (e) => { if (!e.defaultPrevented && e.key === "Escape" && !pane.hidden && !document.querySelector("dialog[open]")) dismissFile(); });
   let fileDragW = 0;
   (0, shared.dragGrip)((0, shared.$)("#fv-grip"), {
-    onStart: fileMax,
-    onMove: (x, max) => setFileW(fileDragW = Math.max(Math.min(innerWidth - x, max), 360)),
-    onEnd: () => shared.store.set("fileW", Math.round(fileDragW)),
+    onStart: () => (0, shared.besideMax)("file"),
+    onMove: (x, max) => { fileDragW = (0, shared.setBesideW)("file", innerWidth - x, max); },
+    onEnd: () => shared.store.set("fileW", fileDragW),
   });
 
 });

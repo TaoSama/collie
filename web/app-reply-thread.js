@@ -14,9 +14,7 @@ collieApp.register(function* (shared) {
   // Wide screens: a column right of the conversation, its width dragged and
   // remembered. Narrow ones: full screen, sliding in from the right.
   const runPane = (0, shared.$)("#run-view"), runBody = (0, shared.$)("#run-body"), runBox = (0, shared.$)("#run-thread"), runInput = (0, shared.$)("#run-input");
-  const RUN_MIN = 360, RUN_W = 420;
-  const setRunW = (w) => document.documentElement.style.setProperty("--run-w", Math.round(w) + "px");
-  const runMax = () => Math.max(RUN_MIN, innerWidth - (0, shared.$)(".side").offsetWidth - shared.MAIN_MIN - (0, shared.besideW)("run"));
+  const RUN_W = 420;
   const ICON_RUN = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v8a4 4 0 0 0 4 4h8"/><path d="M15 12l4 4-4 4"/></svg>`;
   // Under a run's latest message in the chat: how many replies, and the way in.
   function runMore(e) {
@@ -44,7 +42,7 @@ collieApp.register(function* (shared) {
   function openRun(root, focus = "", fromHistory = false) {
     const t = shared.runs.threads.get(root);
     if (!t) return false;
-    const yieldFile = !(0, shared.roomFor)("run", RUN_MIN);
+    const yieldFile = !(0, shared.roomFor)("run");
     if (yieldFile) (0, shared.closeFilePane)();
     if (!fromHistory) {
       if (shared.runOpen && history.state?.run) history.replaceState({ ...history.state, run: root, ...(yieldFile && { file: undefined }) }, "");
@@ -53,7 +51,7 @@ collieApp.register(function* (shared) {
     }
     clearTimeout(runTimer);
     shared.runOpen = { root, anchor: focus || (0, shared.talkKey)(t.latest) };
-    setRunW(Math.max(Math.min(shared.store.get("runW", 0) || RUN_W, runMax()), RUN_MIN));
+    (0, shared.setBesideW)("run", shared.store.get("runW", 0) || RUN_W);
     if (runPane.hidden) { runPane.hidden = false; runSig = ""; runPane.offsetWidth; }
     (0, shared.$)("#app").classList.add("has-run");
     (0, shared.$)("#run-composer")._selectDraft();
@@ -133,9 +131,9 @@ collieApp.register(function* (shared) {
   });
   let runDragW = 0;
   (0, shared.dragGrip)((0, shared.$)("#run-grip"), {
-    onStart: runMax,
-    onMove: (x, max) => setRunW(runDragW = Math.max(Math.min(innerWidth - (0, shared.besideW)("run") - x, max), RUN_MIN)),
-    onEnd: () => shared.store.set("runW", Math.round(runDragW)),
+    onStart: () => (0, shared.besideMax)("run"),
+    onMove: (x, max) => { runDragW = (0, shared.setBesideW)("run", innerWidth - (0, shared.besideW)("run") - x, max); },
+    onEnd: () => shared.store.set("runW", runDragW),
   });
   // Your reply goes on the chosen quote, or the run's latest message.
   (0, shared.bindComposer)((0, shared.$)("#run-composer"), runInput, async (draft, ready, owner, hasFiles) => {

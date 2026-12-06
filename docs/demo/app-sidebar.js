@@ -12,8 +12,9 @@ collieApp.register(function* (shared) {
     get isCollieOwned() { return isCollieOwned; },
     get renderSide() { return renderSide; },
     get dragGrip() { return dragGrip; },
-    get MAIN_MIN() { return MAIN_MIN; },
     get besideW() { return besideW; },
+    get besideMax() { return besideMax; },
+    get setBesideW() { return setBesideW; },
     get roomFor() { return roomFor; },
     get sidebarToggle() { return sidebarToggle; },
   };
@@ -142,11 +143,20 @@ collieApp.register(function* (shared) {
   }
   // The conversation keeps at least this much beside the sidebar and a file.
   const MAIN_MIN = 420;
+  // Each panel beside the conversation needs at least this much space.
+  const BESIDE_MIN = 360;
   // The inner panes keep their target widths while the grid columns animate.
   const BESIDE = { file: "#file-view .fv-inner", run: "#run-view .run-inner" };
-  const besideW = (but) => Object.entries(BESIDE).reduce((w, [k, sel]) => w + (k !== but && (0, shared.$)("#app").classList.contains("has-" + k) ? (0, shared.$)(sel).offsetWidth : 0), 0);
+  const panelW = (k) => appLayout.classList.contains("has-" + k) ? (0, shared.$)(BESIDE[k]).offsetWidth : 0;
+  const besideW = (but) => Object.keys(BESIDE).reduce((w, k) => w + (k === but ? 0 : panelW(k)), 0);
+  const besideMax = (k) => innerWidth - side.offsetWidth - MAIN_MIN - besideW(k);
   // Opening one: the other closes if the conversation would be left too narrow.
-  const roomFor = (k, min) => !shared.wideMQ.matches || innerWidth - (0, shared.$)(".side").offsetWidth - besideW(k) - min >= MAIN_MIN;
+  const roomFor = (k) => !shared.wideMQ.matches || besideMax(k) >= BESIDE_MIN;
+  function setBesideW(k, w, max = besideMax(k)) {
+    const width = Math.round(Math.max(BESIDE_MIN, Math.min(w, max)));
+    document.documentElement.style.setProperty("--" + k + "-w", width + "px");
+    return width;
+  }
   // The sidebar's edge drags wider or narrower (not on a phone, where the
   // sidebar is the whole screen); a double-click puts it back.
   const SIDE_MIN = 220, SIDE_MAX = 520;
@@ -158,6 +168,7 @@ collieApp.register(function* (shared) {
     if (!w) return root.removeProperty("--side-w");
     root.setProperty("--side-w", Math.round(Math.max(SIDE_MIN, Math.min(w, max))) + "px");
   }
+  const appLayout = (0, shared.$)("#app"), side = (0, shared.$)(".side");
   setSideW(shared.store.get("sideW", 0));
   addEventListener("resize", () => setSideW(shared.store.get("sideW", 0)));
   let sideDragW = 0;
@@ -169,7 +180,23 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#side-grip").addEventListener("dblclick", () => { shared.store.set("sideW", 0); setSideW(0); (0, shared.fitTerm)(); });
 
   const sidebarToggle = (0, shared.$)(".sidebar-toggle");
-  const appLayout = (0, shared.$)("#app");
+  function fitExpandedSidebar() {
+    // Restore the saved width first, then leave room for the open panels.
+    setSideW(shared.store.get("sideW", 0), SIDE_MAX);
+    const file = panelW("file");
+    let run = panelW("run");
+    if (file && run && innerWidth < SIDE_MIN + MAIN_MIN + 2 * BESIDE_MIN) {
+      (0, shared.dismissRun)();
+      // If dismissal goes through history.back(), clear the column now.
+      (0, shared.closeRun)();
+      run = 0;
+    }
+    const panelMin = (file ? BESIDE_MIN : 0) + (run ? BESIDE_MIN : 0);
+    const maxSide = innerWidth - MAIN_MIN - panelMin;
+    if (side.offsetWidth > maxSide) setSideW(side.offsetWidth, maxSide);
+    if (file) setBesideW("file", file, innerWidth - side.offsetWidth - MAIN_MIN - (run ? BESIDE_MIN : 0));
+    if (run) setBesideW("run", run);
+  }
   function setSidebarCollapsed(collapsed) {
     appLayout.classList.toggle("sidebar-collapsed", collapsed);
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
@@ -180,7 +207,12 @@ collieApp.register(function* (shared) {
   setSidebarCollapsed(shared.store.get("sidebarCollapsed", false) === true);
   sidebarToggle.addEventListener("click", () => {
     const collapsed = !appLayout.classList.contains("sidebar-collapsed");
+    appLayout.classList.add("sidebar-toggling");
     setSidebarCollapsed(collapsed);
+    if (!collapsed && shared.wideMQ.matches) fitExpandedSidebar();
+    // Commit the new columns before restoring transitions for the panels.
+    appLayout.offsetWidth;
+    appLayout.classList.remove("sidebar-toggling");
     shared.store.set("sidebarCollapsed", collapsed);
   });
 

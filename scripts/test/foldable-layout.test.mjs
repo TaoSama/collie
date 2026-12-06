@@ -20,7 +20,7 @@ const quota = { id: "quota", label: "Claude 额度", icon_url: "icon.svg", state
   ],
 } };
 
-async function openDemo(context, { width, right = 0, savedSide }) {
+async function openDemo(context, { width, right = 0, savedSide, withRun = false }) {
   const demo = await readFile(new URL("demo.js", assets), "utf8");
   const fixture = demo
     .replace("return json({ slots: [] });", `return json({ slots: ${JSON.stringify([quota])} });`)
@@ -29,6 +29,10 @@ async function openDemo(context, { width, right = 0, savedSide }) {
       for (const name of ["复核多机设备切换和桌面会话同步", "检查消息历史记录加载和恢复位置"]) {
         workers.push({ ...workers[0], name, pane_id: "", status: "working" });
       }
+      ${withRun ? `entries.push(
+        entry("user", "请继续核对。", { re: { entry: entries[1].id } }),
+        entry("collie", "核对完成。", { re: { entry: entries[1].id } }),
+      );` : ""}
       const pinnedIds`);
   assert.notEqual(fixture, demo);
   if (savedSide) await context.addInitScript(({ side, origin }) => {
@@ -90,6 +94,70 @@ const cases = [
   { name: "1024-tablet", width: 1024, height: 768, touch: true, side: 268 },
   { name: "1440-desktop", width: 1440, height: 900, touch: false, side: 300 },
 ];
+
+test("Restoring the desktop sidebar leaves room for chat and open panels", { skip: !endpoint }, async (t) => {
+  const require = createRequire(import.meta.url);
+  const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
+  const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
+  t.after(() => browser.close());
+  for (const scenario of [
+    { name: "default-file", width: 1100, side: 268, file: 412, run: 0 },
+    { name: "dragged-file", width: 1440, savedSide: 520, side: 520, file: 500, run: 0, drag: "file" },
+    { name: "dragged-run", width: 1440, side: 300, file: 0, run: 720, drag: "run" },
+    { name: "both-panels-fit", width: 1440, savedSide: 520, side: 300, file: 360, run: 360, both: true },
+    { name: "only-file-fits", width: 1200, side: 300, file: 360, run: 0, both: true },
+  ]) {
+    await t.test(scenario.name, async (subtest) => {
+      const { width, side, file, run, both, drag } = scenario;
+      const context = await browser.newContext({ viewport: { width, height: 900 }, serviceWorkers: "block" });
+      subtest.after(() => context.close());
+      const page = await openDemo(context, { ...scenario, withRun: Boolean(run || both) });
+      const toggle = page.locator(".sidebar-toggle");
+      const collapse = await toggle.evaluate((button) => {
+        button.click();
+        return document.querySelector(".main").getBoundingClientRect().left;
+      });
+      assert.equal(collapse, 0, "chat fills the sidebar track immediately");
+
+      const dragPanel = async (grip, x) => {
+        await page.waitForFunction(() => document.querySelector("#app").getAnimations().length === 0);
+        const box = await page.locator(grip).boundingBox();
+        assert.ok(box);
+        const y = box.y + box.height / 2;
+        await page.mouse.move(box.x + box.width - 2, y);
+        await page.mouse.down();
+        await page.mouse.move(x, y, { steps: 4 });
+        await page.mouse.up();
+      };
+      if (file) {
+        await page.locator('a.fpath[data-path$="perf-audit-v1.4.md"]').first().click();
+        await page.locator("#fv-body .fv-md").waitFor();
+        if (drag === "file" || both) await dragPanel("#fv-grip", width - (both ? 360 : 980));
+      }
+      if (run || both) {
+        await page.locator("#super-thread .run-more").click();
+        await page.locator("#run-thread .msg").first().waitFor();
+        if (drag === "run") await dragPanel("#run-grip", width - 980);
+      }
+      const expanded = await toggle.evaluate((button) => {
+        button.click();
+        const widthOf = (selector) => document.querySelector(selector).offsetWidth;
+        return {
+          side: widthOf(".side"), chat: widthOf(".main"), file: widthOf("#file-view"),
+          run: document.querySelector(".has-run") ? widthOf("#run-view") : 0,
+          overflow: document.documentElement.scrollWidth - innerWidth,
+        };
+      });
+      assert.deepEqual(expanded, { side, chat: width - side - file - run, file, run, overflow: 0 });
+      assert.ok(expanded.chat >= 420);
+      assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+      if (scenario.savedSide) assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("collie.sideW"))), scenario.savedSide);
+      if (drag) assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem("collie." + key)), drag + "W"), 980);
+      if (both && !run) await page.waitForFunction(() => !history.state.run && history.state.file);
+      await saveScreenshot(page, "restored-" + scenario.name);
+    });
+  }
+});
 
 test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { skip: !endpoint }, async (t) => {
   const require = createRequire(import.meta.url);

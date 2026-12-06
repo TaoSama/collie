@@ -9,7 +9,7 @@ const app = readAppSource();
 const fileSelector = ".has-file #file-view";
 const fileSource = app.slice(app.indexOf('  const pane = $("#file-view");'), app.indexOf("  function openReaderLink("));
 const layersSource = app.slice(app.indexOf("  function layerStep("), app.indexOf("  function goBack("));
-const runWidthSource = app.slice(app.indexOf("  const RUN_MIN ="), app.indexOf("  const ICON_RUN ="));
+const runWidthSource = app.slice(app.indexOf("  const RUN_W ="), app.indexOf("  const ICON_RUN ="));
 const runHistorySource = app.slice(app.indexOf("  let runTimer ="), app.indexOf("  // Redrawn with the chat"));
 const besideSource = app.slice(app.indexOf("  const MAIN_MIN ="), app.indexOf("  // The sidebar's edge"));
 
@@ -81,6 +81,8 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
       forward() { this.go(1); },
     },
   };
+  env.appLayout = env.$("#app");
+  env.side = env.$(".side");
   env.collieApp = { register(generator) {
     const shared = { narrow: () => narrow, dismissFile: () => env.dismissFile(), get navCur() { return env.navCur; } };
     const init = generator(shared);
