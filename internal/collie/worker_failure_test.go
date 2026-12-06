@@ -109,7 +109,7 @@ func TestTickFindsFailedLaunchAfterHerdrDropsName(t *testing.T) {
 	sp.tick(context.Background())
 
 	event := sp.st.Entries[len(sp.st.Entries)-1]
-	if !w.Ended || w.Status != "failed" || event.PaneID != w.PaneID || event.Failure == nil ||
+	if !w.Ended || w.EndedAt.IsZero() || w.EndedAt.After(event.At) || w.Status != "failed" || event.PaneID != w.PaneID || event.Failure == nil ||
 		event.Failure.Category != "configuration" || brief.Status != "ignored" ||
 		f.count("workspace.close") != 0 || f.count("agent.prompt") != 0 {
 		t.Fatalf("worker=%+v event=%+v brief=%+v", w, event, brief)

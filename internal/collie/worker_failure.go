@@ -109,12 +109,14 @@ func launchError(category string, err error) *workerLaunchError {
 // recordLaunchFailureLocked pins the event to the original pane, even if a
 // later worker reuses the same name.
 func (sp *Super) recordLaunchFailureLocked(w *Worker, failure *workerLaunchError, announce bool) string {
-	w.Status, w.Ended, w.Note = "failed", true, failure.Error()
+	now := time.Now()
+	w.markEnded(now)
+	w.Status, w.Note = "failed", failure.Error()
 	if announce {
 		text := fmt.Sprintf("%s · %s。 %s", w.Name, failure.Title, failure.Next)
 		sp.appendEntryLocked(&Entry{
 			ID: sp.st.nextID("e"), Role: "event", Thread: w.Thread, Text: text,
-			At: time.Now(), Ref: w.Name, Tone: "error", PaneID: w.PaneID, Failure: &failure.launchFailure,
+			At: now, Ref: w.Name, Tone: "error", PaneID: w.PaneID, Failure: &failure.launchFailure,
 		})
 	} else {
 		sp.changed()

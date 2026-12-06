@@ -282,7 +282,7 @@ func TestLarkBotAgentRetiresWorkerWithoutWorkspace(t *testing.T) {
 	defer f.sp.mu.Unlock()
 	f.sp.st.Threads[w.Thread] = th
 	f.sp.retireBotAgentLocked(w)
-	if !w.Ended || w.Status != "gone" || w.BotAgentRetiring || !slices.Equal(th.Subscribers, []string{"other"}) {
+	if !w.Ended || w.EndedAt.IsZero() || w.Status != "gone" || w.BotAgentRetiring || !slices.Equal(th.Subscribers, []string{"other"}) {
 		t.Fatalf("worker still active after retirement: %+v, subscribers=%v", w, th.Subscribers)
 	}
 }

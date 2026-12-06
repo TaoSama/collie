@@ -154,6 +154,13 @@ func TestExtDedicatedRequestSurvivesRestartBeforeWorkerLaunch(t *testing.T) {
 
 	restarted.mu.Lock()
 	defer restarted.mu.Unlock()
+	abandoned := &Worker{Name: "abandoned", Conv: "fakew:c1", Status: "starting"}
+	st.Workers[abandoned.Name] = abandoned
+	if restarted.routeExtensionLocked(st.Triggers[0], nil, nil, true) ||
+		!abandoned.Ended || abandoned.EndedAt.IsZero() || abandoned.Status != "gone" {
+		t.Fatalf("abandoned launch was not ended: %+v", abandoned)
+	}
+	delete(st.Workers, abandoned.Name)
 	// A recovered worker can be linked by its conversation even before
 	// the inbox conversation's Worker field has been updated.
 	st.Workers["dedicated"] = &Worker{Name: "dedicated", Conv: "fakew:c1"}

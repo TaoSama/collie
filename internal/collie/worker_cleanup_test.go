@@ -281,7 +281,7 @@ func TestBotAgentRetirementKeepsUserPane(t *testing.T) {
 
 	sp.finishBotAgentRetirements(t.Context(), map[string]bool{"": true})
 
-	if !w.Ended || w.BotAgentRetiring || f.panes[jobPane] != nil || f.panes[userPane] == nil {
+	if !w.Ended || w.EndedAt.IsZero() || w.BotAgentRetiring || f.panes[jobPane] != nil || f.panes[userPane] == nil {
 		t.Fatalf("retirement left unexpected state: worker=%+v panes=%v", w, f.panes)
 	}
 }

@@ -81,7 +81,7 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, w := range []*Worker{worker, saved.Workers[worker.Name]} {
-				if w.Stopped || w.Ended || w.Status != "idle" || w.PaneID != pane || w.WorkspaceID != workspace {
+				if w.Stopped || w.Ended || !w.EndedAt.IsZero() || w.Status != "idle" || w.PaneID != pane || w.WorkspaceID != workspace {
 					t.Errorf("unconfirmed stop changed the worker: %+v", w)
 				}
 			}
@@ -103,7 +103,7 @@ func TestRemoteWorkerStopRequiresConfirmation(t *testing.T) {
 			remote.mu.Lock()
 			alive = remote.panes[localPane] != nil
 			remote.mu.Unlock()
-			if alive || !worker.Stopped || !worker.Ended || worker.WorkspaceID != "" || worker.PaneID != "" ||
+			if alive || !worker.Stopped || !worker.Ended || worker.EndedAt.IsZero() || worker.WorkspaceID != "" || worker.PaneID != "" ||
 				slices.Contains(th.Subscribers, worker.Name) || strings.Count(chatEvents(sp), "w1 已停止") != 1 {
 				t.Fatalf("confirmed retry did not finish the stop: %+v", worker)
 			}
@@ -186,10 +186,12 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	tracked.Receipt = &deliveryReceipt{Target: w.Name}
 	oldPane, oldWorkspace := w.PaneID, w.WorkspaceID
 
-	for range 2 {
-		if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
-			t.Fatal(err)
-		}
+	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
+	}
+	endedAt := w.EndedAt
+	if err := sp.s.stopWorker(t.Context(), w.Name); err != nil {
+		t.Fatal(err)
 	}
 	if w.resumeSending {
 		t.Fatal("stop left the automatic retry marked as sending")
@@ -203,6 +205,9 @@ func TestStoppedWorkerStaysStoppedAfterReload(t *testing.T) {
 	}
 	sp.st = st
 	w = st.Workers[w.Name]
+	if endedAt.IsZero() || !w.EndedAt.Equal(endedAt) {
+		t.Fatalf("repeated stop or reload changed the end time: got %v, want %v", w.EndedAt, endedAt)
+	}
 	if w.PaneID != "" || w.WorkspaceID != "" || w.Resumed != 0 || !w.ResumeAt.IsZero() || w.RuntimeError {
 		t.Fatalf("stopped worker still has pane or retry state: %+v", w)
 	}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -189,7 +190,8 @@ func (sp *Super) routeExtensionLocked(t *Trigger, live map[string]liveAgent, awa
 			return false
 		}
 		// Nobody is running this launch anymore, and the machine answered.
-		w.Ended, w.Status = true, "gone"
+		w.markEnded(time.Now())
+		w.Status = "gone"
 		sp.changed()
 	}
 	if !paused {

@@ -39,7 +39,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			// herdr restored its pane (a herdr restart or update): it's back.
 			if a, ok := live[w.Name]; ok && a.Status != compacting && w.Status == "gone" && w.PaneID != "" && a.Pane == w.PaneID {
 				next := *w
-				next.Ended, next.Status = false, a.Status
+				next.Ended, next.EndedAt, next.Status = false, time.Time{}, a.Status
 				next.clearResume()
 				// A completion while the pane was gone belongs to the old turn.
 				if a.CompletionSeq > 0 {
@@ -71,7 +71,8 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 				continue // a launch interrupted by a hub restart can still be naming its agent
 			}
 			if w.Status != "starting" && w.Status != "failed" && settled[w.Name] == w {
-				w.Ended, w.Status = true, "gone"
+				w.markEnded(now)
+				w.Status = "gone"
 				w.Background = nil
 				if w.ConvTrigger != "" && isDocWorker(w) {
 					dead = append(dead, w)
@@ -98,7 +99,8 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 			}
 			if now.Sub(since) > 30*time.Second && now.Sub(w.CreatedAt) > 45*time.Second {
 				delete(sp.noAgent, w.Name)
-				w.Ended, w.Status, w.PaneID = true, "failed", a.Pane
+				w.markEnded(now)
+				w.Status, w.PaneID = "failed", a.Pane
 				w.Background = nil
 				var unsent []*Trigger
 				for _, t := range sp.st.Triggers {

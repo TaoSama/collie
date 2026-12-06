@@ -201,9 +201,10 @@ func (s *Server) superStateWindow(ctx context.Context, startup bool) superView {
 	if v.Pinned == nil {
 		v.Pinned = []PinnedItem{}
 	}
+	now := time.Now()
 	v.Workers = []*Worker{}
 	for _, w := range sp.st.Workers {
-		if !w.Ended || time.Since(w.CreatedAt) < 12*time.Hour {
+		if !w.Ended || now.Sub(w.retentionStart()) < 12*time.Hour {
 			cp := *w
 			cp.quietAsk = !w.Ended && w.Status == "blocked" && sp.workerAskQuietLocked(w)
 			v.Workers = append(v.Workers, &cp)

@@ -41,7 +41,8 @@ func (h *Herdr) closeWorkspace(ctx context.Context, ws string) error {
 func (sp *Super) retireBotAgentLocked(w *Worker) {
 	w.BotAgentRetiring = w.WorkspaceID != "" || w.PaneID != ""
 	if !w.BotAgentRetiring {
-		w.Ended, w.Status = true, "gone"
+		w.markEnded(time.Now())
+		w.Status = "gone"
 	}
 	if th := sp.st.Threads[w.Thread]; th != nil {
 		th.Subscribers = remove(th.Subscribers, w.Name)
@@ -81,7 +82,8 @@ func (sp *Super) finishBotAgentRetirements(ctx context.Context, answered map[str
 				w.setSession(session)
 			}
 			w.WorkspaceID, w.PaneID = "", ""
-			w.Ended, w.Status, w.BotAgentRetiring = true, "gone", false
+			w.markEnded(time.Now())
+			w.Status, w.BotAgentRetiring = "gone", false
 			sp.changed()
 		}
 		sp.mu.Unlock()

@@ -46,6 +46,7 @@ type Worker struct {
 	LastReport string     `json:"last_report,omitempty"`
 	ReportAt   time.Time  `json:"report_at,omitempty"`
 	Ended      bool       `json:"ended,omitempty"`
+	EndedAt    time.Time  `json:"ended_at,omitzero"`
 	launching  bool       // the launch has yet to publish or clean up its pane
 	stopping   bool       // pause scheduling until a stop request returns
 	Stopped    bool       `json:"stopped,omitempty"` // explicitly stopped by the user or Router
@@ -81,6 +82,20 @@ type Worker struct {
 	resumeSending bool
 
 	Background *workerBackgroundWait `json:"background_wait,omitempty"`
+}
+
+// markEnded preserves the first end time if cleanup revisits an ended worker.
+func (w *Worker) markEnded(at time.Time) {
+	if !w.Ended {
+		w.Ended, w.EndedAt = true, at
+	}
+}
+
+func (w *Worker) retentionStart() time.Time {
+	if w.EndedAt.IsZero() {
+		return w.CreatedAt // workers saved before ended_at was recorded
+	}
+	return w.EndedAt
 }
 
 // workerBackgroundWait keeps a pending turn and its stall warning across hub restarts.
