@@ -314,3 +314,32 @@ test("unarchiving an automatic archive also restores its native mark when presen
   assert.equal(label({ archived_at: "date", auto_reason: "task_closed" }), "任务完成");
   assert.equal(label({ archived_at: "date", auto_reason: "stopped" }), "自动归档");
 });
+
+test("project groups use the external session's assigned project with a cwd fallback", () => {
+  const groups = vm.runInNewContext([
+    sliceBetween("  const RANK =", "  function renderExt()"),
+    sliceBetween("  function sideRows()", "  const sessionGroupTitle ="),
+    '() => sideGroups(sideRows(), "all").filter((g) => g.project)',
+  ].join("\n"), {
+    ext: [
+      { id: "moved", kind: "codex", cwd: "/work/old", project_dir: "/work/new/.claude/worktrees/task", can_send: true },
+      { id: "legacy", kind: "codex", cwd: "/work/old", can_send: true },
+    ],
+    state: { machines: [], agents: [], shells: [] },
+    sup: { workers: [] }, hist: [], marks: {},
+    KIND_LABEL: { codex: "Codex" },
+    markKey: (_machine, _kind, session) => session,
+    isCollieArchived: () => false, isRowPinned: () => false,
+    ago: () => "", extName: (e) => e.id, sessionGlyph: () => "",
+    sideSessionHTML: () => "", esc: String, shortKind: (kind) => kind,
+    view: "", lastSideRow: "", base: (p) => p.split("/").at(-1), tilde: (p) => p,
+  })();
+  const moved = groups.find((g) => g.label === "new");
+  const legacy = groups.find((g) => g.label === "old");
+  assert.equal(moved?.title, "/work/new");
+  assert.equal(moved.rows.length, 1);
+  assert.equal(moved.rows[0].id, "moved");
+  assert.equal(moved.rows[0].cwd, "/work/old");
+  assert.equal(legacy?.rows.length, 1);
+  assert.equal(legacy.rows[0].id, "legacy");
+});

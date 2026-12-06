@@ -62,6 +62,7 @@ type External struct {
 	Effort       string   `json:"effort,omitempty"`
 	Scheduled    bool     `json:"scheduled,omitempty"`
 	Pinned       bool     `json:"pinned,omitempty"`
+	ProjectDir   string   `json:"project_dir,omitempty"` // sidebar grouping for a reassigned desktop task
 
 	path, format string
 	// startDir: where it was started, to resume it there (empty: Cwd).

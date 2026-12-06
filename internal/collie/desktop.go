@@ -66,6 +66,7 @@ type desktopRow struct {
 	surface             string // External.Surface
 	alias               string // External.Alias, when known from its config dir
 	session, title, cwd string
+	projectDir          string
 	path, format        string
 	created, updated    time.Time
 	running             bool // the app says a turn is running (Codex, Antigravity)
@@ -117,7 +118,7 @@ func (s *Server) desktopSessions(regs map[int]*claudeReg, listed map[string]bool
 		if listed[d.session] {
 			continue
 		}
-		e := &External{ID: d.id, Kind: d.kind, Cwd: d.cwd, App: d.app, Surface: d.surface, Alias: d.alias, Started: d.created, Session: d.session, Title: d.title, Updated: d.updated, Scheduled: d.scheduled, Pinned: d.pinned, path: d.path, format: d.format, desktop: true}
+		e := &External{ID: d.id, Kind: d.kind, Cwd: d.cwd, ProjectDir: d.projectDir, App: d.app, Surface: d.surface, Alias: d.alias, Started: d.created, Session: d.session, Title: d.title, Updated: d.updated, Scheduled: d.scheduled, Pinned: d.pinned, path: d.path, format: d.format, desktop: true}
 		if e.path != "" {
 			if fi, err := os.Stat(e.path); err == nil && fi.ModTime().After(e.Updated) {
 				e.Updated = fi.ModTime()
@@ -565,15 +566,22 @@ func (s *Server) codexAppRows() []desktopRow {
 		automation[id] = true
 	}
 	sectionCol := "''"
-	var hasSection int
-	if db.QueryRow(`SELECT count(*) FROM pragma_table_info('threads') WHERE name = 'thread_section_id'`).Scan(&hasSection) == nil && hasSection > 0 {
+	var hasSection, hasProject int
+	if err := db.QueryRow(`SELECT count(*) FILTER (WHERE name = 'thread_section_id'),
+		count(*) FILTER (WHERE name = 'project_id') FROM pragma_table_info('threads')`).Scan(&hasSection, &hasProject); err == nil && hasSection > 0 {
 		sectionCol = "COALESCE(thread_section_id, '')"
+	}
+	projectCol := "''"
+	var rootsByProject map[string][]string
+	if hasProject > 0 {
+		projectCol = "COALESCE(project_id, '')"
+		rootsByProject = codexProjectRoots(db)
 	}
 	// No LIMIT: Collie's own workers are told apart in Go below, and they
 	// mustn't take the places of the App's threads; nor may the newer
 	// threads push out an automation's or a pinned thread.
 	q := `SELECT id, COALESCE(NULLIF(name,''), NULLIF(title,''), first_user_message), COALESCE(first_user_message, ''), cwd, rollout_path,
-		COALESCE(created_at_ms, created_at*1000), COALESCE(updated_at_ms, updated_at*1000), COALESCE(originator, ''), ` + sectionCol + `, COALESCE(source, '')
+		COALESCE(created_at_ms, created_at*1000), COALESCE(updated_at_ms, updated_at*1000), COALESCE(originator, ''), ` + sectionCol + `, COALESCE(source, ''), ` + projectCol + `
 		FROM threads WHERE archived = 0 AND source IN ('vscode', 'cli') ORDER BY updated_at DESC`
 	res, err := db.Query(q)
 	if err != nil {
@@ -583,9 +591,9 @@ func (s *Server) codexAppRows() []desktopRow {
 	var rows []desktopRow
 	kept := 0
 	for res.Next() {
-		var id, title, first, cwd, rollout, originator, sectionID, source string
+		var id, title, first, cwd, rollout, originator, sectionID, source, projectID string
 		var created, updated int64
-		if res.Scan(&id, &title, &first, &cwd, &rollout, &created, &updated, &originator, &sectionID, &source) != nil {
+		if res.Scan(&id, &title, &first, &cwd, &rollout, &created, &updated, &originator, &sectionID, &source, &projectID) != nil {
 			continue
 		}
 		// A Collie worker's thread, named by Codex after its task: listed
@@ -606,6 +614,15 @@ func (s *Server) codexAppRows() []desktopRow {
 			app, surface = "codex", surfaceCLI
 		}
 		d := desktopRow{id: "cx-" + id, kind: "codex", app: app, surface: surface, session: id, title: messageTitle(title), cwd: cwd, created: time.UnixMilli(created), updated: time.UnixMilli(updated), scheduled: scheduled, pinned: pinned}
+		if roots := rootsByProject[projectID]; projectID != "" && len(roots) > 0 {
+			// Keep the working directory's group if it belongs to any root.
+			if !slices.ContainsFunc(roots, func(root string) bool {
+				rel, err := filepath.Rel(root, cwd)
+				return err == nil && filepath.IsLocal(rel)
+			}) {
+				d.projectDir = roots[0]
+			}
+		}
 		if p := codexRollout(rollout); p != "" {
 			d.path, d.format = p, "codex"
 			d.running = codexTurnRunning(p)
@@ -613,6 +630,30 @@ func (s *Server) codexAppRows() []desktopRow {
 		rows = append(rows, d)
 	}
 	return rows
+}
+
+func codexProjectRoots(db *sql.DB) map[string][]string {
+	var hasRoots int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'project_roots'`).Scan(&hasRoots); err != nil || hasRoots == 0 {
+		return nil
+	}
+	rows, err := db.Query(`SELECT project_id, path FROM project_roots ORDER BY project_id, position`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	roots := map[string][]string{}
+	for rows.Next() {
+		var id, path string
+		if err := rows.Scan(&id, &path); err != nil {
+			return nil
+		}
+		roots[id] = append(roots[id], path)
+	}
+	if err := rows.Err(); err != nil {
+		return nil
+	}
+	return roots
 }
 
 // codexAutomationThreads: the threads the App's active automations write to,

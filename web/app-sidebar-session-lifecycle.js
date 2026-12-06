@@ -131,7 +131,7 @@ collieApp.register(function* (shared) {
       const active = (shared.view === "ext" && shared.extCur === e.id) || (!shared.view && shared.lastSideRow === e.id);
       const html = (0, shared.sideSessionHTML)(presentation, { id: e.id, key, pinned, archived, active, attrs: rowAttrs(e.id, m), href: "#/x/" + encodeURIComponent(e.id) });
       return rest({ id: e.id, src: "ext", html, presentation, kind, bucket: going(e) ? "going" : "recent", rank: going(e) ? RANK[e.status] ?? 3 : ENDED_RANK,
-        t: new Date(e.updated || e.started), human: +new Date(e.human_at || e.started), machine, cwd: e.cwd, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
+        t: new Date(e.updated || e.started), human: +new Date(e.human_at || e.started), machine, cwd: e.cwd, projectDir: e.project_dir, key, mark: m, session: e.session || "", name: presentation.name, status: e.status, surface: e.surface, live: !!e.live, scheduled: !!e.scheduled, pinned });
     });
     const histRows = shared.hist.filter((h) => !collieRan(h)).map((h) => {
       const kind = (0, shared.shortKind)(h.kind), machine = h.machine || "", key = markKey(machine, h.kind, h.session), m = marks[key];
@@ -174,7 +174,7 @@ collieApp.register(function* (shared) {
     const by = new Map();
     for (const r of rows) {
       if (r.bucket === "attn" || r.pinned) continue;
-      const path = repoOf(r.cwd), label = path ? (0, shared.base)(path) : "其他", key = r.machine + "\n" + label;
+      const path = repoOf(r.projectDir || r.cwd), label = path ? (0, shared.base)(path) : "其他", key = r.machine + "\n" + label;
       if (!by.has(key)) by.set(key, { key, machine: r.machine, label, paths: new Set(), project: true, rows: [], last: 0 });
       const g = by.get(key);
       if (path) g.paths.add((0, shared.tilde)(path));
