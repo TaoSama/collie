@@ -3,12 +3,12 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
-function fileSearch(fetch) {
+function fileSearch(fetch, machines = []) {
   let shared;
   const context = {
     AbortController, fetch,
     collieApp: { register(factory) {
-      const module = factory({ routeReq: (url) => ({ url }), IMG_FIXED: /$^/ });
+      const module = factory({ routeReq: (url) => ({ url }), hubOf: () => null, IMG_FIXED: /$^/, state: { machines } });
       shared = module.next().value;
       module.next();
     } },
@@ -48,4 +48,48 @@ test("file lookup preserves the origin error after misses and skips empty or can
   await assert.rejects(findFile("/notes.md", ["runner", ""], { preferFirst: true, signal: ctl.signal }),
     (err) => err === ctl.signal.reason);
   assert.equal(attempted.length, 3);
+});
+
+test("file lookup prefers live content over a cached response from an earlier machine", async () => {
+  const findFile = fileSearch(async (url) => {
+    const headers = { "X-File-Kind": "text" };
+    if (url.includes("machine=runner")) {
+      headers["X-File-Cached"] = "1";
+      return new Response("old", { headers });
+    }
+    return new Response("fresh", { headers });
+  });
+  for (const preferFirst of [true, false]) {
+    const file = await findFile("/notes.md", ["runner", ""], { preferFirst, cacheReader: true });
+    assert.equal(file.machine, "");
+    assert.equal(file.cached, false);
+    assert.equal(await file.blob.text(), "fresh");
+  }
+});
+
+test("file lookup checks known offline machines only after the normal candidates miss", async () => {
+  const attempted = [];
+  const findFile = fileSearch(async (url) => {
+    const query = new URL(url, "https://hub.example").searchParams;
+    const machine = query.get("machine") || "";
+    attempted.push(machine);
+    assert.equal(query.get("reader"), "1");
+    if (machine !== "runner") return new Response(null, { status: 404 });
+    return new Response("last successful read", {
+      headers: { "X-File-Kind": "text", "X-File-Cached": "1" },
+    });
+  }, [
+    { id: "earlier", online: false },
+    { id: "runner", online: false },
+    { id: "online", online: true },
+    { id: "linked", hub: "remote", online: false },
+  ]);
+  const wanted = ["earlier", "", "online"];
+  assert.equal(await findFile("/notes.md", wanted, { preferFirst: true, cacheReader: true }), null);
+  assert.deepEqual(attempted.splice(0), wanted);
+  const file = await findFile("/notes.md", wanted, { preferFirst: true, cacheReader: true, searchOffline: true });
+  assert.deepEqual(attempted, [...wanted, "runner"]);
+  assert.equal(file.machine, "runner");
+  assert.equal(file.cached, true);
+  assert.equal(await file.blob.text(), "last successful read");
 });

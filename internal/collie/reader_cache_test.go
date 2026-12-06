@@ -19,8 +19,8 @@ func TestReaderFileCache(t *testing.T) {
 	s := &Server{token: "master-test", web: web.FS, auths: &Auth{
 		master: "master-test",
 		devices: map[string]*Device{
-			hashToken("first"):  {ID: "first", Kind: "browser"},
-			hashToken("second"): {ID: "second", Kind: "browser"},
+			hashToken("first"):  {ID: "first", Kind: "browser", Hash: hashToken("first")},
+			hashToken("second"): {ID: "second", Kind: "browser", Hash: hashToken("second")},
 		},
 	}}
 	hub, machine := remoteNode(t, nil, node.NodeRoutes(), false)
@@ -158,5 +158,113 @@ func TestReaderCacheTTLAndCapacity(t *testing.T) {
 	cache.put(write, readerCacheEntry{body: body, at: now})
 	if cache.bytes != 0 {
 		t.Fatal("a request started before logout repopulated the cache")
+	}
+}
+
+func TestReaderCachePairingAndRemoval(t *testing.T) {
+	db, err := openDB(filepath.Join(t.TempDir(), "herd.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := db.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	const masterToken = "master-test"
+	node := &Server{home: t.TempDir(), node: true}
+	hub, machine := remoteNode(t, nil, node.NodeRoutes(), false)
+	s := &Server{token: masterToken, web: web.FS, herdr: hub, auths: newAuth(db, masterToken)}
+	pair := func(kind, name string) (*Device, string) {
+		t.Helper()
+		code, _ := s.auths.newCode(kind)
+		device, token, err := s.auths.redeem(code, kind, name, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return device, token
+	}
+	browser, browserToken := pair("browser", "Master")
+	_, nodeToken := pair("machine", machine.ID)
+	if browser.ID != "master" {
+		t.Fatalf("fixture did not use the colliding ID: %s", browser.ID)
+	}
+	h := s.Routes()
+	do := func(method, path, token string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		res := previewCall(h, method, path, "", map[string]string{
+			"Authorization": "Bearer " + token, "Sec-Fetch-Site": "same-origin",
+		})
+		if res.Code != status {
+			t.Fatalf("%s %s: got %d want %d: %s", method, path, res.Code, status, res.Body)
+		}
+		return res
+	}
+	save := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(node.home, "report.md"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := "/api/file?reader=1&path=~/report.md&machine=" + machine.ID
+	assertCached := func(token, content string) {
+		t.Helper()
+		res := do(http.MethodGet, target, token, http.StatusOK)
+		if res.Header().Get(readerCachedHeader) != "1" || res.Body.String() != content {
+			t.Fatalf("expected cached %q, got headers %v body %q", content, res.Header(), res.Body.String())
+		}
+	}
+
+	save("master copy")
+	do(http.MethodGet, target, masterToken, http.StatusOK)
+	save("paired browser copy")
+	do(http.MethodGet, target, browserToken, http.StatusOK)
+	hub.detach(machine.ID, nil)
+	assertCached(masterToken, "master copy")
+	assertCached(browserToken, "paired browser copy")
+
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	req.Header.Set("Authorization", "Bearer "+browserToken)
+	write := s.readerCacheWrite(req, machine.ID, "~/report.md", "")
+	do(http.MethodPost, "/api/logout", nodeToken, http.StatusOK)
+	if after := s.readerCacheWrite(req, machine.ID, "~/report.md", ""); after != write {
+		t.Fatal("logging out a machine token changed the browser cache epoch")
+	}
+	do(http.MethodPost, "/api/logout", browserToken, http.StatusOK)
+	do(http.MethodGet, target, browserToken, http.StatusServiceUnavailable)
+	assertCached(masterToken, "master copy")
+
+	machine.Online = true
+	hub.attach(machine)
+	do(http.MethodGet, target, browserToken, http.StatusOK)
+	do(http.MethodPost, "/api/devices/"+browser.ID+"/delete", masterToken, http.StatusOK)
+	do(http.MethodGet, target, browserToken, http.StatusUnauthorized)
+	if _, ok := s.readerFiles.get(write.key, time.Now()); ok {
+		t.Fatal("unpairing left cached content for the browser")
+	}
+	hub.detach(machine.ID, nil)
+	assertCached(masterToken, "master copy")
+	replacement, replacementToken := pair("browser", browser.Name)
+	if replacement.ID != browser.ID {
+		t.Fatalf("re-pairing did not reuse ID %q", browser.ID)
+	}
+	do(http.MethodGet, target, replacementToken, http.StatusServiceUnavailable)
+
+	do(http.MethodPost, "/api/devices/"+machine.ID+"/delete", masterToken, http.StatusOK)
+	do(http.MethodGet, target, masterToken, http.StatusServiceUnavailable)
+}
+
+func TestReaderCacheAuthoritativeMissAfterOtherBrowserLogout(t *testing.T) {
+	var s Server
+	key := readerCacheKey{device: "browser:first", machine: "mac", path: "~/report.md"}
+	write := readerCacheWrite{key: key}
+	now := time.Now()
+	s.readerFiles.put(write, readerCacheEntry{body: []byte("original"), at: now})
+	s.readerFiles.discard("browser:second", "")
+	if err := s.cacheReaderResponse(write, &http.Response{StatusCode: http.StatusNotFound}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.readerFiles.get(key, now); ok {
+		t.Fatal("another browser's logout prevented invalidation of a deleted file")
 	}
 }

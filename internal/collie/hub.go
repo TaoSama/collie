@@ -692,7 +692,7 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if d.Kind == "browser" {
-		s.readerFiles.discard(d.ID, "")
+		s.readerFiles.discard(readerBrowserKey(d), "")
 	}
 	if s.wbGate != nil {
 		s.wbGate.revokeDevice(d.Hash)

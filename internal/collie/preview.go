@@ -123,7 +123,7 @@ func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, previewDirectory:
-				s.readerFiles.forget(scope.reader)
+				s.readerFiles.forget(scope.reader.key)
 			}
 		}
 		previewError(w, status)

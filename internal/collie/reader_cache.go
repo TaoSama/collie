@@ -43,11 +43,15 @@ type readerCache struct {
 	epoch   uint64
 }
 
+// Use the credential hash so a browser that pairs again under a reused ID
+// starts with an empty cache.
+func readerBrowserKey(device *Device) string { return "browser:" + device.Hash }
+
 func (s *Server) readerDevice(r *http.Request) string {
 	if master, device := s.identity(r); master {
 		return "master"
-	} else if device != nil {
-		return device.ID
+	} else if device != nil && device.Kind == "browser" {
+		return readerBrowserKey(device)
 	}
 	return ""
 }
@@ -111,12 +115,10 @@ func (c *readerCache) put(write readerCacheWrite, entry readerCacheEntry) {
 	c.bytes += len(entry.body)
 }
 
-func (c *readerCache) forget(write readerCacheWrite) {
+func (c *readerCache) forget(key readerCacheKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if write.epoch == c.epoch {
-		c.remove(write.key)
-	}
+	c.remove(key)
 }
 
 func (c *readerCache) get(key readerCacheKey, now time.Time) (readerCacheEntry, bool) {
@@ -165,11 +167,11 @@ func (s *Server) cacheReaderResponse(write readerCacheWrite, resp *http.Response
 	switch resp.StatusCode {
 	case http.StatusOK:
 		if limit == 0 {
-			s.readerFiles.forget(write)
+			s.readerFiles.forget(write.key)
 			return nil
 		}
 	case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge:
-		s.readerFiles.forget(write)
+		s.readerFiles.forget(write.key)
 		return nil
 	default:
 		return nil
