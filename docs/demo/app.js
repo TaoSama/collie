@@ -291,7 +291,8 @@ collieApp.register(function* (shared) {
     // A decision entry can scroll the chat before the live history replaces
     // the snapshot, leaving the jump at a stale offset or the read position.
     const hash = location.hash;
-    const fromSnap = !shared.draftsSignedOut && !t && !code && !shared.collieEntryLink.test(hash) &&
+    const canUseSnap = !shared.draftsSignedOut && !t && !code;
+    const fromSnap = canUseSnap && !shared.collieEntryLink.test(hash) &&
       !/^#\/d\/e\d+$/.test(hash) && !collieTaskDelivery.deliveryLink.test(hash) && loadSnap();
     shared.hubsLoaded = (0, shared.loadHubs)();
     if (fromSnap) showApp();
@@ -312,7 +313,9 @@ collieApp.register(function* (shared) {
     const [ses, su] = await Promise.allSettled([(0, shared.api)("/api/session"), (0, shared.api)("/api/super?workers=summary" + (compactStartup ? "&startup=1" : ""))]);
     if (signing !== shared.signOutVersion) return;
     // Turned away (the login form is up), or no hub and nothing to show yet.
-    if (ses.status === "rejected" && (ses.reason?.message === "unauthorized" || !fromSnap)) return;
+    if (ses.status === "rejected" && ses.reason?.message === "unauthorized") return;
+    const offlineSnap = ses.status === "rejected" && !fromSnap && canUseSnap && loadSnap();
+    if (ses.status === "rejected" && !fromSnap && !offlineSnap) return;
     shared.taskAuthenticated = ses.status === "fulfilled";
     if (su.status === "fulfilled") { shared.sup = (0, shared.normSup)(su.value); shared.superRead.receive(shared.sup.read); (0, shared.applyWorkbench)(); }
     if (ses.status === "fulfilled" && shared.draftsSignedOut) {
@@ -320,7 +323,7 @@ collieApp.register(function* (shared) {
       shared.draftsSignedOut = false;
     }
     const earlyChat = !fromSnap && initialHash === "#/collie" && location.hash === initialHash && su.status === "fulfilled";
-    if (earlyChat) showApp();
+    if (earlyChat || offlineSnap) showApp();
     if (fromSnap) {
       if (collieTaskDelivery.deliveryLink.test(location.hash)) (0, shared.route)();
       (0, shared.renderSide)();
@@ -332,7 +335,7 @@ collieApp.register(function* (shared) {
       }
       if (shared.view === "pane") (0, shared.renderHead)();
     }
-    startupContentShown = fromSnap || earlyChat;
+    startupContentShown = fromSnap || earlyChat || offlineSnap;
     (0, shared.prefetchTasks)();
     if (startupContentShown) {
       // A session on another hub opened before that hub's address was known.

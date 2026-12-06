@@ -10,7 +10,7 @@ const begin = app.indexOf("  async function boot()");
 const end = app.indexOf("  // On a computer", begin);
 assert.ok(begin >= 0 && end > begin);
 
-function startup(hash, fromSnap = false, authorized = true) {
+function startup(hash, fromSnap = false, authorized = true, offline = false) {
   const requests = [], paints = [];
   let receiveState;
   const state = new Promise((resolve) => { receiveState = resolve; });
@@ -21,7 +21,12 @@ function startup(hash, fromSnap = false, authorized = true) {
     URLSearchParams, location: { search: "", hash }, signOutVersion: 0,
     view: null, superRead: { read: null, receive() {} }, readPlacement: 0, jumpSeq: 0,
     draftsSignedOut: false, localShareStateReady: false, localState: {}, hubsLoaded: null, extTimer: null,
-    readOpenPending: false, loadSnap: () => fromSnap, registerSW() {}, stripLarkJumpParams() {},
+    readOpenPending: false,
+    loadSnap() {
+      if (fromSnap) context.sup = { entries: ["cached"] };
+      return fromSnap;
+    },
+    registerSW() {}, stripLarkJumpParams() {},
     draftStorage: { prune: async () => {} }, legacyDrafts: Promise.resolve(), syncDraftIndex() {},
     sharePicker: { refresh() {}, auth() {} }, loadHubs: async () => {},
     $: () => appNode,
@@ -34,6 +39,7 @@ function startup(hash, fromSnap = false, authorized = true) {
       requests.push(path);
       if (path === "/api/state") return state;
       if (path === "/api/session" && !authorized) throw new Error("unauthorized");
+      if (offline) throw new TypeError("Failed to fetch");
       return { entries: [], workbench: hash.startsWith("#/wb") };
     },
     sup: null, normSup: (data) => data,
@@ -134,6 +140,23 @@ test("a pane decision link still opens from a cached snapshot", async () => {
   assert.equal(run.appNode.hidden, false);
   run.receiveState({});
   await run.result;
+});
+
+test("an offline decision entry uses its cached chat and starts the event stream", async () => {
+  const hash = "#/d/e42";
+  const run = startup(hash, true, true, true);
+  run.receiveState({});
+  await run.result;
+  assert.deepEqual(run.paints, [[hash, ["cached"]]]);
+  assert.equal(run.context.connected, true);
+});
+
+test("an unauthorized decision entry keeps its cached chat hidden", async () => {
+  const run = startup("#/d/e42", true, false);
+  run.receiveState({});
+  await run.result;
+  assert.deepEqual(run.paints, []);
+  assert.equal(run.context.connected, undefined);
 });
 
 test("delivery link keeps its hash through an unauthorized boot and routes after login", async () => {

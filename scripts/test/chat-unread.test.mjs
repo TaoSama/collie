@@ -361,6 +361,37 @@ test("reopening chat without unread uses the saved historical anchor", async () 
   assert.equal(draws[2].scrollBottom, true);
 });
 
+test("the first chat stream frame does not restore the read position after an explicit jump", async () => {
+  const listeners = new Map(), opened = [];
+  const ctx = context({
+    EventSource: class { addEventListener(name, fn) { listeners.set(name, fn); } },
+    document: { hidden: false }, CSS: { escape: (id) => id },
+    view: "collie", liveEv: null, jumpSeq: 0, readOpenPending: true,
+    normSup: (data) => data, lifecycleChanged() {}, applyWorkbench() {}, notifyPending() {},
+    renderSide() {}, renderSuper() {}, renderPendingBar() {}, saveSuperRead() {},
+    superAtBottom: () => false, openSuperRead() { assert.fail("restored read position after explicit jump"); },
+    runs: { folded: new Set(["e36"]), member: new Map([["e36", "e34"]]) },
+    openRun: (...args) => opened.push(args),
+  });
+  ctx.collieApp = {
+    register(init) {
+      const module = init(ctx);
+      ctx.jumpToEntry = module.next().value.jumpToEntry;
+      module.next();
+    },
+  };
+  vm.runInContext(readFileSync(new URL("../../web/app-main-chat-pagination.js", import.meta.url), "utf8"), ctx);
+  vm.runInContext(`
+    const superRead = window.collieChatUnread.create();
+    let sup;
+    ${section("  function connect() {", "  let liveEv = null;")}
+    connect();
+  `, ctx);
+  await ctx.jumpToEntry("e36");
+  listeners.get("super")({ data: JSON.stringify({ entries: [], read: snapshot }) });
+  assert.deepEqual(opened, [["e34", "e36"]]);
+});
+
 test("return to an archive anchor clamps to the window bottom and clears a missing bookmark", async () => {
   const moved = [], bookmark = { history: true, anchorId: "e20" };
   const sc = { scrollTop: 0, scrollHeight: 650, clientHeight: 500 };

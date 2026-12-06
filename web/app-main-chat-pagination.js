@@ -228,6 +228,7 @@ collieApp.register(function* (shared) {
     if (!id) return;
     const seq = ++shared.jumpSeq;
     shared.activeCollieRestore = null;
+    shared.readOpenPending = false;
     shared.pendingOpen = false;
     (0, shared.renderPendingBar)();
     const sel = `#super-thread ${chatEntrySelector(id)}`;

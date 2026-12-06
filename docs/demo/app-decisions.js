@@ -13,9 +13,9 @@ collieApp.register(function* (shared) {
   // #/d/<entry id> is a decision Collie recorded (a worker's dialog, a
   // --opt or --check message); #/d/pane/<pane id> any session's dialog. The
   // link lands on the card itself, flashed, or says how it was settled. The
-  // view underneath shows at once (a cold start draws it from the launch
-  // snapshot); the hub then says where exactly. Signed out, the link stays
-  // in the address bar and opens after signing in.
+  // pane link can draw from the launch snapshot. An entry link waits for
+  // live history at startup and opens the destination after lookup.
+  // Signed out, the link stays in the address bar until sign-in.
   let focusAsk = null; // { pane, until }: the dialog to flash when its card shows
   let decidedAt = null; // where the "已处理" bar was shown: { view, id }
   let decidedTimer = null;
@@ -29,9 +29,9 @@ collieApp.register(function* (shared) {
     const deep = "#/d/" + spec;
     const byPane = spec.startsWith("pane/");
     const key = decodeURIComponent(byPane ? spec.slice(5) : spec);
-    const fromChatHash = !inPlace && !byPane && /^e\d+$/.test(key) && shared.view === "collie" && (0, shared.prevHistoryHash)() === "#/collie";
+    const entryLink = !inPlace && !byPane && /^e\d+$/.test(key);
     // A hash navigation can raise both popstate and hashchange.
-    if (fromChatHash && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;
+    if (entryLink && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;
     const paneHash = (id) => "#/p/" + encodeURIComponent(id);
     const go = (hash) => {
       if (location.hash === hash) return;
@@ -40,7 +40,7 @@ collieApp.register(function* (shared) {
       (0, shared.route)();
     };
     hideDecided();
-    if (!fromChatHash) go(byPane ? paneHash(key) : "#/collie");
+    if (!entryLink) go(byPane ? paneHash(key) : "#/collie");
     const request = pendingDecision = { hash: location.hash, idx: shared.navCur };
     const current = () => pendingDecision === request && request.hash === location.hash && request.idx === shared.navCur;
     try {
@@ -66,10 +66,10 @@ collieApp.register(function* (shared) {
         return;
       }
       if (d && d.kind !== "dialog") {
-        // If the browser already added a hash entry, let Forward restore the target.
-        go(fromChatHash ? "#/collie?entry=" + encodeURIComponent(d.id) : "#/collie");
+        // Open directly at the message and keep the target for Forward.
+        go(entryLink ? "#/collie?entry=" + encodeURIComponent(d.id) : "#/collie");
         if (d.status !== "open") showDecided(d);
-        if (!fromChatHash) (0, shared.jumpToEntry)(d.id);
+        if (!entryLink) (0, shared.jumpToEntry)(d.id);
         return;
       }
       // A dialog no longer on screen: its session if still there, else the chat.

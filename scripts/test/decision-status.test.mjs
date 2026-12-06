@@ -121,6 +121,20 @@ test("a decision hash opened from chat records its target for Forward", async ()
   assert.deepEqual(status.jumps, []); // The chat entry route jumps to the target.
 });
 
+test("a decision opened on launch skips the chat read position while resolving", async () => {
+  let respond;
+  const waitForDecision = new Promise((resolve) => { respond = resolve; });
+  const status = decisionStatus({ waitForDecision });
+  const first = status.open("e21");
+  const duplicate = status.open("e21");
+  assert.deepEqual(status.replacements, []);
+  assert.deepEqual(status.requests, ["e21"]);
+  respond();
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.jumps, []);
+});
+
 test("duplicate route events make one decision request and its response leaves Back intact", async () => {
   let respond;
   const waitForDecision = new Promise((resolve) => { respond = resolve; });

@@ -130,7 +130,8 @@ collieApp.register(function* (shared) {
     let html = "", prevRole = "", recoveryShown = false;
     const read = shared.superRead.read;
     let unreadDivider = false;
-    const emptyChat = !shared.sup.entries.length && !shared.pendingSays.length;
+    const allEntries = (0, shared.chatEntries)();
+    const emptyChat = !allEntries.length;
     if (emptyChat) {
       html = `<div class="hello"><img src="icon.svg" alt="">
         <h3>一个入口，管一群 agent</h3>
@@ -146,7 +147,6 @@ collieApp.register(function* (shared) {
       // from what is right above: the first answer to your last message, or
       // a word on the worker whose line it follows.
       let lastUser = "", sinceUser = 0, lastEvent = "", lastCollie = "", sinceCollie = 0;
-      const allEntries = (0, shared.chatEntries)();
       (0, shared.refreshReceiptDetail)(allEntries);
       const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       shared.runs = collieThreads.group(allEntries, shared.talkKey);
