@@ -69,10 +69,16 @@ type routerSync struct {
 	minGap   time.Duration
 	timer    *time.Timer
 	timerGen uint64
-	// reread is a rewritten ROUTER.md Collie should be asked to re-read; it
-	// reads the copy on its own computer, so the asking waits for a sync
-	// that started after the write.
-	reread []byte
+
+	// A rewritten ROUTER.md Collie on another computer should re-read. It
+	// reads its own computer's copy, so the asking waits for a sync to that
+	// computer that started after the write. rereadGen counts every write
+	// and fresh read: a sync asks only if neither happened while it ran.
+	// rereadMu is taken before sp.mu, never while holding sp.mu or mu.
+	rereadMu  sync.Mutex
+	reread    []byte
+	rereadFor string // the computer it is for
+	rereadGen uint64
 }
 
 func (rs *routerSync) minGapDuration() time.Duration {
@@ -318,22 +324,30 @@ func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error)
 		rs.machine, rs.dir, rs.base = machine, "", nil
 	}
 	base := rs.base
-	reread := rs.reread
-	rs.reread = nil
 	rs.mu.Unlock()
+	rs.rereadMu.Lock()
+	reread, gen := rs.reread, rs.rereadGen
+	if rs.rereadFor != machine {
+		reread = nil // written for another computer: Collie there is gone
+	}
+	rs.reread = nil
+	rs.rereadMu.Unlock()
 	defer func() {
 		if reread == nil {
 			return
 		}
-		if err == nil {
-			sp.routerDocChanged(sp.routerDir(), reread)
+		rs.rereadMu.Lock()
+		defer rs.rereadMu.Unlock()
+		if rs.rereadGen != gen {
+			return // rewritten or freshly read meanwhile: that one counts
+		}
+		if err != nil { // not sent: ask after the next sync
+			rs.reread = reread
 			return
 		}
-		rs.mu.Lock()
-		if rs.reread == nil { // not sent: ask after the next sync, unless a newer write did
-			rs.reread = reread
+		if sp.routerOn() == machine {
+			sp.routerDocChanged(sp.routerDir(), reread)
 		}
-		rs.mu.Unlock()
 	}()
 	if base == nil {
 		base = sp.loadSyncBase(machine)

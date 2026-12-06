@@ -90,13 +90,23 @@ func TestRouterPathStaysInside(t *testing.T) {
 // remoteRig: a hub Super whose Collie runs on "mac", a node served over HTTP.
 func remoteRig(t *testing.T) (sp *Super, hubDir, nodeDir string) {
 	t.Helper()
+	return remoteRigWith(t, nil)
+}
+
+// remoteRigWith wraps the node's router file endpoints (nil: as they are).
+func remoteRigWith(t *testing.T, wrap func(http.Handler) http.Handler) (sp *Super, hubDir, nodeDir string) {
+	t.Helper()
 	nodeHome := t.TempDir()
 	t.Setenv("COLLIE_HOME", nodeHome)
 	node := &Server{node: true}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/router/files", node.getRouterFiles)
 	mux.HandleFunc("POST /api/router/files", node.putRouterFiles)
-	ts := httptest.NewServer(mux)
+	var handler http.Handler = mux
+	if wrap != nil {
+		handler = wrap(mux)
+	}
+	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	target, _ := url.Parse(ts.URL)
 	client := &http.Client{Transport: rewriteHost{target.Host}}
@@ -526,12 +536,7 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 // switched setting) asks it to re-read only after a sync has sent the file.
 func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
 	sp, _, nodeDir := remoteRig(t)
-	st, err := loadState(sp.db) // a full state: the re-read is a queued event
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Settings = sp.st.Settings
-	sp.st, sp.subs = st, map[chan struct{}]bool{}
+	fullState(t, sp)
 	ctx := context.Background()
 	if err := sp.syncRouter(ctx); err != nil { // learn the node's folder
 		t.Fatal(err)
@@ -575,5 +580,120 @@ func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
 	}
 	if !nodeHasTopics() || !rereadAsked() {
 		t.Fatalf("after the sync: node has it %v, re-read asked %v", nodeHasTopics(), rereadAsked())
+	}
+}
+
+// fullState gives a rig a loaded state: a re-read is a queued event.
+func fullState(t *testing.T, sp *Super) {
+	t.Helper()
+	st, err := loadState(sp.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Settings = sp.st.Settings
+	sp.st, sp.subs = st, map[chan struct{}]bool{}
+}
+
+func rereadQueued(sp *Super) bool {
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	return sp.rereadTrig != nil && sp.rereadTrig.Status == "queued"
+}
+
+// A sync that ran while ROUTER.md was rewritten again and a new session read
+// it must not ask about the older text, nor put it back as read.
+func TestRemoteRouterRereadSkipsWhatAFreshSessionRead(t *testing.T) {
+	var during func()
+	sp, hubDir, _ := remoteRigWith(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "GET" && during != nil {
+				f := during
+				during = nil
+				f()
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	fullState(t, sp)
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
+
+	sp.st.Settings.TopicsGoals = true
+	if err := sp.writeRouterFiles(); err != nil { // doc1, waiting for a sync
+		t.Fatal(err)
+	}
+	during = func() { // the sync carrying doc1 is under way
+		sp.st.Settings.TopicsGoals = false
+		if err := sp.writeRouterFiles(); err != nil { // doc2
+			t.Error(err)
+		}
+		sp.routerReadsFresh() // a new session read doc2
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	read, _ := os.ReadFile(filepath.Join(hubDir, routerReadFile))
+	if strings.Contains(string(read), "spawn --topic") {
+		t.Fatal("the read copy went back to the older manual")
+	}
+	if rereadQueued(sp) {
+		t.Fatal("asked to re-read what the new session already read")
+	}
+}
+
+// A re-read waiting for one computer is dropped when Collie moves.
+func TestRemoteRouterRereadDroppedOnMove(t *testing.T) {
+	sp, _, _ := remoteRig(t)
+	fullState(t, sp)
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh()
+	sp.s.herdr.remote["mac"].Online = false
+	sp.st.Settings.TopicsGoals = true
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err == nil { // fails: kept for mac
+		t.Fatal("an offline computer should fail the sync")
+	}
+	m := *sp.s.herdr.remote["mac"]
+	m.ID, m.Name, m.Online = "mac2", "mac2", true
+	sp.s.herdr.remote["mac2"] = &m
+	sp.st.Settings.RouterMachine = "mac2"
+	sp.setRouterOn("mac2", "")
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rereadQueued(sp) {
+		t.Fatal("a re-read meant for mac reached Collie on mac2")
+	}
+	// Back on the hub: written and asked at once, nothing left waiting.
+	sp.st.Settings.RouterMachine = ""
+	sp.setRouterOn("", "")
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	sp.rsync.rereadMu.Lock()
+	left := sp.rsync.reread
+	sp.rsync.rereadMu.Unlock()
+	if left != nil {
+		t.Fatal("a local write left a remote re-read waiting")
 	}
 }
