@@ -174,9 +174,10 @@ test("Escape closes the reply drawer beside a pinned or collapsed task panel", (
 
 function tasksFixture() {
   const entries = [{ collieIdx: 0 }], timers = [];
-  let detail;
+  let detail, panelClick;
   const env = {
-    taskPanel: { hidden: true, scrollTop: 0 }, taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
+    taskPanel: { hidden: true, scrollTop: 0, addEventListener(name, fn) { if (name === "click") panelClick = fn; } },
+    taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
@@ -191,10 +192,25 @@ function tasksFixture() {
   vm.createContext(env);
   vm.runInContext(section("  function taskPanelSnapshot(", "  function openTaskFile(") +
     section("  function syncTaskPanel(", "  taskBtn.addEventListener") +
+    section('  taskPanel.addEventListener("click"', "  function closeTaskOnOutsideClick(") +
     section("  function closeTaskOnOutsideClick(", '  document.addEventListener("click", closeTaskOnOutsideClick)'), env);
   const click = (...selectors) => env.closeTaskOnOutsideClick({ target: { closest: (selector) => selectors.includes(selector) } });
-  return { env, get detail() { return detail; }, click, nextTick() { for (const fn of timers.splice(0)) fn(); } };
+  return { env, get detail() { return detail; }, click, panelClick, nextTick() { for (const fn of timers.splice(0)) fn(); } };
 }
+
+test("following a task decision or same-page link leaves the pinned panel open", () => {
+  const { env, click, panelClick } = tasksFixture();
+  env.narrow = () => false;
+  env.openTaskPanel();
+  env.taskDock.pinned = true;
+  const decisions = [];
+  env.followDecision = (spec) => decisions.push(spec);
+  panelClick({ target: { closest: (selector) => selector === "[data-task-decision]" ? { dataset: { taskDecision: "e42" } } : null } });
+  assert.deepEqual(decisions, ["e42"]);
+  assert.equal(env.taskPanel.hidden, false);
+  click("#task-panel a[href]");
+  assert.equal(env.taskPanel.hidden, false);
+});
 
 test("returning to Collie without a history layer restores a saved task dock", () => {
   const { env } = tasksFixture();
