@@ -25,6 +25,8 @@ import org.json.JSONException
  * icon on Xiaomi.
  */
 internal object StandardLiveNotification {
+    internal const val BRAND_ACCENT_COLOR = 0xFF111111.toInt()
+
     fun canPromote(manager: NotificationManager): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.BAKLAVA) return false
         val channel = manager.getNotificationChannel(LIVE_CHANNEL)
@@ -73,6 +75,7 @@ internal object StandardLiveNotification {
         val publicCopy = notice.publicCopy(stale)
         val publicVersion = Notification.Builder(context, LIVE_CHANNEL)
             .setSmallIcon(smallIcon)
+            .setColor(BRAND_ACCENT_COLOR)
             .setContentTitle(publicCopy.title.resolve(context))
             .setContentText(publicCopy.body.resolve(context))
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -81,6 +84,7 @@ internal object StandardLiveNotification {
 
         val builder = Notification.Builder(context, LIVE_CHANNEL)
             .setSmallIcon(smallIcon)
+            .setColor(BRAND_ACCENT_COLOR)
             .setLargeIcon(islandLargeIcon)
             .setContentTitle(title)
             .setContentText(subtitle)

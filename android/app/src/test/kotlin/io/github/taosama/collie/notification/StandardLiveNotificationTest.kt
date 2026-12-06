@@ -76,6 +76,8 @@ class StandardLiveNotificationTest {
         assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
         assertFalse("promotion eligibility requires colorized=false", notification.isFrameworkColorized())
         assertEquals(R.drawable.ic_collie_notification, notification.smallIcon?.resId)
+        assertEquals(StandardLiveNotification.BRAND_ACCENT_COLOR, notification.color)
+        assertEquals(StandardLiveNotification.BRAND_ACCENT_COLOR, notification.publicVersion?.color)
         assertEquals(R.mipmap.ic_collie, notification.getLargeIcon()?.resId)
         assertEquals("collie 2 · 跨项目 7", notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
         assertEquals("进行中 9 · 今日完成 4 · 在线 7/7", notification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
