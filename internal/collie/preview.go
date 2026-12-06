@@ -37,6 +37,7 @@ type previewResult struct {
 type previewRequest struct {
 	Path    string `json:"path"`
 	Machine string `json:"machine,omitempty"`
+	Reader  bool   `json:"reader,omitempty"`
 }
 
 func isPreviewText(rel string) bool {
@@ -106,12 +107,25 @@ func (s *Server) mintPreview(w http.ResponseWriter, r *http.Request) {
 	if req.Machine == "" {
 		scope.root, out, status = s.openPreviewRoot(req.Path)
 	} else {
+		if req.Reader {
+			scope.reader = s.readerCacheWrite(r, req.Machine, req.Path, "html")
+		}
 		out, status = s.mintRemotePreview(r.Context(), req)
-		scope.ticket = out.Token
+		scope.ticket, scope.file, scope.filePath = out.Token, out.File, out.Path
 		fileTiming(w.Header(), "preview_relay", started)
 	}
 	fileTiming(w.Header(), "preview_mint", started)
 	if status != http.StatusOK {
+		if scope.reader.key.device != "" {
+			switch status {
+			case http.StatusServiceUnavailable, http.StatusBadGateway:
+				if r.Context().Err() == nil && s.serveCachedReaderFile(w, scope.reader.key) {
+					return
+				}
+			case http.StatusBadRequest, http.StatusNotFound, http.StatusRequestEntityTooLarge, previewDirectory:
+				s.readerFiles.forget(scope.reader)
+			}
+		}
 		previewError(w, status)
 		return
 	}
@@ -181,6 +195,9 @@ func (s *Server) servePreview(w http.ResponseWriter, r *http.Request) {
 		// every byte of the prototype in the opaque child. Inherited CSP
 		// governs its resources and the reader's frame-src limits navigation.
 		if r.Method == http.MethodGet {
+			if scope.reader.key.device != "" && rel == scope.file {
+				s.cacheReaderHTML(scope.reader, scope.filePath, body)
+			}
 			writePreviewReader(w, body)
 		}
 		return

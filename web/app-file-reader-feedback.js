@@ -45,12 +45,13 @@ collieApp.register(function* (shared) {
     (0, shared.$)("#rv-path").textContent = (machineHint ? (0, shared.machineName)(machineHint) + " · " : "") + path;
     document.title = `${name} · Collie`;
     body.innerHTML = `<p class="fv-note muted">读取中…</p>`;
-    const tries = fallback ? (0, shared.fileTries)(machineHint) : sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)) ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
+    const fixed = !fallback && (sameMachine || (q.has("machine") && (isHTML || wideFeedback.from)));
+    const tries = fallback ? (0, shared.fileTries)(machineHint) : fixed ? [machineHint] : [...new Set([machineHint, ...(0, shared.fileTries)()])];
     let f = null;
     try {
       if (machineHint.includes("!")) await shared.hubsLoaded;
       if (seq !== shared.wideSeq || shared.view !== "file") return;
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, cacheReader: true, searchOffline: !fixed });
     } catch (e) {
       if (seq === shared.wideSeq && shared.view === "file") body.innerHTML = `<p class="fv-note">${(0, shared.esc)(e.message)}</p>`;
       return;
@@ -58,7 +59,7 @@ collieApp.register(function* (shared) {
     if (seq !== shared.wideSeq || shared.view !== "file") return;
     if (!f) { body.innerHTML = `<p class="fv-note">在${tries.length > 1 ? "各台电脑" : "这台电脑"}上都没找到这个文件。</p>`; return; }
     const where = (shared.state.machines || []).length > 1 || f.machine ? (0, shared.machineName)(f.machine) + " · " : "";
-    (0, shared.$)("#rv-path").textContent = where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    (0, shared.$)("#rv-path").textContent = (f.cached ? "缓存内容 · " : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
     if (shared.wideFileUrl) URL.revokeObjectURL(shared.wideFileUrl), shared.wideFileUrl = "";
     const canDl = f.size == null || f.size <= shared.FILE_DL_MAX;
     shared.rvCur = { reqPath: path, path: f.path, machine: f.machine || "", kind: f.kind, size: f.size, blob: f.blob, rawText: "", truncated: false };

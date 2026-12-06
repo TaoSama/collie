@@ -93,7 +93,7 @@ test("HTML selects the known session machine or owning hub", async () => {
     assert.equal(url.host, machine ? "remote.example" : "local.example");
     assert.equal(url.pathname, "/api/file/preview");
     assert.equal(init.method, "POST");
-    assert.deepEqual(JSON.parse(init.body), { path, machine: machine === "node!remote" ? "node" : "" });
+    assert.deepEqual(JSON.parse(init.body), { path, machine: machine === "node!remote" ? "node" : "", reader: true });
     assert.equal(init.headers.Authorization, machine ? "Bearer test-token" : undefined);
     assert.match(nodes.get("#fv-body").innerHTML, /没找到/);
     assert.equal(nodes.get("#fv-wide").hidden, true);

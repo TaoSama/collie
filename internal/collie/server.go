@@ -56,6 +56,7 @@ type Server struct {
 	resizer          paneResizer  // temporary PTY resizes for narrow screen-mode viewers
 	direct           directTokens // node only: tokens for a browser on this computer
 	previews         previewStore
+	readerFiles      readerCache
 	directories      directoryStore
 	marks            sessionMarks
 	lifecycleVersion atomic.Uint64
@@ -257,6 +258,9 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "forbidden"})
 		return
 	}
+	if device := s.readerDevice(r); device != "" {
+		s.readerFiles.discard(device, "")
+	}
 	w.Header().Set("Clear-Site-Data", `"cache"`)
 	http.SetCookie(w, &http.Cookie{
 		Name: cookieName, Value: "", Path: "/", HttpOnly: true,
@@ -331,7 +335,7 @@ func cors(h http.Handler) http.Handler {
 			hd := w.Header()
 			hd.Set("Access-Control-Allow-Origin", r.Header.Get("Origin"))
 			hd.Add("Vary", "Origin")
-			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, Content-Disposition")
+			hd.Set("Access-Control-Expose-Headers", "X-Collie-Web, X-File-Kind, X-File-Size, X-File-Path, X-File-Thumb, X-File-Version, X-File-Cached, Content-Disposition")
 			if r.Method == http.MethodOptions {
 				hd.Set("Access-Control-Allow-Methods", "GET, HEAD, POST")
 				hd.Set("Access-Control-Allow-Headers", "Authorization, Content-Type")

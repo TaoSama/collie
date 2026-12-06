@@ -326,10 +326,11 @@ collieApp.register(function* (shared) {
       (0, shared.showFileImage)(imageURL, alt || baseFileName(path), /\.svg(?:$|[?#])/i.test(imageURL));
       return;
     }
-    const tries = fallback ? (0, shared.fileTries)(initMachine) : sameMachine || (isHTML && initMachine != null) ? [initMachine] : (0, shared.fileTries)();
+    const fixed = !fallback && (sameMachine || (isHTML && initMachine != null));
+    const tries = fixed ? [initMachine] : (0, shared.fileTries)(fallback ? initMachine : undefined);
     let f = null;
     try {
-      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true });
+      f = await (0, shared.findFile)(path, tries, { sameMachine, preferFirst: fallback, singleHTML: line > 0, reader: true, cacheReader: true, searchOffline: !fixed });
     } catch (e) {
       if (seq !== fileSeq) return;
       syncFileBar("fv", {});
@@ -350,9 +351,9 @@ collieApp.register(function* (shared) {
     }
     const where = (shared.state.machines || []).length > 1 || f.machine ? (0, shared.machineName)(f.machine) + " · " : "";
     if (directoryRoot) {
-      (0, shared.renderDirectoryPath)(f.path, f.machine, directoryRoot, { directory: false, size: f.size });
+      (0, shared.renderDirectoryPath)(f.path, f.machine, directoryRoot, { directory: false, size: f.size, cached: f.cached });
       (0, shared.$)("#fv-name").focus({ preventScroll: true });
-    } else (0, shared.$)("#fv-path").textContent = where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
+    } else (0, shared.$)("#fv-path").textContent = (f.cached ? "缓存内容 · " : "") + where + f.path + (f.size == null ? "" : " · " + (0, shared.fmtSize)(f.size));
     if (fileUrl) URL.revokeObjectURL(fileUrl), fileUrl = "";
     const canDl = f.size == null || f.size <= FILE_DL_MAX;
     const wHref = (0, shared.feedbackFileLink)(path, f.machine || "", sameMachine);

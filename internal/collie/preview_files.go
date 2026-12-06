@@ -24,10 +24,12 @@ const (
 )
 
 type previewScope struct {
-	root    *os.Root
-	machine string
-	ticket  string
-	origin  string
+	root           *os.Root
+	machine        string
+	ticket         string
+	origin         string
+	reader         readerCacheWrite
+	file, filePath string
 }
 
 type previewLease struct {

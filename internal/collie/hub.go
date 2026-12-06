@@ -119,8 +119,19 @@ var errMissingNodeRoute = errors.New("node does not serve this route")
 var errNodeLaunchUnsupported = errors.New("node does not support checked launches")
 
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path string, body []byte, legacy http.HandlerFunc) {
+	var reader readerCacheWrite
+	if path == "/api/file" && r.Method == http.MethodGet {
+		q := r.URL.Query()
+		mode := q.Get("as")
+		if q.Get("reader") == "1" && q.Get("download") != "1" && (mode == "" || mode == "html" || mode == "image") {
+			reader = s.readerCacheWrite(r, machine, q.Get("path"), mode)
+		}
+	}
 	client, err := s.herdr.Client(machine)
 	if err != nil {
+		if s.serveCachedReaderFile(w, reader.key) {
+			return
+		}
 		writeJSON(w, 503, map[string]any{"error": "这台电脑现在不在线（" + machine + "）"})
 		return
 	}
@@ -136,6 +147,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			pr.Out.URL.RawQuery = q.Encode()
 			pr.Out.Header.Del("Authorization")
 			pr.Out.Header.Del("Cookie")
+			if reader.key.device != "" {
+				// Let the transport decode the node response. The cache
+				// holds preview bytes and the hub negotiates its own gzip.
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 			if path == "/api/transcript" {
 				pr.Out.Header.Del(endedTranscriptRoleHeader)
 				if role := s.endedTranscriptRole(q.Get("kind"), q.Get("session"), machine); role != "" {
@@ -153,6 +169,11 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			}
 			if r.URL.Path == "/api/file" {
 				fileTiming(resp.Header, "file_relay", started)
+				if reader.key.device != "" {
+					if err := s.cacheReaderResponse(reader, resp); err != nil {
+						return err
+					}
+				}
 			}
 			// Only a Go mux's route miss allows the legacy herdr path. A
 			// pane not found is JSON, and a lost response may hide a write.
@@ -236,6 +257,9 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, machine, path s
 			if errors.Is(err, errMissingNodeRoute) {
 				r.Body = io.NopCloser(bytes.NewReader(body))
 				legacy(w, r)
+				return
+			}
+			if r.Context().Err() == nil && s.serveCachedReaderFile(w, reader.key) {
 				return
 			}
 			writeJSON(w, 502, map[string]any{"error": "转发到 " + machine + " 失败：" + err.Error()})
@@ -661,10 +685,14 @@ func (s *Server) deleteDevice(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if d.Kind == "machine" {
+		s.readerFiles.discard("", d.ID)
 		s.herdr.detach(d.ID, nil)
 		if _, err := s.auths.db.Exec("DELETE FROM kv WHERE k IN (?,?)", diagnosticReportKey(*d), machineReportKey(diskScanKey, *d)); err != nil {
 			log.Printf("computers: delete retired reports: %v", err)
 		}
+	}
+	if d.Kind == "browser" {
+		s.readerFiles.discard(d.ID, "")
 	}
 	if s.wbGate != nil {
 		s.wbGate.revokeDevice(d.Hash)

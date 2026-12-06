@@ -55,7 +55,7 @@ collieApp.register(function* (shared) {
   }
   const FILE_HTML_MAX = 5 << 20; // fileHTMLMax in files.go
   const FILE_IMG_MAX = 20 << 20; // fileImageMax in files.go
-  async function fetchHTMLPreview(path, machine, signal, reader) {
+  async function fetchHTMLPreview(path, machine, signal, reader, cacheReader) {
     const hub = (0, shared.hubOf)(machine || "");
     if (machine?.includes("!") && !hub) throw new Error("找不到文件所在的 Collie");
     const r = (0, shared.routeReq)("/api/file/preview", undefined, hub || false);
@@ -63,14 +63,15 @@ collieApp.register(function* (shared) {
       method: "POST", signal, redirect: "error",
       headers: { "Content-Type": "application/json", ...(hub ? { Authorization: "Bearer " + hub.token } : {}) },
       credentials: hub ? "omit" : "same-origin",
-      body: JSON.stringify({ path, machine: hub ? (0, shared.untag)(machine, hub) : machine }),
+      body: JSON.stringify({ path, machine: hub ? (0, shared.untag)(machine, hub) : machine, reader: cacheReader || undefined }),
     });
+    if (res.headers.get("X-File-Cached") === "1") return readFileResponse(res, path, machine);
     const json = res.headers.get("Content-Type")?.startsWith("application/json");
     // The original single-file viewer also works with hubs and nodes from
     // before this endpoint existed. It cannot request local resources.
     if ((!json && [404, 405].includes(res.status)) || res.status === 501) {
       await res.body?.cancel();
-      return fetchFile(path, machine, { signal, singleHTML: true, reader });
+      return fetchFile(path, machine, { signal, singleHTML: true, reader, cacheReader });
     }
     if (res.status === 404) {
       return reader && res.headers.get("X-File-Kind") === "directory" ? { kind: "directory", machine } : null;
@@ -120,13 +121,15 @@ collieApp.register(function* (shared) {
     return data;
   }
   // thumb: a picture comes shrunk by the computer it is on (X-File-Thumb).
-  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false, reader = false } = {}) {
+  async function fetchFile(path, machine, { thumb = false, signal, singleHTML = false, versionOnly = false, sameMachine = false, reader = false, cacheReader = false } = {}) {
     const isImage = IMG_EXT.test(path), isHTML = HTML_EXT.test(path);
-    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal, reader);
+    if (isHTML && !versionOnly && !singleHTML && !window.__collieDemo) return fetchHTMLPreview(path, machine, signal, reader, cacheReader);
     const as = isImage ? (thumb ? "&as=thumb" : "&as=image") : isHTML ? "&as=html" : "";
-    const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}`;
-    // Shrinking only saves the network: from this computer the original is quicker.
-    let res = isImage && !versionOnly ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
+    const cache = cacheReader && !thumb && !versionOnly;
+    const q = `path=${encodeURIComponent(sameMachine ? fileRequestPath(path) : path)}${as}${cache ? "&reader=1" : ""}`;
+    // Reader previews pass through the hub cache. Inline images can use the
+    // faster local original when the browser has direct access.
+    let res = isImage && !versionOnly && !cache ? await directFile(machine, "/api/file?" + q.replace("&as=thumb", "&as=image"), signal) : null;
     if (!res) {
       const r = fileReadRoute(q, machine, isHTML || sameMachine);
       res = await fetch(r.url, { method: versionOnly ? "HEAD" : "GET", headers: r.hub ? { Authorization: "Bearer " + r.hub.token } : {}, credentials: r.hub ? "omit" : "same-origin", signal });
@@ -153,10 +156,15 @@ collieApp.register(function* (shared) {
       await res.body?.cancel();
       throw new Error("文件所在的电脑暂不支持 HTML 预览");
     }
+    return readFileResponse(res, path, machine);
+  }
+  async function readFileResponse(res, path, machine) {
+    const kind = res.headers.get("X-File-Kind"), size = +res.headers.get("X-File-Size") || 0;
     const blob = await res.blob();
-    if (isHTML && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error("HTML 文件读取不完整");
+    if (kind === "html" && (blob.size !== size || blob.size > FILE_HTML_MAX)) throw new Error("HTML 文件读取不完整");
     return { kind, size, version: res.headers.get("X-File-Version"), thumb: res.headers.get("X-File-Thumb") === "1",
-      path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob, machine };
+      path: decodeURIComponent(res.headers.get("X-File-Path") || path), blob, machine,
+      cached: res.headers.get("X-File-Cached") === "1" };
   }
   // A picture on the computer this browser runs on comes from its node's
   // local port (direct.go), not round the hub, once findFile has found out
@@ -197,13 +205,15 @@ collieApp.register(function* (shared) {
     if (f.machine && !(0, shared.hubOf)(f.machine)) lanAllowed().then((ok) => ok && (0, shared.probeDirectMachine)(f.machine));
     return f;
   };
-  async function findFile(path, tries = fileTries(), { preferFirst = false, ...opts } = {}) {
-    let err = null;
+  async function findFile(path, tries = fileTries(), { preferFirst = false, searchOffline = false, ...opts } = {}) {
+    let err = null, cached = null;
+    const requested = tries;
     if (preferFirst && tries.length) {
       const [first, ...rest] = tries;
       try {
         const file = await fetchFile(path, first, opts);
-        if (file) return found(file);
+        if (file?.cached) cached = file;
+        else if (file) return found(file);
       } catch (e) {
         if (opts.signal?.aborted) throw e;
         err = e;
@@ -214,13 +224,21 @@ collieApp.register(function* (shared) {
     const asks = tries.map((m) => fetchFile(path, m, { ...opts, signal: ctl.signal }).catch((err) => ({ err })));
     try {
       if (shared.IMG_FIXED.test(path)) {
-        const f = await Promise.any(asks.map((a) => a.then((f) => (f && !f.err ? f : Promise.reject())))).catch(() => null);
+        const f = await Promise.any(asks.map((a) => a.then((f) => (f && !f.err && !f.cached ? f : Promise.reject())))).catch(() => null);
         if (f) return found(f);
       }
       for (const a of asks) {
         const f = await a;
         if (f?.err) err ||= f.err;
+        else if (f?.cached) cached ||= f;
         else if (f) return found(f);
+      }
+      if (cached) return cached;
+      if (searchOffline) {
+        const offline = (shared.state.machines || []).filter((m) => !m.hub && !m.local && !m.online && !requested.includes(m.id));
+        const results = await Promise.all(offline.map((m) => fetchFile(path, m.id, { ...opts, signal: ctl.signal }).catch(() => null)));
+        const file = results.find((f) => f && !f.cached) || results.find(Boolean);
+        if (file) return file.cached ? file : found(file);
       }
       if (err) throw err;
       return null;

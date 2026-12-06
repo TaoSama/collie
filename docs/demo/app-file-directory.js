@@ -64,7 +64,7 @@ collieApp.register(function* (shared) {
     }
     return -1;
   }
-  function renderDirectoryPath(path, machine, root, { directory = true, size } = {}) {
+  function renderDirectoryPath(path, machine, root, { directory = true, size, cached } = {}) {
     path = stripSlash(path);
     if (!directoryContains(root, path)) root = directory ? path : parentOf(path);
     const parts = path === root ? [] : path.slice(join(root, "").length).split("/");
@@ -110,6 +110,7 @@ collieApp.register(function* (shared) {
     pathBar.title = location.textContent + " · " + path;
     pathBar.replaceChildren(location, crumbs);
     if (size !== undefined) pathBar.append(element("span", "fv-path-size", "· " + (0, shared.fmtSize)(size)));
+    if (cached) pathBar.prepend(element("span", "fv-path-size", "缓存内容 ·"));
   }
 
   function renderStatus(code, retry) {
