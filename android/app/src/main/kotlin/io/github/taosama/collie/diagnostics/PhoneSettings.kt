@@ -27,22 +27,16 @@ internal fun openPhoneSettings(
     rom: PhoneRom,
 ): Boolean {
     val packageName = context.packageName
-    val preferred = when (destination) {
-        PhoneSettingsPage.BATTERY, PhoneSettingsPage.BACKGROUND_ACTIVITY ->
-            Intent(ACTION_VIEW_ADVANCED_POWER_USAGE_DETAIL, packageUri(packageName))
-        PhoneSettingsPage.AUTOSTART -> if (rom == PhoneRom.ORIGIN_OS) {
-            Intent(ACTION_VIVO_AUTOSTART).setPackage(VIVO_PERMISSION_MANAGER)
-        } else null
+    val primary = destination.intent(packageName, rom)
+    if (primary != null && launch(context, destination, primary)) return true
+
+    val fallback = when {
+        destination == PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        destination in notificationPages -> PhoneSettingsPage.NOTIFICATIONS.intent(packageName, rom)
         else -> null
     }
-    if (preferred != null && launch(context, destination, preferred)) return true
+    if (fallback != null && launch(context, destination, fallback)) return true
 
-    val original = destination.intent(packageName, rom)
-    if (original != null && launch(context, destination, original)) return true
-    if (destination in notificationPages) {
-        val notifications = requireNotNull(PhoneSettingsPage.NOTIFICATIONS.intent(packageName, rom))
-        if (launch(context, PhoneSettingsPage.NOTIFICATIONS, notifications)) return true
-    }
     return destination != PhoneSettingsPage.APP_DETAILS &&
         launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(packageName))
 }
@@ -71,16 +65,19 @@ private fun PhoneSettingsPage.intent(packageName: String, rom: PhoneRom): Intent
     PhoneSettingsPage.LIVE_CHANNEL -> channelIntent(packageName, LIVE_CHANNEL)
     PhoneSettingsPage.PROMOTION -> Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
-    PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-    PhoneSettingsPage.BACKGROUND_ACTIVITY -> null
+    PhoneSettingsPage.BATTERY, PhoneSettingsPage.BACKGROUND_ACTIVITY ->
+        Intent(ACTION_VIEW_ADVANCED_POWER_USAGE_DETAIL, packageUri(packageName))
     PhoneSettingsPage.POWER_SAVER -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
     PhoneSettingsPage.BACKGROUND_DATA -> Intent(
         Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, packageUri(packageName),
     )
     PhoneSettingsPage.DND -> Intent(ACTION_ZEN_MODE_SETTINGS)
-    PhoneSettingsPage.AUTOSTART -> if (rom.isXiaomi) {
-        Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
-    } else null
+    PhoneSettingsPage.AUTOSTART -> when {
+        rom == PhoneRom.ORIGIN_OS -> Intent(ACTION_VIVO_AUTOSTART).setPackage(VIVO_PERMISSION_MANAGER)
+        rom.isXiaomi ->
+            Intent().setClassName("com.miui.securitycenter", "com.miui.permcenter.autostart.AutoStartManagementActivity")
+        else -> null
+    }
     PhoneSettingsPage.RECENTS_LOCK -> if (rom.isXiaomi) {
         Intent("miui.intent.action.OPTIMIZE_MANAGE_SETTINGS").setPackage("com.miui.securitycenter")
     } else null

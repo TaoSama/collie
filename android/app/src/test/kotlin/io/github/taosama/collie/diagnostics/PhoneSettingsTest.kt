@@ -111,13 +111,18 @@ class PhoneSettingsTest {
     }
 
     @Test
-    fun missingOriginOsAutostartFallsBackToAppDetails() {
-        val context = SettingsContext { intent ->
-            if (intent.action == vivoAutostartAction) throw ActivityNotFoundException()
+    fun unavailableOriginOsAutostartFallsBackToAppDetails() {
+        for (error in listOf(ActivityNotFoundException(), SecurityException("Restricted by the system"))) {
+            val context = SettingsContext { intent ->
+                if (intent.action == vivoAutostartAction) throw error
+            }
+            assertTrue(openPhoneSettings(context, PhoneSettingsPage.AUTOSTART, PhoneRom.ORIGIN_OS))
+            assertEquals(
+                listOf(vivoAutostartAction, Settings.ACTION_APPLICATION_DETAILS_SETTINGS),
+                context.starts.map { it.action },
+            )
+            assertAppDetails(context)
         }
-        assertTrue(openPhoneSettings(context, PhoneSettingsPage.AUTOSTART, PhoneRom.ORIGIN_OS))
-        assertEquals(listOf(vivoAutostartAction, Settings.ACTION_APPLICATION_DETAILS_SETTINGS), context.starts.map { it.action })
-        assertAppDetails(context)
     }
 
     @Test
