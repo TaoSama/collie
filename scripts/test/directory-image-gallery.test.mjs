@@ -24,7 +24,13 @@ function directory(fetchDirectory) {
     };
   }
   const nodes = new Map();
-  const galleries = [], links = [], toasts = [];
+  const galleries = [], links = [], toasts = [], cachedCursors = [];
+  class TrackedMap extends Map {
+    set(key, value) {
+      if (typeof key === "string" && value?.items) cachedCursors.push(key);
+      return super.set(key, value);
+    }
+  }
   const shared = {
     $: (selector) => {
       if (!nodes.has(selector)) nodes.set(selector, node());
@@ -47,7 +53,7 @@ function directory(fetchDirectory) {
     module.next();
     Object.assign(shared, exports);
   } };
-  vm.runInNewContext(source, { AbortController, document, collieApp });
+  vm.runInNewContext(source, { AbortController, document, collieApp, Map: TrackedMap });
   return {
     open: async () => {
       shared.openFileDirectory("/shots", "node", "/shots", false);
@@ -58,7 +64,7 @@ function directory(fetchDirectory) {
       const row = list.children.map((li) => li.children[0]).find((button) => button.dataset.directoryItem === name);
       return row.click();
     },
-    close: shared.clearDirectoryView, galleries, links, toasts,
+    close: shared.clearDirectoryView, galleries, links, toasts, cachedCursors,
   };
 }
 
@@ -97,6 +103,7 @@ test("directory gallery includes subsequent pages and renews an expired listing 
   await dir.open();
   await dir.click("one.png");
   assert.deepEqual(cursors, ["", "expired", "", "current"]);
+  assert.deepEqual(dir.cachedCursors, []);
   assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png")], index: 0 }]);
 });
 
@@ -112,4 +119,21 @@ test("directory gallery ignores a page that finishes after leaving the directory
   await pending;
   assert.deepEqual(dir.galleries, []);
   assert.deepEqual(dir.toasts, []);
+});
+
+test("rapid clicks on the same image share a single in-flight directory page request", async () => {
+  const cursors = [];
+  let finish;
+  const dir = directory(async (_path, _machine, cursor) => {
+    cursors.push(cursor);
+    return cursor ? new Promise((resolve) => { finish = resolve; }) : page([file("one.png")], "next");
+  });
+  await dir.open();
+  const first = dir.click("one.png");
+  const duplicate = dir.click("one.png");
+  assert.deepEqual(cursors, ["", "next"]);
+  finish(page([file("two.png")]));
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(dir.galleries, [{ items: [slide("one.png"), slide("two.png")], index: 0 }]);
+  assert.deepEqual(dir.cachedCursors, ["next"]);
 });
