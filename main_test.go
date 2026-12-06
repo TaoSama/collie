@@ -22,17 +22,19 @@ func TestCLICommandDispatch(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		name string
-		args []string
-		code int
-		want string
+		name  string
+		args  []string
+		code  int
+		want  string
+		hubDB bool
 	}{
-		{"unknown", []string{"alias"}, 2, `unknown command "alias"`},
-		{"unknown help", []string{"alias", "--help"}, 2, `unknown command "alias"`},
-		{"unknown after hub flag", []string{"--addr", "invalid-address", "alias"}, 2, `unknown command "alias"`},
-		{"long help", []string{"--help"}, 0, "usage: collie"},
-		{"short help", []string{"-h"}, 0, "usage: collie"},
-		{"serve help", []string{"serve", "--help"}, 0, "usage: collie"},
+		{"unknown", []string{"alias"}, 2, `unknown command "alias"`, false},
+		{"unknown help", []string{"alias", "--help"}, 2, `unknown command "alias"`, false},
+		{"unknown after hub flag", []string{"--addr", "invalid-address", "alias"}, 2, `unknown command "alias"`, false},
+		{"long help", []string{"--help"}, 0, "usage: collie", false},
+		{"short help", []string{"-h"}, 0, "usage: collie", false},
+		{"serve help", []string{"serve", "--help"}, 0, "usage: collie", false},
+		{"no args reaches hub startup", nil, 1, "listen tcp: address invalid-address", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			home := t.TempDir()
@@ -59,7 +61,11 @@ func TestCLICommandDispatch(t *testing.T) {
 			if code != tc.code || !strings.Contains(string(out), tc.want) {
 				t.Errorf("collie %v exited %d, want %d and %q in output:\n%s", tc.args, code, tc.code, tc.want, out)
 			}
-			if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			if tc.hubDB {
+				if _, err := os.Stat(filepath.Join(dir, "herd.db")); err != nil {
+					t.Errorf("hub database must exist before the listen failure: %v", err)
+				}
+			} else if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("hub data directory must be absent: stat %s: %v", dir, err)
 			}
 		})
