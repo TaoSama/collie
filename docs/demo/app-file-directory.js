@@ -127,6 +127,49 @@ collieApp.register(function* (shared) {
     return target && [...views.values()].some((ancestor) => ancestor !== view && ancestor.machine === view.machine &&
       ancestor.real === target && ancestor.location !== location && directoryContains(ancestor.location, location));
   }
+  const isDirectoryImage = (item) => item.kind === "file" && shared.IMG_EXT.test(item.name);
+
+  async function readDirectoryImages(view, signal, items, cursor) {
+    const images = items.filter(isDirectoryImage);
+    while (cursor !== "") {
+      const page = view.galleryPages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
+      if (signal.aborted) break;
+      // Keep prefetched pages available to the directory's Load More button.
+      (view.galleryPages ??= new Map()).set(cursor, page);
+      images.push(...page.items.filter(isDirectoryImage));
+      cursor = page.next || "";
+    }
+    return images;
+  }
+
+  async function openDirectoryImage(view, name, row) {
+    const { signal } = request;
+    let images;
+    try {
+      if (!view.next) images = view.items.filter(isDirectoryImage);
+      else {
+        try {
+          images = await readDirectoryImages(view, signal, view.items, view.next);
+        } catch (err) {
+          if (err.code !== "expired" || signal.aborted) throw err;
+          const first = await (0, shared.fetchDirectory)(view.location, view.machine, "", signal);
+          images = await readDirectoryImages(view, signal, first.items, first.next || "");
+        }
+      }
+    } catch {
+      if (!signal.aborted && document.activeElement === row) (0, shared.toast)("无法读取目录图片，请重试", "attn", { nearFile: true });
+      return;
+    }
+    if (signal.aborted || document.activeElement !== row) return;
+    const index = images.findIndex((image) => image.name === name);
+    if (index < 0) {
+      (0, shared.toast)("这张图片已不在目录中", "attn", { nearFile: true });
+      return;
+    }
+    const items = images.map((image) => ({ path: join(view.location, image.name), machine: view.machine, name: image.name }));
+    (0, shared.openLightbox)(items, index);
+  }
+
   function appendRows(list, view, items) {
     for (const item of items) {
       const path = join(view.location, item.name), directory = item.kind === "directory";
@@ -134,6 +177,7 @@ collieApp.register(function* (shared) {
       const disabled = unavailable || item.kind === "special";
       const row = button("", "fv-directory-row", () => {
         row.focus({ preventScroll: true });
+        if (isDirectoryImage(item)) return openDirectoryImage(view, item.name, row);
         (0, shared.openReaderLink)(path, view.machine, { directory });
       });
       row.dataset.directoryItem = item.name;
@@ -172,8 +216,10 @@ collieApp.register(function* (shared) {
         more.disabled = true;
         label.textContent = "读取中…";
         try {
-          const page = await (0, shared.fetchDirectory)(view.location, view.machine, view.next, request.signal);
+          const cursor = view.next;
+          const page = view.galleryPages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, request.signal);
           if (active !== view) return;
+          view.galleryPages?.delete(cursor);
           view.items.push(...page.items);
           view.next = page.next;
           appendRows(list, view, page.items);
@@ -215,6 +261,7 @@ collieApp.register(function* (shared) {
   async function load(view) {
     request?.abort();
     const req = request = new AbortController();
+    delete view.galleryPages;
     renderStatus("loading");
     try {
       const page = await (0, shared.fetchDirectory)(view.path, view.machine, "", req.signal);

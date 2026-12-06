@@ -165,7 +165,7 @@ collieApp.register(function* (shared) {
     lbCount.hidden = !multi;
     if (multi) lbCount.textContent = `${lbIdx + 1} / ${lbItems.length}`;
 
-    const name = cleanImgName(item.path || item.url, item.alt || "图片");
+    const name = item.name ?? cleanImgName(item.path || item.url, item.alt || "图片");
     lbName.textContent = item.alt && !item.path ? item.alt : name;
     lbCurMeta = null;
     updateLbMeta();
