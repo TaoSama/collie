@@ -364,3 +364,32 @@ func TestReplyAndSpawnTopicFlags(t *testing.T) {
 		t.Fatal("topic not capped")
 	}
 }
+
+// The 目标 tab reads memory/okr.md and okr-done.md, only while on.
+func TestGoalsAPIFollowsSetting(t *testing.T) {
+	sp := topicsGoldenSuper(t)
+	call := topicsAPI(t, sp)
+	sp.ensureMemory()
+	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusNotFound {
+		t.Fatalf("goals while off: %d %s", res.Code, res.Body)
+	}
+	setTopics(sp, true)
+	var got struct{ Files []memFile }
+	res := call("GET", "/api/super/memory?area=goals", nil)
+	if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Files) != 0 {
+		t.Fatalf("no goal files yet: %d %s", res.Code, res.Body)
+	}
+	os.WriteFile(filepath.Join(sp.memDir(), "okr-done.md"), []byte("## 旧\n- [x] 完成\n"), 0o600)
+	os.WriteFile(filepath.Join(sp.memDir(), "okr.md"), []byte("## O1\n- [ ] 目标\n"), 0o600)
+	res = call("GET", "/api/super/memory?area=goals", nil)
+	if json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Files) != 2 || got.Files[0].Name != "okr.md" || got.Files[1].Name != "okr-done.md" || !strings.Contains(got.Files[0].Text, "目标") {
+		t.Fatalf("goal files: %s", res.Body)
+	}
+	if res.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("goal files must not be cached")
+	}
+	setTopics(sp, false)
+	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusNotFound {
+		t.Fatalf("goals after switching off: %d", res.Code)
+	}
+}
