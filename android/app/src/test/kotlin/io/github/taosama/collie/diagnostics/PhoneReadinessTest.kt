@@ -5,8 +5,9 @@ import android.app.NotificationManager
 import android.app.usage.UsageStatsManager
 import io.github.taosama.collie.R
 import io.github.taosama.collie.notification.NotificationPermissionStatus
-import io.github.taosama.collie.ui.standbyBucketLabel
 import io.github.taosama.collie.notification.channelVisible
+import io.github.taosama.collie.ui.diagnosticChannelHealthy
+import io.github.taosama.collie.ui.standbyBucketLabel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -91,6 +92,14 @@ class PhoneReadinessTest {
             UsageStatsManager.STANDBY_BUCKET_RESTRICTED + 1 to R.string.companion_diagnostics_unknown,
         )
         labels.forEach { (bucket, label) -> assertEquals(label, standbyBucketLabel(bucket)) }
+    }
+
+    @Test
+    fun aDisabledNotificationChannelIsHealthyOnlyWhenItIsNotNeeded() {
+        assertTrue(diagnosticChannelHealthy(DiagnosticChannel.OFF, relevant = false))
+        assertFalse(diagnosticChannelHealthy(DiagnosticChannel.OFF, relevant = true))
+        assertTrue(diagnosticChannelHealthy(DiagnosticChannel.ON, relevant = true))
+        assertFalse(diagnosticChannelHealthy(DiagnosticChannel.MISSING, relevant = false))
     }
 
     @Test

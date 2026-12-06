@@ -86,7 +86,7 @@ internal fun PhoneDiagnosticRows(
         !settings.keepAliveEnabled -> R.string.companion_settings_off
         else -> R.string.companion_diagnostics_not_running
     }
-    DiagnosticRow(R.string.companion_diagnostics_service, serviceStatus, healthy = running)
+    DiagnosticRow(R.string.companion_diagnostics_service, serviceStatus, healthy = running || !settings.keepAliveEnabled)
     details?.let {
         val posted = when (it.keepAlivePosted) {
             true -> R.string.companion_diagnostics_posted
@@ -126,13 +126,13 @@ internal fun PhoneDiagnosticRows(
         SystemDetailRows(it, network, now, open)
         NotificationDetailRows(it, report.rom, open)
     }
+    ManualRows(report.rom, open)
     DiagnosticRow(
         R.string.companion_diagnostics_exit,
         status = R.string.companion_diagnostics_attention.takeIf { report.previousExit.needsAttention },
         detail = stringResource(report.previousExit.label()),
         warning = report.previousExit.needsAttention,
     ) { open(PhoneSettingsPage.APP_DETAILS) }
-    ManualRows(report.rom, open)
 }
 
 @Composable
@@ -142,10 +142,12 @@ private fun SystemDetailRows(
     now: Instant,
     open: (PhoneSettingsPage) -> Unit,
 ) {
-    DiagnosticRow(R.string.companion_diagnostics_power_saver, toggleLabel(details.powerSave)) {
-        open(PhoneSettingsPage.POWER_SAVER)
-    }
-    DiagnosticRow(R.string.companion_diagnostics_idle, toggleLabel(details.deviceIdle))
+    DiagnosticRow(
+        R.string.companion_diagnostics_power_saver,
+        toggleLabel(details.powerSave),
+        healthy = !details.powerSave,
+    ) { open(PhoneSettingsPage.POWER_SAVER) }
+    DiagnosticRow(R.string.companion_diagnostics_idle, toggleLabel(details.deviceIdle), healthy = !details.deviceIdle)
     DiagnosticRow(
         R.string.companion_diagnostics_standby,
         standbyBucketLabel(details.standbyBucket),
@@ -157,7 +159,11 @@ private fun SystemDetailRows(
         ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED -> R.string.companion_diagnostics_data_restricted
         else -> R.string.companion_diagnostics_unknown
     }
-    DiagnosticRow(R.string.companion_diagnostics_data, data) { open(PhoneSettingsPage.BACKGROUND_DATA) }
+    DiagnosticRow(
+        R.string.companion_diagnostics_data,
+        data,
+        healthy = details.backgroundData == ConnectivityManager.RESTRICT_BACKGROUND_STATUS_DISABLED,
+    ) { open(PhoneSettingsPage.BACKGROUND_DATA) }
     val networkStatus = when (network) {
         ObservedNetwork.ABSENT -> R.string.companion_diagnostics_network_absent
         ObservedNetwork.BLOCKED -> R.string.companion_diagnostics_network_blocked
@@ -177,7 +183,11 @@ private fun SystemDetailRows(
         NotificationManager.INTERRUPTION_FILTER_ALARMS -> R.string.companion_settings_on
         else -> R.string.companion_diagnostics_unknown
     }
-    DiagnosticRow(R.string.companion_diagnostics_dnd, dnd) { open(PhoneSettingsPage.DND) }
+    DiagnosticRow(
+        R.string.companion_diagnostics_dnd,
+        dnd,
+        healthy = details.interruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL,
+    ) { open(PhoneSettingsPage.DND) }
 }
 
 @Composable
@@ -262,7 +272,7 @@ private fun ChannelRow(title: Int, channel: DiagnosticChannel, relevant: Boolean
         title,
         status,
         warning = relevant && channel == DiagnosticChannel.OFF,
-        healthy = channel == DiagnosticChannel.ON,
+        healthy = diagnosticChannelHealthy(channel, relevant),
         open = open,
     )
 }
@@ -300,6 +310,9 @@ internal fun standbyBucketLabel(bucket: Int): Int = when {
     bucket <= UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> R.string.companion_diagnostics_bucket_restricted
     else -> R.string.companion_diagnostics_unknown
 }
+
+internal fun diagnosticChannelHealthy(channel: DiagnosticChannel, relevant: Boolean): Boolean =
+    channel == DiagnosticChannel.ON || (channel == DiagnosticChannel.OFF && !relevant)
 
 private fun toggleLabel(enabled: Boolean) = if (enabled) R.string.companion_settings_on else R.string.companion_settings_off
 
