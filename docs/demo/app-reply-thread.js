@@ -140,7 +140,8 @@ collieApp.register(function* (shared) {
   // Esc closes what is on top: a file beside it, a list or a dialog goes first.
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape" || !shared.runOpen || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
-    if (shared.pendingOpen || !(0, shared.$)("#task-panel").hidden || shared.hdrStatus.openId || document.querySelector("dialog[open]")) return;
+    const taskPopoverOpen = !shared.taskPanel.hidden && !shared.taskDock.pinned;
+    if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || document.querySelector("dialog[open]")) return;
     dismissRun();
   });
   let runDragW = 0;

@@ -149,6 +149,29 @@ test("Back skips a finished one-shot dialog on the way from another route", () =
 const app = readAppSource();
 const section = (start, end) => app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start)));
 
+test("Escape closes the reply drawer beside a pinned or collapsed task panel", () => {
+  let keydown, dismissed = 0;
+  const env = vm.createContext({
+    $: () => ({ classList: { contains: () => false } }),
+    document: {
+      addEventListener: (_, listener) => { keydown = listener; },
+      querySelector: () => null,
+    },
+    runOpen: {}, composing: () => false, hdrStatus: {}, pendingOpen: false,
+    taskPanel: { hidden: false }, taskDock: { pinned: false },
+    dismissRun: () => { dismissed++; },
+  });
+  vm.runInContext(section("  // Esc closes what is on top:", "  let runDragW"), env);
+  keydown({ key: "Escape" });
+  assert.equal(dismissed, 0);
+  env.taskDock.pinned = true;
+  for (const inert of [false, true]) {
+    env.taskPanel.inert = inert;
+    keydown({ key: "Escape" });
+  }
+  assert.equal(dismissed, 2);
+});
+
 function tasksFixture() {
   const entries = [{ collieIdx: 0 }], timers = [];
   let detail;
