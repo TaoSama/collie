@@ -41,7 +41,8 @@ collieApp.register(function* (shared) {
   const TASK_STATE = { wait: ["等你", "blocked"], work: ["在做", "working"], ship: ["待上线", "online"], idle: ["空闲", "idle"] };
   const TASK_ORDER = ["wait", "work", "ship", "idle", ""];
   function taskPanelHTML() {
-    const detail = shared.leaderDetailHTML();
+    const controls = shared.taskDock.controlsHTML();
+    const detail = shared.leaderDetailHTML(controls);
     if (detail) return detail;
     const pend = new Set((0, shared.activePending)().map((p) => p.task));
     const tasks = (taskFiles || []).filter(shared.isOpenTask).map((f) => {
@@ -56,17 +57,19 @@ collieApp.register(function* (shared) {
       const sum = t.next ? ["下一步", t.next] : t.goal ? ["目标", t.goal] : null;
       const meta = t.title !== t.slug ? `<span class="tp-slug mono">${(0, shared.esc)(t.slug)}</span>` : "";
       return `<div class="tp-item" data-task="${(0, shared.esc)(f.name)}">
-        <div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${(0, shared.esc)(f.name)}">${(0, shared.esc)(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
+        <div class="tp-overview"><div class="tp-top"><button type="button" class="tp-name" title="在记忆里打开 ${(0, shared.esc)(f.name)}">${(0, shared.esc)(t.title)}</button>${st ? `<span class="tp-st ${state}"><span class="dot ${st[1]}"></span>${st[0]}</span>` : ""}</div>
         ${projectNames.length ? `<div class="tp-project-name">${projectNames.map(shared.esc).join(" / ")}</div>` : ""}
         ${sum ? `<div class="tp-sum"><span class="tp-k">${sum[0]}</span>${(0, shared.esc)(sum[1])}</div>` : ""}
-        ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}
-        ${taskFollowupHTML(followup)}</div>`;
+        ${meta || ws.length ? `<div class="tp-foot">${meta}${ws.map(taskChipHTML).join("")}</div>` : ""}</div>
+        <div class="tp-follow">${taskFollowupHTML(followup)}</div></div>`;
     };
     const tally = TASK_ORDER.filter((k) => TASK_STATE[k] && k !== "idle").map((k) => [k, tasks.filter((x) => x.state === k).length]).filter(([, n]) => n);
     const done = taskCompletions.snapshot(), isDone = taskTab === "done";
     const header = `<div class="tp-header">
-      <div class="tp-h">任务${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}</div>
+      <div class="tp-h"><span class="tp-title">任务</span>${tally.length ? `<span class="tp-tally">${tally.map(([k, n]) => `<span class="${k}">${n} ${TASK_STATE[k][0]}</span>`).join("")}</span>` : ""}${controls}</div>
+      <p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden>窗口较窄，收起左侧列表或拉宽窗口后可钉住。</p>
       ${window.collieTasks.tabsHTML(taskTab, taskFiles ? tasks.length : null, done?.tasks?.length)}
+      ${isDone ? "" : '<div class="tp-columns"><span>任务与进度</span><span>跟进与交付</span></div>'}
     </div>`;
     const activeHTML = () => {
       if (!taskFiles) return `<div class="tp-empty" role="status">${taskErr ? "读取失败：" + (0, shared.esc)(taskErr) : "加载中…"}</div>`;
@@ -107,7 +110,8 @@ collieApp.register(function* (shared) {
   // 自动化 › 记忆, scrolled to a task file and unfolded (or at the top).
   let memReveal = "";
   function taskPanelSnapshot() {
-    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer };
+    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer,
+      ...(shared.taskDock.pinned ? { pinned: true } : {}) };
   }
   function openTaskFile(path, fromPanel = false) {
     const panelState = fromPanel ? taskPanelSnapshot() : null;
@@ -142,9 +146,10 @@ collieApp.register(function* (shared) {
     const html = taskPanelHTML();
     if (taskPanel._html !== html) {
       const focused = document.activeElement;
-      const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup;
+      const tab = focused?.dataset.taskTab, group = focused?.dataset.taskGroup, control = focused?.dataset.taskControl;
       taskPanel.innerHTML = taskPanel._html = html;
-      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : "";
+      shared.taskDock.syncControls();
+      const selector = tab ? `#tp-tab-${tab}` : group ? `[data-task-group="${CSS.escape(group)}"]` : control ? `[data-task-control="${control}"]` : "";
       if (selector) taskPanel.querySelector(selector)?.focus({ preventScroll: true });
     }
     // A restored panel may show a loading state until its tab's data arrives.
@@ -294,8 +299,7 @@ collieApp.register(function* (shared) {
       foldedTaskGroups.clear();
       for (const key of snapshot?.folded ?? []) foldedTaskGroups.add(key);
     }
-    taskBtn.setAttribute("aria-expanded", String(open));
-    taskBtn.classList.toggle("on", open);
+    shared.taskDock.syncPanel(snapshot);
     if (open) {
       if (taskErr) taskAt = 0;
       renderTaskPanel();
@@ -310,7 +314,10 @@ collieApp.register(function* (shared) {
   function dismissTaskPanel(after) {
     if (taskPanelLayer && history.state?.taskPanel?.layer === taskPanelLayer) {
       if (after) addEventListener("popstate", after, { once: true });
-      history.go(taskPanelLayer - shared.navCur - 1);
+      const delta = taskPanelLayer - shared.navCur - 1;
+      // The panel may have been opened on mobile before the window became wide.
+      if (shared.taskDock.pinned) toggleTaskPanel(false);
+      history.go(delta);
     } else {
       toggleTaskPanel(false);
       after?.();
@@ -318,6 +325,7 @@ collieApp.register(function* (shared) {
   }
   function openTaskLeader(id) {
     if (taskPanel.hidden) openTaskPanel();
+    else if (shared.taskDock.pinned) shared.taskDock.syncPanel();
     if (taskPanelLayer) {
       const snapshot = taskPanelSnapshot();
       history.replaceState({ ...history.state, taskPanel: snapshot }, "");
@@ -326,7 +334,11 @@ collieApp.register(function* (shared) {
     (0, shared.setLeaderDetail)(id);
     renderTaskPanel();
   }
-  taskBtn.addEventListener("click", () => taskPanel.hidden ? openTaskPanel() : dismissTaskPanel());
+  taskBtn.addEventListener("click", () => {
+    if (shared.taskDock.pinned) shared.taskDock.focusPinned();
+    else if (taskPanel.hidden) openTaskPanel();
+    else dismissTaskPanel();
+  });
   function selectTaskTab(tab) {
     taskTab = tab;
     taskScrollRestore = 0;
@@ -340,6 +352,12 @@ collieApp.register(function* (shared) {
     selectTaskTab(e.key === "Home" ? "active" : e.key === "End" ? "done" : taskTab === "active" ? "done" : "active");
   });
   taskPanel.addEventListener("click", (e) => {
+    const control = e.target.closest("[data-task-control]");
+    if (control) {
+      e.stopPropagation();
+      shared.taskDock.activate(control.dataset.taskControl);
+      return;
+    }
     const tab = e.target.closest("[data-task-tab]");
     const group = e.target.closest("[data-task-group]");
     if (tab || group) {
@@ -370,6 +388,7 @@ collieApp.register(function* (shared) {
   function closeTaskOnOutsideClick(e) {
     if (taskPanel.hidden || e.target.closest("#task-delivery")) return;
     const link = e.target.closest("#task-panel a[href]");
+    if (shared.taskDock.pinned && !link) return;
     if (e.target.closest(".task-wrap") && !link) return;
     if (!taskPanelLayer) { toggleTaskPanel(false); return; }
     // A link leaves this task step available to Back.
@@ -382,7 +401,7 @@ collieApp.register(function* (shared) {
   }
   document.addEventListener("click", closeTaskOnOutsideClick);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) dismissTaskPanel();
+    if (e.key === "Escape" && !taskPanel.hidden && !shared.taskDock.pinned && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) dismissTaskPanel();
   });
 
 });

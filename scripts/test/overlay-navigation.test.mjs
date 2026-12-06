@@ -153,7 +153,7 @@ function tasksFixture() {
   const entries = [{ collieIdx: 0 }], timers = [];
   let detail;
   const env = {
-    taskPanel: { hidden: true, scrollTop: 0 }, view: "collie", narrow: () => true,
+    taskPanel: { hidden: true, scrollTop: 0 }, taskDock: { syncPanel() {} }, view: "collie", narrow: () => true,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },

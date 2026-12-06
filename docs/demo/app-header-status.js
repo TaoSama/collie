@@ -47,7 +47,7 @@ collieApp.register(function* (shared) {
   }
   function openHeaderStatus(id, { pin = false, fromHistory = false } = {}) {
     clearHeaderStatusTimers();
-    if (!shared.taskPanel.hidden) (0, shared.toggleTaskPanel)(false);
+    if (!shared.taskPanel.hidden && !shared.taskDock.pinned) (0, shared.toggleTaskPanel)(false);
     const mobile = (0, shared.narrow)();
     if (mobile && !fromHistory) {
       if (hdrStatus.openId && history.state?.hs) history.replaceState({ ...history.state, hs: id }, "");
@@ -234,7 +234,7 @@ collieApp.register(function* (shared) {
     hdrStatus.openTimer = setTimeout(() => {
       hdrStatus.openTimer = 0;
       if (!canHoverHeaderStatus() || hdrStatus.pinnedId) return;
-      if (!shared.taskPanel.hidden) (0, shared.toggleTaskPanel)(false);
+      if (!shared.taskPanel.hidden && !shared.taskDock.pinned) (0, shared.toggleTaskPanel)(false);
       hdrStatus.openId = id;
       renderHeaderStatus();
     }, HDR_HOVER_OPEN_MS);
@@ -263,7 +263,7 @@ collieApp.register(function* (shared) {
     try { focusVisible = tog.matches(":focus-visible"); } catch {}
     if (!focusVisible) return;
     clearHeaderStatusTimers();
-    if (!shared.taskPanel.hidden) (0, shared.toggleTaskPanel)(false);
+    if (!shared.taskPanel.hidden && !shared.taskDock.pinned) (0, shared.toggleTaskPanel)(false);
     hdrStatus.openId = tog.dataset.hsToggle;
     renderHeaderStatus();
   });
