@@ -176,7 +176,7 @@ function tasksFixture() {
   const entries = [{ collieIdx: 0 }], timers = [];
   let detail;
   const env = {
-    taskPanel: { hidden: true, scrollTop: 0 }, taskDock: { syncPanel() {} }, view: "collie", narrow: () => true,
+    taskPanel: { hidden: true, scrollTop: 0 }, taskDock: { canRestore: () => false, syncPanel() {} }, view: "collie", narrow: () => true,
     taskBtn: { setAttribute() {}, classList: { toggle() {} } },
     taskPanelLayer: 0, taskScrollRestore: 0, taskTab: "active", taskErr: null, foldedTaskGroups: new Set(),
     navCur: 0, renderTaskPanel() {}, setLeaderDetail(id) { const changed = detail !== id; detail = id; return changed; },
@@ -195,6 +195,19 @@ function tasksFixture() {
   const click = (...selectors) => env.closeTaskOnOutsideClick({ target: { closest: (selector) => selectors.includes(selector) } });
   return { env, get detail() { return detail; }, click, nextTick() { for (const fn of timers.splice(0)) fn(); } };
 }
+
+test("returning to Collie without a history layer restores a saved task dock", () => {
+  const { env } = tasksFixture();
+  env.taskDock.canRestore = () => env.view === "collie";
+  env.syncTaskPanel();
+  assert.equal(env.taskPanel.hidden, false);
+  env.view = "prefs";
+  env.syncTaskPanel();
+  assert.equal(env.taskPanel.hidden, true);
+  env.view = "collie";
+  env.syncTaskPanel();
+  assert.equal(env.taskPanel.hidden, false);
+});
 
 test("the mobile task list and Leader detail own separate steps", () => {
   const tasks = tasksFixture(), { env } = tasks;

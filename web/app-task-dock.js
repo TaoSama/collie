@@ -3,21 +3,24 @@ collieApp.register(function* (shared) {
   yield { get taskDock() { return taskDock; } };
 
   const DEFAULT_WIDTH = 314, MIN_WIDTH = 280, MAX_WIDTH = 480, TWO_COLUMNS = 400;
-  const INSET = 12, MIN_CHAT = 560, KEY_STEP = 16, WIDTH_KEY = "taskDockWidth";
+  const INSET = 12, MIN_CHAT = 560, KEY_STEP = 16, WIDTH_KEY = "taskDockWidth", PIN_KEY = "taskDockPinned";
   const { $, ico, store, narrow, narrowMQ } = shared;
   const app = $("#app"), view = $("#v-collie"), chat = $("#v-collie > .chatbg");
   const panel = $("#task-panel"), opener = $("#task-btn");
   const handle = $("#task-dock-handle"), restore = $("#task-dock-restore");
   const savedWidth = store.get(WIDTH_KEY, DEFAULT_WIDTH);
   let preferredWidth = Number.isInteger(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH ? savedWidth : DEFAULT_WIDTH;
+  let preferredPinned = store.get(PIN_KEY, false) === true;
   let pinned = false, collapsed = false, drag = null;
   let available = 0, width = DEFAULT_WIDTH;
   const pinHintHTML = '<p class="tp-pin-hint" id="tp-pin-hint" role="status" hidden></p>';
   restore.innerHTML = ico("pin") + "任务";
 
-  function controlsHTML() {
+  const pinHTML = `<button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>钉住</span></button>`;
+
+  function controlsHTML(includePin = false) {
     return `<div class="tp-controls">
-      <button type="button" class="btn small tp-pin" data-task-control="pin">${ico("pin")}<span>钉住</span></button>
+      ${includePin ? pinHTML : ""}
       <button type="button" class="icon-btn tp-collapse" data-task-control="collapse" aria-label="收起到右侧" title="收起到右侧"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button>
       <button type="button" class="icon-btn" data-task-control="close" aria-label="关闭任务" title="关闭任务">${ico("x")}</button>
     </div>`;
@@ -33,7 +36,8 @@ collieApp.register(function* (shared) {
     button.setAttribute("aria-pressed", String(pinned));
     button.setAttribute("aria-disabled", String(!pinned && !canPin));
     button.title = pinned ? "取消钉住" : canPin ? "将任务钉到聊天右侧" : narrowHint;
-    const label = $("span", button), pinLabel = pinned ? "取消钉住" : "钉住";
+    const label = $("span", button), pinLabel = pinned ? "取消" : "钉住";
+    button.setAttribute("aria-label", pinned ? "取消钉住" : "钉住");
     if (label.textContent !== pinLabel) label.textContent = pinLabel;
     if (hint.textContent !== narrowHint + "。") hint.textContent = narrowHint + "。";
     if (pinned || canPin || narrow()) {
@@ -42,14 +46,20 @@ collieApp.register(function* (shared) {
     }
   }
 
+  function availableWidth(frame = view.getBoundingClientRect()) {
+    return narrow() ? 0 : Math.min(MAX_WIDTH, Math.floor(frame.width) - MIN_CHAT - INSET * 2);
+  }
+
+  function canRestore() {
+    return preferredPinned && shared.view === "collie" && shared.taskAuthenticated && availableWidth() >= MIN_WIDTH;
+  }
+
   function updateLayout() {
     const open = !panel.hidden;
     const frame = view.getBoundingClientRect();
-    available = narrow() ? 0 : Math.min(MAX_WIDTH, Math.floor(frame.width) - MIN_CHAT - INSET * 2);
-    if (!open || available < MIN_WIDTH) {
-      pinned = false;
-      collapsed = false;
-    }
+    available = availableWidth(frame);
+    pinned = preferredPinned && open && available >= MIN_WIDTH;
+    if (!pinned) collapsed = false;
     if (!pinned && drag && handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
     width = Math.min(preferredWidth, Math.max(MIN_WIDTH, available));
     if (pinned) {
@@ -77,13 +87,13 @@ collieApp.register(function* (shared) {
     syncControls();
   }
 
-  function syncPanel(snapshot) {
-    if (snapshot?.pinned && !panel.hidden) pinned = true;
+  function syncPanel() {
     collapsed = false;
     updateLayout();
   }
 
   function close() {
+    if (preferredPinned) store.set(PIN_KEY, preferredPinned = false);
     // Hide the panel through the normal dismissal path before clearing its dock layout.
     shared.dismissTaskPanel();
     opener.focus({ preventScroll: true });
@@ -105,7 +115,7 @@ collieApp.register(function* (shared) {
           $("[data-task-control=pin]", panel).setAttribute("aria-describedby", hint.id);
           return;
         }
-        pinned = true;
+        store.set(PIN_KEY, preferredPinned = true);
         updateLayout();
         return;
       case "collapse":
@@ -151,9 +161,18 @@ collieApp.register(function* (shared) {
   });
   restore.addEventListener("click", focusPinned);
 
-  const observer = new ResizeObserver(() => { if (!panel.hidden) updateLayout(); });
-  for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search")]) observer.observe(el);
-  narrowMQ.addEventListener("change", () => { if (!panel.hidden) updateLayout(); });
+  function restoreSavedPin() {
+    if (panel.hidden && canRestore()) shared.toggleTaskPanel(true);
+  }
 
-  const taskDock = { get pinned() { return pinned; }, controlsHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
+  function syncSize() {
+    if (panel.hidden) restoreSavedPin();
+    else updateLayout();
+  }
+
+  const observer = new ResizeObserver(syncSize);
+  for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search")]) observer.observe(el);
+  narrowMQ.addEventListener("change", syncSize);
+
+  const taskDock = { get pinned() { return pinned; }, canRestore, restoreSavedPin, controlsHTML, pinHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
 });

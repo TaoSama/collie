@@ -29,6 +29,7 @@
   --danger: #b42318;
   --on-danger: #ffffff;
   --pin: #475569;
+  --pin-accent: #0169cc;
   --ok: #13773a;
   --info: #1d4ed8;
   --on-info: #ffffff;
@@ -198,6 +199,7 @@
   --danger: #f26d6d;
   --on-danger: #0b0b0c;
   --pin: #94a3b8;
+  --pin-accent: #83c3ff;
   --ok: #4ade80;
   --info: #6ea8fe;
   --on-info: #0b0b0c;
