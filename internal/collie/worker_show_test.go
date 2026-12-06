@@ -131,22 +131,28 @@ func TestShowCodexWorkerActivityWithoutSessionHook(t *testing.T) {
 	}
 }
 
-func TestTickPersistsCodexWorkerSessionWithoutHook(t *testing.T) {
+func TestTickPersistsOnlyRuntimeCodexWorkerSession(t *testing.T) {
 	_, sp, pane := simAgent(t)
-	const paneID, name, session = "wA:p1", "worker-1", "fresh-session"
+	const paneID, name, session = "wA:p1", "worker-1", "actual-session"
 	home, cwd := t.TempDir(), t.TempDir()
 	t.Setenv("CODEX_HOME", home)
 	const prefix = "[collie] 1 new event #t7 · chat:main · sy"
 	pane.kind, pane.title, pane.cwd, pane.status = "codex", prefix+"...", cwd, "working"
-	writeCodexTitleFixture(t, home, cwd, session, prefix+"stem · from co…")
+	writeCodexTitleFixture(t, home, cwd, "title-candidate", prefix+"stem · from co…")
 	sp.st.Workers[name] = &Worker{Name: name, Kind: "codex", Status: "working",
 		Thread: mainThread, PaneID: paneID, Cwd: cwd}
+	sp.tick(t.Context())
+	if w := sp.st.Workers[name]; w.Session != "" || w.FirstSession != "" {
+		t.Fatalf("title candidate became a worker binding: %+v", w)
+	}
+
+	pane.log = filepath.Join(home, session+".jsonl")
 	sp.tick(t.Context())
 	sp.flush()
 
 	saved, err := loadState(sp.db)
 	must(t, err)
 	if w := saved.Workers[name]; w == nil || w.Session != session || w.FirstSession != session {
-		t.Fatalf("worker session was not persisted: %+v", w)
+		t.Fatalf("runtime session was not persisted: %+v", w)
 	}
 }

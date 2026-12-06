@@ -462,3 +462,20 @@ func TestUnpublishedLaunchCleanupKeepsDifferentUnnamedAgent(t *testing.T) {
 		t.Fatalf("retry closed a different unnamed agent or forgot the original address: %+v", w)
 	}
 }
+
+func TestWorkerStopUsesCorrectedCodexSession(t *testing.T) {
+	_, sp, pane := simAgent(t)
+	pane.kind = "codex"
+	w := Worker{Name: pane.name, Kind: "codex", PaneID: "wA:p1", WorkspaceID: pane.ws,
+		FirstSession: "old-title-candidate", Session: "confirmed-session"}
+	pane.log = "confirmed-session.jsonl"
+	if _, _, err := sp.s.workerStopView(t.Context(), w, w.PaneID); err != nil {
+		t.Fatalf("corrected session rejected: %v", err)
+	}
+	for _, id := range []string{"old-title-candidate", "third-party"} {
+		pane.log = id + ".jsonl"
+		if _, _, err := sp.s.workerStopView(t.Context(), w, w.PaneID); err == nil {
+			t.Fatalf("unrelated session %q passed stop validation", id)
+		}
+	}
+}
