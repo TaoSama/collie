@@ -1,10 +1,13 @@
 package io.github.taosama.collie.sync
 
+import io.github.taosama.collie.data.HubHttpException
+import java.io.IOException
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal object SyncPolicy {
@@ -18,6 +21,27 @@ internal object SyncPolicy {
             .coerceIn(1_000, 60_000)
 
     fun settleStatus(status: Int): Boolean = status == 404 || status == 409
+
+    const val UNAUTHORIZED_RECHECK_DELAY_MILLIS = 3_000L
+
+    /**
+     * Re-checks a 401 after a short pause so a single transient auth glitch or misrouted proxy
+     * response does not wipe local pairing credentials; only a second 401 confirms revocation.
+     */
+    suspend fun confirmSessionRevoked(
+        delayMillis: Long = UNAUTHORIZED_RECHECK_DELAY_MILLIS,
+        verifySession: suspend () -> Unit,
+    ): Boolean {
+        delay(delayMillis)
+        return try {
+            verifySession()
+            false
+        } catch (error: HubHttpException) {
+            error.status == 401
+        } catch (_: IOException) {
+            false
+        }
+    }
 }
 
 internal class FeedVersions {

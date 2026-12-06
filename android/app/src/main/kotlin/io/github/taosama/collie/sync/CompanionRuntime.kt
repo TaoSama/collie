@@ -300,8 +300,11 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
 
     internal suspend fun handleConnectionError(session: PairedSession, error: IOException): Boolean {
         if (error is HubHttpException && error.status == 401) {
-            invalidate(session, context.getString(R.string.runtime_pair_expired))
-            return true
+            if (paired.value !== session) return true
+            if (SyncPolicy.confirmSessionRevoked { api.verifySession(session.credentials) }) {
+                invalidate(session, context.getString(R.string.runtime_pair_expired))
+                return true
+            }
         }
         markOffline(session)
         return false
@@ -362,8 +365,11 @@ class CompanionRuntime(private val context: Context) : KeepAliveRuntimeBinding {
             }
             return if (paired.value === session) result else DecisionResult.SESSION_CHANGED
         } catch (error: HubHttpException) {
-            handleConnectionError(session, error)
-            return DecisionResult.SESSION_CHANGED
+            return if (handleConnectionError(session, error)) {
+                DecisionResult.SESSION_CHANGED
+            } else {
+                DecisionResult.UNVERIFIED
+            }
         } finally {
             withContext(NonCancellable) {
                 lock.withLock {
