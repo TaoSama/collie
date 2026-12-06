@@ -247,6 +247,17 @@ collieApp.register(function* (shared) {
     detail: () => inboxOpen() ? inboxDetail : null,
     convs: () => shared.autoData.inbox?.convs || [],
     draw: () => { if (inboxOpen()) (0, shared.drawAuto)(shared.autoData.inbox); },
+    menuSnapshot: () => history.state?.inboxMenu,
+    menuStep: (inboxMenu, replace) => {
+      if (replace && history.state?.inboxMenu) history.replaceState({ ...history.state, inboxMenu }, "");
+      else (0, shared.layerStep)({ inboxMenu });
+    },
+    menuBack: () => {
+      if (!history.state?.inboxMenu) return;
+      const done = new Promise((resolve) => addEventListener("popstate", resolve, { once: true }));
+      history.back();
+      return done;
+    },
     action: (body) => (0, shared.api)("/api/inbox/lark-action", { body }),
     narrow:shared.narrow,
     reload: async () => {

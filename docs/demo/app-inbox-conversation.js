@@ -83,6 +83,7 @@ collieApp.register(function* (shared) {
       }
       if ((0, shared.narrow)() && history.state?.inboxTopic && !activeInboxLink?.topic) shared.inboxLark.syncTopic(history.state.inboxTopic);
       (0, shared.drawAuto)(autoData.inbox, null, true);
+      if (history.state?.inboxMenu) shared.inboxLark.syncMenu(history.state.inboxMenu);
     });
   }
   function refreshInboxAfterBlur(e) {

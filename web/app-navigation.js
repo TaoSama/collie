@@ -226,14 +226,18 @@ collieApp.register(function* (shared) {
   function layerStep(add) {
     const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
-    if (!app.contains("has-run")) delete st.run;
-    delete st.taskPanel; // The task jump belongs to its original chat entry.
+    if (!app.contains("has-run")) { delete st.run; delete st.runStart; }
+    if (!st.taskPanel?.layer) delete st.taskPanel; // A task jump belongs to its original chat entry.
+    delete st.closedPane;
+    delete st.inboxMenu;
+    if (st.overlays) st.overlays = (0, shared.overlayHistory)();
     if (!shared.hdrStatus.openId) delete st.hs;
     if (!((0, shared.inboxOpen)() && shared.inboxCur)) delete st.inboxConv;
     if (!st.inboxConv || !shared.inboxLark.opts().topicRoot) delete st.inboxTopic;
     if (!deliveryLayer) delete st.delivery;
     const prev = navHash;
     discardForwardFiles();
+    for (const k of navTrail.keys()) if (k > navCur) navTrail.delete(k);
     history.pushState({ ...st, ...add, collieIdx: ++navCur, colliePrev: prev }, "", location.hash);
     navTrail.set(navCur, navHash);
     (0, shared.syncFileSwipeState)();
@@ -327,6 +331,8 @@ collieApp.register(function* (shared) {
     let h = location.hash;
     navHash = normHash(h);
     navTrail.set(navCur, navHash);
+    (0, shared.closeRouteOverlays)(history.state?.overlays);
+    if (!history.state?.inboxMenu) shared.inboxLark.syncMenu?.();
     const sharing = collieShare.request(h);
     void shared.sharePicker.sync(h);
     if (sharing) {
@@ -372,8 +378,13 @@ collieApp.register(function* (shared) {
     if (next === shared.view && id === (next === "ext" ? shared.extCur : shared.current)) {
       (0, shared.syncFile)();
       if (next === "collie") (0, shared.syncRun)();
+      if ((0, shared.skipClosedPane)(prevIdx)) return;
+      if (next === "collie" && (history.state?.taskPanel?.layer || shared.taskPanelLayer)) (0, shared.syncTaskPanel)(history.state?.taskPanel);
+      if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
       (0, shared.syncHeaderStatus)();
       if ((0, shared.inboxOpen)()) (0, shared.syncInboxConv)();
+      shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
+      (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
       return;
     }
     (0, shared.hideSessionCwdTips)();
@@ -455,6 +466,7 @@ collieApp.register(function* (shared) {
     }
     if (next === "auto") (0, shared.openAuto)(shared.memReveal ? null : saved, true);
     if (next === "devices") (0, shared.openDevices)(saved);
+    if (next === "devices") (0, shared.syncMachineDetail)(history.state?.machine);
     if (next === "prefs") (0, shared.renderPrefs)(saved);
     if (next === "wb") {
       shared.workbench.open(id);
@@ -475,6 +487,8 @@ collieApp.register(function* (shared) {
     (0, shared.syncFile)();
     if (shared.hdrStatus.openId || shared.hdrStatus.pinnedId) (0, shared.closeHeaderStatus)({ fromHistory: true });
     if (next === "collie" || prevView === "collie") (0, shared.syncTaskPanel)(next === "collie" ? history.state?.taskPanel : null);
+    shared.inboxLark.syncMenu?.(history.state?.inboxMenu);
+    (0, shared.restoreRouteOverlays)(history.state?.overlays, prevIdx);
     (0, shared.fitHeaderStatus)();
     (0, shared.maybeRefreshHeaderStatus)();
   }

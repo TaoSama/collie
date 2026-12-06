@@ -23,7 +23,7 @@ function fixture(ids = ["one", "two"]) {
   const unreadButton = makeButton(), bottomButton = makeButton(), mentionButton = makeButton();
   let hasMention = false, holdScroll = false, finishScroll;
   const context = {
-    window: {}, AbortSignal,
+    window: {}, AbortSignal, history: {},
     onMerge: (...args) => merges.push(args),
     CSS: { escape: (id) => id },
     autoData: { inbox: { convs } },

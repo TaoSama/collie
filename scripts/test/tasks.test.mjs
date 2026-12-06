@@ -13,7 +13,7 @@ for (const file of ["icons.js", "tasks.js", "task-delivery.js"]) {
 }
 const parse = (name, text) => ({ ...ctx.window.collieTasks.parse(name, text) });
 const app = readAppSource();
-const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", resetLeaderDetail() {} };
+const emptyLeader = { leaderDetailHTML: () => "", leaderListHTML: () => "", setLeaderDetail: () => false };
 const css = appStyles.map((path) => readFileSync(new URL("../../web" + path, import.meta.url), "utf8")).join("");
 
 function appSection(start, end) {
@@ -30,7 +30,7 @@ test("task memory jumps keep the tab, project folds and scroll on the originatin
   const renders = [];
   const panel = vm.createContext({
     ...emptyLeader,
-    taskTab: "done", taskScrollRestore: 0, foldedTaskGroups: new Set([closedGroup]),
+    taskTab: "done", taskScrollRestore: 0, taskPanelLayer: 0, foldedTaskGroups: new Set([closedGroup]),
     taskCompletions: { snapshot: () => null }, taskAuthenticated: false,
     taskAt: Date.now(), TASK_REFRESH_MS: 10000, document: {},
     taskPanel: { hidden: false, scrollTop: 96 },

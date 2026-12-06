@@ -21,9 +21,10 @@ function eventTarget(props = {}) {
   };
 }
 
-function fixture({ topicMode = false, forwardError, recallError, message = topic, topicRows = [topic] } = {}) {
-  let now = 1000, timer, focusCount = 0;
-  const calls = [], toasts = [];
+function fixture({ topicMode = false, menuHistory = false, forwardError, recallError, message = topic, topicRows = [topic] } = {}) {
+  let now = 1000, timer, focusCount = 0, step = 0;
+  const calls = [], toasts = [], copies = [];
+  const entries = [null], draws = [];
   const select = { value: "larkx:destination" };
   const dialog = eventTarget({
     open: false,
@@ -36,10 +37,16 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
     contains: () => true,
   });
   const document = eventTarget({ body: { append() {} }, createElement: () => dialog });
-  const root = eventTarget({ querySelector: () => ({ focus: () => focusCount++ }) });
+  const root = eventTarget({
+    querySelector(sel) {
+      if (sel === `[data-msg-id="${message.id}"]`) return { querySelector: () => msg };
+      if (sel.includes("[data-conv-input]")) return { focus: () => focusCount++ };
+      return null;
+    },
+  });
   const window = { collieIcons: { svg: () => "" }, innerWidth: 400, innerHeight: 800, getSelection: () => null, addEventListener() {} };
   const ctx = {
-    window, document, TypeError, performance: { now: () => now },
+    window, document, TypeError, CSS: { escape: (value) => value }, performance: { now: () => now },
     setTimeout: (fn) => { timer = fn; return 1; },
     clearTimeout: () => { timer = null; },
     collieInboxMessage: {
@@ -62,7 +69,16 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
       if (body.action === "recall" && recallError) throw recallError;
       return { msgs: topicRows };
     },
-    draw() {}, busy() {}, replyMode() {}, topicChanged() {},
+    menuSnapshot: () => entries[step],
+    menuStep(snapshot, replace) {
+      if (!menuHistory) return;
+      if (replace) entries[step] = snapshot;
+      else entries.splice(++step, entries.length, snapshot);
+    },
+    menuBack: () => menuHistory && step ? Promise.resolve().then(() => binding.syncMenu(entries[--step])) : undefined,
+    draw() { draws.push({ menu: dialog.open, topic: binding.opts().topicRoot?.id }); },
+    busy() {}, replyMode() {}, topicChanged() {},
+    copy(text) { copies.push({ text, open: dialog.open, step }); return true; },
     topicBack: () => false,
     reload: async () => {},
     toast: (...args) => toasts.push(args),
@@ -85,7 +101,9 @@ function fixture({ topicMode = false, forwardError, recallError, message = topic
   });
   const click = (b) => dialog.dispatch("click", { target: { closest: () => b } });
   return {
-    root, document, dialog, msg, button, click, binding, calls, toasts, lark, detail,
+    root, document, dialog, msg, button, click, binding, calls, toasts, copies, lark, detail, draws,
+    navigate: (stepDelta) => binding.syncMenu(entries[step += stepDelta]),
+    menuStep: () => step,
     focusCount: () => focusCount,
     fireTimer: () => { timer?.(); timer = null; },
     advance: (ms) => { now += ms; },
@@ -215,6 +233,47 @@ test("topic-card reply opens and focuses comments without leaving a quote on the
   assert.deepEqual({ ...f.binding.sendOpts() }, { reply_to: topic.id, reply_mode: "comment" });
   f.binding.click(f.button({ larkBack: "" }));
   assert.deepEqual({ ...f.binding.sendOpts() }, { reply_mode: "publish" });
+});
+
+test("the message menu occupies one step and forward restores its current mode", async () => {
+  const f = fixture({ topicMode: true, menuHistory: true });
+  f.binding.syncTopic(topic.thread_id);
+  await nextTick();
+  f.root.dispatch("contextmenu", { target: f.msg });
+  assert.equal(f.menuStep(), 1);
+  f.click(f.button({}, ["data-lark-more"]));
+  assert.equal(f.menuStep(), 1);
+  f.navigate(-1);
+  assert.equal(f.dialog.open, false);
+  assert.equal(f.binding.opts().topicRoot.id, topic.id);
+  f.navigate(1);
+  assert.equal(f.dialog.open, true);
+  assert.match(f.dialog.innerHTML, /全部表情/);
+  f.click(f.button({}, ["data-lark-menu-close"]));
+  await nextTick();
+  assert.equal(f.menuStep(), 0);
+  assert.equal(f.dialog.open, false);
+  assert.equal(f.binding.opts().topicRoot.id, topic.id);
+});
+
+test("leaving a topic closes its message menu before redrawing the inbox", async () => {
+  const f = fixture({ topicMode: true });
+  f.binding.syncTopic(topic.thread_id);
+  await nextTick();
+  f.root.dispatch("contextmenu", { target: f.msg });
+  assert.equal(f.binding.interacting(), true);
+  f.binding.syncTopic("");
+  assert.ok(!f.binding.interacting());
+  assert.deepEqual(f.draws.at(-1), { menu: false, topic: undefined });
+});
+
+test("copy still runs in the click after closing the modal and before browser back", async () => {
+  const f = fixture({ menuHistory: true });
+  f.root.dispatch("contextmenu", { target: f.msg });
+  f.click(f.button({ larkMenuAction: "copy" }));
+  assert.deepEqual(f.copies, [{ text: topic.text, open: false, step: 1 }]);
+  await nextTick();
+  assert.equal(f.menuStep(), 0);
 });
 
 test("the topic feed orders roots chronologically and marks the unread card", () => {

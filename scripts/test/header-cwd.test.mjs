@@ -35,6 +35,7 @@ function fixture({ routing = false } = {}) {
     store: { set() {} }, sharePicker: { sync() {} }, taskDelivery: { reset() {} },
     hdrStatus: {}, view: "ext", extCur: "first", current: null,
     syncFileSwipeState() {}, syncFile() {}, syncHeaderStatus() {}, inboxOpen: () => false,
+    closeRouteOverlays() {}, restoreRouteOverlays() {}, skipClosedPane: () => false, inboxLark: { syncMenu() {} },
     closeExt() {}, workbenchInbox: () => false, inboxLink: () => false, hideSearchPanel() {}, closeRun() {},
     renderSide() {}, renderPrefs() {}, fitHeaderStatus() {}, maybeRefreshHeaderStatus() {},
     openExt(id) { shared.extCur = id; shared.renderSessionCwd("x-cwd", "/example/" + id, "/example/" + id); },

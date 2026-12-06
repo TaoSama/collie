@@ -15,6 +15,9 @@ collieApp.register(function* (shared) {
     get resetTaskPanel() { return resetTaskPanel; },
     get toggleTaskPanel() { return toggleTaskPanel; },
     get syncTaskPanel() { return syncTaskPanel; },
+    get taskPanelLayer() { return taskPanelLayer; },
+    get openTaskLeader() { return openTaskLeader; },
+    get dismissTaskPanel() { return dismissTaskPanel; },
   };
 
   // ───────────────────────────── task view: Collie's open tasks, one per
@@ -23,7 +26,7 @@ collieApp.register(function* (shared) {
   const TASK_REFRESH_MS = 10e3;
   let taskFiles = null, taskAt = 0, taskErr = "", taskLoad = null, taskAuthenticated = false;
   let taskFollowup = {}, taskTimezone = "", taskReminderEdit = null;
-  let taskTab = "active", taskScrollRestore = 0;
+  let taskTab = "active", taskScrollRestore = 0, taskPanelLayer = 0;
   const foldedTaskGroups = new Set();
   const taskParseCache = window.collieTasks.parseCache();
   const taskCompletions = window.collieTasks.completionSource(shared.api, TASK_REFRESH_MS, () => {
@@ -104,7 +107,7 @@ collieApp.register(function* (shared) {
   // 自动化 › 记忆, scrolled to a task file and unfolded (or at the top).
   let memReveal = "";
   function taskPanelSnapshot() {
-    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop };
+    return { tab: taskTab, folded: [...foldedTaskGroups], scrollTop: taskPanel.scrollTop, layer: taskPanelLayer };
   }
   function openTaskFile(path, fromPanel = false) {
     const panelState = fromPanel ? taskPanelSnapshot() : null;
@@ -266,7 +269,9 @@ collieApp.register(function* (shared) {
     if (!taskPanel.hidden) taskPanel.querySelector(`[data-task="${CSS.escape(path)}"] [data-task-remind]`)?.focus({ preventScroll: true });
   });
   function syncTaskPanel(snapshot) {
+    const changed = (0, shared.setLeaderDetail)(snapshot?.leader);
     toggleTaskPanel(!!snapshot, snapshot);
+    if (snapshot && changed && !snapshot.leader) taskPanel.scrollTop = snapshot.scrollTop || 0;
   }
   function toggleTaskPanel(open, snapshot) {
     const opening = open && taskPanel.hidden;
@@ -277,9 +282,11 @@ collieApp.register(function* (shared) {
       history.replaceState(state, "");
     }
     if (!open) {
+      taskPanelLayer = 0;
       taskScrollRestore = 0;
-      shared.resetLeaderDetail();
+      (0, shared.setLeaderDetail)();
     }
+    if (snapshot) taskPanelLayer = snapshot.layer || 0;
     if (opening) {
       taskPanel.scrollTop = 0;
       taskScrollRestore = snapshot?.scrollTop ?? 0;
@@ -294,7 +301,32 @@ collieApp.register(function* (shared) {
       renderTaskPanel();
     }
   }
-  taskBtn.addEventListener("click", () => toggleTaskPanel(taskPanel.hidden));
+  function openTaskPanel() {
+    toggleTaskPanel(true);
+    if (!(0, shared.narrow)()) return;
+    taskPanelLayer = shared.navCur + 1;
+    (0, shared.layerStep)({ taskPanel: taskPanelSnapshot() });
+  }
+  function dismissTaskPanel(after) {
+    if (taskPanelLayer && history.state?.taskPanel?.layer === taskPanelLayer) {
+      if (after) addEventListener("popstate", after, { once: true });
+      history.go(taskPanelLayer - shared.navCur - 1);
+    } else {
+      toggleTaskPanel(false);
+      after?.();
+    }
+  }
+  function openTaskLeader(id) {
+    if (taskPanel.hidden) openTaskPanel();
+    if (taskPanelLayer) {
+      const snapshot = taskPanelSnapshot();
+      history.replaceState({ ...history.state, taskPanel: snapshot }, "");
+      (0, shared.layerStep)({ taskPanel: { ...snapshot, leader: id } });
+    }
+    (0, shared.setLeaderDetail)(id);
+    renderTaskPanel();
+  }
+  taskBtn.addEventListener("click", () => taskPanel.hidden ? openTaskPanel() : dismissTaskPanel());
   function selectTaskTab(tab) {
     taskTab = tab;
     taskScrollRestore = 0;
@@ -325,8 +357,7 @@ collieApp.register(function* (shared) {
     }
     const decision = e.target.closest("[data-task-decision]");
     if (decision) {
-      toggleTaskPanel(false);
-      location.hash = "#/d/" + encodeURIComponent(decision.dataset.taskDecision);
+      dismissTaskPanel(() => void (0, shared.followDecision)(encodeURIComponent(decision.dataset.taskDecision)));
       return;
     }
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
@@ -341,148 +372,7 @@ collieApp.register(function* (shared) {
     if (!taskPanel.hidden && !e.target.closest("#task-delivery") && (!e.target.closest(".task-wrap") || e.target.closest("#task-panel a[href]"))) toggleTaskPanel(false);
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && !taskPanel.hidden && !taskReminder.open && !(0, shared.$)("#task-delivery").open && !(0, shared.composing)(e)) toggleTaskPanel(false);
+    if (e.key === "Escape" && !taskPanel.hidden && !(0, shared.$)("dialog[open]") && !(0, shared.composing)(e)) dismissTaskPanel();
   });
 
-});
-
-collieApp.register(function* (shared) {
-  "use strict";
-  yield {
-    get leaderCardHTML() { return cardHTML; },
-    get leaderListHTML() { return listHTML; },
-    get leaderDetailHTML() { return detailHTML; },
-    get resetLeaderDetail() { return resetDetail; },
-  };
-
-  const { esc, ico } = shared;
-  const expanded = new Set();
-  const runs = () => shared.sup.leaders || [];
-  const find = (id) => runs().find((run) => run.id === id);
-  const entryURL = (id) => "#/collie?entry=" + encodeURIComponent(id);
-  const status = {
-    creating: ["正在启动", "work", "working"], booting: ["正在启动", "work", "working"],
-    ready: ["等待会话就绪", "work", "working"], activating: ["正在核对", "work", "working"],
-    running: ["在做", "work", "working"], uncertain: ["待核实", "wait", "blocked"],
-    failed: ["启动失败", "wait", "failed"], stopping: ["停止中", "work", "working"],
-    stopped: ["已停止", "", "idle"], cleanup: ["正在关闭会话", "work", "working"], waiting_human: ["等你", "wait", "blocked"],
-    completed: ["已完成", "", "done"],
-  };
-  const mark = (run) => {
-    const [label, tone, dot] = status[run.state] || status.running;
-    return `<span class="tp-st ${tone}"><span class="dot ${dot}"></span>${label}</span>`;
-  };
-  const route = (run) => [run.primitive, run.machine_name, run.alias].filter(Boolean).map(esc).join(" · ");
-  const session = (run) => run.pane ? `<a class="btn small" href="#/p/${encodeURIComponent(run.pane)}">查看会话</a>` : "";
-  const stoppable = (run) => !["stopped", "stopping"].includes(run.state);
-  const stop = (run) => stoppable(run) ? `<button type="button" class="btn small danger" data-leader-stop="${esc(run.id)}">停止任务</button>` : "";
-  const evidence = (run) => [run.note, run.evidence].filter(Boolean).map((text) => `<p class="leader-evidence">${esc(text)}</p>`).join("");
-  const childrenOf = (run) => runs().filter((child) => child.parent === run.id);
-  const childProgress = (run) => {
-    const items = childrenOf(run);
-    const { completed, total } = run.child_counts || { completed: items.filter((child) => child.state === "completed").length, total: items.length };
-    return total ? `${completed} / ${total} 个子会话已完成` : "";
-  };
-  function childRows(run) {
-    const items = childrenOf(run);
-    if (!items.length) return "";
-    return `<div class="leader-steps">${items.map((child) => {
-      const tag = child.pane ? "a" : "div";
-      const link = child.pane ? ` href="#/p/${encodeURIComponent(child.pane)}"` : "";
-      return `<${tag} class="leader-step"${link}><span class="leader-step-info">
-        <strong>${esc(child.title)}</strong><small>${esc(child.machine_name)}</small></span>${mark(child)}
-        ${child.pane ? ico("chevron-right") : ""}</${tag}>`;
-    }).join("")}</div>`;
-  }
-  function workflowRows(run) {
-    if (run.primitive !== "/ultracode") return "";
-    const progress = run.progress || {};
-    const rows = (progress.runs || []).map((step, i) => {
-      const counts = Number.isInteger(step.total) ? `${step.completed} / ${step.total} 项已完成`
-        : `已完成 ${step.completed} 项 · 已启动 ${step.started} 项`;
-      const state = { completed: "completed", failed: "failed", cancelled: "stopped", canceled: "stopped" }[step.state] || "running";
-      return `<div class="leader-step"><span class="leader-step-info"><strong>工作流 ${i + 1}</strong>
-        <small>${counts}${step.failed ? ` · ${step.failed} 项失败` : ""}</small></span>${mark({ state })}</div>`;
-    }).join("");
-    const message = { waiting: "等待原生工作流", binding: "正在核对工作流归属", unavailable: "原生进度暂不可读", gone: "原会话已关闭" }[progress.state];
-    const observed = progress.state === "unavailable" && progress.observed_at && !progress.observed_at.startsWith("0001") ? ` · 上次确认 ${shared.hhmm(progress.observed_at)}` : "";
-    return (message ? `<p class="leader-evidence">${message}${esc(observed)}</p>` : "") +
-      (rows ? `<div class="leader-steps">${rows}</div>` : "");
-  }
-  const viewChat = (run) => `<a class="btn small" href="${entryURL(run.decision || run.card)}">${run.decision ? "去对话确认" : "查看对话"}</a>`;
-  let detail = "";
-
-  function cardHTML(entry) {
-    if (entry.tone === "leader-off") {
-      return `<div class="event leader-off" data-id="${esc(entry.id)}"><div>${esc(entry.text)}<div class="tp-actions"><button type="button" class="btn small" data-leader-guide="${esc(entry.ref)}">前往设置开启</button></div></div></div>`;
-    }
-    const run = entry.tone === "leader" && find(entry.ref);
-    if (!run) return "";
-    const count = childProgress(run);
-    return `<div class="leader-message event" data-id="${esc(entry.id)}"><details class="leader-progress" data-leader-card="${esc(run.id)}"${expanded.has(run.id) ? " open" : ""}>
-      <summary>${ico("chevron-right")}<strong>${esc(run.title)}</strong>${count ? `<small class="leader-count">${esc(count)}</small>` : mark(run)}
-        <span class="leader-context">${route(run)}</span></summary>
-      <div class="leader-progress-body">${evidence(run)}${childRows(run)}${workflowRows(run)}<div class="tp-actions">
-        ${session(run)}${run.decision ? viewChat(run) : ""}<button type="button" class="btn small" data-leader-open="${esc(run.id)}">查看任务</button>
-      </div></div></details></div>`;
-  }
-
-  function listHTML(history = false) {
-    const items = runs().filter((run) => !run.parent && ["stopped", "failed", "completed"].includes(run.state) === history);
-    if (!items.length) return "";
-    return `<section class="tp-group leader-task-list">
-      <div class="tp-group-head">Leader 模式${history ? '历史' : ''} <small>${items.length}</small></div>
-      ${items.map((run) => `<div class="tp-item">
-        <div class="tp-top"><button type="button" class="tp-name" data-leader-open="${esc(run.id)}">${esc(run.title)}</button>${mark(run)}</div>
-        <div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>
-      </div>`).join("")}</section>`;
-  }
-
-  function detailHTML() {
-    const run = find(detail);
-    if (!run) return "";
-    return `<section aria-labelledby="leader-detail-title">
-      <header class="tp-header leader-detail-head">
-        <button type="button" class="icon-btn" data-leader-back aria-label="返回任务列表">${ico("chevron-left")}</button>
-        <h3 id="leader-detail-title" tabindex="-1">${esc(run.title)}</h3>${mark(run)}
-      </header>
-      <div class="leader-detail-body"><div class="leader-meta">${route(run)} <span>${esc(childProgress(run))}</span></div>${evidence(run)}${childRows(run)}${workflowRows(run)}
-        <div class="tp-actions">${session(run)}${viewChat(run)}${stop(run)}</div>
-      </div></section>`;
-  }
-
-  function resetDetail() {
-    detail = "";
-  }
-
-  document.addEventListener("toggle", (event) => {
-    const id = event.target.dataset?.leaderCard;
-    if (!id) return;
-    if (event.target.open) expanded.add(id);
-    else expanded.delete(id);
-  }, true);
-
-  document.addEventListener("click", async (event) => {
-    const button = event.target.closest("button");
-    if (!button) return;
-    if (button.dataset.leaderOpen) {
-      event.stopPropagation();
-      if (shared.taskPanel.hidden) shared.toggleTaskPanel(true);
-      detail = button.dataset.leaderOpen;
-      shared.renderTaskPanel();
-      shared.$("#leader-detail-title")?.focus({ preventScroll: true });
-    } else if (button.hasAttribute("data-leader-back")) {
-      event.stopPropagation();
-      const id = detail;
-      resetDetail();
-      shared.renderTaskPanel();
-      shared.taskPanel.querySelector(`[data-leader-open="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
-    } else if (button.dataset.leaderStop) {
-      const run = find(button.dataset.leaderStop);
-      if (!run || !await shared.ask({ title: "停止任务？", text: run.title, ok: "停止任务", warn: true })) return;
-      try {
-        await shared.api("/api/super/leaders/" + encodeURIComponent(run.id) + "/stop", { body: {} });
-      } catch (err) { shared.toast(err.message, "attn"); }
-    }
-  }, true);
 });

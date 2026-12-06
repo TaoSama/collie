@@ -99,7 +99,7 @@ test("a remote decision keeps the approval request and flash on the same hub", a
   const pane = "w1:p1@node!other", requests = [], flashed = [];
   const location = { hash: "#/d/pane/" + encodeURIComponent(pane) };
   const ctx = vm.createContext({
-    location, hubs: [hub], URLSearchParams,
+    location, hubs: [hub], URLSearchParams, navCur: 0,
     paneURL: (id, action) => "/api/panes/" + encodeURIComponent(id) + "/" + action,
     hideDecided() {}, route() {}, replaceHash: (hash) => { location.hash = hash; },
     showDecided: () => assert.fail("active approval must not appear settled"),

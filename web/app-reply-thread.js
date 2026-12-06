@@ -33,22 +33,27 @@ collieApp.register(function* (shared) {
     }
   };
   const runWho = (e) => e.stub ? e.who : e.role === "user" ? "你" : "Collie";
-  // runIdx: the history step that opened the run; runShut: one whose run
-  // was closed by hand from a later step, so back does not bring it again.
+  // Each entry carrying the run keeps its opening index, even when a file
+  // adds more steps. runShut marks an opening whose run was closed by hand.
   let runTimer = 0, runSig = "", runIdx = -1, runShut = -1;
   // Open, a run is a step in history of its own: back (a phone's swipe, the
   // browser's button) closes it and stays in the chat. fromHistory: that
   // step is the one being returned to, so none is added.
-  function openRun(root, focus = "", fromHistory = false) {
+  function openRun(root, focus = "", fromHistory = false, { keepFile = false } = {}) {
     const t = shared.runs.threads.get(root);
     if (!t) return false;
     const yieldFile = !(0, shared.roomFor)("run");
-    if (yieldFile) (0, shared.closeFilePane)();
-    if (!fromHistory) {
-      if (shared.runOpen && history.state?.run) history.replaceState({ ...history.state, run: root, ...(yieldFile && { file: undefined }) }, "");
-      else (0, shared.layerStep)({ run: root });
-      runIdx = shared.navCur; runShut = -1;
+    if (yieldFile) {
+      if (keepFile && (0, shared.$)("#app").classList.contains("has-file")) return false;
+      (0, shared.closeFilePane)();
     }
+    if (!fromHistory) {
+      if (shared.runOpen && history.state?.run) {
+        history.replaceState({ ...history.state, run: root, runStart: shared.navCur, ...(yieldFile && { file: undefined }) }, "");
+      } else (0, shared.layerStep)({ run: root, runStart: shared.navCur + 1 });
+      runShut = -1;
+    }
+    runIdx = history.state?.runStart ?? shared.navCur;
     clearTimeout(runTimer);
     shared.runOpen = { root, anchor: focus || (0, shared.talkKey)(t.latest) };
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || RUN_W);
@@ -65,17 +70,26 @@ collieApp.register(function* (shared) {
     if (shared.runOpen && history.state?.run && shared.navCur === runIdx) { history.back(); return; }
     closeRun();
     runShut = runIdx;
-    if (history.state?.run) history.replaceState({ ...history.state, run: undefined }, "");
+    if (history.state?.run) clearRunStep();
+  }
+  function clearRunStep(closed = false) {
+    history.replaceState({ ...history.state, run: undefined, runStart: undefined, ...(closed && { closedPane: true }) }, "");
   }
   // After going back or forward in the chat: the run that step has open.
   function syncRun() {
-    let r = history.state?.run;
-    if (r && shared.navCur === runShut) { history.replaceState({ ...history.state, run: undefined }, ""); r = ""; }
+    const r = history.state?.run;
     if (!r) { closeRun(); return; }
-    if (shared.runOpen?.root === r) return;
+    if ((history.state.runStart ?? shared.navCur) === runShut) {
+      clearRunStep(true);
+      closeRun();
+      return;
+    }
+    if (shared.runOpen?.root === r) {
+      runIdx = history.state.runStart ?? runIdx;
+      return;
+    }
     // Gone (e.g. reloaded before the chat came in): the step is the chat's.
-    if (openRun(r, "", true)) runIdx = shared.navCur;
-    else history.replaceState({ ...history.state, run: undefined }, "");
+    if (!openRun(r, "", true)) clearRunStep();
   }
   function closeRun() {
     if (!shared.runOpen) return;

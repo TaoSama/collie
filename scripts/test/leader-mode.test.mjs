@@ -7,12 +7,12 @@ const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.
 
 function panelFixture(leaders) {
   const shared = { sup: { leaders }, esc: String, ico: () => "" };
-  const modules = [];
-  vm.runInNewContext(readWeb("app-task-panel.js"), {
-    collieApp: { register: (module) => modules.push(module) },
+  let module;
+  vm.runInNewContext(readWeb("app-leader-panel.js"), {
+    collieApp: { register: (fn) => { module = fn; } },
     document: { addEventListener() {} },
   });
-  const leader = modules[1](shared);
+  const leader = module(shared);
   Object.defineProperties(shared, Object.getOwnPropertyDescriptors(leader.next().value));
   leader.next();
   return shared;

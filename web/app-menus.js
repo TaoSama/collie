@@ -3,10 +3,15 @@ collieApp.register(function* (shared) {
   yield;
 
   // ───────────────────────────── menus
+  function setMenu(menu, open) {
+    if (menu.hidden !== open) return;
+    menu.hidden = !open;
+    if (open) (0, shared.trackOverlay)(menu, () => setMenu(menu, true), () => setMenu(menu, false));
+    else (0, shared.untrackOverlay)(menu);
+  }
   document.addEventListener("click", (e) => {
     const opener = e.target.closest("[data-menu]");
-    (0, shared.$$)(".menu").forEach((m) => { if (!opener || m.id !== opener.dataset.menu) m.hidden = true; });
-    if (opener) { const m = (0, shared.$)("#" + opener.dataset.menu); m.hidden = !m.hidden; }
+    (0, shared.$$)(".menu").forEach((m) => setMenu(m, opener?.dataset.menu === m.id && m.hidden));
   });
 
   const routerPicker = (0, shared.$)("#router-picker");

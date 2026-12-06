@@ -121,10 +121,8 @@ collieApp.register(function* (shared) {
       else if (b.id === "retry-browser-code") { browserCodeError = false; await loadDevices(); }
       else if (b.dataset.machineDetail !== undefined) await (0, shared.openMachineDetail)(b.dataset.machineDetail, b.dataset.machineOpenTab);
       else if (b.dataset.machineBack !== undefined) {
-        const top = shared.machineDetail.scrollTop;
-        shared.machineDetail = null;
-        (0, shared.drawFleetUp)();
-        (0, shared.$)("#devices-body").scrollTop = top;
+        if (history.state?.machine) history.back();
+        else (0, shared.syncMachineDetail)();
       } else if (b.dataset.machineTab && b.dataset.machineTab !== shared.machineDetail.tab) await (0, shared.selectMachineTab)(b.dataset.machineTab);
       else if (b.dataset.diagCheck) (0, shared.expandDiagnostic)(b.dataset.diagCheck);
       else if (b.dataset.diagAct) {

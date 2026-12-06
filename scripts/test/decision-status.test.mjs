@@ -5,28 +5,37 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-decisions.js", import.meta.url), "utf8");
 
-function decisionStatus() {
+function decisionStatus({ previous = "", pane = "", waitForDecision } = {}) {
   const bar = { hidden: true };
   const message = { textContent: "" };
   const button = new EventTarget();
-  const elements = { "#decided": bar, ".t": message, "#decided button": button };
+  const elements = { "#decided": bar, ".t": message, "#decided button": button, "#live": { hidden: true } };
   const location = { hash: "#/collie" };
   const timers = new Map();
+  const jumps = [], pushes = [], replacements = [], requests = [];
   let now = 0, nextTimer = 0;
   const shared = {
     $: (selector) => elements[selector],
     view: "collie",
     current: null,
-    replaceHash: (hash) => { location.hash = hash; },
+    navCur: 2,
+    prevHistoryHash: () => previous,
+    replaceHash(hash) { replacements.push(hash); location.hash = hash; },
+    paneURL: () => "/pane/ask",
     route() {},
-    jumpToEntry() {},
+    jumpToEntry: (id) => jumps.push(id),
     async api(path) {
+      if (path === "/pane/ask") return { asking: true };
       const id = new URL(path, "https://example.test").searchParams.get("id");
+      requests.push(id);
+      if (waitForDecision) await waitForDecision;
+      if (pane) return { pane, kind: "dialog", status: "open" };
       return { id, task: id, kind: "options", status: "done", answer: { dismissed: true } };
     },
   };
   vm.runInNewContext(source, {
-    location, URLSearchParams, addEventListener() {},
+    location, URLSearchParams, addEventListener() {}, document: { addEventListener() {} },
+    history: { pushState(_state, _title, hash) { pushes.push(hash); location.hash = hash; } },
     collieApp: {
       register(init) {
         const module = init(shared);
@@ -42,10 +51,15 @@ function decisionStatus() {
     clearTimeout: (timer) => timers.delete(timer),
   });
   return {
-    bar, message, timers,
+    bar, message, timers, location, jumps, pushes, replacements, requests,
+    follow: (id) => shared.followDecision(id),
     open(id) {
       location.hash = "#/d/" + id;
       return shared.openDecision(id);
+    },
+    back() {
+      location.hash = "#/collie";
+      shared.navCur--;
     },
     close: () => button.dispatchEvent(new Event("click")),
     advance(ms) {
@@ -89,4 +103,49 @@ test("opening another settled decision gives it a fresh five seconds", async () 
   assert.equal(status.bar.hidden, false);
   status.advance(1);
   assert.equal(status.bar.hidden, true);
+});
+
+test("following a task's decision in the current chat leaves its history entry intact", async () => {
+  const status = decisionStatus();
+  await status.follow("e21");
+  assert.equal(status.location.hash, "#/collie");
+  assert.deepEqual(status.pushes, []);
+  assert.deepEqual(status.replacements, []);
+  assert.deepEqual(status.jumps, ["e21"]);
+});
+
+test("a decision hash opened from chat records its target for Forward", async () => {
+  const status = decisionStatus({ previous: "#/collie" });
+  await status.open("e21");
+  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.jumps, []); // The chat entry route jumps to the target.
+});
+
+test("duplicate route events make one decision request and its response leaves Back intact", async () => {
+  let respond;
+  const waitForDecision = new Promise((resolve) => { respond = resolve; });
+  const status = decisionStatus({ previous: "#/collie", waitForDecision });
+  const first = status.open("e21");
+  const duplicate = status.open("e21");
+  status.back();
+  respond();
+  await Promise.all([first, duplicate]);
+  assert.deepEqual(status.requests, ["e21"]);
+  assert.deepEqual(status.replacements, []);
+  assert.equal(status.location.hash, "#/collie");
+});
+
+test("a decision opened from a different route keeps the normal hash navigation", async () => {
+  const status = decisionStatus();
+  status.location.hash = "#/devices";
+  await status.follow("e21");
+  assert.equal(status.location.hash, "#/d/e21");
+  assert.deepEqual(status.jumps, []);
+});
+
+test("following a worker dialog from chat still adds its session as a separate history entry", async () => {
+  const status = decisionStatus({ pane: "w1:p1" });
+  await status.follow("e21");
+  assert.deepEqual(status.pushes, ["#/p/w1%3Ap1"]);
+  assert.deepEqual(status.replacements, []);
 });

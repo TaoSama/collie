@@ -1,0 +1,105 @@
+collieApp.register(function* (shared) {
+  "use strict";
+  yield {
+    get trackOverlay() { return trackOverlay; },
+    get untrackOverlay() { return untrackOverlay; },
+    get closeRouteOverlays() { return closeRouteOverlays; },
+    get restoreRouteOverlays() { return restoreRouteOverlays; },
+    get overlayHistory() { return overlayHistory; },
+    get skipClosedPane() { return skipClosedPane; },
+  };
+
+  // History carries only IDs. Keep DOM nodes and callbacks in this page.
+  const layers = new Map();
+  const active = [];
+  let serial = 0, pendingBack;
+  const overlayHistory = () => active.map((layer) => layer.id);
+  const ownsEntry = ({ step, id, hash }) => location.hash === hash &&
+    history.state?.collieIdx === step && history.state.overlays?.at(-1) === id;
+  const forgetForward = () => {
+    for (const [id, layer] of layers) if (layer.step > shared.navCur) layers.delete(id);
+  };
+
+  function trackOverlay(key, show, hide) {
+    if (active.some((layer) => layer.key === key)) return;
+    const replace = pendingBack && ownsEntry(pendingBack);
+    forgetForward();
+    const layer = { id: ++serial, key, show, hide, step: shared.navCur + (replace ? 0 : 1) };
+    layers.set(layer.id, layer);
+    active.push(layer);
+    const overlays = overlayHistory();
+    if (replace) {
+      layers.delete(pendingBack.id);
+      pendingBack = null;
+      history.replaceState({ ...history.state, overlays }, "");
+    } else (0, shared.layerStep)({ overlays });
+  }
+
+  function untrackOverlay(key) {
+    const index = active.findIndex((layer) => layer.key === key);
+    if (index < 0) return;
+    const [layer] = active.splice(index, 1);
+    const state = history.state;
+    if (!state?.overlays?.includes(layer.id)) return;
+    if (state.collieIdx !== layer.step || state.overlays.at(-1) !== layer.id) {
+      history.replaceState({ ...state, overlays: overlayHistory() }, "");
+      return;
+    }
+    // Picking an action can synchronously replace the menu with a dialog.
+    const pending = pendingBack = { id: layer.id, step: layer.step, hash: location.hash };
+    setTimeout(() => {
+      if (pendingBack !== pending) return;
+      pendingBack = null;
+      if (ownsEntry(pending)) history.back();
+    }, 0);
+  }
+
+  function closeRouteOverlays(ids = []) {
+    if (pendingBack && !ownsEntry(pendingBack)) pendingBack = null;
+    for (let i = active.length - 1; i >= 0; i--) {
+      if (ids.includes(active[i].id)) continue;
+      const [layer] = active.splice(i, 1);
+      layer.hide();
+    }
+  }
+
+  function restoreRouteOverlays(ids = [], previous) {
+    const top = layers.get(ids.at(-1));
+    if (top && !top.show && !active.includes(top) && shared.navCur > previous) {
+      // A completed or cancelled prompt has no action to resume.
+      const forward = window.navigation?.canGoForward ?? shared.navTrail.has(shared.navCur + 1);
+      history.go(forward ? 1 : -1);
+      return;
+    }
+    for (const id of ids) {
+      const layer = layers.get(id);
+      if (!layer?.show || active.includes(layer)) continue;
+      active.push(layer);
+      if (layer.show() === false) active.pop();
+    }
+  }
+
+  function skipClosedPane(previous) {
+    const { collieIdx, colliePrev, closedPane, overlays, ...state } = history.state || {};
+    if (!closedPane || collieIdx === previous || colliePrev !== shared.navHash || overlays?.length ||
+        Object.values(state).some((value) => value !== undefined)) return false;
+    history.go(Math.sign(collieIdx - previous));
+    return true;
+  }
+
+  const repeatableDialogs = ["router-picker", "launch", "receipt-dialog", "github-settings"];
+  const oneShotDialogs = ["ask", "task-reminder", "imgedit", "cam"];
+  // The native close event is asynchronous. Observe state changes together so
+  // a dialog replaced by another can reuse the current entry.
+  const dialogs = new MutationObserver((records) => {
+    for (const dialog of new Set(records.map((record) => record.target))) {
+      if (dialog.open) {
+        trackOverlay(dialog, repeatableDialogs.includes(dialog.id) ? () => dialog.showModal() : null, () => dialog.close());
+      } else untrackOverlay(dialog);
+    }
+  });
+  for (const id of [...repeatableDialogs, ...oneShotDialogs]) {
+    const dialog = (0, shared.$)("#" + id);
+    if (dialog) dialogs.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+  }
+});

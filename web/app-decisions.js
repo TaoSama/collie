@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get decidedAt() { return decidedAt; }, set decidedAt(value) { decidedAt = value; },
     get openDecision() { return openDecision; },
+    get followDecision() { return followDecision; },
     get flashAsk() { return flashAsk; },
     get hideDecided() { return hideDecided; },
     get answerCard() { return answerCard; },
@@ -18,48 +19,67 @@ collieApp.register(function* (shared) {
   let focusAsk = null; // { pane, until }: the dialog to flash when its card shows
   let decidedAt = null; // where the "已处理" bar was shown: { view, id }
   let decidedTimer = null;
-  async function openDecision(spec) {
-    const deep = location.hash, seq = ++decisionSeq;
+  let pendingDecision;
+  const sameChatDecision = (spec) => location.hash === "#/collie" && !spec.startsWith("pane/");
+  function followDecision(spec) {
+    if (sameChatDecision(spec)) return openDecision(spec, true);
+    location.hash = "#/d/" + spec;
+  }
+  async function openDecision(spec, inPlace = false) {
+    const deep = "#/d/" + spec;
     const byPane = spec.startsWith("pane/");
     const key = decodeURIComponent(byPane ? spec.slice(5) : spec);
-    const go = (v, id) => {
-      const hash = v === "pane" ? "#/p/" + encodeURIComponent(id) : "#/collie";
-      if (location.hash !== hash) { (0, shared.replaceHash)(hash); (0, shared.route)(); }
+    const fromChatHash = !inPlace && !byPane && /^e\d+$/.test(key) && shared.view === "collie" && (0, shared.prevHistoryHash)() === "#/collie";
+    // A hash navigation can raise both popstate and hashchange.
+    if (fromChatHash && pendingDecision?.hash === deep && pendingDecision.idx === shared.navCur) return;
+    const paneHash = (id) => "#/p/" + encodeURIComponent(id);
+    const go = (hash) => {
+      if (location.hash === hash) return;
+      if (inPlace) history.pushState(null, "", hash); // A real change from the current chat.
+      else (0, shared.replaceHash)(hash);
+      (0, shared.route)();
     };
     hideDecided();
-    go(byPane ? "pane" : "collie", key);
-    let d = null;
+    if (!fromChatHash) go(byPane ? paneHash(key) : "#/collie");
+    const request = pendingDecision = { hash: location.hash, idx: shared.navCur };
+    const current = () => pendingDecision === request && request.hash === location.hash && request.idx === shared.navCur;
     try {
-      d = await (0, shared.api)("/api/super/decision?" + new URLSearchParams(byPane ? { pane: key } : { id: key }));
-    } catch (err) {
-      if (seq !== decisionSeq) return;
-      if (err.message === "unauthorized") { history.replaceState(history.state, "", deep); return; }
-      if (!byPane) { (0, shared.toast)("找不到这个决策", "attn"); return; }
+      let d = null;
+      try {
+        d = await (0, shared.api)("/api/super/decision?" + new URLSearchParams(byPane ? { pane: key } : { id: key }));
+      } catch (err) {
+        if (!current()) return;
+        if (err.message === "unauthorized") { history.replaceState(history.state, "", deep); return; }
+        if (!byPane) { go("#/collie"); (0, shared.toast)("找不到这个决策", "attn"); return; }
+      }
+      if (!current()) return;
+      const pane = d?.pane || (byPane ? key : "");
+      let asking = false;
+      if (pane && (!d || d.status === "open")) {
+        try { asking = !!(await (0, shared.api)((0, shared.paneURL)(pane, "ask"))).asking; } catch (err) { console.warn("reading the dialog:", err); }
+      }
+      if (!current()) return;
+      if (asking) {
+        focusAsk = { pane, until: Date.now() + 15e3 };
+        go(paneHash(pane));
+        flashAsk(); // already on screen: the stream won't redraw an unchanged card
+        return;
+      }
+      if (d && d.kind !== "dialog") {
+        // If the browser already added a hash entry, let Forward restore the target.
+        go(fromChatHash ? "#/collie?entry=" + encodeURIComponent(d.id) : "#/collie");
+        if (d.status !== "open") showDecided(d);
+        if (!fromChatHash) (0, shared.jumpToEntry)(d.id);
+        return;
+      }
+      // A dialog no longer on screen: its session if still there, else the chat.
+      if (pane && (0, shared.find)(pane)) go(paneHash(pane));
+      else go("#/collie");
+      showDecided(d || { kind: "dialog", task: (0, shared.find)(pane) ? (0, shared.title)((0, shared.find)(pane)) : "", status: "done" });
+    } finally {
+      if (pendingDecision === request) pendingDecision = null;
     }
-    const pane = d?.pane || (byPane ? key : "");
-    let asking = false;
-    if (pane && (!d || d.status === "open")) {
-      try { asking = !!(await (0, shared.api)((0, shared.paneURL)(pane, "ask"))).asking; } catch (err) { console.warn("reading the dialog:", err); }
-    }
-    if (seq !== decisionSeq) return;
-    if (asking) {
-      focusAsk = { pane, until: Date.now() + 15e3 };
-      go("pane", pane);
-      flashAsk(); // already on screen: the stream won't redraw an unchanged card
-      return;
-    }
-    if (d && d.kind !== "dialog") {
-      go("collie");
-      if (d.status !== "open") showDecided(d);
-      (0, shared.jumpToEntry)(d.id);
-      return;
-    }
-    // A dialog no longer on screen: its session if still there, else the chat.
-    if (pane && (0, shared.find)(pane)) go("pane", pane);
-    else go("collie");
-    showDecided(d || { kind: "dialog", task: (0, shared.find)(pane) ? (0, shared.title)((0, shared.find)(pane)) : "", status: "done" });
   }
-  let decisionSeq = 0;
   function flashAsk() {
     if (!focusAsk) return;
     if (Date.now() >= focusAsk.until) { focusAsk = null; return; }
@@ -104,6 +124,15 @@ collieApp.register(function* (shared) {
     }
     await refresh();
   }
+  document.addEventListener("click", (e) => {
+    if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    const link = e.target.closest('a[href^="#/d/"]');
+    if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
+    const spec = link.hash.slice(4);
+    if (!sameChatDecision(spec)) return;
+    e.preventDefault();
+    void followDecision(spec);
+  });
   addEventListener("resize", () => { if (shared.booted && !shared.view && !(0, shared.narrow)()) (0, shared.route)(); });
 
 });

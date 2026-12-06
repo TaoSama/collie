@@ -20,7 +20,7 @@ collieApp.register(function* (shared) {
     [".has-file #file-view", ".fv-head", () => (0, shared.dismissFile)()],
     [".has-run #run-view", ".fv-head", () => (0, shared.dismissRun)()],
     ["#detail:not([hidden]):has(#d-worker:not([hidden]))", ".d-title", () => (0, shared.goBack)(true), "#chat, #log"],
-    ["#task-panel:not([hidden])", ".tp-header", () => (0, shared.toggleTaskPanel)(false)],
+    ["#task-panel:not([hidden])", ".tp-header", () => (0, shared.dismissTaskPanel)()],
   ];
   let gesture, settling;
 

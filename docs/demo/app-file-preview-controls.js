@@ -3,6 +3,7 @@ collieApp.register(function* (shared) {
   yield {
     get showFilePane() { return showFilePane; },
     get startReaderFile() { return startReaderFile; },
+    get carryFilePane() { return carryFilePane; },
     get closeFilePane() { return closeFilePane; },
     get dismissFile() { return dismissFile; },
     get openReaderLink() { return openReaderLink; },
@@ -151,7 +152,7 @@ collieApp.register(function* (shared) {
     const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
     if (!fromHistory) {
-      if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined }) }, "");
+      if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined, runStart: undefined }) }, "");
       else (0, shared.layerStep)({ file: fileEntry });
       fileIdx = shared.navCur; fileShut = -1;
     }
@@ -178,6 +179,14 @@ collieApp.register(function* (shared) {
   function syncDirectoryControls() {
     pane.classList.toggle("has-directory-history", Boolean(fileEntry.directory || fileEntry.directoryRoot));
     pane.classList.toggle("has-file-back", shared.navCur > fileEntry.start);
+  }
+  // A feedback destination and its open reader share one history entry.
+  function carryFilePane(idx) {
+    fileEntry = { ...fileEntry, start: idx };
+    fileIdx = idx;
+    fileShut = -1;
+    shared.fileHistory.set(idx, idx);
+    return fileEntry;
   }
   function setDirectoryLocation(path, machine, root) {
     const directoryRoot = root && (0, shared.directoryContains)(root, path) ? root : path;
@@ -226,6 +235,12 @@ collieApp.register(function* (shared) {
   // Escape dismiss the whole viewer in one action.
   function dismissFile(back = false) {
     if (atFileStep()) {
+      const prev = history.state.colliePrev;
+      if (prev && prev !== shared.navHash && fileEntry.start === shared.navCur) {
+        closeFilePane();
+        history.replaceState({ ...history.state, file: undefined }, "");
+        return;
+      }
       stepFileHistory(back ? -1 : fileEntry.start - shared.navCur - 1);
       return;
     }
@@ -241,8 +256,9 @@ collieApp.register(function* (shared) {
     // Returning from a delivery artifact should skip entries from the viewer
     // it replaced, including any links opened inside that viewer.
     const replaced = f && fileEntry?.inPane && !f.inPane && f.start === fileEntry.start && shared.navCur < fileIdx;
-    if (f && (replaced || (f.start ?? shared.navCur) === fileShut)) {
-      history.replaceState({ ...history.state, file: undefined }, "");
+    const shut = f && (f.start ?? shared.navCur) === fileShut;
+    if (replaced || shut) {
+      history.replaceState({ ...history.state, file: undefined, ...(shut && { closedPane: true }) }, "");
       f = null;
     }
     const open = (0, shared.$)("#app").classList.contains("has-file");

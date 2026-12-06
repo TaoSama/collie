@@ -153,6 +153,7 @@
 
     let convID = "", target = null, trigger = null, down = null, heldTouch = false, ignoreClick = 0;
     let topic = null, filter = "all", reply = null, publish = false, topicRequest = null;
+    let menu = null, menuClosing = null;
     let groupReceipts;
     const pending = new Set();
     const getDetail = () => hooks.detail();
@@ -175,9 +176,17 @@
       down = null;
     };
     const close = () => {
+      menu = menuClosing = null;
       if (dialog.open) dialog.close();
       groupReceipts?.close();
     };
+    function dismissMenu() {
+      if (!dialog.open || menuClosing) return menuClosing;
+      const back = hooks.menuBack();
+      close();
+      menuClosing = back;
+      return back;
+    }
     function reset(id = "") {
       close();
       clearHold();
@@ -187,8 +196,10 @@
       publish = false;
       ignoreClick = 0;
     }
-    function show(kind, el = trigger) {
-      if (!target || !el || !isCurrent()) return;
+    function show(kind, el = trigger, fromHistory = false) {
+      if (menuClosing || !target || !el || !isCurrent()) return;
+      menu = { conv: convID, id: target.id, kind, forwardThread: target.forwardThread || "" };
+      if (!fromHistory) hooks.menuStep(menu, dialog.open);
       const detail = kind === "forward-detail";
       dialog.classList.toggle("im-forward-dialog", detail);
       if (detail) {
@@ -252,6 +263,23 @@
       if (!dialog.open) dialog.showModal();
       fixed(dialog, el.getBoundingClientRect());
       dialog.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
+    }
+    function syncMenu(next) {
+      if (!next || next.conv !== convID || !isCurrent()) {
+        if (dialog.open || menuClosing) close();
+        return;
+      }
+      if (dialog.open && menu?.id === next.id && menu.kind === next.kind && menu.forwardThread === next.forwardThread) return;
+      if (dialog.open || menuClosing) close();
+      const msg = getMessage(next.id);
+      const row = root.querySelector(`[data-msg-id="${CSS.escape(next.id)}"]`);
+      const selector = next.kind === "forward-detail" ? "[data-lark-forward-view]"
+        : next.forwardThread ? "[data-lark-topic-forward]" : "[data-lark-message]";
+      const el = row?.querySelector(selector);
+      if (!availableMessage(msg) || !el || (next.kind === "forward-detail" && !msg.view?.forward) ||
+          (next.kind === "recall" && !canRecall(msg))) return;
+      target = next.forwardThread ? { ...msg, forwardThread: next.forwardThread } : msg;
+      show(next.kind, el, true);
     }
     function openMessage(el) {
       const msg = getMessage(el.closest("[data-msg-id]")?.dataset.msgId);
@@ -333,11 +361,11 @@
     document.addEventListener("touchcancel", () => { heldTouch = false; }, { capture: true, passive: true });
     dialog.addEventListener("pointerdown", () => { if (!heldTouch) ignoreClick = 0; });
     dialog.addEventListener("click", (e) => {
-      if (heldTouch || performance.now() < ignoreClick) { e.preventDefault(); return; }
-      if (e.target === dialog) { close(); return; }
+      if (menuClosing || heldTouch || performance.now() < ignoreClick) { e.preventDefault(); return; }
+      if (e.target === dialog) { dismissMenu(); return; }
       const b = e.target.closest("button");
       if (!b || b.disabled) return;
-      if (b.hasAttribute("data-lark-menu-close") || b.hasAttribute("data-lark-forward-close")) { close(); return; }
+      if (b.hasAttribute("data-lark-menu-close") || b.hasAttribute("data-lark-forward-close")) { dismissMenu(); return; }
       if (b.hasAttribute("data-lark-more")) { show("emoji"); return; }
       if (b.dataset.larkEmoji) { react(b, target, b.dataset.larkEmoji); return; }
       if (b.hasAttribute("data-lark-forward-confirm")) {
@@ -350,13 +378,14 @@
         if (canRecall(msg) && rawID(msg) === rawID(target)) {
           write(b, msg, { action: "recall", message_id: rawID(msg) });
         } else {
-          close();
+          dismissMenu();
           hooks.toast("这条消息暂不可撤回", "attn");
         }
         return;
       }
       dispatchMenu(b.dataset.larkMenuAction);
     });
+    dialog.addEventListener("cancel", (e) => { e.preventDefault(); dismissMenu(); });
     dialog.addEventListener("change", (e) => {
       if (e.target.hasAttribute("data-lark-forward-target")) {
         dialog.querySelector("[data-lark-forward-confirm]").disabled = !e.target.value;
@@ -375,14 +404,18 @@
       if (!action || !target || !isCurrent()) return;
       if (action === "forward") { show("forward"); return; }
       if (action === "recall") { if (canRecall(target)) show("recall"); return; }
-      const msg = target;
-      close();
+      const msg = target, id = convID, back = dismissMenu();
       if (action === "copy") {
         const text = collieInboxMessage.legacyPreview(msg.text) || trigger?.textContent?.trim() || "";
         if (!text) { hooks.toast("没有可以复制的文字", "attn"); return; }
         const ok = await hooks.copy(text);
         hooks.toast(ok ? "已复制" : "复制失败", ok ? "" : "attn");
-      } else if (action === "read_through") await hooks.readThrough(msg);
+        return;
+      }
+      // A reply can push a topic entry. Wait for the menu step to be popped first.
+      await back;
+      if (convID !== id || !isCurrent()) return;
+      if (action === "read_through") await hooks.readThrough(msg);
       else if (action === "quote" && getDetail()?.lark?.topic_mode && !topic) {
         if (isRoot(msg)) await openTopic(msg, true);
       } else {
@@ -408,6 +441,7 @@
     async function openTopic(msg, comment, fromHistory = false, opener = comment ? "comment" : "title") {
       if (!msg?.thread_id) return;
       if (topic?.root.thread_id !== msg.thread_id) {
+        close();
         topic = { root: msg, msgs: commentsIn(getDetail().msgs || [], msg) };
         reply = null;
         publish = false;
@@ -420,6 +454,7 @@
       await refreshTopic(true);
       if (topic !== wanted || !isCurrent()) return;
       redraw();
+      if (fromHistory) syncMenu(hooks.menuSnapshot());
       if (comment) focusInput();
     }
     async function openLinkedTopic(rootID, active) {
@@ -440,6 +475,7 @@
       hooks.topicChanged(found.thread_id, true, found.id, "title");
       hooks.replyMode();
       redraw();
+      syncMenu(hooks.menuSnapshot());
       return true;
     }
     async function write(b, msg, body) {
@@ -458,14 +494,15 @@
         sent = true;
         if (forward) hooks.toast("已转发");
         if (convID === id && isCurrent()) {
-          if (inMenu && dialog.contains(b)) close();
+          if (inMenu && dialog.contains(b)) await dismissMenu();
+          if (convID !== id || !isCurrent()) return;
           topicRequest = null;
           await hooks.reload();
         }
       } catch (err) {
         const transportFailure = err instanceof TypeError && err.status == null;
         const uncertain = !sent && (forward || recall) && (err.code === "uncertain" || transportFailure);
-        if (uncertain && dialog.open && dialog.contains(b)) close();
+        if (uncertain && dialog.open && dialog.contains(b)) dismissMenu();
         const fallback = recall ? RECALL_UNCERTAIN : "没有收到转发回执，消息可能已经转发，请到飞书确认";
         const message = uncertain && transportFailure ? fallback : err.message;
         if (!sent && !uncertain && formError && dialog.open && dialog.contains(b)) {
@@ -483,6 +520,8 @@
       return write(b, msg, { action: "reaction", key, active: !msg?.reactions?.some((r) => r.key === key && r.mine) });
     }
     function leaveTopic() {
+      close();
+      clearHold();
       topic = reply = null;
       topicRequest = null;
       hooks.topicChanged("", true);
@@ -555,7 +594,7 @@
       topicRequest = null;
     }
     const opts = () => isCurrent() ? { topicRoot: rootFor(), topicMsgs: topic?.msgs, topicFilter: filter, larkReply: reply, larkPublish: publish } : {};
-    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
+    return { reset, close, refreshTopic, click, sendOpts, sent, opts, syncTopic, syncMenu, openLinkedTopic, interacting: () => dialog.open || !!root.querySelector(".inline-emoji-picker:popover-open") || !!down || groupReceipts?.interacting() };
   }
 
   window.collieInboxLark = { init: (escape) => { esc = escape; }, bind, reactionRenderer, messageAttrs, openButton, isRoot, topicFeed, topicDetail, messageIndex, messageQuote, messageReceipt, quoteHTML, title, subscribeButton };

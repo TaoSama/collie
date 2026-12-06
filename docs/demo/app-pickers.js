@@ -54,7 +54,8 @@ collieApp.register(function* (shared) {
     syncPick(sel);
   }
   function openPick(sel) {
-    closePick();
+    if (!sel.isConnected) return false;
+    if (pickOpen !== sel) closePick();
     (0, shared.closeAttach)();
     pickOpen = sel;
     // A modal <dialog> sits in the top layer, above any z-index: the menu has
@@ -95,6 +96,7 @@ collieApp.register(function* (shared) {
     }
     ((0, shared.$)(".po.on:not([disabled])", pickPop) || (0, shared.$)(".po:not([disabled])", pickPop))?.focus({ preventScroll: true });
     (0, shared.$)(".po.on", pickPop)?.scrollIntoView({ block: "nearest" });
+    (0, shared.trackOverlay)(pickPop, () => openPick(sel), closePick);
   }
   function closePick(refocus) {
     if (!pickOpen) return;
@@ -103,6 +105,7 @@ collieApp.register(function* (shared) {
     pickPop.hidden = true;
     pickBack.hidden = true;
     sel._pick.setAttribute("aria-expanded", "false");
+    (0, shared.untrackOverlay)(pickPop);
     if (refocus) sel._pick.focus({ preventScroll: true });
   }
   pickPop.addEventListener("click", async (e) => {

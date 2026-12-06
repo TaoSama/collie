@@ -161,7 +161,8 @@ collieApp.register(function* (shared) {
   navigator.serviceWorker?.addEventListener("message", (e) => {
     if (e.data?.type !== "open") return;
     const h = new URL(e.data.url, location.origin).hash;
-    if (h && h !== location.hash) location.hash = h;
+    if (h.startsWith("#/d/") && h !== location.hash) void (0, shared.followDecision)(h.slice(4));
+    else if (h && h !== location.hash) location.hash = h;
     else if (h) (0, shared.route)();
   });
 

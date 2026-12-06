@@ -13,6 +13,7 @@ collieApp.register(function* (shared) {
     get diagnosticStates() { return diagnosticStates; },
     get drawDevicesBody() { return drawDevicesBody; },
     get openMachineDetail() { return openMachineDetail; },
+    get syncMachineDetail() { return syncMachineDetail; },
     get selectMachineTab() { return selectMachineTab; },
     get expandDiagnostic() { return expandDiagnostic; },
     get runMachineDiagnostics() { return runMachineDiagnostics; },
@@ -221,16 +222,32 @@ collieApp.register(function* (shared) {
   }
 
   const diagnosticsURL = (id) => "/api/diagnostics?" + new URLSearchParams({ machine: id });
-  function openMachineDetail(id, tab = "diag") {
+  function openMachineDetail(id, tab = "diag", fromHistory = false) {
     const body = (0, shared.$)("#devices-body");
+    if (!fromHistory) (0, shared.layerStep)({ machine: { id, tab } });
     machineDetail = { id, tab, scrollTop: body.scrollTop };
     (0, shared.markProgrammaticScroll)();
     body.scrollTop = 0;
     return selectMachineTab(tab);
   }
 
+  function syncMachineDetail(snapshot) {
+    if (snapshot) {
+      if (machineDetail?.id !== snapshot.id) void openMachineDetail(snapshot.id, snapshot.tab, true);
+      else if (machineDetail.tab !== snapshot.tab) void selectMachineTab(snapshot.tab);
+    } else if (machineDetail) {
+      const { scrollTop } = machineDetail;
+      machineDetail = null;
+      (0, shared.drawFleetUp)();
+      (0, shared.$)("#devices-body").scrollTop = scrollTop;
+    }
+  }
+
   async function selectMachineTab(tab) {
     machineDetail.tab = tab;
+    if (history.state?.machine && history.state.machine.tab !== tab) {
+      history.replaceState({ ...history.state, machine: { id: machineDetail.id, tab } }, "");
+    }
     if (tab === "disk") {
       (0, shared.drawFleetUp)();
       return;

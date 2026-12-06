@@ -266,8 +266,11 @@ collieApp.register(function* (shared) {
     }
     showUrl(blobUrl, { size: f.size, machine: f.machine });
   }
-  function openLightbox(items, index = 0) {
+  let lbVisit;
+  function openLightbox(items, index = 0, visit = { index }) {
     if (!lightbox || !items?.length) return;
+    (0, shared.trackOverlay)(lightbox, () => openLightbox(items, visit.index, visit), closeLightbox);
+    lbVisit = visit;
     const sc = (0, shared.viewScroller)(shared.view);
     lbSavedScroll = sc ? { sc, top: sc.scrollTop } : null;
     lbItems = items;
@@ -317,6 +320,9 @@ collieApp.register(function* (shared) {
     });
     let lbWheelX = 0, lbWheelLast = 0, lbWheelLock = 0;
     lightbox.addEventListener("close", () => {
+      if (lightbox.open) return;
+      if (lbVisit) lbVisit.index = lbIdx;
+      (0, shared.untrackOverlay)(lightbox);
       lightbox.returnValue = "";
       lightbox.removeAttribute("data-closing");
       lightbox.classList.remove("is-zoomed", "is-dragging", "no-anim");

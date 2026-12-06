@@ -137,8 +137,14 @@ collieApp.register(function* (shared) {
       ctxPop.style.top = Math.min(Math.max(8, y), innerHeight - h - 8) + "px";
     }
     (0, shared.$)(".po:not([disabled])", ctxPop)?.focus({ preventScroll: true });
+    (0, shared.trackOverlay)(ctxPop, () => openCtx(row, x, y), closeCtx);
   }
-  function closeCtx() { ctxPop.hidden = true; ctxBack.hidden = true; ctxRow = null; }
+  function closeCtx() {
+    ctxPop.hidden = true;
+    ctxBack.hidden = true;
+    ctxRow = null;
+    (0, shared.untrackOverlay)(ctxPop);
+  }
   const sideBox = (0, shared.$)("#side-groups");
   // Holding a session on a touch screen opens the menu too (iOS sends no
   // contextmenu for a link); the tap that ends the hold doesn't open it.

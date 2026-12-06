@@ -183,11 +183,13 @@ collieApp.register(function* (shared) {
 
   function closeFeedbackMenu(focus = false) {
     quoteTargetMenu.hidden = true;
+    (0, shared.untrackOverlay)(quoteTargetMenu);
     (0, shared.$)(".qt-to", quoteTargetRow).setAttribute("aria-expanded", "false");
     if (focus) (0, shared.$)(".qt-to", quoteTargetRow).focus({ preventScroll: true });
   }
-  (0, shared.$)(".qt-to", quoteTargetRow).addEventListener("click", (e) => {
-    if (!quoteTargetMenu.hidden) { closeFeedbackMenu(true); return; }
+  function openFeedbackMenu() {
+    const anchor = (0, shared.$)(".qt-to", quoteTargetRow);
+    if (!anchor.getClientRects().length) return false;
     closeFeedbackToast?.();
     const ids = new Set([feedbackOrigin, "collie", ...shared.state.agents.filter((a) => !(0, shared.isLocalRouter)(a)).map((a) => "p:" + a.pane_id)]);
     const choices = [...ids].filter(Boolean).map(describeFeedback).filter(Boolean);
@@ -198,25 +200,30 @@ collieApp.register(function* (shared) {
         <span class="tick">${(0, shared.ico)("check")}</span>
       </button>`).join("") + "<p>已引用的段落会移到选中的会话。原有文字和附件留在各自的草稿里。</p>";
     quoteTargetMenu.hidden = false;
-    const anchor = e.currentTarget, r = anchor.getBoundingClientRect();
+    const r = anchor.getBoundingClientRect();
     anchor.setAttribute("aria-expanded", "true");
     quoteTargetMenu.style.left = Math.max(8, Math.min(r.left, innerWidth - quoteTargetMenu.offsetWidth - 8)) + "px";
     quoteTargetMenu.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - quoteTargetMenu.offsetHeight - 8)) + "px";
     ((0, shared.$)('[aria-pressed="true"]', quoteTargetMenu) || (0, shared.$)("button", quoteTargetMenu))?.focus({ preventScroll: true });
+    (0, shared.trackOverlay)(quoteTargetMenu, openFeedbackMenu, closeFeedbackMenu);
+  }
+  (0, shared.$)(".qt-to", quoteTargetRow).addEventListener("click", () => {
+    if (quoteTargetMenu.hidden) openFeedbackMenu();
+    else closeFeedbackMenu(true);
   });
   quoteTargetMenu.addEventListener("click", async (e) => {
     const nextId = e.target.closest("[data-feedback]")?.dataset.feedback;
     if (!nextId) return;
-    closeFeedbackMenu(true);
-    if (nextId === feedbackTarget) return;
-    const seq = shared.fileSeq, previous = feedbackTarget;
+    if (nextId === feedbackTarget) { closeFeedbackMenu(true); return; }
+    const seq = shared.fileSeq, previous = feedbackTarget, menuState = history.state;
+    const current = () => !quoteTargetMenu.hidden && history.state === menuState && seq === shared.fileSeq && feedbackTarget === previous;
     await prepareFeedback(previous, nextId);
-    if (seq !== shared.fileSeq || feedbackTarget !== previous) return;
+    if (!current()) return;
     const prev = describeFeedback(previous), next = describeFeedback(nextId);
-    if (!next) return;
+    if (!next) { closeFeedbackMenu(true); return; }
     const from = feedbackDraft(prev), to = feedbackDraft(next);
     await Promise.all([from?.loading, to?.loading]);
-    if (seq !== shared.fileSeq || feedbackTarget !== previous) return;
+    if (!current()) return;
     const moved = (from?.quotes || []).filter((q) => q.kind !== "chat");
     if (moved.length) {
       to.quotes = to.quotes.concat(moved);
@@ -226,9 +233,12 @@ collieApp.register(function* (shared) {
     }
     feedbackTarget = nextId;
     drawFeedback();
+    const narrow = (0, shared.narrow)();
+    const replaceMenu = moved.length && !narrow && location.hash !== next.hash;
+    if (!replaceMenu) closeFeedbackMenu(true);
     if (moved.length) {
-      if (!(0, shared.narrow)()) focusFeedback(next);
-      if ((0, shared.narrow)()) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
+      if (!narrow) focusFeedback(next, undefined, replaceMenu);
+      if (narrow) showFeedbackToast(`引用改发到「${next.name}」`, next, moved.at(-1).id);
       else (0, shared.toast)(`引用改发到「${next.name}」`);
     }
   });
@@ -239,7 +249,7 @@ collieApp.register(function* (shared) {
     if (e.key === "Escape" && !quoteTargetMenu.hidden) { e.preventDefault(); closeFeedbackMenu(true); }
   });
 
-  function focusFeedback(t, id) {
+  function focusFeedback(t, id, replaceMenu = false) {
     if ((0, shared.narrow)() && (0, shared.$)("#app").classList.contains("has-file")) {
       // Keep the existing file history entry so back and forward still work.
       if (location.hash === t.hash && (!t.id.startsWith("run:") || t.scope === shared.runOpen?.root) && history.state?.file) {
@@ -250,14 +260,14 @@ collieApp.register(function* (shared) {
       (0, shared.closeFilePane)();
     }
     if (location.hash !== t.hash) {
-      const path = (0, shared.$)("#app").classList.contains("has-file") ? shared.fvCur?.reqPath : "";
       (0, shared.discardForwardFiles)();
-      history.pushState({ collieIdx: shared.navCur + 1, colliePrev: shared.navHash }, "", t.hash);
-      keepFeedbackFile = !!path;
+      const collieIdx = shared.navCur + (replaceMenu ? 0 : 1);
+      const file = (0, shared.$)("#app").classList.contains("has-file") && (0, shared.carryFilePane)(collieIdx);
+      history[replaceMenu ? "replaceState" : "pushState"]({ collieIdx, colliePrev: shared.navHash, ...(file && { file }) }, "", t.hash);
+      keepFeedbackFile = !!file;
       try { (0, shared.route)(); } finally { keepFeedbackFile = false; }
-      if (path) (0, shared.showFilePane)(path);
     }
-    if (t.id.startsWith("run:") && shared.runOpen?.root !== t.scope) (0, shared.openRun)(t.scope);
+    if (t.id.startsWith("run:") && shared.runOpen?.root !== t.scope) (0, shared.openRun)(t.scope, "", false, { keepFile: true });
     if (t.form.id === "composer" && (0, shared.curMode)() !== "chat") (0, shared.setMode)("chat");
     t.form._refreshQuotes(feedbackDraft(t), id);
   }

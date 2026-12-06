@@ -12,6 +12,8 @@ const layersSource = app.slice(app.indexOf("  function layerStep("), app.indexOf
 const runWidthSource = app.slice(app.indexOf("  const RUN_W ="), app.indexOf("  const ICON_RUN ="));
 const runHistorySource = app.slice(app.indexOf("  let runTimer ="), app.indexOf("  // Redrawn with the chat"));
 const besideSource = app.slice(app.indexOf("  const MAIN_MIN ="), app.indexOf("  // The sidebar's edge"));
+const closedPaneSource = app.slice(app.indexOf("  function skipClosedPane("), app.indexOf("  const repeatableDialogs ="));
+const focusFeedbackSource = app.slice(app.indexOf("  function focusFeedback("), app.indexOf("  function showFeedbackToast("));
 
 function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = false, nestedFiles = 1, nestedRun = false } = {}) {
   const listeners = new Map();
@@ -67,15 +69,29 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     inboxOpen: () => false, discardForwardFiles() {}, syncFileSwipeState() {},
     quoteSelection: { clear() {} }, closeFeedbackMenu() {}, clearDirectoryView() {}, clearTimeout() {}, setTimeout: (close) => close(),
     openFile: (...args) => env.showFilePane(...args),
+    keepFeedbackFile: false, feedbackDraft: () => ({}),
+    route() {
+      env.navHash = env.location.hash;
+      env.navCur = entries.length - 1;
+      env.syncFile();
+    },
     history: {
       get state() { return entries[env.navCur]; },
-      pushState(state) { entries.splice(env.navCur, entries.length, state); },
-      replaceState(state) { entries[env.navCur] = state; },
+      pushState(state, _, hash) {
+        entries.splice(state.collieIdx, entries.length, state);
+        env.location.hash = hash;
+      },
+      replaceState(state, _, hash) {
+        entries[env.navCur] = state;
+        if (hash) env.location.hash = hash;
+      },
       go(steps) {
         traversals++;
+        const previous = env.navCur;
         env.navCur += steps;
         env.syncFile();
         env.syncRun();
+        env.skipClosedPane(previous);
       },
       back() { this.go(-1); },
       forward() { this.go(1); },
@@ -90,7 +106,7 @@ function fixture({ width = 390, narrow = width <= 760, scrollTop = 0, header = f
     init.next();
   } };
   vm.createContext(env);
-  vm.runInContext(layersSource + besideSource + runWidthSource + runHistorySource + fileSource, env);
+  vm.runInContext(layersSource + besideSource + runWidthSource + runHistorySource + fileSource + closedPaneSource + focusFeedbackSource, env);
   if (nestedRun) vm.runInContext("runIdx = navCur", env);
   for (let i = 0; i < nestedFiles; i++) env.showFilePane(`preview-${i}.md`, false, { relative: i > 0 });
   vm.runInContext(source, env);
@@ -252,6 +268,157 @@ test("replacing a wide run after shrinking the window restores the prior file at
   env.history.forward();
   assert.equal(env.runOpen?.root, "e13");
   assert.equal(open(), false);
+});
+
+test("opening a quote's reply target leaves the reader visible when both panes cannot fit", () => {
+  const { env, open } = fixture({ width: 1440 });
+  const fileIdx = env.navCur;
+  env.focusFeedback({ id: "run:e12", scope: "e12", hash: "#/collie", form: { id: "run-composer", _refreshQuotes() {} } });
+  assert.equal(env.navCur, fileIdx);
+  assert.equal(env.runOpen, null);
+  assert.equal(open(), true);
+});
+
+test("closing either lower pane skips its empty step on Back and Forward", () => {
+  for (const lower of ["run", "file"]) {
+    const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
+    const base = env.navCur;
+    if (lower === "run") {
+      env.openRun("e12");
+      env.showFilePane("attachment.apk");
+      env.dismissRun();
+    } else {
+      env.showFilePane("attachment.apk");
+      env.openRun("e12");
+      env.dismissFile();
+    }
+    const top = env.navCur;
+    env.history.back();
+    assert.equal(env.navCur, base);
+    assert.equal(open(), false);
+    assert.equal(env.runOpen, null);
+    env.history.forward();
+    assert.equal(env.navCur, top);
+    assert.equal(open(), lower === "run");
+    assert.equal(env.runOpen?.root, lower === "file" ? "e12" : undefined);
+  }
+});
+
+test("discarded linked reader steps are skipped together on Back and Forward", () => {
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
+  const base = env.navCur;
+  env.showFilePane("first.md");
+  env.showFilePane("linked.md", false, { relative: true });
+  env.openRun("e12");
+  const top = env.navCur;
+  env.dismissFile();
+  env.history.back();
+  assert.equal(env.navCur, base);
+  assert.equal(env.runOpen, null);
+  env.history.forward();
+  assert.equal(env.navCur, top);
+  assert.equal(env.runOpen?.root, "e12");
+  assert.equal(open(), false);
+});
+
+test("Back to the first linked file does not reopen the explicitly closed run", () => {
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
+  const base = env.navCur;
+  env.openRun("e12");
+  const runStart = env.navCur;
+  env.showFilePane("first.md");
+  const first = env.navCur;
+  env.showFilePane("linked.md", false, { relative: true });
+  const linked = env.navCur;
+  assert.equal(env.history.state.runStart, runStart);
+  env.dismissRun();
+  env.history.back();
+  assert.equal(env.navCur, first);
+  assert.equal(env.history.state.file.path, "first.md");
+  assert.equal(env.history.state.runStart, undefined);
+  assert.equal(env.runOpen, null);
+  assert.equal(open(), true);
+  env.history.forward();
+  assert.equal(env.navCur, linked);
+  assert.equal(env.history.state.file.path, "linked.md");
+  assert.equal(env.runOpen, null);
+  env.dismissFile();
+  assert.equal(env.navCur, base);
+  assert.equal(open(), false);
+});
+
+test("an old run history entry can still be explicitly closed before a file", () => {
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0, nestedRun: true });
+  assert.equal(env.history.state.runStart, undefined);
+  env.history.replaceState({ ...env.history.state, colliePrev: "#/collie" });
+  env.showFilePane("attachment.apk");
+  env.dismissRun();
+  env.dismissFile();
+  assert.equal(env.navCur, 0);
+  assert.equal(open(), false);
+  assert.equal(env.runOpen, null);
+});
+
+test("explicitly replacing an inherited run takes ownership of the current history step", () => {
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
+  env.openRun("e12");
+  const firstRun = env.navCur;
+  env.showFilePane("first.md");
+  const replacement = env.navCur;
+  env.openRun("e13");
+  assert.equal(env.history.state.runStart, replacement);
+  env.dismissRun();
+  assert.equal(env.navCur, firstRun);
+  assert.equal(env.runOpen?.root, "e12");
+  assert.equal(open(), false);
+});
+
+test("a step with a dismissed lower reader still restores its task panel", () => {
+  const { env, open } = fixture({ width: 2000, nestedFiles: 0 });
+  env.showFilePane("attachment.apk");
+  const fileIdx = env.navCur;
+  const taskPanel = { layer: true };
+  env.history.replaceState({ ...env.history.state, taskPanel });
+  env.openRun("e12");
+  env.dismissFile();
+  env.history.back();
+  assert.equal(env.navCur, fileIdx);
+  assert.equal(env.history.state.taskPanel, taskPanel);
+  assert.equal(open(), false);
+});
+
+test("closing a carried reader keeps its destination route and preserves the origin history step", () => {
+  const { env, open } = fixture({ width: 1440 });
+  const origin = env.history.state;
+  const index = env.navCur + 1;
+  env.focusFeedback({ id: "p:worker", hash: "#/p/worker", form: { _refreshQuotes() {} } });
+  assert.equal(env.navCur, index);
+  assert.equal(env.history.state.file.path, origin.file.path);
+  assert.equal(open(), true);
+  env.dismissFile();
+  assert.equal(env.navCur, index);
+  assert.equal(open(), false);
+  assert.equal(env.history.state.file, undefined);
+  env.navHash = "#/collie";
+  env.history.back();
+  assert.equal(open(), true);
+  assert.equal(env.history.state, origin);
+});
+
+test("a cross-conversation quote replaces the menu step with the destination reader", () => {
+  const { env, open } = fixture({ width: 1440 });
+  const origin = env.history.state;
+  env.layerStep({ overlays: [1] });
+  const menuIdx = env.navCur;
+  env.focusFeedback({ id: "p:worker", hash: "#/p/worker", form: { _refreshQuotes() {} } }, undefined, true);
+  assert.equal(env.navCur, menuIdx);
+  assert.equal(env.navHash, "#/p/worker");
+  assert.equal(env.history.state.overlays, undefined);
+  assert.equal(env.history.state.file.path, origin.file.path);
+  assert.equal(open(), true);
+  env.navHash = "#/collie";
+  env.history.back();
+  assert.equal(env.history.state, origin);
 });
 
 test("a browser Back during the exit animation cannot trigger a second traversal", () => {
