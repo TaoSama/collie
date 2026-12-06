@@ -3,13 +3,12 @@
     <string name="companion_settings">设置</string>
     <string name="companion_pair_title">配对 Collie</string>
     <string name="companion_repair_title">重新配对</string>
-    <string name="companion_pair_help">在 Collie 的「设备」页生成一次性配对码，然后填写 Hub 地址与配对码。</string>
-    <string name="companion_pair_origin">Hub 地址</string>
-    <string name="companion_pair_code">配对码</string>
+    <string name="companion_pair_help">在 Collie 的「设备 → 连接」中复制手机的配对链接，然后粘贴到下方。</string>
+    <string name="companion_pair_address">配对地址</string>
     <string name="companion_pair_name">设备名称</string>
     <string name="companion_pair_submit">配对</string>
     <string name="companion_pair_busy">正在配对…</string>
-    <string name="companion_pair_address_invalid">请输入有效的 Hub HTTPS 地址。</string>
+    <string name="companion_pair_address_invalid">请输入有效的 HTTPS 配对链接。</string>
     <string name="companion_pair_rejected">配对未通过。请核对地址并在 Collie 生成新码。</string>
     <string name="companion_pair_unavailable">无法完成配对。请检查网络和 Collie 设备列表，再生成新码。</string>
     <string name="companion_pair_failed">无法保存配对，请重试。</string>

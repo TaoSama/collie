@@ -323,14 +323,16 @@ collieApp.register(function* (shared) {
       </div>`;
   function devPairing(r) {
       const addrs = r.addresses || [];
-      if (!addrs.includes(shared.devAddr)) shared.devAddr = addrs[0] || location.origin;
+      const selectedAddr = addrs.includes(shared.devAddr) ? shared.devAddr : "";
+      const nodeAddr = selectedAddr || addrs[0] || location.origin;
+      const phoneAddr = selectedAddr || r.pairing_https_address || nodeAddr;
       const fresh = (k) => shared.pairing[k] && shared.pairing[k].expires - Date.now() > 15000;
       const pb = fresh("browser") ? shared.pairing.browser : null;
-      const phoneURL = pb ? `${shared.devAddr}/?pair=${pb.code}` : "";
+      const phoneURL = pb ? `${phoneAddr}/?pair=${pb.code}` : "";
       const pm = fresh("machine") ? shared.pairing.machine : null;
-      const nodeCmd = pm ? `collie node --hub ${shared.devAddr} --code ${pm.code}` : "";
-      const installCmd = pm ? `${shared.INSTALL} node --hub ${shared.devAddr} --code ${pm.code}` : "";
-      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === shared.devAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
+      const nodeCmd = pm ? `collie node --hub ${nodeAddr} --code ${pm.code}` : "";
+      const installCmd = pm ? `${shared.INSTALL} node --hub ${nodeAddr} --code ${pm.code}` : "";
+      const addrSel = addrs.length > 1 ? `<label class="addr-pick">用这个地址<select id="dev-addr" data-pick="compact">${addrs.map((a) => `<option ${a === phoneAddr ? "selected" : ""}>${(0, shared.esc)(a)}</option>`).join("")}</select></label>` : "";
       return `
       <p class="panel-intro">Collie 适合放在一台常开的开发机上当 hub：手机、平板和浏览器只连 hub；你的 Mac 等电脑运行 <code>collie node</code> 主动连上来，hub 就能在上面开 agent、看对话、处理确认。不用开端口，也不需要 SSH。</p>
 

@@ -646,10 +646,11 @@ func (s *Server) listDevices(w http.ResponseWriter, r *http.Request) {
 	local := s.herdr.Machines()[0]
 	_, herdrErr := s.herdr.local.conn.call(r.Context(), "workspace.list", nil)
 	writeJSON(w, 200, map[string]any{
-		"devices":   out,
-		"hub":       map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true)},
-		"addresses": s.addresses(r),
-		"latest":    latestVersion(true),
+		"devices":               out,
+		"hub":                   map[string]any{"name": local.Name, "home": local.Home, "herdr": herdrErr == nil, "version": version, "agents": localAgents(local.Home, true)},
+		"addresses":             s.addresses(r),
+		"pairing_https_address": s.pairingHTTPSAddress(),
+		"latest":                latestVersion(true),
 	})
 }
 

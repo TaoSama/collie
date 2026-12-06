@@ -37,14 +37,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.HubHttpException
+import io.github.taosama.collie.data.parsePairingLink
 import java.io.IOException
 import java.security.GeneralSecurityException
-import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
@@ -54,8 +53,7 @@ internal fun PairingScreen(
     onPair: suspend (String, String, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var origin by rememberSaveable { mutableStateOf("") }
-    var code by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
     var deviceName by rememberSaveable { mutableStateOf(defaultName) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<Int?>(null) }
@@ -71,24 +69,12 @@ internal fun PairingScreen(
         PairingHeader(defaultName, repairing = message != null)
         message?.let { PairingMessage(it) }
         PairingField(
-            value = origin,
-            onValueChange = { origin = it },
-            label = R.string.companion_pair_origin,
-            enabled = !busy,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
-        )
-        PairingField(
-            value = code,
-            onValueChange = { code = it },
-            label = R.string.companion_pair_code,
+            value = address,
+            onValueChange = { address = it },
+            label = R.string.companion_pair_address,
             enabled = !busy,
             textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Ascii,
-                capitalization = KeyboardCapitalization.Characters,
-                autoCorrectEnabled = false,
-                imeAction = ImeAction.Next,
-            ),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Next),
         )
         PairingField(
             value = deviceName,
@@ -105,8 +91,9 @@ internal fun PairingScreen(
                 focus.clearFocus()
                 scope.launch {
                     try {
-                        onPair(origin.trim(), code.trim().uppercase(Locale.ROOT), deviceName.trim())
-                        code = ""
+                        val (origin, code) = parsePairingLink(address)
+                        onPair(origin, code, deviceName.trim())
+                        address = ""
                     } catch (_: IllegalArgumentException) {
                         error = R.string.companion_pair_address_invalid
                     } catch (failure: HubHttpException) {
@@ -124,7 +111,7 @@ internal fun PairingScreen(
                     }
                 }
             },
-            enabled = !busy && origin.isNotBlank() && code.isNotBlank() && deviceName.isNotBlank(),
+            enabled = !busy && address.isNotBlank() && deviceName.isNotBlank(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
             shape = CompanionControlShape,
             colors = ButtonDefaults.buttonColors(

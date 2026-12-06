@@ -6,8 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net"
-	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -28,7 +26,6 @@ const (
 var (
 	githubAccountName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
 	githubHookRepo    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}$`)
-	sharedGatewayIP   = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 type managedWebhookIdentity struct {
@@ -57,17 +54,7 @@ func (s *Server) managedWebhookSecret(epoch uint64) string {
 func (s *Server) githubWebhookEndpoint(epoch uint64) (extproto.WebhookEndpoint, error) {
 	for _, raw := range s.publicURLs {
 		base, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil ||
-			base.RawQuery != "" || base.ForceQuery || base.Fragment != "" || strings.Trim(base.Path, "/") != "" {
-			continue
-		}
-		host := strings.ToLower(strings.TrimSuffix(base.Hostname(), "."))
-		if ip := net.ParseIP(host); ip != nil {
-			addr, _ := netip.AddrFromSlice(ip)
-			if !ip.IsGlobalUnicast() || ip.IsPrivate() || sharedGatewayIP.Contains(addr.Unmap()) {
-				continue
-			}
-		} else if !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".ts.net") {
+		if err != nil || !isPublicHTTPSOrigin(base) {
 			continue
 		}
 		base.Path = managedGitHubPath + s.managedWebhookInstance()

@@ -3,6 +3,7 @@ package io.github.taosama.collie.data
 import java.io.IOException
 import java.net.URI
 import java.net.URISyntaxException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -51,6 +52,21 @@ fun canonicalHubOrigin(input: String): String {
         "The Hub origin must be HTTPS with a host and optional port"
     }
     return url.toString().removeSuffix("/")
+}
+
+internal fun parsePairingLink(input: String): Pair<String, String> {
+    val value = input.trim()
+    val uri = try {
+        URI(value)
+    } catch (_: URISyntaxException) {
+        throw IllegalArgumentException("Invalid pairing link")
+    }
+    require(uri.rawPath.isNullOrEmpty() || uri.rawPath == "/")
+    val origin = canonicalHubOrigin("${uri.scheme}://${uri.rawAuthority.orEmpty()}")
+    val codes = value.toHttpUrl().queryParameterValues("pair")
+    val code = codes.singleOrNull()?.trim().orEmpty()
+    require(code.isNotEmpty())
+    return origin to code.uppercase(Locale.ROOT)
 }
 
 class HubApi internal constructor(private val baseClient: OkHttpClient) {

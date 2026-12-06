@@ -31,6 +31,30 @@ class HubApiTest {
     private val requests = CopyOnWriteArrayList<Request>()
 
     @Test
+    fun pairingLinkSplitsAndNormalizesOriginAndCode() {
+        assertEquals(
+            "https://hub.example.org:8443" to "ABCDEFGH",
+            parsePairingLink(" https://HUB.example.org:8443/?pair=%61bcdefgh "),
+        )
+    }
+
+    @Test
+    fun pairingLinkRejectsInvalidOriginAndMissingOrAmbiguousCodes() {
+        listOf(
+            "http://hub.example.org/?pair=ABCDEFGH",
+            "https://user@hub.example.org/?pair=ABCDEFGH",
+            "https://hub.example.org/workbench?pair=ABCDEFGH",
+            "https://hub.example.org/bad/../?pair=ABCDEFGH",
+            "https://hub.example.org/",
+            "https://hub.example.org/?pair=%20",
+            "https://hub.example.org/?pair=ABCDEFGH&pair=234567AB",
+            "https://hub.example.org/?pair=%xx",
+        ).forEach { input ->
+            assertThrows(input, IllegalArgumentException::class.java) { parsePairingLink(input) }
+        }
+    }
+
+    @Test
     fun pairingRequestsABrowserTokenAndVerifiesIt() = runBlocking {
         val api = fakeHub { request ->
             when (request.url.encodedPath) {
