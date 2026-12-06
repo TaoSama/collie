@@ -92,3 +92,33 @@ test("share groups index live targets once and opening rechecks availability", a
   ext[0].can_send = false;
   await assert.rejects(openShareTarget(group.rows[0], "", []), /分享会话已变更/);
 });
+
+test("share picker groups a remembered session by its assigned project", () => {
+  const saved = new Map();
+  const rows = [
+    { id: "moved", cwd: "/work/old", projectDir: "/work/new" },
+    { id: "legacy", cwd: "/work/old" },
+  ].map((row) => ({ ...row, src: "ext", kind: "codex", machine: "", presentation: {} }));
+  const { rememberShareTargets, shareGroups } = vm.runInNewContext([
+    section("  const STATUS_GROUPS =", "  // Another app's session Collie can only read"),
+    section("  function sideGroups(", "  const sessionGroupTitle ="),
+    section("  let knownShareTargets =", "  const openShareTarget ="),
+    "({ rememberShareTargets, shareGroups })",
+  ].join("\n"), {
+    store: { get: (key, fallback) => saved.get(key) || fallback, set: (key, value) => saved.set(key, value) },
+    ext: rows.map(({ id }) => ({ id, can_send: true })),
+    state: { machines: [], agents: [], shells: [] },
+    hubSuffix: () => "", remote: new Map(), sideByRow: new Map(),
+    mainChatTarget: () => ({ form: { _draftInfo() {} } }),
+    $: () => ({ hidden: false, _draftInfo() {} }),
+    machineName: () => "", KIND_LABEL: {}, base: (path) => path.split("/").at(-1), tilde: (path) => path,
+  });
+  rememberShareTargets(rows);
+  const groups = shareGroups();
+  const moved = groups.find((g) => g.label === "new");
+  const legacy = groups.find((g) => g.label === "old");
+  assert.deepEqual(Array.from(moved?.rows || [], (row) => row.id), ["moved"]);
+  assert.deepEqual(Array.from(legacy.rows, (row) => row.id), ["legacy"]);
+  assert.equal(moved.rows[0].displayDir, "/work/old");
+  assert.equal(saved.get("share-targets")[0].projectDir, "/work/new");
+});
