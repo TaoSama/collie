@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
   yield {
     get taskGoals() { return taskGoals; },
     get paintTopics() { return paintTopics; },
+    get goalsChanged() { return goalsChanged; },
   };
 
   const T = window.collieTopics;
@@ -14,13 +15,14 @@ collieApp.register(function* (shared) {
   const GOALS_REFRESH_MS = 10e3;
   const READER_W = 420;
   const PANE_CLOSE_MS = 360; // the beside pane's slide-out
+  const GOAL_FILE = /(^|\/)okr(-done)?\.md$/;
   const WASH_INSET = 14, WASH_TOP = 8, WASH_BOTTOM = 12;
   const on = () => shared.sup?.topics_goals === true;
   const $ = (s, el) => (0, shared.$)(s, el), $$ = (s, el) => (0, shared.$$)(s, el);
 
   let enabled = false, topics = new Map();
   let filter = "", barOpen = false, washes = shared.store.get("topicWashes", true) !== false;
-  let okr = { loaded: false }, okrAt = 0, okrLoad = null;
+  let okr = { loaded: false }, okrAt = 0, okrLoad = null, okrGen = 0;
   let reading = null; // { kind: "topic" | "file", name, line }
   let laneSig = "", laneSegs = [], bar = null;
 
@@ -48,23 +50,31 @@ collieApp.register(function* (shared) {
     closeReader();
     okr = { loaded: false };
     okrAt = 0;
+    okrLoad = null;
+    okrGen++; // a read still under way belongs to the time it was on
     shared.renderTaskPanel();
   }
 
   // ───────── goals: memory/okr.md, for the task panel's 目标 tab
   function loadGoals(force) {
-    if (okrLoad || (!force && Date.now() - okrAt < GOALS_REFRESH_MS)) return;
+    if ((okrLoad && !force) || (!force && Date.now() - okrAt < GOALS_REFRESH_MS)) return;
+    const gen = ++okrGen;
     const request = okrLoad = shared.api("/api/super/memory?area=goals", { signal: AbortSignal.timeout(GOALS_REFRESH_MS) }).then(({ files = [] }) => {
+      if (gen !== okrGen) return;
       const cur = files.find((f) => f.name === "okr.md"), done = files.find((f) => f.name === "okr-done.md");
-      okr = { ...T.parseOKR(cur?.text || ""), loaded: true, exists: !!cur, text: cur?.text || "", doneText: done?.text || "" };
+      okr = { ...T.parseOKR(cur?.text || ""), loaded: true, exists: !!cur, doneExists: !!done, text: cur?.text || "", doneText: done?.text || "" };
     }).catch((err) => {
-      okr = { ...okr, error: err.message || String(err) };
+      if (gen === okrGen) okr = { ...okr, error: err.message || String(err) };
     }).finally(() => {
       if (okrLoad !== request) return;
       okrLoad = null;
       okrAt = Date.now();
       if (enabled) shared.renderTaskPanel();
     });
+  }
+  // A goal file saved in the memory page: read it again now.
+  function goalsChanged(path) {
+    if (enabled && GOAL_FILE.test(String(path || ""))) loadGoals(true);
   }
   // The 目标 tab's count and content, or null while it is off.
   function taskGoals() {
@@ -163,7 +173,10 @@ collieApp.register(function* (shared) {
     bar.hidden = topics.size === 0;
     const shown = filter ? topics.get(filter)?.ids.length || 0 : 0;
     const html = T.barHTML(topics, { filter, open: barOpen, washes, shown }, esc);
-    if (bar._html !== html) bar.innerHTML = bar._html = html;
+    if (bar._html === html) return;
+    bar.innerHTML = bar._html = html;
+    // Redrawn, the chips scroll back to the start: keep the chosen one in view.
+    bar.querySelector(".ptx-chips .ptx-chip.on")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   function applyFilter() {
     const box = $("#super-thread");
@@ -198,25 +211,75 @@ collieApp.register(function* (shared) {
   });
 
   // ───────── reading a topic, or a goal file, beside the chat
+  // It borrows the pane a run of replies opens in, and works like one: a
+  // step in history (back closes it), the pane's swipe-down and Esc close it,
+  // and on a narrow desktop a file beside the chat makes room for it.
   const pane = $("#run-view"), runBox = $("#run-thread"), runBody = $("#run-body");
-  function showReader(title) {
-    if (!$("#task-panel").hidden) $("#task-btn").click();
+  let readerIdx = -1, readerTimer = 0;
+  const lender = shared.lendRunPane({
+    isOpen: () => !!reading,
+    dismiss: dismissReader,
+    close: (handover) => closeReader(handover),
+    sync: syncReader,
+  });
+  const sameReader = (a, b) => !!a && !!b && a.kind === b.kind && a.name === b.name && (a.line || 0) === (b.line || 0);
+  // r: { kind: "topic" | "file", name, line }. fromHistory: going back or
+  // forward to its step, so none is added.
+  function openReader(r, fromHistory = false) {
+    if (!enabled) return;
+    if (!(0, shared.roomFor)("run")) (0, shared.closeFilePane)();
+    const taskPopover = !$("#task-panel").hidden && !shared.taskDock.pinned;
+    if (taskPopover) shared.toggleTaskPanel(false);
     if (barOpen) { barOpen = false; renderBar(); }
-    $("#run-title").innerHTML = title;
+    if (!fromHistory) {
+      const st = history.state || {};
+      if ((shared.runOpen && st.run) || (reading && st.reader)) {
+        // Instead of what the pane had open: the same step, now this.
+        history.replaceState({ ...st, run: undefined, runStart: undefined, reader: r, readerStart: st.readerStart ?? st.runStart ?? shared.navCur }, "");
+      } else (0, shared.layerStep)({ reader: r, readerStart: shared.navCur + 1 });
+    }
+    readerIdx = history.state?.readerStart ?? shared.navCur;
+    lender.yieldRun(); // a run of replies open in the pane gives way
+    clearTimeout(readerTimer);
+    reading = r;
     $("#run-composer").hidden = true; // its replies go to a run of replies; a topic has none
     (0, shared.setBesideW)("run", shared.store.get("runW", 0) || READER_W);
     pane.hidden = false;
     $("#app").classList.add("has-run");
     runBody.scrollTop = 0;
+    if (r.kind === "topic") drawTopic(r.name);
+    else drawFile(r.name, r.line);
   }
-  // A run of replies is open: let it go first, then take the pane.
-  // Closing may wait on a history step; then its slide-out must finish.
-  function whenPaneFree(fn) {
-    if (!shared.runOpen) { fn(); return; }
-    shared.dismissRun();
-    const until = Date.now() + 2000;
-    const wait = () => shared.runOpen && Date.now() < until ? setTimeout(wait, 50) : setTimeout(fn, PANE_CLOSE_MS + 40);
-    wait();
+  // Closed by hand: take back its step in history.
+  function dismissReader() {
+    if (!reading) return;
+    const st = history.state || {};
+    if (st.reader && shared.navCur === readerIdx) { history.back(); return; }
+    closeReader();
+    if (st.reader) history.replaceState({ ...st, reader: undefined, readerStart: undefined }, "");
+  }
+  // After going back or forward: the reader that step has open, if any.
+  // True when the step is the reader's.
+  function syncReader(st) {
+    const r = st?.reader;
+    if (!r || !enabled) { closeReader(); return false; }
+    if (!sameReader(r, reading)) openReader(r, true);
+    readerIdx = st.readerStart ?? readerIdx;
+    return true;
+  }
+  // handover: a run of replies takes the pane at once; leave it showing.
+  function closeReader(handover = false) {
+    if (!reading) return;
+    reading = null;
+    $("#run-composer").hidden = false;
+    if (handover) return;
+    $("#app").classList.remove("has-run");
+    clearTimeout(readerTimer);
+    readerTimer = setTimeout(() => {
+      if (reading || shared.runOpen) return;
+      pane.hidden = true;
+      runBox.innerHTML = "";
+    }, PANE_CLOSE_MS);
   }
   function eventHTML(e) {
     const tone = { blocked: "blocked", done: "done", error: "failed" }[e.tone] || "unknown";
@@ -227,60 +290,37 @@ collieApp.register(function* (shared) {
     const link = goal ? ` · <button type="button" class="pt-link" data-pt-okr="${goal.it.line}">${esc(goal.o.title.replace(/\s*·.*$/, ""))} · ${esc(goal.it.title)}</button>` : "";
     return `<div class="pt-run-meta">${T.cue(t)}${t.worker ? ` · <span class="mono">${esc(t.worker)}</span>` : ""} · ${n} 条${link}</div>`;
   }
-  function openTopic(name) {
-    const t = topics.get(name);
-    if (!t) return;
-    whenPaneFree(async () => {
-      reading = { kind: "topic", name };
-      showReader(`${T.dot(t)}<span>${esc(t.name)}</span>`);
-      runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">加载中…</div>`;
-      let entries;
-      try {
-        ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name)));
-      } catch (err) {
-        if (reading?.name === name) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">读取失败：${esc(err.message || String(err))}</div>`;
-        return;
-      }
-      if (reading?.kind !== "topic" || reading.name !== name) return;
-      const html = entries.map((e) => e.role === "event" ? eventHTML(e)
-        : (0, shared.talkHTML)(e, { quote: e.re ? (0, shared.quoteLine)(e.re) : "" })).join("");
-      window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">这个话题还没有消息</div>`));
-    });
+  const readingTopic = (name) => reading?.kind === "topic" && reading.name === name;
+  async function drawTopic(name) {
+    const t = topics.get(name) || { name, color: T.colorOf(name), state: "done", count: 0 };
+    $("#run-title").innerHTML = `${T.dot(t)}<span>${esc(t.name)}</span>`;
+    runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">加载中…</div>`;
+    let entries;
+    try {
+      ({ entries } = await shared.api("/api/super/topic?name=" + encodeURIComponent(name)));
+    } catch (err) {
+      if (readingTopic(name)) runBox.innerHTML = topicMeta(t, t.count) + `<div class="tp-empty" role="status">读取失败：${esc(err.message || String(err))}</div>`;
+      return;
+    }
+    if (!readingTopic(name)) return;
+    const html = entries.map((e) => e.role === "event" ? eventHTML(e)
+      : (0, shared.talkHTML)(e, { quote: e.re ? (0, shared.quoteLine)(e.re) : "" })).join("");
+    window.collieRichText.replaceThread(runBox, topicMeta(t, entries.length) + (html || `<div class="tp-empty">这个话题还没有消息</div>`));
   }
-  function openGoalFile(name, line) {
-    whenPaneFree(() => {
-      reading = { kind: "file", name, line };
-      showReader(`<span class="mono">${esc(name)}</span>`);
-      runBox.innerHTML = T.sourceHTML(name, name === "okr.md" ? okr.text : okr.doneText, line, esc);
-      runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
-    });
+  function drawFile(name, line) {
+    $("#run-title").innerHTML = `<span class="mono">${esc(name)}</span>`;
+    runBox.innerHTML = T.sourceHTML(name, name === "okr.md" ? okr.text : okr.doneText, line, esc);
+    runBox.querySelector(".pt-src-l.on")?.scrollIntoView({ block: "center" });
   }
-  function closeReader() {
-    if (!reading) return;
-    reading = null;
-    $("#run-composer").hidden = false;
-    if (shared.runOpen) return; // a run of replies has the pane now
-    $("#app").classList.remove("has-run");
-    setTimeout(() => {
-      if (reading || shared.runOpen) return;
-      pane.hidden = true;
-      runBox.innerHTML = "";
-    }, PANE_CLOSE_MS);
-  }
+  const openTopic = (name) => topics.has(name) && openReader({ kind: "topic", name });
+  const openGoalFile = (name, line) => openReader({ kind: "file", name, line });
   document.addEventListener("click", (ev) => {
     if (!enabled) return;
     const t = ev.target;
-    if (t.closest?.("#super-thread [data-run]") && reading) { reading = null; $("#run-composer").hidden = false; return; }
     const open = t.closest?.("[data-pt-open]");
     if (open) { ev.preventDefault(); ev.stopPropagation(); openTopic(open.dataset.ptOpen); return; }
     const line = t.closest?.("[data-pt-okr]");
     if (line) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr.md", Number(line.dataset.ptOkr)); return; }
-    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); return; }
-    if (reading && t.closest?.("#run-view [data-run-close]")) { ev.preventDefault(); ev.stopPropagation(); closeReader(); }
+    if (t.closest?.("[data-pt-okr-done]")) { ev.preventDefault(); ev.stopPropagation(); openGoalFile("okr-done.md", 0); }
   }, true);
-  document.addEventListener("keydown", (ev) => {
-    if (ev.key !== "Escape" || !reading || (0, shared.composing)(ev) || document.querySelector("dialog[open]") || !$("#task-panel").hidden) return;
-    closeReader();
-  });
-  addEventListener("hashchange", closeReader);
 });

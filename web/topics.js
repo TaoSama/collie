@@ -103,16 +103,13 @@
       return `<button type="button" class="ptg-kr is-${it.state}" ${act}>${ring(it)}<span class="ptg-kr-t">${esc(it.title)}</span>${t ? dot(t) : ""}<span class="pt-cue${it.state === "confirm" ? " is-pending" : ""}">${esc(it.cue)}</span></button>`;
     }).join("")}</section>`).join("");
     const empty = groups ? "" : `<div class="tp-empty">还没有目标<span>Collie 会把你定的目标记在 memory/okr.md，一个目标一组。</span></div>`;
-    const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button><span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">已归档 <span class="mono">okr-done.md</span></button></div>` : "";
+    const foot = okr.exists ? `<div class="ptg-foot"><button type="button" data-pt-okr="1" class="mono">okr.md</button>${okr.doneExists ? `<span aria-hidden="true">·</span><button type="button" data-pt-okr-done class="pt-link">已归档 <span class="mono">okr-done.md</span></button>` : ""}</div>` : "";
     return `<div class="ptg">${groups}${empty}${foot}</div>`;
   }
 
   // The bar above the composer: 全部, a chip per active topic, the color
   // toggle and the full list folded under 话题 N.
-  const ICON = (d) => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-  const EYE_ON = "M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6S2 12 2 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5";
-  const EYE_OFF = "M3 3l18 18M10.6 6.1A10.6 10.6 0 0 1 12 6c6.4 0 10 6 10 6a17 17 0 0 1-3 3.6M6.6 6.6A17 17 0 0 0 2 12s3.6 6 10 6a10 10 0 0 0 4.4-1";
-  const UP = "M7 14l5-5 5 5", DOWN = "M7 10l5 5 5-5";
+  const icon = (name) => window.collieIcons.svg(name);
   function barHTML(topics, { filter = "", open = false, washes = true, shown = 0 }, esc) {
     const act = activeTopics(topics), hist = doneTopics(topics);
     const chip = (t) => `<button type="button" class="ptx-chip${filter === t.name ? " on" : ""}" data-ptx-filter="${esc(t.name)}" ${tone(t)} aria-pressed="${filter === t.name}"><span>${esc(t.name)}</span></button>`;
@@ -122,7 +119,7 @@
     const t = filter && topics.get(filter);
     const note = t ? `<div class="ptx-bar-note" ${tone(t)}>${dot(t)}<span>只看「${esc(t.name)}」· ${shown} 条</span><span class="spacer"></span><button type="button" class="pt-link" data-pt-open="${esc(t.name)}">在面板里读</button><button type="button" class="pt-link" data-ptx-filter="">看全部</button></div>` : "";
     const panel = open ? `<div class="ptx-bar-panel">${sec("待拍板", act.filter((x) => x.state === "pending"))}${sec("进行中", act.filter((x) => x.state === "doing"))}${sec("已完成", hist)}</div>` : "";
-    return `${panel}${note}<div class="ptx-bar-row"><button type="button" class="ptx-chip ptx-all${filter ? "" : " on"}" data-ptx-filter="" aria-pressed="${!filter}">全部</button><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${washes ? "隐藏" : "显示"}话题色底" aria-label="${washes ? "隐藏" : "显示"}话题色底">${ICON(washes ? EYE_ON : EYE_OFF)}</button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}">话题 ${topics.size}${ICON(open ? DOWN : UP)}</button></div>`;
+    return `${panel}${note}<div class="ptx-bar-row"><button type="button" class="ptx-chip ptx-all${filter ? "" : " on"}" data-ptx-filter="" aria-pressed="${!filter}">全部</button><div class="ptx-chips">${act.map(chip).join("")}</div><button type="button" class="ptx-eye${washes ? "" : " off"}" data-ptx-eye aria-pressed="${!washes}" title="${washes ? "隐藏" : "显示"}话题色底" aria-label="${washes ? "隐藏" : "显示"}话题色底">${icon(washes ? "eye" : "eye-off")}</button><button type="button" class="ptx-more" data-ptx-bar-toggle aria-expanded="${open}">话题 ${topics.size}${icon(open ? "chevron-down" : "chevron-up")}</button></div>`;
   }
 
   // A file in memory as read-only source lines, the given one marked.

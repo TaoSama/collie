@@ -226,7 +226,7 @@ collieApp.register(function* (shared) {
   function layerStep(add) {
     const app = (0, shared.$)("#app").classList, st = { ...(history.state || {}) };
     if (!app.contains("has-file")) delete st.file;
-    if (!app.contains("has-run")) { delete st.run; delete st.runStart; }
+    if (!app.contains("has-run")) { delete st.run; delete st.runStart; delete st.reader; delete st.readerStart; }
     if (!st.taskPanel?.layer) delete st.taskPanel; // A task jump belongs to its original chat entry.
     delete st.closedPane;
     delete st.inboxMenu;

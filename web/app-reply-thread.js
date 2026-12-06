@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
     get syncRun() { return syncRun; },
     get closeRun() { return closeRun; },
     get renderRun() { return renderRun; },
+    get lendRunPane() { return lendRunPane; },
     get md() { return md; },
   };
 
@@ -47,8 +48,12 @@ collieApp.register(function* (shared) {
       if (keepFile && (0, shared.$)("#app").classList.contains("has-file")) return false;
       (0, shared.closeFilePane)();
     }
+    const lent = !!borrower?.isOpen();
+    if (lent) borrower.close(true);
     if (!fromHistory) {
-      if (shared.runOpen && history.state?.run) {
+      if (lent && history.state?.reader) {
+        history.replaceState({ ...history.state, reader: undefined, readerStart: undefined, run: root, runStart: history.state.readerStart ?? shared.navCur, ...(yieldFile && { file: undefined }) }, "");
+      } else if (shared.runOpen && history.state?.run) {
         history.replaceState({ ...history.state, run: root, runStart: shared.navCur, ...(yieldFile && { file: undefined }) }, "");
       } else (0, shared.layerStep)({ run: root, runStart: shared.navCur + 1 });
       runShut = -1;
@@ -65,8 +70,18 @@ collieApp.register(function* (shared) {
     if (!shared.touchMQ.matches) runInput.focus({ preventScroll: true });
     return true;
   }
+  // Another reader can borrow the pane (topics and goals, app-topics.js).
+  // Closing by hand, going back or forward and Esc reach it through here.
+  // b: { isOpen(), dismiss(), close(handover), sync(state) -> the step is its }.
+  let borrower = null;
+  function lendRunPane(b) {
+    borrower = b;
+    // The reader takes the pane from an open run without its slide-out.
+    return { yieldRun() { if (!shared.runOpen) return; shared.runOpen = null; clearTimeout(runTimer); markRunMore(); } };
+  }
   // Closing it by hand takes back its step in history.
   function dismissRun() {
+    if (borrower?.isOpen()) { borrower.dismiss(); return; }
     if (shared.runOpen && history.state?.run && shared.navCur === runIdx) { history.back(); return; }
     closeRun();
     runShut = runIdx;
@@ -77,6 +92,7 @@ collieApp.register(function* (shared) {
   }
   // After going back or forward in the chat: the run that step has open.
   function syncRun() {
+    if (borrower?.sync(history.state)) return;
     const r = history.state?.run;
     if (!r) { closeRun(); return; }
     if ((history.state.runStart ?? shared.navCur) === runShut) {
@@ -139,7 +155,7 @@ collieApp.register(function* (shared) {
   runPane.addEventListener("click", (e) => { if (e.target.closest("[data-run-close]")) dismissRun(); });
   // Esc closes what is on top: a file beside it, a list or a dialog goes first.
   document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !shared.runOpen || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
+    if (e.key !== "Escape" || !(shared.runOpen || borrower?.isOpen()) || (0, shared.composing)(e) || (0, shared.$)("#app").classList.contains("has-file")) return;
     const taskPopoverOpen = !shared.taskPanel.hidden && !shared.taskDock.pinned;
     if (shared.pendingOpen || taskPopoverOpen || shared.hdrStatus.openId || document.querySelector("dialog[open]")) return;
     dismissRun();

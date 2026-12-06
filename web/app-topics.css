@@ -13,7 +13,7 @@
 
 /* The chat: a run of one topic washed in its color, its name on top. */
 .topics-on #super-thread { position: relative; isolation: isolate; }
-.pt-wash { position: absolute; margin: 0 !important; z-index: -1; pointer-events: none; border-radius: 12px;
+.pt-wash { position: absolute; margin: 0 !important; z-index: -1; pointer-events: none; border-radius: calc(12px * var(--round));
   background: linear-gradient(90deg, color-mix(in srgb, var(--tc) 12%, transparent) 0, color-mix(in srgb, var(--tc) 5%, transparent) 36%, transparent 72%); }
 .pt-wash::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 2px; border-radius: 2px; background: color-mix(in srgb, var(--tc) 45%, transparent); }
 #super-thread > .pt-seg { margin: 22px 0 6px; }
@@ -29,8 +29,8 @@
 .pt-run-meta { font-size: var(--fs-small); line-height: 1.6; color: var(--t-meta); padding: 2px 0 14px; }
 .pt-link { border: 0; background: none; padding: 0; font: inherit; color: var(--t-secondary); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
 .pt-link:hover { color: var(--fg); }
-.pt-src { margin: 0; font: 12.5px/1.75 var(--mono); color: var(--fg-2); white-space: pre-wrap; }
-.pt-src-l { display: block; padding: 0 8px 0 40px; position: relative; border-radius: 4px; }
+.pt-src { margin: 0; font: calc(var(--fs-meta) - .5px)/1.75 var(--mono); color: var(--t-secondary); white-space: pre-wrap; }
+.pt-src-l { display: block; padding: 0 8px 0 40px; position: relative; border-radius: calc(4px * var(--round)); }
 .pt-src-l::before { content: attr(data-n); position: absolute; left: 0; width: 28px; text-align: right; color: var(--t-meta); }
 .pt-src-l.on { background: color-mix(in srgb, var(--attn) 10%, transparent); color: var(--fg); }
 .pt-cue { flex: none; font-size: var(--fs-small); line-height: 1.4; color: var(--t-meta); white-space: nowrap; }
@@ -57,7 +57,7 @@
 .ptg-kr:hover .pt-dot, .ptg-kr:focus-visible .pt-dot { opacity: 1; }
 .pt-ring { width: 13px; height: 13px; flex: none; fill: none; }
 .pt-ring .tr { stroke: var(--line-2); stroke-width: 1.4; }
-.pt-ring .fl { stroke: var(--fg-2); stroke-width: 1.6; transform: rotate(-90deg); transform-origin: 50% 50%; stroke-linecap: round; }
+.pt-ring .fl { stroke: var(--t-secondary); stroke-width: 1.6; transform: rotate(-90deg); transform-origin: 50% 50%; stroke-linecap: round; }
 .pt-ring.is-ready .fl { stroke: var(--attn); }
 .pt-ring.is-done circle { fill: var(--t-meta); stroke: none; }
 .pt-ring.is-done path { stroke: var(--bg); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
@@ -77,7 +77,7 @@
 .ptx-all { background: var(--bg-2); color: var(--t-secondary); }
 .ptx-all.on { box-shadow: inset 0 0 0 1.5px var(--line-2); color: var(--fg); }
 .ptx-eye, .ptx-more { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 28px; padding: 0 4px; border: 0; background: none; font-size: var(--fs-small); color: var(--t-secondary); cursor: pointer; }
-.ptx-eye svg, .ptx-more svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linejoin: round; stroke-linecap: round; }
+.ptx-eye .ico, .ptx-more .ico { width: 15px; height: 15px; }
 .ptx-eye.off { color: var(--t-meta); }
 .ptx-eye:hover, .ptx-more:hover { color: var(--fg); }
 .ptx-bar-note { display: flex; align-items: center; gap: 8px; margin: 0 2px 6px; font-size: var(--fs-small); color: color-mix(in srgb, var(--tc) 75%, var(--fg)); }
@@ -86,4 +86,12 @@
 .ptx-bar-sec + .ptx-bar-sec { border-top: var(--bw) solid var(--line); margin-top: 4px; padding-top: 2px; }
 .ptx-bar-sh { font-size: var(--fs-small); color: var(--t-meta); padding: 8px 8px 4px; }
 .ptx-bar-sh small { margin-left: 4px; }
-body:has(.ptx-bar-panel) #super-jump { display: none !important; }
+/* The full list over the chat, or one topic shown alone: the jump to the
+   whole chat's unread or bottom would cover it or point elsewhere. */
+body:has(.ptx-bar-panel, .ptx-bar-note) #super-jump { display: none !important; }
+/* Touch: 44px targets without growing the bar (docs/pitfall/mobile.md). */
+@media (pointer: coarse) {
+  .ptx-chips { padding-block: 8px; margin-block: -8px; }
+  .ptx-chip, .ptx-eye, .ptx-more { position: relative; }
+  .ptx-chip::after, .ptx-eye::after, .ptx-more::after { content: ""; position: absolute; inset: -8px 0; }
+}

@@ -87,6 +87,7 @@ collieApp.register(function* (shared) {
       const text = e ? e.text : extractMsgText(msgEl);
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
+        if ((0, shared.$)("#run-composer")?.hidden) return null; // a topic read beside the chat has no reply box
         return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
       }
       return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text }) };

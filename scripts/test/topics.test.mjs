@@ -73,7 +73,8 @@ test("goals tab: linked key results open the topic, others their okr.md line", (
   assert.match(html, /data-pt-open="任务浮层"/);
   assert.doesNotMatch(html, /data-pt-open="方向评审"/, "a topic no longer listed falls back to the file");
   assert.match(html, /data-pt-okr="\d+"[^>]*>.*方向对齐/s);
-  assert.match(html, /okr-done\.md/);
+  assert.doesNotMatch(html, /okr-done\.md/, "no archive yet: no link to an empty file");
+  assert.match(T.goalsHTML({ ...okr, doneExists: true }, topics, esc), /data-pt-okr-done[^>]*>已归档 <span class="mono">okr-done\.md/);
   assert.match(T.goalsHTML({ loaded: true, objs: [], open: 0 }, new Map(), esc), /还没有目标/);
   assert.match(T.goalsHTML({ error: "boom" }, new Map(), esc), /读取失败：boom/);
 });
