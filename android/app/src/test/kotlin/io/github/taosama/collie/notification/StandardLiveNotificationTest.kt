@@ -2,6 +2,7 @@ package io.github.taosama.collie.notification
 
 import android.app.Application
 import android.app.Notification
+import android.os.Bundle
 import io.github.taosama.collie.R
 import io.github.taosama.collie.data.CompanionStatusCounts
 import io.github.taosama.collie.data.PendingDecision
@@ -31,6 +32,14 @@ class StandardLiveNotificationTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private val scope = "a".repeat(64)
     private val now = Instant.parse("2026-12-06T03:46:00Z")
+
+    @Test
+    fun missingXiaomiFocusResultDoesNotReportNotificationsDisabled() {
+        assertNull(parseXiaomiFocusAllowed(null))
+        assertNull(parseXiaomiFocusAllowed(Bundle()))
+        assertEquals(false, parseXiaomiFocusAllowed(Bundle().apply { putBoolean("canShowFocus", false) }))
+        assertEquals(true, parseXiaomiFocusAllowed(Bundle().apply { putBoolean("canShowFocus", true) }))
+    }
 
     @Test
     fun buildUsesBigTextStyleNeverProgressStyleAndUsesPawLessIslandIcons() {

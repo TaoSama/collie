@@ -30,10 +30,14 @@ internal data class PhoneReadiness(
     val previousExit: BackgroundExit,
     val rom: PhoneRom,
 ) {
-    fun hasIssues(remindersEnabled: Boolean, keepAliveEnabled: Boolean): Boolean =
+    fun liveChannelNeedsAttention(liveEnabled: Boolean): Boolean =
+        liveEnabled && rom != PhoneRom.ORIGIN_OS && notifications.liveChannelVisible == false
+
+    fun hasIssues(remindersEnabled: Boolean, keepAliveEnabled: Boolean, liveEnabled: Boolean): Boolean =
         !notifications.notificationsEnabled ||
             (keepAliveEnabled && !notifications.keepAliveChannelVisible) ||
             (remindersEnabled && !notifications.reminderChannelVisible) ||
+            liveChannelNeedsAttention(liveEnabled) ||
             !batteryUnrestricted || backgroundRestricted || previousExit.needsAttention
 }
 

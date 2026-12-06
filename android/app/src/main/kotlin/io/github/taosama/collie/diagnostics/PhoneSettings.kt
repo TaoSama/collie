@@ -24,7 +24,7 @@ internal fun openPhoneSettings(
 ): Boolean {
     val primary = destination.intent(context.packageName, rom)
     if (primary != null && launch(context, destination, primary)) return true
-    if (destination in channelPages) {
+    if (destination in notificationPages) {
         val notifications = requireNotNull(PhoneSettingsPage.NOTIFICATIONS.intent(context.packageName, rom))
         if (launch(context, PhoneSettingsPage.NOTIFICATIONS, notifications)) return true
     }
@@ -32,8 +32,9 @@ internal fun openPhoneSettings(
         launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(context.packageName))
 }
 
-private val channelPages = setOf(
-    PhoneSettingsPage.KEEPALIVE_CHANNEL, PhoneSettingsPage.REMINDER_CHANNEL, PhoneSettingsPage.LIVE_CHANNEL,
+private val notificationPages = setOf(
+    PhoneSettingsPage.KEEPALIVE_CHANNEL, PhoneSettingsPage.REMINDER_CHANNEL,
+    PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.PROMOTION,
 )
 
 private fun launch(context: Context, page: PhoneSettingsPage, intent: Intent): Boolean = try {

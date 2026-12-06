@@ -26,10 +26,8 @@ import io.github.taosama.collie.sync.CompanionState
 import io.github.taosama.collie.sync.ObservedNetwork
 import io.github.taosama.collie.sync.SyncStatus
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-
-private const val DIAGNOSTICS_REFRESH_MS = 4_000L
+import java.time.Instant
 
 @Composable
 internal fun PhoneDiagnosticRows(
@@ -44,11 +42,16 @@ internal fun PhoneDiagnosticRows(
     val running by runtime.keepAliveRunning.collectAsStateWithLifecycle()
     val streamScope by runtime.hubStreamScope.collectAsStateWithLifecycle()
     val network by runtime.observedNetwork.collectAsStateWithLifecycle()
-    val details by produceState<PhoneDetails?>(null, lifecycle, report, running) {
+    val details by produceState<PhoneDetails?>(
+        null, lifecycle, report, running, network, settings, state.lastSyncAt,
+    ) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                value = withContext(Dispatchers.IO) { phoneDetails(context, report.rom) }
-                delay(DIAGNOSTICS_REFRESH_MS)
+            value = withContext(Dispatchers.IO) {
+                phoneDetails(
+                    context,
+                    report.rom,
+                    supportsVivoLive = report.rom == PhoneRom.ORIGIN_OS && runtime.notifications.supportsVivoLive,
+                )
             }
         }
     }
@@ -66,10 +69,17 @@ internal fun PhoneDiagnosticRows(
         ChannelRow(R.string.companion_diagnostics_reminder_channel, it.reminder, settings.remindersEnabled) {
             open(PhoneSettingsPage.REMINDER_CHANNEL)
         }
-        ChannelRow(R.string.companion_diagnostics_live_channel, it.live, settings.liveEnabled && report.rom.isXiaomi) {
-            open(PhoneSettingsPage.LIVE_CHANNEL)
-        }
     }
+    val liveChannel = when (report.notifications.liveChannelVisible) {
+        true -> DiagnosticChannel.ON
+        false -> DiagnosticChannel.OFF
+        null -> DiagnosticChannel.MISSING
+    }
+    ChannelRow(
+        R.string.companion_diagnostics_live_channel,
+        liveChannel,
+        report.liveChannelNeedsAttention(settings.liveEnabled),
+    ) { open(PhoneSettingsPage.LIVE_CHANNEL) }
 
     val serviceStatus = when {
         running -> R.string.companion_diagnostics_running
@@ -78,10 +88,12 @@ internal fun PhoneDiagnosticRows(
     }
     DiagnosticRow(R.string.companion_diagnostics_service, serviceStatus, healthy = running)
     details?.let {
-        DiagnosticRow(
-            R.string.companion_diagnostics_keepalive_post,
-            if (it.keepAlivePosted) R.string.companion_diagnostics_posted else R.string.companion_diagnostics_not_posted,
-        )
+        val posted = when (it.keepAlivePosted) {
+            true -> R.string.companion_diagnostics_posted
+            false -> R.string.companion_diagnostics_not_posted
+            null -> R.string.companion_diagnostics_unknown
+        }
+        DiagnosticRow(R.string.companion_diagnostics_keepalive_post, posted)
     }
     val hubStatus = when {
         state.scopeKey != null && streamScope == state.scopeKey -> R.string.companion_settings_connected
@@ -111,8 +123,8 @@ internal fun PhoneDiagnosticRows(
         healthy = !report.backgroundRestricted,
     ) { open(PhoneSettingsPage.APP_DETAILS) }
     details?.let {
-        SystemDetailRows(it, network, open)
-        NotificationDetailRows(it, report.rom, runtime, open)
+        SystemDetailRows(it, network, now, open)
+        NotificationDetailRows(it, report.rom, open)
     }
     DiagnosticRow(
         R.string.companion_diagnostics_exit,
@@ -127,24 +139,16 @@ internal fun PhoneDiagnosticRows(
 private fun SystemDetailRows(
     details: PhoneDetails,
     network: ObservedNetwork?,
+    now: Instant,
     open: (PhoneSettingsPage) -> Unit,
 ) {
     DiagnosticRow(R.string.companion_diagnostics_power_saver, toggleLabel(details.powerSave)) {
         open(PhoneSettingsPage.POWER_SAVER)
     }
     DiagnosticRow(R.string.companion_diagnostics_idle, toggleLabel(details.deviceIdle))
-    val bucket = when (details.standbyBucket) {
-        UsageStatsManager.STANDBY_BUCKET_ACTIVE -> R.string.companion_diagnostics_bucket_active
-        UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> R.string.companion_diagnostics_bucket_working
-        UsageStatsManager.STANDBY_BUCKET_FREQUENT -> R.string.companion_diagnostics_bucket_frequent
-        UsageStatsManager.STANDBY_BUCKET_RARE -> R.string.companion_diagnostics_bucket_rare
-        UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> R.string.companion_diagnostics_bucket_restricted
-        else -> R.string.companion_diagnostics_unknown
-    }
-    val now = rememberHomeClock()
     DiagnosticRow(
         R.string.companion_diagnostics_standby,
-        bucket,
+        standbyBucketLabel(details.standbyBucket),
         detail = stringResource(R.string.companion_diagnostics_sample, relativeTime(details.sampledAt, now)),
     )
     val data = when (details.backgroundData) {
@@ -180,11 +184,13 @@ private fun SystemDetailRows(
 private fun NotificationDetailRows(
     details: PhoneDetails,
     rom: PhoneRom,
-    runtime: CompanionRuntime,
     open: (PhoneSettingsPage) -> Unit,
 ) {
-    val promotion = if (details.promoted) R.string.companion_diagnostics_promoted
-    else R.string.companion_diagnostics_no_promotion
+    val promotion = when (details.promoted) {
+        true -> R.string.companion_diagnostics_promoted
+        false -> R.string.companion_diagnostics_no_promotion
+        null -> R.string.companion_diagnostics_unknown
+    }
     DiagnosticRow(
         R.string.companion_diagnostics_promotion,
         toggleLabel(details.promotionAllowed),
@@ -195,10 +201,13 @@ private fun NotificationDetailRows(
             R.string.companion_diagnostics_focus,
             details.focusAllowed?.let(::toggleLabel) ?: R.string.companion_diagnostics_unknown,
         ) { open(PhoneSettingsPage.NOTIFICATIONS) }
-    } else if (rom == PhoneRom.ORIGIN_OS && !runtime.notifications.supportsVivoLive) {
+    } else if (rom == PhoneRom.ORIGIN_OS) {
+        val detail = if (details.supportsVivoLive) R.string.companion_diagnostics_vivo_island_help
+        else R.string.companion_diagnostics_vivo_fallback
         DiagnosticRow(
             R.string.companion_diagnostics_vivo_island,
-            detail = stringResource(R.string.companion_diagnostics_vivo_fallback),
+            detail = stringResource(detail),
+            open = if (details.supportsVivoLive) ({ open(PhoneSettingsPage.NOTIFICATIONS) }) else null,
         )
     }
     val lockscreenPath = stringResource(R.string.companion_diagnostics_lockscreen_help)
@@ -279,6 +288,17 @@ private fun DiagnosticRow(
         },
         onClick = open,
     )
+}
+
+internal fun standbyBucketLabel(bucket: Int): Int = when {
+    bucket <= 0 -> R.string.companion_diagnostics_unknown
+    bucket < UsageStatsManager.STANDBY_BUCKET_ACTIVE -> R.string.companion_diagnostics_battery_exempt
+    bucket <= UsageStatsManager.STANDBY_BUCKET_ACTIVE -> R.string.companion_diagnostics_bucket_active
+    bucket <= UsageStatsManager.STANDBY_BUCKET_WORKING_SET -> R.string.companion_diagnostics_bucket_working
+    bucket <= UsageStatsManager.STANDBY_BUCKET_FREQUENT -> R.string.companion_diagnostics_bucket_frequent
+    bucket <= UsageStatsManager.STANDBY_BUCKET_RARE -> R.string.companion_diagnostics_bucket_rare
+    bucket <= UsageStatsManager.STANDBY_BUCKET_RESTRICTED -> R.string.companion_diagnostics_bucket_restricted
+    else -> R.string.companion_diagnostics_unknown
 }
 
 private fun toggleLabel(enabled: Boolean) = if (enabled) R.string.companion_settings_on else R.string.companion_settings_off

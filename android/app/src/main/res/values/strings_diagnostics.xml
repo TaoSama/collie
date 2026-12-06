@@ -44,8 +44,8 @@
     <string name="companion_diagnostics_idle">设备空闲模式</string>
     <string name="companion_diagnostics_standby">App 待机分组</string>
     <string name="companion_diagnostics_bucket_active">活跃</string>
-    <string name="companion_diagnostics_bucket_working">常用</string>
-    <string name="companion_diagnostics_bucket_frequent">频繁使用</string>
+    <string name="companion_diagnostics_bucket_working">每日使用</string>
+    <string name="companion_diagnostics_bucket_frequent">较常使用</string>
     <string name="companion_diagnostics_bucket_rare">很少使用</string>
     <string name="companion_diagnostics_bucket_restricted">受限</string>
     <string name="companion_diagnostics_sample">采样于%1$s</string>
@@ -66,6 +66,7 @@
     <string name="companion_diagnostics_no_promotion">当前无推广通知。</string>
     <string name="companion_diagnostics_focus">焦点通知</string>
     <string name="companion_diagnostics_vivo_island">原子岛</string>
+    <string name="companion_diagnostics_vivo_island_help">在 Collie 的应用通知中查看「显示实时信息」。</string>
     <string name="companion_diagnostics_vivo_fallback">此版本使用常驻状态通知。</string>
     <string name="companion_diagnostics_lockscreen">Collie 锁屏通知</string>
     <string name="companion_diagnostics_lockscreen_help">在 Collie 的应用通知设置中查看「锁屏通知」。</string>
@@ -73,7 +74,7 @@
     <string name="companion_diagnostics_unknown">暂无法确认</string>
     <string name="companion_diagnostics_manual">请手动确认</string>
     <string name="companion_diagnostics_recents">最近任务锁定</string>
-    <string name="companion_diagnostics_recents_xiaomi">在最近任务中长按 Collie 卡片，或在安全中心的加速优化设置检查「锁定应用」。</string>
+    <string name="companion_diagnostics_recents_xiaomi">长按最近任务中的 Collie 卡片查看锁定状态。</string>
     <string name="companion_diagnostics_recents_vivo">打开最近任务，查看 Collie 卡片菜单中的「锁定」或锁图标。</string>
     <string name="companion_diagnostics_recents_help">打开最近任务，在 Collie 卡片菜单中查看锁定状态。</string>
     <string name="companion_diagnostics_autostart_xiaomi">在授权管理中查看「后台自启动」。</string>

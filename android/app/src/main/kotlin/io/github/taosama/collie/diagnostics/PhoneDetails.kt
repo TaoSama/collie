@@ -6,6 +6,8 @@ import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.os.PowerManager
+import android.util.Log
+import io.github.taosama.collie.notification.KeepAliveNotificationViews
 import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
@@ -27,11 +29,11 @@ internal fun diagnosticChannel(importance: Int?, groupBlocked: Boolean) = when {
 internal data class PhoneDetails(
     val keepAlive: DiagnosticChannel,
     val reminder: DiagnosticChannel,
-    val live: DiagnosticChannel,
     val promotionAllowed: Boolean,
-    val promoted: Boolean,
+    val promoted: Boolean?,
+    val supportsVivoLive: Boolean,
     val focusAllowed: Boolean?,
-    val keepAlivePosted: Boolean,
+    val keepAlivePosted: Boolean?,
     val powerSave: Boolean,
     val deviceIdle: Boolean,
     val standbyBucket: Int,
@@ -42,7 +44,7 @@ internal data class PhoneDetails(
     val sampledAt: Instant,
 )
 
-internal fun phoneDetails(context: Context, rom: PhoneRom): PhoneDetails {
+internal fun phoneDetails(context: Context, rom: PhoneRom, supportsVivoLive: Boolean): PhoneDetails {
     val notifications = requireNotNull(context.getSystemService(NotificationManager::class.java))
     val power = requireNotNull(context.getSystemService(PowerManager::class.java))
     val usage = requireNotNull(context.getSystemService(UsageStatsManager::class.java))
@@ -50,18 +52,26 @@ internal fun phoneDetails(context: Context, rom: PhoneRom): PhoneDetails {
     val keepAlive = notifications.getNotificationChannel(KEEPALIVE_CHANNEL)
     val reminder = notifications.getNotificationChannel(REMINDER_CHANNEL)
     val live = notifications.getNotificationChannel(LIVE_CHANNEL)
-    val active = notifications.activeNotifications
+    val active = try {
+        notifications.activeNotifications
+    } catch (error: RuntimeException) {
+        Log.i(DIAGNOSTICS_TAG, "Active notification records unavailable", error)
+        null
+    }
     return PhoneDetails(
         keepAlive = diagnosticChannel(keepAlive?.importance, notifications.isGroupBlocked(keepAlive?.group)),
         reminder = diagnosticChannel(reminder?.importance, notifications.isGroupBlocked(reminder?.group)),
-        live = diagnosticChannel(live?.importance, notifications.isGroupBlocked(live?.group)),
         promotionAllowed = notifications.canPostPromotedNotifications(),
-        promoted = active.any {
+        promoted = active?.any {
             it.notification.channelId in setOf(LIVE_CHANNEL, VivoSuperX.CHANNEL_ID) &&
                 it.notification.flags and Notification.FLAG_PROMOTED_ONGOING != 0
         },
+        supportsVivoLive = supportsVivoLive,
         focusAllowed = if (rom.isXiaomi) queryXiaomiFocusAllowed(context) else null,
-        keepAlivePosted = active.any { it.notification.channelId == KEEPALIVE_CHANNEL },
+        keepAlivePosted = active?.any {
+            it.tag == null && it.id == KeepAliveNotificationViews.NOTIFICATION_ID &&
+                it.notification.channelId == KEEPALIVE_CHANNEL
+        },
         powerSave = power.isPowerSaveMode,
         deviceIdle = power.isDeviceIdleMode,
         standbyBucket = usage.appStandbyBucket,

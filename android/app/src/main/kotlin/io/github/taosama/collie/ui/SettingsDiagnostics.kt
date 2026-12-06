@@ -62,7 +62,7 @@ internal fun SettingsDiagnostics(
     open: (PhoneSettingsPage) -> Unit,
 ) {
     var expandedOverride by rememberSaveable(initiallyExpanded) { mutableStateOf<Boolean?>(null) }
-    val hasIssues = report?.hasIssues(settings.remindersEnabled, settings.keepAliveEnabled) == true
+    val hasIssues = report?.hasIssues(settings.remindersEnabled, settings.keepAliveEnabled, settings.liveEnabled) == true
     val expanded = expandedOverride ?: (hasIssues || initiallyExpanded)
     val status = when {
         report == null -> R.string.companion_diagnostics_checking

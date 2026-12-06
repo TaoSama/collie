@@ -31,6 +31,7 @@ data class NotificationPermissionStatus(
     val notificationsEnabled: Boolean,
     val keepAliveChannelVisible: Boolean,
     val reminderChannelVisible: Boolean,
+    val liveChannelVisible: Boolean?,
 )
 
 private data class Publication(
@@ -119,6 +120,7 @@ class LiveNotifications internal constructor(
         notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
         keepAliveChannelVisible = notificationChannelEnabled(manager, KEEPALIVE_CHANNEL),
         reminderChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
+        liveChannelVisible = notificationChannelVisibility(manager, LIVE_CHANNEL),
     )
 
     @Synchronized

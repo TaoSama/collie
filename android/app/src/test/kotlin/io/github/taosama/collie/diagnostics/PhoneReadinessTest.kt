@@ -2,7 +2,10 @@ package io.github.taosama.collie.diagnostics
 
 import android.app.ApplicationExitInfo
 import android.app.NotificationManager
+import android.app.usage.UsageStatsManager
+import io.github.taosama.collie.R
 import io.github.taosama.collie.notification.NotificationPermissionStatus
+import io.github.taosama.collie.ui.standbyBucketLabel
 import io.github.taosama.collie.notification.channelVisible
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,12 +17,13 @@ class PhoneReadinessTest {
         notificationsEnabled = true,
         keepAliveChannelVisible = true,
         reminderChannelVisible = true,
+        liveChannelVisible = true,
     )
     private val healthy = PhoneReadiness(permission, true, false, BackgroundExit.NONE, PhoneRom.ANDROID)
 
     @Test
     fun eachRestrictionIndependentlyFlagsSelfCheck() {
-        assertFalse(healthy.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+        assertFalse(healthy.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
         listOf(
             healthy.copy(notifications = permission.copy(notificationsEnabled = false)),
             healthy.copy(notifications = permission.copy(keepAliveChannelVisible = false)),
@@ -28,7 +32,7 @@ class PhoneReadinessTest {
             healthy.copy(backgroundRestricted = true),
             healthy.copy(previousExit = BackgroundExit.FROZEN),
         ).forEach {
-            assertTrue(it.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+            assertTrue(it.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
         }
     }
 
@@ -36,26 +40,57 @@ class PhoneReadinessTest {
     fun unavailableExitHistoryIsInformational() {
         assertFalse(
             healthy.copy(previousExit = BackgroundExit.UNAVAILABLE)
-                .hasIssues(remindersEnabled = true, keepAliveEnabled = true),
+                .hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true),
         )
     }
 
     @Test
     fun disabledReminderChannelOnlyWarnsWhenAppRemindersAreEnabled() {
         val report = healthy.copy(notifications = permission.copy(reminderChannelVisible = false))
-        assertFalse(report.hasIssues(remindersEnabled = false, keepAliveEnabled = true))
-        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+        assertFalse(report.hasIssues(remindersEnabled = false, keepAliveEnabled = true, liveEnabled = true))
+        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
         assertTrue(
             report.copy(backgroundRestricted = true)
-                .hasIssues(remindersEnabled = false, keepAliveEnabled = true),
+                .hasIssues(remindersEnabled = false, keepAliveEnabled = true, liveEnabled = true),
         )
     }
 
     @Test
     fun disabledKeepAliveChannelOnlyWarnsWhenKeepAliveIsEnabled() {
         val report = healthy.copy(notifications = permission.copy(keepAliveChannelVisible = false))
-        assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = false))
-        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true))
+        assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = false, liveEnabled = true))
+        assertTrue(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+    }
+
+    @Test
+    fun explicitlyDisabledLiveChannelWarnsOnEveryRomThatUsesIt() {
+        val disabled = healthy.copy(notifications = permission.copy(liveChannelVisible = false))
+        for (rom in PhoneRom.entries) {
+            val report = disabled.copy(rom = rom)
+            val expected = rom != PhoneRom.ORIGIN_OS
+            assertEquals(expected, report.liveChannelNeedsAttention(liveEnabled = true))
+            assertEquals(expected, report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+            assertFalse(report.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = false))
+        }
+        val missing = healthy.copy(notifications = permission.copy(liveChannelVisible = null))
+        assertFalse(missing.hasIssues(remindersEnabled = true, keepAliveEnabled = true, liveEnabled = true))
+    }
+
+    @Test
+    fun mapsStandbyBucketThresholdsIncludingBatteryExemption() {
+        val labels = mapOf(
+            -1 to R.string.companion_diagnostics_unknown,
+            0 to R.string.companion_diagnostics_unknown,
+            5 to R.string.companion_diagnostics_battery_exempt,
+            UsageStatsManager.STANDBY_BUCKET_ACTIVE to R.string.companion_diagnostics_bucket_active,
+            UsageStatsManager.STANDBY_BUCKET_ACTIVE + 1 to R.string.companion_diagnostics_bucket_working,
+            UsageStatsManager.STANDBY_BUCKET_WORKING_SET to R.string.companion_diagnostics_bucket_working,
+            UsageStatsManager.STANDBY_BUCKET_FREQUENT to R.string.companion_diagnostics_bucket_frequent,
+            UsageStatsManager.STANDBY_BUCKET_RARE to R.string.companion_diagnostics_bucket_rare,
+            UsageStatsManager.STANDBY_BUCKET_RESTRICTED to R.string.companion_diagnostics_bucket_restricted,
+            UsageStatsManager.STANDBY_BUCKET_RESTRICTED + 1 to R.string.companion_diagnostics_unknown,
+        )
+        labels.forEach { (bucket, label) -> assertEquals(label, standbyBucketLabel(bucket)) }
     }
 
     @Test

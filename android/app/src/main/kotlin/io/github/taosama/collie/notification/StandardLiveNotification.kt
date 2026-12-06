@@ -175,16 +175,19 @@ internal fun queryXiaomiFocusAllowed(context: Context): Boolean? = try {
         null
     } else {
         val args = Bundle().apply { putString("package", context.packageName) }
-        resolver.call(
+        parseXiaomiFocusAllowed(resolver.call(
             Uri.parse("content://miui.statusbar.notification.public"),
             "canShowFocus",
             null,
             args,
-        )?.takeIf { it.containsKey("canShowFocus") }?.getBoolean("canShowFocus")
+        ))
     }
 } catch (_: RuntimeException) {
     null
 }
+
+internal fun parseXiaomiFocusAllowed(result: Bundle?): Boolean? =
+    result?.takeIf { it.containsKey("canShowFocus") }?.getBoolean("canShowFocus")
 
 internal fun queryXiaomiFocusKeys(context: Context): Set<String>? = try {
     val resolver = context.contentResolver
