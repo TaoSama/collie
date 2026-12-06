@@ -54,7 +54,7 @@ func (s *Server) stopWorkerSession(ctx context.Context, w Worker) (string, error
 	if id := workerAgentSession(agent); id != "" {
 		session = id
 	}
-	if session == "" {
+	if session == "" && kinds[w.Kind] != "codex" {
 		local, machine := split(pane)
 		session = s.titlesFor(machine, ctx)[local].Session
 	}
@@ -182,7 +182,8 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	id := workerAgentSession(agent)
 	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || deref(agent.Name) != w.Name ||
 		deref(agent.Agent) != kinds[w.Kind] ||
-		(id != "" && ((w.Session != "" && id != w.Session) || (w.FirstSession != "" && id != w.FirstSession))) {
+		(id != "" && ((w.Session != "" && id != w.Session) ||
+			(kinds[w.Kind] != "codex" && w.FirstSession != "" && id != w.FirstSession))) {
 		return Agent{}, "", workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return agent, screen.Text, nil
