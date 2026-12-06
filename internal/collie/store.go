@@ -51,9 +51,10 @@ type Worker struct {
 	Stopped    bool       `json:"stopped,omitempty"` // explicitly stopped by the user or Router
 	// Session is its agent's conversation id, kept after it stops so a later
 	// `spawn --resume` can carry on where it left off.
-	Session       string `json:"session,omitempty"`
-	FirstSession  string `json:"first_session,omitempty"` // first session observed for a fresh launch
-	CompletionSeq uint64 `json:"completion_seq,omitempty"`
+	Session          string `json:"session,omitempty"`
+	FirstSession     string `json:"first_session,omitempty"`     // first session observed for a fresh launch
+	SessionConfirmed bool   `json:"session_confirmed,omitempty"` // Codex session was observed at runtime
+	CompletionSeq    uint64 `json:"completion_seq,omitempty"`
 	// LarkRequestTrigger anchors reports from a worker dispatched for a Feishu request.
 	LarkRequestTrigger string `json:"lark_request_trigger,omitempty"`
 	// Conv is the extension conversation it answers ("" for other workers):
