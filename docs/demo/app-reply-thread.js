@@ -44,14 +44,15 @@ collieApp.register(function* (shared) {
   function openRun(root, focus = "", fromHistory = false) {
     const t = shared.runs.threads.get(root);
     if (!t) return false;
+    const yieldFile = !(0, shared.roomFor)("run", RUN_MIN);
+    if (yieldFile) (0, shared.closeFilePane)();
     if (!fromHistory) {
-      if (shared.runOpen && history.state?.run) history.replaceState({ ...history.state, run: root }, "");
+      if (shared.runOpen && history.state?.run) history.replaceState({ ...history.state, run: root, ...(yieldFile && { file: undefined }) }, "");
       else (0, shared.layerStep)({ run: root });
       runIdx = shared.navCur; runShut = -1;
     }
     clearTimeout(runTimer);
     shared.runOpen = { root, anchor: focus || (0, shared.talkKey)(t.latest) };
-    if (!(0, shared.roomFor)("run", RUN_MIN)) (0, shared.closeFilePane)();
     setRunW(Math.max(Math.min(shared.store.get("runW", 0) || RUN_W, runMax()), RUN_MIN));
     if (runPane.hidden) { runPane.hidden = false; runSig = ""; runPane.offsetWidth; }
     (0, shared.$)("#app").classList.add("has-run");

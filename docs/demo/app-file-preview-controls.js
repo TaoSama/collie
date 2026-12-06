@@ -150,14 +150,15 @@ collieApp.register(function* (shared) {
     const start = fromHistory ? history.state.file.start ?? shared.navCur
       : previous?.start ?? (replace ? shared.navCur : shared.navCur + 1);
     fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start };
+    const yieldRun = !(0, shared.narrow)() && !(0, shared.roomFor)("file", 360);
+    if (yieldRun) (0, shared.closeRun)();
     if (!fromHistory) {
-      if (replace) history.replaceState({ ...history.state, file: fileEntry }, "");
+      if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined }) }, "");
       else (0, shared.layerStep)({ file: fileEntry });
       fileIdx = shared.navCur; fileShut = -1;
     }
     shared.fileHistory.set(shared.navCur, start);
     syncDirectoryControls();
-    if (!(0, shared.narrow)() && !(0, shared.roomFor)("file", 360)) (0, shared.dismissRun)();
     // Until it has been dragged: a little under half the window.
     setFileW(Math.max(Math.min(shared.store.get("fileW", 0) || innerWidth * 0.45, fileMax()), 360));
     if (pane.hidden) { pane.hidden = false; pane.offsetWidth; }
