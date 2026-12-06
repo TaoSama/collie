@@ -67,9 +67,10 @@ collieApp.register(function* (shared) {
       }
       if (d && d.kind !== "dialog") {
         // Open directly at the message and keep the target for Forward.
+        const alreadyOpen = shared.view === "collie" && shared.current === d.id;
         go(entryLink ? "#/collie?entry=" + encodeURIComponent(d.id) : "#/collie");
         if (d.status !== "open") showDecided(d);
-        if (!entryLink) (0, shared.jumpToEntry)(d.id);
+        if (!entryLink || alreadyOpen) (0, shared.jumpToEntry)(d.id);
         return;
       }
       // A dialog no longer on screen: its session if still there, else the chat.

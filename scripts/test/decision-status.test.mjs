@@ -5,7 +5,7 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../web/app-decisions.js", import.meta.url), "utf8");
 
-function decisionStatus({ previous = "", pane = "", waitForDecision } = {}) {
+function decisionStatus({ previous = "", pane = "", current = null, waitForDecision } = {}) {
   const bar = { hidden: true };
   const message = { textContent: "" };
   const button = new EventTarget();
@@ -17,7 +17,7 @@ function decisionStatus({ previous = "", pane = "", waitForDecision } = {}) {
   const shared = {
     $: (selector) => elements[selector],
     view: "collie",
-    current: null,
+    current,
     navCur: 2,
     prevHistoryHash: () => previous,
     replaceHash(hash) { replacements.push(hash); location.hash = hash; },
@@ -119,6 +119,14 @@ test("a decision hash opened from chat records its target for Forward", async ()
   await status.open("e21");
   assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
   assert.deepEqual(status.jumps, []); // The chat entry route jumps to the target.
+});
+
+test("reopening the decision for the current entry jumps to it again", async () => {
+  const status = decisionStatus({ current: "e21" });
+  status.location.hash = "#/collie?entry=e21";
+  await status.open("e21");
+  assert.deepEqual(status.replacements, ["#/collie?entry=e21"]);
+  assert.deepEqual(status.jumps, ["e21"]);
 });
 
 test("a decision opened on launch skips the chat read position while resolving", async () => {
