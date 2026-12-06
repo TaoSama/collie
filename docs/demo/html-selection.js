@@ -167,6 +167,16 @@
     // the inherited base for URL resolution and keep fragment history local.
     const srcdoc = "about:srcdoc";
     if (location.href === srcdoc || location.href.startsWith(srcdoc + "#")) {
+      // Let the report handle the click first, including delegated handlers.
+      addEventListener("click", (e) => {
+        if (e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+        const link = e.target.closest?.("a[href], area[href]");
+        if (!link || link.hasAttribute("target") || link.hasAttribute("download")) return;
+        const hash = link.getAttribute("href");
+        if (!hash?.startsWith("#")) return;
+        e.preventDefault();
+        location.hash = hash;
+      });
       for (const method of ["replaceState", "pushState"]) {
         const update = history[method].bind(history);
         history[method] = (state, title, url) => update(state, title,
