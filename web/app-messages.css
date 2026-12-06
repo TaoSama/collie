@@ -276,8 +276,7 @@
 .run-more svg:last-child { width: 12px; height: 12px; margin-left: -1px; }
 @media (pointer: coarse) { .run-more { min-block-size: 32px; } }
 /* Quick-reply choices under a Collie question: first is the recommended pick. */
-.reply-opts { display: flex; flex-wrap: wrap; gap: 8px; margin: -2px 0 6px; min-width: 0; }
-.thumbs + .reply-opts { margin-top: 8px; }
+.reply-opts { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 6px; min-width: 0; }
 .reply-opt {
   display: inline-flex; align-items: center; justify-content: center;
   min-block-size: 32px; min-inline-size: 32px; max-inline-size: 100%;
