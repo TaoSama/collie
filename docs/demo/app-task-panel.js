@@ -379,7 +379,9 @@ collieApp.register(function* (shared) {
     }
     const decision = e.target.closest("[data-task-decision]");
     if (decision) {
-      dismissTaskPanel(() => void (0, shared.followDecision)(encodeURIComponent(decision.dataset.taskDecision)));
+      const go = () => void (0, shared.followDecision)(encodeURIComponent(decision.dataset.taskDecision));
+      if (shared.taskDock.pinned) go();
+      else dismissTaskPanel(go);
       return;
     }
     const item = !e.target.closest("a") && e.target.closest("[data-task]");
@@ -390,9 +392,8 @@ collieApp.register(function* (shared) {
     else if (!e.target.closest(".tp-actions")) openTaskFile(item.dataset.task, true);
   });
   function closeTaskOnOutsideClick(e) {
-    if (taskPanel.hidden || e.target.closest("#task-delivery")) return;
+    if (taskPanel.hidden || shared.taskDock.pinned || e.target.closest("#task-delivery")) return;
     const link = e.target.closest("#task-panel a[href]");
-    if (shared.taskDock.pinned && !link) return;
     if (e.target.closest(".task-wrap") && !link) return;
     if (!taskPanelLayer) { toggleTaskPanel(false); return; }
     // A link leaves this task step available to Back.

@@ -7,6 +7,7 @@ collieApp.register(function* (shared) {
   const { $, ico, store, narrow, narrowMQ } = shared;
   const app = $("#app"), view = $("#v-collie"), chat = $("#v-collie > .chatbg");
   const panel = $("#task-panel"), opener = $("#task-btn");
+  const composer = $("#super-composer"), inputBox = $(".cbox", composer);
   const handle = $("#task-dock-handle"), restore = $("#task-dock-restore");
   const savedWidth = store.get(WIDTH_KEY, DEFAULT_WIDTH);
   let preferredWidth = Number.isInteger(savedWidth) && savedWidth >= MIN_WIDTH && savedWidth <= MAX_WIDTH ? savedWidth : DEFAULT_WIDTH;
@@ -62,19 +63,29 @@ collieApp.register(function* (shared) {
     if (!pinned) collapsed = false;
     if (!pinned && drag && handle.hasPointerCapture(drag.id)) handle.releasePointerCapture(drag.id);
     width = Math.min(preferredWidth, Math.max(MIN_WIDTH, available));
+    view.toggleAttribute("data-task-docked", pinned && !collapsed);
+    panel.toggleAttribute("data-pinned", pinned);
     if (pinned) {
-      const top = chat.getBoundingClientRect().top + INSET;
-      view.style.setProperty("--task-dock-top", top + "px");
       view.style.setProperty("--task-dock-right", (innerWidth - frame.right + INSET) + "px");
-      view.style.setProperty("--task-dock-height", Math.max(0, frame.bottom - top - INSET) + "px");
       view.style.setProperty("--task-dock-width", width + "px");
       view.style.setProperty("--task-dock-reserve", (width + INSET * 2) + "px");
       handle.setAttribute("aria-valuemax", available);
       handle.setAttribute("aria-valuenow", width);
       handle.setAttribute("aria-valuetext", width + " 像素");
     }
-    view.toggleAttribute("data-task-docked", pinned && !collapsed);
-    panel.toggleAttribute("data-pinned", pinned);
+    if (open) {
+      const bottom = inputBox.getBoundingClientRect().top - INSET;
+      if (pinned) {
+        const top = chat.getBoundingClientRect().top + INSET;
+        view.style.setProperty("--task-dock-top", top + "px");
+        view.style.setProperty("--task-panel-height", Math.max(0, bottom - top) + "px");
+      } else if (panel.offsetParent) {
+        // The opening animation translates the panel. Measure its layout position.
+        const parent = panel.offsetParent;
+        const top = parent.getBoundingClientRect().top + parent.clientTop + panel.offsetTop;
+        view.style.setProperty("--task-panel-height", Math.max(0, bottom - top) + "px");
+      }
+    }
     panel.toggleAttribute("data-two-columns", pinned && width >= TWO_COLUMNS);
     panel.setAttribute("role", pinned ? "complementary" : "dialog");
     panel.inert = collapsed;
@@ -93,7 +104,7 @@ collieApp.register(function* (shared) {
   }
 
   function close() {
-    if (preferredPinned) store.set(PIN_KEY, preferredPinned = false);
+    if (pinned) store.set(PIN_KEY, preferredPinned = false);
     // Hide the panel through the normal dismissal path before clearing its dock layout.
     shared.dismissTaskPanel();
     opener.focus({ preventScroll: true });
@@ -171,7 +182,7 @@ collieApp.register(function* (shared) {
   }
 
   const observer = new ResizeObserver(syncSize);
-  for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search")]) observer.observe(el);
+  for (const el of [view, $(".d-head", view), $(".crew-strip", view), $("#super-search"), composer]) observer.observe(el);
   narrowMQ.addEventListener("change", syncSize);
 
   const taskDock = { get pinned() { return pinned; }, canRestore, restoreSavedPin, controlsHTML, pinHTML, pinHintHTML, syncControls, syncPanel, focusPinned, activate };
