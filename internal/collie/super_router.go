@@ -225,6 +225,9 @@ func (sp *Super) routerReadsFresh() {
 	if b, err := os.ReadFile(filepath.Join(dir, "ROUTER.md")); err == nil {
 		os.WriteFile(filepath.Join(dir, routerReadFile), b, 0o600)
 	}
+	sp.rsync.mu.Lock()
+	sp.rsync.reread = nil // it reads them anyway
+	sp.rsync.mu.Unlock()
 	sp.mu.Lock()
 	if t := sp.rereadTrig; t != nil && t.Status == "queued" {
 		t.Status = "ignored" // it reads them anyway
@@ -267,7 +270,13 @@ func (sp *Super) writeRouterFiles() error {
 			return err
 		}
 	}
-	sp.routerDocChanged(dir, []byte(doc))
+	if machine == "" {
+		sp.routerDocChanged(dir, []byte(doc))
+	} else { // Collie reads its computer's copy: ask once a sync has sent this one
+		sp.rsync.mu.Lock()
+		sp.rsync.reread = []byte(doc)
+		sp.rsync.mu.Unlock()
+	}
 	// Claude Code asks before every shell command; the router's whole job is
 	// running the collie CLI and keeping memory/, so allow exactly that.
 	perms, _ := json.MarshalIndent(map[string]any{"permissions": map[string]any{

@@ -69,6 +69,10 @@ type routerSync struct {
 	minGap   time.Duration
 	timer    *time.Timer
 	timerGen uint64
+	// reread is a rewritten ROUTER.md Collie should be asked to re-read; it
+	// reads the copy on its own computer, so the asking waits for a sync
+	// that started after the write.
+	reread []byte
 }
 
 func (rs *routerSync) minGapDuration() time.Duration {
@@ -307,20 +311,36 @@ func (sp *Super) syncRouterNow() {
 // syncRouterWith does one sync; the caller holds rsync.run. A hub write that
 // lands while it runs can lose to the node's copy of the same file, which
 // only matters for a file both sides write, and none do.
-func (sp *Super) syncRouterWith(ctx context.Context, machine string) error {
+func (sp *Super) syncRouterWith(ctx context.Context, machine string) (err error) {
 	rs := &sp.rsync
 	rs.mu.Lock()
 	if rs.machine != machine {
 		rs.machine, rs.dir, rs.base = machine, "", nil
 	}
 	base := rs.base
+	reread := rs.reread
+	rs.reread = nil
 	rs.mu.Unlock()
+	defer func() {
+		if reread == nil {
+			return
+		}
+		if err == nil {
+			sp.routerDocChanged(sp.routerDir(), reread)
+			return
+		}
+		rs.mu.Lock()
+		if rs.reread == nil { // not sent: ask after the next sync, unless a newer write did
+			rs.reread = reread
+		}
+		rs.mu.Unlock()
+	}()
 	if base == nil {
 		base = sp.loadSyncBase(machine)
 	}
-	client, err := sp.s.herdr.Client(machine)
-	if err != nil {
-		return err
+	client, cerr := sp.s.herdr.Client(machine)
+	if cerr != nil {
+		return cerr
 	}
 	var remote routerFiles
 	if err := nodeJSON(ctx, client, "GET", "/api/router/files", nil, &remote); err != nil {

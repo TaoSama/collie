@@ -521,3 +521,59 @@ func TestTriggerRouterSyncThrottlesSustainedBursts(t *testing.T) {
 		t.Fatal("periodic syncRouterDue must update rs.last when rs.run is busy")
 	}
 }
+
+// Collie on another computer reads that computer's ROUTER.md: a rewrite (a
+// switched setting) asks it to re-read only after a sync has sent the file.
+func TestRemoteRouterRereadWaitsForSync(t *testing.T) {
+	sp, _, nodeDir := remoteRig(t)
+	st, err := loadState(sp.db) // a full state: the re-read is a queued event
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Settings = sp.st.Settings
+	sp.st, sp.subs = st, map[chan struct{}]bool{}
+	ctx := context.Background()
+	if err := sp.syncRouter(ctx); err != nil { // learn the node's folder
+		t.Fatal(err)
+	}
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	sp.routerReadsFresh() // Collie started and read it
+	rereadAsked := func() bool {
+		sp.mu.Lock()
+		defer sp.mu.Unlock()
+		return sp.rereadTrig != nil && sp.rereadTrig.Status == "queued"
+	}
+	nodeHasTopics := func() bool {
+		b, _ := os.ReadFile(filepath.Join(nodeDir, "ROUTER.md"))
+		return strings.Contains(string(b), "spawn --topic")
+	}
+
+	sp.st.Settings.TopicsGoals = true
+	if err := sp.writeRouterFiles(); err != nil {
+		t.Fatal(err)
+	}
+	if rereadAsked() || nodeHasTopics() {
+		t.Fatal("before a sync the node has the old manual: asking now would have Collie re-read it")
+	}
+
+	// A failed sync sends nothing and keeps the request.
+	sp.s.herdr.remote["mac"].Online = false
+	if err := sp.syncRouter(ctx); err == nil {
+		t.Fatal("an offline computer should fail the sync")
+	}
+	if rereadAsked() {
+		t.Fatal("a failed sync must not ask for a re-read")
+	}
+	sp.s.herdr.remote["mac"].Online = true
+	if err := sp.syncRouter(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !nodeHasTopics() || !rereadAsked() {
+		t.Fatalf("after the sync: node has it %v, re-read asked %v", nodeHasTopics(), rereadAsked())
+	}
+}
