@@ -150,10 +150,10 @@ collieApp.register(function* (shared) {
     const carried = (fromHistory ? history.state.file : previous)?.carried;
     fileEntry = { path, machine, fallback, origin, relative, inPane, deliveryTask, deliveryDiff, imageURL, alt, line, directory, directoryRoot, start, carried };
     // Restore the file width without counting a run that this step closes.
-    const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run) || !(0, shared.roomFor)("file"));
+    const yieldRun = !(0, shared.narrow)() && ((fromHistory && !history.state?.run && !history.state?.reader) || !(0, shared.roomFor)("file"));
     if (yieldRun) (0, shared.closeRun)();
     if (!fromHistory) {
-      if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined, runStart: undefined }) }, "");
+      if (replace) history.replaceState({ ...history.state, file: fileEntry, ...(yieldRun && { run: undefined, runStart: undefined, reader: undefined, readerStart: undefined }) }, "");
       else (0, shared.layerStep)({ file: fileEntry });
       fileIdx = shared.navCur; fileShut = -1;
     }

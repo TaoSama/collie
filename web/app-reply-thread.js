@@ -108,6 +108,7 @@ collieApp.register(function* (shared) {
     if (!openRun(r, "", true)) clearRunStep();
   }
   function closeRun() {
+    if (borrower?.isOpen()) borrower.close(); // leaving the chat, or making room: the reader goes too
     if (!shared.runOpen) return;
     shared.runOpen = null;
     (0, shared.$)("#app").classList.remove("has-run");
