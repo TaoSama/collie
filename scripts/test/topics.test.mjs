@@ -1,0 +1,120 @@
+// Topics and goals (新版任务浮层与话题): off it changes nothing on the page,
+// on it adds the 目标 tab, the topic bar and topic chips without dots.
+// node --test scripts/test/*.test.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+
+const readWeb = (file) => readFileSync(new URL("../../web/" + file, import.meta.url), "utf8");
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+const ctx = { window: {}, TextEncoder, AbortController, AbortSignal, URLSearchParams };
+for (const file of ["icons.js", "tasks.js", "topics.js"]) vm.runInNewContext(readWeb(file), ctx);
+const { collieTasks: tasks, collieTopics: T } = ctx.window;
+
+// The task tabs as main drew them, before the setting existed.
+function mainTabsHTML(tab, activeCount, doneCount) {
+  return `<div class="tp-tabs"><div class="seg" role="tablist" aria-label="任务视图">
+      ${[["active", "进行中", activeCount], ["done", "今日完成", doneCount]].map(([key, label, count]) => {
+        const selected = tab === key;
+        return `<button type="button" id="tp-tab-${key}" data-task-tab="${key}" role="tab" aria-controls="tp-content" aria-selected="${selected}" tabindex="${selected ? 0 : -1}"${selected ? ' class="on"' : ""}>${label}${count == null ? "" : " " + count}</button>`;
+      }).join("")}
+    </div></div>`;
+}
+
+test("off: the task tabs are exactly main's", () => {
+  for (const [tab, a, d] of [["active", 6, 2], ["done", null, undefined], ["active", 0, 0]]) {
+    assert.equal(tasks.tabsHTML(tab, a, d), mainTabsHTML(tab, a, d));
+    assert.equal(tasks.tabsHTML(tab, a, d, null), mainTabsHTML(tab, a, d));
+  }
+});
+
+test("on: 目标 comes before 进行中 and 今日完成", () => {
+  const html = tasks.tabsHTML("active", 6, 2, { count: 9, html: "" });
+  const labels = [...html.matchAll(/data-task-tab="(\w+)"[^>]*>([^<]+)</g)].map((m) => [m[1], m[2]]);
+  assert.deepEqual(labels, [["goals", "目标 9"], ["active", "进行中 6"], ["done", "今日完成 2"]]);
+  assert.match(html, /id="tp-tab-active"[^>]*aria-selected="true"/);
+  assert.match(html, /id="tp-tab-goals"[^>]*aria-selected="false"/);
+});
+
+const OKR = `# 目标
+
+## O1 话题与目标上线 · 本周
+- [x] **方向对齐**：V3 定稿（话题：方向评审）
+- [~] **开关实现**：3/4 完成（话题：任务浮层）
+- [ ] **真机验收**：触发：开关合入后
+- [ ] **人审提示词**：待拍板
+
+## 空目标
+`;
+
+test("goals: okr.md objectives, key result states, progress and topic links", () => {
+  const okr = T.parseOKR(OKR);
+  assert.equal(okr.objs.length, 1, "an objective with no key results is left out");
+  const [o] = okr.objs;
+  assert.equal(o.title, "O1 话题与目标上线 · 本周");
+  assert.equal(o.done, 1);
+  assert.equal(okr.open, 3);
+  const by = Object.fromEntries(o.items.map((it) => [it.title, it]));
+  assert.equal(by["方向对齐"].state, "done");
+  assert.equal(by["方向对齐"].topic, "方向评审");
+  assert.equal(by["开关实现"].state, "doing");
+  assert.equal(by["开关实现"].progress, 0.75);
+  assert.equal(by["真机验收"].cue, "开关合入后");
+  assert.equal(by["人审提示词"].state, "confirm");
+  assert.deepEqual(Array.from(o.items, (it) => it.title), ["开关实现", "真机验收", "人审提示词", "方向对齐"], "in progress first, done last");
+});
+
+test("goals tab: linked key results open the topic, others their okr.md line", () => {
+  const okr = { ...T.parseOKR(OKR), loaded: true, exists: true };
+  const topics = T.buildTopics([{ name: "任务浮层", color: 2, state: "doing", count: 3, latest: "2026-12-06T10:00:00Z" }], []);
+  const html = T.goalsHTML(okr, topics, esc);
+  assert.match(html, /data-pt-open="任务浮层"/);
+  assert.doesNotMatch(html, /data-pt-open="方向评审"/, "a topic no longer listed falls back to the file");
+  assert.match(html, /data-pt-okr="\d+"[^>]*>.*方向对齐/s);
+  assert.match(html, /okr-done\.md/);
+  assert.match(T.goalsHTML({ loaded: true, objs: [], open: 0 }, new Map(), esc), /还没有目标/);
+  assert.match(T.goalsHTML({ error: "boom" }, new Map(), esc), /读取失败：boom/);
+});
+
+test("topic chips show no dot; the expanded list and the filter note keep theirs", () => {
+  const topics = T.buildTopics([
+    { name: "任务浮层", color: 2, state: "pending", count: 3, latest: "2026-12-06T10:00:00Z" },
+    { name: "真机验收", color: 4, state: "doing", count: 2, latest: "2026-12-06T09:00:00Z" },
+    { name: "方向评审", color: 1, state: "done", count: 5, latest: "2026-12-06T08:00:00Z" },
+  ], [{ id: "e1", topic: "任务浮层", text: "第一条", at: "2026-12-06T10:00:00Z" }]);
+  const closed = T.barHTML(topics, {}, esc);
+  const chips = [...closed.matchAll(/<button type="button" class="ptx-chip[^"]*"[\s\S]*?<\/button>/g)].map((m) => m[0]);
+  assert.equal(chips.length, 3, "全部 plus the two unfinished topics");
+  for (const chip of chips) assert.doesNotMatch(chip, /pt-dot/);
+  assert.match(closed, /话题 3/);
+  const open = T.barHTML(topics, { open: true, filter: "任务浮层", shown: 1 }, esc);
+  assert.match(open, /待拍板[\s\S]*进行中[\s\S]*已完成/);
+  assert.match(open, /class="pt-row" data-pt-open="方向评审"/, "a finished topic opens in the reader");
+  assert.match(open, /只看「任务浮层」· 1 条/);
+  assert.match(open, /ptx-bar-note[^>]*><span class="pt-dot"/);
+});
+
+function settingsFixture() {
+  let module;
+  vm.runInNewContext(readWeb("app-automation-views.js"), {
+    collieApp: { register: (fn) => { module = fn; } },
+    document: { addEventListener() {} },
+  });
+  const views = module({ ico: () => "" });
+  const exports = views.next().value;
+  views.next();
+  return exports.leaderSettingsHTML;
+}
+
+test("settings: the switch is the second under 实验性功能, labelled only 新版任务浮层与话题, off by default", () => {
+  const render = settingsFixture();
+  const off = render({}), on = render({}, true);
+  const switches = [...off.matchAll(/role="switch"[^>]*/g)].map((m) => m[0]);
+  assert.equal(switches.length, 2);
+  assert.match(off, /实验性功能[\s\S]*id="leader-mode-switch"[\s\S]*id="topics-goals-switch"/);
+  assert.match(off, /<span id="topics-switch-label">新版任务浮层与话题<\/span>/);
+  assert.match(off, /id="topics-goals-switch"[^>]*\s+aria-checked="false"/);
+  assert.match(on, /id="topics-goals-switch"[^>]*\s+aria-checked="true"/);
+});

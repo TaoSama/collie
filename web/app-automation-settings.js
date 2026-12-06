@@ -334,7 +334,7 @@ collieApp.register(function* (shared) {
 
       <div class="set-actions"><button type="button" class="btn small">重启 Collie</button><span class="grow"></span><button class="btn primary small">保存</button></div>
     </form>
-      ${shared.leaderSettingsHTML(r.leader_mode)}
+      ${shared.leaderSettingsHTML(r.leader_mode, s.topics_goals === true)}
 
       <section class="card set-sec">
         <header class="set-head"><div><h4>启动 alias</h4><p>每台电脑 shell 配置里启动 claude、codex、agy 的 alias。上面选了 alias，就在那台电脑的 shell 里用它启动，带上它设的地址、密钥和模型。</p></div>

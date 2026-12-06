@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"hash/fnv"
 	"net/http"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -291,6 +292,23 @@ func (sp *Super) deliveryTopics(target string, list []*Trigger) map[string]strin
 	for _, t := range list {
 		if topic := sp.triggerTopicLocked(t); topic != "" {
 			out[t.ID] = topic
+		}
+	}
+	return out
+}
+
+// Goal files, in memory/: what the task panel's 目标 tab reads.
+const (
+	goalsFile     = "okr.md"
+	goalsDoneFile = "okr-done.md"
+)
+
+// goalFiles reads the goal files that exist, current goals first.
+func (sp *Super) goalFiles() []*memFile {
+	out := []*memFile{}
+	for _, name := range []string{goalsFile, goalsDoneFile} {
+		if f := readMemFile(filepath.Join(sp.memDir(), name)); f != nil {
+			out = append(out, f)
 		}
 	}
 	return out

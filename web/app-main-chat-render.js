@@ -30,6 +30,7 @@ collieApp.register(function* (shared) {
   function renderSuper(opts) {
     renderSuperMain(opts);
     (0, shared.renderRun)();
+    (0, shared.paintTopics)();
   }
   function routerRecoveryActions(problem = false) {
     return `<div class="router-recovery-actions">
