@@ -1,0 +1,6 @@
+[collie] 1 new event
+
+#t2 · chat:main · worker · from okr-w · 09:40
+  okr-w 回报：完成
+
+Reply when needed. Follow each event’s return instructions. In ordinary Collie chat, use `/opt/bin/collie reply` only for an answer, verified result or decision the human needs. Usually ≤120 characters.

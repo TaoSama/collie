@@ -1,0 +1,6 @@
+[collie] 1 new event
+
+#t1 · chat:main · chat · 09:40
+  继续
+
+Reply when needed. Follow each event’s return instructions. In ordinary Collie chat, use `/opt/bin/collie reply` only for an answer, verified result or decision the human needs. Usually ≤120 characters.
