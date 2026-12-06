@@ -6,6 +6,8 @@
 
 横屏还要避开左右的刘海：`.side`、`.view`、底部弹层、看图和文件面板都加了 `env(safe-area-inset-left/right)`。宽 761–1000 CSS px、高至少 501 CSS px 的粗指针窗口使用可折叠侧栏，扣除右安全区后给主栏留 500 CSS px。这个区间把安全区留在各行的控件和内容旁，标题栏、页签和阅读区的背景铺到边缘。侧栏收起状态与桌面拖拽宽度分别保存。
 
+宽至少 761 CSS px 的非粗指针窗口也能用顶栏按钮收起或展开会话列表。桌面和宽屏触屏共用收起状态，桌面再次展开时恢复侧栏宽度。工作台和独立文件阅读页沿用各自的桌面布局。
+
 ## 键盘
 
 - Android 按 `interactive-widget=resizes-content` 缩小整个视口；iOS 不认它，只缩 `visualViewport`，`innerHeight` 和 `dvh` 都不变。所以高度一律用 `setVH` 维护的 `--vh` / `--vtop`，底部弹层用 `margin-bottom: calc(100dvh - var(--vh) - var(--vtop))` 抬到键盘上面。

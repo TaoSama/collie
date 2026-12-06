@@ -31,7 +31,11 @@ async function openDemo(context, { width, right = 0, savedSide }) {
       }
       const pinnedIds`);
   assert.notEqual(fixture, demo);
-  if (savedSide) await context.addInitScript((side) => localStorage.setItem("collie.sideW", side), String(savedSide));
+  if (savedSide) await context.addInitScript(({ side, origin }) => {
+    if (window === window.top && location.origin === origin && localStorage.getItem("collie.sideW") === null) {
+      localStorage.setItem("collie.sideW", side);
+    }
+  }, { side: String(savedSide), origin });
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -78,6 +82,7 @@ async function checkSettingsWidth(page, right) {
 }
 
 const cases = [
+  { name: "390-phone", width: 390, height: 844, touch: true, side: 0 },
   { name: "709-portrait", width: 709, height: 735, touch: true, side: 0 },
   { name: "768-landscape", width: 768, height: 670, touch: true, side: 223, right: 36, savedSide: 313 },
   { name: "820-touch-tablet", width: 820, height: 1180, touch: true, side: 238 },
@@ -86,7 +91,7 @@ const cases = [
   { name: "1440-desktop", width: 1440, height: 900, touch: false, side: 300 },
 ];
 
-test("Collie chat adapts to a fold-out window without changing tablet and desktop columns", { skip: !endpoint }, async (t) => {
+test("Collie chat adapts to phone, fold-out, tablet, and desktop windows", { skip: !endpoint }, async (t) => {
   const require = createRequire(import.meta.url);
   const { chromium } = require(process.env.COLLIE_TEST_PLAYWRIGHT || "playwright");
   const browser = await chromium.connectOverCDP(endpoint, { noDefaults: true });
@@ -98,6 +103,9 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
         serviceWorkers: "block", reducedMotion: "reduce", locale: "zh-CN", colorScheme: "light",
       });
       subtest.after(() => context.close());
+      const pageErrors = [];
+      context.on("page", (page) => page.on("pageerror", (error) => pageErrors.push(error.message)));
+      subtest.after(() => assert.deepEqual(pageErrors, []));
       const page = await openDemo(context, { width, right, savedSide });
       const layout = await page.evaluate(() => {
         const box = (selector) => document.querySelector(selector).getBoundingClientRect();
@@ -118,7 +126,7 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
       assert.ok(layout.rightEdges.every((edge) => Math.abs(edge - width) < 1));
       const toggle = page.locator(".sidebar-toggle");
       const compact = touch && width > 760 && width <= 1000;
-      assert.equal(await toggle.isVisible(), compact);
+      assert.equal(await toggle.isVisible(), compact || !touch);
       if (width <= 760 || compact) {
         assert.ok(layout.slotTop >= layout.titleBottom, "quota uses its own row");
         assert.ok(layout.quotaFits, "the quota summary is fully visible");
@@ -127,6 +135,13 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
         assert.ok(layout.slotTop < layout.titleBottom, "tablet and desktop keep the inline quota");
       }
       await saveScreenshot(page, "after-" + name);
+      if (width === 390) {
+        await page.locator("#v-collie .back").tap();
+        await page.locator(".side").waitFor();
+        await page.locator("#nav-collie").tap();
+        await page.locator("#v-collie").waitFor();
+        assert.equal(await toggle.isVisible(), false);
+      }
       if (width === 900) {
         const grip = await page.locator(".side-grip").boundingBox();
         assert.ok(grip);
@@ -135,6 +150,34 @@ test("Collie chat adapts to a fold-out window without changing tablet and deskto
         await page.mouse.move(grip.x + 32, grip.y + 320, { steps: 4 });
         await page.mouse.up();
         assert.ok(await page.evaluate(() => JSON.parse(localStorage.getItem("collie.sideW")) > 313));
+      }
+      if (!touch) {
+        const aside = page.locator(".side");
+        const composer = page.locator("#super-input");
+        const savedWidth = await aside.evaluate((el) => el.offsetWidth);
+        await composer.fill("收起侧栏时保留这条草稿");
+        await page.getByRole("button", { name: "收起会话列表" }).click();
+        await aside.waitFor({ state: "hidden" });
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        assert.equal(await composer.inputValue(), "收起侧栏时保留这条草稿");
+        await page.waitForFunction((w) => document.querySelector(".main").clientWidth === w, width);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+        await saveScreenshot(page, "after-" + name + "-collapsed");
+        await page.reload();
+        await toggle.waitFor();
+        assert.equal(await toggle.getAttribute("aria-expanded"), "false");
+        assert.equal(await aside.isVisible(), false);
+        await page.getByRole("button", { name: "展开会话列表" }).press("Enter");
+        await aside.waitFor();
+        await page.waitForFunction((w) => document.querySelector(".side").offsetWidth === w, savedWidth);
+        assert.equal(await toggle.getAttribute("aria-expanded"), "true");
+        await saveScreenshot(page, "after-" + name + "-restored");
+        if (width === 1440) {
+          await page.goto(origin + "/#/file?path=perf-audit-v1.4.md");
+          await page.locator("#v-file").waitFor();
+          assert.equal(await aside.isVisible(), false);
+          assert.equal(await toggle.isVisible(), false);
+        }
       }
       if (width !== 768) return;
 
