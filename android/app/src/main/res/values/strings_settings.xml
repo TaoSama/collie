@@ -15,8 +15,7 @@
     <string name="companion_reminder_web">弹出提醒由网页负责</string>
     <string name="companion_reminder_web_help">关闭本机待确认通知，请在 Collie 网页开启推送。</string>
     <string name="companion_reminder_local">由本机发送待确认通知（推荐）</string>
-    <string name="companion_reminder_local_help">建议在网页偏好设置中关闭「浏览器通知」，避免重复提醒。</string>
-    <string name="companion_reminder_web_preferences">打开网页偏好设置</string>
+    <string name="companion_reminder_local_help">建议在 Collie 网页「偏好设置 → 通知」中关闭「浏览器通知」，避免重复提醒。</string>
     <string name="companion_widgets">桌面小部件</string>
     <string name="companion_widgets_empty">可长按桌面，从小部件列表添加「待答信箱」。</string>
     <string name="companion_widget_add">添加到桌面</string>

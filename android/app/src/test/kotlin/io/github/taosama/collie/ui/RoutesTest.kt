@@ -11,11 +11,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RoutesTest {
-    @Test fun opensWebPreferences() {
-        assertEquals("#/prefs", Routes.preferences())
-        assertTrue(Routes.valid(Routes.preferences()))
-    }
-
     @Test fun encodesPaneDeliveryAndInboxSeparately() {
         assertEquals("#/d/e123", Routes.decision("e123"))
         assertEquals("#/d/pane/p-1%40remote", Routes.paneDecision("p-1@remote"))

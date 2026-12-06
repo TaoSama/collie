@@ -74,7 +74,6 @@ internal fun CompanionSettings(
     readiness: PhoneReadiness?,
     notificationSettings: NotificationSettings,
     openIntent: (Intent) -> Unit,
-    openWebPreferences: () -> Unit,
     showMessage: (Int) -> Unit,
     onPermissionChange: () -> Unit,
     onBack: () -> Unit,
@@ -115,11 +114,7 @@ internal fun CompanionSettings(
                 )
             }
             item("reminders") {
-                ReminderSection(
-                    notificationSettings.remindersEnabled,
-                    notifications::setRemindersEnabled,
-                    openWebPreferences,
-                )
+                ReminderSection(notificationSettings.remindersEnabled, notifications::setRemindersEnabled)
             }
             item("keepalive") {
                 KeepAliveSection(
@@ -294,11 +289,7 @@ private fun KeepAliveSection(
 }
 
 @Composable
-private fun ReminderSection(
-    enabled: Boolean,
-    onChange: (Boolean) -> Unit,
-    openWebPreferences: () -> Unit,
-) {
+private fun ReminderSection(enabled: Boolean, onChange: (Boolean) -> Unit) {
     SettingsSection(R.string.companion_reminder_mode) {
         Column(Modifier.selectableGroup()) {
             ReminderOption(
@@ -313,13 +304,6 @@ private fun ReminderSection(
                 title = stringResource(R.string.companion_reminder_local),
                 detail = stringResource(R.string.companion_reminder_local_help),
                 onSelect = { onChange(true) },
-            )
-        }
-        if (enabled) {
-            CompanionDivider()
-            SettingsActionRow(
-                title = stringResource(R.string.companion_reminder_web_preferences),
-                onClick = openWebPreferences,
             )
         }
     }
