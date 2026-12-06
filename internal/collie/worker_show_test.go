@@ -142,7 +142,7 @@ func TestTickPersistsOnlyRuntimeCodexWorkerSession(t *testing.T) {
 	sp.st.Workers[name] = &Worker{Name: name, Kind: "codex", Status: "working",
 		Thread: mainThread, PaneID: paneID, Cwd: cwd}
 	sp.tick(t.Context())
-	if w := sp.st.Workers[name]; w.Session != "" || w.FirstSession != "" {
+	if w := sp.st.Workers[name]; w.Session != "" || w.FirstSession != "" || w.SessionConfirmed {
 		t.Fatalf("title candidate became a worker binding: %+v", w)
 	}
 
@@ -152,7 +152,7 @@ func TestTickPersistsOnlyRuntimeCodexWorkerSession(t *testing.T) {
 
 	saved, err := loadState(sp.db)
 	must(t, err)
-	if w := saved.Workers[name]; w == nil || w.Session != session || w.FirstSession != session {
+	if w := saved.Workers[name]; w == nil || w.Session != session || w.FirstSession != session || !w.SessionConfirmed {
 		t.Fatalf("runtime session was not persisted: %+v", w)
 	}
 }

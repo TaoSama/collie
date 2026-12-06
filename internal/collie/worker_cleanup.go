@@ -183,7 +183,7 @@ func (s *Server) workerStopView(ctx context.Context, w Worker, pane string) (Age
 	if agent.PaneID != pane || agent.WorkspaceID != w.WorkspaceID || deref(agent.Name) != w.Name ||
 		deref(agent.Agent) != kinds[w.Kind] ||
 		(id != "" && ((w.Session != "" && id != w.Session) ||
-			(kinds[w.Kind] != "codex" && w.FirstSession != "" && id != w.FirstSession))) {
+			(!w.needsSessionConfirmation() && w.FirstSession != "" && id != w.FirstSession))) {
 		return Agent{}, "", workerPaneInUse(pane, "窗格身份或会话不匹配")
 	}
 	return agent, screen.Text, nil

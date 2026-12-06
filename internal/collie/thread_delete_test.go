@@ -395,3 +395,27 @@ func TestDeleteThreadChecksPreviewAndEnabledTimers(t *testing.T) {
 		})
 	}
 }
+
+func TestPairedBrowserCannotDeleteThreadWithoutSnapshot(t *testing.T) {
+	sp, db, call := newPendingTestEnv(t)
+	const thread = "test:reviewed"
+	original := sp.Ingest("system", thread, "", "original event", "", "", "")
+	sp.s.auths = newAuth(db, sp.s.token)
+	code, _ := sp.s.auths.newCode("browser")
+	_, token, err := sp.s.auths.redeem(code, "browser", "test browser", "")
+	must(t, err)
+
+	mux := http.NewServeMux()
+	sp.s.superRoutes(mux)
+	req := httptest.NewRequest(http.MethodPost, threadDeletePath, strings.NewReader(`{"ids":["test:reviewed"]}`))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.AddCookie(&http.Cookie{Name: cookieName, Value: token})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errThreadChanged.Error()) {
+		t.Fatalf("delete without preview snapshot = %d: %s", rec.Code, rec.Body)
+	}
+	if rec := call(http.MethodGet, "/api/super/show/"+original.ID, nil); rec.Code != http.StatusOK {
+		t.Fatalf("event was deleted despite the conflict: %d: %s", rec.Code, rec.Body)
+	}
+}

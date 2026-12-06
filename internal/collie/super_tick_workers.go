@@ -13,9 +13,19 @@ type workerTickResult struct {
 	evidence    []deliveryEvidenceJob
 }
 
+func (w *Worker) needsSessionConfirmation() bool {
+	return kinds[w.Kind] == "codex" && !w.SessionConfirmed
+}
+
 func (w *Worker) setSession(session string) {
-	if w.Session == "" {
+	confirm := w.needsSessionConfirmation()
+	// Older Codex workers may have saved a title guess as their first session.
+	// An explicit resume has no FirstSession and keeps that distinction.
+	if w.Session == "" || (confirm && w.FirstSession != "") {
 		w.FirstSession = session
+	}
+	if confirm {
+		w.SessionConfirmed = true
 	}
 	w.Session = session
 }
@@ -110,7 +120,7 @@ func (sp *Super) tickWorkersLocked(now time.Time, paused bool, settled map[strin
 		if a.Status == compacting {
 			continue
 		}
-		if a.Session != "" && a.Session != w.Session {
+		if a.Session != "" && (a.Session != w.Session || w.needsSessionConfirmation()) {
 			w.setSession(a.Session)
 			sp.dirty = true
 		}
