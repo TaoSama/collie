@@ -65,6 +65,11 @@ func serve() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "collie: unknown command %q\n", flag.Arg(0))
+		flag.Usage()
+		os.Exit(2)
+	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		log.Fatal(err)
