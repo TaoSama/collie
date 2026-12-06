@@ -9,6 +9,8 @@
 - **跑在哪台**：在「接入」里任选。默认是 Router 所在的电脑。
 - **前提**：那台电脑有 `python3`（≥3.9，带 pip），首次启动能访问 raw.githubusercontent.com、pypi.org、files.pythonhosted.org（扩展进程继承 Collie 的代理变量）。
 
+如果飞书项目链接使用自定义主机名，在运行扩展的那台电脑上为 Collie 设置 `COLLIE_LARKX_MEEGO_HOSTS=project.example.org,meego.example.org`，并把变量名加入 `COLLIE_EXT_PASS_ENV`。重启该 Collie 服务后生效。逗号分隔的值是完整主机名，内置的公开主机名照常识别。
+
 ## 这个目录里有什么
 
 - `collie-extension.json`：清单。`source.base` 锁定 LarkAgentX 的 commit `97ad48e`，`source.files` 只列用到的 13 个文件和 sha256，第一次打开时逐个下载并校验。上游代码一行不改，本仓库也不放它（上游没有许可证）。
@@ -31,7 +33,7 @@
 - **折叠的会话**：在飞书里被折叠的会话（会话的 feed 卡片挂在「折叠的会话」盒子下，`parentCardId` 不为 0，网关 `feed.PullFeedCardsByIdsRequest`），消息带上 `folded: true`，收件箱不列出它。和会话信息一样缓存一小时。
 - **@自己唤起**（默认开）：你本人发的消息里用飞书的 @ 真的 @ 了自己（AT 元素的 userId 是你，不是打出来的文字），也算请求，交给 Collie 时去掉这个 @。别人 @ 你不算。和触发词一样，一收到就先加「在做了」。
 - **群话题各开对话**（默认开）：群里不在话题里的请求开一段新对话（回复会在它下面开出话题），之后这个话题里的请求接着这段对话；私聊照旧是一段对话。关掉后群里的请求都进同一段对话。
-- **收件箱显示**：「接入」里飞书扩展有三个开关，默认都开：免打扰的会话不显示、Meego 需求同步群不显示、Meego 缺陷同步群不显示。Meego 为每个需求或缺陷建的群，群描述就是它的链接（`…/story/detail/<id>` 或 `…/issue/detail/<id>`，域名 `meego.*` 或 `project.*`），适配层据此给消息带上 `chat_tags`（`meego-story`、`meego-issue`）；群名带「[需求同步群]」「[缺陷同步群]」的也算。只认群名不够：飞书把群名截到 64 个字符，长标题的「- [缺陷同步群]」常被截掉（2026-11-26 实测 54 个 Meego 群里有 19 个这样漏掉）。还没带过标签的旧会话按群名规则隐藏。和机器人或应用的私聊（成员的 `type` 是 2，真人是 1）带 `chat_tags: ["bot"]`，收件箱的「单聊」不算它们；读未读数时也一并带上，早就有的会话也能补上。它们是 Collie 自己的设置（清单里的 `x-hide`），改了不会重启扩展。隐藏只影响列表，你本人发的触发词照常处理。
+- **收件箱显示**：「接入」里飞书扩展有三个开关，默认都开：免打扰的会话不显示、Meego 需求同步群不显示、Meego 缺陷同步群不显示。Meego 为每个需求或缺陷建的群，群描述就是它的链接（`…/story/detail/<id>` 或 `…/issue/detail/<id>`，域名 `meego.*` 或 `project.*`），适配层据此给消息带上 `chat_tags`（`meego-story`、`meego-issue`）；群名带「[需求同步群]」「[缺陷同步群]」的也算。只认群名不够：飞书把群名截到 64 个字符，长标题的「- [缺陷同步群]」常被截掉。还没带过标签的旧会话按群名规则隐藏。和机器人或应用的私聊（成员的 `type` 是 2，真人是 1）带 `chat_tags: ["bot"]`，收件箱的「单聊」不算它们；读未读数时也一并带上，早就有的会话也能补上。它们是 Collie 自己的设置（清单里的 `x-hide`），改了不会重启扩展。隐藏只影响列表，你本人发的触发词照常处理。
 - **已读和未读**（能力 `read`）：Collie 每 30 秒问一次每个会话在飞书里的未读数（`chats.PullChatsByIdsRequest`，100 个一批，不用一小时的名字缓存），以飞书的数为准。普通会话按消息角标差值 `lastMessagePositionBadgeCount - readPositionBadgeCount` 计数，话题群（`chatMode` 3）按话题角标差值 `lastThreadPositionBadgeCount - readThreadPositionBadgeCount` 计数。飞书提供原生位置时，未读数也受最新位置与有效阅读位置的差值限制，读到最新位置后角标清零。别人 @ 你或 @所有人（AT 元素的 userId 是你或 `all`）的消息带 `at_me`；每轮未读数也带上飞书自己记的未读 @（`messages.PullUnreadAtMessageIdsRequest` 给最新 100 条消息 id，`messages.PullMessagesByIdsRequest` 查出它们的会话，查过的记住），这样卡片里的 @、扩展没在跑时来的 @ 都算。飞书提供可验证的阅读位置时，Collie 在前台只从第一条未读开始推进连续可见的消息。「读到这里」推进到选中消息。各设备共用同一进度，话题评论各自记录位置。缺少可验证边界时，保留打开会话即标为已读的兼容行为。
 
   开启「在 Collie 里读过的同步为飞书已读」（默认关）后，普通会话的浏览进度和「读到这里」按签名位置回写。扩展先核对签名位置对应的账号与当前扫码登录账号，再通过 `messages.PutReadMessagesRequest` 把选中的消息位置作为 `maxPosition` 写入飞书。右滑标为已读和「全部已读」仍同步到当前会话末尾，「全部已读」只处理当前列表中的会话。话题群和话题评论的已读只记在 Collie。
@@ -87,8 +89,8 @@ COLLIE_LARKX_UPSTREAM=/path/to/upstream COLLIE_LARKX_DEPS=/path/to/deps go test 
 
 - 2026-11-27：一个群列表显示的最新消息点开看不到：那条是话题回复，位置 -3，会话主线最后一条比它早约 4 小时，详情只按主线位置读。`thread.PullThreadMessagesByPositionsRequest` 能读话题里的消息，`thread.PullThreadsByPositionsRequest` 和 `messages.PullChatMessagesRequest` 网关返回 400。
 
-- 2026-11-26：Collie 原来自己数的未读和飞书差得多，原因有两个：Collie 只数扩展运行以后推来的消息（话题群还把话题里的回复也算上），而且从来不知道你在飞书里读过。线上 218 个会话里，飞书已读的有 89 个，Collie 认为已读的只有 4 个，两边数一致的只有 5 个。309 个会话问一轮未读数约 2.7 秒（4 批）。
+- 未读数回归场景：在扩展启动前收到的未读消息、在飞书已读的消息，以及话题群里同一话题的多条回复，都应按飞书的会话角标计数。
 
-- 2026-11-26：276 个群里由 Meego 建的 54 个（15 个需求、39 个缺陷）描述都是对应的 story/issue 链接，按描述全部认出；其余 222 个群没有一个被认成 Meego 群。
+- 同步群识别回归场景：群名后缀被截断时，仍可通过群描述中的需求或缺陷链接识别。没有匹配链接或群名后缀的普通群不加同步群标签。
 
 - Linux 开发环境验证：上游 13 个文件重新下载后 sha256 全部一致；Python 3.9 和 3.12 下适配层测试通过，`pip --require-hashes` 安装依赖约 20 秒；`TestLarkxFake` 通过。

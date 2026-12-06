@@ -18,11 +18,11 @@ import (
 func TestRouteBytes(t *testing.T) {
 	rx, tx := routeBytes(strings.Join([]string{
 		",bytes_in,bytes_out,",
-		"default -> en0 -> 100.72.232.1,5000,7000,",
-		"100.72.232/21 -> en0,1000,1000,",
+		"default -> en0 -> 192.0.2.1,5000,7000,",
+		"192.0.2/24 -> en0,1000,1000,",
 		"default -> utun4,999999,999999,",
-		"1/8 -> utun4,5,5,",
-		"3.68.81.44 -> en10,1,2,",
+		"198.51.100/24 -> utun4,5,5,",
+		"203.0.113.44 -> en10,1,2,",
 	}, "\n"))
 	if rx != 6001 || tx != 8002 {
 		t.Fatalf("rx %d tx %d", rx, tx)

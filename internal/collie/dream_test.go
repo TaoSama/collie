@@ -98,7 +98,7 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	}
 	journal := strings.Join([]string{
 		"精简了 instructions.md 并归档 2 个已完成任务。",
-		"可做成 skill：Collie 双端同步发版、Dorado 草稿只读巡检。",
+		"可做成 skill：Collie 双端同步发版、示例草稿库只读巡检。",
 		"可改进 skill：feishu-todo（补齐群话题游标容错）。",
 		"",
 		"- 移除了已有活跃定时器覆盖的重复指令",
@@ -131,7 +131,7 @@ func TestFinishDreamSkillOptionsPendingDBAndLark(t *testing.T) {
 	if ev.Role != "event" || !strings.Contains(ev.Text, "精简了 instructions.md") {
 		t.Fatalf("unexpected dream wake event: %+v", ev)
 	}
-	if eSkill.Role != "collie" || !strings.Contains(eSkill.Text, "Collie 双端同步发版、Dorado 草稿只读巡检") || !slices.Equal(eSkill.Options, wantSkillOpts) {
+	if eSkill.Role != "collie" || !strings.Contains(eSkill.Text, "Collie 双端同步发版、示例草稿库只读巡检") || !slices.Equal(eSkill.Options, wantSkillOpts) {
 		t.Fatalf("unexpected skills entry: %+v", eSkill)
 	}
 	if eFix.Role != "collie" || !strings.Contains(eFix.Text, "feishu-todo（补齐群话题游标容错）") || !slices.Equal(eFix.Options, wantFixOpts) {
