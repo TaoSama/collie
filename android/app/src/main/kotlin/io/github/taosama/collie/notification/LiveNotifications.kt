@@ -31,6 +31,7 @@ data class NotificationPermissionStatus(
     val notificationsEnabled: Boolean,
     val keepAliveChannelVisible: Boolean,
     val reminderChannelVisible: Boolean,
+    val liveChannelVisible: Boolean?,
 )
 
 private data class Publication(
@@ -113,10 +114,13 @@ class LiveNotifications internal constructor(
     /** Current ongoing FGS notification before the first render lands. */
     fun keepAliveNotification(): Notification = barState.build(app, useLargeBrandIcon())
 
+    internal val supportsVivoLive: Boolean get() = superxIsland.supported
+
     fun permissionStatus(): NotificationPermissionStatus = NotificationPermissionStatus(
         notificationsEnabled = hasPermission() && manager.areNotificationsEnabled(),
         keepAliveChannelVisible = notificationChannelEnabled(manager, KEEPALIVE_CHANNEL),
         reminderChannelVisible = notificationChannelEnabled(manager, REMINDER_CHANNEL),
+        liveChannelVisible = notificationChannelVisibility(manager, LIVE_CHANNEL),
     )
 
     @Synchronized

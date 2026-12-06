@@ -6,6 +6,9 @@ import java.io.IOException
 
 internal enum class PhoneRom {
     HYPER_OS, MIUI, COLOR_OS, ORIGIN_OS, MAGIC_OS, ANDROID,
+    ;
+
+    val isXiaomi: Boolean get() = this == HYPER_OS || this == MIUI
 }
 
 private const val HYPER_OS_VERSION = "ro.mi.os.version.name"

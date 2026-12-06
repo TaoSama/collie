@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.provider.Settings
 import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
+import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,6 +26,7 @@ class PhoneSettingsTest {
         val channels = mapOf(
             PhoneSettingsPage.KEEPALIVE_CHANNEL to KEEPALIVE_CHANNEL,
             PhoneSettingsPage.REMINDER_CHANNEL to REMINDER_CHANNEL,
+            PhoneSettingsPage.LIVE_CHANNEL to LIVE_CHANNEL,
         )
         channels.forEach { (page, channel) ->
             assertTrue(openPhoneSettings(context, page, PhoneRom.ANDROID))
@@ -76,6 +78,73 @@ class PhoneSettingsTest {
         assertFalse(openPhoneSettings(context, PhoneSettingsPage.AUTOSTART, PhoneRom.COLOR_OS))
         assertEquals(1, context.starts.size)
         assertAppDetails(context)
+    }
+
+    @Test
+    fun newAndroidSettingsUseTheExpectedActionsAndArguments() {
+        val context = SettingsContext()
+        val cases = mapOf(
+            PhoneSettingsPage.PROMOTION to Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS,
+            PhoneSettingsPage.POWER_SAVER to Settings.ACTION_BATTERY_SAVER_SETTINGS,
+            PhoneSettingsPage.BACKGROUND_DATA to Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS,
+            PhoneSettingsPage.DND to "android.settings.ZEN_MODE_SETTINGS",
+        )
+        cases.forEach { (page, action) ->
+            assertTrue(openPhoneSettings(context, page, PhoneRom.ANDROID))
+            assertEquals(action, context.starts.last().action)
+        }
+        assertEquals(context.packageName, context.starts[0].getStringExtra(Settings.EXTRA_APP_PACKAGE))
+        assertEquals("package:${context.packageName}", context.starts[2].dataString)
+    }
+
+    @Test
+    fun unavailableNotificationSubpageFallsBackToAppNotificationsFirst() {
+        for (page in listOf(PhoneSettingsPage.LIVE_CHANNEL, PhoneSettingsPage.PROMOTION)) {
+            val context = SettingsContext { intent ->
+                if (intent.action != Settings.ACTION_APP_NOTIFICATION_SETTINGS) throw ActivityNotFoundException()
+            }
+            assertTrue(openPhoneSettings(context, page, PhoneRom.ANDROID))
+            assertEquals(2, context.starts.size)
+            assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, context.starts.last().action)
+            assertEquals(context.packageName, context.starts.last().getStringExtra(Settings.EXTRA_APP_PACKAGE))
+        }
+    }
+
+    @Test
+    fun restrictedAppNotificationsFallsBackToAppDetailsAfterMissingChannel() {
+        val context = SettingsContext { intent ->
+            when (intent.action) {
+                Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS -> throw ActivityNotFoundException()
+                Settings.ACTION_APP_NOTIFICATION_SETTINGS -> throw SecurityException("Restricted by the system")
+            }
+        }
+        assertTrue(openPhoneSettings(context, PhoneSettingsPage.LIVE_CHANNEL, PhoneRom.ANDROID))
+        assertEquals(
+            listOf(
+                Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS,
+                Settings.ACTION_APP_NOTIFICATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            ),
+            context.starts.map { it.action },
+        )
+        assertAppDetails(context)
+    }
+
+    @Test
+    fun vendorPagesUseTheMatchingRomAndFallBackToDetailsOnOtherRoms() {
+        val xiaomi = SettingsContext()
+        assertTrue(openPhoneSettings(xiaomi, PhoneSettingsPage.RECENTS_LOCK, PhoneRom.HYPER_OS))
+        assertEquals("miui.intent.action.OPTIMIZE_MANAGE_SETTINGS", xiaomi.starts.single().action)
+        assertEquals("com.miui.securitycenter", xiaomi.starts.single().`package`)
+        assertTrue(openPhoneSettings(xiaomi, PhoneSettingsPage.VENDOR_BATTERY, PhoneRom.HYPER_OS))
+        assertAppDetails(xiaomi)
+
+        val vivo = SettingsContext()
+        assertTrue(openPhoneSettings(vivo, PhoneSettingsPage.VENDOR_BATTERY, PhoneRom.ORIGIN_OS))
+        assertEquals("com.iqoo.powersaving.battery.high.power.jump", vivo.starts.single().action)
+        assertEquals("com.iqoo.powersaving", vivo.starts.single().`package`)
+        assertTrue(openPhoneSettings(vivo, PhoneSettingsPage.RECENTS_LOCK, PhoneRom.ORIGIN_OS))
+        assertAppDetails(vivo)
     }
 
     private fun assertAppDetails(context: SettingsContext) {

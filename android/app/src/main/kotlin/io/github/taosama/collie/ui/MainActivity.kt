@@ -140,6 +140,7 @@ class MainActivity : ComponentActivity() {
                                         showDiagnostics = readiness?.hasIssues(
                                             notificationSettings.remindersEnabled,
                                             notificationSettings.keepAliveEnabled,
+                                            notificationSettings.liveEnabled,
                                         ) == true,
                                         onDiagnostics = {
                                             diagnosticsOpen = true

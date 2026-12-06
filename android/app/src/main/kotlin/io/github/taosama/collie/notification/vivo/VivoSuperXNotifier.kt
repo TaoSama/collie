@@ -69,7 +69,7 @@ internal class VivoSuperXNotifier(
      * The default probe spawns `getprop` on a whitelisted device, so its result is cached for the
      * notifier's lifetime instead of re-probing on every card render.
      */
-    private val supported: Boolean by lazy { supportProbe(app) }
+    internal val supported: Boolean by lazy { supportProbe(app) }
 
     /** Logical render tag of the card currently mirrored (the SuperX id itself is fixed). */
     private var activeTag: String? = null
