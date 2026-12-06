@@ -20,6 +20,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], manifest = Config.NONE, application = Application::class)
 class PhoneSettingsTest {
+    private val appBatteryAction = "android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL"
+    private val vivoAutostartAction = "com.iqoo.secure.BGSTARTUPMANAGER"
+
     @Test
     fun channelsOpenTheCorrectSystemSettingsScreen() {
         val context = SettingsContext()
@@ -47,15 +50,73 @@ class PhoneSettingsTest {
     }
 
     @Test
-    fun missingBatteryScreenFallsBackToAppDetails() {
+    fun batteryAndBackgroundOpenTheAppsBatteryUsageSwitch() {
+        for (rom in listOf(PhoneRom.HYPER_OS, PhoneRom.ORIGIN_OS)) {
+            for (page in listOf(PhoneSettingsPage.BATTERY, PhoneSettingsPage.BACKGROUND_ACTIVITY)) {
+                val context = SettingsContext()
+                assertTrue(openPhoneSettings(context, page, rom))
+                val intent = context.starts.single()
+                assertEquals(appBatteryAction, intent.action)
+                assertEquals("package:${context.packageName}", intent.dataString)
+            }
+        }
+    }
+
+    @Test
+    fun missingAppBatteryScreenFallsBackToTheOriginalBatteryList() {
         val context = SettingsContext { intent ->
-            if (intent.action == Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS) {
-                throw ActivityNotFoundException()
+            if (intent.action == appBatteryAction) throw ActivityNotFoundException()
+        }
+        assertTrue(openPhoneSettings(context, PhoneSettingsPage.BATTERY, PhoneRom.ANDROID))
+        assertEquals(
+            listOf(appBatteryAction, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            context.starts.map { it.action },
+        )
+    }
+
+    @Test
+    fun missingAppBatteryScreenAndBatteryListFallBackToAppDetails() {
+        val context = SettingsContext { intent ->
+            when (intent.action) {
+                appBatteryAction -> throw SecurityException("Restricted by the system")
+                Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS -> throw ActivityNotFoundException()
             }
         }
         assertTrue(openPhoneSettings(context, PhoneSettingsPage.BATTERY, PhoneRom.ANDROID))
-        assertEquals(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS, context.starts.first().action)
-        assertEquals(2, context.starts.size)
+        assertEquals(
+            listOf(appBatteryAction, Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS,
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS),
+            context.starts.map { it.action },
+        )
+        assertAppDetails(context)
+    }
+
+    @Test
+    fun restrictedBackgroundControlFallsBackToAppDetails() {
+        val context = SettingsContext { intent ->
+            if (intent.action == appBatteryAction) throw SecurityException("Restricted by the system")
+        }
+        assertTrue(openPhoneSettings(context, PhoneSettingsPage.BACKGROUND_ACTIVITY, PhoneRom.ORIGIN_OS))
+        assertEquals(listOf(appBatteryAction, Settings.ACTION_APPLICATION_DETAILS_SETTINGS), context.starts.map { it.action })
+        assertAppDetails(context)
+    }
+
+    @Test
+    fun originOsAutostartOpensThePermissionManagersDedicatedPage() {
+        val context = SettingsContext()
+        assertTrue(openPhoneSettings(context, PhoneSettingsPage.AUTOSTART, PhoneRom.ORIGIN_OS))
+        val intent = context.starts.single()
+        assertEquals(vivoAutostartAction, intent.action)
+        assertEquals("com.vivo.permissionmanager", intent.`package`)
+    }
+
+    @Test
+    fun missingOriginOsAutostartFallsBackToAppDetails() {
+        val context = SettingsContext { intent ->
+            if (intent.action == vivoAutostartAction) throw ActivityNotFoundException()
+        }
+        assertTrue(openPhoneSettings(context, PhoneSettingsPage.AUTOSTART, PhoneRom.ORIGIN_OS))
+        assertEquals(listOf(vivoAutostartAction, Settings.ACTION_APPLICATION_DETAILS_SETTINGS), context.starts.map { it.action })
         assertAppDetails(context)
     }
 

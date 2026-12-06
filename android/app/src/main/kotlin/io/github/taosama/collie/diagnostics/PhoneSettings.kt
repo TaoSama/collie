@@ -10,11 +10,15 @@ import io.github.taosama.collie.notification.KEEPALIVE_CHANNEL
 import io.github.taosama.collie.notification.LIVE_CHANNEL
 import io.github.taosama.collie.notification.REMINDER_CHANNEL
 
+private const val ACTION_VIEW_ADVANCED_POWER_USAGE_DETAIL = "android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL"
+private const val ACTION_VIVO_AUTOSTART = "com.iqoo.secure.BGSTARTUPMANAGER"
+private const val VIVO_PERMISSION_MANAGER = "com.vivo.permissionmanager"
+
 private const val ACTION_ZEN_MODE_SETTINGS = "android.settings.ZEN_MODE_SETTINGS"
 
 internal enum class PhoneSettingsPage {
     NOTIFICATIONS, KEEPALIVE_CHANNEL, REMINDER_CHANNEL, LIVE_CHANNEL, PROMOTION,
-    BATTERY, POWER_SAVER, BACKGROUND_DATA, DND, AUTOSTART, RECENTS_LOCK, VENDOR_BATTERY, APP_DETAILS,
+    BATTERY, BACKGROUND_ACTIVITY, POWER_SAVER, BACKGROUND_DATA, DND, AUTOSTART, RECENTS_LOCK, VENDOR_BATTERY, APP_DETAILS,
 }
 
 internal fun openPhoneSettings(
@@ -22,14 +26,25 @@ internal fun openPhoneSettings(
     destination: PhoneSettingsPage,
     rom: PhoneRom,
 ): Boolean {
-    val primary = destination.intent(context.packageName, rom)
-    if (primary != null && launch(context, destination, primary)) return true
+    val packageName = context.packageName
+    val preferred = when (destination) {
+        PhoneSettingsPage.BATTERY, PhoneSettingsPage.BACKGROUND_ACTIVITY ->
+            Intent(ACTION_VIEW_ADVANCED_POWER_USAGE_DETAIL, packageUri(packageName))
+        PhoneSettingsPage.AUTOSTART -> if (rom == PhoneRom.ORIGIN_OS) {
+            Intent(ACTION_VIVO_AUTOSTART).setPackage(VIVO_PERMISSION_MANAGER)
+        } else null
+        else -> null
+    }
+    if (preferred != null && launch(context, destination, preferred)) return true
+
+    val original = destination.intent(packageName, rom)
+    if (original != null && launch(context, destination, original)) return true
     if (destination in notificationPages) {
-        val notifications = requireNotNull(PhoneSettingsPage.NOTIFICATIONS.intent(context.packageName, rom))
+        val notifications = requireNotNull(PhoneSettingsPage.NOTIFICATIONS.intent(packageName, rom))
         if (launch(context, PhoneSettingsPage.NOTIFICATIONS, notifications)) return true
     }
     return destination != PhoneSettingsPage.APP_DETAILS &&
-        launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(context.packageName))
+        launch(context, PhoneSettingsPage.APP_DETAILS, appDetails(packageName))
 }
 
 private val notificationPages = setOf(
@@ -57,6 +72,7 @@ private fun PhoneSettingsPage.intent(packageName: String, rom: PhoneRom): Intent
     PhoneSettingsPage.PROMOTION -> Intent(Settings.ACTION_APP_NOTIFICATION_PROMOTION_SETTINGS)
         .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
     PhoneSettingsPage.BATTERY -> Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+    PhoneSettingsPage.BACKGROUND_ACTIVITY -> null
     PhoneSettingsPage.POWER_SAVER -> Intent(Settings.ACTION_BATTERY_SAVER_SETTINGS)
     PhoneSettingsPage.BACKGROUND_DATA -> Intent(
         Settings.ACTION_IGNORE_BACKGROUND_DATA_RESTRICTIONS_SETTINGS, packageUri(packageName),

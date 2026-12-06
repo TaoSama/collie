@@ -121,7 +121,7 @@ internal fun PhoneDiagnosticRows(
         else R.string.companion_diagnostics_unrestricted,
         warning = report.backgroundRestricted,
         healthy = !report.backgroundRestricted,
-    ) { open(PhoneSettingsPage.APP_DETAILS) }
+    ) { open(PhoneSettingsPage.BACKGROUND_ACTIVITY) }
     details?.let {
         SystemDetailRows(it, network, now, open)
         NotificationDetailRows(it, report.rom, open)
