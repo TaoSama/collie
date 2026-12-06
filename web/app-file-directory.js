@@ -12,7 +12,7 @@ collieApp.register(function* (shared) {
   const directoryBody = (0, shared.$)("#fv-body"), pathBar = (0, shared.$)("#fv-path");
   const ancestors = (0, shared.$)("#fv-ancestors"), directoryTitle = (0, shared.$)("#fv-name");
   const views = new Map();
-  let active, request;
+  let active, request, pendingImage;
   const statuses = {
     missing: ["找不到这个文件夹"],
     denied: ["没有权限打开这个文件夹", "请确认 Collie 在这台电脑上有读取权限。"],
@@ -129,13 +129,13 @@ collieApp.register(function* (shared) {
   }
   const isDirectoryImage = (item) => item.kind === "file" && shared.IMG_EXT.test(item.name);
 
-  async function readDirectoryImages(view, signal, items, cursor) {
+  async function readDirectoryImages(view, signal, items, cursor, pages) {
     const images = items.filter(isDirectoryImage);
     while (cursor !== "") {
-      const page = view.galleryPages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
+      const page = pages?.get(cursor) ?? await (0, shared.fetchDirectory)(view.location, view.machine, cursor, signal);
       if (signal.aborted) break;
       // Keep prefetched pages available to the directory's Load More button.
-      (view.galleryPages ??= new Map()).set(cursor, page);
+      pages?.set(cursor, page);
       images.push(...page.items.filter(isDirectoryImage));
       cursor = page.next || "";
     }
@@ -144,23 +144,30 @@ collieApp.register(function* (shared) {
 
   async function openDirectoryImage(view, name, row) {
     const { signal } = request;
-    let images;
+    if (pendingImage?.row === row && pendingImage.signal === signal) return;
+    const pending = pendingImage = { row, signal };
+    const isCurrent = () => pendingImage === pending && !signal.aborted && document.activeElement === row;
+    let images, current;
     try {
       if (!view.next) images = view.items.filter(isDirectoryImage);
       else {
         try {
-          images = await readDirectoryImages(view, signal, view.items, view.next);
+          const pages = view.galleryPages ??= new Map();
+          images = await readDirectoryImages(view, signal, view.items, view.next, pages);
         } catch (err) {
-          if (err.code !== "expired" || signal.aborted) throw err;
+          if (err.code !== "expired" || !isCurrent()) throw err;
           const first = await (0, shared.fetchDirectory)(view.location, view.machine, "", signal);
           images = await readDirectoryImages(view, signal, first.items, first.next || "");
         }
       }
     } catch {
-      if (!signal.aborted && document.activeElement === row) (0, shared.toast)("无法读取目录图片，请重试", "attn", { nearFile: true });
+      if (isCurrent()) (0, shared.toast)("无法读取目录图片，请重试", "attn", { nearFile: true });
       return;
+    } finally {
+      current = isCurrent();
+      if (pendingImage === pending) pendingImage = null;
     }
-    if (signal.aborted || document.activeElement !== row) return;
+    if (!current) return;
     const index = images.findIndex((image) => image.name === name);
     if (index < 0) {
       (0, shared.toast)("这张图片已不在目录中", "attn", { nearFile: true });
