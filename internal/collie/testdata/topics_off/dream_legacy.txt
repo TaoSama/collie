@@ -18,6 +18,6 @@ Tidy memory/. Every session reads the up-front files Collie writes (instructions
    Both lines go right under the journal's first line; the human gets them as messages from Collie. Leave a line out when it has nothing; a skill that already exists belongs on the second line or nowhere.
 6. Preserve every active explicit instruction from the human. Shorten wording without losing constraints. You may drop a line superseded by a later instruction, a recurring routine covered by rule 2, or an exact duplicate fully covered in the same scope by ROUTER.md or an installed skill. Keep any requirement unique to the user's instruction. Recheck "(inferred)" entries against the logs and merge or drop outdated ones. Read memory/messages.md as input; the hub maintains it.
 
-Then write a new file dreams/2026-12-06.md. Its first line: one sentence in Chinese saying what you changed; the human sees it. Then the skill lines, if any. Then, in under 30 lines: what you changed and why, and patterns you noticed but didn't act on.
+Then write a new file dreams/2026-12-06-0400.md. Its first line: one sentence in Chinese saying what you changed; the human sees it. Then the skill lines, if any. Then, in under 30 lines: what you changed and why, and patterns you noticed but didn't act on.
 
 Your work is the files alone: when they are written, stop. Collie tells the human what you found.

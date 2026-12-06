@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS entries  (id TEXT PRIMARY KEY, n INTEGER NOT NULL, at
 CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread, n);
 CREATE INDEX IF NOT EXISTS entries_client_id ON entries(data->>'client_id')
     WHERE data->>'client_id' IS NOT NULL;
+CREATE INDEX IF NOT EXISTS entries_topic ON entries(data->>'topic', n)
+    WHERE data->>'topic' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_reply_at ON entries(at)
     WHERE data->>'role' = 'user' AND data->>'$.re.entry' IS NOT NULL;
 CREATE INDEX IF NOT EXISTS entries_decision_done_at ON entries(unixepoch(data->>'$.ask.done.at'))

@@ -59,6 +59,23 @@ func TestTopicsOffPromptsMatchMain(t *testing.T) {
 			}
 		}
 	}
+	// The fixture's dates age out of the 24h active topics window; recent
+	// topics saved while on must still stay out of messages.md while off.
+	sp := topicsGoldenSuper(t)
+	giveTopics(sp)
+	sp.mu.Lock()
+	for _, e := range sp.st.Entries {
+		e.At = time.Now().Add(-time.Minute)
+	}
+	sp.mu.Unlock()
+	sp.ensureMemory() // writes messages.md
+	b, err := os.ReadFile(filepath.Join(sp.memDir(), "messages.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "Active topics") || strings.Contains(string(b), "[topic:") {
+		t.Fatalf("off, recent saved topics reached messages.md:\n%s", b)
+	}
 }
 
 // On, the prompts are main's plus the topics pieces, and nothing else changes.
@@ -111,8 +128,9 @@ func TestTopicsOnPromptsAddOnlyTheirPieces(t *testing.T) {
 			t.Fatalf("%s: goals step %s missing or other text changed:\n%s", name, n, got[name])
 		}
 	}
-	if got["dream_legacy.txt"] != readTopicsGolden(t, "dream_legacy.txt") {
-		t.Fatal("dreamText with goals off changed")
+	legacyStep := "\n" + strings.ReplaceAll(dreamParts["okr-step"], "{{N}}", "7")
+	if !strings.Contains(got["dream_legacy.txt"], legacyStep) || strings.Replace(got["dream_legacy.txt"], legacyStep, "", 1) != readTopicsGolden(t, "dream_legacy.txt") {
+		t.Fatalf("legacy dream: goals step missing or other text changed:\n%s", got["dream_legacy.txt"])
 	}
 }
 
@@ -391,5 +409,80 @@ func TestGoalsAPIFollowsSetting(t *testing.T) {
 	setTopics(sp, false)
 	if res := call("GET", "/api/super/memory?area=goals", nil); res.Code != http.StatusNotFound {
 		t.Fatalf("goals after switching off: %d", res.Code)
+	}
+}
+
+// A topic with an older worker still running and a newer one done is in
+// progress, whatever order the workers map gives.
+func TestTopicStateWithSeveralWorkers(t *testing.T) {
+	sp := topicsGoldenSuper(t)
+	setTopics(sp, true)
+	at := time.Now()
+	sp.mu.Lock()
+	defer sp.mu.Unlock()
+	sp.st.Entries = []*Entry{{ID: "e1", Role: "collie", Thread: mainThread, Text: "x", At: at, Topic: "多人"}}
+	sp.st.Workers = map[string]*Worker{
+		"old": {Name: "old", Status: "working", CreatedAt: at, Topic: "多人"},
+		"new": {Name: "new", Status: "done", Ended: true, CreatedAt: at.Add(time.Minute), Topic: "多人"},
+	}
+	for range 50 {
+		v := sp.topicViewsLocked(nil)
+		if len(v) != 1 || v[0].State != topicDoing || v[0].Worker != "new" {
+			t.Fatalf("views: %+v", v)
+		}
+	}
+}
+
+// A topic read shows memory's copy of an entry: one removed after it was
+// saved stays out. It is never cached.
+func TestTopicReadUsesMemoryOverSavedCopies(t *testing.T) {
+	sp := topicsGoldenSuper(t)
+	call := topicsAPI(t, sp)
+	setTopics(sp, true)
+	sp.reply("", "留着", "", nil, false, nil, nil, "", "", "撤回")
+	gone, _, _ := sp.reply("", "撤掉", "", nil, false, nil, nil, "", "", "撤回")
+	sp.flush()
+	sp.mu.Lock()
+	gone.Removed = true // after the save, before the next one
+	sp.mu.Unlock()
+	res := call("GET", "/api/super/topic?name=撤回", nil)
+	var got struct{ Entries []Entry }
+	if json.Unmarshal(res.Body.Bytes(), &got) != nil || len(got.Entries) != 1 || got.Entries[0].Text != "留着" {
+		t.Fatalf("removed entry came back: %s", res.Body)
+	}
+	if res.Header().Get("Cache-Control") != "no-store" {
+		t.Fatal("topic reads must not be cached")
+	}
+}
+
+// Goal files: regular files inside memory/ only, bounded, and a read error
+// is an error, not an empty file.
+func TestGoalFilesStayInsideMemory(t *testing.T) {
+	sp := topicsGoldenSuper(t)
+	call := topicsAPI(t, sp)
+	setTopics(sp, true)
+	sp.ensureMemory()
+	outside := filepath.Join(t.TempDir(), "secret")
+	os.WriteFile(outside, []byte("secret"), 0o600)
+	if err := os.Symlink(outside, filepath.Join(sp.memDir(), "okr.md")); err != nil {
+		t.Fatal(err)
+	}
+	os.Mkdir(filepath.Join(sp.memDir(), "okr-done.md"), 0o700)
+	res := call("GET", "/api/super/memory?area=goals", nil)
+	if res.Code != http.StatusOK || strings.Contains(res.Body.String(), "secret") || !strings.Contains(res.Body.String(), `"files":[]`) {
+		t.Fatalf("a link or directory was read: %d %s", res.Code, res.Body)
+	}
+	os.Remove(filepath.Join(sp.memDir(), "okr.md"))
+	big := "## O1\n" + strings.Repeat("- [ ] x\n", maxGoalBytes/8+100)
+	os.WriteFile(filepath.Join(sp.memDir(), "okr.md"), []byte(big), 0o600)
+	files, err := sp.goalFiles()
+	if err != nil || len(files) != 1 || len(files[0].Text) != maxGoalBytes {
+		t.Fatalf("large file: %v %d", err, len(files))
+	}
+	if os.Geteuid() != 0 { // root reads anything
+		os.Chmod(filepath.Join(sp.memDir(), "okr.md"), 0)
+		if res := call("GET", "/api/super/memory?area=goals", nil); res.Code == http.StatusOK {
+			t.Fatalf("unreadable okr.md: %d %s", res.Code, res.Body)
+		}
 	}
 }

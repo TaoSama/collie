@@ -2,9 +2,12 @@ package collie
 
 import (
 	"cmp"
+	"errors"
 	"hash/fnv"
+	"io"
+	"io/fs"
 	"net/http"
-	"path/filepath"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -111,22 +114,27 @@ func (sp *Super) tagEntryLocked(e *Entry) {
 }
 
 // replyTopicLocked is the topic of Collie's reply: the one it named, else the
-// one of what it answers. Naming one also files the human's quoted message
-// under it, so the question and its answer read together.
-func (sp *Super) replyTopicLocked(topic, reID string, re *Quote) string {
+// one of what it answers.
+func (sp *Super) replyTopicLocked(topic, reID string) string {
 	if !sp.topicsOnLocked() {
 		return ""
 	}
-	topic = cleanTopic(topic)
-	if topic == "" {
-		return sp.topicOfLocked(reID)
+	if topic = cleanTopic(topic); topic != "" {
+		return topic
 	}
-	if re != nil && re.Entry != "" {
-		if q := sp.memEntryLocked(re.Entry); q != nil && q.Role == "user" && q.Topic == "" {
-			q.Topic = topic
-		}
+	return sp.topicOfLocked(reID)
+}
+
+// fileQuotedLocked: a reply that named its topic files the human's quoted
+// message under it too, so the question and its answer read together. Call
+// it once the reply is going out.
+func (sp *Super) fileQuotedLocked(named string, re *Quote) {
+	if !sp.topicsOnLocked() || cleanTopic(named) == "" || re == nil || re.Entry == "" {
+		return
 	}
-	return topic
+	if q := sp.memEntryLocked(re.Entry); q != nil && q.Role == "user" && q.Topic == "" {
+		q.Topic = cleanTopic(named)
+	}
 }
 
 // recentTopicsLocked lists the topics used since `since`, newest first.
@@ -174,16 +182,18 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	if len(out) == 0 {
 		return nil
 	}
-	var latestWorker = map[string]time.Time{}
+	var latestWorker = map[string]*Worker{}
 	for _, w := range sp.st.Workers {
 		i, ok := index[w.Topic]
-		if !ok || w.CreatedAt.Before(latestWorker[w.Topic]) {
+		if !ok {
 			continue
 		}
-		latestWorker[w.Topic] = w.CreatedAt
-		out[i].Worker = w.Name
-		if workerRunning(w) {
+		if workerRunning(w) { // any worker still on it, not only the latest
 			out[i].State = topicDoing
+		}
+		if l := latestWorker[w.Topic]; l == nil || w.CreatedAt.After(l.CreatedAt) || w.CreatedAt.Equal(l.CreatedAt) && w.Name > l.Name {
+			latestWorker[w.Topic] = w
+			out[i].Worker = w.Name
 		}
 	}
 	for _, p := range pending {
@@ -243,30 +253,43 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "name is required"})
 		return
 	}
+	sp.flush() // what memory has but the DB not yet
 	var entries []*Entry
-	err := loadRows(sp.db, `SELECT data FROM entries WHERE (thread = ? OR thread = '') AND data->>'topic' = ? ORDER BY n DESC LIMIT ?`,
-		func(e *Entry) {
-			if !e.Removed {
-				entries = append(entries, e)
-			}
-		}, mainThread, name, topicReadLimit)
+	err := loadRows(sp.db, `SELECT data FROM entries WHERE data->>'topic' = ? AND (thread = ? OR thread = '')
+		AND COALESCE(data->>'removed', 0) = 0 ORDER BY n DESC LIMIT ?`,
+		func(e *Entry) { entries = append(entries, e) }, name, mainThread, topicReadLimit)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "无法读取话题"})
 		return
 	}
-	// Entries not yet saved are in memory only.
+	// Memory is newer than the DB: its copy of an entry wins, removed or not.
 	sp.mu.Lock()
-	seen := map[string]bool{}
-	for _, e := range entries {
-		seen[e.ID] = true
-	}
+	mem := map[string]*Entry{}
 	for _, e := range sp.st.Entries {
-		if e.Topic == name && !e.Removed && isMainThread(e.Thread) && !seen[e.ID] {
-			c := *e
-			entries = append(entries, &c)
+		if isMainThread(e.Thread) {
+			mem[e.ID] = e
+		}
+	}
+	out := entries[:0]
+	for _, e := range entries {
+		if m := mem[e.ID]; m != nil {
+			delete(mem, e.ID)
+			if m.Removed || m.Topic != name {
+				continue
+			}
+			c := *m
+			e = &c
+		}
+		out = append(out, e)
+	}
+	for _, m := range mem {
+		if m.Topic == name && !m.Removed {
+			c := *m
+			out = append(out, &c)
 		}
 	}
 	sp.mu.Unlock()
+	entries = out
 	slices.SortStableFunc(entries, func(a, b *Entry) int { return cmp.Compare(idNum(a.ID), idNum(b.ID)) })
 	if len(entries) > topicReadLimit {
 		entries = entries[len(entries)-topicReadLimit:]
@@ -274,6 +297,7 @@ func (s *Server) superTopic(w http.ResponseWriter, r *http.Request) {
 	if entries == nil {
 		entries = []*Entry{}
 	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{"name": name, "entries": entries})
 }
 
@@ -301,15 +325,42 @@ func (sp *Super) deliveryTopics(target string, list []*Trigger) map[string]strin
 const (
 	goalsFile     = "okr.md"
 	goalsDoneFile = "okr-done.md"
+	// maxGoalBytes bounds each goal file read, as memory saves are bounded.
+	maxGoalBytes = 256 << 10
 )
 
-// goalFiles reads the goal files that exist, current goals first.
-func (sp *Super) goalFiles() []*memFile {
-	out := []*memFile{}
-	for _, name := range []string{goalsFile, goalsDoneFile} {
-		if f := readMemFile(filepath.Join(sp.memDir(), name)); f != nil {
-			out = append(out, f)
-		}
+// goalFiles reads the goal files that exist, current goals first. Only
+// regular files inside memory/ count; a link or a directory is skipped.
+func (sp *Super) goalFiles() (files []*memFile, err error) {
+	files = []*memFile{}
+	root, err := os.OpenRoot(sp.memDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return files, nil
 	}
-	return out
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	for _, name := range []string{goalsFile, goalsDoneFile} {
+		info, err := root.Lstat(name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		f, err := root.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		body, err := io.ReadAll(io.LimitReader(f, maxGoalBytes))
+		if err = errors.Join(err, f.Close()); err != nil {
+			return nil, err
+		}
+		files = append(files, &memFile{Name: name, Text: strings.ToValidUTF8(string(body), ""), Size: info.Size(), Mod: info.ModTime()})
+	}
+	return files, nil
 }

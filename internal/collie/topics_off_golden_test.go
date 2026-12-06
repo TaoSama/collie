@@ -62,7 +62,15 @@ func topicsGoldenOutputs(t *testing.T, sp *Super) map[string]string {
 		out["dream"+suffix+".txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
 	}
 	sp.s.ext = nil
-	out["dream_legacy.txt"] = dreamText("2026-12-06", "/opt/bin/collie", true, false, false)
+	// The old single-file memory: Dream migrates it first.
+	legacy := filepath.Join(sp.routerDir(), "memory.md")
+	if err := os.WriteFile(legacy, []byte("old memory\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out["dream_legacy.txt"] = sp.renderDreamPrompt(time.Date(2026, 12, 6, 4, 0, 0, 0, time.UTC), "/opt/bin/collie")
+	if err := os.Remove(legacy); err != nil {
+		t.Fatal(err)
+	}
 	list := topicsGoldenTriggers()
 	out["delivery_single.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[:1], larkDelivery{}, false, 120)
 	out["delivery_worker.txt"] = sp.deliveryPrompt(routerName, "/opt/bin/collie", list[1:2], larkDelivery{}, false, 120)

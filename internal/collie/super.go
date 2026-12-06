@@ -269,11 +269,12 @@ func (sp *Super) reply(thread, text, reID string, options []string, check bool, 
 	limit := sp.st.Settings.ReplyChars
 	re := sp.quoteLocked(reID)
 	e := &Entry{ID: sp.st.nextID("e"), Role: "collie", Thread: thread, Text: text, At: time.Now(), Re: re, Options: opts, Check: check, InboxReminder: reminder, Files: files, Machine: origin, Cwd: cwd}
-	e.Topic = sp.replyTopicLocked(topic, reID, re)
+	e.Topic = sp.replyTopicLocked(topic, reID)
 	if err := sp.clearSilentAckLocked(e, reID); err != nil {
 		sp.mu.Unlock()
 		return nil, "", err
 	}
+	sp.fileQuotedLocked(topic, re)
 	sp.appendEntryLocked(e)
 	sp.confirmReferencedReceiptLocked(reID, routerName, "", e.At)
 	sp.mu.Unlock()
