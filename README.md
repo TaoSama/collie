@@ -2,117 +2,268 @@
 
 <h1 align="center">Collie</h1>
 
-<p align="center"><b>在手机上养边牧，放牧一群 Agent</b><br>
+<p align="center"><b>Herd your coding agents from your phone or desktop</b><br>
 Claude Code · Codex · Antigravity</p>
 
 <p align="center">
-<a href="https://collie.taoai.site/demo/"><b>▶ 在线体验</b></a> ·
-<a href="https://collie.taoai.site/">主页</a> ·
-<a href="#安装">安装</a> ·
-<a href="https://github.com/TaoSama/collie/releases">下载</a>
+<a href="#quick-start">Quick Start</a> ·
+<a href="#android-companion">Android Companion</a> ·
+<a href="#automation-extensions--marketplace">Extensions</a> ·
+<a href="https://github.com/TaoSama/collie/releases">Releases</a> ·
+<b>English</b> | <a href="README.zh-CN.md">中文</a>
 </p>
 
-电脑上开着的 Claude Code、Codex 和 Antigravity 会话，可以在手机上接着聊、看进度、处理确认。也可以直接把任务交给 Collie，让它选电脑和 Agent、并行派活，再把结果和需要你决定的事汇总到同一个对话里。
+Continue Claude Code, Codex, and Antigravity sessions running on your computers straight from your phone or browser — check progress, handle terminal confirmations, and review deliveries without sitting at a terminal. Or hand goals directly to Collie's Router so it picks the right machine and agent, runs parallel workers, tracks long-running tasks, and brings back concise briefs and tap-ready decisions in one conversation.
 
-<p align="center"><img src="docs/img/demo.webp" alt="在 Collie 里选择派活电脑和思考强度，发送任务，查看 worker 回报并点选回复" width="900"></p>
+<p align="center"><img src="docs/img/demo.webp" alt="Choosing a computer and reasoning effort in Collie, sending a task, reviewing worker reports, and replying with one tap" width="900"></p>
 
-## 日常使用
+## Highlights
 
-- **和 Collie 对话**。直接描述目标。输入框里的「派活」可以为这条消息指定 worker 的电脑、Agent、启动别名、模型和思考强度。页面顶部显示 Collie 自己的模型、思考强度和上下文用量（有数据时），多台电脑接入时还会标出它运行在哪台。 主聊天在设备间同步已读位置。新消息出现时，点未读按钮先到分隔线，再点跳到最新消息并标为已读。回复支持[消息富文本](docs/design/rich-text.md)，图片可在灯箱里跨消息连续浏览。
-- **查看任务交付**。点主聊天顶部的「进行中的任务」，再点任务卡的「交付」。已关联的 GitHub PR 可在右侧阅读。自动关联需要 worker 所在电脑能用 `gh` 读取仓库，并能核对本轮推送和 PR 的提交。点灰色 PR 图标可粘贴链接手动绑定。
-- **直接管理会话**。点侧栏的「+」启动 Agent 或终端，可选电脑和工作目录，也可以带上名称与首条任务。打开 Agent 后能在对话、屏幕和日志之间切换。输入框附近显示当前 Agent 的模型和思考强度，标题区会显示可获取的上下文用量。Codex（0.164+）和 Antigravity 支持在空闲时就地切换模型，思考强度选项视模型而定。在行首或空格后输入 `/`，会列出这个 Agent 在它所在电脑和目录下能用的内置命令、技能和自定义命令，边打字边筛选，用 ↑↓、Tab 或回车选中，手机上直接点选。Codex 的技能以 `$名字` 插入。
-- **在侧栏找到任务**。「全部」和电脑视图按项目分组，「状态」视图聚合需要你、进行中和完成未看的会话。展开「已停止」或「已归档」可查看历史，Collie 归档可以取消，CLI 原生归档可查看正文。自动化 → 设置 → 其他可以开启停止后的延时归档，默认关闭，时长默认 24 小时。任务结案时会话仍在运行，等确认停止后再计时。还可以按 Agent 类型筛选，需要你处理的会话仍会显示。桌面右键或手机长按会话，可按会话类型重命名、标记已读或未读、复制对话 ID 或归档。
-- **在手机处理确认**。可识别的终端确认框会在对话里显示为决策卡片，可以点选或用方向键和确认按钮作答，也可以打开「查看终端」核对原始画面。需要你确认或选择时，浏览器通知、飞书和 Webhook 只写任务名和要做的选择，点开直接到那张卡片；已经有人处理过的，会显示选了什么。选项不超过两个时，系统通知上可以直接点选。在「偏好设置」里可以调整主题、皮肤（默认、Codex、Linear、Kami）、字号、发送键、默认视图和浏览器通知。
-- **接续其他终端里的会话**。支持的外部会话也能在侧栏打开。纯只读会话默认隐藏，可在「偏好设置」中开启「显示其他终端里的只读会话」。若看到「在 herdr 里接管」，点它会结束原终端的 Agent 进程，并在 herdr 里恢复同一会话；原来是经 shell alias 启动的，就用同一个 alias 恢复。
-- **工作台**。先在「自动化 → 接入」里打开它（默认关闭），然后点侧栏底部的田字格图标，把常看的网页和 Collie 的页面放在一起，按分组整理。网站允许嵌入时直接显示在工作台里，不允许时点开新标签。给模块填上数据地址和只读 token 后，可以选择交给 Agent：「按需读」让 Collie 和它派出的 Agent 用 `collie wb read` 随时读取，「沉淀」再每天存一份快照，由 Collie 整理进记忆。标记为敏感的模块不会在飞书、微信等外部会话里被读取。
-- **查看电脑状态**。打开「设备 → 电脑」，可查看在线状态、Agent 数量，以及可获取的 CPU、内存、网络、Token 和磁盘指标。展开电脑卡片的「详情」可查看版本和更新选项。
+- **Connect multiple computers, no open ports on nodes** — Run one `hub` on an always-on macOS or Linux computer (listens on `0.0.0.0:7788` by default and must be reachable by your browsers and nodes) and join other machines with `collie node` over outbound `yamux` tunnels (nodes need no open inbound ports or SSH, work behind NAT, and reconnect automatically). Monitor online status, agent counts, CPU, memory, network, tokens, and disk in *Devices → Computers*, update nodes from the UI, and federate multiple isolated hubs into one sidebar.
+- **One Web UI & PWA across phone and desktop** — Single Go binary with an embedded zero-CDN frontend. Add to Home Screen on mobile (requires HTTPS) or install as a standalone desktop app via a node's local `http://127.0.0.1:17788` proxy. Includes 4 built-in appearance themes, light/dark modes, cross-device synced read markers, collapsible delivery receipts, and Web Push alerts (requires a secure context: HTTPS, or a node's local `127.0.0.1` loopback) that jump straight to pending decision cards.
+- **Task supervision & delivery tracking** — Dock or pin the active Task Panel beside or above the main chat, inspect linked GitHub PRs side by side, and let Collie track long-running workers with evidence-backed follow-up checks (`collie task`) and stall detection across Router restarts.
+- **Rich text, diagrams, HTML cards & built-in reader** — Render callouts, `kpi` and `timeline` blocks, offline `mermaid` diagrams (with clickable `@note` annotations, pan/zoom, and SVG download), sanitized `svg` graphics, sandboxed `html-card` previews, collapsible `<details>`, and TSV/Markdown table copy. Open linked files and folders in the built-in reader with directory navigation, an image gallery, offline caching, and text-selection quoting into the composer.
+- **Direct agent control & external session takeover** — Launch agents or terminals on any machine, switch between Chat, Live Screen, and Logs, change models in place for idle Codex (0.164+) and Antigravity sessions, use `/` command and skill completion, answer terminal prompts as tap-ready cards, and take over sessions running in other terminals or desktop apps inside `herdr`.
+- **Built-in extensions, custom schedules & marketplace** — Includes Feishu/Lark (as yourself), WeChat (iLink), Workbench, and Subscription Usage out of the box, plus custom multi-time schedules (`daily 09:00,18:00`, `weekdays`, `weekly`, `every`, `in`, `at`), webhooks, and a GitHub-backed extension marketplace.
+- **Android Companion (Android 16+)** — Native Android app that pairs over HTTPS with a single link, summarizes pending decisions, running tasks, and inbox items, supports in-app decision replies, a home-screen widget, ongoing status notifications, background SSE sync, and built-in official release updates.
 
-下面的桌面和手机截图来自 [在线体验](https://collie.taoai.site/demo/) 的模拟会话。
+## Screenshots
 
 <table>
 <tr>
-<td width="62%"><img src="docs/img/hero-light.webp" alt="按项目分组的侧栏、Collie 的派活设置与 worker 回报"><br><sub><b>和 Collie 对话</b>，按项目找会话，在输入框配置派活并查看 worker 回报。</sub></td>
-<td width="19%"><img src="docs/img/phone-list.webp" alt="手机列表里的待确认会话"><br><sub><b>手机列表</b>，从「需要你」找到待确认的会话，也可按电脑和 Agent 筛选。</sub></td>
-<td width="19%"><img src="docs/img/phone-ask.webp" alt="手机上的决策卡片"><br><sub><b>决策卡片</b>，查看待执行的命令，点选一项即可回复。</sub></td>
+<td width="62%"><img src="docs/img/hero-light.webp" alt="Project-grouped sidebar, Collie dispatch picker, and worker reports"><br><sub><b>Chat with Collie</b>: find sessions by project, configure per-message dispatch, and review worker reports.</sub></td>
+<td width="19%"><img src="docs/img/phone-list.webp" alt="Pending confirmation sessions in the mobile list"><br><sub><b>Mobile list</b>: jump to Needs You items or filter by computer and agent.</sub></td>
+<td width="19%"><img src="docs/img/phone-ask.webp" alt="Tap-ready decision card on mobile"><br><sub><b>Decision cards</b>: inspect a pending command and reply in one tap.</sub></td>
 </tr>
 <tr>
-<td colspan="3"><img src="docs/img/agent.webp" alt="Codex 对话中的模型、上下文用量和工具步骤"><br><sub><b>Agent 对话</b>，查看 Codex 的模型、思考强度、上下文用量和工具步骤。</sub></td>
+<td colspan="3"><img src="docs/img/agent.webp" alt="Codex conversation showing model, context usage, and tool steps"><br><sub><b>Agent chat</b>: inspect model, thinking effort, context usage, and structured tool steps.</sub></td>
 </tr>
 </table>
 
-更多截图可查看 [会话菜单](docs/img/hero-dark.webp)、[设备监控](docs/img/devices.webp)、[屏幕视图](docs/img/screen.webp) 和 [自动化与记忆](docs/img/memory.webp)。
+More screenshots: [Session Menu](docs/img/hero-dark.webp) · [Device Monitoring](docs/img/devices.webp) · [Live Screen](docs/img/screen.webp) · [Automation & Memory](docs/img/memory.webp)
 
-## 安装
+## Quick Start
 
-在一台常开的 macOS 或 Linux 电脑上运行 hub，其他电脑通过 `collie node` 加入。手机、平板和浏览器访问 hub。node 主动发起出站连接，断线后自动重连，可在 NAT 后使用。
+Collie supports **macOS** and **Linux** (`amd64` / `arm64`). The installer downloads the release binary to `~/.local/bin/collie`, verifies SHA-256 checksums when published, installs and starts `herdr` along with agent integrations for tools present on the machine, and registers a background service (`launchd` on macOS, `systemd --user` on Linux).
 
-安装脚本下载 Collie 二进制，发布附带校验和时会验证下载，默认装到 `~/.local/bin/collie`。安装 hub 或 node 时，脚本会尝试安装并启动 herdr、为电脑上已安装的 Agent 补上集成，并注册后台服务（macOS 用 launchd，Linux 用 `systemd --user`）。
+### 1. Start the hub
 
-### 1. 启动 hub
-
-```bash
-curl -fsSL https://collie.taoai.site/install.sh | sh -s -- hub
-```
-
-用浏览器打开安装脚本给出的地址，首次登录可使用 hub 上 `~/.collie/token` 中的访问令牌。若要指定二维码和配对命令使用的地址，在安装命令末尾加 `--url` 和实际 URL。
-
-### 2. 连接手机
-
-在 hub 上运行 `collie pair`，或者用已登录的浏览器打开「设备 → 连接」生成二维码。用手机扫码，也可以在登录页输入 8 位配对码。配对码 10 分钟内有效，可使用一次。连接后可以把 Collie 添加到主屏幕。
-
-### 3. 加入其他电脑
-
-在「设备 → 连接」点击「生成连接命令」，把安装命令复制到要加入的电脑上执行。命令形如：
+Run on an always-on computer:
 
 ```bash
-curl -fsSL https://collie.taoai.site/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
+curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- hub
 ```
 
-要加入的电脑已安装 Collie 时，也可以在 hub 上运行 `collie pair --computer`，然后在那台电脑执行打印出的 `collie node` 命令。
+Open the URL printed by the installer and sign in for the first time with the master token stored in `~/.collie/token`. To set the public or LAN address used in QR codes, pairing links, and signed file download links, append `--url https://your-host.example.com` (or `http://<lan-ip>:7788`). On Linux, run `loginctl enable-linger` once so the user service keeps running after logout.
 
-通过安装脚本配对后，node 会保存连接信息并作为后台服务运行。每台通过配对加入的设备都有自己的访问令牌，可在「设备」页单独移除。跨网络连接时请通过 VPN、Tailscale 或 HTTPS 反向代理访问 hub。
+### 2. Pair your phone or browser
 
-### 4. 安装桌面应用（可选）
+Run `collie pair` on the hub, or open *Devices → Connect* in a logged-in browser. Scan the QR code, enter the one-time 8-character pairing code (valid for 10 minutes), or copy the pairing link. Installing as a mobile PWA (Add to Home Screen with service worker) and enabling Web Push from a phone or remote browser require accessing the hub over **HTTPS** (configured via `--url https://…` behind an HTTPS reverse proxy or tunnel; desktop access via a node's local `127.0.0.1` loopback also qualifies as a secure context).
 
-加入 hub 的电脑默认也在 `http://127.0.0.1:17788` 提供同一个界面。用 Chrome 打开并登录，再用浏览器的「安装 Collie」入口即可把它装成独立应用。
+### 3. Join other computers
 
-### 更新
+**First-time install (with background service):** Open *Devices → Connect* and click **Generate join command**, then run the installer script on the computer you want to join:
 
-在「设备 → 电脑」展开目标电脑的「详情」，有新版时可点「更新到 vX」。也可以在对应电脑上重跑安装命令。node 更新时只需传 `node`，无需重新配对。hub 如果用过 `--url` 等参数，更新时继续带上。
+```bash
+curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh -s -- node --hub http://192.168.1.20:7788 --code YOUR_CODE
+```
 
-只安装命令，可运行 `curl -fsSL https://collie.taoai.site/install.sh | sh`。可用 `COLLIE_VERSION` 指定版本，用 `COLLIE_BIN_DIR` 指定安装目录。
+Paired through the installer script, the node saves its connection settings in `~/.collie/node.json` and runs as a background service (`launchd` on macOS, `systemd --user` on Linux).
 
-### 连接多个 hub
+**If `collie` is already installed:** Run `collie pair --computer` on the hub, then run the printed `collie node --hub … --code …` command directly on that computer (running `collie node` directly saves `~/.collie/node.json` and runs in the foreground without registering a background service).
 
-在当前 hub 的「设备 → 连接 → 其他 hub」粘贴另一台 hub 的手机配对链接。另一台 hub 的会话会并入侧栏，并标出来源。浏览器需要能访问每台 hub，每台 hub 的 Collie 调度本 hub 连接的电脑。HTTPS 页面需要使用 HTTPS 地址访问其他 hub。
+Every paired phone, browser, or computer gets its own revocable token in *Devices*. For cross-network access, place the hub behind Tailscale, a VPN, or an HTTPS reverse proxy.
 
-## 自动化
+### 4. Install as a desktop app (optional)
 
-- 在「自动化 → 事件」查看进入 Collie 的所有事件和线程，在「定时」设置定时任务，在「设置」中配置 Collie 和默认派活选项。保存 Collie 自己的启动设置后，点「重启 Collie」或聊天里的「重启后生效」。空闲会话会先整理记忆，换电脑时会先同步旧电脑的记忆。
-- **扩展**：在「自动化 → 接入」打开飞书扩展（以你本人的身份收发），扫码登录。它们的会话出现在「自动化 → 收件箱」。你本人发的、以触发词（默认 `/ai`，可改）开头的消息，在任何会话都会交给 Collie 或这个会话的专属 agent；会话开关只管别人的消息，回复带上尾标（可用 `{agent}`、`{model}`、`{elapsed}` 等变量）发回原会话。定时任务可以把结果发到打开的会话。规范见 [extensions/README.md](extensions/README.md)。
-- 在「自动化 → 记忆」查看 Collie 记下的偏好、项目笔记和任务，或让 Collie 回顾最近的对话来整理记忆。
-- 在「自动化 → 接入」复制 GitHub、飞书或通用 Webhook 地址。GitHub 的 Content type 选 `application/json`。通用事件向对应地址发送 JSON，可包含 `text`、`thread`、`from` 和 `id`，也可用 `X-Idempotency-Key` 去重。
-- 终端里用 `collie say` 给 Collie 发消息，用 `collie timer ls` 查看定时任务。正文含反引号或 `$` 时，用单引号 heredoc，避免用双引号包裹正文。
+Any computer running `collie node` also serves the same web UI locally at `http://127.0.0.1:17788`. Open it in Chrome, sign in, and use the browser's **Install Collie** action to create a standalone desktop app. Change the bind address with `--ui` or disable it with `--ui off`.
+
+### Updating
+
+Expand **Details** on any computer card in *Devices → Computers* and click **Update to vX** when a newer version is available, or re-run the installer on that machine. Updating a `node` only requires passing `node` (no re-pairing needed); keep any custom flags such as `--url` when updating `hub`.
+
+To install `collie` without registering a Collie background service (the script still checks `herdr`, may start an already-installed `herdr` server, and installs missing `herdr` or agent integrations unless opted out; for a standalone binary only, download the platform artifact directly from [Releases](https://github.com/TaoSama/collie/releases)):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/TaoSama/collie/main/docs/install.sh | sh
+```
+
+Use `COLLIE_VERSION` to pin a release version and `COLLIE_BIN_DIR` to override the install directory.
+
+## Daily Workflows
+
+- **Chat with Collie & dispatch workers** — Describe your goal directly in main chat. Use the composer's dispatch selector to override target computer, agent kind, launch alias, model, and thinking effort for a specific message. The header displays Collie's model, thinking effort, context usage (when available), and host computer in multi-machine setups. Read state syncs across devices: tap the unread button to jump to the unread divider, then tap again to jump to the latest message and mark read. Select any passage in chat to quote and annotate it directly into the composer, and collapse delivery receipts to keep the timeline clean.
+- **Task panel, supervision & deliveries** — Open **Active Tasks** from the main chat header and dock or pin the Task Panel beside or above the composer. Open a task card's **Deliveries** view to review linked GitHub PRs side by side: automatic linking works when the worker's machine can read the repo via `gh` and Collie uniquely verifies the current run's push, branch, and PR HEAD commit (if multiple PRs match or verification is inconclusive, auto-linking is skipped; click the PR icon to paste a link manually). Collie tracks long-running tasks with `collie task`, schedules follow-up checks, and flags stalls with verified evidence. You can also turn on the experimental **Topics & Goals** hub setting to group ongoing work with a topic bar and goals view.
+- **Rich text, diagrams, HTML cards & file reader** — Messages support callouts (`> [!NOTE]` / `TIP` / `IMPORTANT` / `WARNING` / `CAUTION`), task lists, entity pills, `kpi` and `timeline` blocks, offline `mermaid` charts (flowchart, sequence, state, ER, class, Gantt, pie with clickable `@note` annotations, zoom/pan, and SVG download), sanitized `svg` graphics, sandboxed `html-card` previews, collapsible `<details>`, long-code folding, diff stats, and one-click `TSV` / `MD` table copy (details in [docs/design/rich-text.md](docs/design/rich-text.md)). Clicking file or folder links opens the built-in reader with breadcrumb directory browsing, offline caching, and a swipeable image gallery; attach files from any computer in main chat with `collie reply --file machine:/path/report.md "Review report"` (`machine` accepts a joined computer's ID or name).
+- **Direct session control & sidebar organization** — Click `+` in the sidebar to start an agent or terminal on any computer and directory, optionally with a name and initial task. Switch freely between Chat, Screen, and Logs. Idle Codex (0.164+) and Antigravity sessions support in-place model switching. Type `/` at the start of a line or after a space for machine- and directory-aware built-in commands, skills, and custom commands (`$name` for Codex skills). Browse sessions in **All** or **Computer** views (grouped by project), use **Status** to surface *Needs You*, *Active*, and *Unread*, filter by agent kind, inspect **Stopped** / **Archived** history, and optionally enable delayed auto-archive after stop (off by default, 24h default delay) under *Automation → Settings*.
+- **Decision cards & notifications** — Recognizable terminal confirmation prompts appear as interactive decision cards with a **View Terminal** toggle for raw screen verification. Browser Web Push (requires a secure context: HTTPS for remote/mobile access, or a node's local `127.0.0.1` loopback on desktop), Feishu, and webhook alerts never include raw terminal output: terminal confirmation alerts carry the task/session title and choices, while Collie `--opt` / `--check` prompts can also include the first line of the question. Browser notifications jump straight to the card (`#/d/...`), and Feishu and webhook alerts include that direct link when the hub has a usable address (`--url` or a recorded browser URL). Direct reply buttons in system notifications are available when the browser supports notification actions and can fit all choices (up to two options in Chrome; iOS/Safari opens the page when tapped). Customize light/dark mode, 4 appearance themes, font size, send key, default view, and browser notifications in **Preferences**.
+- **Take over sessions from other terminals** — Supported sessions running outside `herdr` appear in the sidebar (enable *Show read-only sessions from other terminals* in Preferences to include read-only ones). Click **Take over in herdr** to stop the original process and resume the exact same conversation inside `herdr`, preserving the original shell alias when applicable.
+
+## Android Companion
+
+Collie ships a native Android companion app (**requires Android 16+ / API 36**) published under independent `android-v*` tags on [GitHub Releases](https://github.com/TaoSama/collie/releases) (signed APK with `SHA256SUMS` verification).
+
+- **Prerequisites & one-link pairing** — Configure a reachable **HTTPS** address on your hub first (`--url https://…`), then open *Devices → Connect* in a logged-in browser, copy the HTTPS pairing link under *Connect phone or tablet*, paste it into the app, confirm the device name, and tap **Pair**. Credentials are protected by Android Keystore and can be revoked anytime from the hub's *Devices* page.
+- **Home overview & quick decisions** — View pending decisions, running tasks, tasks completed today, inbox items, computers, and timers at a glance. Acknowledge items or choose from up to 3 options directly in the app, and jump via deep link into the Collie PWA (with an active hub login session in your browser) for full thread replies or task deliveries.
+- **Widget, ongoing notifications & self-check** — Add resizable **Pending Inbox** home-screen widgets with per-widget filters, enable Live Updates and background SSE keepalive sync, run the built-in **Self-Check** screen to verify notification channels and battery settings, and check for signed official releases from inside the app.
+
+## Automation, Extensions & Marketplace
+
+### Events, custom schedules & memory
+
+- Inspect incoming events and threads in *Automation → Events*, configure Collie's engine and default dispatch options in *Automation → Settings* (restarting Collie consolidates memory first and syncs memory when switching machines), and review or refresh saved preferences, project notes, and tasks in *Automation → Memory*.
+- Create and inline-edit schedules in *Automation → Timers*, or create, list, and remove them via the CLI (`collie timer add`, `collie timer ls`, `collie timer rm`). Supports recurring intervals (`every 2h`), single or multi-time daily/weekday/weekly schedules (`daily 09:00,18:00`, `weekdays 09:00,18:00`, `weekly mon,thu 09:00,18:00`), and one-shot schedules (`in 30m`, `at 2026-11-18 09:00`), with optional routing to a worker, thread, or enabled inbox chat.
+- Copy GitHub (`application/json`), Feishu, or generic webhook URLs in *Automation → Integrations*. Generic webhooks accept JSON payloads containing `text`, `thread`, `from`, and `id`, plus `X-Idempotency-Key` for deduplication.
+- Message Collie from any terminal with `collie say` (use a single-quoted heredoc whenever the text contains backticks or `$`):
 
   ```sh
   collie say <<'EOF'
-  帮我检查 `go test ./...` 的结果。
+  Please check the result of `go test ./...`.
   EOF
   ```
 
-## 扩展市场
+### Built-in extensions
 
-扩展市场把 GitHub 仓库里发布的扩展列在 Collie 中，供你浏览、安装和更新。Collie 默认添加公开市场 [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions)，使用 `main` 分支，无需 Token。
+Built-in extensions are managed in *Automation → Integrations*. All messaging and workspace extensions are **off by default** (only Subscription Usage is enabled by default):
 
-1. 打开「自动化 → 接入 → 扩展市场」，找到需要的扩展，点「安装」。
-2. 回到「接入」，打开已安装的扩展，按它的说明完成配置或登录。市场发布新版后，可以在市场页点「刷新」查看更新。
+| Extension | What it does |
+| --- | --- |
+| **Feishu / Lark (as yourself)** (`larkx`) | Sign in via QR code to bring chats into *Automation → Inbox*. Messages you send starting with the trigger word (default `/ai`) in any chat are routed to Collie or a per-chat dedicated agent with a working indicator and configurable reply footer (`{agent}`, `{model}`, `{effort}`, `{elapsed}`, etc.). Supports image sending, reactions, thread replies, and optional read-back sync. |
+| **WeChat** (`wechat`) | Built-in iLink bot via QR sign-in. Direct messages from your bound account go straight to Collie and reply back in WeChat without a footer. |
+| **Workbench** (`workbench`) | Pin frequently used web pages (auto-probed iframe embed or new tab, plus optional hub-managed shared login via `--wb-domain`), Collie views, and extension views under `#/wb` (the grid icon at the bottom of the sidebar). Choose per-module agent access: `off`, `read` (`collie wb read`), or `keep` (daily snapshots distilled into memory). Includes Today / Yesterday / Tomorrow briefings; sensitive modules are blocked in external chats. See [docs/workbench/workbench.md](docs/workbench/workbench.md). |
+| **Subscription Usage** (`usage`, on by default) | Aggregates logged-in Claude Code, Codex, and Antigravity subscription quotas across online computers (deduplicated by account with local read-only credentials) and displays remaining quota, reset times, and today's usage in the session header status slot and drawer. |
 
-在市场卡片上点「停用」可以暂停读取该源和从该源安装或更新，之后可重新启用。点「移除」会从列表删除该源，后续升级也会记住这个选择。已安装的扩展可以继续使用。
+### Extension Marketplace
 
-### 添加自己的市场
+The marketplace lists extensions published in GitHub repositories so you can browse, install, and update them inside Collie. Collie ships with the public marketplace [TaoSama/collie-extensions](https://github.com/TaoSama/collie-extensions) (`main` branch, no token required).
 
-如果要发布只供自己或团队使用的扩展，可以创建一个私有 GitHub 仓库。仓库根目录放 `collie-marketplace.json` 索引，各扩展可以放在 `extensions/<id>/`，每个扩展包都带 `collie-extension.json` 清单。索引示例、目录结构和 Release 包格式见 [自建扩展市场](https://github.com/TaoSama/collie-extensions/blob/main/README.md#自建扩展市场)。
+1. Open *Automation → Integrations → Marketplace*, pick an extension, and click **Install**.
+2. Return to *Integrations*, enable the extension, and finish its setup or sign-in. Click **Refresh** in the marketplace to check for new versions.
 
-在「自动化 → 接入 → 扩展市场」找到「添加市场」，填仓库的 `owner/name` 和分支或标签（留空使用仓库默认分支）。在 GitHub 创建细粒度个人访问 Token，授权范围只选这个私有仓库，仓库权限给 `Contents: Read-only`。将它填入 Token 栏后，点「添加或更新」。Token 保存在 hub，运行扩展的其他电脑无需配置它。
+You can **Disable** a marketplace source to pause index reads and updates, or **Remove** it from the list (your choice persists across upgrades while keeping already-installed extensions working).
 
-本地构建、验证和维护说明见 [CLAUDE.md](CLAUDE.md)。
+#### Adding your own marketplace
+
+To distribute private or team-only extensions, create a GitHub repository with a root `collie-marketplace.json` index referencing either in-repo `extensions/<id>/` directories (`path`) or compiled `.tar.gz` release archives (`package` with SHA-256 and size), each containing a `collie-extension.json` manifest.
+
+In *Automation → Integrations → Marketplace → Add Marketplace*, enter `owner/name` and an optional branch or tag. For private repositories, generate a fine-grained GitHub Personal Access Token scoped only to that repository with `Contents: Read-only` permission. The token is stored only on the hub (`0600`) — nodes running extensions do not need it.
+
+Full extension protocol, manifest schema, and packaging guide: [extensions/README.md](extensions/README.md).
+
+## Architecture
+
+```text
+Browser / PWA / Android ──HTTP + SSE──▶ collie hub (single Go binary, embedded web/) ──NDJSON──▶ herdr.sock
+                                           ├─ Native JSONL session parser & live xterm.js screen
+                                           ├─ Super-Agent: Trigger Inbox → Router → Workers (SQLite WAL)
+                                           ├─ Built-in extensions, Marketplace host & Workbench
+                                           └─ Outbound yamux tunnel ◀── collie node + herdr (macOS / Linux)
+```
+
+- **Hub & nodes** — One hub runs on an always-on machine; additional computers run `collie node` and connect outbound to the hub over `yamux`, forwarding local `herdr` events, pane APIs, and node-hosted extensions. Agents live inside `herdr`, so closing your browser never interrupts running work.
+- **Router & workers** — Chats, webhooks, timers, extension messages, and worker reports enter the Trigger Inbox, pass through per-source policies (`respond` / `candidate` / `ignore`), and dispatch to the Router or a thread-subscribed worker. Payloads longer than 700 characters are previewed inline and retrievable in full via `collie show <id>`.
+- **Persistence** — All operational state lives in SQLite (`~/.collie/herd.db`), while long-term notes, task files, and nightly distilled memory live under `~/.collie/router/memory/`, so the Router can be restarted or moved between machines cleanly.
+
+## Advanced & Reference
+
+<details>
+<summary><b>Connecting multiple hubs</b></summary>
+
+When machines live in separate networks that cannot reach each other, run one hub per network. In your primary hub, open *Devices → Connect → Other hubs* and paste a phone pairing link from another hub. Its sessions merge into the same sidebar with source labels, and each hub's Collie dispatches to the computers connected to that hub. Only your browser needs network access to each hub; an HTTPS page requires HTTPS URLs for remote hubs.
+
+</details>
+
+<details>
+<summary><b>CLI reference</b></summary>
+
+The Router, workers, and terminal users share the same `collie` binary (on joined nodes, CLI commands automatically talk to the hub using `~/.collie/node.json`):
+
+```bash
+collie reply [--re ID] [--opt "choice"]... [--check] [--file PATH]... "…"  # Router → human
+collie spawn [-kind claude|codex|antigravity] [-machine NAME] [-cwd DIR] \
+             [-model ID] [-effort LEVEL] [-alias ALIAS] [-name NAME] \
+             [-thread T] [-subscribe] [-resume WORKER] "task"              # launch a worker
+collie send <worker> "follow-up"                                           # message a running worker
+collie report "summary or BLOCKED: question"                               # worker → Router (via HERDR_PANE_ID)
+collie answer <worker> <choice>                                            # answer a worker's terminal prompt
+collie subscribe [--off] <worker> <thread>                                 # route a thread straight to a worker
+collie stop <worker>                                                       # stop a worker
+collie show <id>                                                           # retrieve spilled trigger/thread content
+collie list                                                                # list workers, computers, threads, timers
+collie task list | start|progress|review|wait|resolve|close <slug> [flags] # evidence-backed task follow-up
+collie timer add [--thread T] [--to WORKER] "<spec>" "text"                # schedule recurring or one-shot triggers
+collie timer ls | rm <id>                                                  # list or remove timers
+collie thread rm <id>...                                                   # delete event threads (chat:main protected)
+collie wb ls | read <module>                                               # read enabled Workbench modules
+collie ext list | do <ext> <action> [--arg k=v | --json '{…}'] [--raw]     # invoke extension actions
+collie say "…"                                                             # send a message to Collie as yourself
+collie hook <source> "…"                                                   # inject a test external event
+collie pair [--computer]                                                   # generate phone QR or computer join command
+collie node [--hub URL --code CODE] [--name NAME] [--ui ADDR|off]          # join this computer to a hub
+collie version                                                             # print version
+```
+
+</details>
+
+<details>
+<summary><b>Flags, environment variables &amp; <code>~/.collie</code> layout</b></summary>
+
+Running `collie` (or `collie serve`) starts the hub with all web assets embedded in the binary:
+
+| Flag | Environment variable | Default | Purpose |
+| --- | --- | --- | --- |
+| `-addr` | `COLLIE_ADDR` | `0.0.0.0:7788` | Hub listen address |
+| `-socket` | `HERDR_SOCKET_PATH` | `~/.config/herdr/herdr.sock` | Local `herdr` Unix socket |
+| `-token` | `COLLIE_TOKEN` | Auto-generated in `~/.collie/token` | Master access token |
+| `-url` | `COLLIE_URL` | Auto-detected LAN addresses | External URL for QR codes, pairing links, and download links |
+| `-wb-domain` | `COLLIE_WB_DOMAIN` | Off | Base domain for hub-managed Workbench login proxy (`<host>.<domain>`) |
+| — | `COLLIE_HOME` | `~/.collie` | Collie data directory |
+| `node -ui` | `COLLIE_UI` | `127.0.0.1:17788` | Local web UI proxy on a node (`off` to disable) |
+
+> Keep the master token private; pair every other browser, phone, and computer individually so each device receives its own revocable token.
+
+| Path inside `~/.collie` | Purpose |
+| --- | --- |
+| `herd.db` | SQLite (WAL): events, threads, workers, chat history, timers, settings, paired device token hashes |
+| `node.json` | Node only: hub URL, machine ID, name, and node token |
+| `token` / `addr` | Master access token and active listen address for local CLI discovery |
+| `router/` | Generated Router manuals (`ROUTER.md` / `CLAUDE.md` / `AGENTS.md` / `GEMINI.md`), `memory/`, and `wb/` snapshots |
+| `ext/` | Per-extension packages, `data/`, and local `secrets.json` / `config-secrets.json` (`0600`) |
+| `market/` | Downloaded marketplace packages and hub-only `secrets.json` (`0600`) |
+| `wb/` | Workbench feed secrets (`secrets.json`) and optional hub-managed cookie jars (`jar/`, `0600`) |
+
+</details>
+
+<details>
+<summary><b>Build from source &amp; repository layout</b></summary>
+
+Requires **Go 1.25+**:
+
+```bash
+git clone https://github.com/TaoSama/collie.git
+cd collie
+go build -o bin/collie .
+COLLIE_HOME="$PWD/.collie-dev" ./bin/collie --addr 127.0.0.1:17789
+```
+
+Useful scripts:
+
+- `sh scripts/check.sh` — Go build, `vet`, unit tests, and frontend syntax & test suite
+- `sh docs/install.sh hub` / `sh docs/install.sh node --hub URL --code CODE` — build from local checkout and install as a service
+- `sh scripts/demo.sh` — rebuild `docs/demo/` from the real frontend and mock data
+- `sh scripts/release.sh v2026.1124.1 --dry` — cross-compile 4-platform release artifacts and checksums into `dist/`
+
+```text
+main.go              Entrypoint: version string + collie.Main
+internal/collie/     Hub, node, fleet routing, super-agent, CLI, extensions host, Workbench, Web Push
+internal/extproto/   Extension JSON-line RPC protocol
+extensions/          Built-in extension manifests and implementations
+web/                 Zero-build vanilla HTML/CSS/JS frontend embedded via go:embed
+android/             Native Android companion app
+scripts/             Checks, demo builder, and cross-platform release scripts
+docs/                Design docs, workbench & pitfall guides, installer, demo, and screenshots
+```
+
+For developer guidelines, architecture conventions, and pitfall notes, see [CLAUDE.md](CLAUDE.md) and [docs/README.md](docs/README.md).
+
+</details>
