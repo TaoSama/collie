@@ -300,16 +300,9 @@ func (sp *Super) moveRouter(ctx context.Context, target routerSelection) error {
 		}
 		sp.mu.Lock()
 		unchanged := sp.routerSwitchSourceLocked(target)
-		var clearErr error
-		if unchanged {
-			clearErr = sp.clearRouterRejectedLocked()
-		}
 		sp.mu.Unlock()
 		if !unchanged {
 			return errors.New("启动设置已变更，请重试")
-		}
-		if clearErr != nil {
-			return clearErr
 		}
 		if err := sp.s.herdr.Call(ctx, "workspace.close", map[string]any{"workspace_id": workspace}, nil); err != nil {
 			return fmt.Errorf("无法关闭原会话：%w", err)

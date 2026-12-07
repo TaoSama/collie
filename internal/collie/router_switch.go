@@ -106,6 +106,7 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 	if same && target.matchesSaved() {
 		target.restart, target.useSavedSettings = true, true
 	}
+	sourceAlive := alive
 	switch {
 	case sp.routerBusySendingLocked() || sp.handover != nil || sp.routerRestarting || sp.routerLaunching || sp.dream != nil || sp.st.Settings.Paused:
 		fail(http.StatusConflict, "Collie 正在启动、交接或已暂停，请恢复或稍后再试")
@@ -120,14 +121,30 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		fail(http.StatusConflict, "有已保存的启动设置尚未生效。请点「重启后生效」，或明确选择不同的启动配置。")
 		return
 	case target.awaitSource || alive || (target.source.Machine != "" && target.source.Machine != target.Machine):
-		if cur := sp.routerSwitch; cur != nil && cur.sameRequest(target) &&
-			cur.awaitSource == target.awaitSource && cur.pane == a.Pane &&
-			(cur.session == a.Session || cur.session == "") && sp.routerSwitchSourceLocked(*cur) {
-			if cur.session == "" && a.Session != "" {
-				cur.session = a.Session
+		if cur := sp.routerSwitch; cur != nil && cur.sameRequest(target) && sp.routerSwitchSourceLocked(*cur) {
+			switch {
+			case target.awaitSource:
+				sourceAlive = !cur.awaitSource && cur.pane != ""
+				target.awaitSource = cur.awaitSource
+				target.skipHandover = cur.skipHandover
+			case cur.awaitSource:
+				cur.awaitSource = false
+				cur.pane, cur.session = a.Pane, a.Session
+				cur.skipHandover = cur.skipHandover || target.skipHandover
+				target.skipHandover = cur.skipHandover
+			case cur.pane == a.Pane && (cur.session == a.Session || cur.session == ""):
+				if cur.session == "" && a.Session != "" {
+					cur.session = a.Session
+				}
+				cur.skipHandover = cur.skipHandover || target.skipHandover
+				target.skipHandover = cur.skipHandover
+			case !alive:
+				sourceAlive = false
+			default:
+				target.pane, target.session, target.requestedAt = a.Pane, a.Session, cur.requestedAt
+				sp.routerSwitch = &target
+				sp.changed()
 			}
-			cur.skipHandover = cur.skipHandover || target.skipHandover
-			target.skipHandover = cur.skipHandover
 		} else {
 			target.pane, target.session, target.requestedAt = a.Pane, a.Session, time.Now()
 			sp.routerSwitch = &target
@@ -143,10 +160,10 @@ func (s *Server) requestRouterSwitch(w http.ResponseWriter, ctx context.Context,
 		sp.routerLaunchAt = time.Time{}
 		sp.ensureRouterLocked(true, false)
 	}
-	handover := (alive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine))
+	handover := (sourceAlive && !target.skipHandover) || (target.awaitSource && !sp.routerSourceOfflineLocked(target.source.Machine))
 	writeJSON(w, http.StatusAccepted, map[string]bool{
 		"handover": handover,
-		"waiting":  handover && alive && (!idle || sp.routerTurn != nil),
+		"waiting":  handover && sourceAlive && (!idle || sp.routerTurn != nil),
 	})
 }
 
