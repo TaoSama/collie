@@ -247,6 +247,7 @@
     "task.dockNarrow": ["窗口较窄，收起左侧列表或拉宽窗口后可钉住", "Window too narrow — collapse the sidebar or widen the window to pin"],
     "task.dockPx": ["{n} 像素", "{n} px"],
     "task.viewDelivery": ["查看交付", "Delivery"],
+    "task.viewMemory": ["查看记忆", "View memory"],
     "deliv.rebindPR": ["重新绑定 GitHub PR", "Rebind GitHub PR"],
     "deliv.noBranchPR": ["当前分支无 PR，点击可手动绑定", "No PR on this branch — click to bind manually"],
     "deliv.noPR": ["暂无关联 PR，点击可手动绑定", "No linked PR — click to bind manually"],
