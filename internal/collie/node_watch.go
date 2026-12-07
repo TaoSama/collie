@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -18,11 +17,127 @@ import (
 // computer for each list, and a change reaches the browser at once.
 
 const (
-	watchEvery     = 150 * time.Millisecond // how often a node looks at its herdr
-	watchBeat      = 10 * time.Second       // resent unchanged this often, to show it is current
-	watchStale     = 3 * watchBeat / 2      // a snapshot older than this is not used
-	closedWatchTTL = 2 * watchStale         // reject delayed watch frames carrying recently closed IDs
+	watchEvery = 150 * time.Millisecond // how often a node looks at its herdr
+	watchBeat  = 10 * time.Second       // resent unchanged this often, to show it is current
+	watchStale = 3 * watchBeat / 2      // a snapshot older than this is not used
 )
+
+var (
+	errNoWatch    = errors.New("node does not send its lists")
+	errWatchReset = errors.New("watch reset after close")
+)
+
+// listSnap is the latest lists a node sent, with its ids suffixed.
+// minGen fences out pre-close watch streams: on workspace.close / pane.close,
+// invalidateWatch clears the cached lists, advances minGen, and cancels the
+// active watchOnce stream so watch() immediately establishes a post-close stream.
+type listSnap struct {
+	mu        sync.Mutex
+	at        time.Time
+	lists     map[string]json.RawMessage
+	minGen    uint64
+	cancel    context.CancelFunc
+	cancelGen uint64
+}
+
+func (s *listSnap) get(method string) (json.RawMessage, bool) {
+	raw, _, ok := s.getWithAt(method)
+	return raw, ok
+}
+
+func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
+	if s == nil {
+		return nil, time.Time{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, ok := s.lists[method]
+	return raw, s.at, ok && time.Since(s.at) < watchStale
+}
+
+func (s *listSnap) clear() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.lists = nil
+	s.at = time.Time{}
+	s.mu.Unlock()
+}
+
+func (s *listSnap) beginWatch(cancel context.CancelFunc) uint64 {
+	if s == nil {
+		return 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	gen := s.minGen
+	s.cancel = cancel
+	s.cancelGen = gen
+	return gen
+}
+
+func (s *listSnap) endWatch(gen uint64) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.cancelGen == gen {
+		s.cancel = nil
+	}
+	s.mu.Unlock()
+}
+
+func (s *listSnap) wasReset(gen uint64) bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return gen < s.minGen
+}
+
+func (s *listSnap) invalidateWatch() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.minGen++
+	s.lists = nil
+	s.at = time.Time{}
+	cancel := s.cancel
+	s.cancel = nil
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// set stores a line at the current watch generation and reports whether the lists changed.
+func (s *listSnap) set(lists map[string]json.RawMessage) bool {
+	s.mu.Lock()
+	gen := s.minGen
+	s.mu.Unlock()
+	changed, _ := s.setFor(gen, lists)
+	return changed
+}
+
+// setFor stores a line from a watch stream opened at connGen. Frames from a stream
+// opened before invalidateWatch (connGen < minGen) are rejected regardless of delay or IDs.
+func (s *listSnap) setFor(connGen uint64, lists map[string]json.RawMessage) (changed, accepted bool) {
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if connGen < s.minGen {
+		return false, false
+	}
+	changed = len(lists) != len(s.lists)
+	for k, v := range lists {
+		changed = changed || !bytes.Equal(v, s.lists[k])
+	}
+	s.lists, s.at = lists, now
+	return changed, true
+}
 
 // watchLists (node): the three lists as one JSON line now, and again on each
 // change (or beat). {"error": …} when herdr can't be read.
@@ -93,195 +208,18 @@ func (h *Herdr) listsLine(ctx context.Context) []byte {
 	return append(b, '\n')
 }
 
-// listSnap is the latest lists a node sent, with its ids suffixed.
-type listSnap struct {
-	mu         sync.Mutex
-	at         time.Time
-	lists      map[string]json.RawMessage
-	closedPane map[string]time.Time
-	closedWS   map[string]time.Time
-}
-
-func wsPrefixOfPane(pane string) string {
-	local, machine := split(pane)
-	ws, _, ok := strings.Cut(local, ":")
-	if !ok || ws == "" {
-		return ""
-	}
-	return join(ws, machine)
-}
-
-func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
-	if closedID == "" {
-		return false
-	}
-	switch method {
-	case "pane.close":
-		return pane == closedID
-	case "workspace.close":
-		return workspaceID == closedID || wsPrefixOfPane(pane) == closedID
-	default:
-		return false
-	}
-}
-
-func (s *listSnap) get(method string) (json.RawMessage, bool) {
-	raw, _, ok := s.getWithAt(method)
-	return raw, ok
-}
-
-func (s *listSnap) getWithAt(method string) (json.RawMessage, time.Time, bool) {
-	if s == nil {
-		return nil, time.Time{}, false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	raw, ok := s.lists[method]
-	return raw, s.at, ok && time.Since(s.at) < watchStale
-}
-
-func (s *listSnap) clear() {
-	if s == nil {
-		return
-	}
-	s.mu.Lock()
-	s.lists = nil
-	s.at = time.Time{}
-	s.mu.Unlock()
-}
-
-func (s *listSnap) noteClose(method, fullID string) {
-	if s == nil {
-		return
-	}
-	now := time.Now()
-	s.mu.Lock()
-	s.lists = nil
-	s.at = time.Time{}
-	s.pruneClosedLocked(now)
-	if fullID != "" {
-		switch method {
-		case "pane.close":
-			if s.closedPane == nil {
-				s.closedPane = map[string]time.Time{}
-			}
-			s.closedPane[fullID] = now
-		case "workspace.close":
-			if s.closedWS == nil {
-				s.closedWS = map[string]time.Time{}
-			}
-			s.closedWS[fullID] = now
-		}
-	}
-	s.mu.Unlock()
-}
-
-func (s *listSnap) pruneClosedLocked(now time.Time) {
-	for id, at := range s.closedPane {
-		if now.Sub(at) > closedWatchTTL {
-			delete(s.closedPane, id)
-		}
-	}
-	for id, at := range s.closedWS {
-		if now.Sub(at) > closedWatchTTL {
-			delete(s.closedWS, id)
-		}
-	}
-}
-
-func (s *listSnap) containsClosedLocked(lists map[string]json.RawMessage) bool {
-	if len(s.closedPane) == 0 && len(s.closedWS) == 0 {
-		return false
-	}
-	checkPane := func(paneID, wsID string) bool {
-		if paneID != "" && !s.closedPane[paneID].IsZero() {
-			return true
-		}
-		if wsID != "" && !s.closedWS[wsID].IsZero() {
-			return true
-		}
-		if pref := wsPrefixOfPane(paneID); pref != "" && !s.closedWS[pref].IsZero() {
-			return true
-		}
-		return false
-	}
-	if raw := lists["agent.list"]; len(raw) > 0 {
-		var r struct {
-			Agents []struct {
-				PaneID      string `json:"pane_id"`
-				WorkspaceID string `json:"workspace_id"`
-			} `json:"agents"`
-		}
-		if json.Unmarshal(raw, &r) == nil {
-			for _, a := range r.Agents {
-				if checkPane(a.PaneID, a.WorkspaceID) {
-					return true
-				}
-			}
-		}
-	}
-	if raw := lists["pane.list"]; len(raw) > 0 {
-		var r struct {
-			Panes []struct {
-				ID          string `json:"pane_id"`
-				WorkspaceID string `json:"workspace_id"`
-			} `json:"panes"`
-		}
-		if json.Unmarshal(raw, &r) == nil {
-			for _, p := range r.Panes {
-				if checkPane(p.ID, p.WorkspaceID) {
-					return true
-				}
-			}
-		}
-	}
-	if len(s.closedWS) > 0 {
-		if raw := lists["workspace.list"]; len(raw) > 0 {
-			var r struct {
-				Workspaces []struct {
-					ID string `json:"workspace_id"`
-				} `json:"workspaces"`
-			}
-			if json.Unmarshal(raw, &r) == nil {
-				for _, w := range r.Workspaces {
-					if !s.closedWS[w.ID].IsZero() {
-						return true
-					}
-				}
-			}
-		}
-	}
-	return false
-}
-
-// set stores a line and reports whether the lists changed.
-func (s *listSnap) set(lists map[string]json.RawMessage) bool {
-	now := time.Now()
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pruneClosedLocked(now)
-	if len(lists) > 0 && s.containsClosedLocked(lists) {
-		return false
-	}
-	changed := len(lists) != len(s.lists)
-	for k, v := range lists {
-		changed = changed || !bytes.Equal(v, s.lists[k])
-	}
-	s.lists, s.at = lists, now
-	return changed
-}
-
-var errNoWatch = errors.New("node does not send its lists")
-
 // watch follows a node's lists until ctx ends (it disconnects). A node from
 // before this stops it; the sidebar then asks that node as it always did.
 func (h *Herdr) watch(ctx context.Context, m *Machine) {
 	for {
 		err := h.watchOnce(ctx, m)
-		m.snap.set(nil)
+		m.snap.clear()
 		h.listsChanged()
 		if errors.Is(err, errNoWatch) || !h.attached(m) {
 			return
+		}
+		if errors.Is(err, errWatchReset) && ctx.Err() == nil {
+			continue
 		}
 		select {
 		case <-ctx.Done():
@@ -298,9 +236,16 @@ func (h *Herdr) attached(m *Machine) bool {
 }
 
 func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
-	req, _ := http.NewRequestWithContext(ctx, "GET", "http://node/api/watch", nil)
+	streamCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	connGen := m.snap.beginWatch(cancel)
+	defer m.snap.endWatch(connGen)
+	req, _ := http.NewRequestWithContext(streamCtx, "GET", "http://node/api/watch", nil)
 	resp, err := m.client.Do(req)
 	if err != nil {
+		if m.snap.wasReset(connGen) && ctx.Err() == nil {
+			return errWatchReset
+		}
 		return err
 	}
 	defer resp.Body.Close()
@@ -312,7 +257,11 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 	for sc.Scan() {
 		var lists map[string]json.RawMessage
 		if json.Unmarshal(sc.Bytes(), &lists) != nil || lists["error"] != nil {
-			if m.snap.set(nil) {
+			changed, accepted := m.snap.setFor(connGen, nil)
+			if !accepted {
+				return errWatchReset
+			}
+			if changed {
 				h.listsChanged()
 			}
 			continue
@@ -320,9 +269,16 @@ func (h *Herdr) watchOnce(ctx context.Context, m *Machine) error {
 		for k, v := range lists {
 			lists[k] = suffixIDs(v, m.ID)
 		}
-		if m.snap.set(lists) {
+		changed, accepted := m.snap.setFor(connGen, lists)
+		if !accepted {
+			return errWatchReset
+		}
+		if changed {
 			h.listsChanged()
 		}
+	}
+	if m.snap.wasReset(connGen) && ctx.Err() == nil {
+		return errWatchReset
 	}
 	if err := sc.Err(); err != nil {
 		return err

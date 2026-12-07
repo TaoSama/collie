@@ -1,6 +1,9 @@
 package collie
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const (
 	superLiveAgentsTimeout     = 2 * time.Second
@@ -8,6 +11,98 @@ const (
 	routerLiveCacheTTL         = 15 * time.Second
 	closeRecordTTL             = 60 * time.Second
 )
+
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeHerdrWorkspace maps canonical "w1" and legacy numeric alias "1" -> "w1".
+func normalizeHerdrWorkspace(local string) (string, bool) {
+	if len(local) >= 2 && local[0] == 'w' && isASCIIUint(local[1:]) {
+		return local, true
+	}
+	if isASCIIUint(local) {
+		return "w" + local, true
+	}
+	return "", false
+}
+
+// normalizeHerdrPane maps canonical "w1:p1" and legacy aliases ("w1-1", "1-1", "1:1", "1:p1") -> "w1:p1".
+func normalizeHerdrPane(local string) (string, bool) {
+	if ws, p, ok := strings.Cut(local, ":"); ok {
+		if nw, wok := normalizeHerdrWorkspace(ws); wok {
+			if len(p) >= 2 && p[0] == 'p' && isASCIIUint(p[1:]) {
+				return nw + ":" + p, true
+			}
+			if isASCIIUint(p) {
+				return nw + ":p" + p, true
+			}
+		}
+	}
+	if ws, p, ok := strings.Cut(local, "-"); ok {
+		if nw, wok := normalizeHerdrWorkspace(ws); wok && isASCIIUint(p) {
+			return nw + ":p" + p, true
+		}
+	}
+	return "", false
+}
+
+func wsPrefixOfPane(pane string) string {
+	local, machine := split(pane)
+	ws, _, ok := strings.Cut(local, ":")
+	if !ok || ws == "" {
+		return ""
+	}
+	return join(ws, machine)
+}
+
+func matchesClosedTarget(pane, workspaceID, method, closedID string) bool {
+	if closedID == "" {
+		return true
+	}
+	closedLocal, closedMachine := split(closedID)
+	paneLocal, paneMachine := split(pane)
+	if closedMachine != paneMachine {
+		return false
+	}
+	switch method {
+	case "pane.close":
+		if pane == closedID {
+			return true
+		}
+		if nc, cok := normalizeHerdrPane(closedLocal); cok {
+			if np, pok := normalizeHerdrPane(paneLocal); pok {
+				return nc == np
+			}
+		}
+		return false
+	case "workspace.close":
+		if workspaceID == closedID || wsPrefixOfPane(pane) == closedID {
+			return true
+		}
+		if nc, cok := normalizeHerdrWorkspace(closedLocal); cok {
+			wsLocal, _ := split(workspaceID)
+			if nw, wok := normalizeHerdrWorkspace(wsLocal); wok && nw == nc {
+				return true
+			}
+			prefLocal, _ := split(wsPrefixOfPane(pane))
+			if np, pok := normalizeHerdrWorkspace(prefLocal); pok && np == nc {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
 
 type closedTarget struct {
 	method string

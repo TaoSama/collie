@@ -352,7 +352,7 @@ func (h *Herdr) call(ctx context.Context, method string, params any) (json.RawMe
 		}
 		localID, _ := p[idKey].(string)
 		fullID := join(localID, target)
-		mc.snap.noteClose(method, fullID)
+		mc.snap.invalidateWatch()
 		h.recordClose(target, method, fullID)
 	}
 	if target != "" {
