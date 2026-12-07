@@ -229,7 +229,8 @@ collieApp.register(function* (shared) {
   const chatEntrySelector = (id) => `:is(.msg, .event)[data-id="${CSS.escape(id)}"]`;
   async function jumpToEntry(id) {
     if (!id) return;
-    const seq = ++shared.jumpSeq;
+    const seq = ++shared.jumpSeq, placement = shared.readPlacement;
+    const current = () => seq === shared.jumpSeq && placement === shared.readPlacement && shared.view === "collie";
     jumpPin = null;
     shared.activeCollieRestore = null;
     shared.readOpenPending = false;
@@ -245,7 +246,6 @@ collieApp.register(function* (shared) {
     }
     let m = document.querySelector(sel);
     if (!m) {
-      const current = () => seq === shared.jumpSeq && shared.view === "collie";
       if (!await loadAround(id, current) || !current()) return;
       if (inRun()) { (0, shared.openRun)(shared.runs.member.get(id), id); return; }
       m = document.querySelector(sel);
@@ -254,6 +254,7 @@ collieApp.register(function* (shared) {
         return;
       }
     }
+    if (!current()) return;
     if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(superScrollRAF);
     const sc = (0, shared.$)("#super-thread").parentElement;
     const want = centerTop(sc, m);
@@ -264,8 +265,8 @@ collieApp.register(function* (shared) {
       sc.scrollTop = want - Math.sign(dist) * sc.clientHeight * 0.9;
     }
     shared.flashEntry = { id, until: Date.now() + 2200 };
-    jumpPin = { id, placement: shared.readPlacement };
-    const scroll = entryScroll = { placement: shared.readPlacement };
+    jumpPin = { id, placement };
+    const scroll = entryScroll = { placement };
     try {
       await (0, shared.scrollToAsync)(sc, want, smooth ? "smooth" : "auto");
     } finally {
@@ -274,7 +275,7 @@ collieApp.register(function* (shared) {
         entryScroll = null;
       }
     }
-    if (seq !== shared.jumpSeq) return;
+    if (!current()) return;
     const hit = document.querySelector(sel);
     if (hit && isJumpPinned()) {
       const target = centerTop(sc, hit);

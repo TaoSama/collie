@@ -169,8 +169,8 @@ collieApp.register(function* (shared) {
   function scrollKeeper(scroller, kids) {
     const atBottom = !shared.jumpPinned && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= shared.AT_BOTTOM_PX;
     const top = scroller.getBoundingClientRect().top;
-    const pin = shared.jumpPinned && shared.jumpPinId && kids.find((el) => entryOf(el) === shared.jumpPinId);
-    const anchor = atBottom ? null : pin || kids.find((el) => el.getBoundingClientRect().bottom > top);
+    const pin = shared.jumpPinned && shared.jumpPinId && kids.find((el) => entryOf(el) === shared.jumpPinId && !el.classList?.contains("pt-hide"));
+    const anchor = atBottom ? null : pin || kids.find((el) => !el.classList?.contains("pt-hide") && el.getBoundingClientRect().bottom > top);
     const before = anchor?.getBoundingClientRect().top;
     return () => {
       if (shared.entryScrolling) return;
@@ -289,6 +289,7 @@ collieApp.register(function* (shared) {
   function setFilter(name) {
     barOpen = false;
     if (name && !inWindow(name)) { renderBar(); openTopic(name); return; }
+    shared.readPlacement = (shared.readPlacement || 0) + 1;
     filter = name;
     renderBar();
     applyFilter();
