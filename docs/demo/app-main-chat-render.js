@@ -218,6 +218,12 @@ collieApp.register(function* (shared) {
       (0, shared.refreshReceiptDetail)(allEntries);
       const routerError = r.problem && allEntries.findLast((e) => e.role === "event" && e.ref === shared.ROUTER && e.tone === "error" && !e.removed && e.receipt?.state !== "removed");
       shared.runs = collieThreads.group(allEntries, shared.talkKey);
+      if (typeof shared.topicFilter !== "undefined" && shared.topicFilter) {
+        const eff = globalThis.collieTopics?.effectiveTopics?.(allEntries);
+        for (const e of allEntries) {
+          if ((eff ? eff.get(e) : e.topic) === shared.topicFilter) shared.runs.folded.delete((0, shared.talkKey)(e));
+        }
+      }
       if (unread) {
         // Keep both sides of the waterline reachable when a reply run is folded.
         shared.runs.folded.delete(read.id);

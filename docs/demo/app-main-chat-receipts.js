@@ -48,7 +48,12 @@ collieApp.register(function* (shared) {
   };
   const setReply = (e) => {
     const draft = superDraft();
-    draft.reply = e ? { entry: e.id || e.entry || "", who: e.who || (e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie"), text: e.text } : null;
+    draft.reply = e ? {
+      entry: e.id || e.entry || "",
+      who: e.who || (e.role === "user" ? (globalThis.CollieI18n?.t("chat.you") ?? "你") : "Collie"),
+      text: e.text,
+      ...(e.topic ? { topic: e.topic } : {}),
+    } : null;
     drawReply(draft);
     (0, shared.$)("#super-composer")._saveDraft();
     if (e) focusComposerInput((0, shared.$)("#super-input"));
@@ -64,11 +69,27 @@ collieApp.register(function* (shared) {
   (0, shared.$)("#pane-re-draft button").addEventListener("click", () => setComposerReply("#composer", "#pane-re-draft", "#input", null));
   (0, shared.$)("#x-re-draft button").addEventListener("click", () => setComposerReply("#x-composer", "#x-re-draft", "#x-input", null));
   (0, shared.$)("#run-re-draft button").addEventListener("click", () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", null));
+  const resolveReplyTopic = (e, entries, inReader) => {
+    if (!e && !inReader) return "";
+    return e?.topic
+      || (e && globalThis.collieTopics?.effectiveTopics?.(entries).get(e))
+      || (inReader && typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "")
+      || "";
+  };
+  const dismissNarrowReader = () => {
+    if (typeof matchMedia === "function" && matchMedia("(max-width: 1000px)").matches) shared.dismissRun?.();
+  };
   document.addEventListener("click", (ev) => {
     const b = ev.target.closest(".re-btn[data-re]");
     if (!b) return;
-    const e = (0, shared.chatEntries)().find((x) => x.id === b.dataset.re);
-    if (e) setReply(e);
+    const inReader = !!b.closest?.("#run-thread");
+    const entries = (0, shared.chatEntries)();
+    const readerList = typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
+    const e = entries.find((x) => x.id === b.dataset.re) || readerList.find((x) => x.id === b.dataset.re);
+    if (!e) return;
+    const topic = resolveReplyTopic(e, entries, inReader);
+    if (inReader) dismissNarrowReader();
+    setReply(topic && !e.topic ? { ...e, topic } : e);
   });
 
   // Long-press a message in Collie's own conversations: quote straight into the composer and focus it.
@@ -83,16 +104,31 @@ collieApp.register(function* (shared) {
     if (!th) return null;
     if (th.id === "super-thread" || th.id === "run-thread") {
       const id = msgEl.dataset.id || "";
-      const e = id && (0, shared.chatEntries)().find((x) => x.id === id);
+      const entries = (0, shared.chatEntries)();
+      const e = id && entries.find((x) => x.id === id);
       const you = globalThis.CollieI18n?.t("chat.you") ?? "你";
       const who = e ? (e.role === "user" ? you : "Collie") : (msgEl.classList.contains("user") ? you : "Collie");
       const text = e ? e.text : extractMsgText(msgEl);
       if (!text.trim()) return null;
       if (th.id === "run-thread") {
-        if ((0, shared.$)("#run-composer")?.hidden) return null; // a topic read beside the chat has no reply box
+        if ((0, shared.$)("#run-composer")?.hidden) {
+          const readerName = typeof shared.topicReaderName !== "undefined" ? shared.topicReaderName : "";
+          if (!readerName) return null;
+          const readerList = typeof shared.topicReaderEntries !== "undefined" ? shared.topicReaderEntries : [];
+          const src = e || (id && readerList.find((x) => x.id === id)) || null;
+          const topic = resolveReplyTopic(src, entries, true);
+          return {
+            input: (0, shared.$)("#super-input"),
+            apply: () => {
+              dismissNarrowReader();
+              setReply({ id: src?.id || id, who, text: src ? src.text : text, ...(topic ? { topic } : {}) });
+            },
+          };
+        }
         return { input: (0, shared.$)("#run-input"), apply: () => setComposerReply("#run-composer", "#run-re-draft", "#run-input", { entry: e?.id || "", who, text }) };
       }
-      return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text }) };
+      const topic = resolveReplyTopic(e, entries, false);
+      return { input: (0, shared.$)("#super-input"), apply: () => setReply({ id: e?.id || "", who, text, ...(topic ? { topic } : {}) }) };
     }
     if (th.id === "x-thread") {
       if ((0, shared.$)("#x-composer")?.hidden) return null;

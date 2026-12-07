@@ -48,16 +48,16 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 	sp.mu.Lock()
 	clientID := clip(body.ClientID, 80)
 	if clientID != "" {
-		var entry, trigger string
-		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', '') FROM entries
+		var entry, trigger, topic string
+		err := sp.db.QueryRow(`SELECT id, COALESCE(data->>'trigger_id', ''), COALESCE(data->>'topic', '') FROM entries
             WHERE data->>'client_id' = ? AND thread = ? AND data->>'role' = 'user'
-            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger)
+            ORDER BY n LIMIT 1`, clientID, mainThread).Scan(&entry, &trigger, &topic)
 		if err != sql.ErrNoRows {
 			sp.mu.Unlock()
 			if err != nil {
 				queuedWriteError(w, err)
 			} else {
-				writeJSON(w, 200, map[string]any{"entry": entry, "trigger": trigger})
+				writeJSON(w, 200, sayAckJSON(entry, trigger, topic))
 			}
 			return
 		}
@@ -114,7 +114,15 @@ func (s *Server) superSay(w http.ResponseWriter, r *http.Request) {
 		queuedWriteError(w, err)
 		return
 	}
-	writeJSON(w, 200, map[string]any{"entry": e.ID, "trigger": t.ID})
+	writeJSON(w, 200, sayAckJSON(e.ID, t.ID, e.Topic))
+}
+
+func sayAckJSON(entry, trigger, topic string) map[string]any {
+	resp := map[string]any{"entry": entry, "trigger": trigger}
+	if topic != "" {
+		resp["topic"] = topic
+	}
+	return resp
 }
 
 func (s *Server) superTyping(w http.ResponseWriter, r *http.Request) {
