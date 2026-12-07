@@ -81,8 +81,11 @@ type Super struct {
 	transcripts    map[string]*transcript
 	noAgent        map[string]time.Time // worker → since when its pane has had no agent in it
 	unanswered     map[string]time.Time // machine → since when it hasn't answered the tick's list
-	pinnedCache    map[string]*Entry    // older pinned entries resolved from SQLite
-	heldCache      map[string]*Entry    // held pending entries, likewise
+	pinnedCache      map[string]*Entry    // older pinned entries resolved from SQLite
+	heldCache        map[string]*Entry    // held pending entries, likewise
+	topicChatAt      map[string]time.Time // latest real chat time per topic, independent of memory trim
+	topicChatChecked map[string]bool      // topics already checked in SQLite for historical chat time
+	topicChatDirty   bool
 	taskIndexAt    time.Time            // last refresh of the generated task index
 	remindLookAt   time.Time            // when to look again for the daily reminder
 	notifyBuf      []notice
@@ -140,6 +143,9 @@ func newSuper(s *Server, dir string) (*Super, error) {
 	}
 	if err := sp.loadRouterTurn(); err != nil {
 		return nil, fmt.Errorf("load Router turn: %w", err)
+	}
+	if err := sp.loadTopicChatAt(); err != nil {
+		return nil, fmt.Errorf("load topic chat times: %w", err)
 	}
 	sp.recoverReceiptLaunches()
 	if sp.leaders, err = loadLeaderBook(db); err != nil {
@@ -206,7 +212,11 @@ func (sp *Super) flushLocked() error {
 		return nil
 	}
 	sp.holdPendingLocked(time.Now()) // what still waits on you outlives the trim
+	sp.preserveTopicChatBeforeTrimLocked()
 	if err := saveState(sp.db, sp.st, sp.deletedTimers); err != nil {
+		return err
+	}
+	if err := sp.saveTopicChatAtLocked(); err != nil {
 		return err
 	}
 	sp.st.trim() // history beyond the working set stays in SQLite
@@ -224,6 +234,7 @@ func (sp *Super) addEntryReplyLocked(role, thread, text, ref, tone string, re *Q
 
 func (sp *Super) appendEntryLocked(e *Entry) *Entry {
 	sp.tagEntryLocked(e)
+	sp.recordTopicChatEntryLocked(e)
 	sp.st.Entries = append(sp.st.Entries, e)
 	if isMainChatMessage(e) {
 		sp.mainRead.Latest = e.ID

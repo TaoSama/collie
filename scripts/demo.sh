@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/.."
 out=docs/demo
 rm -rf "$out" && mkdir -p "$out"
-cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/tasks.js web/topics.js web/task-delivery.js web/machines.js web/ext-conv.js web/ext-inbox.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench-edit.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-viewer.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/skins.css web/icon.svg web/icon-dark.svg web/icon-512.png "$out/"
+cp -R web/vendor web/fonts web/imgedit.js web/icons.js web/threads.js web/time.js web/tasks.js web/topics.js web/task-delivery.js web/machines.js web/ext-conv.js web/ext-inbox.js web/ext.js web/lark-bot-settings.js web/header_status.js web/workbench-edit.js web/workbench.js web/workbench-views.js web/workbench-shell.js web/workbench-today-data.js web/workbench-today-status.js web/workbench-today.js web/workbench-triage.js web/workbench-add.js web/workbench-text.js web/workbench-readouts.js web/workbench-tools.js web/wheel.js web/screencache.js web/markdown.js web/rich-content.js web/rich-text.js web/rich-viewer.js web/rich-text.css web/rich-diagram.js web/chat-unread.js web/highlight.js web/skins.css web/icon.svg web/icon-dark.svg web/icon-512.png "$out/"
 cp web/i18n.js web/i18n-*.js "$out/"
 cp web/app.css web/app-*.css "$out/"
 cp web/share.css web/share-storage.js web/share.js "$out/"

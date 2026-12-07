@@ -357,15 +357,21 @@ func TestTopicViewsStateAndColors(t *testing.T) {
 	if len(views) != 6 {
 		t.Fatalf("views: %+v", views)
 	}
-	colors := map[int]bool{}
+	byName := map[string]topicView{}
 	for _, v := range views {
-		colors[v.Color] = true
+		if v.Color < 1 || v.Color > topicColors || v.Color != topicColor(v.Name) {
+			t.Fatalf("topic %q color=%d want=%d", v.Name, v.Color, topicColor(v.Name))
+		}
+		byName[v.Name] = v
 	}
-	if len(colors) != 6 || views[0].Count != 2 {
-		t.Fatalf("six topics need six colors: %+v", views)
+	if byName["甲"].Count != 2 {
+		t.Fatalf("count: %+v", byName["甲"])
 	}
-	if views[1].State != topicDoing || views[1].Worker != "okr-w" || views[2].State != topicPending || views[3].State != topicDone {
+	if byName["乙"].State != topicDoing || byName["乙"].Worker != "okr-w" || byName["丙"].State != topicPending || byName["丁"].State != topicDone {
 		t.Fatalf("states: %+v", views)
+	}
+	if views[0].Name != "丙" || views[1].Name != "乙" {
+		t.Fatalf("expected pending then doing first: %+v", views)
 	}
 }
 

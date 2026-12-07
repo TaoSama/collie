@@ -129,11 +129,13 @@ func (sp *Super) replyTopicLocked(topic, reID string) string {
 // message under it too, so the question and its answer read together. Call
 // it once the reply is going out.
 func (sp *Super) fileQuotedLocked(named string, re *Quote) {
-	if !sp.topicsOnLocked() || cleanTopic(named) == "" || re == nil || re.Entry == "" {
+	topic := cleanTopic(named)
+	if !sp.topicsOnLocked() || topic == "" || re == nil || re.Entry == "" {
 		return
 	}
 	if q := sp.memEntryLocked(re.Entry); q != nil && q.Role == "user" && q.Topic == "" {
-		q.Topic = cleanTopic(named)
+		q.Topic = topic
+		sp.recordTopicChatEntryLocked(q)
 	}
 }
 
@@ -154,41 +156,86 @@ func (sp *Super) recentTopicsLocked(since time.Time, max int) []string {
 
 // topicView is one topic of the main chat, for the browser's topic bar.
 type topicView struct {
-	Name   string    `json:"name"`
-	Color  int       `json:"color"` // 1…topicColors
-	State  string    `json:"state"` // pending | doing | done
-	Count  int       `json:"count"`
-	Latest time.Time `json:"latest"`
-	Worker string    `json:"worker,omitempty"` // the latest worker on it
+	Name       string    `json:"name"`
+	Color      int       `json:"color"` // 1…topicColors
+	State      string    `json:"state"` // pending | doing | done
+	Count      int       `json:"count"`
+	Latest     time.Time `json:"latest,omitzero"`
+	LastChatAt time.Time `json:"last_chat_at,omitzero"`
+	Worker     string    `json:"worker,omitempty"` // the latest worker on it
+}
+
+func isTopicChatEntry(e *Entry) bool {
+	return e != nil && (e.Role == "user" || e.Role == "collie")
+}
+
+func topicStateRank(state string) int {
+	switch state {
+	case topicPending:
+		return 0
+	case topicDoing:
+		return 1
+	default:
+		return 2
+	}
 }
 
 // topicViewsLocked summarises the topics of the main chat entries in memory.
 func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 	index := map[string]int{}
 	var out []topicView
+	ensure := func(name string) int {
+		if i, ok := index[name]; ok {
+			return i
+		}
+		i := len(out)
+		index[name] = i
+		out = append(out, topicView{Name: name, Color: topicColor(name), State: topicDone})
+		return i
+	}
 	for _, e := range sp.st.Entries {
 		if e.Topic == "" || e.Removed || !isMainThread(e.Thread) {
 			continue
 		}
-		i, ok := index[e.Topic]
-		if !ok {
-			i = len(out)
-			index[e.Topic] = i
-			out = append(out, topicView{Name: e.Topic, State: topicDone})
-		}
+		i := ensure(e.Topic)
 		out[i].Count++
-		out[i].Latest = e.At
+		if isTopicChatEntry(e) && e.At.After(out[i].LastChatAt) {
+			out[i].LastChatAt = e.At
+			out[i].Latest = e.At
+		}
 	}
-	if len(out) == 0 {
-		return nil
+	for _, p := range pending {
+		e := sp.memEntryLocked(p.ID)
+		if e == nil {
+			e = sp.heldEntryLocked(p.ID)
+		}
+		if e == nil || e.Topic == "" || e.Removed || !isMainThread(e.Thread) {
+			continue
+		}
+		_, existed := index[e.Topic]
+		i := ensure(e.Topic)
+		if !existed {
+			out[i].Count = 1
+		}
+		if isTopicChatEntry(e) && e.At.After(out[i].LastChatAt) {
+			out[i].LastChatAt = e.At
+			out[i].Latest = e.At
+		}
+		out[i].State = topicPending
 	}
 	var latestWorker = map[string]*Worker{}
 	for _, w := range sp.st.Workers {
-		i, ok := index[w.Topic]
-		if !ok {
+		if w.Topic == "" {
 			continue
 		}
-		if workerRunning(w) { // any worker still on it, not only the latest
+		i, ok := index[w.Topic]
+		if !ok {
+			if !workerRunning(w) {
+				continue
+			}
+			i = ensure(w.Topic)
+		}
+		if workerRunning(w) && out[i].State != topicPending { // any worker still on it, not only the latest
 			out[i].State = topicDoing
 		}
 		if l := latestWorker[w.Topic]; l == nil || w.CreatedAt.After(l.CreatedAt) || w.CreatedAt.Equal(l.CreatedAt) && w.Name > l.Name {
@@ -196,14 +243,24 @@ func (sp *Super) topicViewsLocked(pending []PendingItem) []topicView {
 			out[i].Worker = w.Name
 		}
 	}
-	for _, p := range pending {
-		if e := sp.memEntryLocked(p.ID); e != nil {
-			if i, ok := index[e.Topic]; ok && e.Topic != "" {
-				out[i].State = topicPending
-			}
+	if len(out) == 0 {
+		return nil
+	}
+	for i := range out {
+		if at := sp.topicChatAtLocked(out[i].Name, out[i].LastChatAt); !at.IsZero() {
+			out[i].LastChatAt = at
+			out[i].Latest = at
 		}
 	}
-	assignTopicColors(out)
+	slices.SortFunc(out, func(a, b topicView) int {
+		if c := cmp.Compare(topicStateRank(a.State), topicStateRank(b.State)); c != 0 {
+			return c
+		}
+		if c := b.LastChatAt.Compare(a.LastChatAt); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return out
 }
 
@@ -220,24 +277,12 @@ func workerRunning(w *Worker) bool {
 	return true
 }
 
-// assignTopicColors gives each topic its own color where it can: the one its
-// name hashes to, else the next free one, in order of first appearance; so a
-// topic keeps its color while the ones before it stay.
-func assignTopicColors(list []topicView) {
-	used := map[int]bool{}
-	for i := range list {
-		if len(used) == topicColors {
-			clear(used) // all taken: start another round
-		}
-		h := fnv.New32a()
-		h.Write([]byte(list[i].Name))
-		c := int(h.Sum32()%topicColors) + 1
-		for used[c] {
-			c = c%topicColors + 1
-		}
-		list[i].Color = c
-		used[c] = true
-	}
+// topicColor maps a topic name directly to one of the 1…topicColors slots so
+// its color stays fixed regardless of which other topics are in memory.
+func topicColor(name string) int {
+	h := fnv.New32a()
+	h.Write([]byte(name))
+	return int(h.Sum32()%topicColors) + 1
 }
 
 // superTopic reads one topic's main-chat messages, oldest first, including
